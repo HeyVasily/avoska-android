@@ -22,6 +22,13 @@ go vet ./...
 go vet -tags noassets ./...
 go test -c -tags noassets -o "$OUT/engine.test" .
 go test -c -tags noassets -o "$OUT/bridge.test" ./bridge
+# The option A spike (spike*_test.go) also runs Syncthing's relay and
+# discovery servers, built inside the pinned module with its own go.sum.
+if [ "${ENGINE_SPIKE:-0}" = 1 ]; then
+  st="$(go list -m -f '{{.Dir}}' github.com/syncthing/syncthing)"
+  gover="$(sed -n 's/^go //p' go.mod)"
+  (cd "$st" && GOTOOLCHAIN="go$gover" GOFLAGS=-mod=readonly go build -trimpath -o "$OUT/infra/" ./cmd/strelaysrv ./cmd/stdiscosrv)
+fi
 
 wrap=()
 # The namespace needs unshare (unprivileged user namespaces) and ip (to bring

@@ -71,12 +71,20 @@ func runHelper(home string) int {
 		fmt.Fprintln(os.Stderr, "helper start:", err)
 		return 1
 	}
+	if helperHook != nil {
+		go helperHook(e)
+	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	<-sig
 	e.stop()
 	return 0
 }
+
+// helperHook, when set by an init function, runs on its own goroutine in a
+// helper process once its instance has started (spike_test.go uses it to
+// download inside a phone process that the test then kills).
+var helperHook func(*embedded)
 
 // embedded is one Syncthing instance running in this process.
 type embedded struct {
