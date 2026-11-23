@@ -9,6 +9,7 @@
 #        bash dev/instrumented-tests.sh --device    runs the built APKs on the connected device
 #                                                   (ANDROID_SERIAL); CI uses this
 # Env: EXPECT_PAGE_SIZE  fail unless the device's page size is this (4096 or 16384).
+#      INSTRUMENT_ARGS   extra am instrument arguments, e.g. "-e spike 1 -e class app.avoska.NetworkBindingSpikeTest"
 # Results: .build/instrumented/ (am instrument output, package dump, logcat).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -79,7 +80,8 @@ adb install -t "$APK" >/dev/null || die "could not install $APK"
 adb install -t "$TEST_APK" >/dev/null || die "could not install $TEST_APK"
 adb logcat -c || true
 start=$(date +%s)
-adb shell am instrument -w -e pageSize "$expected" -e gojniRange "$range" \
+read -ra extra <<<"${INSTRUMENT_ARGS:-}"
+adb shell am instrument -w -e pageSize "$expected" -e gojniRange "$range" "${extra[@]}" \
   "$PKG.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$OUT/instrument.txt"
 printf 'instrumented tests: %ds\n' "$(( $(date +%s) - start ))"
 grep -qE '^OK \([1-9][0-9]* tests?\)$' "$OUT/instrument.txt" || fail "instrumented tests failed (see above)"

@@ -27,6 +27,9 @@ builds it into an AAR; `bridge_test.go` (run first by `dev/test-engine.sh`)
 starts and stops it twice and checks that a folder left open is closed again,
 that a second Start fails while one runs, and that requests without the key
 are rejected on `/rest`, also with a CSRF cookie and header from `/`.
+On Android only, `netbind_android.go` adds the spike's `BindNetwork(handle)`,
+which binds every socket Go opens to one Android `Network`, and `SpikeDial`,
+which its instrumented test uses.
 gomobile and gobind are pinned by the `tool` directives in `go.mod`; adding
 them added `golang.org/x/{mobile,mod,sync,tools}` as indirect requirements.
 `dev/build-bridge.sh` builds with exactly the Go version `go.mod` names.
@@ -56,6 +59,7 @@ Heavier runs:
 | `ENGINE_FINISH_RUNS` | 7 | iterations in `TestSyncFinishedRule` |
 | `ENGINE_LOG` | unset | `1` sends Syncthing's debug log to stderr |
 | `ENGINE_NETNS` | 1 | `0` runs without the network namespace |
+| `ENGINE_SPIKE` | unset | `1` runs the option A spike tests (`spike*_test.go`, several GB of disk) and builds `strelaysrv` and `stdiscosrv` for them; findings in [`docs/research/syncthing-block-download-spike.md`](../docs/research/syncthing-block-download-spike.md) |
 
 Example: `ENGINE_SCAN_FILES=100000 ENGINE_SCAN_LINES=100,1000,5000 bash dev/test-engine.sh -test.run TestScanTime`.
 
