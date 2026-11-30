@@ -29,6 +29,8 @@ All decided on 2026-11-02.
 - **Sync protocol (2026-12-01):** option A of the `choose-sync-protocol` task. The phone runs stock Syncthing with the folder ignore set to `*`, so it receives the full index (names, sizes, block hashes) but no content, and the file list refreshes without downloading anything. The app downloads only the files and folders the user selected, block by block through Syncthing's `Internals` API, into storage outside the synced folder, and reuses local copies when files are renamed or moved. The computer runs stock Syncthing; our server runs our own relay and discovery (`strelaysrv`, `stdiscosrv`), and the app never contacts Syncthing's public servers. Evidence: [spike report](research/syncthing-block-download-spike.md).
 - **Fallback protocol (2026-12-01):** an own stack on iroh, considered again only if option A does not work or proves inconvenient in practice, for example if selective download fails. Evaluation: [iroh research](research/iroh-evaluation.md).
 - **Network for downloads (2026-12-01):** the app starts and stops sync according to the current network and the sync network setting. Binding Syncthing's sockets to a specific Android network is not required; the binding from the spike stays as a fallback.
+- **No always-on server (2026-12-01):** there is no hosted service and no guaranteed always-on device. The user shares a Syncthing folder between their computers and adds the phone to the same folder; the phone syncs only while one of those computers is online, from whichever is.
+- **Untrusted devices (2026-12-01):** the app also works when the folder is shared with an untrusted device that holds only encrypted data: given the folder password, it lists and downloads from that device like from any other. The operator's own setup does not use one.
 
 ## Proposed, not yet confirmed
 
@@ -41,7 +43,6 @@ All decided on 2026-11-02.
 
 ## Open questions
 
-- **Always-on server:** whose server keeps a copy while the computer is off (only ours for our own use, one per user such as a NAS or VPS, or a hosted service storing all users' files), and whether the server must be unable to read the files. See the `choose-sync-protocol` task.
 - **Periodic background sync:** checking for changes without opening the app is discussed after the first release. See the `background-sync-design` task.
 - **Verification setup:** how an agent reproduces and checks everything. See the `verification-setup` task.
 - **Agent commits and operator control:** whether agents should be allowed to commit, and where the operator's control boundary should sit. See the `agent-commit-policy` task.

@@ -11,7 +11,7 @@ The user and the agent have agreed which protocol and architecture the app uses 
 
 ## Steps
 - [x] The user confirms the use case and the criteria below.
-- [ ] The user answers the open questions below.
+- [x] The user answers the open questions below.
 - [x] Two or three candidates are left. If the published evidence does not decide between them, a spike of 1–3 days each compares them on the same data and the same Android jobs.
 - [x] The decision and its reasons are in `docs/decisions.md`. The `Next` of `end-to-end-prototype` is rewritten for it.
 
@@ -20,7 +20,7 @@ The user and the agent have agreed which protocol and architecture the app uses 
 ### Use case
 - Typical library: about 20 GB in total, files up to 2 GB. Some folders hold about a thousand very small files.
 - Folders on the computer can be renamed or moved. That must not cause hours of resyncing or downloading files the phone already has.
-- The phone must be able to sync while the computer is off. For each folder the user chooses: a copy is kept on an always-on server, or the server only forwards connections and the computer must be online.
+- The folder is shared between the user's computers; the phone syncs while any of them is online. There is no hosted service and no guaranteed always-on server.
 - Sync does not have to be instant. Downloads run in Android jobs; nothing runs in the background permanently.
 - Works on the home LAN and over the internet, with the computer behind home NAT and the phone on mobile data.
 - The computer side targets Linux first; a desktop GUI for Windows and macOS can wait.
@@ -147,9 +147,8 @@ Details: `docs/research/syncthing-block-download-spike.md`; the spike code is on
 - Binding sockets to the job's network is not required; the app starts and stops sync by the current network.
 - Nothing goes through closed third-party code. Open third-party relays are acceptable; our own relay and discovery are used.
 
-### Open questions for the user
-1. Whose is the always-on server: only ours for our own use, a server every user runs (NAS, VPS, home server), or a hosted service where we store all users' files?
-2. Must the server be unable to read the stored files (end-to-end encryption)?
+- No always-on server is assumed: the phone syncs while any of the user's computers sharing the folder is online.
+- The app also works with an untrusted (encrypted) device in the folder, given the folder password; the operator's setup does not use one.
 
 ## Next
-Waits for the user's answers to the two open questions; they shape the server setup, not the protocol. Then the user accepts the task.
+The user accepts the task.
