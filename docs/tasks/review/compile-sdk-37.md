@@ -26,7 +26,7 @@ The app compiles against android-37, so AndroidX and Compose releases that need 
 - The build uses Android 37.2 and Build Tools 37.0.0, with minSdk 34 and targetSdk 36.
 - The version catalog uses Compose BOM 2026.11.01 and OkHttp 5.5.1. Gradle verification metadata covers both upgrades.
 - `bash dev/check.sh` passes with strict dependency verification and 16 KB packaging checks. The dependency audit reports no new advisories.
-- All CI checks pass, including the emulator jobs on API 34 and API 36. [PR #23 checks](https://github.com/HeyVasily/Syncbox-android/pull/23/checks)
+- All CI checks pass, including the emulator jobs on API 34 and API 36. [PR #23 checks](https://github.com/HeyVasily/avoska-android/pull/23/checks)
 
 ## Next
 Review the pull request.

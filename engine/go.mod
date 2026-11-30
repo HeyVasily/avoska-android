@@ -1,4 +1,4 @@
-module github.com/HeyVasily/Syncbox-android/engine
+module github.com/HeyVasily/avoska-android/engine
 
 go 1.26.11
 
