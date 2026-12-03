@@ -1,8 +1,7 @@
 ---
 title: Build and verify an end-to-end prototype
 assignee: together
-depends_on:
-  - verification-setup
+depends_on: []
 touches:
   - app/**
   - engine/**
@@ -52,8 +51,8 @@ Any behaviour the prototype relies on is checked locally and covered by a local 
 - Host side: `engine/` embeds pinned Syncthing v2.1.7 (Go 1.26.2); `bash dev/test-engine.sh` runs the host tests. Findings are in `docs/research/engine-host-findings.md`: a paused folder gets no index; armed content downloads by itself about 1.3 s after an index change; ignore, scan, delete is clean, while delete, scan, ignore leaves the peer at 0%; nested selections need ancestor lines; the finished rule is reliable after the scan; 50 start/stop cycles show no goroutine, descriptor or Go heap growth; partial files survive stop and kill; 100k files with 5k ignore lines scan in about 9 s; 47 special-name targets pass.
 - The contradiction is resolved by the network-levels model and the stock download gate (folder `minDiskFree` out of reach), recorded in `docs/decisions.md` and `docs/design/flows.md` (flow 5a). The gate is tested in `engine/gate_test.go`.
 - Milestone 1, #11: the gomobile bridge `engine/bridge` (`Start(home, downloadJob)` writes the gate closed on every start outside a download job; REST is reachable only with the API key), `RestSyncEngine` in `app/`, and `dev/e2e-emulator.sh` (API 36 x86_64, peer on the host). On the emulator the app pairs, accepts a folder, lists the peer's files, downloads nothing, and stops Syncthing in the background and in offline mode. Details are in `docs/verification.md` and `engine/README.md`.
-- The `verification-setup` dependency is not finished; the verification this task needs is built here and documented in `docs/verification.md`.
+- The verification this task needs is built here and documented in `docs/verification.md`.
 - 16 KB runtime is untested: the emulator broker has no 16 KB image.
 
 ## Next
-Milestone 2, downloads, follows the sync protocol decision in `docs/decisions.md` (option A): the download gate and the ignore whitelist are dropped, and the app downloads selected files itself. The work to build is listed at the end of `docs/research/syncthing-block-download-spike.md`. Agree the plan with the user before building. An agent proposes it: job types and their lifecycle (Sync, Download now, automatic updates), the downloader and its catalogue, rename handling, starting and stopping sync by the current network, the notification with pause and stop, deselecting, `FileProvider` and VLC, our own relay and discovery settings, how each step is verified, and the split into pull requests. Open questions go to the user with a recommendation each. Turn the agreed plan into the steps above, then build it.
+Milestone 2, downloads, follows the sync protocol decision in `docs/decisions.md` (option A): the download gate and the ignore whitelist are dropped, and the app downloads selected files itself. The work to build is listed at the end of `docs/research/syncthing-block-download-spike.md`. Agree the plan with the user before building. An agent proposes it: job types and their lifecycle (Sync, Download now, automatic updates), the downloader and its catalogue, rename handling, starting and stopping sync by the current network, the notification with pause and stop, deselecting, `FileProvider` and VLC, the relay and discovery setting, the folder password screen for untrusted devices, how each step is verified, and the split into pull requests. Open questions go to the user with a recommendation each. Turn the agreed plan into the steps above, then build it.

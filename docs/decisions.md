@@ -12,37 +12,38 @@ All decided on 2026-11-02.
 - **Sync in the first release:** newly selected files download when the user presses Sync. When the app opens, it connects and refreshes the list of available files. Updates of selected content download automatically, see below.
 - **Leaving the app during a sync:** a sync started with the button keeps running after the app is minimized, then ends on its own. It runs as a user-initiated data transfer (UIDT) job.
 - **Sync notification:** a notification shows progress during a sync and lets the user stop or pause it.
-- **Automatic background sync:** periodic checks without opening the app come after the first release, as a separate task.
+- **Automatic background sync (2026-12-04):** periodic checks without opening the app are a low-priority task. They may come before the first release but do not block it. See the `background-sync-design` task.
 - **Battery:** the app must not stay running in the background permanently. Saving battery is a hard requirement.
 - **Distribution:** GitHub and Google Play. F-Droid is planned.
 - **Order of work:** app design first (approved), then the end-to-end prototype; the verification setup is built along with it.
-- **Verification setup:** agents get an emulator in the yard for on-device checks. This setup is not a project deliverable.
+- **Verification setup (2026-12-04):** as documented in [verification.md](verification.md): host Go tests, the app build, the installed app with the real engine and a host peer on a yard emulator, and CI instrumented tests on API 34 with 4 KB pages and API 36 with 16 KB pages. This setup is not a project deliverable.
 - **Network levels (2026-11-14):** offline mode: Syncthing does not run and the app uses no network. Online: the file list refreshes on any network and never downloads anything by itself. Every download runs in a background job that obeys the sync network setting; only Download now on one file ignores the setting, as decided for flow 6 on 2026-11-13.
 - **Automatic updates in the first release (2026-11-14):** new versions of files kept on the device and new files in selected folders download on their own in a background job, on the networks the sync network setting allows. They are noticed when the app refreshes the list; the job keeps running after the app is closed and then ends.
 - **Folder size (2026-11-14):** a folder row shows the total size of its selected content, the part kept for offline use.
 - **Application ID (2026-11-14):** `app.avoska`. It cannot change after the first Google Play release.
 - **App name:** "Avoska"; the repository becomes `avoska-android`. The store title is the Latin "Avoska"; the product targets the worldwide market.
-- **Git workflow:** short branches with pull requests into `master`. Agents commit and open pull requests when the operator asks; merging needs the operator's approval.
+- **Git workflow:** short branches with pull requests into `master`. Agents commit and open pull requests when the operator asks; merging needs the operator's approval. Detailed commit rules come from the agents' own workflow outside this repository.
 - **Syncthing integration:** unmodified Syncthing runs in-process as a Go library through a thin gomobile bridge (`engine/bridge`), controlled through its REST API.
 - **Toolchain:** Go 1.26.11, NDK r30 (`30.0.16248370`), Syncthing pinned in `engine/go.mod`, AGP 9.5.3, compileSdk 37.2, targetSdk 36.
 - **App design (2026-11-14):** approved. Screens and flows are in [design/flows.md](design/flows.md), visual style and control layout in [design/ui.md](design/ui.md).
-- **Sync protocol (2026-12-01):** option A of the `choose-sync-protocol` task. The phone runs stock Syncthing with the folder ignore set to `*`, so it receives the full index (names, sizes, block hashes) but no content, and the file list refreshes without downloading anything. The app downloads only the files and folders the user selected, block by block through Syncthing's `Internals` API, into storage outside the synced folder, and reuses local copies when files are renamed or moved. The computer runs stock Syncthing; our server runs our own relay and discovery (`strelaysrv`, `stdiscosrv`), and the app never contacts Syncthing's public servers. Evidence: [spike report](research/syncthing-block-download-spike.md).
+- **Sync protocol (2026-12-01):** option A of the `choose-sync-protocol` task. The phone runs stock Syncthing with the folder ignore set to `*`, so it receives the full index (names, sizes, block hashes) but no content, and the file list refreshes without downloading anything. The app downloads only the files and folders the user selected, block by block through Syncthing's `Internals` API, into storage outside the synced folder, and reuses local copies when files are renamed or moved. The computer runs stock Syncthing. Evidence: [spike report](research/syncthing-block-download-spike.md).
 - **Fallback protocol (2026-12-01):** an own stack on iroh, considered again only if option A does not work or proves inconvenient in practice, for example if selective download fails. Evaluation: [iroh research](research/iroh-evaluation.md).
 - **Network for downloads (2026-12-01):** the app starts and stops sync according to the current network and the sync network setting. Binding Syncthing's sockets to a specific Android network is not required; the binding from the spike stays as a fallback.
+- **16 KB checks (2026-12-04):** native libraries stay uncompressed (`useLegacyPackaging = false`). CI checks ELF alignment of every 64-bit library and ZIP alignment of APKs, including those generated from the App Bundle.
+- **16 KB runtime testing (2026-12-04):** test inside the installed app, not through `adb shell`, because app seccomp rules do not apply there. Test on a 16 KB image with compatibility mode off, and on a normal 4 KB image at API 34.
+- **F-Droid free-software check (2026-12-04):** a weekly CI job runs `fdroid scanner` from a pinned fdroidserver. It does not block merges; an agent reviews its findings from time to time.
+- **End-to-end check in CI (2026-12-04):** the end-to-end test with a Syncthing peer (`dev/e2e-emulator.sh`) runs on GitHub runners weekly and on demand; it moves to nightly once downloads are stable.
 - **No always-on server (2026-12-01):** there is no hosted service and no guaranteed always-on device. The user shares a Syncthing folder between their computers and adds the phone to the same folder; the phone syncs only while one of those computers is online, from whichever is.
-- **Untrusted devices (2026-12-01):** the app also works when the folder is shared with an untrusted device that holds only encrypted data: given the folder password, it lists and downloads from that device like from any other. The operator's own setup does not use one.
+- **Untrusted devices (2026-12-01):** the app also works when the folder is shared with an untrusted device that holds only encrypted data: given the folder password, it lists and downloads from that device like from any other. The app has a screen to enter the folder password, as stock Syncthing does. The operator's own setup does not use one.
+- **Relays and discovery (2026-12-04):** by default the app uses Syncthing's public global discovery and relay servers, like stock Syncthing. A setting turns them off or replaces them with custom servers. A device with a reachable address is connected to directly in any case.
 
 ## Proposed, not yet confirmed
 
 - **ABIs:** ship `arm64-v8a`. Use `x86_64` for emulator testing, possibly only in a test variant.
-- **16 KB checks:** native libraries stay uncompressed (`useLegacyPackaging = false`). CI checks ELF alignment of every 64-bit library and ZIP alignment of APKs, including those generated from the App Bundle.
-- **16 KB runtime testing:** test inside the installed app, not through `adb shell`, because app seccomp rules do not apply there. Test on a 16 KB image with compatibility mode off, and on a normal 4 KB image at API 34.
 - **Sync direction:** computer to phone only, using a receive-only folder on the phone.
 - **Job types:** Sync and Download now run as user-initiated data transfer (UIDT) jobs. Automatic update downloads run as WorkManager work with a network constraint from the sync network setting, never as UIDT.
 - **Pause and stop behaviour:** both end the job and stop Syncthing, so a paused sync uses no battery. Pause keeps a notification with a resume action, and resuming opens the app, because scheduling a UIDT job generally requires the app to be visible. Stop removes the notification. Partial downloads are kept, and a resumed download fetches only the blocks that are missing or fail verification. All of this still has to be verified.
 
 ## Open questions
 
-- **Periodic background sync:** checking for changes without opening the app is discussed after the first release. See the `background-sync-design` task.
-- **Verification setup:** how an agent reproduces and checks everything. See the `verification-setup` task.
-- **Agent commits and operator control:** whether agents should be allowed to commit, and where the operator's control boundary should sit. See the `agent-commit-policy` task.
+- **ARM64 testing before release:** CI emulators are x86_64, which only simulate 16 KB pages; how the app is tested on ARM64 hardware before release is still open.

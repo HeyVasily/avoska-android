@@ -27,7 +27,9 @@ CI builds and checks the app once the Gradle project exists.
 - [x] Audit reachable Go standard library and module vulnerabilities in the bridge with pinned `govulncheck`.
 - [x] Release signing keys only as secrets of a protected environment, never in pull request workflows: `dev/lint-workflows.sh` reads the workflows as YAML and rejects a secret outside a job with an environment, secrets passed to a called workflow, and any secret, environment or remote called workflow in a workflow that runs for pull requests.
 - [x] Instrumented tests on an emulator in CI: `.github/workflows/emulator.yml`, API 34 with 4 KB pages and API 36 with 16 KB pages.
-- [ ] Decided with the user: a check that dependencies are free software for F-Droid. See Next.
+- [x] Decided with the user: a check that dependencies are free software for F-Droid (`docs/decisions.md`).
+- [ ] A weekly, non-blocking CI job runs `fdroid scanner` from a pinned fdroidserver and can also be started by hand.
+- [ ] The end-to-end test with a Syncthing peer (`dev/e2e-emulator.sh`) runs on a GitHub-hosted emulator weekly and on demand.
 - [x] The `android` job passes in CI on the real Gradle project.
 
 ## Done
@@ -38,7 +40,4 @@ CI builds and checks the app once the Gradle project exists.
 - `dev/audit-deps.sh` runs `govulncheck` v1.10.0 on `engine/` with `-tags noassets` and the Go version from `engine/go.mod` (1.26.11).
 
 ## Next
-Questions for the user:
-
-1. F-Droid free-software check, if wanted. Options: (a) a deny list in `dev/check-repo.sh` of known non-free groups (`com.google.android.gms`, `com.google.firebase`, `com.google.android.play`, and similar) in the app's runtime classpath, plus only `google()` and `mavenCentral()` as repositories; offline, about 30 lines, catches the common cases only. (b) A license allow list: `app.cash.licensee` for the Gradle runtime classpath and `go-licenses check` for `engine/`; fails on unknown or non-free licenses, adds a Gradle plugin and its verification entries, and its output can feed the licences screen. (c) `fdroid scanner` from a pinned fdroidserver in a weekly job: F-Droid's own rules, about 1 to 2 minutes, needs triage of its findings. Suggested: (b), with (a) as a cheap first step.
-2. End-to-end check with a Syncthing peer on a runner: `dev/e2e-emulator.sh` would need a mode that uses the connected emulator instead of `android-broker`, plus a nightly or on-demand job. Add it?
+Build the two CI jobs above, one pull request each, then move this task to review.

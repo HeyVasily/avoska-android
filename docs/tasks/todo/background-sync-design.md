@@ -1,5 +1,5 @@
 ---
-title: Design automatic background sync (after the first release)
+title: Design automatic background sync
 assignee: together
 depends_on: []
 touches:
@@ -14,7 +14,7 @@ It is decided how periodic automatic sync works without opening the app and with
 - [ ] Decided what happens when a large transfer does not fit into a background run.
 
 ## Done
-- Periodic background sync comes after the first release (`docs/decisions.md`, "Automatic background sync"). This task covers only periodic checks without opening the app.
+- Periodic background sync is low priority: it may come before the first release but does not block it (`docs/decisions.md`, "Automatic background sync"). This task covers only periodic checks without opening the app.
 
 ## Next
-Do not start before the first release. Then discuss the design with the user and add a separate implementation task.
+Low priority: start when no higher-priority work is open. Discuss the design with the user, then add a separate implementation task.
