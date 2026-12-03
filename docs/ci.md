@@ -66,7 +66,9 @@ There is no release workflow yet. When one is added, its signing keys are secret
 
 `.github/workflows/fdroid-scanner.yml` runs each Wednesday at 05:37 UTC and can be started from **Actions → F-Droid scanner → Run workflow** once the workflow is on the default branch. It is advisory and does not run on pull requests or block merges.
 
-The job installs fdroidserver 2.4.6 from a SHA-256-verified PyPI source distribution and refreshes the F-Droid scanner signatures. It scans a disposable copy of the tracked source for suspect Gradle dependencies, unexpected repositories, and bundled binaries. Scanning source covers these checks without a Go/NDK build. The generated APK, compiled Syncthing bridge, and resolved dependencies are outside the scan's scope.
+The job installs fdroidserver 2.4.6 and its dependencies from the SHA-256-pinned PyPI distributions in `dev/fdroid-requirements.txt`. It prefers wheels and builds source-only releases with the pinned build dependencies in `dev/fdroid-build-requirements.txt`. Update the lock files and verify a clean install when updating the scanner.
+
+The job refreshes the F-Droid scanner signatures and scans a disposable copy of the tracked source for suspect Gradle dependencies, unexpected repositories, and bundled binaries. Scanning source covers these checks without a Go/NDK build. The generated APK, compiled Syncthing bridge, and resolved dependencies are outside the scan's scope.
 
 Open the run's **Summary** and read **F-Droid source scan** for the findings and affected paths. The scanner removes the Gradle wrapper files from its temporary copy as part of normal operation. Review reported problems and warnings individually. A failed setup, signature refresh, or scan also has details in the step log.
 

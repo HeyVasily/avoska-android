@@ -22,9 +22,14 @@ jobs:
       - name: Install fdroidserver
         run: |
           python3 -m venv "$RUNNER_TEMP/fdroid-venv"
-          # Official PyPI source distribution, verified by pip against its SHA-256.
-          "$RUNNER_TEMP/fdroid-venv/bin/python" -m pip install \
-            'https://files.pythonhosted.org/packages/58/6e/47a66cc5a6d8530e3ffe54ae75a6ea4c203c40a7226d538fbcf00c36300a/fdroidserver-2.4.6.tar.gz#sha256=7670265ee239665eb8cbaa98839e6e863aca9f2f13a41fd1c26a2cc379e22984'
+          python="$RUNNER_TEMP/fdroid-venv/bin/python"
+          "$python" -m pip install --require-hashes --only-binary=:all: --no-deps \
+            -r dev/fdroid-build-requirements.txt
+          # Build the source-only releases with the pinned backend, without reusing cached builds.
+          "$python" -m pip install --require-hashes --no-build-isolation --no-deps --no-cache-dir \
+            --only-binary=:all: --no-binary=args,clint,fdroidserver,sdkmanager \
+            -r dev/fdroid-requirements.txt
+          "$python" -m pip check
       - name: Scan tracked source
         run: |
           scan_dir="$(mktemp -d "$RUNNER_TEMP/fdroid-scan.XXXXXX")"
