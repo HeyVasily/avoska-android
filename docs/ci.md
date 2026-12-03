@@ -11,6 +11,7 @@ The repository is public. `.github/workflows/ci.yml` runs on every pull request 
 | CodeQL | `.github/workflows/codeql.yml` | code scanning of Kotlin, Go and the workflows; not part of `dev/check.sh` |
 | Emulator | `.github/workflows/emulator.yml` | instrumented tests on API 34 (4 KB pages) and API 36 (16 KB pages); not part of `dev/check.sh` |
 | End-to-end Syncthing | `.github/workflows/emulator.yml` | real peer pairing and file listing on API 36 (16 KB pages), weekly and on demand |
+| F-Droid scanner | `.github/workflows/fdroid-scanner.yml` | suspected non-free dependencies and bundled binaries in tracked source |
 
 Tools (actionlint, zizmor, gitleaks, OSV-Scanner, yq, bundletool) are official release binaries, for bundletool its release JAR, pinned by version and SHA-256 in `dev/pinned-tool.sh`, cached in `.build/tools/`. Actions are pinned by commit SHA; Dependabot updates them weekly.
 
@@ -61,6 +62,14 @@ There is no release workflow yet. When one is added, its signing keys are secret
 - **Pull requests, second check:** the `dependency-review` job fails a pull request that adds a dependency with a known vulnerability of moderate or higher severity, in any scope. It sees only what GitHub reads from the repository itself: Go modules and Actions, not Gradle.
 - **Protections that cannot be forgotten:** `dev/check-repo.sh` fails when `gradlew` exists without a pinned wrapper checksum (`distributionSha256Sum`), without Gradle dependency verification (`gradle/verification-metadata.xml`), without the `gradle` ecosystem in Dependabot, or outside the repository root. `dev/check-android.sh` builds with `--dependency-verification strict`, so `gradle.properties` cannot weaken verification. `dev/check-repo.sh` also fails when a `go.mod` exists without the `gomod` ecosystem in Dependabot. In `gradle/verification-metadata.xml`, the Kotlin plugin marker POMs are trusted in both official copies (`also-trust`): they differ between Maven Central and the Gradle Plugin Portal, and Gradle reads the portal when Maven Central does not answer. Regenerate both Plugin Portal hashes on every Kotlin update.
 
+## F-Droid scanner
+
+`.github/workflows/fdroid-scanner.yml` runs each Wednesday at 05:37 UTC and can be started from **Actions → F-Droid scanner → Run workflow** once the workflow is on the default branch. It is advisory and does not run on pull requests or block merges.
+
+The job installs fdroidserver 2.4.6 from a SHA-256-verified PyPI source distribution and refreshes the F-Droid scanner signatures. It scans a disposable copy of the tracked source for suspect Gradle dependencies, unexpected repositories, and bundled binaries. Scanning source covers these checks without a Go/NDK build. The generated APK, compiled Syncthing bridge, and resolved dependencies are outside the scan's scope.
+
+Open the run's **Summary** and read **F-Droid source scan** for the findings and affected paths. The scanner removes the Gradle wrapper files from its temporary copy as part of normal operation. Review reported problems and warnings individually. A failed setup, signature refresh, or scan also has details in the step log.
+
 ## Not covered yet
 
-See the `android-ci-checks` task for the release workflow with signing keys and the F-Droid free-software check.
+The release workflow with signing keys.
