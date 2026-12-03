@@ -424,12 +424,24 @@ PY
 }
 
 if [ "${1:-}" = --device ]; then
+  save_diagnostic() {
+    local name=$1 tmp
+    shift
+    if tmp="$(mktemp "$OUT/.diagnostic.XXXXXX")"; then
+      if "$@" >"$tmp" && mv -- "$tmp" "$OUT/$name"; then
+        return 0
+      fi
+      unlink -- "$tmp" || true
+    fi
+    log "Could not collect $name" || true
+  }
+
   # Collect diagnostics before the broker or the emulator action tears the device down.
   save_device_diagnostics() {
     local status=$? screenshot=failure.png
     [ "$status" != 0 ] || screenshot=final.png
-    adb exec-out screencap -p >"$OUT/$screenshot" 2>/dev/null || true
-    adb logcat -d >"$OUT/logcat.txt" 2>/dev/null || true
+    save_diagnostic "$screenshot" adb exec-out screencap -p
+    save_diagnostic logcat.txt adb logcat -d
   }
   trap save_device_diagnostics EXIT
   device_main

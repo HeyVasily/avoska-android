@@ -143,12 +143,12 @@ jobs:
             adb shell wm size 1080x1920
             adb shell wm density 360
             bash dev/e2e-emulator.sh
-      - name: Record setup failures
-        if: always()
+      - name: Record failures missing from the test result
+        if: failure()
         run: |
           mkdir -p .build/e2e
-          if [ ! -f .build/e2e/result.txt ]; then
-            echo 'The end-to-end harness did not start. See the job log.' > .build/e2e/result.txt
+          if ! grep -q '^CHECK FAILED' .build/e2e/result.txt 2>/dev/null; then
+            echo 'CHECK FAILED: The end-to-end job failed. See the job log.' >> .build/e2e/result.txt
           fi
       - name: Keep the end-to-end results
         if: always()
