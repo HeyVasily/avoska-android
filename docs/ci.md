@@ -10,6 +10,7 @@ The repository is public. `.github/workflows/ci.yml` runs on every pull request 
 | Android | `dev/check-android.sh` | Android Lint, unit tests, a debug build, the release App Bundle, the instrumented test APK (compiled only), then `dev/check-16kb.sh` |
 | CodeQL | `.github/workflows/codeql.yml` | code scanning of Kotlin, Go and the workflows; not part of `dev/check.sh` |
 | Emulator | `.github/workflows/emulator.yml` | instrumented tests on API 34 (4 KB pages) and API 36 (16 KB pages); not part of `dev/check.sh` |
+| End-to-end Syncthing | `.github/workflows/emulator.yml` | real peer pairing and file listing on API 36 (16 KB pages), weekly and on demand |
 
 Tools (actionlint, zizmor, gitleaks, OSV-Scanner, yq, bundletool) are official release binaries, for bundletool its release JAR, pinned by version and SHA-256 in `dev/pinned-tool.sh`, cached in `.build/tools/`. Actions are pinned by commit SHA; Dependabot updates them weekly.
 
@@ -42,6 +43,8 @@ At runtime the emulator workflow checks the app on a 16 KB device. Background: [
 
 Each job takes 5 to 7 minutes. The workflow runs weekly, on demand (`workflow_dispatch`), on pushes to `master`, and on every push to a pull request whose changes include the app (`app/build.gradle.kts`, `app/src/main`, `app/src/debug`, `app/src/androidTest`), the bridge (`engine/`), the Gradle build (`gradlew`, root `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, `gradle/wrapper/`, `gradle/libs.versions.toml`, `gradle/verification-metadata.xml`), the build scripts (`dev/build-app.sh`, `dev/build-bridge.sh`, `dev/install-ndk.sh`), the workflow or `dev/instrumented-tests.sh`; not for changes to docs or other checks alone. A new push to a pull request cancels its running check; other runs are never cancelled. Locally, `bash dev/instrumented-tests.sh` builds and runs the same tests on an emulator from android-broker (`E2E_API`, default 36; the broker has no 16 KB image).
 
+The **End-to-end Syncthing test** job runs only on the weekly schedule and when you choose **Actions → Emulator → Run workflow**. It uses the same API 36 image and toolchain as the 16 KB instrumented job. The emulator reaches the runner's Syncthing peer through `10.0.2.2`, the alias for the host's loopback interface. The job uploads the `.build/e2e/` diagnostics on every run for 7 days, including the result, logcat, peer log, and screenshots when available. It excludes the peer's working directory, binary, and REST traffic.
+
 ## Secrets and release signing
 
 There is no release workflow yet. When one is added, its signing keys are secrets of a GitHub environment (for example `release`) that allows only `master` or release tags and needs a reviewer; that protection is a repository setting that no check here can see. `dev/lint-workflows.sh` enforces the part in the files. It reads the workflows as YAML with the pinned `yq`, so quoted keys, anchors and multiline expressions are seen as GitHub sees them, and looks for the word `secrets` in any case across each string containing `${{` and every job and step `if` condition. This includes occurrences inside string literals. A value or condition consisting solely of `secrets.GITHUB_TOKEN` or `secrets['GITHUB_TOKEN']` is exempt. A workflow that is not one readable YAML document, or zizmor output that cannot be read, is an error of its own; the other rules still run.
@@ -60,4 +63,4 @@ There is no release workflow yet. When one is added, its signing keys are secret
 
 ## Not covered yet
 
-See the `android-ci-checks` task for the release workflow with signing keys and the F-Droid free-software check. The end-to-end check with a Syncthing peer (`dev/e2e-emulator.sh`) runs only locally.
+See the `android-ci-checks` task for the release workflow with signing keys and the F-Droid free-software check.
