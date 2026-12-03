@@ -4,9 +4,6 @@ on:
   schedule:
     - cron: '37 5 * * 3'
   workflow_dispatch:
-  pull_request:
-    paths:
-      - '.github/workflows/fdroid-scanner.yml'
 
 permissions:
   contents: read
@@ -51,7 +48,6 @@ jobs:
             printf '### F-Droid source scan\n\n'
             sed 's/^/    /' scan.log
           } >> "$GITHUB_STEP_SUMMARY"
-          cat "$GITHUB_STEP_SUMMARY"
           # fdroidserver 2.4.6 can log source scan exceptions and still exit zero.
           if grep -Eq 'WARNING: (Could not scan app |VCS error while scanning app )' scan.log; then
             exit 1
