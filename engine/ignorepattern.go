@@ -1,5 +1,5 @@
 // Package engine is a host-side verification harness for the Syncthing
-// behaviour that Syncbox relies on. It is not the shipped bridge.
+// behaviour that Avoska relies on. It is not the shipped bridge.
 //
 // The only non-test code is the ignore-line generator below, which the app's
 // own generator mirrors.
