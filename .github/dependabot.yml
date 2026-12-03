@@ -4,6 +4,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action/*"
     cooldown:
       default-days: 7
   - package-ecosystem: gradle
@@ -18,3 +22,6 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    # Syncthing v2 uses a v1 pseudo-version (no /v2 module path); update its commit manually.
+    ignore:
+      - dependency-name: github.com/syncthing/syncthing
