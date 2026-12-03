@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end check on an emulator from android-broker: the debug app runs Syncthing in-process,
+# End-to-end check on an Android emulator: the debug app runs Syncthing in-process,
 # pairs with a computer-side peer (Syncthing from the same pin, run on this host), accepts the
 # peer's folder through the app's UI and lists the peer's files, and nothing is downloaded.
 # Then: the app leaves the screen and Syncthing stops; offline mode keeps it stopped.
@@ -7,9 +7,11 @@
 #
 # Usage: bash dev/e2e-emulator.sh [--screenshots]
 #   --screenshots  also saves docs/design/screenshots/real-*.png (light and dark)
-# Env: ANDROID_HOME, ANDROID_NDK_HOME (as for dev/build-app.sh); E2E_HOST_IP overrides the
-#   host address the emulator dials (default: this host's source address for its default route);
-#   E2E_API (default 36).
+# Env: ANDROID_HOME, ANDROID_NDK_HOME (as for dev/build-app.sh).
+#   E2E_API (default 36) selects the android-broker image.
+#   E2E_CONNECTED=1 uses a connected x86_64 emulator (select with ANDROID_SERIAL).
+#   E2E_HOST_IP overrides the address the emulator dials (default: 10.0.2.2 when connected,
+#   otherwise this host's source address for its default route).
 # Results: .build/e2e/result.txt; logs and raw screenshots in .build/e2e/.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -32,11 +34,6 @@ log() { printf '%s\n' "$*" | tee -a "$OUT/result.txt"; }
 check() { log "CHECK ok: $*"; }
 die() {
   log "CHECK FAILED: $*"
-  # On the device, keep what the screen showed.
-  if [ -n "${ANDROID_SERIAL:-}" ]; then
-    adb exec-out screencap -p >"$OUT/failure.png" 2>/dev/null || true
-    adb logcat -d >"$OUT/logcat.txt" 2>/dev/null || true
-  fi
   exit 1
 }
 
@@ -64,7 +61,7 @@ peer_scanned() {
 json() { python3 -I -c "import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1], {'d': d}))" "$1"; }
 
 # ---------------------------------------------------------------- device part
-# Runs inside android-broker run, which sets ANDROID_SERIAL and ADB_SERVER_SOCKET.
+# The broker sets ANDROID_SERIAL and ADB_SERVER_SOCKET for its lease.
 
 UI_XML="$OUT/ui.xml"
 
@@ -306,7 +303,7 @@ PY
   adb shell input keyevent KEYCODE_ENTER
   wait_for 30 "phone config has the peer" phone_has_peer
   check "peer device added through the app UI (Add a device screen)"
-  # The emulator reaches this host only by its own address; no discovery runs on the peer.
+  # The emulator dials the configured host address; no discovery runs on the peer.
   phone PATCH "/rest/config/devices/$PEER_ID" "{\"addresses\":[\"tcp://$PEER_BEP\"]}" >/dev/null || die "could not set the peer address"
   check "static peer address tcp://$PEER_BEP set on the phone (adb shell, REST)"
   wait_for 90 "phone connected to the peer" peer_connected
@@ -422,12 +419,19 @@ PY
     die "the app crashed"
   fi
   check "no crash in logcat"
-  adb logcat -d >"$OUT/logcat.txt"
   adb shell "${demo[@]}" exit >/dev/null
   log "E2E PASSED"
 }
 
 if [ "${1:-}" = --device ]; then
+  # Collect diagnostics before the broker or the emulator action tears the device down.
+  save_device_diagnostics() {
+    local status=$? screenshot=failure.png
+    [ "$status" != 0 ] || screenshot=final.png
+    adb exec-out screencap -p >"$OUT/$screenshot" 2>/dev/null || true
+    adb logcat -d >"$OUT/logcat.txt" 2>/dev/null || true
+  }
+  trap save_device_diagnostics EXIT
   device_main
   exit
 fi
@@ -436,19 +440,29 @@ fi
 
 SCREENSHOTS=0
 [ "${1:-}" = --screenshots ] && SCREENSHOTS=1
-for tool in android-broker curl python3 go; do
+DEVICE_TOOL=android-broker
+if [ "${E2E_CONNECTED:-0}" = 1 ]; then DEVICE_TOOL=adb; fi
+for tool in "$DEVICE_TOOL" curl python3 go; do
   command -v "$tool" >/dev/null || { printf '%s is required\n' "$tool" >&2; exit 1; }
 done
 [ "$SCREENSHOTS" = 0 ] || command -v convert >/dev/null || { printf 'convert (ImageMagick) is required for --screenshots\n' >&2; exit 1; }
 rm -rf "$OUT"
 mkdir -p "$OUT/screens"
 start=$(date +%s)
+log "e2e: preparing the app and peer ($DEVICE_TOOL)"
 
-HOST_IP="${E2E_HOST_IP:-$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')}"
+if [ "$DEVICE_TOOL" = adb ]; then
+  adb get-state >/dev/null || die "connect an emulator and select it with ANDROID_SERIAL"
+  HOST_IP="${E2E_HOST_IP:-10.0.2.2}"
+else
+  HOST_IP="${E2E_HOST_IP:-$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')}"
+fi
 [ -n "$HOST_IP" ] || { printf 'could not find the host address; set E2E_HOST_IP\n' >&2; exit 1; }
+BIND_IP="$HOST_IP"
+if [ "$DEVICE_TOOL" = adb ] && [ "$HOST_IP" = 10.0.2.2 ]; then BIND_IP=127.0.0.1; fi
 
 cd "$ROOT"
-./gradlew --console=plain -q assembleDebug
+./gradlew --console=plain -q --dependency-verification strict assembleDebug
 APK="$ROOT/app/build/outputs/apk/debug/app-debug.apk"
 # Byte range of the x86_64 bridge library inside the APK, start:end, for the maps check.
 GOJNI_RANGE="$(python3 -I - "$APK" <<'PY'
@@ -464,7 +478,7 @@ PY
 (cd engine && go test -c -tags noassets -o "$OUT/peer.test" .)
 
 # The peer: the harness test binary in helper mode, i.e. stock Syncthing from the pinned module,
-# with discovery, relays, NAT, usage and crash reporting off, listening only on HOST_IP.
+# with discovery, relays, NAT, usage and crash reporting off.
 free_port() { python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
 PEER_HOME="$OUT/peer/home"
 PEER_DIR="$OUT/peer/folder"
@@ -484,7 +498,7 @@ cat >"$PEER_HOME/config.xml" <<EOF
         <apikey>$PEER_KEY</apikey>
     </gui>
     <options>
-        <listenAddress>tcp://$PEER_BEP</listenAddress>
+        <listenAddress>tcp://$BIND_IP:${PEER_BEP##*:}</listenAddress>
         <globalAnnounceEnabled>false</globalAnnounceEnabled>
         <localAnnounceEnabled>false</localAnnounceEnabled>
         <relaysEnabled>false</relaysEnabled>
@@ -507,7 +521,11 @@ wait_for 60 "peer scanned its folder" peer_scanned
 log "peer: device $PEER_ID, listening on tcp://$PEER_BEP, folder '$FOLDER_LABEL' with ${#PEER_FILES[@]} files"
 
 export APK GOJNI_RANGE PEER_ID PEER_KEY PEER_GUI PEER_BEP OUT SCREENSHOTS
-android-broker run --device phone --api "${E2E_API:-36}" --wait 900 -- bash "$ROOT/dev/e2e-emulator.sh" --device
+if [ "$DEVICE_TOOL" = adb ]; then
+  bash "$ROOT/dev/e2e-emulator.sh" --device
+else
+  android-broker run --device phone --api "${E2E_API:-36}" --wait 900 -- bash "$ROOT/dev/e2e-emulator.sh" --device
+fi
 
 if [ "$SCREENSHOTS" = 1 ]; then
   for png in "$OUT"/screens/*.png; do
