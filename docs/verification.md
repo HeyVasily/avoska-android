@@ -86,8 +86,8 @@ The script checks, in order:
 5. Files lists the peer names, sizes and subdirectory content.
 6. Nothing is downloaded: the folder is receive-only and ignores `*`. The phone's database has 0 local bytes and needs nothing. Only `.stignore` is on disk, and the peer sees the phone at 100%. Selecting a file stores the intent in `files/selection.json`.
 7. Sync publishes the selected file under `files/library`. The app copy and the peer copy have the same SHA-256, and an unselected file remains absent.
-8. Home during a throttled transfer leaves the UIDT job active in JobScheduler. The job publishes the file byte-for-byte in the background.
-9. Stop from the running notification ends the background session and leaves a part file. Sync resumes with the durable blocks.
+8. Home during a throttled transfer leaves the UIDT job active in JobScheduler. Android's notification service reports the progress notification, and the job publishes the file byte-for-byte in the background.
+9. After some blocks are staged, the peer is paused to hold the notification steady while the test taps Stop. This ends the background session and leaves a part file. Sync resumes with the durable blocks.
 10. Disabling Wi-Fi pauses the unmetered transfer in the bar and notification. Turning Wi-Fi back on leaves it paused until Resume. The resumed copy matches the peer and the engine reports reused blocks.
 11. Forcing a system stop of an active UIDT job shows the failure in the bar and notification.
 12. Editing a selected file on the peer triggers WorkManager. Renaming it moves the local copy without a transfer and preserves selection. Deleting it from the peer keeps the local copy until the browsing session ends.

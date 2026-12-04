@@ -20,6 +20,7 @@ PKG=app.avoska
 FOLDER_ID=e2e-media
 FOLDER_LABEL="Test media"
 TRANSFER_JOB_ID=71
+TRANSFER_NOTIFICATION_ID=710
 TRANSFER_SCREENSHOTS="$ROOT/.build/screenshots"
 
 # Files on the peer: name and size in bytes. Sizes are decimal so the app shows round values.
@@ -69,9 +70,13 @@ json() { python3 -I -c "import json,sys; d=json.load(sys.stdin); print(eval(sys.
 UI_XML="$OUT/ui.xml"
 
 ui_dump() {
-  local attempt xy
+  local attempt xy result
   for attempt in 1 2 3; do
-    adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || return 1
+    # uiautomator can exit successfully after an idle timeout, leaving the old XML in place.
+    if ! result="$(adb shell uiautomator dump /sdcard/ui.xml 2>&1)" || [[ "$result" != *"dumped to: /sdcard/ui.xml"* ]]; then
+      printf '%s\n' "$result" >"$OUT/ui-dump-error.txt"
+      return 1
+    fi
     adb exec-out cat /sdcard/ui.xml >"$UI_XML"
     grep -q "isn&apos;t responding\|isn't responding" "$UI_XML" || return 0
     # The loaded emulator sometimes shows "System UI isn't responding"; wait it out. The same
@@ -132,7 +137,6 @@ PY
 }
 
 ui_has() { ui_dump && ui has "$1"; }
-ui_text_matches() { ui_dump && ui texts | grep -Eq "$1"; }
 paused_for_wifi() {
   ui_dump && ui has "Sync paused" && ui texts | grep -Fx 'Sync is set to Wi-Fi only' >/dev/null
 }
@@ -285,6 +289,15 @@ uidt_running() {
        active && /app\.avoska.*SyncJobService/{found=1} END{exit !found}' "$OUT/jobscheduler.txt"
 }
 
+running_notification_matches() {
+  local key
+  key="$(adb shell cmd notification list | tr -d '\r' |
+    awk -F'|' -v pkg="$PKG" -v id="$TRANSFER_NOTIFICATION_ID" '$2 == pkg && $3 == id {print; exit}')"
+  [ -n "$key" ] || return 1
+  adb shell "cmd notification get '$key'" >"$OUT/running-notification.txt" &&
+    grep -Eq "$1" "$OUT/running-notification.txt"
+}
+
 select_and_sync() {
   wait_for 25 "the previous transfer has left the Sync bar" ui_has "Sync"
   tap_switch "$1"
@@ -308,7 +321,8 @@ transfer_cases() {
   adb shell input keyevent KEYCODE_HOME
   uidt_running || die "UIDT job did not stay running at Home"
   adb shell cmd statusbar expand-notifications
-  wait_for 20 "running notification" ui_text_matches "^Syncing · [0-9]+%$"
+  # Progress updates can keep the shade busy throughout uiautomator's idle wait.
+  wait_for 20 "running notification" running_notification_matches 'android\.title=.*Syncing · [0-9]+%'
   transfer_screenshot notification
   adb shell cmd statusbar collapse
   wait_for 130 "background download publishes Big video.mkv" matches_peer_file "Big video.mkv"
@@ -318,6 +332,10 @@ transfer_cases() {
 
   select_and_sync "Big resume.mkv"
   wait_for 25 "resume fixture stages its first blocks" has_part
+  # Hold the job at a stable notification while exercising its Stop button.
+  peer PATCH "/rest/config/devices/$PHONE_ID" '{"paused":true}' >/dev/null
+  wait_for 15 "waiting notification after pausing the peer" \
+    running_notification_matches 'android\.text=.*Waiting for a device'
   adb shell input keyevent KEYCODE_HOME
   adb shell cmd statusbar expand-notifications
   wait_for 15 "notification Stop action" ui_has "Stop"
@@ -327,6 +345,7 @@ transfer_cases() {
   wait_for 25 "Stop closes Syncthing in the background" stopped_since "$before"
   has_part || die "Stop discarded the partial download"
   [ -z "$(library_file 'Big resume.mkv')" ] || die "fixture completed before Stop"
+  peer PATCH "/rest/config/devices/$PHONE_ID" '{"paused":false}' >/dev/null
   check "Stop ends UIDT and Syncthing and preserves a partial file"
 
   count="$(adb logcat -d -s AvoskaEngine:I | grep -Ec 'blocks reused=[1-9][0-9]*' || true)"

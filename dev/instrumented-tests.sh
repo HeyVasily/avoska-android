@@ -134,7 +134,8 @@ PY
   key="$(mktemp -d)"
   keytool -genkeypair -noprompt -keystore "$key/control.p12" -storetype PKCS12 -storepass control \
     -alias control -dname CN=control -keyalg RSA -keysize 2048 -validity 1 >/dev/null 2>&1 &&
-    "$tools/apksigner" sign --ks "$key/control.p12" --ks-pass pass:control --out "$1" "$1.unsigned" ||
+    "$tools/apksigner" sign --alignment-preserved true \
+      --ks "$key/control.p12" --ks-pass pass:control --out "$1" "$1.unsigned" ||
     { rm -rf -- "$key"; return 1; }
   rm -rf -- "$key"
   "$tools/zipalign" -c -P 4 4 "$1" >/dev/null || { printf 'the control APK is not 4 KB-aligned\n' >&2; return 1; }
