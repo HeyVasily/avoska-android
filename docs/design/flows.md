@@ -78,6 +78,8 @@ If the network changes to one the setting does not allow, the sync pauses and th
 
 Files that changed on other devices and are selected on the phone are downloaded again in the same sync.
 
+Files deleted on other devices are deleted on the phone as well, local copy included.
+
 ### 5a. Automatic updates
 
 Selected content that changes on other devices downloads without pressing Sync: new versions of files on the device, and new files in selected folders.

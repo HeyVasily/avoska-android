@@ -36,14 +36,12 @@ All decided on 2026-11-02.
 - **No always-on server (2026-12-01):** there is no hosted service and no guaranteed always-on device. The user shares a Syncthing folder between their computers and adds the phone to the same folder; the phone syncs only while one of those computers is online, from whichever is.
 - **Untrusted devices (2026-12-01):** the app also works when the folder is shared with an untrusted device that holds only encrypted data: given the folder password, it lists and downloads from that device like from any other. The app has a screen to enter the folder password, as stock Syncthing does. The operator's own setup does not use one.
 - **Relays and discovery (2026-12-04):** by default the app uses Syncthing's public global discovery and relay servers, like stock Syncthing. A setting turns them off or replaces them with custom servers. A device with a reachable address is connected to directly in any case.
+- **Job types (2026-12-04):** Sync and Download now run as user-initiated data transfer (UIDT) jobs. Automatic update downloads run as WorkManager work with a network constraint from the sync network setting, never as UIDT.
+- **Pause and stop behaviour (2026-12-04):** both end the job and stop Syncthing, so a paused sync uses no battery. Pause keeps a notification with a resume action, and resuming opens the app, because scheduling a UIDT job generally requires the app to be visible. Stop removes the notification. Partial downloads are kept, and a resumed download fetches only the blocks that are missing or fail verification. The prototype verifies this.
+- **Deletes on other devices (2026-12-04):** a file deleted on another device is deleted on the phone too: its local copy and its entry in the app's list of downloaded files are removed automatically, as in other folder sync apps.
+- **ARM64 testing (2026-12-04):** if a GitHub ARM64 runner can run the Android emulator, an optional periodic CI job tests the app on ARM64; otherwise ARM64 testing is not planned.
 
 ## Proposed, not yet confirmed
 
 - **ABIs:** ship `arm64-v8a`. Use `x86_64` for emulator testing, possibly only in a test variant.
 - **Sync direction:** computer to phone only, using a receive-only folder on the phone.
-- **Job types:** Sync and Download now run as user-initiated data transfer (UIDT) jobs. Automatic update downloads run as WorkManager work with a network constraint from the sync network setting, never as UIDT.
-- **Pause and stop behaviour:** both end the job and stop Syncthing, so a paused sync uses no battery. Pause keeps a notification with a resume action, and resuming opens the app, because scheduling a UIDT job generally requires the app to be visible. Stop removes the notification. Partial downloads are kept, and a resumed download fetches only the blocks that are missing or fail verification. All of this still has to be verified.
-
-## Open questions
-
-- **ARM64 testing before release:** CI emulators are x86_64, which only simulate 16 KB pages; how the app is tested on ARM64 hardware before release is still open.
