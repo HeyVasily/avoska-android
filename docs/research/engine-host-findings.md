@@ -2,12 +2,14 @@
 
 Measured facts about unmodified Syncthing, from the host-side tests in [`engine/`](../../engine/README.md). They answer the Syncthing questions of the `end-to-end-prototype` task and replace inferences in [build-strategy.md](build-strategy.md). Nothing here was run on Android; device behaviour (storage, seccomp, memory, UIDT) is still open.
 
+The whitelist and phone-side stock-puller checks were retired with the move to option A, which keeps the phone's ignore rules at `*` and downloads through the bridge.
+
 ## Setup
 
 - Syncthing v2.1.7, commit `d6d0181f7d466381c4b39ec8fd944c364f939b32`, required as `github.com/syncthing/syncthing v1.30.0-rc.1.0.20261020195438-d6d0181f7d46` with Syncthing's two `replace` directives copied. Build tag `noassets`.
 - The current host suite uses Go 1.26.11 on `linux/amd64`. The stock-puller timings below used Go 1.26.2 on a host with 16 cores.
 - The "phone" embeds `lib/syncthing` in the test process and is driven over REST and `/rest/events`. The "computer" is the same binary re-run as a child process. Both use temporary homes, static `tcp://127.0.0.1` addresses, and have discovery, relays, NAT, usage and crash reporting, and upgrades turned off. The phone folder is receive-only, created paused, set to `*`, then unpaused.
-- `bash dev/test-engine.sh` runs the suite in a network namespace that has only loopback. The default suite covers the bridge and stock-puller cases. Heavy cases include 50 and 150 start/stop cycles, 100,000 remote files with up to 5,000 ignore lines, and the opt-in 20 GB index refresh.
+- `bash dev/test-engine.sh` runs the suite in a loopback-only network namespace when available. The measurements below include 50 and 150 start/stop cycles, 100,000 remote files with up to 5,000 ignore lines, and the opt-in 20 GB index refresh.
 - Timings are from one machine. Treat them as orders of magnitude, not as phone numbers.
 - "Read in source" marks statements taken from Syncthing's code at the pin rather than measured.
 
@@ -53,7 +55,7 @@ Measured facts about unmodified Syncthing, from the host-side tests in [`engine/
   pinned Syncthing STUN service when stopping during an unanswered request.
   The standard host test passed.
 - The app and bridge use the permanent ignore `*` and app-directed
-  downloads. The earlier whitelist and disk-free gate cases below exercise
+  downloads. The earlier whitelist and disk-free gate cases below exercised
   stock Syncthing for comparison. The bridge keeps its own checkpoints
   outside the shared folder, where Syncthing's temporary-file retention
   setting does not apply.
@@ -133,7 +135,7 @@ Database size is the bigger surprise. With nothing selected, the phone's home (S
 
 ## Stock download gate
 
-A stock way to hold downloads while the index stays fresh was found after the questions above: set the folder's `minDiskFree` out of reach (for example `1000000 TB`) while the UI runs Syncthing, and to a real value only inside the download job. `TestDownloadGate` and `TestDownloadGateMidTransfer` (`engine/gate_test.go`, part of the default suite) assert that the closed gate holds an armed selection, a new version of an on-device file, a new file in a selected directory, a restart with a known update in either start order, and an unrelated folder config change. Under `*` the phone stays idle and the computer sees it at 100%. Closing the gate again causes no re-hash, `needBytes` equals the pending selected bytes, and held files show as pull errors ("insufficient space" with a peer that has the file connected, "not available" otherwise; the app must treat both as held). The gate fails open if the free-space query errors, so `statfs` on Android app storage needs a device check. Deletions, renames, new directories and symlinks, and metadata-only changes still pass the closed gate, and which network a download job's transfer uses is an open bridge question. Opening downloads within about 0.06 to 0.16 s (logged). Closing mid-transfer still lets already-requested data arrive and be discarded, up to the 32 MiB request window (31.9 MiB measured); stopping Syncthing ends the transfer with no tail. Details, costs and the comparison with a patch are in [sync-download-gate.md](sync-download-gate.md). The app uses the bridge downloader described above.
+A stock way to hold downloads while the index stays fresh was found after the questions above: set the folder's `minDiskFree` out of reach (for example `1000000 TB`) while the UI runs Syncthing, and to a real value only inside the download job. `TestDownloadGate` and `TestDownloadGateMidTransfer` (formerly in `engine/gate_test.go`) asserted that the closed gate holds an armed selection, a new version of an on-device file, a new file in a selected directory, a restart with a known update in either start order, and an unrelated folder config change. Under `*` the phone stays idle and the computer sees it at 100%. Closing the gate again causes no re-hash, `needBytes` equals the pending selected bytes, and held files show as pull errors ("insufficient space" with a peer that has the file connected, "not available" otherwise; the app must treat both as held). The gate fails open if the free-space query errors, so `statfs` on Android app storage needs a device check. Deletions, renames, new directories and symlinks, and metadata-only changes still pass the closed gate, and which network a download job's transfer uses is an open bridge question. Opening downloads within about 0.06 to 0.16 s (logged). Closing mid-transfer still lets already-requested data arrive and be discarded, up to the 32 MiB request window (31.9 MiB measured); stopping Syncthing ends the transfer with no tail. Details, costs and the comparison with a patch are in [sync-download-gate.md](sync-download-gate.md). The app uses the bridge downloader described above.
 
 ## Stock-puller results against the prototype requirements
 

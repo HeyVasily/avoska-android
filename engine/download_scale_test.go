@@ -5,6 +5,7 @@ package engine
 import (
 	"encoding/binary"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -127,7 +128,7 @@ func TestBridgeIndexScale(t *testing.T) {
 		cpu0, t0 := cpuTime(), time.Now()
 		p.phone.startBridge()
 		if first {
-			p.phone.setIgnores([]string{"*"})
+			p.phone.setIgnoreAll()
 			p.phone.patchFolder(map[string]any{"paused": false})
 		}
 		var r refresh
@@ -140,7 +141,7 @@ func TestBridgeIndexScale(t *testing.T) {
 		})
 		r.index = time.Since(t0)
 		waitFor(t, 10*waitTimeout, "phone synced under \"*\"", p.phone.synced)
-		waitPeerHasPhoneIndex(t, p)
+		waitPeerIndex(t, p, "computer has the phone's latest index", nil)
 		r.wall, r.cpu = time.Since(t0), cpuTime()-cpu0
 		r.in, r.out = settleBytes(p, 2*time.Second)
 		p.phone.stop()
@@ -175,4 +176,17 @@ func TestBridgeIndexScale(t *testing.T) {
 	st2 := p.peer.status()
 	delta := measure(false, st2.Sequence)
 	result(t, "warm reconnect, 20 files changed, 5 added, one 100 MiB file appended to: %v", delta)
+}
+
+func dirSize(dir string) int64 {
+	var total int64
+	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if fi, err := d.Info(); err == nil {
+				total += fi.Size()
+			}
+		}
+		return nil
+	})
+	return total
 }

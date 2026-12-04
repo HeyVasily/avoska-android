@@ -19,10 +19,12 @@ How the app is checked, from host-only tests to the installed app on an emulator
 
 ## Host engine checks
 
-The default suite checks one-level browsing and file metadata with `*` on the
-phone, and byte-for-byte output for a 32 MiB file and 129 small files, including
-an empty file. It checks
-per-file and job progress, modification time, and the empty synced folder.
+The default suite checks pairing and browsing with `*` on the phone, that
+index updates resume after unpausing a folder, and that repeated starts and
+stops stay within resource and latency limits. Bridge tests check one-level
+browsing, metadata, per-file and job progress, modification time and
+byte-for-byte output for a 32 MiB file and 129 small files, including an empty
+file. The synced folder stays empty during bridge downloads.
 
 A cancelled transfer leaves a readable part and bitmap. A SIGKILL test uses the
 real bridge in a child process, settles the interrupted batch, corrupts a

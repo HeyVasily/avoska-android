@@ -84,7 +84,7 @@ gomobile/gobind tool versions pinned in `go.mod`.
 ## Running
 
 ```sh
-bash dev/test-engine.sh                         # default suite, a few minutes
+bash dev/test-engine.sh                         # default suite
 bash dev/test-engine.sh -test.run TestPaused    # one test
 ```
 
@@ -101,24 +101,22 @@ Heavier runs:
 | Variable | Default | Meaning |
 |---|---|---|
 | `ENGINE_CYCLES` | 20 | start/stop cycles in `TestStartStopCycles` |
-| `ENGINE_SCAN_FILES` | 2000 | remote files in `TestScanTimeWithManyIgnoreLines` |
-| `ENGINE_SCAN_LINES` | `100,1000` | ignore line counts, comma-separated |
-| `ENGINE_FINISH_RUNS` | 7 | iterations in `TestSyncFinishedRule` |
 | `ENGINE_INDEX_SCALE` | unset | `1` runs the cold, warm and delta refreshes for a synthetic 20 GB index |
 | `ENGINE_INDEX_SCALE_BIG` and `ENGINE_INDEX_SCALE_SMALL` | 200 and 9800 | sparse 100 MiB files and 1 KiB files for the index scale test |
 | `ENGINE_LOG` | unset | `1` sends Syncthing's debug log to stderr |
 | `ENGINE_NETNS` | 1 | `0` runs without the network namespace |
 
-Example: `ENGINE_SCAN_FILES=100000 ENGINE_SCAN_LINES=100,1000,5000 bash dev/test-engine.sh -test.run TestScanTime`.
+Run the index scale test with
+`ENGINE_INDEX_SCALE=1 bash dev/test-engine.sh -test.run '^TestBridgeIndexScale$'`.
 
 ## How it works
 
-- The "phone" runs the shipped bridge in the download and index cases.
-  The stock-puller experiments still drive `lib/syncthing` over REST and
-  `/rest/events`. The ignore generator is used by those experiments.
+- The "phone" runs the shipped bridge for bridge download and index-scale
+  tests. Pairing, folder pause and lifecycle tests drive embedded Syncthing
+  over REST and `/rest/events`.
 - The "computer" is the same test binary run again as a child process in
   helper mode (`TestMain`), so it is Syncthing from the same pinned module. The
-  phone also runs as a child process when a test needs to kill it.
+  bridge runs in a separate child process to test recovery after SIGKILL.
 - Both use temporary homes, static `tcp://127.0.0.1:<port>` addresses, and
   have global and local discovery, relays, NAT, usage and crash reporting,
   upgrades and the browser turned off. The phone folder is receive-only and is
@@ -135,6 +133,5 @@ Example: `ENGINE_SCAN_FILES=100000 ENGINE_SCAN_LINES=100,1000,5000 bash dev/test
   `jackpal/gateway` one targets v1.1.1 while Syncthing requires v1.2.0, so it
   has no effect upstream either; it is kept identical on purpose.
 - Build tag `noassets`: the module does not contain the generated GUI assets.
-  The app never serves the GUI, so this is what it needs too. Test files that
-  use Syncthing carry `//go:build noassets`; without the tag only the
-  generator's unit tests build.
+  The app never serves the GUI, so this is what it needs too. The bridge and
+  host tests carry `//go:build noassets`.

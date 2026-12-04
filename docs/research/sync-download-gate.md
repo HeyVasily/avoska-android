@@ -1,5 +1,7 @@
 # Sync download gate: holding downloads while the index stays fresh
 
+These are historical measurements from the host gate tests retired when the app adopted option A.
+
 Scope: Syncthing v2.1.7 at commit `d6d0181f7d46` (the project pin). Marks: [V] verified in source, primary text or a host test run for this report; [I] inferred; [U] unsourced. `ST/` means the pinned module root, `github.com/syncthing/syncthing@v1.30.0-rc.1.0.20261020195438-d6d0181f7d46`.
 
 Product model used as the frame: offline mode means no network at all; online, the file list always refreshes on any network and never triggers a download; every download (user-pressed Sync, updates of on-device files, new files in selected folders) runs in a bounded Android background job that obeys the download-network setting; nothing runs permanently in the background.
