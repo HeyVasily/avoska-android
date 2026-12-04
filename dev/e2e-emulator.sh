@@ -92,7 +92,8 @@ ui_dump() {
 }
 
 # ui <query> <arg>: queries the last dump. "center TEXT" prints the centre of the node whose text
-# or content-desc is TEXT; "has TEXT" fails when there is none; "texts" prints all texts;
+# or content-desc is TEXT; "has TEXT" fails when there is none; "enabled TEXT" also checks whether
+# the node is enabled; "texts" prints all texts;
 # "switch TEXT" prints the centre of the switch on the same row as TEXT; "checked TEXT" fails
 # unless that switch is on.
 ui() {
@@ -118,6 +119,8 @@ if not hits:
 x1, y1, x2, y2 = box(hits[0])
 if query == "has":
     sys.exit(0)
+if query == "enabled":
+    sys.exit(0 if hits[0].get("enabled") == "true" else 1)
 if query == "center":
     print((x1 + x2) // 2, (y1 + y2) // 2)
     sys.exit(0)
@@ -137,8 +140,10 @@ PY
 }
 
 ui_has() { ui_dump && ui has "$1"; }
-paused_for_wifi() {
-  ui_dump && ui has "Sync paused" && ui texts | grep -Fx 'Sync is set to Wi-Fi only' >/dev/null
+ui_enabled() { ui_dump && ui enabled "$1"; }
+paused_for_network() {
+  # The notification records the reason when the job stopped. The bar shows the current reason.
+  ui_dump && ui has "Sync paused" && ui texts | grep -Fx -e 'Sync is set to Wi-Fi only' -e "$1" >/dev/null
 }
 renamed_note_hidden() { ui_dump && ! ui has "Updated notes.pdf"; }
 
@@ -355,14 +360,15 @@ transfer_cases() {
   tap "Sync"
   wait_for 25 "UIDT resumes the pending file" uidt_running
   adb shell svc wifi disable
-  wait_for 35 "network pause in the app" paused_for_wifi
+  wait_for 35 "network pause in the app" paused_for_network "No network connection"
   transfer_screenshot sync-paused
   adb shell cmd statusbar expand-notifications
-  wait_for 20 "network pause in notification" paused_for_wifi
+  wait_for 20 "network pause in notification" paused_for_network "The network connection was lost"
   transfer_screenshot notification-paused
   adb shell cmd statusbar collapse
   adb shell svc wifi enable
   wait_for 45 "Wi-Fi returns and reconnects to the peer" peer_connected
+  wait_for 45 "the app allows Resume on Wi-Fi" ui_enabled "Resume"
   uidt_running && die "UIDT resumed automatically"
   adb shell cmd statusbar expand-notifications
   wait_for 20 "notification Resume action" ui_has "Resume"
