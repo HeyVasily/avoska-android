@@ -5,16 +5,29 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import app.avoska.engine.BridgeProcess
+import app.avoska.engine.Catalogue
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.RestSyncEngine
 import app.avoska.engine.SelectionStore
 import app.avoska.engine.StatusCache
 import app.avoska.engine.SyncEngine
+import app.avoska.engine.SyncNetworkBlock
+import app.avoska.engine.TransferPhase
+import app.avoska.transfer.AndroidTransferHost
+import app.avoska.transfer.TransferNetwork
+import app.avoska.transfer.block
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -27,7 +40,21 @@ class AppContainer(context: Context, demo: Boolean) {
 
     // Demo scenes start from defaults every time; the real app keeps the user's settings.
     val settings = if (demo) AppSettings() else AppSettings(File(context.filesDir, "settings.properties"))
-    val engine: SyncEngine = if (demo) DemoSyncEngine(appScope) else realEngine(context.filesDir)
+    internal var requestNotificationPermission: () -> Unit = {}
+    private val notice = Channel<Unit>(Channel.CONFLATED)
+    internal val notificationDenials = notice.receiveAsFlow()
+    internal fun notificationsDenied() { notice.trySend(Unit) }
+    internal val networkBlock: StateFlow<SyncNetworkBlock?> = if (demo) MutableStateFlow(null) else {
+        val network = TransferNetwork(context).state
+        combine(network, settings.preferences) { state, prefs -> state.block(prefs.syncNetwork) }
+            .stateIn(appScope, SharingStarted.Eagerly, network.value.block(settings.preferences.value.syncNetwork))
+    }
+    private val host = if (demo) null else AndroidTransferHost(context) {
+        context.mainExecutor.execute { requestNotificationPermission() }
+    }.apply { updateConstraints(settings.preferences.value.syncNetwork) }
+    private val real = if (demo) null else realEngine(context)
+    val engine: SyncEngine = real ?: DemoSyncEngine(appScope)
+    internal val transfers get() = real?.transfers
 
     init {
         // Offline mode is a preference; the engine only follows it. The stored value is applied
@@ -36,21 +63,41 @@ class AppContainer(context: Context, demo: Boolean) {
         appScope.launch {
             settings.preferences.map { it.offlineMode }.distinctUntilChanged().collect(engine::setOffline)
         }
+        appScope.launch {
+            settings.preferences.map { it.syncNetwork }.distinctUntilChanged().collect { host?.updateConstraints(it) }
+        }
+        appScope.launch {
+            var previous = TransferPhase.IDLE
+            transfers?.state?.collect { state ->
+                if (previous == TransferPhase.PAUSED && state.phase == TransferPhase.IDLE) host?.clearResult()
+                previous = state.phase
+            }
+        }
         // Syncthing runs while any activity is visible; the process lifecycle ignores rotation.
-        ProcessLifecycleOwner.get().lifecycle.addObserver(
-            object : DefaultLifecycleObserver {
-                override fun onStart(owner: LifecycleOwner) = engine.setAppVisible(true)
-                override fun onStop(owner: LifecycleOwner) = engine.setAppVisible(false)
-            },
-        )
+        appScope.launch(Dispatchers.Main.immediate) {
+            ProcessLifecycleOwner.get().lifecycle.addObserver(
+                object : DefaultLifecycleObserver {
+                    override fun onStart(owner: LifecycleOwner) = engine.setAppVisible(true)
+                    override fun onStop(owner: LifecycleOwner) = engine.setAppVisible(false)
+                },
+            )
+        }
     }
 
-    private fun realEngine(files: File) = RestSyncEngine(
-        scope = appScope,
-        process = BridgeProcess,
-        home = File(files, "syncthing"),
-        dataRoot = File(files, "folders"),
-        selection = SelectionStore(File(files, "selection.json")),
-        cache = StatusCache(File(files, "status.json")),
-    )
+    private fun realEngine(context: Context): RestSyncEngine {
+        val files = context.filesDir
+        return RestSyncEngine(
+            scope = appScope,
+            process = BridgeProcess,
+            home = File(files, "syncthing"),
+            dataRoot = File(files, "folders"),
+            selection = SelectionStore(File(files, "selection.json")),
+            cache = StatusCache(File(files, "status.json")),
+            catalogue = Catalogue(File(files, "catalogue.json"), File(files, "library")) {
+                android.util.Log.w("AvoskaEngine", "Could not read the file catalogue", it)
+            },
+            networkBlock = networkBlock,
+            transferHost = checkNotNull(host),
+        )
+    }
 }

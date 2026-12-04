@@ -14,6 +14,8 @@ import app.avoska.engine.FolderOffer
 import app.avoska.engine.SyncEngine
 import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncKind
+import app.avoska.engine.SyncNetworkBlock
+import app.avoska.engine.TransferPause
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,11 +31,18 @@ import kotlinx.coroutines.launch
 
 /** Why Sync, or Resume, is disabled. */
 enum class SyncBlock {
-    CONNECTING, OFFLINE_MODE, NO_DEVICE, ENGINE_FAILED, DOWNLOADS_UNAVAILABLE, NETWORK_OFF, NOTHING_TO_DOWNLOAD, NOT_ENOUGH_SPACE,
+    CONNECTING, OFFLINE_MODE, NO_DEVICE, ENGINE_FAILED, NETWORK_OFF, NETWORK_NOT_ALLOWED, NOTHING_TO_DOWNLOAD, NOT_ENOUGH_SPACE,
 }
 
 sealed interface SyncBar {
-    data class Idle(val pendingBytes: Long, val freeBytes: Long, val block: SyncBlock?, val failure: SyncFailure?) : SyncBar
+    data class Idle(
+        val pendingBytes: Long,
+        val freeBytes: Long,
+        val block: SyncBlock?,
+        val failure: SyncFailure?,
+        val spaceRequired: Long = pendingBytes,
+        val networkBlock: SyncNetworkBlock? = null,
+    ) : SyncBar
     data class Running(
         val doneBytes: Long,
         val totalBytes: Long,
@@ -42,15 +51,20 @@ sealed interface SyncBar {
         val paused: Boolean,
         /** Set when paused and Resume cannot run now. */
         val resumeBlock: SyncBlock?,
+        val pauseReason: TransferPause? = null,
+        val kind: SyncKind = SyncKind.SYNC,
+        val starting: Boolean = false,
+        val waitingForDevice: Boolean = false,
+        val networkBlock: SyncNetworkBlock? = null,
     ) : SyncBar
 }
 
 sealed interface FilesMessage {
     data class Opened(val name: String) : FilesMessage
     data object DownloadUnavailable : FilesMessage
+    data object SyncNotStarted : FilesMessage
+    data class DownloadNeedsSpace(val bytes: Long) : FilesMessage
 
-    /** This build cannot download yet ([EngineStatus.downloadsAvailable]). */
-    data object DownloadsNotAvailable : FilesMessage
 }
 
 data class FilesUiState(
@@ -63,7 +77,6 @@ data class FilesUiState(
     val onDeviceBytes: Long? = null,
     val bar: SyncBar,
     val canDownload: Boolean,
-    val downloadsAvailable: Boolean = true,
     /** Flow 2: folders offered later by any device, with the offering device's name. */
     val offers: List<Pair<FolderOffer, String>> = emptyList(),
     val menu: FileRow? = null,
@@ -138,7 +151,7 @@ class FilesViewModel(
             return
         }
         if (!engine.downloadNow(entry.ref)) {
-            local.update { it.copy(message = downloadFailedMessage()) }
+            downloadFailed(entry.ref)
             return
         }
         pendingOpen?.cancel()
@@ -160,9 +173,6 @@ class FilesViewModel(
         pendingOpen = null
     }
 
-    private fun downloadFailedMessage(): FilesMessage =
-        if (engine.status.value.downloadsAvailable) FilesMessage.DownloadUnavailable else FilesMessage.DownloadsNotAvailable
-
     fun showMenu(ref: FileRef) = local.update { it.copy(menu = ref) }
     fun dismissMenu() = local.update { it.copy(menu = null) }
     fun requestRemove(ref: FileRef) = local.update { it.copy(remove = ref) }
@@ -171,7 +181,7 @@ class FilesViewModel(
         local.update { it.copy(menu = null) }
         when (action) {
             MenuAction.DOWNLOAD_NOW ->
-                if (!engine.downloadNow(row.entry.ref)) local.update { it.copy(message = downloadFailedMessage()) }
+                if (!engine.downloadNow(row.entry.ref)) downloadFailed(row.entry.ref)
             MenuAction.OPEN -> openFile(row)
             MenuAction.REMOVE -> requestRemove(row.entry.ref)
             MenuAction.DETAILS -> local.update { it.copy(details = row.entry.ref) }
@@ -188,18 +198,32 @@ class FilesViewModel(
     fun messageShown() = local.update { it.copy(message = null) }
 
     fun sync() {
-        if (settings.preferences.value.syncNetwork != SyncNetwork.OFF) engine.startSync()
+        if (settings.preferences.value.syncNetwork != SyncNetwork.OFF && !engine.startSync()) {
+            local.update { it.copy(message = FilesMessage.SyncNotStarted) }
+        }
     }
 
     fun pause() = engine.pauseSync()
     fun resume() {
-        if (uiState.value.bar.let { it is SyncBar.Running && it.resumeBlock == null }) engine.resumeSync()
+        if (uiState.value.bar.let { it is SyncBar.Running && it.resumeBlock == null } && !engine.resumeSync()) {
+            local.update { it.copy(message = FilesMessage.SyncNotStarted) }
+        }
     }
 
     fun stop() = engine.stopSync()
     fun turnOffOfflineMode() = settings.setOfflineMode(false)
     fun acceptOffer(offer: FolderOffer) = engine.acceptFolder(offer)
     fun ignoreOffer(offer: FolderOffer) = engine.ignoreFolder(offer)
+
+    private fun downloadFailed(ref: FileRef) {
+        val missing = engine.downloadSpaceMissing(ref)
+        val message = when {
+            missing > 0 -> FilesMessage.DownloadNeedsSpace(missing)
+            engine.status.value.canDownload -> FilesMessage.SyncNotStarted
+            else -> FilesMessage.DownloadUnavailable
+        }
+        local.update { it.copy(message = message) }
+    }
 
     private fun build(
         status: EngineStatus,
@@ -225,7 +249,6 @@ class FilesViewModel(
             onDeviceBytes = onDevice.sumOf { it.localBytes },
             bar = syncBar(status, prefs),
             canDownload = status.canDownload,
-            downloadsAvailable = status.downloadsAvailable,
             offers = status.pendingOffers.map { offer ->
                 offer to (status.devices.firstOrNull { it.id == offer.deviceId }?.name ?: offer.deviceId.substringBefore('-'))
             },
@@ -253,8 +276,12 @@ private fun connectionBlock(status: EngineStatus): SyncBlock? = when (status.con
 internal fun syncBar(status: EngineStatus, prefs: Preferences): SyncBar {
     val networkOff = prefs.syncNetwork == SyncNetwork.OFF
     status.sync?.let { run ->
-        val block = connectionBlock(status)
-            ?: SyncBlock.NETWORK_OFF.takeIf { networkOff && run.kind == SyncKind.SYNC }
+        val block = when {
+            status.connection == Connection.Disabled -> SyncBlock.OFFLINE_MODE
+            run.kind != SyncKind.SINGLE_DOWNLOAD && networkOff -> SyncBlock.NETWORK_OFF
+            run.kind != SyncKind.SINGLE_DOWNLOAD && !status.syncNetworkAllowed -> SyncBlock.NETWORK_NOT_ALLOWED
+            else -> null
+        }
         return SyncBar.Running(
             doneBytes = run.doneBytes,
             totalBytes = run.totalBytes,
@@ -262,14 +289,21 @@ internal fun syncBar(status: EngineStatus, prefs: Preferences): SyncBar {
             fileCount = run.fileCount,
             paused = run.paused,
             resumeBlock = if (run.paused) block else null,
+            pauseReason = run.pauseReason,
+            kind = run.kind,
+            starting = run.starting,
+            waitingForDevice = run.waitingForDevice,
+            networkBlock = status.networkBlock,
         )
     }
-    val block = connectionBlock(status) ?: when {
-        !status.downloadsAvailable -> SyncBlock.DOWNLOADS_UNAVAILABLE
+    val block = when {
+        status.connection == Connection.Disabled -> SyncBlock.OFFLINE_MODE
         networkOff -> SyncBlock.NETWORK_OFF
-        status.pendingBytes == 0L -> SyncBlock.NOTHING_TO_DOWNLOAD
-        status.pendingBytes > status.freeBytes -> SyncBlock.NOT_ENOUGH_SPACE
+        !status.syncNetworkAllowed -> SyncBlock.NETWORK_NOT_ALLOWED
+        connectionBlock(status) != null -> connectionBlock(status)
+        !status.hasPendingFiles -> SyncBlock.NOTHING_TO_DOWNLOAD
+        status.spaceRequired > status.freeBytes -> SyncBlock.NOT_ENOUGH_SPACE
         else -> null
     }
-    return SyncBar.Idle(status.pendingBytes, status.freeBytes, block, status.failure)
+    return SyncBar.Idle(status.pendingBytes, status.freeBytes, block, status.failure, status.spaceRequired, status.networkBlock)
 }

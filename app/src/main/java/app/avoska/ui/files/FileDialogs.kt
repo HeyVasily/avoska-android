@@ -36,7 +36,6 @@ import java.time.format.FormatStyle
 fun FileMenuSheet(
     row: FileRow,
     canDownload: Boolean,
-    downloadsAvailable: Boolean,
     onAction: (MenuAction) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -61,7 +60,6 @@ fun FileMenuSheet(
                         title = stringResource(R.string.action_download_now),
                         hint = stringResource(
                             when {
-                                !downloadsAvailable -> R.string.action_downloads_not_available_hint
                                 !canDownload -> R.string.action_download_unavailable_hint
                                 row.entry.state == EntryState.Outdated -> R.string.action_download_new_version_hint
                                 else -> R.string.action_download_now_hint

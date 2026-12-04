@@ -19,8 +19,8 @@ class SizesTest {
 
     @Test
     fun progressUsesTheUnitOfTheTotal() {
-        assertEquals("2.3 of 6.8 GB", formatProgress(2_300_000_000, 6_800_000_000, "of", en))
-        assertEquals("0.5 of 1.2 GB", formatProgress(500_000_000, 1_200_000_000, "of", en))
+        assertEquals("2.3" to "6.8 GB", formatProgress(2_300_000_000, 6_800_000_000, en))
+        assertEquals("0.5" to "1.2 GB", formatProgress(500_000_000, 1_200_000_000, en))
     }
 
     @Test

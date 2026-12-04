@@ -8,6 +8,7 @@ navigation3 = "1.2.1"
 qrcodegen = "1.8.0"
 okhttp = "5.5.1"
 serialization = "1.13.0"
+work = "2.12.0"
 junit = "4.13.2"
 # Test-only. The app uses the kotlinx-coroutines version that AndroidX brings; unit tests run on this one.
 coroutines = "1.11.0"
@@ -28,6 +29,7 @@ androidx-compose-ui = { module = "androidx.compose.ui:ui" }
 androidx-compose-material3 = { module = "androidx.compose.material3:material3" }
 qrcodegen = { module = "io.nayuki:qrcodegen", version.ref = "qrcodegen" }
 okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
+androidx-work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version.ref = "work" }
 # JSON trees only (parseToJsonElement), so no serialization compiler plugin is needed.
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
 junit = { module = "junit:junit", version.ref = "junit" }

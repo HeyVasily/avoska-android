@@ -306,6 +306,9 @@ func (s *downloadScheduler) hasFreePeer(now time.Time) bool {
 // Availability of durable copies is per file. Syncthing also returns
 // block-specific temporary providers, which are excluded here.
 func (s *downloadScheduler) probe(f *scheduledFile, now time.Time, interval time.Duration) error {
+	if err := s.checkIndexedContent(f.info); err != nil {
+		return err
+	}
 	available, err := s.in.BlockAvailability(s.folder, f.info, protocol.BlockInfo{})
 	if err != nil {
 		return err
@@ -320,17 +323,24 @@ func (s *downloadScheduler) probe(f *scheduledFile, now time.Time, interval time
 		}
 	}
 	f.probedAt, f.probeAt = now, s.probeDeadline(now, interval)
-	if len(f.providers) == 0 {
-		current, ok, err := s.in.GlobalFileInfo(s.folder, f.info.Name)
-		if err != nil {
-			return err
-		}
-		if ok && current.IsDeleted() {
-			return fmt.Errorf("indexed file %q was deleted during download", f.info.Name)
-		}
-		if ok && !current.IsInvalid() && (current.Size != f.info.Size || !bytes.Equal(current.BlocksHash, f.info.BlocksHash)) {
-			return fmt.Errorf("indexed content for %q changed during download", f.info.Name)
-		}
+	return nil
+}
+
+var errIndexChanged = errors.New("index changed")
+
+func (s *downloadScheduler) checkIndexedContent(pinned protocol.FileInfo) error {
+	current, ok, err := s.in.GlobalFileInfo(s.folder, pinned.Name)
+	if err != nil {
+		return err
+	}
+	if !ok || current.IsInvalid() {
+		return nil
+	}
+	if current.IsDeleted() {
+		return fmt.Errorf("%w: indexed file %q was deleted during download", errIndexChanged, pinned.Name)
+	}
+	if current.Type != pinned.Type || current.Size != pinned.Size || !bytes.Equal(current.BlocksHash, pinned.BlocksHash) {
+		return fmt.Errorf("%w: indexed content for %q changed during download", errIndexChanged, pinned.Name)
 	}
 	return nil
 }
@@ -452,8 +462,12 @@ func (s *downloadScheduler) open(index int) {
 		}
 		published, err := alreadyPublished(s.ctx, s.root, s.stage, folder, info, syncDirectory)
 		event.err = err
-		if err == nil && !published {
-			event.part, event.err = openPartial(s.ctx, s.stage, folder, info)
+		if err == nil {
+			if published {
+				event.err = s.checkIndexedContent(info)
+			} else {
+				event.part, event.err = openPartial(s.ctx, s.stage, folder, info)
+			}
 		}
 	})
 }
@@ -825,6 +839,10 @@ func (s *downloadScheduler) publish(index int) {
 		s.job.mu.Lock()
 		defer s.job.mu.Unlock()
 		if err := s.ctx.Err(); err != nil {
+			event.err = err
+			return
+		}
+		if err := s.checkIndexedContent(info); err != nil {
 			event.err = err
 			return
 		}

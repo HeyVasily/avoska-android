@@ -1,13 +1,23 @@
 package app.avoska.engine
 
 import app.avoska.syncthing.bridge.Bridge
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.longOrNull
 import java.io.File
 
 /** A running Syncthing: where its REST API listens and who it is. */
 data class SyncthingSession(val apiAddress: String, val apiKey: String, val deviceId: String)
 
 /** Starts and stops Syncthing. Blocking calls; one instance per process. */
-interface SyncthingProcess {
+internal interface SyncthingProcess {
     /** Starts Syncthing with the default network servers. Throws if it cannot start. */
     fun start(home: File): SyncthingSession
 
@@ -17,10 +27,16 @@ interface SyncthingProcess {
     fun isRunning(): Boolean
 
     fun failure(): String
+
+    fun globalFiles(folderId: String, names: List<String>): List<IndexedFile>
+    fun startDownload(folderId: String, names: List<String>, target: File): String
+    fun downloadProgress(id: String): TransferProgress
+    fun cancelDownload(id: String)
+    fun stagedBytes(target: File): Long
 }
 
 /** The real Syncthing, in this process through the gomobile bridge (engine/bridge). */
-object BridgeProcess : SyncthingProcess {
+internal object BridgeProcess : SyncthingProcess {
     override fun start(home: File): SyncthingSession {
         Bridge.start(home.absolutePath, "")
         return SyncthingSession(Bridge.apiAddress(), Bridge.apiKey(), Bridge.deviceID())
@@ -31,4 +47,49 @@ object BridgeProcess : SyncthingProcess {
     override fun isRunning(): Boolean = Bridge.running()
 
     override fun failure(): String = Bridge.failure()
+
+    override fun globalFiles(folderId: String, names: List<String>): List<IndexedFile> =
+        Json.parseToJsonElement(Bridge.globalFiles(folderId, namesJson(names))).jsonArray.map { row ->
+            val item = row.jsonObject
+            val name = item.text("name")
+            val state = when (item.text("state")) {
+                "file" -> IndexState.FILE
+                "deleted" -> IndexState.DELETED
+                "absent" -> IndexState.ABSENT
+                else -> IndexState.OTHER
+            }
+            IndexedFile(name, state, if (state == IndexState.FILE) {
+                FileIdentity(name, item.getValue("size").jsonPrimitive.long, item.text("modTime"), item.text("version"), item.text("blocksHash"))
+            } else null)
+        }
+
+    override fun startDownload(folderId: String, names: List<String>, target: File): String =
+        Bridge.startDownload(folderId, namesJson(names), target.absolutePath)
+
+    override fun downloadProgress(id: String): TransferProgress {
+        val result = Json.parseToJsonElement(Bridge.downloadProgress(id)).jsonObject
+        val files = result.getValue("files").jsonArray.map { row ->
+            val item = row.jsonObject
+            TransferFileProgress(
+                name = item.text("name"),
+                bytesDone = item.number("bytesDone"),
+                bytesTotal = item.number("bytesTotal"),
+                completed = item.getValue("completed").jsonPrimitive.booleanOrNull == true,
+                blocksHash = item.text("blocksHash"),
+                modTime = item.text("modTime"),
+                version = item.text("version"),
+                blocksReused = item.number("blocksReused").toInt(),
+                blocksFetched = item.number("blocksFetched").toInt(),
+            )
+        }
+        return TransferProgress(state = result.text("state"), reason = result.text("reason"), files = files)
+    }
+
+    override fun cancelDownload(id: String) = Bridge.cancelDownload(id)
+
+    override fun stagedBytes(target: File): Long = Bridge.stagedBytes(target.absolutePath).toLong()
+
+    private fun namesJson(names: List<String>) = JsonArray(names.map(::JsonPrimitive)).toString()
+    private fun JsonObject.text(name: String) = this[name]?.jsonPrimitive?.content.orEmpty()
+    private fun JsonObject.number(name: String) = this[name]?.jsonPrimitive?.longOrNull ?: 0L
 }

@@ -585,6 +585,14 @@ type pairOpts struct {
 // then unpaused, so nothing downloads.
 func newPair(t *testing.T, o pairOpts) *pair {
 	t.Helper()
+	p := newPairWithPhonePaused(t, o)
+	p.phone.patchFolder(map[string]any{"paused": false})
+	p.waitIndex()
+	return p
+}
+
+func newPairWithPhonePaused(t *testing.T, o pairOpts) *pair {
+	t.Helper()
 	p := &pair{phone: newNode(t, "phone"), peer: newNode(t, "computer")}
 
 	for name, data := range o.files {
@@ -617,8 +625,6 @@ func newPair(t *testing.T, o pairOpts) *pair {
 		p.phone.startInProcess()
 	}
 	p.phone.setIgnoreAll()
-	p.phone.patchFolder(map[string]any{"paused": false})
-	p.waitIndex()
 	return p
 }
 

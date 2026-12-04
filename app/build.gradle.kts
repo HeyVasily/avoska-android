@@ -72,6 +72,7 @@ dependencies {
     implementation(libs.qrcodegen)
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.okhttp)
+    implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.kotlinx.serialization.json)
     implementation(files(bridgeAar).builtBy(buildBridge))
 

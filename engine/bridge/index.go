@@ -28,6 +28,54 @@ func GlobalTree(folder, prefix string) (result string, err error) {
 	return asJSON(tree)
 }
 
+// GlobalFiles returns one index entry per requested name, in input order.
+// Each lookup reflects the index the phone holds at the time of that lookup.
+func GlobalFiles(folder, namesJSON string) (result string, err error) {
+	defer recoverTo(&err)
+	mu.Lock()
+	defer mu.Unlock()
+	if instance == nil {
+		return "", errStopped
+	}
+	var names []string
+	if err := json.Unmarshal([]byte(namesJSON), &names); err != nil {
+		return "", fmt.Errorf("global file names: %w", err)
+	}
+	if names == nil {
+		return "", errors.New("global file names must be an array")
+	}
+	type entry struct {
+		Name  string `json:"name"`
+		State string `json:"state"`
+		Size  int64  `json:"size"`
+		fileIdentity
+	}
+	entries := make([]entry, 0, len(names))
+	for _, name := range names {
+		fi, ok, err := instance.app.Internals.GlobalFileInfo(folder, name)
+		if err != nil {
+			return "", err
+		}
+		item := entry{Name: name, State: globalFileState(fi, ok)}
+		if ok {
+			item.Size = fi.Size
+			item.fileIdentity = indexedIdentity(fi)
+		}
+		entries = append(entries, item)
+	}
+	return asJSON(entries)
+}
+
+type fileIdentity struct {
+	BlocksHash string    `json:"blocksHash"`
+	ModTime    time.Time `json:"modTime"`
+	Version    string    `json:"version"`
+}
+
+func indexedIdentity(fi protocol.FileInfo) fileIdentity {
+	return fileIdentity{hex.EncodeToString(fi.BlocksHash), fi.ModTime().UTC(), fi.Version.String()}
+}
+
 // FileInfo returns the global regular file's metadata as JSON.
 func FileInfo(folder, name string) (result string, err error) {
 	defer recoverTo(&err)
@@ -59,10 +107,25 @@ func indexedFile(in fileIndex, folder, name string) (protocol.FileInfo, error) {
 	if err != nil {
 		return fi, err
 	}
-	if !ok || fi.IsDeleted() || fi.IsInvalid() || fi.Type != protocol.FileInfoTypeFile {
+	if globalFileState(fi, ok) != "file" {
 		return fi, fmt.Errorf("%q is not an indexed regular file in folder %q", name, folder)
 	}
 	return fi, nil
+}
+
+func globalFileState(fi protocol.FileInfo, ok bool) string {
+	switch {
+	case !ok:
+		return "absent"
+	case fi.IsInvalid():
+		return "other"
+	case fi.IsDeleted():
+		return "deleted"
+	case fi.Type == protocol.FileInfoTypeFile:
+		return "file"
+	default:
+		return "other"
+	}
 }
 
 func asJSON(value any) (string, error) {

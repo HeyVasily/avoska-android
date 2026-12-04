@@ -140,6 +140,9 @@ func (s *schedulerTest) start() {
 		} else {
 			s.err = s.job.downloadWithWriter(ctx, s, "media", s.root, s.files, s.writeAt)
 		}
+		s.job.mu.Lock()
+		s.job.recordDownloadResult(s.err)
+		s.job.mu.Unlock()
 		close(s.done)
 	}()
 }
@@ -769,6 +772,9 @@ func TestSchedulerDiskFullKeepsLastCheckpoint(t *testing.T) {
 		if err := s.finishBy(2 * time.Second); !errors.Is(err, unix.ENOSPC) {
 			t.Fatalf("expected disk full, got %v", err)
 		}
+		if p := s.job.progress; p.State != "failed" || p.Reason != "no-space" {
+			t.Fatalf("disk full progress: %+v", p)
+		}
 		data, err = os.ReadFile(path)
 		if err != nil || json.Unmarshal(data, &after) != nil || !bytes.Equal(before.Bits, after.Bits) ||
 			before.Stamp != after.Stamp || s.progress() != fakeBlockSize {
@@ -829,7 +835,6 @@ func TestSchedulerRejectsConfirmedIndexChanges(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			schedulerFixture(t, []fakeFile{{name: "movie", count: 1}}, func(s *schedulerTest) {
-				s.providers = func(string) []protocol.DeviceID { return nil }
 				s.lookup = func(name string) (protocol.FileInfo, bool) {
 					fi := s.index[name]
 					tc.change(&fi)
@@ -838,6 +843,9 @@ func TestSchedulerRejectsConfirmedIndexChanges(t *testing.T) {
 				s.start()
 				if err := s.finishBy(peerRetryDelay); err == nil || !strings.Contains(err.Error(), tc.want) {
 					t.Fatalf("changed index returned %v, want %q", err, tc.want)
+				}
+				if p := s.job.progress; p.State != "failed" || p.Reason != "index-changed" {
+					t.Fatalf("changed index progress: %+v", p)
 				}
 			})
 		})

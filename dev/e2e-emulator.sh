@@ -2,7 +2,7 @@
 # End-to-end check on an Android emulator: the debug app runs Syncthing in-process,
 # pairs with a computer-side peer (Syncthing from the same pin, run on this host), accepts the
 # peer's folder through the app's UI and lists the peer's files, and nothing is downloaded.
-# Then: the app leaves the screen and Syncthing stops; offline mode keeps it stopped.
+# It also verifies Sync, background completion, Stop and resume, and a network pause.
 # See docs/verification.md.
 #
 # Usage: bash dev/e2e-emulator.sh [--screenshots]
@@ -19,15 +19,18 @@ OUT="$ROOT/.build/e2e"
 PKG=app.avoska
 FOLDER_ID=e2e-media
 FOLDER_LABEL="Test media"
+TRANSFER_JOB_ID=71
+TRANSFER_SCREENSHOTS="$ROOT/.build/screenshots"
 
 # Files on the peer: name and size in bytes. Sizes are decimal so the app shows round values.
 PEER_FILES=(
-  "Big video.mkv:5000000"
+  "Big video.mkv:67108864"
+  "Big resume.mkv:67108864"
   "Notes.pdf:200000"
   "a [b] {c} #d !e.txt:1000"
   "Caf$(printf '\xc3\xa9') menu.txt:10"
   "Series/Episode 01.mkv:2000000"
-  "Series/Episode 02.mkv:3000000"
+  "Series/Episode 02.mkv:16000000"
 )
 
 log() { printf '%s\n' "$*" | tee -a "$OUT/result.txt"; }
@@ -129,6 +132,11 @@ PY
 }
 
 ui_has() { ui_dump && ui has "$1"; }
+ui_text_matches() { ui_dump && ui texts | grep -Eq "$1"; }
+paused_for_wifi() {
+  ui_dump && ui has "Sync paused" && ui texts | grep -Fx 'Sync is set to Wi-Fi only' >/dev/null
+}
+renamed_note_hidden() { ui_dump && ! ui has "Updated notes.pdf"; }
 
 # field_text: the text of the first input field in a fresh dump.
 field_text() {
@@ -248,14 +256,172 @@ screenshot() { # screenshot <name>: light and dark
   sleep 2
 }
 
+
+transfer_screenshot() {
+  mkdir -p "$TRANSFER_SCREENSHOTS"
+  adb exec-out screencap -p >"$TRANSFER_SCREENSHOTS/$1.png"
+}
+
+library_file() {
+  adb shell run-as "$PKG" find files/library -type f -name "'$1'" 2>/dev/null | tr -d '\r' || true
+}
+
+matches_peer_file() {
+  local name=$1 path hash expected
+  path="$(library_file "$name")"
+  [ -n "$path" ] || return 1
+  hash="$(adb shell -T "run-as $PKG cat '$path'" | sha256sum | cut -d ' ' -f1)"
+  expected="$(sha256sum "$PEER_DIR/$name" | cut -d ' ' -f1)"
+  [ "$hash" = "$expected" ]
+}
+
+has_part() {
+  adb shell run-as "$PKG" find files/library -name '*.part' -type f -size +0c | grep -q '\.part'
+}
+
+uidt_running() {
+  adb shell dumpsys jobscheduler "$PKG" >"$OUT/jobscheduler.txt"
+  awk '/Active jobs:/{active=1} /User-initiated jobs:|Pending jobs:|Recently completed jobs:/{active=0}
+       active && /app\.avoska.*SyncJobService/{found=1} END{exit !found}' "$OUT/jobscheduler.txt"
+}
+
+select_and_sync() {
+  wait_for 25 "the previous transfer has left the Sync bar" ui_has "Sync"
+  tap_switch "$1"
+  wait_for 25 "Sync enabled for $1" ui_has "Sync"
+  # The row changes before the engine's refreshed plan and the button can lag by one frame.
+  sleep 1
+  tap "Sync"
+  wait_for 30 "UIDT starts for $1" uidt_running
+}
+
+transfer_cases() {
+  local before count
+  tap "Sync"
+  wait_for 45 "Notes.pdf published" matches_peer_file "Notes.pdf"
+  [ -z "$(library_file 'Big video.mkv')" ] || die "unselected file was downloaded"
+  check "Sync publishes the selected file byte-for-byte, with the unselected file absent"
+
+  select_and_sync "Big video.mkv"
+  wait_for 25 "the running job has staged bytes" has_part
+  transfer_screenshot sync-running
+  adb shell input keyevent KEYCODE_HOME
+  uidt_running || die "UIDT job did not stay running at Home"
+  adb shell cmd statusbar expand-notifications
+  wait_for 20 "running notification" ui_text_matches "^Syncing · [0-9]+%$"
+  transfer_screenshot notification
+  adb shell cmd statusbar collapse
+  wait_for 130 "background download publishes Big video.mkv" matches_peer_file "Big video.mkv"
+  check "UIDT remains active at Home and publishes the file byte-for-byte"
+  adb shell am start -W -n "$PKG/.MainActivity" >/dev/null
+  wait_for 45 "peer reconnects after background completion" peer_connected
+
+  select_and_sync "Big resume.mkv"
+  wait_for 25 "resume fixture stages its first blocks" has_part
+  adb shell input keyevent KEYCODE_HOME
+  adb shell cmd statusbar expand-notifications
+  wait_for 15 "notification Stop action" ui_has "Stop"
+  before="$(stopped_count)"
+  tap "Stop"
+  adb shell cmd statusbar collapse
+  wait_for 25 "Stop closes Syncthing in the background" stopped_since "$before"
+  has_part || die "Stop discarded the partial download"
+  [ -z "$(library_file 'Big resume.mkv')" ] || die "fixture completed before Stop"
+  check "Stop ends UIDT and Syncthing and preserves a partial file"
+
+  count="$(adb logcat -d -s AvoskaEngine:I | grep -Ec 'blocks reused=[1-9][0-9]*' || true)"
+  adb shell am start -W -n "$PKG/.MainActivity" >/dev/null
+  wait_for 45 "peer reconnects for resume" peer_connected
+  wait_for 25 "Sync resumes the pending file" ui_has "Sync"
+  tap "Sync"
+  wait_for 25 "UIDT resumes the pending file" uidt_running
+  adb shell svc wifi disable
+  wait_for 35 "network pause in the app" paused_for_wifi
+  transfer_screenshot sync-paused
+  adb shell cmd statusbar expand-notifications
+  wait_for 20 "network pause in notification" paused_for_wifi
+  transfer_screenshot notification-paused
+  adb shell cmd statusbar collapse
+  adb shell svc wifi enable
+  wait_for 45 "Wi-Fi returns and reconnects to the peer" peer_connected
+  uidt_running && die "UIDT resumed automatically"
+  adb shell cmd statusbar expand-notifications
+  wait_for 20 "notification Resume action" ui_has "Resume"
+  tap "Resume"
+  wait_for 130 "resumed download matches the peer" matches_peer_file "Big resume.mkv"
+  local after
+  after="$(adb logcat -d -s AvoskaEngine:I | grep -Ec 'blocks reused=[1-9][0-9]*' || true)"
+  ((after > count)) || die "resumed download did not report reusing blocks"
+  check "Sync pauses when Wi-Fi is lost, waits for Resume, and completes using staged blocks"
+
+  # Exercise the failure surface with a real system stop without waiting for the inactivity timer.
+  wait_for 35 "peer reconnects before failure fixture" peer_connected
+  wait_for 25 "the resumed transfer has ended" ui_has "Sync"
+  tap_switch "Series"
+  wait_for 20 "Sync available for the failure fixture" ui_has "Sync"
+  sleep 1
+  tap "Sync"
+  wait_for 20 "UIDT starts for failure fixture" uidt_running
+  adb shell cmd jobscheduler timeout -u 0 "$PKG" "$TRANSFER_JOB_ID" >>"$OUT/jobscheduler-timeout.txt"
+  wait_for 30 "failure in Sync bar" ui_has "Sync failed"
+  transfer_screenshot sync-failed
+  adb shell cmd statusbar expand-notifications
+  wait_for 15 "failure notification" ui_has "Sync failed"
+  transfer_screenshot notification-failed
+  adb shell cmd statusbar collapse
+  check "system stop reports a failure in the bar and notification"
+
+  # A completed selection receives updated bytes via WorkManager, then follows a rename.
+  head -c 230000 /dev/urandom >"$PEER_DIR/Notes.pdf"
+  peer POST "/rest/db/scan?folder=$FOLDER_ID" >/dev/null
+  wait_for 90 "WorkManager replaces edited Notes.pdf without Sync" matches_peer_file "Notes.pdf"
+  wait_for 25 "the automatic update has ended" ui_has "Sync"
+  check "a selected file is updated by WorkManager without pressing Sync"
+  local publications
+  publications="$(adb logcat -d -s AvoskaEngine:I | grep -c 'Download published')"
+  mv -- "$PEER_DIR/Notes.pdf" "$PEER_DIR/Updated notes.pdf"
+  peer POST "/rest/db/scan?folder=$FOLDER_ID" >/dev/null
+  wait_for 45 "renamed file is moved locally" matches_peer_file "Updated notes.pdf"
+  [ -z "$(library_file 'Notes.pdf')" ] || die "old published path remains after rename"
+  [ "$(adb logcat -d -s AvoskaEngine:I | grep -c 'Download published')" = "$publications" ] ||
+    die "rename triggered a content download"
+  adb shell run-as "$PKG" cat files/selection.json |
+    json "d['folders']['$FOLDER_ID'].get('Updated notes.pdf', False)" | grep -q True ||
+    die "rename lost selection"
+  check "rename moves the file without fetching and preserves selection"
+
+  mv -- "$PEER_DIR/Updated notes.pdf" "$PEER_DIR/../deleted-notes.pdf"
+  peer POST "/rest/db/scan?folder=$FOLDER_ID" >/dev/null
+  note_tombstone() {
+    phone GET "/rest/db/file?folder=$FOLDER_ID&file=Updated%20notes.pdf" |
+      json "d['global'].get('deleted', False)" | grep -q True
+  }
+  wait_for 45 "phone receives an explicit tombstone" note_tombstone
+  wait_for 45 "tombstoned file disappears from the list" renamed_note_hidden
+  [ -n "$(library_file 'Updated notes.pdf')" ] || die "tombstoned copy removed before the session ended"
+  before="$(stopped_count)"
+  adb shell input keyevent KEYCODE_HOME
+  wait_for 30 "the browsing session stops after the deletion" stopped_since "$before"
+  [ -z "$(library_file 'Updated notes.pdf')" ] || die "tombstoned copy remains after the session ended"
+  check "a tombstoned copy is cleaned up when browsing ends"
+  adb shell am start -W -n "$PKG/.MainActivity" >/dev/null
+  wait_for 45 "peer reconnects after rename and delete" peer_connected
+}
+
 device_main() {
   adb wait-for-device
   until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
+  adb shell input keyevent KEYCODE_WAKEUP
+  adb shell wm dismiss-keyguard
+  for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
+    adb shell settings put global "$scale" 0
+  done
   log "device: $(adb shell getprop ro.build.fingerprint | tr -d '\r')"
   log "device: ABI $(adb shell getprop ro.product.cpu.abi | tr -d '\r'), PAGE_SIZE $(adb shell getconf PAGE_SIZE | tr -d '\r'), kernel $(adb shell uname -r | tr -d '\r')"
   adb uninstall "$PKG" >/dev/null 2>&1 || true
   adb install -t "$APK" >/dev/null
   check "debug APK installed"
+  adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS
   adb shell settings put global sysui_demo_allowed 1
   local demo=(am broadcast -a com.android.systemui.demo -e command)
   adb shell "${demo[@]}" enter >/dev/null
@@ -321,23 +487,24 @@ PY
   local entry name size missing=0
   for entry in "${PEER_FILES[@]}"; do
     name="${entry%:*}"
+    # The transfer cases check the second large file separately.
+    [[ "$name" == "Big resume.mkv" ]] && continue
     [[ "$name" == */* ]] && name="${name%%/*}"
     ui has "$name" || { log "missing on screen: $name"; missing=1; }
   done
   [ "$missing" = 0 ] || { ui texts >"$OUT/files-texts.txt"; die "Files screen does not list every peer entry (see .build/e2e/files-texts.txt)"; }
   ui texts >"$OUT/files-texts.txt"
-  for size in "5 MB" "200 KB" "1 KB" "10 B"; do
+  for size in "67.1 MB" "200 KB" "1 KB" "10 B"; do
     grep -q "^$size" "$OUT/files-texts.txt" || die "size $size not shown"
   done
-  check "Files screen shows the peer's names (incl. special characters) and sizes 5 MB, 200 KB, 1 KB, 10 B, and the Series folder"
-  grep -q 'Downloading is not available in this version yet' "$OUT/files-texts.txt" || die "Sync bar does not say downloads are unavailable"
-  check "Sync is disabled with the reason 'Downloading is not available in this version yet'"
+  check "Files screen shows the peer names and sizes, including special characters"
   if [ "$SCREENSHOTS" = 1 ]; then screenshot files; fi
   tap "Series"
   wait_for 20 "Series folder content" ui_has "Episode 01.mkv"
   ui has "Episode 02.mkv" || die "Episode 02.mkv missing"
   ui texts | grep '^2 MB' >/dev/null || die "Episode 01 size missing"
-  check "subdirectory Series lists Episode 01.mkv (2 MB) and Episode 02.mkv (3 MB)"
+  ui texts | grep '^16 MB' >/dev/null || die "Episode 02 size missing"
+  check "subdirectory Series lists both episodes and their sizes"
   adb shell input keyevent KEYCODE_BACK
   sleep 2
 
@@ -360,16 +527,18 @@ PY
   sleep 5
   status="$(phone GET "/rest/db/status?folder=$FOLDER_ID")"
   json "'globalFiles=%s globalBytes=%s localFiles=%s localBytes=%s needFiles=%s needBytes=%s state=%s' % (d['globalFiles'], d['globalBytes'], d['localFiles'], d['localBytes'], d['needFiles'], d['needBytes'], d['state'])" <<<"$status" | tee -a "$OUT/result.txt" >/dev/null
-  json "d['globalFiles'] == 6 and d['localBytes'] == 0 and d['needBytes'] == 0" <<<"$status" | grep True >/dev/null || die "phone db status: $status"
+  json "d['globalFiles'] == ${#PEER_FILES[@]} and d['localBytes'] == 0 and d['needBytes'] == 0" <<<"$status" | grep True >/dev/null || die "phone db status: $status"
   local files
   files="$(adb shell run-as "$PKG" find files/folders -type f | tr -d '\r')"
   log "files under files/folders: ${files//$'\n'/, }"
   [[ "$files" =~ ^files/folders/$FOLDER_ID-[0-9a-f]{12}/\.stignore$ ]] || die "unexpected files in the app's folder directory"
-  check "nothing downloaded: phone has 6 global files, 0 local bytes, need 0; only .stignore on disk"
+  check "nothing downloaded: phone has ${#PEER_FILES[@]} global files, 0 local bytes, need 0; only .stignore on disk"
   completion="$(peer GET "/rest/db/completion?folder=$FOLDER_ID&device=$PHONE_ID")"
   log "peer's view of the phone: $(json "'completion=%s needItems=%s needBytes=%s' % (d['completion'], d['needItems'], d['needBytes'])" <<<"$completion")"
   json "d['completion'] == 100 and d['needBytes'] == 0" <<<"$completion" | grep True >/dev/null || die "peer completion: $completion"
   check "peer sees the phone at 100% with nothing needed"
+
+  transfer_cases
 
   # 6. Leaving the screen stops Syncthing; coming back starts it again.
   local before t0
@@ -458,8 +627,8 @@ for tool in "$DEVICE_TOOL" curl python3 go; do
   command -v "$tool" >/dev/null || { printf '%s is required\n' "$tool" >&2; exit 1; }
 done
 [ "$SCREENSHOTS" = 0 ] || command -v convert >/dev/null || { printf 'convert (ImageMagick) is required for --screenshots\n' >&2; exit 1; }
-rm -rf "$OUT"
-mkdir -p "$OUT/screens"
+mkdir -p "$OUT/screens" "$OUT/peer"
+: >"$OUT/result.txt"
 start=$(date +%s)
 log "e2e: preparing the app and peer ($DEVICE_TOOL)"
 
@@ -493,8 +662,9 @@ PY
 # The peer: the harness test binary in helper mode, i.e. stock Syncthing from the pinned module,
 # with discovery, relays, NAT, usage and crash reporting off.
 free_port() { python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
-PEER_HOME="$OUT/peer/home"
-PEER_DIR="$OUT/peer/folder"
+PEER_RUN="$(mktemp -d "$OUT/peer/run.XXXXXX")"
+PEER_HOME="$PEER_RUN/home"
+PEER_DIR="$PEER_RUN/folder"
 PEER_GUI="127.0.0.1:$(free_port)"
 PEER_BEP="$HOST_IP:$(free_port)"
 PEER_KEY="$(python3 -I -c 'import secrets; print(secrets.token_hex(16))')"
@@ -516,6 +686,8 @@ cat >"$PEER_HOME/config.xml" <<EOF
         <localAnnounceEnabled>false</localAnnounceEnabled>
         <relaysEnabled>false</relaysEnabled>
         <natEnabled>false</natEnabled>
+        <maxSendKbps>1024</maxSendKbps>
+        <limitBandwidthInLan>true</limitBandwidthInLan>
         <urAccepted>-1</urAccepted>
         <crashReportingEnabled>false</crashReportingEnabled>
         <autoUpgradeIntervalH>0</autoUpgradeIntervalH>
@@ -525,7 +697,7 @@ cat >"$PEER_HOME/config.xml" <<EOF
 EOF
 ENGINE_HELPER_HOME="$PEER_HOME" "$OUT/peer.test" -test.run='^$' >"$OUT/peer.log" 2>&1 &
 peer_pid=$!
-trap 'kill "$peer_pid" 2>/dev/null || true' EXIT
+trap 'kill "$peer_pid" 2>/dev/null || true; wait "$peer_pid" 2>/dev/null || true' EXIT
 wait_for 60 "peer REST API" peer GET /rest/system/ping
 PEER_ID="$(peer GET /rest/system/status | json "d['myID']")"
 peer PATCH "/rest/config/devices/$PEER_ID" '{"name":"Test computer"}' >/dev/null
@@ -533,7 +705,7 @@ peer PUT "/rest/config/folders/$FOLDER_ID" "{\"id\":\"$FOLDER_ID\",\"label\":\"$
 wait_for 60 "peer scanned its folder" peer_scanned
 log "peer: device $PEER_ID, listening on tcp://$PEER_BEP, folder '$FOLDER_LABEL' with ${#PEER_FILES[@]} files"
 
-export APK GOJNI_RANGE PEER_ID PEER_KEY PEER_GUI PEER_BEP OUT SCREENSHOTS
+export APK GOJNI_RANGE PEER_ID PEER_KEY PEER_GUI PEER_BEP PEER_DIR OUT SCREENSHOTS
 if [ "$DEVICE_TOOL" = adb ]; then
   bash "$ROOT/dev/e2e-emulator.sh" --device
 else

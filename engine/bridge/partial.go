@@ -15,6 +15,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/syncthing/syncthing/lib/protocol"
@@ -48,6 +50,40 @@ func openStaging(target *os.Root) (*os.Root, error) {
 		return nil, err
 	}
 	return parent.OpenRoot(base)
+}
+
+// StagedBytes returns the allocated bytes in the target's staging directory
+// as a decimal string. A target with no staging directory has zero bytes.
+func StagedBytes(targetDir string) (result string, err error) {
+	defer recoverTo(&err)
+	mu.Lock()
+	defer mu.Unlock()
+	if instance == nil {
+		return "", errStopped
+	}
+	resolved, err := instance.resolveDownloadTarget(targetDir)
+	if err != nil {
+		return "", err
+	}
+	stage, err := os.OpenFile(stagingDir(resolved), os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "0", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer stage.Close()
+	files, err := stage.Readdir(-1)
+	if err != nil {
+		return "", err
+	}
+	var bytes int64
+	for _, file := range files {
+		if file.Mode().IsRegular() {
+			bytes += int64(file.Sys().(*syscall.Stat_t).Blocks) * 512
+		}
+	}
+	return strconv.FormatInt(bytes, 10), nil
 }
 
 type partStamp struct {
@@ -103,9 +139,9 @@ func openPartial(ctx context.Context, stage *os.Root, folder string, fi protocol
 // Sync every target ancestor below the durable app base, including entries
 // left by an interrupted attempt.
 func mkdirDownloadRoot(base, target string, syncParent func(*os.Root, string) error) error {
-	relative, err := filepath.Rel(base, target)
-	if err != nil || relative == "." || !filepath.IsLocal(relative) {
-		return errors.New("download target must be inside the app-private directory containing the engine home")
+	relative, err := relativeDownloadTarget(base, target)
+	if err != nil {
+		return err
 	}
 	root, err := os.OpenRoot(base)
 	if err != nil {
@@ -113,6 +149,14 @@ func mkdirDownloadRoot(base, target string, syncParent func(*os.Root, string) er
 	}
 	defer root.Close()
 	return mkdirParents(root, relative, syncParent)
+}
+
+func relativeDownloadTarget(base, target string) (string, error) {
+	relative, err := filepath.Rel(base, target)
+	if err != nil || relative == "." || !filepath.IsLocal(relative) {
+		return "", errors.New("download target must be inside the app-private directory containing the engine home")
+	}
+	return relative, nil
 }
 
 func mkdirParents(root *os.Root, dir string, syncParent func(*os.Root, string) error) error {

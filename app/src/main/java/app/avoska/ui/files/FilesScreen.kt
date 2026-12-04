@@ -65,6 +65,9 @@ import app.avoska.engine.Entry
 import app.avoska.engine.EntryState
 import app.avoska.engine.FileKind
 import app.avoska.engine.SyncFailure
+import app.avoska.engine.SyncKind
+import app.avoska.engine.SyncNetworkBlock
+import app.avoska.engine.TransferPause
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AccentOutlinedButton
 import app.avoska.ui.common.AppTopBar
@@ -74,6 +77,8 @@ import app.avoska.ui.common.formatSize
 import app.avoska.ui.common.percent
 import app.avoska.ui.theme.LocalStatusColors
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 @Composable
 fun FilesScreen(
@@ -81,6 +86,7 @@ fun FilesScreen(
     onBack: () -> Unit,
     onOpenFolder: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    notificationDenials: Flow<Unit> = emptyFlow(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -88,10 +94,15 @@ fun FilesScreen(
         when (it) {
             is FilesMessage.Opened -> stringResource(R.string.message_opened, it.name)
             FilesMessage.DownloadUnavailable -> stringResource(R.string.message_download_unavailable)
-            FilesMessage.DownloadsNotAvailable -> stringResource(R.string.message_downloads_not_available)
+            FilesMessage.SyncNotStarted -> stringResource(R.string.message_sync_not_started)
+            is FilesMessage.DownloadNeedsSpace -> stringResource(R.string.block_not_enough_space, formatSize(it.bytes))
         }
     }
     val scope = rememberCoroutineScope()
+    val notificationMessage = stringResource(R.string.message_notifications_off)
+    LaunchedEffect(notificationDenials, notificationMessage) {
+        notificationDenials.collect { snackbar.showSnackbar(notificationMessage) }
+    }
     LaunchedEffect(message) {
         if (message != null) {
             // Cleared at once so it never repeats; shown in a scope the cleared state does not cancel.
@@ -182,7 +193,6 @@ fun FilesScreen(
         FileMenuSheet(
             row = row,
             canDownload = state.canDownload,
-            downloadsAvailable = state.downloadsAvailable,
             onAction = { viewModel.onMenuAction(row, it) },
             onDismiss = viewModel::dismissMenu,
         )
@@ -326,7 +336,7 @@ private fun FileRowItem(row: FileRow, onClick: () -> Unit, onToggle: (Boolean) -
                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp).heightIn(max = 4.dp),
                 )
                 Text(
-                    formatProgress(state.doneBytes, state.totalBytes, stringResource(R.string.of)),
+                    progressSizes(state.doneBytes, state.totalBytes),
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
                     color = MaterialTheme.colorScheme.primary,
@@ -426,15 +436,15 @@ private fun IdleBar(bar: SyncBar.Idle, onSync: () -> Unit) {
                 },
                 fontSize = 16.sp,
             )
-            val hint = when (bar.block) {
-                SyncBlock.NOT_ENOUGH_SPACE ->
-                    stringResource(R.string.block_not_enough_space, formatSize(bar.pendingBytes - bar.freeBytes))
-                SyncBlock.CONNECTING, SyncBlock.NOTHING_TO_DOWNLOAD, null -> when (bar.failure) {
-                    SyncFailure.CONNECTION_LOST -> stringResource(R.string.failure_connection_lost)
-                    SyncFailure.OUT_OF_SPACE -> stringResource(R.string.failure_out_of_space)
-                    null -> stringResource(R.string.free_on_device, formatSize(bar.freeBytes))
-                }
-                else -> blockText(bar.block)
+            val hint = when {
+                bar.block == SyncBlock.NOT_ENOUGH_SPACE ->
+                    stringResource(R.string.block_not_enough_space, formatSize(bar.spaceRequired - bar.freeBytes))
+                bar.failure == SyncFailure.CONNECTION_LOST -> stringResource(R.string.failure_connection_lost)
+                bar.failure == SyncFailure.OUT_OF_SPACE -> stringResource(R.string.failure_out_of_space)
+                bar.failure == SyncFailure.OTHER -> stringResource(R.string.failure_other)
+                bar.block == null || bar.block == SyncBlock.NOTHING_TO_DOWNLOAD ->
+                    stringResource(R.string.free_on_device, formatSize(bar.freeBytes))
+                else -> blockText(bar.block, bar.networkBlock)
             }
             Text(hint, fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -449,35 +459,41 @@ private fun IdleBar(bar: SyncBar.Idle, onSync: () -> Unit) {
 
 @Composable
 private fun RunningBar(bar: SyncBar.Running, onPause: () -> Unit, onResume: () -> Unit, onStop: () -> Unit) {
+    val autoNetworkPause = bar.kind == SyncKind.UPDATE && bar.pauseReason == TransferPause.NETWORK
+    val title = when {
+        bar.starting -> stringResource(R.string.sync_starting)
+        bar.paused && bar.kind == SyncKind.UPDATE && bar.pauseReason != TransferPause.OFFLINE ->
+            stringResource(R.string.update_paused)
+        bar.paused -> stringResource(R.string.sync_paused)
+        bar.kind == SyncKind.UPDATE -> stringResource(R.string.updating_percent, percent(bar.doneBytes, bar.totalBytes))
+        else -> stringResource(R.string.syncing_percent, percent(bar.doneBytes, bar.totalBytes))
+    }
+    val detail = when {
+        bar.starting -> stringResource(R.string.to_download, formatSize(bar.totalBytes))
+        autoNetworkPause -> stringResource(R.string.update_waiting_network)
+        bar.resumeBlock != null -> blockText(bar.resumeBlock, bar.networkBlock)
+        bar.waitingForDevice && !bar.paused -> stringResource(R.string.sync_waiting_for_device)
+        else -> stringResource(
+            R.string.sync_file_progress,
+            progressSizes(bar.doneBytes, bar.totalBytes),
+            bar.fileNumber,
+            bar.fileCount,
+        )
+    }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(
-                if (bar.paused) {
-                    stringResource(R.string.sync_paused)
-                } else {
-                    stringResource(R.string.syncing_percent, percent(bar.doneBytes, bar.totalBytes))
-                },
-                fontSize = 16.sp,
-            )
-            Text(
-                bar.resumeBlock?.let { blockText(it) } ?: stringResource(
-                    R.string.sync_file_progress,
-                    formatProgress(bar.doneBytes, bar.totalBytes, stringResource(R.string.of)),
-                    bar.fileNumber,
-                    bar.fileCount,
-                ),
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Text(title, fontSize = 16.sp)
+            Text(detail, fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        AccentOutlinedButton(
-            onClick = if (bar.paused) onResume else onPause,
-            enabled = bar.resumeBlock == null,
-            modifier = Modifier.heightIn(min = 48.dp),
-            contentPadding = PaddingValues(horizontal = 18.dp),
-        ) { Text(stringResource(if (bar.paused) R.string.resume else R.string.pause), fontSize = 15.sp) }
-        Spacer(Modifier.width(8.dp))
+        if (!bar.starting && !autoNetworkPause) {
+            AccentOutlinedButton(
+                onClick = if (bar.paused) onResume else onPause,
+                enabled = bar.resumeBlock == null,
+                modifier = Modifier.heightIn(min = 48.dp),
+                contentPadding = PaddingValues(horizontal = 18.dp),
+            ) { Text(stringResource(if (bar.paused) R.string.resume else R.string.pause), fontSize = 15.sp) }
+            Spacer(Modifier.width(8.dp))
+        }
         AccentOutlinedButton(
             onClick = onStop,
             modifier = Modifier.heightIn(min = 48.dp),
@@ -498,12 +514,25 @@ internal fun sizeText(entry: Entry): String = when (val label = sizeLabel(entry)
 }
 
 @Composable
-private fun blockText(block: SyncBlock): String = when (block) {
+private fun progressSizes(doneBytes: Long, totalBytes: Long): String {
+    val (done, total) = formatProgress(doneBytes, totalBytes)
+    return stringResource(R.string.progress_sizes, done, total)
+}
+
+@Composable
+private fun blockText(block: SyncBlock, network: SyncNetworkBlock?): String = when (block) {
     SyncBlock.OFFLINE_MODE -> stringResource(R.string.block_offline_mode)
     SyncBlock.NO_DEVICE -> stringResource(R.string.block_no_device)
     SyncBlock.ENGINE_FAILED -> stringResource(R.string.status_engine_failed)
-    SyncBlock.DOWNLOADS_UNAVAILABLE -> stringResource(R.string.block_downloads_unavailable)
     SyncBlock.NETWORK_OFF -> stringResource(R.string.block_network_off)
+    SyncBlock.NETWORK_NOT_ALLOWED -> stringResource(
+        when (network) {
+            SyncNetworkBlock.OFF -> R.string.block_network_off
+            SyncNetworkBlock.WIFI_ONLY -> R.string.block_network_wifi_only
+            SyncNetworkBlock.ROAMING -> R.string.block_network_roaming
+            SyncNetworkBlock.NO_NETWORK, null -> R.string.block_no_network
+        },
+    )
     SyncBlock.CONNECTING -> stringResource(R.string.status_connecting)
     SyncBlock.NOTHING_TO_DOWNLOAD -> stringResource(R.string.nothing_to_download)
     SyncBlock.NOT_ENOUGH_SPACE -> stringResource(R.string.block_not_enough_space_short)

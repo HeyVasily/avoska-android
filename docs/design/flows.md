@@ -18,7 +18,8 @@ The app follows the Syncthing model. It can be connected to any number of device
 
 ## When Syncthing runs
 
-- App visible: Syncthing runs, connects and refreshes the file list on any network. Refreshing the list never downloads anything.
+- App visible: Syncthing runs, connects and refreshes the file list on any network. A refresh can queue updates in WorkManager.
+- A running transfer job also keeps Syncthing running. On an orderly session stop, after a job or an app visit, the app reconciles once more and removes unmatched tombstoned copies.
 - Downloads run only in a background job: Sync (flow 5), automatic updates (flow 5a) and Download now (flow 6). Sync and automatic updates run only on the networks the sync network setting (flow 9) allows.
 - Offline mode on: Syncthing does not run and the app uses no network.
 - Global discovery and relays are on, as in stock Syncthing, with no setting.
@@ -66,26 +67,26 @@ A folder offered later by any device appears as a banner on Files with an accept
 
 ### 5. Sync
 
-Sync downloads everything selected. It is allowed only on the networks chosen in the sync network setting. On any other network, or with the setting off, the Sync button is disabled and the bar says why.
+Sync uses a user-initiated data transfer (UIDT) job and downloads everything selected. The job has no app-imposed 10-minute limit. Sync is allowed only on the networks chosen in the sync network setting. On any other network, or with the setting off, the Sync button is disabled and the bar says why.
 
 1. The user presses Sync. On first use the app asks for the notification permission. If it is refused, sync still runs, and the app explains that progress is visible only in the app.
-2. If the pending download exceeds free space, sync does not start and the app says how much is missing.
+2. If the pending download exceeds free space after counting staged bytes, sync does not start and the app says how much is missing.
 3. The bottom bar becomes a progress bar with downloaded and total size, plus Pause and Stop. Rows show per-file progress.
 4. The user may leave the app. Sync continues.
 5. On completion the bar returns to idle. The notification shows "Sync finished" for about 3 seconds and then disappears.
 
-If the network changes to one the setting does not allow, the sync pauses and the notification says why.
+If the network changes to one the setting does not allow, Sync pauses. The bar and notification show the applicable network reason. Sync continues only after the user presses Resume on an allowed network.
 
 Files that changed on other devices and are selected on the phone are downloaded again in the same sync.
 
-Files deleted on other devices are deleted on the phone as well, local copy included.
+An explicit deletion from another device hides the local copy. If a new name has the same hash and size during the session, the app moves the copy and keeps it selected if its old path was selected. Unmatched copies are removed when Syncthing stops.
 
 ### 5a. Automatic updates
 
 Selected content that changes on other devices downloads without pressing Sync: new versions of files on the device, and new files in selected folders.
 
-1. When the app refreshes the list and finds such changes, it starts a background download for them, on the networks the sync network setting allows. On another network it waits until an allowed one is available.
-2. The download continues after the app is closed, then ends. Progress shows in the bar while the app is open, and in the notification as in flow 7.
+1. When the app refreshes the list and finds such changes, it queues WorkManager work. It waits for a network the sync setting allows and for battery and storage to be above their low thresholds.
+2. The download continues after the app is closed. WorkManager can resume it across runs of about 10 minutes and after a network interruption. A paused update can say “Waiting for an allowed network”. Progress appears in the bar while the app is open and in the notification.
 3. Files newly selected by the user are not part of it: they wait for Sync or Download now.
 
 Checking for changes without opening the app comes after the first release.
@@ -94,7 +95,7 @@ Checking for changes without opening the app comes after the first release.
 
 - Download on a file selects it and downloads it at once, on any network and with any sync network setting.
 - Tapping a file that is not on the device does the same and opens the file when the download finishes, if the app is still on screen.
-- The download runs like a sync: same progress bar, notification, Pause and Stop, and it continues after the app is minimized.
+- Download now also uses a UIDT job: same progress bar, notification, Pause and Stop, and it continues after the app is minimized.
 - Nothing else that is selected is downloaded.
 
 ### 7. Notification
@@ -102,13 +103,13 @@ Checking for changes without opening the app comes after the first release.
 | State | Content | Actions |
 |---|---|---|
 | Running | Progress bar, downloaded and total size | Pause, Stop |
-| Paused | "Sync paused", downloaded and total size | Resume (opens the app and continues), Stop |
+| Paused | “Sync paused” or “Paused: waiting for an allowed network”, with progress | Resume for a user-started transfer, Stop |
 | Finished | "Sync finished", number of files. Disappears after about 3 seconds | None |
-| Failed | Reason: connection lost, out of space | Tap opens the app |
+| Failed | Connection lost, out of space, or “Sync failed” | Tap opens the app |
 
 Tapping the notification opens Files. Stop removes the notification. Pause and Stop keep partial downloads.
 
-If every device disconnects during a sync, the job waits for it to return until the system ends the job. Then the notification shows the failure.
+If every device stays disconnected for five minutes, the transfer stops and the notification reports connection lost. WorkManager retries automatic updates later.
 
 ### 8. Opening a file
 
@@ -122,7 +123,7 @@ If every device disconnects during a sync, the job waits for it to return until 
 - Devices: list with name and connection state, an action to add a device, and an action to remove one.
 - Folders: list with the devices each is shared with, and an action to remove a folder. Removing it asks to confirm deleting its downloaded files.
 - This phone's device ID: QR code and text.
-- Sync network: off; Wi-Fi (default); Wi-Fi and mobile data except roaming; any network. It applies to Sync and automatic updates. Off means there is no Sync and no automatic updates, only single-file downloads. Periodic background sync, when it is added after the first release, will obey the same setting.
+- Sync network: off; Wi-Fi (default, any unmetered network); Wi-Fi and mobile data except roaming; any network. It applies to Sync and automatic updates. Off means there is no Sync and no automatic updates, only single-file downloads. Periodic background sync, when it is added after the first release, will obey the same setting.
 - Offline mode: a toggle. When on, the app uses no network.
 - Storage: space used by downloaded files, free space.
 - About: version, open-source licences.

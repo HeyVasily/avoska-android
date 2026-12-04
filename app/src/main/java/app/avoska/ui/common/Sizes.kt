@@ -12,10 +12,10 @@ fun formatSize(bytes: Long, locale: Locale = Locale.getDefault()): String {
     return "${formatNumber(bytes, unit, locale)} ${UNITS[unit]}"
 }
 
-/** "2.3 of 6.8 GB": both values in the unit of [total]. */
-fun formatProgress(done: Long, total: Long, ofWord: String, locale: Locale = Locale.getDefault()): String {
+/** Both values in the unit of [total], with the unit included in the second part. */
+fun formatProgress(done: Long, total: Long, locale: Locale = Locale.getDefault()): Pair<String, String> {
     val unit = unitIndex(total)
-    return "${formatNumber(done, unit, locale)} $ofWord ${formatNumber(total, unit, locale)} ${UNITS[unit]}"
+    return formatNumber(done, unit, locale) to "${formatNumber(total, unit, locale)} ${UNITS[unit]}"
 }
 
 /** Nearest whole percent, never 100 until [done] reaches [total]. */
