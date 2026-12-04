@@ -39,7 +39,7 @@ All decided on 2026-11-02.
 - **Job types (2026-12-04):** Sync and Download now run as user-initiated data transfer (UIDT) jobs. Automatic update downloads run as WorkManager work with a network constraint from the sync network setting, never as UIDT.
 - **Pause and stop behaviour (2026-12-04):** both end the job and stop Syncthing, so a paused sync uses no battery. Pause keeps a notification with a resume action, and resuming opens the app, because scheduling a UIDT job generally requires the app to be visible. Stop removes the notification. Partial downloads are kept, and a resumed download fetches only the blocks that are missing or fail verification. The prototype verifies this.
 - **Deletes on other devices (2026-12-04):** a file deleted on another device is deleted on the phone too: its local copy and its entry in the app's list of downloaded files are removed automatically, as in other folder sync apps.
-- **ARM64 testing (2026-12-04):** if a GitHub ARM64 runner can run the Android emulator, an optional periodic CI job tests the app on ARM64; otherwise ARM64 testing is not planned.
+- **ARM64 testing (2026-12-04):** ARM64 testing is not planned. GitHub's hosted `ubuntu-24.04-arm` runner lacked `/dev/kvm`, which prevented hardware-accelerated boots of the API 34 and API 36 ARM64 images. [Runner probe](https://github.com/HeyVasily/avoska-android/actions/runs/47333361821).
 
 ## Proposed, not yet confirmed
 
