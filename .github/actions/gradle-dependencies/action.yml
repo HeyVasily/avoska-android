@@ -19,8 +19,9 @@ runs:
           ~/.gradle/caches/modules-2/files-2.1
           ~/.gradle/caches/modules-2/metadata-*
           ~/.gradle/wrapper/dists
-        key: avoska-gradle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.gradle*', '**/gradle.properties', '**/gradle.lockfile', 'gradle/**', 'dev/check-android.sh') }}
-        restore-keys: avoska-gradle-v1-${{ runner.os }}-${{ runner.arch }}-
+        # A cached unpacked distribution is reused without checking a changed checksum.
+        key: avoska-gradle-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('**/*.gradle*', '**/gradle.properties', '**/gradle.lockfile', 'gradle/**', 'dev/check-android.sh') }}
+        restore-keys: avoska-gradle-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}-
     - name: Configure Gradle dependency resolution
       shell: bash
       env:
