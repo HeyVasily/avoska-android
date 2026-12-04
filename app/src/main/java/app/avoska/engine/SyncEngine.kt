@@ -19,7 +19,7 @@ interface SyncEngine {
     /** Every file with a local copy in the folder, across subfolders. */
     fun onDevice(folderId: String): Flow<List<Entry>>
 
-    /** Selects or deselects a file, or everything under a folder. Deselecting deletes local copies. */
+    /** Selects or deselects a file, or everything under a folder. */
     fun setKeep(ref: FileRef, keep: Boolean)
 
     /**
@@ -28,8 +28,9 @@ interface SyncEngine {
      * Returns false when it cannot: offline, connecting, no device connected, or nothing to download.
      */
     fun downloadNow(ref: FileRef): Boolean
+    fun downloadSpaceMissing(ref: FileRef): Long = 0
 
-    // Sync lifecycle. A user-initiated data transfer job will own these once it exists.
+    // User-initiated transfer lifecycle.
     fun startSync(): Boolean
     fun pauseSync()
 
@@ -108,7 +109,8 @@ sealed interface Connection {
     data class Failed(val reason: String) : Connection
 }
 
-enum class SyncKind { SYNC, SINGLE_DOWNLOAD }
+enum class SyncKind { SYNC, SINGLE_DOWNLOAD, UPDATE }
+enum class SyncNetworkBlock { OFF, WIFI_ONLY, ROAMING, NO_NETWORK }
 
 data class SyncStatus(
     val kind: SyncKind,
@@ -117,10 +119,13 @@ data class SyncStatus(
     val fileNumber: Int,
     val fileCount: Int,
     val paused: Boolean,
+    val pauseReason: TransferPause? = null,
+    val starting: Boolean = false,
+    val waitingForDevice: Boolean = false,
 )
 
 /** Flow 7: why the last sync ended without finishing. */
-enum class SyncFailure { CONNECTION_LOST, OUT_OF_SPACE }
+enum class SyncFailure { CONNECTION_LOST, OUT_OF_SPACE, OTHER }
 
 data class EngineStatus(
     val thisDeviceId: String,
@@ -136,8 +141,10 @@ data class EngineStatus(
     /** Bytes of local copies, current or outdated, in all folders. */
     val onDeviceBytes: Long,
     val freeBytes: Long,
-    /** False while this build cannot download at all: the real engine before download jobs exist. */
-    val downloadsAvailable: Boolean = true,
+    val syncNetworkAllowed: Boolean = true,
+    val spaceRequired: Long = pendingBytes,
+    val hasPendingFiles: Boolean = pendingBytes > 0,
+    val networkBlock: SyncNetworkBlock? = null,
 ) {
-    val canDownload: Boolean get() = downloadsAvailable && connection is Connection.Online
+    val canDownload: Boolean get() = connection is Connection.Online
 }

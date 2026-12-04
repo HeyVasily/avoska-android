@@ -4,11 +4,14 @@ package app.avoska.engine
  * One folder as the screens see it: Syncthing's global tree, the user's selection rules and the
  * local copies, combined into rows. Pure, so it runs in JVM tests.
  */
-class FolderView(
+internal class FolderView(
     private val folderId: String,
     tree: List<RemoteEntry>,
     private val rules: Map<String, Boolean>,
     private val local: Map<String, LocalCopy>,
+    private val held: Map<String, FileIdentity> = emptyMap(),
+    private val queued: Set<String> = emptySet(),
+    private val progress: Map<String, TransferFileProgress> = emptyMap(),
 ) {
     private val files = tree.filter { !it.isDirectory }
     private val directories = tree.filter { it.isDirectory }
@@ -20,24 +23,37 @@ class FolderView(
             directories.filter { direct(it.path) }.map(::folderEntry)
     }
 
-    fun onDevice(): List<Entry> = files.filter { localOf(it) != LocalCopy.NONE }.map(::fileEntry)
+    fun onDevice(): List<Entry> {
+        val listed = files.filter { localOf(it) != LocalCopy.NONE }
+        val paths = listed.mapTo(hashSetOf()) { it.path }
+        val heldOnly = held.values.filter { it.name !in paths && local[it.name] in setOf(LocalCopy.CURRENT, LocalCopy.OUTDATED) }
+            .map { RemoteEntry(it.name, false, it.size, it.modifiedMillis) }
+        return (listed + heldOnly).map(::fileEntry)
+    }
 
     /** Bytes of selected files without a current local copy. */
     val pendingBytes: Long get() = files.filter { isKept(it.path) && localOf(it) != LocalCopy.CURRENT }.sumOf { it.sizeBytes }
 
-    val onDeviceBytes: Long get() = files.filter { localOf(it) != LocalCopy.NONE }.sumOf { it.sizeBytes }
+    val onDeviceBytes: Long get() = if (held.isEmpty()) files.sumOf(::localBytes)
+        else held.values.filter { local[it.name] == LocalCopy.CURRENT || local[it.name] == LocalCopy.OUTDATED }.sumOf { it.size }
 
     private fun isKept(path: String) = SelectionStore.isKept(rules, path)
 
     private fun localOf(f: RemoteEntry) = local[f.path] ?: LocalCopy.NONE
 
-    private fun fileState(f: RemoteEntry): EntryState = when {
-        !isKept(f.path) -> EntryState.NotSelected
-        localOf(f) == LocalCopy.CURRENT -> EntryState.OnDevice
-        localOf(f) == LocalCopy.OUTDATED -> EntryState.Outdated
-        // Nothing downloads in this version, so a selected file is never queued.
-        else -> EntryState.Waiting(queued = false)
+    private fun fileState(f: RemoteEntry): EntryState {
+        val download = progress[f.path]
+        return when {
+            download != null && !download.completed -> EntryState.Downloading(download.bytesDone, download.bytesTotal)
+            localOf(f) == LocalCopy.CURRENT -> EntryState.OnDevice
+            localOf(f) == LocalCopy.OUTDATED -> EntryState.Outdated
+            !isKept(f.path) -> EntryState.NotSelected
+            else -> EntryState.Waiting(queued = f.path in queued)
+        }
     }
+
+    private fun localBytes(f: RemoteEntry) =
+        if (localOf(f) != LocalCopy.NONE) held[f.path]?.size ?: f.sizeBytes else 0L
 
     private fun fileEntry(f: RemoteEntry) = Entry(
         ref = FileRef(folderId, f.path),
@@ -46,7 +62,7 @@ class FolderView(
         modifiedMillis = f.modifiedMillis,
         keep = isKept(f.path),
         state = fileState(f),
-        localBytes = if (localOf(f) != LocalCopy.NONE) f.sizeBytes else 0L,
+        localBytes = localBytes(f),
     )
 
     private fun folderEntry(d: RemoteEntry): Entry {
@@ -57,7 +73,11 @@ class FolderView(
             content.isEmpty() -> if (isKept(d.path)) EntryState.Waiting(queued = false) else EntryState.NotSelected
             kept.isEmpty() -> EntryState.NotSelected
             kept.size < content.size -> EntryState.SomeSelected
-            states.any { it is EntryState.Waiting } -> EntryState.Waiting(queued = false)
+            states.any { it is EntryState.Downloading } -> {
+                val downloading = states.filterIsInstance<EntryState.Downloading>()
+                EntryState.Downloading(downloading.sumOf { it.doneBytes }, downloading.sumOf { it.totalBytes })
+            }
+            states.any { it is EntryState.Waiting } -> EntryState.Waiting(queued = states.any { it == EntryState.Waiting(true) })
             states.any { it == EntryState.Outdated } -> EntryState.Outdated
             else -> EntryState.OnDevice
         }
@@ -68,7 +88,7 @@ class FolderView(
             modifiedMillis = content.maxOfOrNull { it.modifiedMillis } ?: d.modifiedMillis,
             keep = if (content.isEmpty()) isKept(d.path) else kept.size == content.size,
             state = state,
-            localBytes = content.filter { localOf(it) != LocalCopy.NONE }.sumOf { it.sizeBytes },
+            localBytes = content.sumOf(::localBytes),
         )
     }
 

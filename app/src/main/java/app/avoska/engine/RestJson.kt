@@ -97,20 +97,6 @@ fun parseTree(json: JsonElement): List<RemoteEntry> {
     return out
 }
 
-/** GET /rest/db/file: whether the local copy is the global version. */
-fun parseLocalCopy(json: JsonElement): LocalCopy {
-    val root = json.jsonObject
-    val local = root.obj("local") ?: return LocalCopy.NONE
-    val global = root.obj("global") ?: return LocalCopy.NONE
-    fun JsonObject.flag(key: String) = (this[key] as? JsonPrimitive)?.booleanOrNull == true
-    if (local.str("name").isEmpty() || local.flag("deleted") || local.flag("ignored") || local.flag("invalid")) {
-        return LocalCopy.NONE
-    }
-    val same = local["version"] == global["version"] && local.long("size") == global.long("size") &&
-        local["blocksHash"] == global["blocksHash"]
-    return if (same) LocalCopy.CURRENT else LocalCopy.OUTDATED
-}
-
 private fun JsonObject.long(key: String): Long = (this[key] as? JsonPrimitive)?.longOrNull ?: 0L
 
 private fun parseTime(text: String): Long = runCatching { Instant.parse(text).toEpochMilli() }.getOrDefault(0L)

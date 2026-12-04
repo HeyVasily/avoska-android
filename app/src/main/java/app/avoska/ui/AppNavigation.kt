@@ -109,6 +109,7 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
                         onBack = { pop() },
                         onOpenFolder = { push(Screen.Files(key.folderId, it)) },
                         onOpenSettings = { push(Screen.Settings) },
+                        notificationDenials = container.notificationDenials,
                     )
                     Screen.Settings -> SettingsScreen(
                         viewModel = viewModel { SettingsViewModel(engine, settings) },

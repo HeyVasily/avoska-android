@@ -17,6 +17,7 @@ import (
 
 	"github.com/syncthing/syncthing/lib/model"
 	"github.com/syncthing/syncthing/lib/protocol"
+	"golang.org/x/sys/unix"
 )
 
 type blockSource interface {
@@ -26,6 +27,7 @@ type blockSource interface {
 }
 
 type fileProgress struct {
+	fileIdentity
 	Name          string `json:"name"`
 	BytesDone     int64  `json:"bytesDone"`
 	BytesTotal    int64  `json:"bytesTotal"`
@@ -37,6 +39,7 @@ type fileProgress struct {
 type downloadProgress struct {
 	State      string         `json:"state"`
 	Error      string         `json:"error,omitempty"`
+	Reason     string         `json:"reason"`
 	BytesDone  int64          `json:"bytesDone"`
 	BytesTotal int64          `json:"bytesTotal"`
 	Files      []fileProgress `json:"files"`
@@ -79,6 +82,10 @@ func StartDownload(folder, namesJSON, targetDir string) (id string, err error) {
 	if len(names) == 0 {
 		return "", errors.New("empty download list")
 	}
+	target, err := r.resolveDownloadTarget(targetDir)
+	if err != nil {
+		return "", err
+	}
 
 	in := r.app.Internals
 	files := make([]protocol.FileInfo, 0, len(names))
@@ -101,7 +108,10 @@ func StartDownload(folder, namesJSON, targetDir string) (id string, err error) {
 		paths[fi.Name] = true
 	}
 
-	root, err := r.openDownloadRoot(targetDir)
+	if err := mkdirDownloadRoot(filepath.Dir(r.homeDir), target, syncDirectory); err != nil {
+		return "", err
+	}
+	root, err := os.OpenRoot(target)
 	if err != nil {
 		return "", err
 	}
@@ -111,7 +121,7 @@ func StartDownload(folder, namesJSON, targetDir string) (id string, err error) {
 		progress: downloadProgress{State: "running", Files: make([]fileProgress, len(files))},
 	}
 	for i, fi := range files {
-		job.progress.Files[i] = fileProgress{Name: fi.Name, BytesTotal: fi.Size}
+		job.progress.Files[i] = fileProgress{Name: fi.Name, BytesTotal: fi.Size, fileIdentity: indexedIdentity(fi)}
 		job.progress.BytesTotal += fi.Size
 	}
 	r.job = job
@@ -119,31 +129,31 @@ func StartDownload(folder, namesJSON, targetDir string) (id string, err error) {
 	return job.id, nil
 }
 
-func (r *running) openDownloadRoot(target string) (*os.Root, error) {
+func (r *running) resolveDownloadTarget(target string) (string, error) {
 	if !filepath.IsAbs(target) {
-		return nil, errors.New("download target must be an absolute path")
+		return "", errors.New("download target must be an absolute path")
 	}
 	resolved, err := canonicalPath(filepath.Clean(target))
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	stage := stagingDir(resolved)
 	for _, cfg := range r.cfg.FolderList() {
 		folder, err := canonicalPath(cfg.Filesystem().URI())
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		if overlap(resolved, folder) || overlap(stage, folder) {
-			return nil, fmt.Errorf("download target overlaps Syncthing folder %q", cfg.ID)
+			return "", fmt.Errorf("download target overlaps Syncthing folder %q", cfg.ID)
 		}
 	}
 	if overlap(resolved, r.homeDir) || overlap(stage, r.homeDir) {
-		return nil, errors.New("download target overlaps the engine home")
+		return "", errors.New("download target overlaps the engine home")
 	}
-	if err := mkdirDownloadRoot(filepath.Dir(r.homeDir), resolved, syncDirectory); err != nil {
-		return nil, err
+	if _, err := relativeDownloadTarget(filepath.Dir(r.homeDir), resolved); err != nil {
+		return "", err
 	}
-	return os.OpenRoot(resolved)
+	return resolved, nil
 }
 
 // Resolve existing ancestors before the target directory itself is created.
@@ -227,6 +237,10 @@ func (j *downloadJob) run(ctx context.Context, in blockSource, folder string, ro
 	defer j.mu.Unlock()
 	defer close(j.done)
 	j.cancel()
+	j.recordDownloadResult(err)
+}
+
+func (j *downloadJob) recordDownloadResult(err error) {
 	switch {
 	case err == nil:
 		j.progress.State = "completed"
@@ -235,6 +249,12 @@ func (j *downloadJob) run(ctx context.Context, in blockSource, folder string, ro
 	default:
 		j.progress.State = "failed"
 		j.progress.Error = err.Error()
+		switch {
+		case errors.Is(err, errIndexChanged):
+			j.progress.Reason = "index-changed"
+		case errors.Is(err, unix.ENOSPC), errors.Is(err, unix.EDQUOT):
+			j.progress.Reason = "no-space"
+		}
 	}
 }
 

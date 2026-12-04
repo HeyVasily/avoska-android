@@ -4,78 +4,112 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.io.File
 
 /**
- * What the user chose to keep on the device, per folder: the selection intent. It is the app's
- * own record, separate from Syncthing's ignore file (build-strategy.md), and survives restarts.
- *
- * Each folder holds rules from a path to keep or not keep. A path's choice is that of its nearest
- * rule, itself or an ancestor; with no rule it is not kept. So keeping a folder also keeps files
- * added to it later, and a file inside can still be left out.
+ * What the user chose to keep on the device, per folder. A path gets the choice of its
+ * nearest rule, itself or an ancestor. Newly selected roots wait for a user-started transfer.
  */
 class SelectionStore(private val file: File) {
-    private val lock = Any()
-    private val mutable = MutableStateFlow(load())
+    data class FolderSelection(val rules: Map<String, Boolean>, val manualRoots: Set<String>)
 
-    /** Folder ID to rules. */
-    val rules: StateFlow<Map<String, Map<String, Boolean>>> = mutable.asStateFlow()
+    private data class Selection(
+        val rules: Map<String, Map<String, Boolean>> = emptyMap(),
+        val manual: Map<String, Set<String>> = emptyMap(),
+    )
+
+    private val lock = Any()
+    private var current = load()
+    private val mutableRules = MutableStateFlow(current.rules)
+    private val mutableManual = MutableStateFlow(current.manual)
+
+    val rules: StateFlow<Map<String, Map<String, Boolean>>> = mutableRules.asStateFlow()
+    val manualRoots: StateFlow<Map<String, Set<String>>> = mutableManual.asStateFlow()
+
+    fun snapshot(folderId: String): FolderSelection = synchronized(lock) {
+        FolderSelection(current.rules[folderId].orEmpty(), current.manual[folderId].orEmpty())
+    }
 
     fun set(folderId: String, path: String, keep: Boolean) = synchronized(lock) {
-        val all = mutable.value
-        val folder = all[folderId].orEmpty()
-        val next = folder.filterKeys { !it.isAtOrUnder(path) }
-            .let { rest -> if (isKept(rest, path.parentPath()) == keep && path.isNotEmpty()) rest else rest + (path to keep) }
+        val folder = current.rules[folderId].orEmpty()
+        val outside = folder.filterKeys { !it.isAtOrUnder(path) }
+        val next = if (path.isNotEmpty() && isKept(outside, path.parentPath()) == keep) outside else outside + (path to keep)
         if (next != folder) {
-            val updated = if (next.isEmpty()) all - folderId else all + (folderId to next)
-            trySave(updated)
-            mutable.value = updated
+            val roots = current.manual[folderId].orEmpty().filterNot { it.isAtOrUnder(path) }.toSet()
+            update(Selection(
+                rules = if (next.isEmpty()) current.rules - folderId else current.rules + (folderId to next),
+                manual = replaceRoots(folderId, if (keep) roots + path else roots),
+            ))
+        }
+    }
+
+    fun markSynced(folderId: String, roots: Set<String>) = synchronized(lock) {
+        val existing = current.manual[folderId].orEmpty()
+        if (roots.any { it in existing }) update(current.copy(manual = replaceRoots(folderId, existing - roots)))
+    }
+
+    /** Persist the new keep rule before the move journal can be removed. */
+    fun followMove(folderId: String, newPath: String, fromPath: String? = null) = synchronized(lock) {
+        val folder = current.rules[folderId].orEmpty()
+        if (fromPath != null && !isKept(folder, fromPath)) return@synchronized
+        if (!isKept(folder, newPath)) {
+            update(current.copy(rules = current.rules + (folderId to (folder + (newPath to true)))), strict = true)
+        } else if (needsSave) {
+            // A prior UI write may have updated only memory.
+            update(current, strict = true)
         }
     }
 
     fun removeFolder(folderId: String) = synchronized(lock) {
-        val all = mutable.value
-        if (folderId in all) {
-            trySave(all - folderId)
-            mutable.value = all - folderId
+        if (folderId in current.rules || folderId in current.manual) {
+            update(Selection(current.rules - folderId, current.manual - folderId))
         }
     }
 
-    private fun load(): Map<String, Map<String, Boolean>> = runCatching {
-        if (!file.exists()) return emptyMap()
+    private fun replaceRoots(folderId: String, roots: Set<String>): Map<String, Set<String>> =
+        if (roots.isEmpty()) current.manual - folderId else current.manual + (folderId to roots)
+
+    private fun load(): Selection = runCatching {
+        if (!file.exists()) return Selection()
         val root = Json.parseToJsonElement(file.readText()).jsonObject
-        root["folders"]?.jsonObject.orEmpty().mapValues { (_, rules) ->
+        val version = (root["version"] as? JsonPrimitive)?.intOrNull
+        require(version == 1 || version == 2)
+        val rules = root["folders"]?.jsonObject.orEmpty().mapValues { (_, rules) ->
             rules.jsonObject.mapNotNull { (path, keep) -> (keep as? JsonPrimitive)?.booleanOrNull?.let { path to it } }.toMap()
         }
-    }.getOrDefault(emptyMap())
-
-    /**
-     * Called on the UI thread, so it never throws: if the file cannot be written (disk full), the
-     * choice still holds in memory and is written with the next change that succeeds.
-     */
-    private fun trySave(all: Map<String, Map<String, Boolean>>) {
-        runCatching { save(all) }
-    }
-
-    /** Written to a temporary file and renamed, so a crash never leaves half a file. */
-    private fun save(all: Map<String, Map<String, Boolean>>) {
-        val json = buildJsonObject {
-            put("version", 1)
-            put(
-                "folders",
-                JsonObject(all.mapValues { (_, rules) -> JsonObject(rules.mapValues { JsonPrimitive(it.value) }) }),
-            )
+        val manual = if (version == 1) {
+            rules.mapValues { (_, folder) -> folder.filterValues { it }.keys }
+        } else {
+            root["manual"]?.jsonObject.orEmpty().mapValues { (_, paths) ->
+                (paths as JsonArray).map { (it as JsonPrimitive).content }.toSet()
+            }
         }
-        file.parentFile?.mkdirs()
-        val tmp = File(file.path + ".tmp")
-        tmp.writeText(json.toString())
-        if (!tmp.renameTo(file)) error("Could not write $file")
+        Selection(rules, manual.filterValues { it.isNotEmpty() })
+    }.getOrDefault(Selection())
+
+    private var needsSave = false
+
+    /** UI choices survive in memory if a write fails. A journaled move has to persist its rule. */
+    private fun update(next: Selection, strict: Boolean = false) {
+        val json = buildJsonObject {
+            put("version", 2)
+            put("folders", JsonObject(next.rules.mapValues { (_, rules) -> JsonObject(rules.mapValues { JsonPrimitive(it.value) }) }))
+            put("manual", JsonObject(next.manual.mapValues { (_, roots) -> JsonArray(roots.sorted().map(::JsonPrimitive)) }))
+        }
+        val result = runCatching { writeAtomicJson(file, json) }
+        if (strict) result.getOrThrow()
+        needsSave = result.isFailure
+        current = next
+        mutableManual.value = next.manual
+        mutableRules.value = next.rules
     }
 
     companion object {

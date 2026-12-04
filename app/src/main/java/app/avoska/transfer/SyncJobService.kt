@@ -1,0 +1,86 @@
+package app.avoska.transfer
+
+import android.app.job.JobParameters
+import android.app.job.JobService
+import android.util.Log
+import app.avoska.AvoskaApp
+import app.avoska.engine.SyncKind
+import app.avoska.engine.TransferPhase
+import app.avoska.engine.TransferRequest
+import app.avoska.engine.TransferResult
+import app.avoska.engine.Transfers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+/** Hosts transfers explicitly requested from a visible activity. */
+class SyncJobService : JobService() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var active: RunningJob? = null
+
+    override fun onStartJob(params: JobParameters): Boolean {
+        val request = TransferIntents.decode(params.extras) ?: return false
+        if (request.kind == SyncKind.UPDATE) return false
+        val container = (application as AvoskaApp).container()
+        val transfers = container.transfers ?: return false
+        val job = RunningJob(request, transfers)
+        active = job
+        val notifications = TransferNotifications(this)
+        notifications.createChannel()
+        notifications.clear(TransferNotifications.RESULT_ID)
+        setNotification(
+            params, TransferNotifications.JOB_RUNNING_ID, notifications.running(request),
+            JOB_END_NOTIFICATION_POLICY_REMOVE,
+        )
+        Log.i(TRANSFER_LOG_TAG, "UIDT notification attached")
+        scope.launch {
+            val reporter = launch {
+                transfers.state.collect { state ->
+                    if (active === job && !job.stopped &&
+                        state.phase == TransferPhase.RUNNING && state.request == request
+                    ) {
+                        notifications.show(TransferNotifications.JOB_RUNNING_ID, notifications.running(request, state.status))
+                    }
+                }
+            }
+            try {
+                val result = transfers.run(request)
+                if (active === job) {
+                    val status = transfers.state.value.takeIf { it.request == request }?.status
+                    if (result !is TransferResult.Paused || status != null) {
+                        notifications.result(request, result, status, container.networkBlock.value)
+                    }
+                }
+            } finally {
+                reporter.cancel()
+                if (active === job) {
+                    active = null
+                    if (!job.stopped) jobFinished(params, false)
+                }
+            }
+        }
+        return true
+    }
+
+    override fun onStopJob(params: JobParameters): Boolean {
+        val job = active ?: return false
+        if (TransferIntents.decode(params.extras) != job.request) return false
+        job.stopped = true
+        job.transfers.systemStopped(
+            job.request,
+            connectivity = params.stopReason == JobParameters.STOP_REASON_CONSTRAINT_CONNECTIVITY,
+            cancelledByApp = params.stopReason == JobParameters.STOP_REASON_CANCELLED_BY_APP,
+        )
+        // The coroutine still owns part flushing and releases the engine hold when it exits.
+        return false
+    }
+
+    private class RunningJob(val request: TransferRequest, val transfers: Transfers) {
+        var stopped = false
+    }
+
+    companion object {
+        const val JOB_ID = 71
+    }
+}

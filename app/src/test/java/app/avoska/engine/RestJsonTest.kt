@@ -100,24 +100,6 @@ class RestJsonTest {
     }
 
     @Test
-    fun dbFileTellsCurrentOutdatedAndMissingCopies() {
-        fun file(name: String, version: String, size: Long, ignored: Boolean = false) =
-            """{"name":"$name","size":$size,"deleted":false,"ignored":$ignored,"invalid":false,
-                "version":[$version],"blocksHash":"abc"}"""
-        val v1 = "\"ABCDEFG:1\""
-        val v2 = "\"ABCDEFG:2\""
-        assertEquals(LocalCopy.CURRENT, parseLocalCopy(json("""{"global":${file("a", v1, 5)},"local":${file("a", v1, 5)}}""")))
-        assertEquals(LocalCopy.OUTDATED, parseLocalCopy(json("""{"global":${file("a", v2, 6)},"local":${file("a", v1, 5)}}""")))
-        // Under `*` the local row is an ignored row without content.
-        assertEquals(
-            LocalCopy.NONE,
-            parseLocalCopy(json("""{"global":${file("a", v1, 5)},"local":${file("a", "", 0, ignored = true)}}""")),
-        )
-        // No local row: Syncthing sends an empty file info.
-        assertEquals(LocalCopy.NONE, parseLocalCopy(json("""{"global":${file("a", v1, 5)},"local":${file("", "", 0)}}""")))
-    }
-
-    @Test
     fun eventsGiveLastIdAndChangedFolders() {
         val batch = parseEvents(
             json(

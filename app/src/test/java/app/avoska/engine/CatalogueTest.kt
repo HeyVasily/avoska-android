@@ -1,0 +1,128 @@
+package app.avoska.engine
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+
+class CatalogueTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    private val file get() = File(tmp.root, "catalogue.json")
+    private val library get() = File(tmp.root, "library")
+    private fun catalogue(onReadError: (Exception) -> Unit = {}) = Catalogue(file, library, onReadError)
+    private fun selection() = SelectionStore(File(tmp.root, "selection.json"))
+    private fun identity(name: String) = FileIdentity(name, 3, "2026-01-01T00:00:00Z", "v1", "hash")
+
+    private fun publish(catalogue: Catalogue, name: String): File =
+        checkNotNull(catalogue.localPath(FileRef("media", name))).also { destination ->
+            destination.parentFile?.mkdirs()
+            destination.writeText("one")
+            catalogue.put("media", identity(name))
+        }
+
+    @Test
+    fun atomicallySavesPublishedCopiesAndKeepsTheLastSnapshotOnWriteFailure() {
+        val original = catalogue()
+        publish(original, "a")
+        original.flush()
+        assertFalse(File(file.path + ".tmp").exists())
+        assertEquals(mapOf("a" to identity("a")), catalogue().entries("media"))
+
+        publish(original, "b")
+        assertTrue(File(file.path + ".tmp").mkdir())
+        val failure = runCatching { original.flush() }.exceptionOrNull()
+        assertTrue(failure is IOException)
+        assertEquals(mapOf("a" to identity("a")), catalogue().entries("media"))
+    }
+
+    @Test
+    fun reportsCorruptCatalogueAndDropsEntriesWhoseFileIsMissing() {
+        val original = catalogue()
+        val path = publish(original, "gone")
+        original.flush()
+        Files.delete(path.toPath())
+        assertTrue(catalogue().entries("media").isEmpty())
+
+        file.writeText("not JSON")
+        val errors = mutableListOf<Exception>()
+        assertTrue(catalogue { errors += it }.entries("media").isEmpty())
+        assertEquals(1, errors.size)
+    }
+
+    @Test
+    fun replaysBothSidesOfAnInterruptedMoveAndPersistsTheNewSelection() {
+        for (alreadyRenamed in listOf(false, true)) {
+            val original = catalogue()
+            val old = publish(original, "picked/a")
+            val new = checkNotNull(original.localPath(FileRef("media", "elsewhere/a")))
+            val savedSelection = File(tmp.root, "selection-${alreadyRenamed}.json")
+            val selection = SelectionStore(savedSelection).apply { set("media", "picked", true) }
+            file.writeText("""
+                {"version":1,"folders":{"media":[
+                  {"name":"picked/a","size":3,"modTime":"2026-01-01T00:00:00Z","version":"v1","blocksHash":"hash"},
+                  {"name":"elsewhere/a","size":3,"modTime":"2026-01-01T00:00:00Z","version":"v1","blocksHash":"hash","from":"picked/a"}
+                ]}}
+            """.trimIndent())
+            if (alreadyRenamed) {
+                new.parentFile?.mkdirs()
+                Files.move(old.toPath(), new.toPath())
+            }
+            catalogue().recoverMoves(selection)
+            assertFalse(old.exists())
+            assertEquals("one", new.readText())
+            assertEquals(mapOf("elsewhere/a" to identity("elsewhere/a")), catalogue().entries("media"))
+            val rules = SelectionStore(savedSelection).rules.value.getValue("media")
+            assertTrue(SelectionStore.isKept(rules, "elsewhere/a"))
+            assertFalse(SelectionStore.isKept(rules, "elsewhere/b"))
+            assertFalse(file.readText().contains("\"from\""))
+            Files.delete(new.toPath())
+        }
+    }
+
+    @Test
+    fun reconciliationMovesLocalBytesAndOnlyCleansUpUnmatchedTombstonesAtSessionEnd() {
+        val store = catalogue()
+        val selection = selection().apply { set("media", "old", true) }
+        val moved = publish(store, "old/move")
+        val gone = publish(store, "old/gone")
+        val unsent = publish(store, "unsent")
+        val new = identity("new/move")
+        val plan = Reconciliation(
+            mapOf(new.name to LocalCopy.CURRENT, "unsent" to LocalCopy.CURRENT),
+            setOf("old/move", "old/gone"), emptyList(), emptyList(), listOf(LocalMove("old/move", new)), emptyList(),
+        )
+
+        store.apply("media", plan, selection)
+        assertFalse(moved.exists())
+        assertTrue(gone.exists())
+        assertEquals("one", store.localPath(FileRef("media", new.name))?.readText())
+        assertTrue(SelectionStore.isKept(selection.rules.value.getValue("media"), new.name))
+
+        store.apply("media", plan, selection, cleanup = true)
+        assertFalse(gone.exists())
+        assertFalse(gone.parentFile!!.exists())
+        assertTrue(unsent.exists())
+        assertEquals(setOf(new.name, "unsent"), catalogue().entries("media").keys)
+    }
+
+    @Test
+    fun pathsStayInsideTheirOwnLibraryDirectory() {
+        val library = catalogue()
+        val root = library.targetDirectory("media").apply { mkdirs() }
+        val outside = tmp.newFolder("outside")
+        Files.createSymbolicLink(File(root, "symlink").toPath(), outside.toPath())
+        Files.createSymbolicLink(File(root, "dangling").toPath(), File(outside, "missing").toPath())
+
+        for (name in listOf("", "../escape", "/absolute", "a//b", "a/./b", "null\u0000path", "symlink/escape", "dangling")) {
+            assertNull(name, library.localPath(FileRef("media", name)))
+        }
+        assertEquals(File(root, "new/[x] #1.txt"), library.localPath(FileRef("media", "new/[x] #1.txt")))
+    }
+}

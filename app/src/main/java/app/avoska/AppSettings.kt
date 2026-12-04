@@ -13,6 +13,7 @@ enum class SyncNetwork { OFF, WIFI, WIFI_AND_MOBILE, ANY }
 data class Preferences(
     val syncNetwork: SyncNetwork = SyncNetwork.WIFI,
     val offlineMode: Boolean = false,
+    val notificationPermissionAsked: Boolean = false,
 )
 
 /**
@@ -27,6 +28,7 @@ class AppSettings(private val file: File? = null) {
 
     fun setSyncNetwork(network: SyncNetwork) = save(mutable.updateAndGet { it.copy(syncNetwork = network) })
     fun setOfflineMode(enabled: Boolean) = save(mutable.updateAndGet { it.copy(offlineMode = enabled) })
+    fun markNotificationPermissionAsked() = save(mutable.updateAndGet { it.copy(notificationPermissionAsked = true) })
 
     /** Written synchronously: a few bytes, and a setting must not be lost if the process dies next. */
     @Synchronized
@@ -39,6 +41,7 @@ class AppSettings(private val file: File? = null) {
                 Properties().apply {
                     setProperty(KEY_NETWORK, p.syncNetwork.name)
                     setProperty(KEY_OFFLINE, p.offlineMode.toString())
+                    setProperty(KEY_NOTIFICATION, p.notificationPermissionAsked.toString())
                 }.store(out, null)
             }
             if (!tmp.renameTo(target)) Log.w(TAG, "settings: could not replace ${target.name}")
@@ -51,6 +54,7 @@ class AppSettings(private val file: File? = null) {
         const val TAG = "AvoskaSettings"
         const val KEY_NETWORK = "syncNetwork"
         const val KEY_OFFLINE = "offlineMode"
+        const val KEY_NOTIFICATION = "notificationPermissionAsked"
 
         fun load(file: File): Preferences? = runCatching {
             if (!file.exists()) return null
@@ -60,6 +64,7 @@ class AppSettings(private val file: File? = null) {
                 syncNetwork = props.getProperty(KEY_NETWORK)
                     ?.let { name -> SyncNetwork.entries.firstOrNull { it.name == name } } ?: defaults.syncNetwork,
                 offlineMode = props.getProperty(KEY_OFFLINE)?.toBooleanStrictOrNull() ?: defaults.offlineMode,
+                notificationPermissionAsked = props.getProperty(KEY_NOTIFICATION)?.toBooleanStrictOrNull() ?: false,
             )
         }.getOrNull()
     }

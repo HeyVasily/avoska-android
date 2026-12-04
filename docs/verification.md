@@ -58,6 +58,10 @@ scale case is opt-in. Run it with
 `ENGINE_INDEX_SCALE=1 bash dev/test-engine.sh -test.run '^TestBridgeIndexScale$'`.
 [Host setup and scale controls](../engine/README.md#running)
 
+## Transfer tests
+
+JVM tests exercise catalogue persistence and journal recovery, selection migration, reconciliation, network capabilities, and the transfer state machine with fake hosts and virtual time. The instrumented UIDT test schedules a real job from a resumed activity and checks its notification. The host suite checks batched index arrival and tombstones, pinned download identity, allocated stage bytes, and atomic replacement.
+
 ## The bridge build
 
 Gradle's `buildBridge` task (a dependency of every app build) runs `dev/build-bridge.sh`, which runs `gomobile bind` on `engine/bridge` for `android/arm64` and `android/amd64` with `-tags noassets`, `-checklinkname=0` and explicit 16 KB page-size linker flags, into `.build/bridge/bridge.aar` (gitignored, never committed). The task is up to date while the script, `engine/go.mod`, `engine/go.sum` and `engine/bridge/` are unchanged; a fresh build takes about 2 minutes, a rebuild about 15 s.
@@ -69,7 +73,7 @@ Gradle's `buildBridge` task (a dependency of every app build) runs `dev/build-br
 
 ## Emulator check with a peer
 
-`dev/e2e-emulator.sh` builds the debug APK and the harness test binary, then starts a peer on the host: stock Syncthing from the pinned module (the binary's helper mode, as in the host tests), with discovery, relays and NAT off, sharing a folder of six files (5 MB, 200 KB, 1 KB, 10 B, and a `Series/` subdirectory with two files), including the names `a [b] {c} #d !e.txt` and a non-ASCII name.
+`dev/e2e-emulator.sh` builds the debug APK and the harness test binary, then starts a peer on the host: stock Syncthing from the pinned module (the binary's helper mode, as in the host tests), with discovery, relays and NAT off, sharing a throttled folder with two 64 MiB videos, smaller files and a `Series/` subdirectory, including the names `a [b] {c} #d !e.txt` and a non-ASCII name.
 
 By default the script leases an emulator from `android-broker`. CI uses `E2E_CONNECTED=1 bash dev/e2e-emulator.sh` with an already connected x86_64 emulator. You can run that command locally and set `ANDROID_SERIAL` if several devices are connected. The test replaces any existing debug app install on the selected emulator. In connected mode the peer listens on host loopback and the emulator dials `10.0.2.2`. Set `E2E_HOST_IP` to use a different host address that the emulator can reach. [CI schedule and artifacts](ci.md#emulator)
 
@@ -79,14 +83,20 @@ The script checks, in order:
 2. The peer adds the phone's device ID (from logcat) and shares the folder with it. The phone adds the peer through the app's Add a device screen: the ID is typed in chunks of 8 characters and each chunk checked in the field (the emulator's `input text` drops characters under load), and Enter, the field's Done action, adds it.
 3. The phone gets a static address for the peer through its REST API, called with `adb shell` and the key from the debug app's config (`run-as`). In broker mode the peer listens on the host's IP address because the broker's adb server runs in another network namespace.
 4. The folder offer appears on the Connect a folder screen and is accepted in the app.
-5. Files lists every name and size from the peer and the subdirectory's content. Sync is disabled with "Downloading is not available in this version yet".
+5. Files lists the peer names, sizes and subdirectory content.
 6. Nothing is downloaded: the folder is receive-only and ignores `*`. The phone's database has 0 local bytes and needs nothing. Only `.stignore` is on disk, and the peer sees the phone at 100%. Selecting a file stores the intent in `files/selection.json`.
-7. Home button: Syncthing stops within 5 s (logcat; the open `/rest/events` long-poll is cancelled, not waited out), its REST API closes, the peer sees the phone disconnect. Opening the app starts it again and reconnects.
-8. Offline mode in Settings: Syncthing stops within 5 s and stays stopped; Files says "Offline mode". After `am force-stop` and a cold start, the stored setting keeps Syncthing stopped.
-9. No crash in logcat.
+7. Sync publishes the selected file under `files/library`. The app copy and the peer copy have the same SHA-256, and an unselected file remains absent.
+8. Home during a throttled transfer leaves the UIDT job active in JobScheduler. Android's notification service reports the progress notification, and the job publishes the file byte-for-byte in the background.
+9. After some blocks are staged, the peer is paused to hold the notification steady while the test taps Stop. This ends the background session and leaves a part file. Sync resumes with the durable blocks.
+10. Disabling Wi-Fi pauses the unmetered transfer. The bar shows the current network reason, and the notification records the reason at the pause. Turning Wi-Fi back on enables Resume and leaves the transfer paused until it is pressed. The resumed copy matches the peer and the engine reports reused blocks.
+11. Forcing a system stop of an active UIDT job shows the failure in the bar and notification.
+12. Editing a selected file on the peer triggers WorkManager. Renaming it moves the local copy without a transfer and preserves selection. Deleting it from the peer keeps the local copy until the browsing session ends.
+13. Home without a transfer: Syncthing stops within 5 s (logcat; the open `/rest/events` long-poll is cancelled, not waited out), its REST API closes, the peer sees the phone disconnect. Opening the app starts it again and reconnects.
+14. Offline mode in Settings: Syncthing stops within 5 s and stays stopped; Files says "Offline mode". After `am force-stop` and a cold start, the stored setting keeps Syncthing stopped.
+15. No crash in logcat.
 
 A "System UI isn't responding" dialog, which the loaded emulator sometimes shows, is dismissed with Wait; the same dialog for the app fails the run. When the device phase ends, the script collects `logcat.txt` and saves the screen as `final.png` or `failure.png`.
 
-Results go to `.build/e2e/result.txt`, one `CHECK ok:` line per check; logcat, the peer log and raw screenshots stay in `.build/e2e/`. `--screenshots` also saves the `real-*` screenshots in [design/screenshots](design/screenshots/README.md).
+Results go to `.build/e2e/result.txt`, one `CHECK ok:` line per check. Logcat, the peer log and raw screenshots stay in `.build/e2e/` until the next run. The script removes the peer's temporary data on exit. The transfer captures are written to `.build/screenshots/`. `--screenshots` also saves the `real-*` screenshots in [design/screenshots](design/screenshots/README.md).
 
 The broker's API 36 image has 4 KB pages (`getconf PAGE_SIZE` is 4096). CI runs the instrumented and end-to-end tests on the API 36 `google_apis_ps16k` image. [CI emulator jobs](ci.md#emulator)

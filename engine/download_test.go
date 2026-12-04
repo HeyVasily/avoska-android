@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -54,10 +55,14 @@ type bridgeFileInfo struct {
 type bridgeProgress struct {
 	State      string
 	Error      string
+	Reason     string
 	BytesDone  int64
 	BytesTotal int64
 	Files      []struct {
 		Name          string
+		BlocksHash    string
+		ModTime       time.Time
+		Version       string
 		BytesDone     int64
 		BytesTotal    int64
 		BlocksReused  int
@@ -80,11 +85,7 @@ func decodeBridge[T any](t *testing.T, data string, err error) T {
 
 func startDownload(t *testing.T, root string, names ...string) string {
 	t.Helper()
-	data, err := json.Marshal(names)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, err := bridge.StartDownload(folderID, string(data), root)
+	id, err := bridge.StartDownload(folderID, jsonNames(t, names...), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +145,11 @@ func assertOnlyIgnore(t *testing.T, phone *node) {
 
 func newBridgeIndexPair(t *testing.T, files map[string][]byte) *pair {
 	t.Helper()
-	return newPair(t, pairOpts{
+	return newPair(t, bridgeIndexPairOpts(files))
+}
+
+func bridgeIndexPairOpts(files map[string][]byte) pairOpts {
+	return pairOpts{
 		files: files, phoneBridge: true,
 		// Use one phone-initiated index stream for this fixture. A second
 		// full index can temporarily clear the rows this test just browsed.
@@ -158,7 +163,7 @@ func newBridgeIndexPair(t *testing.T, files map[string][]byte) *pair {
 			device.Addresses = []string{"dynamic"}
 			cfg.SetDevice(device)
 		},
-	})
+	}
 }
 
 // Port of the spike's browse and download cases through the shipped bridge.
@@ -297,8 +302,12 @@ func TestBridgeRejectsTargetsOutsideAppBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, target := range []string{filepath.Join(outside, "target"), filepath.Join(link, "target")} {
-		if _, err := bridge.StartDownload(folderID, `["movie"]`, target); err == nil || !strings.Contains(err.Error(), "inside the app-private directory containing the engine home") {
+		const want = "inside the app-private directory containing the engine home"
+		if _, err := bridge.StartDownload(folderID, `["movie"]`, target); err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("outside target %q returned %v", target, err)
+		}
+		if _, err := bridge.StagedBytes(target); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("StagedBytes(%q) returned %v", target, err)
 		}
 	}
 	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
@@ -319,6 +328,12 @@ func TestBridgeCancelDownload(t *testing.T) {
 	data := randomData(2, 16<<20)
 	p := newPair(t, pairOpts{files: map[string][]byte{name: data}, phoneBridge: true, peerCfg: slowPeer(2 << 10)})
 	root := p.phone.downloadTempDir()
+	missing := filepath.Join(root, "future", "target")
+	assertStagedBytes(t, missing, 0)
+	if _, err := os.Stat(missing); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("StagedBytes created the missing target: %v", err)
+	}
+	assertStagedBytes(t, root, 0)
 	dst := filepath.Join(root, name)
 	id := startDownload(t, root, name)
 	waitFor(t, waitTimeout, "a checkpoint before cancellation", func() bool {
@@ -332,7 +347,7 @@ func TestBridgeCancelDownload(t *testing.T) {
 		t.Fatal(err)
 	}
 	progress := readProgress(t, id)
-	if progress.State != "cancelled" || progress.BytesDone <= 0 || progress.BytesDone >= int64(len(data)) {
+	if progress.State != "cancelled" || progress.Reason != "" || progress.BytesDone <= 0 || progress.BytesDone >= int64(len(data)) {
 		t.Fatalf("cancelled download: %+v", progress)
 	}
 	if err := bridge.CancelDownload(id); err != nil {
@@ -342,6 +357,18 @@ func TestBridgeCancelDownload(t *testing.T) {
 		t.Fatalf("cancelled download published the final file: %v", err)
 	}
 	partPath, bitmapPath := stagedFiles(root, name)
+	var allocated int64
+	for _, path := range []string{partPath, bitmapPath} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		allocated += int64(info.Sys().(*syscall.Stat_t).Blocks) * 512
+	}
+	if allocated < progress.BytesDone {
+		t.Fatalf("expected allocated blocks for %d checkpointed bytes, got %d", progress.BytesDone, allocated)
+	}
+	assertStagedBytes(t, root, allocated)
 	bits := readBitmap(t, bitmapPath)
 	blockSize := protocol.BlockSize(int64(len(data)))
 	part, err := os.ReadFile(partPath)
@@ -367,7 +394,104 @@ func TestBridgeCancelDownload(t *testing.T) {
 		t.Fatalf("reused %d blocks, want %d", got, checked/int64(blockSize))
 	}
 	assertFile(t, root, name, data)
+	assertStagedBytes(t, root, 0)
 	assertOnlyIgnore(t, p.phone)
+}
+
+func assertStagedBytes(t *testing.T, root string, want int64) {
+	t.Helper()
+	got, err := bridge.StagedBytes(root)
+	if err != nil || got != strconv.FormatInt(want, 10) {
+		t.Fatalf("StagedBytes(%q) = %q, %v; want %d", root, got, err, want)
+	}
+}
+
+func TestBridgeDownloadDeletedFile(t *testing.T) {
+	const name = "movie"
+	data := randomData(3, 16<<20)
+	opts := bridgeIndexPairOpts(map[string][]byte{name: data})
+	peerCfg := opts.peerCfg
+	opts.peerCfg = func(cfg *config.Configuration, folder *config.FolderConfiguration) {
+		peerCfg(cfg, folder)
+		slowPeer(2<<10)(cfg, folder)
+	}
+	p := newPair(t, opts)
+	root := p.phone.downloadTempDir()
+	indexed := readGlobalFiles(t, `["movie"]`)[0]
+	id := startDownload(t, root, name)
+	waitFor(t, waitTimeout, "download to checkpoint before deletion", func() bool {
+		progress := readProgress(t, id)
+		return progress.State == "running" && progress.BytesDone > 0 && progress.BytesDone < progress.BytesTotal
+	})
+	if err := os.Remove(p.peer.path(name)); err != nil {
+		t.Fatal(err)
+	}
+	p.peer.scan()
+	var failed bridgeProgress
+	waitFor(t, waitTimeout, "download to fail after deletion", func() bool {
+		failed = readProgress(t, id)
+		return failed.State != "running"
+	})
+	if failed.State != "failed" || failed.Reason != "index-changed" || failed.Error == "" || failed.Files[0].Completed {
+		t.Fatalf("download after deletion: %+v", failed)
+	}
+	assertPinnedIdentity(t, failed, indexed)
+	if deleted := readGlobalFiles(t, `["movie"]`)[0]; deleted.State != "deleted" || deleted.Version == indexed.Version {
+		t.Fatalf("deletion did not produce a new tombstone: %+v", deleted)
+	}
+	if _, err := os.Stat(filepath.Join(root, name)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("deleted download published a file: %v", err)
+	}
+}
+
+func TestBridgeDownloadReplacesPublishedVersion(t *testing.T) {
+	const name = "movie"
+	initial := []byte("first version")
+	p := newPair(t, pairOpts{files: map[string][]byte{name: initial}, phoneBridge: true, peerCfg: slowPeer(2 << 10)})
+	root := p.phone.downloadTempDir()
+	old := readGlobalFiles(t, `["movie"]`)[0]
+	assertPinnedIdentity(t, finishedDownload(t, startDownload(t, root, name)), old)
+	assertFile(t, root, name, initial)
+
+	update := randomData(4, 4<<20)
+	p.peerUpdate(map[string][]byte{name: update})
+	var latest globalFile
+	waitFor(t, waitTimeout, "updated global file", func() bool {
+		latest = readGlobalFiles(t, `["movie"]`)[0]
+		return latest.State == "file" && latest.Size == int64(len(update))
+	})
+	if latest.Version == old.Version || latest.BlocksHash == old.BlocksHash {
+		t.Fatalf("update did not change indexed identity: %+v, %+v", old, latest)
+	}
+	id := startDownload(t, root, name)
+	waitFor(t, waitTimeout, "update to checkpoint before publication", func() bool {
+		progress := readProgress(t, id)
+		return progress.State == "running" && progress.BytesDone > 0 && progress.BytesDone < progress.BytesTotal
+	})
+	dst := filepath.Join(root, name)
+	openOld, err := os.Open(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer openOld.Close()
+	if got, err := os.ReadFile(dst); err != nil || !bytes.Equal(got, initial) {
+		t.Fatalf("previous version was unreadable during update: got %d bytes, %v", len(got), err)
+	}
+	assertPinnedIdentity(t, finishedDownload(t, id), latest)
+	assertFile(t, root, name, update)
+	got := make([]byte, len(initial))
+	if _, err := openOld.ReadAt(got, 0); err != nil || !bytes.Equal(got, initial) {
+		t.Fatalf("publication changed the open previous copy: %q, %v", got, err)
+	}
+}
+
+func assertPinnedIdentity(t *testing.T, progress bridgeProgress, indexed globalFile) {
+	t.Helper()
+	got := progress.Files[0]
+	if got.Name != indexed.Name || got.BytesTotal != indexed.Size || got.BlocksHash != indexed.BlocksHash ||
+		got.Version != indexed.Version || !got.ModTime.Equal(indexed.ModTime) {
+		t.Fatalf("progress identity %+v does not match pinned index entry %+v", got, indexed)
+	}
 }
 
 func readBitmap(t *testing.T, path string) []byte {

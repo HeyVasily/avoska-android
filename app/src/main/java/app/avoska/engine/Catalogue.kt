@@ -1,0 +1,253 @@
+package app.avoska.engine
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.channels.FileChannel
+import java.nio.file.DirectoryNotEmptyException
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.StandardOpenOption.READ
+
+/** The copies published in the app's library, with a durable journal for local renames. */
+class Catalogue(
+    private val file: File,
+    libraryRoot: File,
+    private val onReadError: (Exception) -> Unit = {},
+) {
+    private data class Record(val identity: FileIdentity, val from: String? = null)
+
+    private val lock = Any()
+    private val root = libraryRoot.absoluteFile
+    private val folders = load()
+    private var dirty = false
+
+    fun targetDirectory(folderId: String): File = File(root, folderDirName(folderId))
+
+    /**
+     * Resolve an indexed name inside its own library directory. The components below the trusted
+     * app storage path must never be symlinks. A directory can be missing before a download.
+     */
+    fun localPath(ref: FileRef): File? {
+        val parts = ref.path.split('/')
+        if (parts.any { it.isEmpty() || it == "." || it == ".." || '\u0000' in it }) return null
+        val directory = targetDirectory(ref.folderId)
+        if (!directoryCandidate(root) || !directoryCandidate(directory)) return null
+        var path = directory
+        for (part in parts.dropLast(1)) {
+            path = File(path, part)
+            if (!directoryCandidate(path)) return null
+        }
+        val destination = File(path, parts.last())
+        return destination.takeUnless { Files.isSymbolicLink(it.toPath()) }
+    }
+
+    private fun directoryCandidate(file: File): Boolean {
+        val path = file.toPath()
+        return !Files.isSymbolicLink(path) &&
+            (!Files.exists(path, NOFOLLOW_LINKS) || Files.isDirectory(path, NOFOLLOW_LINKS))
+    }
+
+    fun entries(folderId: String): Map<String, FileIdentity> = synchronized(lock) {
+        folders[folderId].orEmpty().values.filter {
+            it.from == null && localPath(FileRef(folderId, it.identity.name))?.isFile == true
+        }.associate { it.identity.name to it.identity }
+    }
+
+    /** Record a completed publication. Transfer progress controls when to flush. */
+    fun put(folderId: String, file: FileIdentity) = synchronized(lock) {
+        if (localPath(FileRef(folderId, file.name))?.isFile == true) {
+            store(folders.getOrPut(folderId) { mutableMapOf() }, Record(file))
+        }
+    }
+
+    /**
+     * Complete a move left in the saved journal and remove rows whose file is missing.
+     * The engine calls this before reading its catalogue for the first time.
+     */
+    fun recoverMoves(selection: SelectionStore) = synchronized(lock) {
+        if (folders.values.none { copies -> copies.values.any { it.from != null } }) return@synchronized
+        for ((folderId, copies) in folders) {
+            finishMoves(folderId, copies, selection)
+            dropMissing(folderId, copies)
+        }
+        flush()
+    }
+
+    /** Apply one reconcile result while the caller serializes it with index reads and transfers. */
+    fun apply(folderId: String, result: Reconciliation, selection: SelectionStore, cleanup: Boolean = false) = synchronized(lock) {
+        recoverMoves(selection)
+        val copies = folders.getOrPut(folderId) { mutableMapOf() }
+        result.metadata.forEach { identity ->
+            if (copies[identity.name]?.identity?.sameContent(identity) == true) store(copies, Record(identity))
+        }
+
+        val moves = result.moves.filter { move ->
+            val from = localPath(FileRef(folderId, move.from))
+            val to = localPath(FileRef(folderId, move.to.name))
+            from?.isFile == true && to != null && (!to.exists() || to.isFile) &&
+                copies[move.from]?.identity?.sameContent(move.to) == true
+        }
+        if (moves.isNotEmpty()) {
+            for (move in moves) store(copies, Record(move.to, from = move.from))
+            flush()
+            finishMoves(folderId, copies, selection)
+            flush()
+        }
+
+        if (cleanup) {
+            for (name in result.tombstones) {
+                if (name !in copies) continue
+                val path = localPath(FileRef(folderId, name))
+                if (path?.isFile == true) {
+                    Files.delete(path.toPath())
+                    syncDirectory(checkNotNull(path.parentFile))
+                    pruneDirectories(path.parentFile, targetDirectory(folderId))
+                }
+                copies.remove(name)
+                dirty = true
+            }
+            flush()
+        }
+    }
+
+    fun flush() = synchronized(lock) {
+        if (!dirty) return@synchronized
+        val json = buildJsonObject {
+            put("version", 1)
+            put("folders", JsonObject(folders.filterValues { it.isNotEmpty() }.mapValues { (_, copies) ->
+                JsonArray(copies.values.sortedBy { it.identity.name }.map { record ->
+                    buildJsonObject {
+                        put("name", record.identity.name)
+                        put("size", record.identity.size)
+                        put("modTime", record.identity.modTime)
+                        put("version", record.identity.version)
+                        put("blocksHash", record.identity.blocksHash)
+                        record.from?.let { put("from", it) }
+                    }
+                })
+            }))
+        }
+        writeAtomicJson(file, json)
+        dirty = false
+    }
+
+    private fun finishMoves(folderId: String, copies: MutableMap<String, Record>, selection: SelectionStore) {
+        for (record in copies.values.filter { it.from != null }) {
+            val name = record.identity.name
+            val fromName = checkNotNull(record.from)
+            val from = localPath(FileRef(folderId, fromName))
+            val to = localPath(FileRef(folderId, name))
+            if (from == null || to == null || from == to) {
+                copies.remove(name)
+                dirty = true
+                continue
+            }
+            if (from.isFile) {
+                val parent = checkNotNull(to.parentFile)
+                Files.createDirectories(parent.toPath())
+                Files.move(from.toPath(), to.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+            }
+            if (to.isFile) {
+                // Both directory entries must survive a crash before the journal is cleared.
+                val folder = targetDirectory(folderId)
+                var parent = to.parentFile
+                while (parent != null && parent != root.parentFile) {
+                    syncDirectory(parent)
+                    parent = parent.parentFile
+                }
+                val oldParent = checkNotNull(from.parentFile)
+                if (oldParent.isDirectory) syncDirectory(oldParent)
+                selection.followMove(folderId, name, fromPath = fromName)
+                store(copies, Record(record.identity))
+                copies.remove(fromName)
+                pruneDirectories(oldParent, folder)
+            } else {
+                copies.remove(name)
+            }
+            dirty = true
+        }
+    }
+
+    private fun store(copies: MutableMap<String, Record>, record: Record) {
+        if (copies.put(record.identity.name, record) != record) dirty = true
+    }
+
+    private fun dropMissing(folderId: String, copies: MutableMap<String, Record>) {
+        if (copies.entries.removeAll { (name, record) ->
+            record.from == null && localPath(FileRef(folderId, name))?.isFile != true
+        }) dirty = true
+    }
+
+    private fun pruneDirectories(start: File, folder: File) {
+        var path = start
+        while (path != folder) {
+            val parent = checkNotNull(path.parentFile)
+            try {
+                if (Files.deleteIfExists(path.toPath())) syncDirectory(parent)
+            } catch (_: DirectoryNotEmptyException) {
+                return
+            }
+            path = parent
+        }
+    }
+
+    private fun load(): MutableMap<String, MutableMap<String, Record>> = try {
+        if (!file.exists()) {
+            mutableMapOf()
+        } else {
+            val json = Json.parseToJsonElement(file.readText()).jsonObject
+            require((json["version"] as? JsonPrimitive)?.intOrNull == 1)
+            json.getValue("folders").jsonObject.mapValues { (folderId, list) ->
+                (list as JsonArray).map { value ->
+                    val row = value.jsonObject
+                    fun field(key: String) = (row[key] as? JsonPrimitive)?.contentOrNull
+                    val identity = FileIdentity(
+                        name = requireNotNull(field("name")),
+                        size = requireNotNull((row["size"] as? JsonPrimitive)?.longOrNull).also { require(it >= 0L) },
+                        modTime = requireNotNull(field("modTime")),
+                        version = requireNotNull(field("version")),
+                        blocksHash = requireNotNull(field("blocksHash")),
+                    )
+                    Record(identity, field("from"))
+                }.associateBy { it.identity.name }.toMutableMap().also { records ->
+                    val moveSources = records.values.mapNotNull { it.from }.toSet()
+                    records.entries.removeAll { (name, record) ->
+                        record.from == null && name !in moveSources && localPath(FileRef(folderId, name))?.isFile != true
+                    }
+                }
+            }.toMutableMap()
+        }
+    } catch (e: Exception) {
+        onReadError(e)
+        mutableMapOf()
+    }
+}
+
+/** Replace the snapshot only after its bytes reach disk, then sync the new directory entry. */
+internal fun writeAtomicJson(file: File, json: JsonObject) {
+    val parent = checkNotNull(file.absoluteFile.parentFile)
+    Files.createDirectories(parent.toPath())
+    val tmp = File(parent, file.name + ".tmp")
+    FileOutputStream(tmp).use { output ->
+        output.write(json.toString().toByteArray(Charsets.UTF_8))
+        output.fd.sync()
+    }
+    Files.move(tmp.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+    syncDirectory(parent)
+}
+
+private fun syncDirectory(file: File) {
+    FileChannel.open(file.toPath(), READ).use { it.force(true) }
+}

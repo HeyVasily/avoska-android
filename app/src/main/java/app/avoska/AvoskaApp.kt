@@ -1,8 +1,13 @@
 package app.avoska
 
 import android.app.Application
+import androidx.work.Configuration
 
-class AvoskaApp : Application() {
+class AvoskaApp : Application(), Configuration.Provider {
+    override val workManagerConfiguration: Configuration = Configuration.Builder()
+        .setJobSchedulerJobIdRange(1000, 100_000)
+        .build()
+
     private var created: AppContainer? = null
 
     /**

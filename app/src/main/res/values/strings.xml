@@ -6,7 +6,6 @@
     <string name="back">Back</string>
     <string name="cancel">Cancel</string>
     <string name="close">Close</string>
-    <string name="of">of</string>
     <string name="separator">"\u0020·\u0020"</string>
     <string name="connected">Connected</string>
     <string name="offline">Offline</string>
@@ -38,8 +37,6 @@
     <string name="state_on_device">On device</string>
     <string name="state_outdated">On device, outdated</string>
     <string name="state_outdated_short">Outdated</string>
-    <string name="state_waiting_for_sync">Waiting for sync</string>
-    <string name="state_waiting">Waiting</string>
     <string name="state_downloading">Downloading</string>
     <string name="state_some_selected">Some files selected</string>
     <string name="folder_not_selected">Not selected</string>
@@ -51,21 +48,8 @@
     <string name="to_download">%1$s to download</string>
     <string name="nothing_to_download">Everything is on the device</string>
     <string name="free_on_device">%1$s free on device</string>
-    <string name="block_offline_mode">Sync is unavailable in offline mode</string>
     <string name="block_no_device">No device connected</string>
-    <string name="block_network_off">Sync is off in Settings</string>
-    <string name="block_downloads_unavailable">Downloading is not available in this version yet</string>
-    <string name="block_not_enough_space">%1$s more free space needed</string>
     <string name="block_not_enough_space_short">Not enough free space</string>
-    <string name="failure_connection_lost">Sync stopped: connection lost</string>
-    <string name="failure_out_of_space">Sync stopped: out of space</string>
-    <string name="sync">Sync</string>
-    <string name="syncing_percent">Syncing · %1$d%%</string>
-    <string name="sync_paused">Sync paused</string>
-    <string name="sync_file_progress">%1$s · file %2$d of %3$d</string>
-    <string name="pause">Pause</string>
-    <string name="resume">Resume</string>
-    <string name="stop">Stop</string>
 
     <!-- Files: menu and dialogs -->
     <string name="action_open">Open</string>
@@ -73,7 +57,6 @@
     <string name="action_download_now_hint">Downloads it now, on any network</string>
     <string name="action_download_new_version_hint">Gets the new version, on any network</string>
     <string name="action_download_unavailable_hint">Needs a connected device</string>
-    <string name="action_downloads_not_available_hint">Not available in this version yet</string>
     <string name="action_remove">Remove from device</string>
     <string name="action_details">Details</string>
     <string name="remove_title">Remove from device?</string>
@@ -87,7 +70,6 @@
     <string name="state_not_selected">Not on device</string>
     <string name="message_opened">Demo: %1$s would open in another app</string>
     <string name="message_download_unavailable">No device is connected, so nothing can be downloaded</string>
-    <string name="message_downloads_not_available">Downloading is not available in this version yet</string>
 
     <!-- Settings -->
     <string name="section_devices">Devices</string>
@@ -109,11 +91,8 @@
     <string name="about_text">Avoska %1$s, prototype build. A Syncthing client that runs Syncthing (MPL-2.0) inside the app. Open-source licences of Syncthing, OkHttp, kotlinx.serialization, AndroidX and QR Code generator will be listed here.</string>
 
     <!-- Sync network -->
-    <string name="sync_network_intro">Where the Sync button may download. Downloading one file from its menu works on any network.</string>
     <string name="network_off">Off</string>
-    <string name="network_off_hint">No Sync. Only single-file downloads.</string>
     <string name="network_wifi">Wi-Fi</string>
-    <string name="network_wifi_hint">Default</string>
     <string name="network_wifi_mobile">Wi-Fi and mobile data</string>
     <string name="network_wifi_mobile_hint">Not while roaming</string>
     <string name="network_any">Any network</string>
@@ -147,4 +126,134 @@
     <string name="add_another_device">Add another device</string>
     <string name="done">Done</string>
     <string name="device_connected_hint">The device is connected. Folders it shares are offered on the Files screen.</string>
+    <!-- Files: bottom bar, transfer states -->
+
+    <!-- Title in the sync bar and in the notification from the moment the user presses Sync or Download now until the first progress is known. Ends with the ellipsis character, like "Connecting…". One line: keep under 30 characters. -->
+    <string name="sync_starting">Starting sync…</string>
+
+    <!-- Downloaded amount out of the total, for example "2.3 of 6.8 GB". %1$s is a number already formatted for the locale ("2.3"), in the unit of the total. %2$s is the total with its unit ("6.8 GB"). Used in the sync bar, in a downloading file row and as the notification text. -->
+    <string name="progress_sizes">%1$s of %2$s</string>
+
+    <!-- Second line of the sync bar and notification text while a sync is running but no device is connected at the moment. The download continues by itself as soon as a device connects. Ends with the ellipsis character. -->
+    <string name="sync_waiting_for_device">Waiting for a device…</string>
+
+    <!-- Reason shown in the sync bar when the Sync or Resume button is unavailable, and notification text under "Sync paused": the "Sync network" setting is "Wi-Fi" and the phone is on another network. "Wi-Fi" as in the string network_wifi. It sits next to buttons: as short as possible. -->
+    <string name="block_network_wifi_only">Sync is set to Wi-Fi only</string>
+
+    <!-- Same places as block_network_wifi_only: the "Sync network" setting is "Wi-Fi and mobile data" and the phone is roaming. As short as possible. -->
+    <string name="block_network_roaming">Sync is off while roaming</string>
+
+    <!-- Reason shown in the sync bar when the Sync or Resume button is unavailable: the phone has no network connection at all. -->
+    <string name="block_no_network">No network connection</string>
+
+    <!-- Notification text under "Sync paused" when the phone lost every network connection during a sync. The notification stays visible after the network returns, so describe a past event, not the current state. -->
+    <string name="pause_reason_network_lost">The network connection was lost</string>
+
+    <!-- Hint in the sync bar and notification title when a sync ended because of an unexpected problem. One line: keep under 30 characters. -->
+    <string name="failure_other">Sync failed</string>
+
+    <!-- Files: automatic updates (flow 5a) -->
+
+    <!-- Title in the sync bar and in the notification while the app downloads new versions of the user's files by itself, without the Sync button. It is about the user's files, never about updating the app. %1$d is a whole percentage; add the space your language needs before the percent sign. One line: keep under 30 characters. -->
+    <string name="updating_percent">Updating files · %1$d%%</string>
+
+    <!-- Title in the sync bar and in the notification when that automatic download of new file versions is paused. One line: keep under 30 characters. -->
+    <string name="update_paused">File update paused</string>
+
+    <!-- Text under "File update paused" when the current network is not one the "Sync network" setting allows. The download continues by itself on an allowed network; the user has nothing to do. -->
+    <string name="update_waiting_network">Waiting for an allowed network</string>
+
+    <!-- Notification title when the automatic download of new file versions completed. Shown for about 3 seconds. -->
+    <string name="update_finished">Files updated</string>
+
+    <!-- Sync notification -->
+
+    <!-- Name of the notification category in the system settings of the app. Keep under 40 characters. -->
+    <string name="notification_channel_transfers">Sync and downloads</string>
+
+    <!-- Description of that notification category in the system settings of the app. -->
+    <string name="notification_channel_transfers_description">Progress while files download, and a note when a sync finishes, pauses or stops.</string>
+
+    <!-- Notification title when a sync or a single download completed. Shown for about 3 seconds. One line: keep under 30 characters. -->
+    <string name="sync_finished">Sync finished</string>
+
+    <!-- Notification text under "Sync finished" or "Files updated". %1$d is the number of downloaded files, never zero. File names are never shown. Keep the number in every plural form. -->
+    <plurals name="files_downloaded">
+        <item quantity="one">%1$d file downloaded</item>
+        <item quantity="other">%1$d files downloaded</item>
+    </plurals>
+
+    <!-- Second line of the expanded "Sync paused" notification when the network or offline mode paused the sync. The sync does not continue by itself: the Resume button opens the app and continues there. "Resume" must be the same word as the button (string resume). -->
+    <string name="notification_resume_hint">Tap Resume to continue in the app.</string>
+
+    <!-- Notification title when a sync ended because of a lost connection or missing space, not because the user pressed Stop. If your language allows, use a word that differs from the Stop button. One line: keep under 30 characters. -->
+    <string name="sync_stopped">Sync stopped</string>
+
+    <!-- Notification text under "Sync stopped": none of the user's other devices was reachable for several minutes. What was downloaded is kept. Tapping the notification opens the app. -->
+    <string name="notification_connection_lost_text">Connection to your other devices was lost. Open the app to continue.</string>
+
+    <!-- Notification text under "Sync stopped": the phone ran out of storage space during a sync. What was downloaded is kept. -->
+    <string name="notification_out_of_space_text">Not enough free space on this phone. Free up space, then open the app to continue.</string>
+
+    <!-- Notification text under "Sync failed". "Sync" is the button, as in the string sync. -->
+    <string name="notification_failed_text">Open the app and press Sync to try again.</string>
+
+    <!-- Files: messages -->
+
+    <!-- Short message at the bottom of the Files screen when the system did not let a sync or download start. -->
+    <string name="message_sync_not_started">Sync could not start. Try again.</string>
+
+    <!-- Short message at the bottom of the Files screen after the user declined the system notification permission on the first Sync or Download now. The sync runs anyway. -->
+    <string name="message_notifications_off">Notifications are off, so progress is shown only in the app</string>
+
+    <!-- Text at the top of the "Sync network" screen. "Sync" and "Download now" are the names of the button and the menu item (strings sync and action_download_now). "Automatic file updates": new versions of the user's files that download by themselves. Was: "Where the Sync button may download. Downloading one file from its menu works on any network." -->
+    <string name="sync_network_intro">Where Sync and automatic file updates may download. Download now works on any network.</string>
+
+    <!-- Hint under the "Off" option of the "Sync network" screen. Was: "No Sync. Only single-file downloads." -->
+    <string name="network_off_hint">No Sync and no automatic file updates. Download now still works.</string>
+
+    <!-- Hint under the "Wi-Fi" option of the "Sync network" screen. "Metered": use the word Android's own Wi-Fi settings (Network usage) use in your language. Was: "Default" -->
+    <string name="network_wifi_hint">Default. Metered Wi-Fi counts as mobile data.</string>
+
+    <!-- The Sync button in the bottom bar of the Files screen; also the name of the feature in other texts. The button sits beside a text: keep it as short as the language allows. -->
+    <string name="sync">Sync</string>
+
+    <!-- Title in the sync bar and in the notification while a sync or a single download runs. %1$d is a whole percentage; add the space your language needs before the percent sign. One line: keep under 30 characters. -->
+    <string name="syncing_percent">Syncing · %1$d%%</string>
+
+    <!-- Title in the sync bar and in the notification while a sync or a single download is paused. It continues only when the user presses Resume. One line: keep under 30 characters. -->
+    <string name="sync_paused">Sync paused</string>
+
+    <!-- Second line of the sync bar while a sync runs. %1$s is the downloaded amount (string progress_sizes, "2.3 of 6.8 GB"), %2$d the number of the current file, %3$d the number of files. -->
+    <string name="sync_file_progress">%1$s · file %2$d of %3$d</string>
+
+    <!-- Button in the sync bar and action in the notification: pauses the running sync. Two such buttons share one row: one short word. -->
+    <string name="pause">Pause</string>
+
+    <!-- Button in the sync bar and action in the notification: continues a paused sync. In the notification it opens the app first. One short word. -->
+    <string name="resume">Resume</string>
+
+    <!-- Button in the sync bar and action in the notification: ends the sync and keeps what was downloaded. One short word. -->
+    <string name="stop">Stop</string>
+
+    <!-- Reason in the sync bar, and notification text under "Sync paused", when offline mode is on. -->
+    <string name="block_offline_mode">Sync is unavailable in offline mode</string>
+
+    <!-- Reason in the sync bar, and notification text under "Sync paused", when the "Sync network" setting is "Off". -->
+    <string name="block_network_off">Sync is off in Settings</string>
+
+    <!-- Reason in the sync bar when the selected files need more space than the phone has. %1$s is the missing amount, for example "1.2 GB". Also the message when Download now does not fit. -->
+    <string name="block_not_enough_space">%1$s more free space needed</string>
+
+    <!-- Hint in the sync bar after a sync ended because no other device was reachable. -->
+    <string name="failure_connection_lost">Sync stopped: connection lost</string>
+
+    <!-- Hint in the sync bar after a sync ended because the phone ran out of storage space. -->
+    <string name="failure_out_of_space">Sync stopped: out of space</string>
+
+    <!-- State of a file row: selected, will download by itself (automatic update or part of the running sync). -->
+    <string name="state_waiting">Waiting</string>
+
+    <!-- State of a file row: selected by the user, downloads when the user presses Sync. -->
+    <string name="state_waiting_for_sync">Waiting for sync</string>
 </resources>

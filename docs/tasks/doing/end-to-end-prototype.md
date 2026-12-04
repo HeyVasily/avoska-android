@@ -40,19 +40,19 @@ Milestone 2 builds downloads on option A (`docs/decisions.md`, Sync protocol). E
 - Verification, host tests: the spike cases become regular tests in the default suite: browse under `*`; download of a large file and of many small files with byte comparison; cancel mid-file leaves a valid `.part` and bitmap; resume after a kill fetches only missing or corrupt blocks; download from a server peer while the computer is off, trusted and untrusted with the folder password; disabled mode makes no global discovery, relay or STUN requests and plain custom endpoints replace the public defaults. The scale case stays opt-in.
 
 ### Stage 2. Catalogue and reconciliation
-- [ ] The app's catalogue of files on the device: folder, global name, local path, size, version and `BlocksHash` of the copy held. File states (`docs/design/flows.md`, flow 3) come from the catalogue and the global index.
-- [ ] Reconciliation uses the index the phone currently holds. Remote deletion requires an explicit tombstone.
-- [ ] Renames and moves: a tombstoned local copy that matches a new global file by `BlocksHash` and size is moved locally without a download. A file renamed and changed at once is downloaded again in full.
-- [ ] Updates: a selected file with a newer global version is marked outdated and queued for an automatic update (flow 5a). New files under a selected folder are queued the same way.
-- [ ] Deletes on other devices: keep a tombstoned local copy until the current sync ends so a matching file can reuse it. At the end, remove unmatched copies and their catalogue entries.
+- [x] The app's catalogue of files on the device: folder, global name, local path, size, version and `BlocksHash` of the copy held. File states (`docs/design/flows.md`, flow 3) come from the catalogue and the global index.
+- [x] Reconciliation uses the index the phone currently holds. Remote deletion requires an explicit tombstone.
+- [x] Renames and moves: a tombstoned local copy that matches a new global file by `BlocksHash` and size is moved locally without a download. A file renamed and changed at once is downloaded again in full.
+- [x] Updates: a selected file with a newer global version is marked outdated and queued for an automatic update (flow 5a). New files under a selected folder are queued the same way.
+- [x] Deletes on other devices: keep a tombstoned local copy until the current sync ends so a matching file can reuse it. When Syncthing stops after a job or an app visit, reconcile once more and remove unmatched copies and their catalogue entries.
 - Verification: host tests for the rename, delete and partial-index cases (index arriving in several batches); JVM unit tests of the catalogue and state rules with a fake engine.
 
 ### Stage 3. Jobs, network and notification
-- [ ] Sync (flow 5) and Download now (flow 6) run as user-initiated data transfer jobs; automatic updates (flow 5a) run as WorkManager work with a network constraint (`docs/decisions.md`, Job types). Syncthing runs inside the job and stops when it ends.
-- [ ] Sync and automatic updates start only on networks the sync network setting allows. When the current network stops being allowed, the job pauses and the notification says why. Download now ignores the setting.
-- [ ] Free space is checked before a sync starts (flow 5, step 2).
-- [ ] Notification states and actions from flow 7: running, paused with Resume, finished for about 3 seconds, failed with the reason. Pause and Stop end the job and stop Syncthing and keep partial downloads; Resume opens the app and continues from them.
-- [ ] If every device disconnects, the job waits until the system ends it, then shows the failure.
+- [x] Sync (flow 5) and Download now (flow 6) run as user-initiated data transfer jobs; automatic updates (flow 5a) run as WorkManager work with a network constraint (`docs/decisions.md`, Job types). A job holds Syncthing open while it runs. The engine can also run while the app is visible. WorkManager requires the allowed network, battery not low and storage not low.
+- [x] Sync and automatic updates start only on networks the sync network setting allows. When the current network stops being allowed, the job pauses and the notification says why. Download now ignores the setting.
+- [x] Free space is checked before a sync starts (flow 5, step 2).
+- [x] Notification states and actions from flow 7: running, paused with Resume, finished for about 3 seconds, failed with the reason. Pause and Stop end the job and keep partial downloads; Resume opens the app and continues from them.
+- [x] After five minutes with no connected device, the transfer reports connection lost. WorkManager retries automatic updates.
 - Verification: JVM unit tests for the network rule and the job state machine; emulator end-to-end: select one file, press Sync, the file on the device equals the peer's and an unselected file is absent; the job keeps running with the app in the background; Stop mid-download, then Sync resumes from the partial file; switching the emulator to a disallowed network pauses the sync.
 
 ### Stage 4. Deselect and opening files
@@ -84,6 +84,12 @@ The task ships as four pull requests: Stage 1 (engine); Stages 2 and 3 (catalogu
 - `bash dev/test-engine.sh` passed in the loopback-only network namespace. The opt-in index scale test also passed for 10,110 entries in a 19.5 GiB library. `bash dev/check.sh` passed, including lint, JVM tests, Android builds and 16 KB alignment.
 - The Milestone 1 emulator check passed on API 36 with 4 KB pages. The installed app paired with a real peer, accepted its folder, listed the files and recorded a selection with zero local bytes. Background and offline transitions stopped Syncthing. Runtime verification on a 16 KB Android image remains in Stage 6.
 
+- Stage 2 stores published copies in `files/library` and their pinned index identity in a journaled catalogue. Selection records newly chosen roots separately from automatic updates. Reconciliation requires an explicit tombstone for cleanup and can move a matching local copy.
+- Stage 3 runs Sync and Download now as UIDT jobs and automatic updates through WorkManager. The transfer bar and notifications show progress, pause reasons and failures. Staged bytes are used in free-space checks and partial downloads survive a stopped transfer.
+- The Stage 2–3 candidate passed the host suite, JVM tests, Android lint and builds, and static 16 KB alignment. The host rename test polled 1,200 file pairs across partial arrival, with explicit tombstones for old names and matching hashes and sizes for unchanged content.
+- The UIDT instrumented test passed on API 34 and API 36. A resumed activity scheduled the job, and the running notification's Pause action ended it and left a paused notification with Resume.
+- The Stage 2–3 peer test passed on API 36 with 4 KB pages. It verified selective downloads by SHA-256, UIDT completion after Home, Stop and staged-block reuse, Wi-Fi pause and notification Resume, and the failure bar and notification after a system stop. An automatic update replaced a selected file, its rename followed the selection without a download, and the final reconciliation removed its tombstoned copy.
+
 ## Next
 
-Start Stage 2 by implementing catalogue reconciliation with explicit tombstones and end-of-sync cleanup.
+Review Stages 2–3. Stage 4 starts with local deletion on deselect and opening verified copies through `FileProvider`.

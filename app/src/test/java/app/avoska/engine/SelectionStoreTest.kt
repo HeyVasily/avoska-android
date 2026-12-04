@@ -83,4 +83,36 @@ class SelectionStoreTest {
         s.removeFolder("media")
         assertEquals(setOf("photos"), store(file).rules.value.keys)
     }
+
+    @Test
+    fun v1KeepsBecomeManualRootsUntilAFinishedRunCoversThem() {
+        val file = File(tmp.root, "selection.json").apply {
+            writeText("""{"version":1,"folders":{"media":{"Series":true,"Series/skip":false,"Film":true}}}""")
+        }
+        val s = store(file)
+        assertEquals(setOf("Series", "Film"), s.snapshot("media").manualRoots)
+        s.markSynced("media", setOf("Series"))
+
+        assertEquals(setOf("Film"), store(file).snapshot("media").manualRoots)
+        assertTrue(s.kept("media", "Series/new"))
+        assertFalse(s.kept("media", "Series/skip"))
+    }
+
+    @Test
+    fun reselectingAnExcludedFileWaitsForSyncAndAMoveDoesNot() {
+        val file = File(tmp.root, "selection.json")
+        val s = store(file)
+        s.set("media", "Series", true)
+        s.markSynced("media", setOf("Series"))
+        s.set("media", "Series/episode", false)
+        s.set("media", "Series/episode", true)
+        s.followMove("media", "Archive/episode", fromPath = "Series/episode")
+
+        val reloaded = store(file)
+        assertEquals(setOf("Series/episode"), reloaded.snapshot("media").manualRoots)
+        assertTrue(reloaded.kept("media", "Archive/episode"))
+        assertFalse(reloaded.kept("media", "Archive/future"))
+        reloaded.set("media", "Series", false)
+        assertTrue(reloaded.snapshot("media").manualRoots.isEmpty())
+    }
 }

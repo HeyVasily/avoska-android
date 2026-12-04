@@ -38,11 +38,10 @@ import java.time.Instant
 /**
  * The real engine: Syncthing in this process (through [process]), driven over its REST API.
  *
- * Syncthing runs only while the app is visible and offline mode is off. The folder ignore is
- * `*`, so Syncthing refreshes the file list without downloading content. Pairing and folder
- * offers work, and file selections are recorded for the future download jobs.
+ * The folder ignore is `*`. A visible app browses the index and transfer hosts keep
+ * the same session running while the bridge downloads selected files into the library.
  */
-class RestSyncEngine(
+internal class RestSyncEngine(
     private val scope: CoroutineScope,
     private val process: SyncthingProcess,
     /** Syncthing's home: config, keys and database. */
@@ -51,6 +50,9 @@ class RestSyncEngine(
     private val dataRoot: File,
     private val selection: SelectionStore,
     private val cache: StatusCache,
+    private val catalogue: Catalogue,
+    private val networkBlock: StateFlow<SyncNetworkBlock?>,
+    transferHost: TransferHost,
 ) : SyncEngine {
     private data class Live(
         val running: Boolean = false,
@@ -64,7 +66,14 @@ class RestSyncEngine(
     )
 
     /** One folder's global tree and local copies, as last read. */
-    private data class FolderData(val tree: List<RemoteEntry>, val local: Map<String, LocalCopy>)
+    private data class FolderData(
+        val tree: List<RemoteEntry>,
+        val local: Map<String, LocalCopy>,
+        val held: Map<String, FileIdentity>,
+        val manual: List<RemoteEntry>,
+        val auto: List<RemoteEntry>,
+        val staged: Long,
+    )
 
     private val cached = cache.load()
     private var lastCached = cached
@@ -72,6 +81,9 @@ class RestSyncEngine(
     private val offline = MutableStateFlow(false)
     private val live = MutableStateFlow(Live(deviceId = cached?.thisDeviceId.orEmpty()))
     private val folders = MutableStateFlow<Map<String, FolderData>>(emptyMap())
+    private val holds = MutableStateFlow(0)
+    private val ready = MutableStateFlow(false)
+    private val catalogueLock = Mutex()
 
     /**
      * Serializes everything that reads, changes and writes back Syncthing's config or ignores:
@@ -84,25 +96,47 @@ class RestSyncEngine(
     private val api = MutableStateFlow<RestApi?>(null)
     @Volatile private var refreshRequests: Channel<Set<String>?>? = null
 
+    val transfers = Transfers(transferBackend(), transferHost)
+
+    private val availability = combine(offline, networkBlock, ::Pair)
     override val status: StateFlow<EngineStatus> =
-        combine(live, folders, selection.rules, offline, ::buildStatus)
+        combine(live, folders, selection.rules, transfers.state, availability, ::buildStatus)
             .flowOn(Dispatchers.Default)
-            .stateIn(scope, SharingStarted.Eagerly, buildStatus(live.value, emptyMap(), selection.rules.value, offline.value))
+            .stateIn(scope, SharingStarted.Eagerly, buildStatus(
+                live.value, folders.value, selection.rules.value, transfers.state.value, offline.value to networkBlock.value,
+            ))
 
     init {
         scope.launch(Dispatchers.IO) {
-            combine(visible, offline) { v, o -> v && !o }.distinctUntilChanged().collectLatest { run ->
+            runCatching { catalogue.recoverMoves(selection) }
+                .onFailure { Log.w(TAG, "replay catalogue journal", it) }
+            folders.value = cached?.folders.orEmpty().associate { folder ->
+                val held = catalogue.entries(folder.id)
+                folder.id to FolderData(
+                    held.values.map { RemoteEntry(it.name, false, it.size, it.modifiedMillis) },
+                    held.mapValues { LocalCopy.CURRENT }, held, emptyList(), emptyList(), 0L,
+                )
+            }
+            combine(visible, offline, holds) { v, o, h -> !o && (v || h > 0) }.distinctUntilChanged().collectLatest { run ->
                 if (run) runSession()
             }
         }
+        scope.launch { networkBlock.collect { transfers.wake(); offerUpdates() } }
     }
 
     override fun setAppVisible(visible: Boolean) {
+        val opened = visible && !this.visible.value
         this.visible.value = visible
+        if (opened) {
+            transfers.appOpened()
+            offerUpdates()
+        }
     }
 
     override fun setOffline(offline: Boolean) {
         this.offline.value = offline
+        transfers.wake()
+        if (!offline) offerUpdates()
     }
 
     override fun entries(folderId: String, dir: String): Flow<List<Entry>> = folderView(folderId).map { it.entriesAt(dir) }
@@ -113,18 +147,33 @@ class RestSyncEngine(
 
     /** Emits once the folder's list has been read; nothing before, so "loading" never looks empty. */
     private fun folderView(folderId: String): Flow<FolderView> =
-        combine(folders.map { it[folderId] }.filterNotNull(), selection.rules.map { it[folderId].orEmpty() }) { data, rules ->
-            FolderView(folderId, data.tree, rules, data.local)
+        combine(folders.map { it[folderId] }.filterNotNull(), selection.rules.map { it[folderId].orEmpty() }, transfers.state) { data, rules, state ->
+            folderView(folderId, data, rules, state)
         }
 
-    /** Records the choice only; download jobs use the stored choice. */
-    override fun setKeep(ref: FileRef, keep: Boolean) = selection.set(ref.folderId, ref.path, keep)
+    private fun folderView(id: String, data: FolderData, rules: Map<String, Boolean>, state: TransferState) =
+        FolderView(
+            id, data.tree, rules, data.local, data.held,
+            data.auto.map { it.path }.toSet() + state.queued.filter { it.folderId == id }.map { it.path },
+            state.progress.filterKeys { it.folderId == id }.mapKeys { it.key.path },
+        )
 
-    override fun downloadNow(ref: FileRef): Boolean = false
-    override fun startSync(): Boolean = false
-    override fun pauseSync() = Unit
-    override fun resumeSync(): Boolean = false
-    override fun stopSync() = Unit
+    override fun setKeep(ref: FileRef, keep: Boolean) {
+        selection.set(ref.folderId, ref.path, keep)
+        transfers.wake()
+        refreshRequests?.trySend(setOf(ref.folderId))
+    }
+
+    override fun downloadNow(ref: FileRef): Boolean = transfers.request(TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ref)))
+    override fun downloadSpaceMissing(ref: FileRef): Long {
+        val snapshot = folders.value
+        val files = plannedFiles(TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ref)), snapshot)
+        return (neededBytes(files, snapshot) - freeSpace()).coerceAtLeast(0)
+    }
+    override fun startSync(): Boolean = transfers.request(TransferRequest(SyncKind.SYNC))
+    override fun pauseSync() { transfers.pause() }
+    override fun resumeSync(): Boolean = transfers.resume()
+    override fun stopSync() { transfers.stop() }
 
     override fun addDevice(deviceId: String) = command("add device") { api ->
         api.put("rest", "config", "devices", deviceId, body = newDeviceConfig(api.get("rest", "config", "defaults", "device"), deviceId))
@@ -211,6 +260,8 @@ class RestSyncEngine(
     /** One Syncthing run, from start until the coroutine is cancelled (app hidden or offline mode). */
     private suspend fun runSession() {
         val t0 = System.nanoTime()
+        ready.value = false
+        live.update { it.copy(failure = null) }
         val session = try {
             process.start(home)
         } catch (e: Exception) {
@@ -248,10 +299,21 @@ class RestSyncEngine(
                 coroutineContext.cancelChildren()
             }
         } finally {
-            api.value = null
-            refreshRequests = null
-            withContext(NonCancellable) {
+            ready.value = false
+            withContext(NonCancellable + Dispatchers.IO) {
+                if (offline.value) holds.first { it == 0 }
+                refreshRequests = null
+                api.value = null
                 val t1 = System.nanoTime()
+                try {
+                    if (process.isRunning()) catalogueLock.withLock {
+                        val updates = live.value.config?.folders.orEmpty()
+                            .mapNotNull { folder -> readFolder(rest, folder, cleanup = true)?.let { folder.id to it } }
+                        folders.update { it + updates }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "reconcile before stop", e)
+                }
                 process.stop()
                 Log.i(TAG, "Syncthing stopped in ${millisSince(t1)} ms")
                 live.update { it.copy(running = false, connected = emptySet(), offers = emptyList()) }
@@ -293,9 +355,13 @@ class RestSyncEngine(
             // Re-read under the lock: a command may have changed the folders since the read above.
             configLock.withLock { resumeInterruptedAccepts(rest, parseConfig(rest.get("rest", "config"))) }
             val known = config.folders.associateBy { it.id }
-            val updates = known.values.filter { changed == null || it.id in changed || it.id !in folders.value }
-                .mapNotNull { f -> readFolder(rest, f)?.let { f.id to it } }
-            folders.update { current -> current.filterKeys { it in known } + updates }
+            catalogueLock.withLock {
+                val updates = known.values.filter { changed == null || it.id in changed || it.id !in folders.value }
+                    .mapNotNull { f -> readFolder(rest, f)?.let { f.id to it } }
+                folders.update { current -> current.filterKeys { it in known } + updates }
+            }
+            ready.value = true
+            offerUpdates()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -317,19 +383,132 @@ class RestSyncEngine(
         }
     }
 
-    /** The folder's global tree, plus which files have a local copy. Null if it cannot be read now (paused). */
-    private fun readFolder(rest: RestApi, folder: ConfigFolder): FolderData? = try {
-        val tree = parseTree(rest.get("rest", "db", "browse", query = mapOf("folder" to folder.id)))
-        val remote = tree.filter { !it.isDirectory }.map { it.path }.toSet()
-        val local = localFiles(File(folder.path)).filter { it in remote }.associateWith { path ->
-            parseLocalCopy(rest.get("rest", "db", "file", query = mapOf("folder" to folder.id, "file" to path)))
-        }.filterValues { it != LocalCopy.NONE }
-        FolderData(tree, local)
+    /** Called with catalogueLock held. Index errors leave held copies intact. */
+    private fun readFolder(rest: RestApi, folder: ConfigFolder, cleanup: Boolean = false): FolderData? = try {
+        val id = folder.id
+        val tree = parseTree(rest.get("rest", "db", "browse", query = mapOf("folder" to id)))
+            .filter { catalogue.localPath(FileRef(id, it.path)) != null }
+        val held = catalogue.entries(id)
+        val active = transfers.state.value.active.filter { it.folderId == id }.map { it.path }.toSet()
+        val indexed = process.globalFiles(id, held.keys.toList()).associateBy { it.name }
+        val candidates = Reconciler.matchCandidates(tree, held, indexed, active)
+        val matches = if (candidates.isEmpty()) emptyMap()
+            else process.globalFiles(id, candidates.toList()).associateBy { it.name }
+        val selected = selection.snapshot(id)
+        val result = Reconciler.plan(tree, held, indexed + matches, selected.rules, selected.manualRoots, active)
+        catalogue.apply(id, result, selection, cleanup)
+        val current = catalogue.entries(id)
+        val visibleTree = tree.filterNot { it.path in result.tombstones }.toMutableList()
+        val listed = visibleTree.mapTo(hashSetOf()) { it.path }
+        current.values.filter { it.name !in listed && it.name !in result.tombstones }.forEach { entry ->
+            visibleTree.add(RemoteEntry(entry.name, false, entry.size, entry.modifiedMillis))
+        }
+        FolderData(visibleTree, result.local.filterKeys { it in current }, current, result.manual, result.auto,
+            process.stagedBytes(catalogue.targetDirectory(id)))
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         Log.w(TAG, "folder ${folder.id}: $e")
         null
+    }
+
+    private fun offerUpdates() {
+        if (!offline.value) {
+            transfers.offerUpdates(
+                hasWork = folders.value.values.any { it.auto.isNotEmpty() },
+                expediteRetry = visible.value && live.value.connected.isNotEmpty() && networkBlock.value == null,
+            )
+        }
+    }
+
+    private fun plannedFiles(request: TransferRequest, data: Map<String, FolderData>): List<TransferFile> =
+        data.flatMap { (id, folder) ->
+            val paths = when (request.kind) {
+                SyncKind.SYNC -> folder.manual + folder.auto
+                SyncKind.UPDATE -> folder.auto
+                SyncKind.SINGLE_DOWNLOAD -> folder.tree.filter { file ->
+                    !file.isDirectory && folder.local[file.path] != LocalCopy.CURRENT &&
+                        request.refs.any { it.folderId == id && under(file.path, it.path) }
+                }
+            }
+            paths.map { TransferFile(FileRef(id, it.path), it.sizeBytes) }
+        }
+
+    private fun neededBytes(files: List<TransferFile>, data: Map<String, FolderData>): Long =
+        files.groupBy { it.ref.folderId }.entries.sumOf { (id, list) ->
+            (list.sumOf { it.size } - (data[id]?.staged ?: 0L)).coerceAtLeast(0L)
+        }
+
+    private fun freeSpace(): Long = dataRoot.parentFile?.usableSpace ?: 0L
+
+    private fun transferBackend() = object : TransferBackend {
+        override fun gate(request: TransferRequest): TransferPause? = when {
+            offline.value -> TransferPause.OFFLINE
+            request.kind != SyncKind.SINGLE_DOWNLOAD && networkBlock.value != null -> TransferPause.NETWORK
+            else -> null
+        }
+
+        override fun freeBytes() = freeSpace()
+        override fun select(ref: FileRef) = setKeep(ref, true)
+        override fun isKept(ref: FileRef) = SelectionStore.isKept(selection.rules.value[ref.folderId].orEmpty(), ref.path)
+        override fun connected() = live.value.connected.isNotEmpty()
+        override fun alive() = process.isRunning()
+        override fun report(error: Exception) { Log.w(TAG, "transfer operation", error) }
+        override fun estimate(request: TransferRequest): Long {
+            val data = folders.value
+            return if (ready.value) neededBytes(plannedFiles(request, data), data) else 0L
+        }
+
+        override suspend fun acquire() {
+            holds.update { it + 1 }
+            combine(ready, live, offline) { loaded, session, disabled ->
+                loaded || session.failure != null || disabled
+            }.first { it }
+            check(ready.value) { "Syncthing could not start" }
+        }
+
+        override suspend fun release() {
+            holds.update { it - 1 }
+            combine(live, visible, offline) { session, foreground, disabled ->
+                !session.running || (foreground && !disabled)
+            }.first { it }
+        }
+
+        override suspend fun plan(request: TransferRequest): List<TransferFile> = withContext(Dispatchers.IO) {
+            val rest = checkNotNull(api.value) { "Syncthing stopped" }
+            refresh(rest, null)
+            plannedFiles(request, folders.value)
+        }
+
+        override suspend fun stagedBytes(folderId: String): Long = withContext(Dispatchers.IO) {
+            process.stagedBytes(catalogue.targetDirectory(folderId))
+        }
+
+        override suspend fun start(folderId: String, names: List<String>): String = withContext(Dispatchers.IO) {
+            catalogueLock.withLock { process.startDownload(folderId, names, catalogue.targetDirectory(folderId)) }
+        }
+
+        override suspend fun progress(id: String): TransferProgress = withContext(Dispatchers.IO) { process.downloadProgress(id) }
+        override suspend fun cancel(id: String) = withContext(Dispatchers.IO) { process.cancelDownload(id) }
+
+        override suspend fun complete(folderId: String, file: TransferFileProgress) = withContext(Dispatchers.IO) {
+            catalogueLock.withLock {
+                catalogue.put(folderId, FileIdentity(file.name, file.bytesTotal, file.modTime, file.version, file.blocksHash))
+                Log.i(TAG, "Download published, blocks reused=${file.blocksReused}, fetched=${file.blocksFetched}")
+                Unit
+            }
+        }
+
+        override suspend fun flush() = withContext(Dispatchers.IO) { catalogueLock.withLock { catalogue.flush() } }
+
+        override suspend fun finish(request: TransferRequest) = withContext(Dispatchers.IO) {
+            catalogueLock.withLock {
+                for ((id, roots) in selection.manualRoots.value) {
+                    val data = folders.value[id] ?: continue
+                    selection.markSynced(id, roots.filter { root -> data.manual.none { under(it.path, root) } }.toSet())
+                }
+            }
+        }
     }
 
     private fun saveCache() {
@@ -349,10 +528,18 @@ class RestSyncEngine(
         ?.map { f -> SharedFolder(f.id, f.label, f.deviceIds.count { it != l.deviceId }) }
         ?: cached?.folders.orEmpty()
 
-    private fun buildStatus(l: Live, data: Map<String, FolderData>, rules: Map<String, Map<String, Boolean>>, offline: Boolean): EngineStatus {
+    private fun buildStatus(
+        l: Live,
+        data: Map<String, FolderData>,
+        rules: Map<String, Map<String, Boolean>>,
+        state: TransferState,
+        availability: Pair<Boolean, SyncNetworkBlock?>,
+    ): EngineStatus {
+        val (offline, block) = availability
         val devices = buildDevices(l)
         val connected = devices.count { it.connected }
-        val views = data.map { (id, d) -> FolderView(id, d.tree, rules[id].orEmpty(), d.local) }
+        val views = data.map { (id, d) -> folderView(id, d, rules[id].orEmpty(), state) }
+        val pending = plannedFiles(TransferRequest(SyncKind.SYNC), data)
         return EngineStatus(
             thisDeviceId = l.deviceId,
             connection = when {
@@ -366,12 +553,15 @@ class RestSyncEngine(
             devices = devices,
             folders = buildFolders(l),
             pendingOffers = if (l.running) l.offers else emptyList(),
-            sync = null,
-            failure = null,
+            sync = state.status,
+            failure = state.failure,
             pendingBytes = views.sumOf { it.pendingBytes },
             onDeviceBytes = views.sumOf { it.onDeviceBytes },
-            freeBytes = dataRoot.usableSpace.takeIf { it > 0 } ?: dataRoot.parentFile?.usableSpace ?: 0L,
-            downloadsAvailable = false,
+            freeBytes = freeSpace(),
+            syncNetworkAllowed = block == null,
+            spaceRequired = neededBytes(pending, data),
+            hasPendingFiles = pending.isNotEmpty(),
+            networkBlock = block,
         )
     }
 
@@ -384,15 +574,7 @@ class RestSyncEngine(
         fun millisSince(t0: Long) = (System.nanoTime() - t0) / 1_000_000
 
 
-        /** Regular files under [root], as folder-relative paths, without Syncthing's own files. */
-        fun localFiles(root: File): List<String> {
-            if (!root.isDirectory) return emptyList()
-            return root.walkTopDown()
-                .onEnter { it == root || it.name != ".stfolder" }
-                .filter { it.isFile && !it.name.startsWith(".syncthing.") && it.name != ".stignore" }
-                .map { it.relativeTo(root).invariantSeparatorsPath }
-                .toList()
-        }
+        fun under(path: String, root: String): Boolean = root.isEmpty() || path == root || path.startsWith("$root/")
     }
 }
 
