@@ -135,7 +135,7 @@ class RestJsonTest {
     }
 
     @Test
-    fun acceptedFolderIsReceiveOnlyPausedAndGated() {
+    fun acceptedFolderIsReceiveOnlyAndPaused() {
         val defaults = json("""{"id":"","label":"","path":"~","type":"sendreceive","devices":[],"paused":false,"minDiskFree":{"value":1,"unit":"%"},"rescanIntervalS":3600}""")
         val folder = newFolderConfig(defaults, FolderOffer("e2e-media", "E2E Media", peer), "/data/folders/e2e-media")
         assertEquals("e2e-media", folder.str("id"))
@@ -143,7 +143,7 @@ class RestJsonTest {
         assertEquals("/data/folders/e2e-media", folder.str("path"))
         assertEquals("receiveonly", folder.str("type"))
         assertEquals("true", folder["paused"]!!.jsonPrimitive.content)
-        assertEquals(GATE_CLOSED, folder["minDiskFree"])
+        assertEquals(defaults.jsonObject["minDiskFree"], folder["minDiskFree"])
         assertEquals(peer, folder["devices"]!!.jsonArray.single().jsonObject.str("deviceID"))
         assertEquals("3600", folder["rescanIntervalS"]!!.jsonPrimitive.content) // other defaults kept
     }

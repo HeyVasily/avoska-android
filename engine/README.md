@@ -1,35 +1,85 @@
 # engine
 
-A verification harness, not the shipped bridge. It embeds unmodified upstream
-Syncthing through `lib/syncthing`, as the app will, and checks the Syncthing
-behaviour the design relies on with host-side Go tests on `linux/amd64`. No
-emulator and no network beyond `127.0.0.1` are needed. The findings are in
-[`docs/research/engine-host-findings.md`](../docs/research/engine-host-findings.md).
+The gomobile bridge in `bridge/` embeds the pinned Syncthing library and
+downloads files. The host test harness exercises the bridge and the upstream
+Syncthing behaviour on Linux with local peers. Findings are in
+[Engine host-side findings](../docs/research/engine-host-findings.md).
 
-Non-test code: the ignore-file generator in `ignorepattern.go`
-(`WhitelistLines`, `IncludeLine`, `ExcludeLine`), which the app's own
-generator should mirror, and `bridge/`, the app's gomobile bridge.
+## Bridge API
 
-## bridge
+The bridge runs one Syncthing instance per process. `Start(home, networkJSON)`
+forces a fresh loopback REST address and API key, enables GUI authentication,
+turns off usage and crash reporting and upgrades, and sets the protocol close
+timeout to one second. `Stop` waits for downloads and Syncthing to stop.
+`Running`, `Failure`, `APIAddress`, `APIKey` and `DeviceID` expose the
+instance status. Exported calls use strings for data, bools for lifecycle status,
+and errors. Calls that return data encode it as JSON or a single string.
 
-`bridge/` is the only Go code the app ships: `Start(home, downloadJob)`,
-`Stop`, `Running`, `Failure`, `APIAddress`, `APIKey` and `DeviceID`, with
-strings and bools only, so no Syncthing type crosses into Kotlin. Start forces
-the REST API on (random 127.0.0.1 port, new API key per start) with GUI
-auth on (user `avoska`, a random password nobody keeps, so other apps on
-the phone get 401 on `/rest` and the API key is the only way in), turns off
-usage and crash reporting and upgrades, lowers `protocol.CloseTimeout` to
-1 s, and, unless a download job is starting it, writes the download gate
-closed (`minDiskFree` 1000000 TB) into every folder and the folder defaults
-before Syncthing starts. Exported functions turn panics into errors; a panic
-in one of Syncthing's goroutines still ends the process. `dev/build-bridge.sh`
-builds it into an AAR; `bridge_test.go` (run first by `dev/test-engine.sh`)
-starts and stops it twice and checks that a folder left open is closed again,
-that a second Start fails while one runs, and that requests without the key
-are rejected on `/rest`, also with a CSRF cookie and header from `/`.
-gomobile and gobind are pinned by the `tool` directives in `go.mod`; adding
-them added `golang.org/x/{mobile,mod,sync,tools}` as indirect requirements.
-`dev/build-bridge.sh` builds with exactly the Go version `go.mod` names.
+| Call | Result |
+|---|---|
+| `GlobalTree(folder, prefix)` | JSON array of immediate entries with `name`, `type`, `size` and `modTime`. Empty prefix means the folder root. |
+| `FileInfo(folder, name)` | JSON object for a regular file with `size`, `modTime` (RFC 3339), `blocksHash` (hex) and `blockCount`. |
+| `StartDownload(folder, namesJSON, targetDir)` | A job ID. Pass a nonempty JSON array of folder-relative file names and an absolute output path inside the app-private directory that contains the engine home (`filesDir` on Android). The output must be disjoint from the shared folders and the engine home. All names must already resolve to regular files in the local index. Duplicate names are downloaded once. |
+| `DownloadProgress(jobID)` | JSON with `state` (`running`, `completed`, `cancelled` or `failed`), an optional `error`, `bytesDone`, `bytesTotal` and `files`. Each file gives its name, byte counts, block reuse and fetch counts, and whether it is complete. |
+| `CancelDownload(jobID)` | Waits for the job to stop and its parts to close. Repeating cancellation for the latest job is safe. |
+
+A session retains the latest job's snapshot and accepts one active job. Each
+download pins the indexed size, modification time and block list at job start.
+The phone's shared directories keep `.stignore` set to `*`.
+
+One scheduler assigns blocks to current providers and prefers the peer with
+the fewest bytes outstanding. Each peer has a window of eight reads and
+32 MiB. A silent peer fills its own window while other peers keep serving
+files. A read pending for 30 seconds can get another provider. The original
+read continues, and any duplicate reply is discarded after the first verified
+copy. Transport errors allow retry after a 250 ms peer cooldown. Two content
+failures exhaust that peer for the block. A missing index row is retried when
+providers disappear. A tombstone or a confirmed content change ends the
+download. If a job ends with reads still in flight, their slots remain
+charged across jobs in the same engine session until Syncthing returns the
+reply or disconnects. Cancelling a job closes its parts promptly.
+
+The scheduler probes pending files before opening them and closes idle parts
+while they wait for a provider. The aggregate open-part limit is eight per
+known peer plus four local slots, including parts being published. Verified
+replies are checkpointed in batches of up to eight independently of other
+reads still in flight.
+
+Verified blocks are written by offset to a staged `.part` file. Staging uses
+a sibling directory named `.avoska-parts-<SHA-256 of canonical target path>`
+on the same filesystem as the output. The part and bitmap have fixed-length
+names keyed by the SHA-256 of the folder ID, a NUL separator, and the indexed
+file name. Published paths retain their indexed names.
+
+Before writing a batch, the bridge saves its block numbers with the durable
+bitmap. After syncing the part, it atomically records those verified blocks
+and clears the in-flight entries. On restart after an interrupted write, the
+bridge checks the in-flight ranges and reuses the earlier durable blocks of
+the same staged file. Recovery assumes the staging directory is app-private
+and only the bridge writes to it. An unexplained stamp or identity change
+triggers a scan of the existing part. Progress shows durable bytes. On
+completion the bridge sets the modification time, syncs and renames the part,
+removes the bitmap, and syncs both directories. Before a checkpoint or publication depends on a
+new directory, the bridge syncs the entry in its parent.
+
+### Network options
+
+An empty `networkJSON` or `{}` uses stock Syncthing listeners, discovery,
+relays and STUN servers. `listenAddresses` optionally replaces the direct
+TCP and QUIC listeners. Providing any of `discoveryServers`, `relayServers`
+or `stunServers` switches all three server lists to explicit mode. In that
+mode omitted or empty lists disable their respective service. For example,
+`{"discoveryServers":[]}` preserves direct listeners and makes no global
+discovery, relay or STUN requests. Custom addresses replace the public
+defaults and are supplied as arrays of discovery URLs, relay URLs and STUN
+`host:port` addresses. The user selects the server, which controls its
+redirects and any relay addresses its dynamic pool returns. Unknown keys and
+null values are rejected. Local discovery uses
+Syncthing's local discovery setting. The app supplies public defaults until
+the network settings screen is wired up.
+
+`dev/build-bridge.sh` builds an AAR using the Go version and the
+gomobile/gobind tool versions pinned in `go.mod`.
 
 ## Running
 
@@ -54,6 +104,8 @@ Heavier runs:
 | `ENGINE_SCAN_FILES` | 2000 | remote files in `TestScanTimeWithManyIgnoreLines` |
 | `ENGINE_SCAN_LINES` | `100,1000` | ignore line counts, comma-separated |
 | `ENGINE_FINISH_RUNS` | 7 | iterations in `TestSyncFinishedRule` |
+| `ENGINE_INDEX_SCALE` | unset | `1` runs the cold, warm and delta refreshes for a synthetic 20 GB index |
+| `ENGINE_INDEX_SCALE_BIG` and `ENGINE_INDEX_SCALE_SMALL` | 200 and 9800 | sparse 100 MiB files and 1 KiB files for the index scale test |
 | `ENGINE_LOG` | unset | `1` sends Syncthing's debug log to stderr |
 | `ENGINE_NETNS` | 1 | `0` runs without the network namespace |
 
@@ -61,9 +113,9 @@ Example: `ENGINE_SCAN_FILES=100000 ENGINE_SCAN_LINES=100,1000,5000 bash dev/test
 
 ## How it works
 
-- The "phone" is Syncthing started in the test process (`startEmbedded` in
-  `harness_test.go`). It is driven over the REST API and `/rest/events`,
-  like the app.
+- The "phone" runs the shipped bridge in the download and index cases.
+  The stock-puller experiments still drive `lib/syncthing` over REST and
+  `/rest/events`. The ignore generator is used by those experiments.
 - The "computer" is the same test binary run again as a child process in
   helper mode (`TestMain`), so it is Syncthing from the same pinned module. The
   phone also runs as a child process when a test needs to kill it.

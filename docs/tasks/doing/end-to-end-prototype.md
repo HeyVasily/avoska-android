@@ -31,20 +31,20 @@ Any behaviour the prototype relies on is checked locally and covered by a local 
 Milestone 2 builds downloads on option A (`docs/decisions.md`, Sync protocol). Each stage lists its verification. Host-side Go tests (`bash dev/test-engine.sh`) come first; the emulator end-to-end test (`dev/e2e-emulator.sh`, also on CI) proves the installed app.
 
 ### Stage 1. Engine: downloader in the bridge
-- [ ] The bridge keeps the `syncthing.App` and exposes strings-only calls: one level of the global tree (`GlobalTree` with `levels=0`), file info (size, modification time, `BlocksHash`, block count), the peer's index sequence against the device's completion sequence, start and cancel of a download of a list of files into a target directory, and a progress snapshot (bytes done and total per file and per job).
-- [ ] Downloader: per block `BlockAvailability`, peer choice with retry on another peer, `DownloadBlock`, SHA-256 check against the index, write at the block offset into `<dst>.part`; several blocks in flight per large file and several small files in parallel. At the end: fsync, modification time, rename.
-- [ ] A verified-block bitmap saved next to `.part` after each fsync, so a resume does not re-hash the whole file; blocks that fail verification are fetched again.
-- [ ] Right after a start, an empty `BlockAvailability` is waited on and retried, not treated as an error.
-- [ ] The download gate and the ignore whitelist are removed: no `minDiskFree` handling in the bridge or the app, the folder ignore stays `*`.
-- [ ] Every start forces the network settings from the app (Stage 5): listen addresses, global discovery servers, relays and STUN servers. With custom or no servers, nothing reaches `syncthing.net`.
-- Verification, host tests: the spike cases become regular tests in the default suite: browse under `*`; download of a large file and of many small files with byte comparison; cancel mid-file leaves a valid `.part` and bitmap; resume after a kill fetches only missing or corrupt blocks; download from a server peer while the computer is off, trusted and untrusted with the folder password; with custom servers no connection attempt to `syncthing.net`. The scale case stays opt-in.
+- [x] The bridge keeps the `syncthing.App` and exposes strings-only calls: one level of the global tree (`GlobalTree` with `levels=0`), file info (size, modification time, `BlocksHash`, block count), start and cancel of a download of a list of files into a target directory, and a progress snapshot (bytes done and total per file and per job).
+- [x] Downloader: per block `BlockAvailability`, peer choice with retry on another peer, `DownloadBlock`, SHA-256 check against the index, write at the block offset into a bounded staged `.part` name; several blocks in flight per large file and several small files in parallel. At the end: fsync, modification time, rename.
+- [x] A verified-block bitmap saved next to `.part` after each fsync tracks in-flight writes separately, so a resume can reuse durable blocks. Blocks that fail verification are fetched again.
+- [x] Right after a start, an empty `BlockAvailability` is waited on and retried, not treated as an error.
+- [x] The download gate and the ignore whitelist are removed: no `minDiskFree` handling in the bridge or the app, the folder ignore stays `*`.
+- [x] Every start forces the app's listen addresses, global discovery servers, relays and STUN servers (Stage 5). Disabled services make no requests. Custom services replace the public defaults, and their redirects follow the user's choice of server.
+- Verification, host tests: the spike cases become regular tests in the default suite: browse under `*`; download of a large file and of many small files with byte comparison; cancel mid-file leaves a valid `.part` and bitmap; resume after a kill fetches only missing or corrupt blocks; download from a server peer while the computer is off, trusted and untrusted with the folder password; disabled mode makes no global discovery, relay or STUN requests and plain custom endpoints replace the public defaults. The scale case stays opt-in.
 
 ### Stage 2. Catalogue and reconciliation
 - [ ] The app's catalogue of files on the device: folder, global name, local path, size, version and `BlocksHash` of the copy held. File states (`docs/design/flows.md`, flow 3) come from the catalogue and the global index.
-- [ ] Reconciliation runs only once the phone holds each connected peer's index up to that peer's current sequence (`/rest/db/completion?device=…`, field `sequence`); sequences are compared, not counted.
-- [ ] Renames and moves: a catalogue entry whose name is gone is matched to a new global file with the same `BlocksHash` and size and moved locally, with no download. A file renamed and changed at once is downloaded again in full.
+- [ ] Reconciliation uses the index the phone currently holds. Remote deletion requires an explicit tombstone.
+- [ ] Renames and moves: a tombstoned local copy that matches a new global file by `BlocksHash` and size is moved locally without a download. A file renamed and changed at once is downloaded again in full.
 - [ ] Updates: a selected file with a newer global version is marked outdated and queued for an automatic update (flow 5a). New files under a selected folder are queued the same way.
-- [ ] Deletes on other devices: a file deleted on another device is removed from the catalogue and its local copy is deleted automatically, as in other sync apps.
+- [ ] Deletes on other devices: keep a tombstoned local copy until the current sync ends so a matching file can reuse it. At the end, remove unmatched copies and their catalogue entries.
 - Verification: host tests for the rename, delete and partial-index cases (index arriving in several batches); JVM unit tests of the catalogue and state rules with a fake engine.
 
 ### Stage 3. Jobs, network and notification
@@ -62,7 +62,7 @@ Milestone 2 builds downloads on option A (`docs/decisions.md`, Sync protocol). E
 - Verification: emulator end-to-end for deselect (file gone, catalogue empty, space freed) and for open and seek in VLC.
 
 ### Stage 5. Settings: relays and discovery, untrusted devices
-- [ ] Settings, Network: global discovery and relays on with Syncthing's public servers (default), off, or custom discovery and relay addresses. `docs/design/flows.md` (section "When Syncthing runs" and flow 9) and `docs/design/ui.md` are updated to match the decision.
+- [ ] Settings, Network: select Syncthing's public defaults, disable global discovery, relays and STUN, or supply custom endpoints in place of the public defaults. The user chooses whether to trust redirects from a custom endpoint. Update `docs/design/flows.md` (section "When Syncthing runs" and flow 9) and `docs/design/ui.md` to match the decision.
 - [ ] Folder password screen: a device can be marked untrusted when added, and a folder shared with it takes the folder password, as in stock Syncthing. A wrong password is reported in the app.
 - Verification: host tests (custom and disabled servers, untrusted server with right and wrong password); emulator screenshots of both screens attached to the pull request.
 
@@ -76,11 +76,14 @@ Milestone 2 builds downloads on option A (`docs/decisions.md`, Sync protocol). E
 The task ships as four pull requests: Stage 1 (engine); Stages 2 and 3 (catalogue, jobs and notification); Stages 4 and 5 (deselect, opening, settings, password screen); Stage 6 (acceptance and end-to-end coverage).
 
 ## Done
-- Host side: `engine/` embeds pinned Syncthing v2.1.7 (Go 1.26.2); `bash dev/test-engine.sh` runs the host tests. Findings are in `docs/research/engine-host-findings.md`: a paused folder gets no index; armed content downloads by itself about 1.3 s after an index change; ignore, scan, delete is clean, while delete, scan, ignore leaves the peer at 0%; nested selections need ancestor lines; the finished rule is reliable after the scan; 50 start/stop cycles show no goroutine, descriptor or Go heap growth; partial files survive stop and kill; 100k files with 5k ignore lines scan in about 9 s; 47 special-name targets pass.
-- The contradiction is resolved by the network-levels model and the stock download gate (folder `minDiskFree` out of reach), recorded in `docs/decisions.md` and `docs/design/flows.md` (flow 5a). The gate is tested in `engine/gate_test.go`.
-- Milestone 1, #11: the gomobile bridge `engine/bridge` (`Start(home, downloadJob)` writes the gate closed on every start outside a download job; REST is reachable only with the API key), `RestSyncEngine` in `app/`, and `dev/e2e-emulator.sh` (API 36 x86_64, peer on the host). On the emulator the app pairs, accepts a folder, lists the peer's files, downloads nothing, and stops Syncthing in the background and in offline mode. Details are in `docs/verification.md` and `engine/README.md`.
-- The verification this task needs is built here and documented in `docs/verification.md`.
-- 16 KB runtime is untested: the emulator broker has no 16 KB image.
+
+- The bridge embeds Syncthing v2.1.7 with Go 1.26.11. It exposes one-level browsing, file metadata, and downloadable file lists with per-file and job progress.
+- Downloads use an eight-read, 32 MiB window per peer across jobs in one engine session. The scheduler waits through temporary index gaps, retries transport errors after a cooldown, and adds a provider after a read has waited 30 seconds. It keeps existing reads alive and accepts the first response that matches the indexed length and SHA-256. Parts and bitmaps persist in the separate staging directory, and progress counts checkpointed bytes.
+- The app pairs, accepts receive-only folders, lists files and records selections. Syncthing's folder ignore stays `*` during browsing and downloads. The app supplies public infrastructure defaults, and the bridge can force custom or disabled discovery, relay and STUN settings on every start.
+- Virtual-clock scheduler tests cover offline and silent providers, delays up to 12 minutes, reconnects, content failures, peer windows, parking, checkpointing, and disk-full recovery. Host integration tests cover cancellation, resume after SIGKILL, indexed filenames, trusted and encrypted server peers, and custom network requests. The synthetic 20 GB index case is opt-in. The API and verification commands are in [engine/README.md](../../../engine/README.md) and [docs/verification.md](../../verification.md).
+- `bash dev/test-engine.sh` passed in the loopback-only network namespace. The opt-in index scale test also passed for 10,110 entries in a 19.5 GiB library. `bash dev/check.sh` passed, including lint, JVM tests, Android builds and 16 KB alignment.
+- The Milestone 1 emulator check passed on API 36 with 4 KB pages. The installed app paired with a real peer, accepted its folder, listed the files and recorded a selection with zero local bytes. Background and offline transitions stopped Syncthing. Runtime verification on a 16 KB Android image remains in Stage 6.
 
 ## Next
-Start Stage 1 in `engine/bridge`, porting the downloader and the tests from the spike branch `spike-syncthing-block-download` (`engine/spike_test.go`, `puller`). Network binding (`netbind_android.go`) stays on that branch as the fallback.
+
+Start Stage 2 by implementing catalogue reconciliation with explicit tombstones and end-of-sync cleanup.
