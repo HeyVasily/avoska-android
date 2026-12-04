@@ -8,7 +8,7 @@ data class SyncthingSession(val apiAddress: String, val apiKey: String, val devi
 
 /** Starts and stops Syncthing. Blocking calls; one instance per process. */
 interface SyncthingProcess {
-    /** Starts Syncthing with the download gate closed. Throws if it cannot start. */
+    /** Starts Syncthing with the default network servers. Throws if it cannot start. */
     fun start(home: File): SyncthingSession
 
     fun stop()
@@ -22,8 +22,7 @@ interface SyncthingProcess {
 /** The real Syncthing, in this process through the gomobile bridge (engine/bridge). */
 object BridgeProcess : SyncthingProcess {
     override fun start(home: File): SyncthingSession {
-        // Only a download job may open the gate; there is none yet.
-        Bridge.start(home.absolutePath, false)
+        Bridge.start(home.absolutePath, "")
         return SyncthingSession(Bridge.apiAddress(), Bridge.apiKey(), Bridge.deviceID())
     }
 

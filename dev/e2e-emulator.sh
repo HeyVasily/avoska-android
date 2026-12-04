@@ -341,13 +341,13 @@ PY
   adb shell input keyevent KEYCODE_BACK
   sleep 2
 
-  # 5. Accepting downloaded nothing; the folder is receive-only with the gate closed and `*` ignores.
+  # 5. Accepting downloaded nothing; the folder is receive-only with `*` ignores.
   local folder ignores status completion
   folder="$(phone GET "/rest/config/folders/$FOLDER_ID")"
-  json "d['type'], d['minDiskFree']" <<<"$folder" | tee -a "$OUT/result.txt" | grep "receiveonly.*1000000.*TB" >/dev/null || die "folder config: $folder"
+  json "d['type']" <<<"$folder" | grep -x "receiveonly" >/dev/null || die "folder config: $folder"
   ignores="$(phone GET "/rest/db/ignores?folder=$FOLDER_ID")"
   json "d['ignore']" <<<"$ignores" | grep -x "\['\*'\]" >/dev/null || die "ignores: $ignores"
-  check "phone folder: receive-only, minDiskFree 1000000 TB, ignores [*]"
+  check "phone folder: receive-only, ignores [*]"
 
   # Select one file: the intent is stored, nothing is armed or downloaded.
   ui_has "Notes.pdf" || die "Notes.pdf not on screen"

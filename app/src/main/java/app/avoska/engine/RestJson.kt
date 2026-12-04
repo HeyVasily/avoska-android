@@ -17,12 +17,6 @@ import java.time.Instant
  * run in JVM tests; nothing from Syncthing leaks past this file and RestApi.
  */
 
-/** The folder minDiskFree that holds every download (sync-download-gate.md). Same value as the bridge. */
-val GATE_CLOSED: JsonObject = buildJsonObject {
-    put("value", 1_000_000)
-    put("unit", "TB")
-}
-
 data class ConfigDevice(val id: String, val name: String)
 
 data class ConfigFolder(val id: String, val label: String, val path: String, val deviceIds: List<String>, val paused: Boolean = false)
@@ -153,7 +147,7 @@ fun newDeviceConfig(defaults: JsonElement, deviceId: String): JsonObject =
 
 /**
  * PUT /rest/config/folders/{id} for an accepted offer: receive-only, shared with the offering
- * device, created paused with the download gate closed. It is unpaused only after its ignores
+ * device, created paused. It is unpaused only after its ignores
  * are `*`, so accepting it downloads nothing.
  */
 fun newFolderConfig(defaults: JsonElement, offer: FolderOffer, path: String): JsonObject =
@@ -165,7 +159,6 @@ fun newFolderConfig(defaults: JsonElement, offer: FolderOffer, path: String): Js
             "type" to JsonPrimitive("receiveonly"),
             "paused" to JsonPrimitive(true),
             "devices" to JsonArray(listOf(buildJsonObject { put("deviceID", offer.deviceId) })),
-            "minDiskFree" to GATE_CLOSED,
         ),
     )
 

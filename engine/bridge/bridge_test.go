@@ -7,9 +7,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/cookiejar"
-	"strings"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,9 +19,10 @@ import (
 	"github.com/syncthing/syncthing/lib/syncthing"
 )
 
-// TestStartStop starts the bridge twice in one process. A folder whose gate
-// was left open (as by a killed download job) is closed again by Start, and
-// Stop ends the REST API.
+const testNetwork = `{"listenAddresses":["tcp://127.0.0.1:0"],"discoveryServers":[]}`
+
+// TestStartStop starts the bridge twice in one process and checks that Stop
+// ends the REST API.
 func TestStartStop(t *testing.T) {
 	home := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(home, "folder", ".stfolder"), 0o700); err != nil {
@@ -38,7 +39,6 @@ func TestStartStop(t *testing.T) {
 	o.GlobalAnnEnabled, o.LocalAnnEnabled, o.RelaysEnabled, o.NATEnabled = false, false, false, false
 	f := cfg.Defaults.Folder.Copy()
 	f.ID, f.Path, f.Type = "media", filepath.Join(home, "folder"), config.FolderTypeReceiveOnly
-	f.MinDiskFree = config.Size{Value: 1, Unit: "%"} // gate open
 	cfg.SetFolder(f)
 	w := config.Wrap(filepath.Join(home, "config.xml"), cfg, myID, events.NoopLogger)
 	if err := w.Save(); err != nil {
@@ -48,27 +48,13 @@ func TestStartStop(t *testing.T) {
 
 	for cycle := 0; cycle < 2; cycle++ {
 		t0 := time.Now()
-		if err := Start(home, false); err != nil {
+		if err := Start(home, testNetwork); err != nil {
 			t.Fatalf("cycle %d: start: %v", cycle, err)
 		}
 		if !Running() || DeviceID() != myID.String() || APIKey() == "" {
 			t.Fatalf("cycle %d: running=%v id=%q", cycle, Running(), DeviceID())
 		}
-		addr, key := APIAddress(), APIKey()
-		var folder struct {
-			MinDiskFree config.Size `json:"minDiskFree"`
-		}
-		get(t, addr, key, "/rest/config/folders/media", &folder)
-		if folder.MinDiskFree != gateClosed {
-			t.Fatalf("cycle %d: folder minDiskFree %+v, want closed %+v", cycle, folder.MinDiskFree, gateClosed)
-		}
-		var defaults struct {
-			MinDiskFree config.Size `json:"minDiskFree"`
-		}
-		get(t, addr, key, "/rest/config/defaults/folder", &defaults)
-		if defaults.MinDiskFree != gateClosed {
-			t.Fatalf("cycle %d: default folder minDiskFree %+v", cycle, defaults.MinDiskFree)
-		}
+		addr := APIAddress()
 		t.Logf("cycle %d: start to REST %v", cycle, time.Since(t0))
 
 		t0 = time.Now()
@@ -93,10 +79,10 @@ func TestStartStop(t *testing.T) {
 func TestRESTNeedsKey(t *testing.T) {
 	home := t.TempDir()
 	t.Cleanup(func() { _ = Stop() })
-	if err := Start(home, false); err != nil {
+	if err := Start(home, testNetwork); err != nil {
 		t.Fatal(err)
 	}
-	if err := Start(home, false); !errors.Is(err, ErrRunning) {
+	if err := Start(home, testNetwork); !errors.Is(err, ErrRunning) {
 		t.Fatalf("second Start: %v, want ErrRunning", err)
 	}
 	addr, key := APIAddress(), APIKey()
@@ -150,7 +136,7 @@ func TestRESTNeedsKey(t *testing.T) {
 	if err := Stop(); err != nil {
 		t.Fatal(err)
 	}
-	if err := Start(home, false); err != nil {
+	if err := Start(home, testNetwork); err != nil {
 		t.Fatal(err)
 	}
 	req, _ := http.NewRequest(http.MethodGet, "http://"+APIAddress()+"/rest/config", nil)

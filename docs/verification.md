@@ -4,7 +4,7 @@ How the app is checked, from host-only tests to the installed app on an emulator
 
 | Level | Command | What it covers |
 |---|---|---|
-| Host Go tests | `bash dev/test-engine.sh` | The bridge's start and stop, then Syncthing behaviour against a second Syncthing ([engine/README.md](../engine/README.md)) |
+| Host Go tests | `bash dev/test-engine.sh` | Bridge API, downloads, cancellation and recovery against real Syncthing peers ([engine/README.md](../engine/README.md)) |
 | App build | `bash dev/build-app.sh` | Bridge AAR, debug and minified release APKs, lint, JVM unit tests, 16 KB checks |
 | Emulator, instrumented tests | `bash dev/instrumented-tests.sh` | The installed app starts Syncthing through the bridge, the library runs from the APK; also in CI on 4 KB and 16 KB pages |
 | Emulator, real engine | `bash dev/e2e-emulator.sh [--screenshots]` | Installed app with Syncthing in-process, paired with a peer on the host, also in CI weekly and on demand |
@@ -16,6 +16,45 @@ How the app is checked, from host-only tests to the installed app on an emulator
 - NDK r30, `30.0.16248370`, at `ANDROID_NDK_HOME`. The shared SDK may be read-only; install the NDK into a writable SDK root and point the variable at it, for example `sdkmanager --sdk_root=$HOME/.cache/avoska-sdk "ndk;30.0.16248370"` and `export ANDROID_NDK_HOME=$HOME/.cache/avoska-sdk/ndk/30.0.16248370`.
 - Go 1.26.11, as specified in `engine/go.mod`. With an older `go` installed, `GOTOOLCHAIN=auto` fetches it.
 - gomobile and gobind `v0.0.0-20261011034528-197770444867`, pinned by `tool` directives in `engine/go.mod` and built into `.build/bridge/bin/` by `dev/build-bridge.sh`.
+
+## Host engine checks
+
+The default suite checks one-level browsing and file metadata with `*` on the
+phone, and byte-for-byte output for a 32 MiB file and 129 small files, including
+an empty file. It checks
+per-file and job progress, modification time, and the empty synced folder.
+
+A cancelled transfer leaves a readable part and bitmap. A SIGKILL test uses the
+real bridge in a child process, settles the interrupted batch, corrupts a
+checkpointed block, and verifies that the next job fetches exactly the missing
+or corrupt blocks. A separate late-kill test verifies that resume reads only
+256 KiB from a part whose previous checkpoint covered 7 MiB. Other checks cover
+a replacement part, a kernel `ENOSPC` from `/dev/full`, cancellation during a
+request, fallback to another peer, and hash rejection.
+
+Virtual-clock scheduler tests cover available files behind 200 offline files,
+provider startup and reconnects, and replies that take up to 12 minutes.
+They check that silent peers stay within their windows, that hedges preserve
+slow reads, that healthy peers share work without duplicates, and that
+received blocks become durable while another request hangs. The tests also
+cover temporary index gaps, changing queue sizes, the distinction between
+transport and content errors during reconnects, and outstanding reads across
+job cancellation and restart. Disk and index tests cover parking and reopening
+a part, directory sync order, and preserving a checkpoint after disk full.
+A real peer supplies an indexed 255-byte basename under `footage.part` and
+files whose names would collide with adjacent staging files. A separate real
+index test checks composed and decomposed spellings of the same file. Real trusted
+and receive-encrypted peers also serve files while the original computer
+is stopped.
+
+A network test observes discovery, relay pool and STUN requests at its plain
+custom endpoints on loopback. It verifies there are no DNS lookups in that
+fixture and disabled mode makes no requests to those services. Custom servers
+replace the public defaults and can redirect requests.
+The stock public addresses are checked as configuration. The 20 GB index
+scale case is opt-in. Run it with
+`ENGINE_INDEX_SCALE=1 bash dev/test-engine.sh -test.run '^TestBridgeIndexScale$'`.
+[Host setup and scale controls](../engine/README.md#running)
 
 ## The bridge build
 
@@ -39,7 +78,7 @@ The script checks, in order:
 3. The phone gets a static address for the peer through its REST API, called with `adb shell` and the key from the debug app's config (`run-as`). In broker mode the peer listens on the host's IP address because the broker's adb server runs in another network namespace.
 4. The folder offer appears on the Connect a folder screen and is accepted in the app.
 5. Files lists every name and size from the peer and the subdirectory's content. Sync is disabled with "Downloading is not available in this version yet".
-6. Nothing is downloaded: the folder is receive-only with `minDiskFree` 1000000 TB and ignores `*`. Because the ignores already hold everything back, the gate's free-space check (the pull refused for lack of space) is not exercised on the device yet (`engine/gate_test.go` covers it on the host). The phone's database has 0 local bytes and needs nothing; only `.stignore` is on disk; the peer sees the phone at 100%. Selecting a file stores the intent in `files/selection.json` and still downloads nothing.
+6. Nothing is downloaded: the folder is receive-only and ignores `*`. The phone's database has 0 local bytes and needs nothing. Only `.stignore` is on disk, and the peer sees the phone at 100%. Selecting a file stores the intent in `files/selection.json`.
 7. Home button: Syncthing stops within 5 s (logcat; the open `/rest/events` long-poll is cancelled, not waited out), its REST API closes, the peer sees the phone disconnect. Opening the app starts it again and reconnects.
 8. Offline mode in Settings: Syncthing stops within 5 s and stays stopped; Files says "Offline mode". After `am force-stop` and a cold start, the stored setting keeps Syncthing stopped.
 9. No crash in logcat.

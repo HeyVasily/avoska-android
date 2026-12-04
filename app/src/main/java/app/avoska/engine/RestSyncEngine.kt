@@ -38,11 +38,9 @@ import java.time.Instant
 /**
  * The real engine: Syncthing in this process (through [process]), driven over its REST API.
  *
- * Syncthing runs only while the app is visible and offline mode is off. It always runs with the
- * download gate closed, so in this version nothing is ever downloaded: the file list refreshes,
- * pairing and folder offers work, and the selection is only recorded. Downloads come with the
- * background jobs of the next milestone; until then every download command reports that it is
- * unavailable ([EngineStatus.downloadsAvailable] is false).
+ * Syncthing runs only while the app is visible and offline mode is off. The folder ignore is
+ * `*`, so Syncthing refreshes the file list without downloading content. Pairing and folder
+ * offers work, and file selections are recorded for the future download jobs.
  */
 class RestSyncEngine(
     private val scope: CoroutineScope,
@@ -119,7 +117,7 @@ class RestSyncEngine(
             FolderView(folderId, data.tree, rules, data.local)
         }
 
-    /** Records the choice only; nothing is armed or deleted until downloads exist (next milestone). */
+    /** Records the choice only; download jobs use the stored choice. */
     override fun setKeep(ref: FileRef, keep: Boolean) = selection.set(ref.folderId, ref.path, keep)
 
     override fun downloadNow(ref: FileRef): Boolean = false
@@ -133,7 +131,7 @@ class RestSyncEngine(
     }
 
     /**
-     * Adds the folder as receive-only with the gate closed, paused until its ignores are `*`, so
+     * Adds the folder as receive-only, paused until its ignores are `*`, so
      * that accepting it downloads nothing (the harness order: paused, ignores, unpause). If the
      * folder already exists (offered by another device too), the offering device is added to it.
      */
@@ -159,7 +157,7 @@ class RestSyncEngine(
     }
 
     /**
-     * The end of an accept, safe to repeat: ignores `*`, gate closed, then unpaused. Also run for
+     * The end of an accept, safe to repeat: ignores `*`, then unpaused. Also run for
      * a folder an earlier accept left paused (the app was stopped in between).
      */
     private fun finishAccept(api: RestApi, folderId: String, dir: File) {
@@ -171,10 +169,7 @@ class RestSyncEngine(
         )
         api.patch(
             "rest", "config", "folders", folderId,
-            body = buildJsonObject {
-                put("minDiskFree", GATE_CLOSED)
-                put("paused", false)
-            },
+            body = buildJsonObject { put("paused", false) },
         )
     }
 

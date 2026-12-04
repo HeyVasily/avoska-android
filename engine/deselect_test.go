@@ -89,19 +89,19 @@ func TestDeselectIgnoreScanDelete(t *testing.T) {
 // by the computer's completion once it holds the phone's latest index, right
 // away and after a phone restart.
 func TestDeselectWrongOrders(t *testing.T) {
-	check := func(t *testing.T, p *pair, when string) completion {
+	check := func(t *testing.T, p *pair, when, want string, matches func(completion) bool) {
 		t.Helper()
 		waitFor(t, waitTimeout, "phone synced", p.phone.synced)
-		c, _ := waitPeerHasPhoneIndex(t, p)
+		c, _ := waitPeerIndex(t, p, want+" "+when, matches)
 		st := p.phone.status()
 		result(t, "%s: computer sees completion=%.0f%% needItems=%d needDeletes=%d; phone receiveOnlyTotalItems=%d",
 			when, c.Completion, c.NeedItems, c.NeedDeletes, st.ReceiveOnlyTotalItems)
-		return c
 	}
 	restart := func(p *pair) {
 		p.phone.stop()
 		p.startPhone(false)
 		p.waitIndex()
+		p.phone.scan()
 	}
 	t.Run("delete-ignore-scan", func(t *testing.T) {
 		p := newPair(t, pairOpts{files: map[string][]byte{"a.bin": randomData(1, 1000)}})
@@ -113,9 +113,9 @@ func TestDeselectWrongOrders(t *testing.T) {
 			if when != "delete, ignore, scan" {
 				restart(p)
 			}
-			if c := check(t, p, when); c.Completion != 100 || c.NeedItems != 0 {
-				t.Errorf("%s: computer sees the phone at %.0f%%, needItems=%d; want 100%%, 0", when, c.Completion, c.NeedItems)
-			}
+			check(t, p, when, "computer sees 100% completion and no needed items", func(c completion) bool {
+				return c.Completion == 100 && c.NeedItems == 0
+			})
 		}
 	})
 	t.Run("delete-scan-ignore-scan", func(t *testing.T) {
@@ -131,9 +131,9 @@ func TestDeselectWrongOrders(t *testing.T) {
 			if when != "delete, scan, ignore, scan" {
 				restart(p)
 			}
-			if c := check(t, p, when); c.Completion >= 100 {
-				t.Errorf("%s: computer sees the phone at 100%%; the wrong order was expected to leave it behind", when)
-			}
+			check(t, p, when, "computer sees the phone still behind", func(c completion) bool {
+				return c.Completion < 100
+			})
 			if st := p.phone.status(); st.ReceiveOnlyTotalItems != 0 {
 				t.Errorf("%s: phone shows %d locally changed items; expected its own counters to look clean", when, st.ReceiveOnlyTotalItems)
 			}
@@ -190,6 +190,7 @@ func TestSelectStopDeselect(t *testing.T) {
 				removeLocal(t, p.phone, "big.bin")
 				p.startPhone(false)
 				p.waitIndex()
+				p.phone.scan()
 			} else {
 				p.startPhone(false)
 				p.waitIndex()
@@ -201,6 +202,7 @@ func TestSelectStopDeselect(t *testing.T) {
 			p.phone.stop()
 			p.startPhone(false)
 			p.waitIndex()
+			p.phone.scan()
 			assertClean(t, p, "deselected while "+mode+", after a restart")
 		})
 	}
@@ -219,14 +221,13 @@ func TestNestedSelectionWithoutParentLines(t *testing.T) {
 	stuck := func(when string) {
 		t.Helper()
 		waitFor(t, waitTimeout, "phone synced", p.phone.synced)
-		c, _ := waitPeerHasPhoneIndex(t, p)
+		c, _ := waitPeerIndex(t, p, "computer counts the parent directory as needed "+when, func(c completion) bool {
+			return c.NeedItems == 1
+		})
 		dir, _ := p.phone.file("dir")
 		st := p.phone.status()
 		result(t, "%s: computer sees completion=%.0f%% needItems=%d; phone row dir invalid=%v localFlags=%v; receiveOnlyChangedDirectories=%d",
 			when, c.Completion, c.NeedItems, dir.Local.Invalid, dir.Local.LocalF, st.ReceiveOnlyChangedDirectories)
-		if c.NeedItems != 1 {
-			t.Fatalf("%s: expected the computer to count the parent directory as needed", when)
-		}
 	}
 	stuck("selected")
 	p.phone.setIgnores([]string{"*"})
@@ -237,5 +238,6 @@ func TestNestedSelectionWithoutParentLines(t *testing.T) {
 	p.phone.stop()
 	p.startPhone(false)
 	p.waitIndex()
+	p.phone.scan()
 	stuck("restarted")
 }

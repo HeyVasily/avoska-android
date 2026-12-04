@@ -1,9 +1,7 @@
 //go:build noassets
 
-// Package bridge is the app's only Go code: it starts and stops unmodified
-// Syncthing in the app process, for gomobile bind. Everything else goes
-// through Syncthing's REST API on 127.0.0.1, so no Syncthing type crosses the
-// boundary: the exported functions take and return strings and bools only.
+// Package bridge embeds unmodified Syncthing and downloads files through
+// its internal API. The gomobile boundary uses strings, bools and errors.
 //
 // Exported functions recover panics on their own goroutine and return them as
 // errors. A panic inside one of Syncthing's goroutines still ends the process.
@@ -18,6 +16,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -37,12 +36,6 @@ const deleteRetention = 10920 * time.Hour
 // new connection otherwise waits that long (engine-host-findings.md, e).
 const closeTimeout = time.Second
 
-// gateClosed is the folder minDiskFree that holds every download while the
-// index keeps refreshing (sync-download-gate.md). The bridge writes it into
-// every folder, and into the folder defaults, before each start outside a
-// download job.
-var gateClosed = config.Size{Value: 1000000, Unit: "TB"}
-
 // guiUser is the GUI user force sets; see force.
 const guiUser = "avoska"
 
@@ -54,12 +47,16 @@ var (
 )
 
 type running struct {
-	app     *syncthing.App
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
-	apiAddr string
-	apiKey  string
-	myID    string
+	app       *syncthing.App
+	cfg       config.Wrapper
+	homeDir   string
+	job       *downloadJob
+	downloads downloadSession
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	apiAddr   string
+	apiKey    string
+	myID      string
 }
 
 func init() {
@@ -69,22 +66,23 @@ func init() {
 	protocol.CloseTimeout = closeTimeout
 }
 
-// ErrRunning is returned by Start while an instance runs: the caller must
-// Stop it first, so a session never inherits the other one's gate mode.
+// ErrRunning is returned by Start while an instance runs.
 var ErrRunning = errors.New("syncthing is already running")
 
 // Start runs Syncthing with its config, keys and database in home and returns
-// once the REST API listens. It fails with ErrRunning if Syncthing already
-// runs. Unless downloadJob is true, every folder's download gate is written
-// closed before Syncthing starts. Only a download job may pass true.
-func Start(home string, downloadJob bool) (err error) {
+// once the REST API listens. networkJSON configures listeners and servers.
+func Start(home, networkJSON string) (err error) {
 	defer recoverTo(&err)
 	mu.Lock()
 	defer mu.Unlock()
 	if instance != nil {
 		return ErrRunning
 	}
-	r, err := start(home, downloadJob)
+	network, err := parseNetwork(networkJSON)
+	if err != nil {
+		return err
+	}
+	r, err := start(home, network)
 	if err != nil {
 		return err
 	}
@@ -163,14 +161,23 @@ func watch(r *running) {
 	} else {
 		lastErr = fmt.Sprintf("Syncthing exited (%v)", status)
 	}
-	go r.shutdown()
+	r.stopDownloads()
+	r.shutdown()
 }
 
-func start(home string, downloadJob bool) (*running, error) {
+func start(home string, network networkOptions) (*running, error) {
 	if home == "" {
 		return nil, errors.New("empty home directory")
 	}
 	if err := os.MkdirAll(home, 0o700); err != nil {
+		return nil, err
+	}
+	homeDir, err := filepath.Abs(home)
+	if err != nil {
+		return nil, err
+	}
+	homeDir, err = filepath.EvalSymlinks(homeDir)
+	if err != nil {
 		return nil, err
 	}
 	// locations is process-global, which is why only one instance can run.
@@ -189,10 +196,12 @@ func start(home string, downloadJob bool) (*running, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &running{
-		cancel:  cancel,
-		apiAddr: apiAddr,
-		apiKey:  randomKey(),
-		myID:    protocol.NewDeviceID(cert.Certificate[0]).String(),
+		homeDir:   homeDir,
+		downloads: downloadSession{ctx: ctx},
+		cancel:    cancel,
+		apiAddr:   apiAddr,
+		apiKey:    randomKey(),
+		myID:      protocol.NewDeviceID(cert.Certificate[0]).String(),
 	}
 	evLogger := events.NewLogger()
 	r.serve(ctx, evLogger)
@@ -202,7 +211,8 @@ func start(home string, downloadJob bool) (*running, error) {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	r.serve(ctx, cfg)
-	if err := force(cfg, r.apiAddr, r.apiKey, !downloadJob); err != nil {
+	r.cfg = cfg
+	if err := force(cfg, r.apiAddr, r.apiKey, network); err != nil {
 		r.shutdown()
 		return nil, fmt.Errorf("config: %w", err)
 	}
@@ -225,9 +235,8 @@ func start(home string, downloadJob bool) (*running, error) {
 	return r, nil
 }
 
-// force writes the settings every start needs and saves them to config.xml,
-// so the gate stays closed even if the process is killed later.
-func force(cfg config.Wrapper, apiAddr, apiKey string, closeGate bool) error {
+// force writes the settings every start needs and saves them to config.xml.
+func force(cfg config.Wrapper, apiAddr, apiKey string, network networkOptions) error {
 	// Without a GUI user and password Syncthing's auth is off, and any app on
 	// the phone could get a CSRF cookie from "/" and use /rest. A user with a
 	// random password nobody knows turns auth on, so the API key is the only
@@ -252,12 +261,7 @@ func force(cfg config.Wrapper, apiAddr, apiKey string, closeGate bool) error {
 		o.CREnabled = false
 		o.AutoUpgradeIntervalH = 0
 		o.StartBrowser = false
-		if closeGate {
-			c.Defaults.Folder.MinDiskFree = gateClosed
-			for i := range c.Folders {
-				c.Folders[i].MinDiskFree = gateClosed
-			}
-		}
+		network.apply(o)
 	})
 	if err != nil {
 		return err
@@ -280,11 +284,13 @@ func (r *running) serve(ctx context.Context, s interface{ Serve(context.Context)
 // shutdown stops the event logger and the config wrapper.
 func (r *running) shutdown() {
 	r.cancel()
+	r.downloads.reads.Wait()
 	r.wg.Wait()
 }
 
 // stop stops the app; lib/syncthing closes the database itself.
 func (r *running) stop() {
+	r.stopDownloads()
 	r.app.Stop(svcutil.ExitSuccess)
 	r.app.Wait()
 	r.shutdown()

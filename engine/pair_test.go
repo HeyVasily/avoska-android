@@ -41,14 +41,13 @@ func TestPairSelectOneFile(t *testing.T) {
 }
 
 // waitPeerSeesPhoneComplete waits until the computer has the phone's latest
-// index, asserts that it then shows the phone as up to date (100%, no needed
-// items), and returns how long the index took to arrive. The computer learns
-// about the phone's ignored rows only through the phone's next index update.
+// index and shows the phone as up to date. Syncthing can read completion
+// counts just before an index update and the sequence just after it, so
+// both values must agree before the test proceeds.
 func waitPeerSeesPhoneComplete(t *testing.T, p *pair) time.Duration {
 	t.Helper()
-	c, lag := waitPeerHasPhoneIndex(t, p)
-	if c.Completion != 100 || c.NeedItems != 0 || c.NeedDeletes != 0 || c.RemoteState != "valid" {
-		t.Fatalf("computer has the phone's index but sees it as %+v", c)
-	}
+	_, lag := waitPeerIndex(t, p, "computer sees the phone as up to date", func(c completion) bool {
+		return c.Completion == 100 && c.NeedBytes == 0 && c.NeedItems == 0 && c.NeedDeletes == 0
+	})
 	return lag
 }

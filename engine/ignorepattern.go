@@ -1,8 +1,7 @@
 // Package engine is a host-side verification harness for the Syncthing
 // behaviour that Avoska relies on. It is not the shipped bridge.
 //
-// The only non-test code is the ignore-line generator below, which the app's
-// own generator mirrors.
+// The ignore-line generator below is used by the stock-puller experiments.
 package engine
 
 import (

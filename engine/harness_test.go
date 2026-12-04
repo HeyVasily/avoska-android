@@ -33,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HeyVasily/avoska-android/engine/bridge"
 	"github.com/syncthing/syncthing/lib/config"
 	"github.com/syncthing/syncthing/lib/events"
 	"github.com/syncthing/syncthing/lib/locations"
@@ -157,8 +158,9 @@ type node struct {
 	apiKey  string
 	bepAddr string
 
-	emb *embedded // in-process
-	cmd *exec.Cmd // subprocess
+	usingBridge bool
+	emb         *embedded // in-process
+	cmd         *exec.Cmd // subprocess
 	// exited is closed when the subprocess has been reaped.
 	exited chan struct{}
 }
@@ -317,6 +319,11 @@ func (n *node) stop() time.Duration {
 	n.t.Helper()
 	t0 := time.Now()
 	switch {
+	case n.usingBridge:
+		if err := bridge.Stop(); err != nil {
+			n.t.Fatal(err)
+		}
+		n.usingBridge = false
 	case n.emb != nil:
 		n.emb.stop()
 		n.emb = nil
@@ -344,7 +351,7 @@ func (n *node) kill() {
 	n.cmd = nil
 }
 
-func (n *node) running() bool { return n.emb != nil || n.cmd != nil }
+func (n *node) running() bool { return n.usingBridge || n.emb != nil || n.cmd != nil }
 
 func (n *node) waitAPI() {
 	n.t.Helper()
@@ -467,23 +474,43 @@ func (n *node) completionOf(d *node) completion {
 	return c
 }
 
-// waitPeerHasPhoneIndex waits until the computer holds the phone's index up
-// to the phone's current local sequence, so that the computer's completion
-// reflects the phone's latest state. Call it when the phone is idle.
+// waitPeerHasPhoneIndex checks the latest local sequence and the peer's
+// folder state. Tests expecting full completion use waitPeerSeesPhoneComplete
+// to poll the needed counts as well.
 func waitPeerHasPhoneIndex(t *testing.T, p *pair) (completion, time.Duration) {
 	t.Helper()
+	return waitPeerIndex(t, p, "computer has the phone's latest index", nil)
+}
+
+func waitPeerIndex(t *testing.T, p *pair, what string, matches func(completion) bool) (completion, time.Duration) {
+	t.Helper()
+	const timeout = 30 * time.Second
+	start := time.Now()
+	deadline := start.Add(timeout)
+	var s folderStatus
 	var c completion
-	d := waitFor(t, 30*time.Second, "computer has the phone's latest index", func() bool {
-		var s folderStatus
-		if p.phone.do("GET", "/rest/db/status?folder="+folderID, nil, &s) != nil {
-			return false
+	var phoneErr, peerErr error
+	for time.Now().Before(deadline) {
+		var phone folderStatus
+		phoneErr = p.phone.doTimeout(time.Until(deadline), "GET", "/rest/db/status?folder="+folderID, nil, &phone)
+		if phoneErr == nil {
+			s = phone
 		}
-		if p.peer.do("GET", "/rest/db/completion?folder="+folderID+"&device="+p.phone.id.String(), nil, &c) != nil {
-			return false
+		if remaining := time.Until(deadline); remaining > 0 {
+			var peer completion
+			peerErr = p.peer.doTimeout(remaining, "GET", "/rest/db/completion?folder="+folderID+"&device="+p.phone.id.String(), nil, &peer)
+			if peerErr == nil {
+				c = peer
+				if phoneErr == nil && c.Sequence == s.Sequence && c.RemoteState == "valid" && (matches == nil || matches(c)) {
+					return c, time.Since(start)
+				}
+			}
 		}
-		return c.Sequence == s.Sequence && c.RemoteState == "valid"
-	})
-	return c, d
+		time.Sleep(min(50*time.Millisecond, time.Until(deadline)))
+	}
+	t.Fatalf("timed out after %v waiting for %s: last phone sequence=%d state=%q (error %v), last peer completion=%+v (error %v)",
+		timeout, what, s.Sequence, s.State, phoneErr, c, peerErr)
+	return c, time.Since(start)
 }
 
 func (n *node) connectedTo(d *node) bool {
@@ -639,6 +666,7 @@ type pairOpts struct {
 	files map[string][]byte
 	// phoneSubprocess runs the phone as a child process so it can be killed.
 	phoneSubprocess bool
+	phoneBridge     bool
 	phoneCfg        func(*config.Configuration, *config.FolderConfiguration)
 	peerCfg         func(*config.Configuration, *config.FolderConfiguration)
 }
@@ -675,7 +703,11 @@ func newPair(t *testing.T, o pairOpts) *pair {
 	p.peer.startSubprocess()
 	p.peer.scan()
 
-	p.startPhone(o.phoneSubprocess)
+	if o.phoneBridge {
+		p.phone.startBridge()
+	} else {
+		p.startPhone(o.phoneSubprocess)
+	}
 	p.phone.setIgnores([]string{"*"})
 	p.phone.patchFolder(map[string]any{"paused": false})
 	p.waitIndex()
