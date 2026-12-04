@@ -1,0 +1,97 @@
+name: ARM64 emulator probe
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - arm64-emulator-ci
+    paths:
+      - .github/workflows/arm64-probe.yml
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 18
+    steps:
+      - name: Check hardware acceleration
+        id: kvm
+        run: |
+          uname -m
+          if [[ -c /dev/kvm ]]; then
+            ls -l /dev/kvm
+            if python3 -c 'import fcntl, os; fd = os.open("/dev/kvm", os.O_RDWR); print("KVM API version:", fcntl.ioctl(fd, 0xAE00))'; then
+              echo 'usable=true' >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo '/dev/kvm is absent'
+          fi
+      - name: Check Android SDK and image availability
+        run: |
+          for tool in sdkmanager avdmanager emulator adb; do
+            if command -v "$tool" >/dev/null; then
+              file -L "$(command -v "$tool")"
+            else
+              echo "$tool is missing from PATH"
+            fi
+          done
+          python3 - <<'PY'
+          from urllib.request import urlopen
+          from xml.etree import ElementTree
+
+          base = "https://dl.google.com/android/repository/"
+          with urlopen(base + "repository2-3.xml", timeout=30) as response:
+              repo = ElementTree.parse(response)
+          print("Google's Android Emulator packages for Linux:")
+          for package in repo.findall(".//remotePackage"):
+              if package.attrib["path"].split(";")[0] == "emulator":
+                  for archive in package.findall("archives/archive"):
+                      if archive.findtext("host-os") == "linux":
+                          print(archive.findtext("host-arch"), archive.findtext("complete/url"))
+          with urlopen(base + "sys-img/google_apis/sys-img2-3.xml", timeout=30) as response:
+              repo = ElementTree.parse(response)
+          packages = {package.attrib["path"] for package in repo.findall(".//remotePackage")}
+          for api, target in [(36, "google_apis_ps16k"), (36, "google_apis"), (34, "google_apis")]:
+              image = f"system-images;android-{api};{target};arm64-v8a"
+              print(f"{image}: {'listed' if image in packages else 'not listed'}")
+          PY
+      - name: Attempt accelerated boots
+        env:
+          KVM_USABLE: ${{ steps.kvm.outputs.usable }}
+        run: |
+          if [[ "$KVM_USABLE" != true ]]; then
+            echo 'Cannot boot API 36 or API 34 with hardware acceleration without usable /dev/kvm.'
+            exit 1
+          fi
+          sdkmanager --list > "$RUNNER_TEMP/android-sdk-packages.txt"
+          boot_image() (
+            set -e
+            api=$1
+            target=$2
+            image="system-images;android-${api};${target};arm64-v8a"
+            sdkmanager "$image"
+            printf 'no\n' | avdmanager create avd --force --name arm64-probe --package "$image"
+            emulator -avd arm64-probe -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -accel on > "$RUNNER_TEMP/emulator-api${api}.log" 2>&1 &
+            emulator_pid=$!
+            trap 'kill "$emulator_pid" 2>/dev/null || true; tail -50 "$RUNNER_TEMP/emulator-api${api}.log"' EXIT
+            deadline=$((SECONDS + 240))
+            while kill -0 "$emulator_pid" 2>/dev/null && ((SECONDS < deadline)); do
+              if [[ $(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true) == 1 ]]; then
+                adb shell getprop ro.product.cpu.abi
+                adb shell getprop ro.build.version.sdk
+                adb shell getconf PAGE_SIZE
+                exit 0
+              fi
+              sleep 5
+            done
+            exit 1
+          )
+          target=google_apis
+          if grep -Fq 'system-images;android-36;google_apis_ps16k;arm64-v8a' "$RUNNER_TEMP/android-sdk-packages.txt"; then
+            target=google_apis_ps16k
+          fi
+          result=0
+          (boot_image 36 "$target") || result=1
+          (boot_image 34 google_apis) || result=1
+          exit "$result"
