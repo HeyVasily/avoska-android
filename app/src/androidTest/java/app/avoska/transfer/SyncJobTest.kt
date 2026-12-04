@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.job.JobScheduler
 import android.content.Intent
 import android.net.NetworkCapabilities
+import android.os.ParcelFileDescriptor
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -16,10 +17,15 @@ import app.avoska.AvoskaApp
 import app.avoska.MainActivity
 import app.avoska.R
 import app.avoska.SyncNetwork
+import app.avoska.engine.FileRef
 import app.avoska.engine.SyncKind
+import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.TransferPause
 import app.avoska.engine.TransferPhase
 import app.avoska.engine.TransferRequest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -100,6 +106,91 @@ class SyncJobTest {
             transfers.stop()
             container.settings.setSyncNetwork(previous)
         }
+    }
+
+    @Test
+    fun downloadNowReplacesNetworkPausedSyncUsingTheSameJobId() {
+        val activity = compose.activity
+        val pkg = activity.packageName
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        automation.grantRuntimePermission(pkg, Manifest.permission.POST_NOTIFICATIONS)
+        val scheduler = activity.getSystemService(JobScheduler::class.java)
+        val notifications = activity.getSystemService(NotificationManager::class.java)
+        val container = (activity.application as AvoskaApp).container()
+        val transfers = requireNotNull(container.transfers)
+        val previous = container.settings.preferences.value.syncNetwork
+        val sync = TransferRequest(SyncKind.SYNC)
+        val file = FileRef("uidt-handoff", "file.txt")
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(file))
+        val jobId = SyncJobService.JOB_ID
+        val jobEvent = Regex("(START|STOP): #\\S+/$jobId $pkg/\\.transfer\\.SyncJobService[^\\n]*")
+        fun jobHistory() = jobEvent.findAll(shell("dumpsys jobscheduler $pkg")).toList()
+        container.settings.setSyncNetwork(SyncNetwork.ANY)
+        try {
+            compose.waitUntil(30_000) { container.networkBlock.value == null }
+            compose.activityRule.scenario.onActivity { assertTrue(container.engine.startSync()) }
+            compose.waitUntil(30_000) {
+                transfers.state.value.let { it.phase == TransferPhase.RUNNING && it.request == sync } &&
+                    notifications.activeNotifications.any { it.id == TransferNotifications.JOB_RUNNING_ID }
+            }
+            assertEquals(sync, TransferIntents.decode(requireNotNull(scheduler.getPendingJob(jobId)).extras))
+            val before = jobHistory()
+            assertEquals("START", before.last().groupValues[1])
+            val resultPostsBefore = notificationPosts(pkg, TransferNotifications.RESULT_ID)
+            assertTrue(notificationPosts(pkg, TransferNotifications.JOB_RUNNING_ID) > 0)
+
+            compose.activityRule.scenario.onActivity {
+                container.settings.setSyncNetwork(SyncNetwork.OFF)
+                // The network rule updates on a background dispatcher. Keep the main looper
+                // busy until scheduling so Sync cannot finish its pause before replacement.
+                runBlocking { withTimeout(3_000) { container.networkBlock.first { it == SyncNetworkBlock.OFF } } }
+                assertEquals(TransferPhase.RUNNING, transfers.state.value.phase)
+                assertEquals(sync, transfers.state.value.request)
+                assertTrue(container.engine.downloadNow(file))
+            }
+
+            compose.waitUntil(30_000) {
+                transfers.state.value.let { it.phase == TransferPhase.RUNNING && it.request == download } &&
+                    notifications.activeNotifications.any { it.id == TransferNotifications.JOB_RUNNING_ID }
+            }
+            // JobScheduler records the new start and the old stop acknowledgement independently.
+            var events = emptyList<MatchResult>()
+            compose.waitUntil(30_000) {
+                events = jobHistory().drop(before.size)
+                events.size >= 2
+            }
+            assertEquals(
+                events.map { it.value }.toString(),
+                listOf("START", "STOP"),
+                events.map { it.groupValues[1] }.sorted(),
+            )
+            val stop = events.single { it.groupValues[1] == "STOP" }.value
+            // Some platform builds retain the debug reason and others report the internal reason.
+            val stopReason = stop.substringAfter("SyncJobService ").trim()
+            assertTrue(stop, stopReason == "job rescheduled by app" || stopReason == "canceled")
+            assertEquals(download, TransferIntents.decode(requireNotNull(scheduler.getPendingJob(jobId)).extras))
+            val replacement = transfers.state.value
+            assertEquals(download, replacement.request)
+            assertEquals(TransferPhase.RUNNING, replacement.phase)
+            assertTrue(notifications.activeNotifications.none { it.id == TransferNotifications.RESULT_ID })
+            // Count enqueues to catch a pause notification even if the new job immediately clears it.
+            assertEquals(resultPostsBefore, notificationPosts(pkg, TransferNotifications.RESULT_ID))
+        } finally {
+            transfers.stop()
+            scheduler.cancel(jobId)
+            notifications.cancel(TransferNotifications.RESULT_ID)
+            container.engine.setKeep(file, false)
+            container.settings.setSyncNetwork(previous)
+        }
+        compose.waitUntil(30_000) { transfers.state.value.phase == TransferPhase.IDLE }
+    }
+
+    private fun notificationPosts(pkg: String, id: Int): Int =
+        shell("logcat -b events -d -s notification_enqueue:I").lineSequence().count { ",$pkg,$id," in it }
+
+    private fun shell(command: String): String {
+        val output = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
+        return ParcelFileDescriptor.AutoCloseInputStream(output).bufferedReader().use { it.readText() }
     }
 
     @Test
