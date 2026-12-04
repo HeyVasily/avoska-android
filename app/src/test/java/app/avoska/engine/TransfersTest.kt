@@ -82,6 +82,37 @@ class TransfersTest {
     }
 
     @Test
+    fun downloadNowReplacesSyncWhileNetworkPauseIsReleasingTheJob() = runTest {
+        val f = fixture(ONE, TWO)
+        f.backend.allowCompletion = false
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        val release = CompletableDeferred<Unit>()
+        f.backend.releaseGate = release
+        f.backend.networkAllowed = false
+        f.transfers.wake()
+        runCurrent()
+        assertEquals(1, f.backend.holds)
+
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO))
+        assertTrue(f.transfers.request(download))
+        assertEquals(listOf(download), f.host.scheduled)
+        f.transfers.systemStopped(SYNC, cancelledByApp = true)
+        val userJob = async { f.transfers.run(download) }
+        runCurrent()
+        assertFalse(userJob.isCompleted)
+        assertEquals(listOf(listOf(ONE)), f.backend.starts)
+
+        f.backend.allowCompletion = true
+        release.complete(Unit)
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
+        assertEquals(TransferResult.Finished(1), userJob.await())
+        assertEquals(listOf(TWO), f.backend.fetched)
+        assertEquals(1, f.backend.maxHolds)
+        assertFalse(f.transfers.resume())
+    }
+
+    @Test
     fun goingOfflinePausesDownloadNowAndBlocksRequests() = runTest {
         val f = fixture(ONE)
         f.backend.allowCompletion = false
@@ -292,6 +323,38 @@ class TransfersTest {
     }
 
     @Test
+    fun syncAndDownloadNowCanReplaceAResumedUpdateWaitingForConstraints() = runTest {
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ONE))
+        for (request in listOf(SYNC, download)) {
+            val f = fixture(ONE)
+            f.resumeUpdateWithoutStartingWorker()
+
+            assertTrue(f.transfers.request(request))
+            assertEquals(TransferResult.Busy, f.transfers.run(UPDATE))
+            assertEquals(request, f.transfers.state.value.request)
+            assertEquals(TransferResult.Finished(1), f.transfers.run(request))
+        }
+    }
+
+    @Test
+    fun switchingUpdatesOffClearsPendingResumeAndRejectsLateWorker() = runTest {
+        val f = fixture(ONE)
+        f.resumeUpdateWithoutStartingWorker()
+        f.transfers.setUpdatesEnabled(false)
+
+        assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
+        assertEquals(TransferResult.Stopped, f.transfers.run(UPDATE))
+        assertTrue(f.backend.fetched.isEmpty())
+        f.transfers.offerUpdates(true, expediteRetry = true)
+        assertEquals(emptyList<Boolean>(), f.host.expediteRequests)
+
+        f.transfers.setUpdatesEnabled(true)
+        f.transfers.offerUpdates(true, expediteRetry = true)
+        assertEquals(listOf(true), f.host.expediteRequests)
+        assertEquals(TransferResult.Finished(1), f.transfers.run(UPDATE))
+    }
+
+    @Test
     fun engineExitFailsAndReleasesHold() = runTest {
         val f = fixture(ONE)
         f.backend.allowCompletion = false
@@ -309,24 +372,36 @@ class TransfersTest {
         return Fixture(backend, host, Transfers(backend, host) { testScheduler.currentTime })
     }
 
-    private data class Fixture(val backend: FakeBackend, val host: FakeHost, val transfers: Transfers)
+    private data class Fixture(val backend: FakeBackend, val host: FakeHost, val transfers: Transfers) {
+        suspend fun resumeUpdateWithoutStartingWorker() {
+            backend.automatic += ONE
+            backend.networkAllowed = false
+            assertEquals(TransferResult.Paused(TransferPause.NETWORK), transfers.run(UPDATE))
+            backend.networkAllowed = true
+            assertTrue(transfers.resume())
+            assertEquals(TransferPhase.STARTING, transfers.state.value.phase)
+        }
+    }
 
     private class FakeHost : TransferHost {
         var accept = true
         var updates = 0
         var resumedUpdates = 0
         val scheduled = mutableListOf<TransferRequest>()
+        val expediteRequests = mutableListOf<Boolean>()
         override fun schedule(request: TransferRequest, estimatedBytes: Long): Boolean {
             scheduled += request
             return accept
         }
 
-        override fun enqueueUpdate() {
+        override fun enqueueUpdate(expediteRetry: Boolean) {
             updates++
+            expediteRequests += expediteRetry
         }
 
-        override fun resumeUpdate() {
+        override fun resumeUpdate(): Boolean {
             resumedUpdates++
+            return true
         }
     }
 
@@ -346,6 +421,7 @@ class TransfersTest {
         var online = true
         var running = true
         var ready: CompletableDeferred<Unit>? = null
+        var releaseGate: CompletableDeferred<Unit>? = null
         var allowCompletion = true
         var preview = 0L
         var available = Long.MAX_VALUE
@@ -374,6 +450,7 @@ class TransfersTest {
         }
 
         override suspend fun release() {
+            releaseGate?.await()
             cleanup += "release"
             holds--
         }

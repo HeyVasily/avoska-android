@@ -53,7 +53,7 @@ internal class TransferNotifications(private val context: Context) {
             else -> context.getString(R.string.syncing_percent, status.progressPercent())
         }
         return builder(title).apply {
-            setOngoing(true)
+            setOngoing(request.kind != SyncKind.UPDATE)
             setOnlyAlertOnce(true)
             setProgress(100, status.progressPercent(), starting)
             if (!starting) {

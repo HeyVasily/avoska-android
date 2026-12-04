@@ -33,23 +33,34 @@ internal object TransferIntents {
     }
 
     internal fun open(context: Context, request: TransferRequest? = null): PendingIntent {
-        val intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        if (request != null) {
-            intent.action = ACTION_RESUME
-            intent.putExtra(EXTRA_TOKEN, resumeToken(context))
-            intent.putExtra(EXTRA_REQUEST, encode(request))
-        }
         return PendingIntent.getActivity(
-            context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            context, 0, activityIntent(context, request), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
     }
 
+    internal fun activityIntent(context: Context, request: TransferRequest?): Intent =
+        Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP).apply {
+            if (request != null) {
+                action = ACTION_RESUME
+                putExtra(EXTRA_TOKEN, resumeToken(context))
+                putExtra(EXTRA_REQUEST, encode(request))
+            }
+        }
+
+    fun discardResume(intent: Intent) {
+        if (intent.action == ACTION_RESUME) intent.removeExtra(EXTRA_REQUEST)
+    }
+
     fun takeResume(context: Context, intent: Intent): TransferRequest? {
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) {
+            discardResume(intent)
+            return null
+        }
         if (intent.action != ACTION_RESUME || intent.getStringExtra(EXTRA_TOKEN) != resumeToken(context)) {
             return null
         }
         val extras = intent.getParcelableExtra(EXTRA_REQUEST, PersistableBundle::class.java) ?: return null
-        intent.removeExtra(EXTRA_REQUEST)
+        discardResume(intent)
         return decode(extras)
     }
 

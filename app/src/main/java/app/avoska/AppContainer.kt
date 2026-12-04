@@ -60,11 +60,15 @@ class AppContainer(context: Context, demo: Boolean) {
         // Offline mode is a preference; the engine only follows it. The stored value is applied
         // before the app can become visible, so Syncthing never starts in offline mode.
         engine.setOffline(settings.preferences.value.offlineMode)
+        transfers?.setUpdatesEnabled(settings.preferences.value.syncNetwork != SyncNetwork.OFF)
         appScope.launch {
             settings.preferences.map { it.offlineMode }.distinctUntilChanged().collect(engine::setOffline)
         }
         appScope.launch {
-            settings.preferences.map { it.syncNetwork }.distinctUntilChanged().collect { host?.updateConstraints(it) }
+            settings.preferences.map { it.syncNetwork }.distinctUntilChanged().collect {
+                host?.updateConstraints(it)
+                transfers?.setUpdatesEnabled(it != SyncNetwork.OFF)
+            }
         }
         appScope.launch {
             var previous = TransferPhase.IDLE

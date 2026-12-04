@@ -7,6 +7,7 @@ import app.avoska.AvoskaApp
 import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferPhase
 import app.avoska.engine.TransferRequest
+import app.avoska.engine.TransferResult
 import app.avoska.engine.Transfers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,7 +48,9 @@ class SyncJobService : JobService() {
                 val result = transfers.run(request)
                 if (active === job) {
                     val status = transfers.state.value.takeIf { it.request == request }?.status
-                    notifications.result(request, result, status, container.networkBlock.value)
+                    if (result !is TransferResult.Paused || status != null) {
+                        notifications.result(request, result, status, container.networkBlock.value)
+                    }
                 }
             } finally {
                 reporter.cancel()
@@ -62,13 +65,13 @@ class SyncJobService : JobService() {
 
     override fun onStopJob(params: JobParameters): Boolean {
         val job = active ?: return false
+        if (TransferIntents.decode(params.extras) != job.request) return false
         job.stopped = true
-        if (params.stopReason == JobParameters.STOP_REASON_CANCELLED_BY_APP) {
-            if (job.transfers.state.value.request == job.request) job.transfers.stop()
-        } else {
-            val connectivity = params.stopReason == JobParameters.STOP_REASON_CONSTRAINT_CONNECTIVITY
-            job.transfers.systemStopped(job.request, connectivity)
-        }
+        job.transfers.systemStopped(
+            job.request,
+            connectivity = params.stopReason == JobParameters.STOP_REASON_CONSTRAINT_CONNECTIVITY,
+            cancelledByApp = params.stopReason == JobParameters.STOP_REASON_CANCELLED_BY_APP,
+        )
         // The coroutine still owns part flushing and releases the engine hold when it exits.
         return false
     }

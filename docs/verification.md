@@ -97,6 +97,6 @@ The script checks, in order:
 
 A "System UI isn't responding" dialog, which the loaded emulator sometimes shows, is dismissed with Wait; the same dialog for the app fails the run. When the device phase ends, the script collects `logcat.txt` and saves the screen as `final.png` or `failure.png`.
 
-Results go to `.build/e2e/result.txt`, one `CHECK ok:` line per check; logcat, the peer log and raw screenshots stay in `.build/e2e/`. The transfer captures are written to `.build/screenshots/`. `--screenshots` also saves the `real-*` screenshots in [design/screenshots](design/screenshots/README.md).
+Results go to `.build/e2e/result.txt`, one `CHECK ok:` line per check. Logcat, the peer log and raw screenshots stay in `.build/e2e/` until the next run. The script removes the peer's temporary data on exit. The transfer captures are written to `.build/screenshots/`. `--screenshots` also saves the `real-*` screenshots in [design/screenshots](design/screenshots/README.md).
 
 The broker's API 36 image has 4 KB pages (`getconf PAGE_SIZE` is 4096). CI runs the instrumented and end-to-end tests on the API 36 `google_apis_ps16k` image. [CI emulator jobs](ci.md#emulator)

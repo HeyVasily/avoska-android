@@ -275,7 +275,10 @@ private fun connectionBlock(status: EngineStatus): SyncBlock? = when (status.con
 
 internal fun syncBar(status: EngineStatus, prefs: Preferences): SyncBar {
     val networkOff = prefs.syncNetwork == SyncNetwork.OFF
-    status.sync?.let { run ->
+    status.sync?.takeUnless {
+        it.kind == SyncKind.UPDATE && (it.starting ||
+            (it.pauseReason == TransferPause.NETWORK && status.syncNetworkAllowed && !networkOff))
+    }?.let { run ->
         val block = when {
             status.connection == Connection.Disabled -> SyncBlock.OFFLINE_MODE
             run.kind != SyncKind.SINGLE_DOWNLOAD && networkOff -> SyncBlock.NETWORK_OFF

@@ -1,12 +1,17 @@
 package app.avoska.transfer
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.job.JobScheduler
+import android.content.Intent
 import android.net.NetworkCapabilities
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
 import app.avoska.AvoskaApp
 import app.avoska.MainActivity
 import app.avoska.R
@@ -17,10 +22,12 @@ import app.avoska.engine.TransferPhase
 import app.avoska.engine.TransferRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class SyncJobTest {
@@ -28,14 +35,23 @@ class SyncJobTest {
     val compose = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun notificationPausesScheduledUserJob() {
+    fun workManagerUsesSeparateJobIdsAndNotificationPausesUserJob() {
         val activity = compose.activity
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         automation.grantRuntimePermission(activity.packageName, Manifest.permission.POST_NOTIFICATIONS)
         val scheduler = activity.getSystemService(JobScheduler::class.java)
         val notifications = activity.getSystemService(NotificationManager::class.java)
-        val container = (activity.application as AvoskaApp).container()
+        val app = activity.application as AvoskaApp
+        val container = app.container()
         val transfers = requireNotNull(container.transfers)
+        val workManager = WorkManager.getInstance(app)
+        val probe = OneTimeWorkRequestBuilder<UpdateWorker>()
+            .setInitialDelay(1, TimeUnit.HOURS)
+            .build()
+        val workIds = 1000..100_000
+        assertEquals(workIds.first, app.workManagerConfiguration.minJobSchedulerId)
+        assertEquals(workIds.last, app.workManagerConfiguration.maxJobSchedulerId)
+        assertFalse(SyncJobService.JOB_ID in workIds)
         val previous = container.settings.preferences.value.syncNetwork
         container.settings.setSyncNetwork(SyncNetwork.ANY)
         try {
@@ -58,6 +74,15 @@ class SyncJobTest {
                             it.notification.actions.any { action -> action.title == activity.getString(R.string.pause) }
                     }
             }
+            workManager.enqueueUniqueWork("uidt-id-test", ExistingWorkPolicy.REPLACE, probe)
+                .result.get(30, TimeUnit.SECONDS)
+            compose.waitUntil(30_000) {
+                scheduler.pendingJobsInAllNamespaces.values.flatten().any {
+                    it.service.className == "androidx.work.impl.background.systemjob.SystemJobService" &&
+                        it.id in workIds
+                }
+            }
+            assertTrue(scheduler.getPendingJob(SyncJobService.JOB_ID)?.isUserInitiated == true)
             val running = notifications.activeNotifications.single { it.id == TransferNotifications.JOB_RUNNING_ID }
             running.notification.actions.single { it.title == activity.getString(R.string.pause) }
                 .actionIntent.send()
@@ -69,10 +94,39 @@ class SyncJobTest {
             val paused = notifications.activeNotifications.single { it.id == TransferNotifications.RESULT_ID }
             assertTrue(paused.notification.actions.any { it.title == activity.getString(R.string.resume) })
         } finally {
+            workManager.cancelWorkById(probe.id)
             scheduler.cancel(SyncJobService.JOB_ID)
             notifications.cancel(TransferNotifications.RESULT_ID)
             transfers.stop()
             container.settings.setSyncNetwork(previous)
         }
+    }
+
+    @Test
+    fun resumeIntentCanOnlyBeConsumedFromAFreshLaunch() {
+        val activity = compose.activity
+        val request = TransferRequest(SyncKind.SYNC)
+        val fresh = TransferIntents.activityIntent(activity, request)
+        assertEquals(request, TransferIntents.takeResume(activity, fresh))
+        assertNull(TransferIntents.takeResume(activity, fresh))
+
+        val history = TransferIntents.activityIntent(activity, request)
+            .addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        assertNull(TransferIntents.takeResume(activity, history))
+        history.removeFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        assertNull(TransferIntents.takeResume(activity, history))
+
+        val restored = TransferIntents.activityIntent(activity, request)
+        TransferIntents.discardResume(restored)
+        assertNull(TransferIntents.takeResume(activity, restored))
+    }
+
+    @Test
+    fun workerProgressNotificationIsDismissible() {
+        val notifications = TransferNotifications(compose.activity)
+        val worker = notifications.running(TransferRequest(SyncKind.UPDATE))
+        val uidt = notifications.running(TransferRequest(SyncKind.SYNC))
+        assertEquals(0, worker.flags and Notification.FLAG_ONGOING_EVENT)
+        assertTrue(uidt.flags and Notification.FLAG_ONGOING_EVENT != 0)
     }
 }

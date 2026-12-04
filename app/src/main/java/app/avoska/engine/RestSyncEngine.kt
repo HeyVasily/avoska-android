@@ -125,11 +125,12 @@ internal class RestSyncEngine(
     }
 
     override fun setAppVisible(visible: Boolean) {
-        if (visible && !this.visible.value) {
+        val opened = visible && !this.visible.value
+        this.visible.value = visible
+        if (opened) {
             transfers.appOpened()
             offerUpdates()
         }
-        this.visible.value = visible
     }
 
     override fun setOffline(offline: Boolean) {
@@ -412,7 +413,12 @@ internal class RestSyncEngine(
     }
 
     private fun offerUpdates() {
-        if (!offline.value) transfers.offerUpdates(folders.value.values.any { it.auto.isNotEmpty() })
+        if (!offline.value) {
+            transfers.offerUpdates(
+                hasWork = folders.value.values.any { it.auto.isNotEmpty() },
+                expediteRetry = visible.value && live.value.connected.isNotEmpty() && networkBlock.value == null,
+            )
+        }
     }
 
     private fun plannedFiles(request: TransferRequest, data: Map<String, FolderData>): List<TransferFile> =

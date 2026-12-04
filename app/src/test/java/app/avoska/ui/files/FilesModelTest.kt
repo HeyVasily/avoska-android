@@ -7,6 +7,8 @@ import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.EntryState
 import app.avoska.engine.FileRef
 import app.avoska.engine.MB
+import app.avoska.engine.SyncKind
+import app.avoska.engine.TransferPause
 import app.avoska.ui.Screen
 import app.avoska.ui.startStack
 import kotlinx.coroutines.CoroutineScope
@@ -104,5 +106,21 @@ class FilesModelTest {
         assertEquals(listOf(Screen.Files(DemoData.FOLDER_ID)), startStack(status))
         assertEquals(listOf(Screen.AddDevice(firstLaunch = true)), startStack(status.copy(folders = emptyList())))
         assertFalse(startStack(status).isEmpty())
+    }
+
+    @Test
+    fun syncIsAvailableWhileWorkManagerWaitsToStartOrRetry() {
+        engine.startSync()
+        val status = engine.status.value
+        val update = requireNotNull(status.sync).copy(kind = SyncKind.UPDATE)
+        val prefs = Preferences()
+        val starting = syncBar(status.copy(sync = update.copy(starting = true)), prefs) as SyncBar.Idle
+        assertEquals(null, starting.block)
+
+        val paused = update.copy(paused = true, pauseReason = TransferPause.NETWORK)
+        val recovered = syncBar(status.copy(sync = paused), prefs) as SyncBar.Idle
+        assertEquals(null, recovered.block)
+        val blocked = syncBar(status.copy(sync = paused, syncNetworkAllowed = false), prefs) as SyncBar.Running
+        assertEquals(SyncBlock.NETWORK_NOT_ALLOWED, blocked.resumeBlock)
     }
 }

@@ -9,6 +9,7 @@ import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import app.avoska.SyncNetwork
 import app.avoska.engine.SyncKind
@@ -25,6 +26,7 @@ internal class AndroidTransferHost(
     private val context = context.applicationContext
     private val work by lazy { WorkManager.getInstance(this.context) }
     private var setting: SyncNetwork? = null
+    private var checkingRetry = false
 
     override fun schedule(request: TransferRequest, estimatedBytes: Long): Boolean {
         require(request.kind != SyncKind.UPDATE)
@@ -60,15 +62,33 @@ internal class AndroidTransferHost(
     }
 
     @Synchronized
-    override fun enqueueUpdate() {
+    override fun enqueueUpdate(expediteRetry: Boolean) {
         val network = setting ?: return
-        if (network != SyncNetwork.OFF) enqueue(network, ExistingWorkPolicy.KEEP)
+        if (network == SyncNetwork.OFF) return
+        if (!expediteRetry) {
+            enqueue(network, ExistingWorkPolicy.KEEP)
+        } else if (!checkingRetry) {
+            val pending = work.getWorkInfosForUniqueWork(UPDATES)
+            checkingRetry = true
+            pending.addListener({
+                synchronized(this) {
+                    checkingRetry = false
+                    if (setting != network) return@synchronized
+                    val retrying = runCatching {
+                        pending.get().any { updatePolicy(it.state, it.runAttemptCount) == ExistingWorkPolicy.REPLACE }
+                    }.getOrDefault(false)
+                    enqueue(network, if (retrying) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP)
+                }
+            }, context.mainExecutor)
+        }
     }
 
     @Synchronized
-    override fun resumeUpdate() {
-        val network = setting ?: return
-        if (network != SyncNetwork.OFF) enqueue(network, ExistingWorkPolicy.REPLACE)
+    override fun resumeUpdate(): Boolean {
+        val network = setting ?: return false
+        if (network == SyncNetwork.OFF) return false
+        enqueue(network, ExistingWorkPolicy.REPLACE)
+        return true
     }
 
     fun clearResult() {
@@ -86,6 +106,9 @@ internal class AndroidTransferHost(
         work.enqueueUniqueWork(UPDATES, policy, request)
     }
 }
+
+internal fun updatePolicy(state: WorkInfo.State, attempts: Int): ExistingWorkPolicy =
+    if (state == WorkInfo.State.ENQUEUED && attempts > 0) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
 
 internal fun buildTransferJob(context: Context, request: TransferRequest, estimatedBytes: Long): JobInfo =
     JobInfo.Builder(SyncJobService.JOB_ID, ComponentName(context, SyncJobService::class.java))

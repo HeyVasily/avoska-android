@@ -103,7 +103,7 @@ Checking for changes without opening the app comes after the first release.
 | State | Content | Actions |
 |---|---|---|
 | Running | Progress bar, downloaded and total size | Pause, Stop |
-| Paused | “Sync paused” or “Paused: waiting for an allowed network”, with progress | Resume for a user-started transfer, Stop |
+| Paused | “Sync paused” or “File update paused”, with progress. An automatic update paused by the network says “Waiting for an allowed network”. | Resume for a user-started transfer, Stop |
 | Finished | "Sync finished", number of files. Disappears after about 3 seconds | None |
 | Failed | Connection lost, out of space, or “Sync failed” | Tap opens the app |
 
