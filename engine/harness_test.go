@@ -5,14 +5,12 @@ package engine
 // Test harness: two Syncthing instances on 127.0.0.1. The "phone" embeds
 // lib/syncthing in the test process, as the app will. The "computer" peer is
 // the same test binary re-executed as a subprocess (see TestMain), so it runs
-// unmodified Syncthing from the pinned module. The phone can also run as a
-// subprocess when a test needs to kill it.
+// unmodified Syncthing from the pinned module.
 
 import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -21,7 +19,6 @@ import (
 	mrand "math/rand/v2"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -406,13 +403,6 @@ func (n *node) get(path string, out any) {
 	}
 }
 
-func (n *node) post(path string, body any) {
-	n.t.Helper()
-	if err := n.do("POST", path, body, nil); err != nil {
-		n.t.Fatalf("%s: %v", n.name, err)
-	}
-}
-
 func (n *node) patchFolder(fields map[string]any) {
 	n.t.Helper()
 	if err := n.do("PATCH", "/rest/config/folders/"+folderID, fields, nil); err != nil {
@@ -420,9 +410,11 @@ func (n *node) patchFolder(fields map[string]any) {
 	}
 }
 
-func (n *node) setIgnores(lines []string) {
+func (n *node) setIgnoreAll() {
 	n.t.Helper()
-	n.post("/rest/db/ignores?folder="+folderID, map[string]any{"ignore": lines})
+	if err := n.do("POST", "/rest/db/ignores?folder="+folderID, map[string][]string{"ignore": {"*"}}, nil); err != nil {
+		n.t.Fatalf("%s: %v", n.name, err)
+	}
 }
 
 // scan runs a full scan; the REST call returns when the scan is done.
@@ -434,20 +426,14 @@ func (n *node) scan() {
 }
 
 type folderStatus struct {
-	State                         string `json:"state"`
-	Error                         string `json:"error"`
-	PullErrors                    int    `json:"pullErrors"`
-	GlobalFiles                   int    `json:"globalFiles"`
-	GlobalTotalItems              int    `json:"globalTotalItems"`
-	LocalFiles                    int    `json:"localFiles"`
-	LocalTotalItems               int    `json:"localTotalItems"`
-	NeedTotalItems                int    `json:"needTotalItems"`
-	NeedBytes                     int64  `json:"needBytes"`
-	ReceiveOnlyChangedFiles       int    `json:"receiveOnlyChangedFiles"`
-	ReceiveOnlyChangedDirectories int    `json:"receiveOnlyChangedDirectories"`
-	ReceiveOnlyChangedDeletes     int    `json:"receiveOnlyChangedDeletes"`
-	ReceiveOnlyTotalItems         int    `json:"receiveOnlyTotalItems"`
-	Sequence                      int64  `json:"sequence"`
+	State            string `json:"state"`
+	Error            string `json:"error"`
+	PullErrors       int    `json:"pullErrors"`
+	GlobalFiles      int    `json:"globalFiles"`
+	GlobalTotalItems int    `json:"globalTotalItems"`
+	LocalTotalItems  int    `json:"localTotalItems"`
+	NeedTotalItems   int    `json:"needTotalItems"`
+	Sequence         int64  `json:"sequence"`
 }
 
 func (n *node) status() folderStatus {
@@ -474,15 +460,9 @@ func (n *node) completionOf(d *node) completion {
 	return c
 }
 
-// waitPeerHasPhoneIndex checks the latest local sequence and the peer's
-// folder state. Tests expecting full completion use waitPeerSeesPhoneComplete
-// to poll the needed counts as well.
-func waitPeerHasPhoneIndex(t *testing.T, p *pair) (completion, time.Duration) {
-	t.Helper()
-	return waitPeerIndex(t, p, "computer has the phone's latest index", nil)
-}
-
-func waitPeerIndex(t *testing.T, p *pair, what string, matches func(completion) bool) (completion, time.Duration) {
+// waitPeerIndex waits for the peer to see the phone's latest local sequence
+// and optionally checks the peer's completion counts.
+func waitPeerIndex(t *testing.T, p *pair, what string, matches func(completion) bool) time.Duration {
 	t.Helper()
 	const timeout = 30 * time.Second
 	start := time.Now()
@@ -502,7 +482,7 @@ func waitPeerIndex(t *testing.T, p *pair, what string, matches func(completion) 
 			if peerErr == nil {
 				c = peer
 				if phoneErr == nil && c.Sequence == s.Sequence && c.RemoteState == "valid" && (matches == nil || matches(c)) {
-					return c, time.Since(start)
+					return time.Since(start)
 				}
 			}
 		}
@@ -510,15 +490,13 @@ func waitPeerIndex(t *testing.T, p *pair, what string, matches func(completion) 
 	}
 	t.Fatalf("timed out after %v waiting for %s: last phone sequence=%d state=%q (error %v), last peer completion=%+v (error %v)",
 		timeout, what, s.Sequence, s.State, phoneErr, c, peerErr)
-	return c, time.Since(start)
+	return 0
 }
 
 func (n *node) connectedTo(d *node) bool {
 	var resp struct {
 		Connections map[string]struct {
-			Connected     bool  `json:"connected"`
-			InBytesTotal  int64 `json:"inBytesTotal"`
-			OutBytesTotal int64 `json:"outBytesTotal"`
+			Connected bool `json:"connected"`
 		} `json:"connections"`
 	}
 	if err := n.do("GET", "/rest/system/connections", nil, &resp); err != nil {
@@ -540,72 +518,13 @@ func (n *node) bytesIn(d *node) int64 {
 	return resp.Connections[d.id.String()].InBytesTotal
 }
 
-type localChanged struct {
-	Files []struct {
-		Name string `json:"name"`
-	} `json:"files"`
-}
-
-func (n *node) localChanged() []string {
-	n.t.Helper()
-	var lc localChanged
-	n.get("/rest/db/localchanged?folder="+folderID, &lc)
-	var names []string
-	for _, f := range lc.Files {
-		names = append(names, f.Name)
-	}
-	return names
-}
-
 type folderErrors struct {
-	Errors []struct {
-		Path  string `json:"path"`
-		Error string `json:"error"`
-	} `json:"errors"`
-}
-
-func (n *node) folderErrors() int {
-	n.t.Helper()
-	var fe folderErrors
-	n.get("/rest/folder/errors?folder="+folderID, &fe)
-	return len(fe.Errors)
-}
-
-type dbFile struct {
-	Global fileInfo `json:"global"`
-	Local  fileInfo `json:"local"`
-}
-
-type fileInfo struct {
-	Name     string `json:"name"`
-	Sequence int64  `json:"sequence"`
-	Ignored  bool   `json:"ignored"`
-	Invalid  bool   `json:"invalid"`
-	Deleted  bool   `json:"deleted"`
-	Size     int64  `json:"size"`
-	Version  []any  `json:"version"`
-	ModTime  string `json:"modified"`
-	LocalF   any    `json:"localFlags"`
-}
-
-// file returns the database view of one file, or ok=false if unknown.
-func (n *node) file(name string) (dbFile, bool) {
-	n.t.Helper()
-	var f dbFile
-	err := n.do("GET", "/rest/db/file?folder="+folderID+"&file="+url.QueryEscape(name), nil, &f)
-	if err != nil {
-		if strings.Contains(err.Error(), "404") {
-			return f, false
-		}
-		n.t.Fatalf("%s: %v", n.name, err)
-	}
-	return f, true
+	Errors []json.RawMessage `json:"errors"`
 }
 
 type event struct {
 	ID   int             `json:"id"`
 	Type string          `json:"type"`
-	Time time.Time       `json:"time"`
 	Data json.RawMessage `json:"data"`
 }
 
@@ -629,8 +548,8 @@ func (n *node) lastEventID() int {
 	return evs[len(evs)-1].ID
 }
 
-// synced is the "sync finished" rule the app is expected to use after it has
-// changed ignores and run a scan: folder idle, nothing needed, no errors.
+// synced reports whether Syncthing considers the folder idle with nothing
+// needed and no errors. With "*" the phone should settle in this state.
 func (n *node) synced() bool {
 	s := folderStatus{}
 	if err := n.do("GET", "/rest/db/status?folder="+folderID, nil, &s); err != nil {
@@ -646,15 +565,6 @@ func (n *node) synced() bool {
 	return len(fe.Errors) == 0
 }
 
-// applyIgnores is the app's selection step: write ignores, run a scan so the
-// new patterns are loaded, then wait for the "finished" rule.
-func (n *node) applyIgnores(lines []string) {
-	n.t.Helper()
-	n.setIgnores(lines)
-	n.scan()
-	waitFor(n.t, waitTimeout, n.name+" synced after ignore change", n.synced)
-}
-
 // pair is a phone and a computer sharing folderID.
 type pair struct {
 	phone, peer *node
@@ -663,12 +573,10 @@ type pair struct {
 type pairOpts struct {
 	// files to create on the computer before it starts, relative path to
 	// content.
-	files map[string][]byte
-	// phoneSubprocess runs the phone as a child process so it can be killed.
-	phoneSubprocess bool
-	phoneBridge     bool
-	phoneCfg        func(*config.Configuration, *config.FolderConfiguration)
-	peerCfg         func(*config.Configuration, *config.FolderConfiguration)
+	files       map[string][]byte
+	phoneBridge bool
+	phoneCfg    func(*config.Configuration, *config.FolderConfiguration)
+	peerCfg     func(*config.Configuration, *config.FolderConfiguration)
 }
 
 // newPair starts a computer and a phone, connects them and waits until the
@@ -706,21 +614,12 @@ func newPair(t *testing.T, o pairOpts) *pair {
 	if o.phoneBridge {
 		p.phone.startBridge()
 	} else {
-		p.startPhone(o.phoneSubprocess)
+		p.phone.startInProcess()
 	}
-	p.phone.setIgnores([]string{"*"})
+	p.phone.setIgnoreAll()
 	p.phone.patchFolder(map[string]any{"paused": false})
 	p.waitIndex()
 	return p
-}
-
-func (p *pair) startPhone(subprocess bool) {
-	p.phone.t.Helper()
-	if subprocess {
-		p.phone.startSubprocess()
-	} else {
-		p.phone.startInProcess()
-	}
 }
 
 // waitIndex waits until the phone is connected and its global view matches
@@ -765,37 +664,6 @@ func (n *node) has(name string) bool {
 	return err == nil
 }
 
-func (n *node) content(name string) []byte {
-	bs, err := os.ReadFile(n.path(name))
-	if err != nil {
-		return nil
-	}
-	return bs
-}
-
-// tempFiles lists Syncthing partial files in the folder with their allocated
-// size in bytes (temp files are sparse). Allocation is st_blocks * 512, which
-// tracks written data on ext4 and similar filesystems; a filesystem that
-// preallocates or compresses would make these numbers meaningless.
-func (n *node) tempFiles() map[string]int64 {
-	n.t.Helper()
-	out := map[string]int64{}
-	_ = filepath.WalkDir(n.dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		if strings.HasPrefix(d.Name(), ".syncthing.") && strings.HasSuffix(d.Name(), ".tmp") {
-			var st syscall.Stat_t
-			if syscall.Stat(path, &st) == nil {
-				rel, _ := filepath.Rel(n.dir, path)
-				out[filepath.ToSlash(rel)] = st.Blocks * 512
-			}
-		}
-		return nil
-	})
-	return out
-}
-
 // randomData returns n bytes of seeded pseudo-random data. Random content
 // matters: Syncthing copies identical blocks locally instead of downloading.
 func randomData(seed uint64, n int) []byte {
@@ -805,11 +673,6 @@ func randomData(seed uint64, n int) []byte {
 		bs[i] = byte(r.Uint32())
 	}
 	return bs
-}
-
-func sum(bs []byte) string {
-	h := sha256.Sum256(bs)
-	return hex.EncodeToString(h[:8])
 }
 
 func randomString(n int) string {
@@ -842,37 +705,11 @@ func waitFor(t *testing.T, timeout time.Duration, what string, cond func() bool)
 	}
 }
 
-// holds checks that cond stays true for the whole duration.
-func holds(d time.Duration, cond func() bool) bool {
-	end := time.Now().Add(d)
-	for time.Now().Before(end) {
-		if !cond() {
-			return false
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	return cond()
-}
-
 func envInt(name string, def int) int {
 	if v, err := strconv.Atoi(os.Getenv(name)); err == nil && v > 0 {
 		return v
 	}
 	return def
-}
-
-func envInts(name string, def []int) []int {
-	v := os.Getenv(name)
-	if v == "" {
-		return def
-	}
-	var out []int
-	for _, f := range strings.Split(v, ",") {
-		if i, err := strconv.Atoi(strings.TrimSpace(f)); err == nil && i > 0 {
-			out = append(out, i)
-		}
-	}
-	return out
 }
 
 // result logs a measurement in a greppable form for the findings report.

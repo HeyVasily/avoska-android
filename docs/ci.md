@@ -35,6 +35,8 @@ The CI setup action adds Google's Maven Central mirror ahead of Maven Central fo
 
 `.github/workflows/codeql.yml` is an advanced setup: GitHub's default setup builds Kotlin without a way to install Go and the NDK first. It runs on pull requests, on pushes to `master` and weekly. The `master` ruleset requires its results. The default setup has to stay disabled in the repository settings, because GitHub rejects advanced-setup results while it is enabled.
 
+The Go job builds the bridge with the `noassets` tag so CodeQL sees the Go source compiled by the app.
+
 ## 16 KB pages
 
 `dev/check-16kb.sh [apk|aab...]` checks every APK under `*/build/outputs/apk/` (except the androidTest APK) and every App Bundle under `*/build/outputs/bundle/`, or the files it is given. A bundle is checked through the split APKs that bundletool generates from it, as Play would serve them, after `bundletool validate`; its config must store libraries uncompressed with `PAGE_ALIGNMENT_16K`. In each APK it checks:

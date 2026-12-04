@@ -7,9 +7,7 @@
 #
 # Heavier runs (see engine/README.md):
 #   ENGINE_CYCLES=50                     start/stop cycles (default 20)
-#   ENGINE_SCAN_FILES=100000             remote files for the scan test (default 2000)
-#   ENGINE_SCAN_LINES=100,1000,5000      ignore line counts (default 100,1000)
-#   ENGINE_FINISH_RUNS=7                 iterations of the finished-rule test
+#   ENGINE_INDEX_SCALE=1                opt in to the 20 GB index test
 #   ENGINE_LOG=1                         Syncthing debug logs to stderr
 #   ENGINE_NETNS=0                       do not use a network namespace
 set -euo pipefail
@@ -18,7 +16,6 @@ OUT="$ROOT/.build/engine"
 mkdir -p "$OUT"
 cd "$ROOT/engine"
 
-go vet ./...
 go vet -tags noassets ./...
 go test -c -tags noassets -o "$OUT/engine.test" .
 go test -c -tags noassets -o "$OUT/bridge.test" ./bridge
@@ -40,7 +37,7 @@ fi
 
 start=$(date +%s)
 status=0
-# The bridge's start/stop test first (a few seconds), then the behaviour suite.
+# Run the bridge package tests first, then the host integration suite.
 {
   (cd bridge && "${wrap[@]}" "$OUT/bridge.test" -test.v -test.count=1 -test.timeout=5m) || exit 1
   "${wrap[@]}" "$OUT/engine.test" -test.v -test.count=1 -test.timeout=60m "$@"

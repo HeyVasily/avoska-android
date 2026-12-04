@@ -306,6 +306,14 @@ func TestBridgeRejectsTargetsOutsideAppBase(t *testing.T) {
 	}
 }
 
+// slowPeer limits even loopback transfers so tests can interrupt an active download.
+func slowPeer(kibps int) func(*config.Configuration, *config.FolderConfiguration) {
+	return func(c *config.Configuration, _ *config.FolderConfiguration) {
+		c.Options.MaxSendKbps = kibps
+		c.Options.LimitBandwidthInLan = true
+	}
+}
+
 func TestBridgeCancelDownload(t *testing.T) {
 	const name = "movie.mkv"
 	data := randomData(2, 16<<20)
@@ -582,7 +590,7 @@ func TestBridgeServerPeer(t *testing.T) {
 			})
 			computer.stop()
 			phone.startBridge()
-			phone.setIgnores([]string{"*"})
+			phone.setIgnoreAll()
 			phone.patchFolder(map[string]any{"paused": false})
 			waitFor(t, waitTimeout, "phone has both files from the server", func() bool {
 				for name := range files {

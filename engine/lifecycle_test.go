@@ -3,7 +3,6 @@
 package engine
 
 import (
-	"bytes"
 	"os"
 	"runtime"
 	"runtime/debug"
@@ -58,10 +57,9 @@ func settle(limit int) usage {
 	return measure()
 }
 
-// TestStartStopCycles answers the first part of question e): Syncthing
-// embedded in one process starts and stops many times (ENGINE_CYCLES,
-// default 20) while connected to a peer, without leaking goroutines,
-// descriptors or memory.
+// TestStartStopCycles checks that embedded Syncthing can start and stop
+// repeatedly (ENGINE_CYCLES, default 20) under "*" while connected to a
+// peer, without leaking goroutines, descriptors or memory.
 //
 // The phone stops right after it is connected and synced, which hits the
 // 10 s close wait described in TestStopRightAfterConnect; the loop therefore
@@ -73,7 +71,6 @@ func TestStartStopCycles(t *testing.T) {
 		"a.bin":     randomData(1, 1<<20),
 		"dir/b.bin": randomData(2, 1000),
 	}})
-	p.phone.applyIgnores(includeLines(t, "a.bin"))
 
 	cycle := func() (stop, start, connect time.Duration) {
 		stop = p.phone.stop()
@@ -122,28 +119,6 @@ func TestStartStopCycles(t *testing.T) {
 	if m := slices.Max(stops); m > 3*time.Second {
 		t.Errorf("slowest stop took %v with CloseTimeout=1s", m)
 	}
-}
-
-// TestStopMidTransfer answers the second part of question e): a stop during
-// a download returns promptly, and the next start finishes the file
-// correctly.
-func TestStopMidTransfer(t *testing.T) {
-	data := randomData(1, 32<<20)
-	p := newPair(t, pairOpts{files: map[string][]byte{"big.bin": data}, peerCfg: slowPeer(4096)})
-	p.phone.setIgnores(includeLines(t, "big.bin"))
-	p.phone.scan()
-	waitPartial(t, p.phone, 4<<20)
-	if p.phone.has("big.bin") {
-		t.Fatal("download finished before the stop")
-	}
-	stop := p.phone.stop()
-	result(t, "stop during a download took %v", stop.Round(time.Millisecond))
-	if stop > 3*time.Second {
-		t.Errorf("stop took %v", stop)
-	}
-	p.phone.startInProcess()
-	waitFor(t, 3*waitTimeout, "download finished after restart", func() bool { return bytes.Equal(p.phone.content("big.bin"), data) })
-	waitFor(t, waitTimeout, "synced", p.phone.synced)
 }
 
 // TestStopRightAfterConnect pins an upstream behaviour: a new connection is

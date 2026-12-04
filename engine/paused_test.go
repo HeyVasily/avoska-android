@@ -49,18 +49,19 @@ func TestPausedFolderGetsNoIndexUpdates(t *testing.T) {
 	t0 := time.Now()
 	p.phone.patchFolder(map[string]any{"paused": false})
 	waitFor(t, waitTimeout, "new.bin in the phone's index after unpause", func() bool {
-		var f dbFile
-		return p.phone.do("GET", "/rest/db/file?folder="+folderID+"&file=new.bin", nil, &f) == nil
+		return p.phone.do("GET", "/rest/db/file?folder="+folderID+"&file=new.bin", nil, nil) == nil
 	})
 	result(t, "new.bin appeared in the phone's index %v after unpause", time.Since(t0).Round(time.Millisecond))
 	// Positive control: the event the check above relies on does fire.
-	sawIndex := false
-	for _, ev := range p.phone.events(since, time.Second) {
-		sawIndex = sawIndex || (ev.Type == "RemoteIndexUpdated" && eventFolder(ev) == folderID)
-	}
-	if !sawIndex {
-		t.Fatal("no RemoteIndexUpdated after unpause; the paused check would be vacuous")
-	}
+	waitFor(t, waitTimeout, "RemoteIndexUpdated after unpause", func() bool {
+		for _, ev := range p.phone.events(since, time.Second) {
+			since = ev.ID
+			if ev.Type == "RemoteIndexUpdated" && eventFolder(ev) == folderID {
+				return true
+			}
+		}
+		return false
+	})
 	if p.phone.has("new.bin") {
 		t.Fatal("new.bin was downloaded under ignore \"*\"")
 	}
