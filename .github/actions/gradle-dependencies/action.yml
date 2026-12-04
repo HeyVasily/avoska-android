@@ -20,13 +20,14 @@ runs:
           ~/.gradle/caches/modules-2/metadata-*
           ~/.gradle/wrapper/dists
         # A cached unpacked distribution is reused without checking a changed checksum.
-        key: avoska-gradle-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('**/*.gradle*', '**/gradle.properties', '**/gradle.lockfile', 'gradle/**', 'dev/check-android.sh') }}
-        restore-keys: avoska-gradle-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}-
+        key: avoska-gradle-v4-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('**/*.gradle*', '**/gradle.properties', '**/gradle.lockfile', 'gradle/**', 'dev/check-android.sh', '.github/actions/gradle-dependencies/action.yml') }}
+        restore-keys: avoska-gradle-v4-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}-
     - name: Configure Gradle dependency resolution
       shell: bash
       env:
         CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
       run: |
+        echo 'AVOSKA_CI_MAVEN_MIRROR=https://maven-central.storage-download.googleapis.com/maven2/' >> "$GITHUB_ENV"
         if [[ "$CACHE_HIT" == true ]]; then
           echo 'Gradle dependency cache matched. Builds will use --offline.'
           echo 'AVOSKA_GRADLE_OFFLINE=1' >> "$GITHUB_ENV"

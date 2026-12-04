@@ -19,6 +19,7 @@ pluginManagement {
                 includeGroupByRegex("androidx.*")
             }
         }
+        providers.environmentVariable("AVOSKA_CI_MAVEN_MIRROR").orNull?.let { maven(it) }
         mavenCentral()
         gradlePluginPortal()
     }
@@ -28,6 +29,7 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
+        providers.environmentVariable("AVOSKA_CI_MAVEN_MIRROR").orNull?.let { maven(it) }
         mavenCentral()
     }
 }

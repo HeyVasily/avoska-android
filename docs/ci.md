@@ -23,11 +23,13 @@ The app build compiles the Syncthing bridge from `engine/` (`dev/build-bridge.sh
 
 ### Gradle dependency cache
 
-CI, CodeQL and Emulator restore the same GitHub Actions cache for Gradle's downloaded artifacts, repository metadata and wrapper distribution. The key uses the runner OS and architecture and a hash of the Gradle build inputs and Android check script. Only the CI Android job saves an entry, after its full check succeeds. A `master` entry is visible to pull requests. A pull request can also save an entry for its own merge ref, which only runs of that pull request can restore. The previous `setup-gradle` cache could restore an older or partial snapshot, including state saved after a failed build.
+CI, CodeQL and Emulator restore the same GitHub Actions cache for Gradle's downloaded artifacts, repository metadata and wrapper distribution. The key uses the runner OS and architecture and a hash of the Gradle build inputs, Android check script and Gradle setup action. Only the CI Android job saves an entry, after its full check succeeds. A `master` entry is visible to pull requests. A pull request can also save an entry for its own merge ref, which only runs of that pull request can restore. The previous `setup-gradle` cache could restore an older or partial snapshot, including state saved after a failed build.
 
 An exact hit runs Gradle with `--offline` and strict dependency verification. The job log reports the matched key and offline mode. Without an exact hit, the job can reuse the latest cache for the same runner platform and wrapper properties, then resolve missing entries online with `--info` to log repository requests. A wrapper configuration without a matching cache downloads and verifies the distribution before unpacking it. Gradle retries transient repository errors, including HTTP 429 and 5xx, up to four total attempts with waits of 5, 10 and 20 seconds. Each build and test still runs once. CodeQL continues to disable the Gradle build cache so it can observe Kotlin compilation.
 
 `settings.gradle.kts` resolves the Android application, Kotlin Android and Kotlin Compose plugins directly to their implementation modules. Their versions come from `gradle/libs.versions.toml`. This avoids fetching plugin marker POMs on cold builds.
+
+The CI setup action adds Google's Maven Central mirror ahead of Maven Central for plugin implementations and project dependencies. Maven Central is the next source for modules absent from the mirror. Once Gradle finds a module's metadata, it downloads that module's artifacts from the same repository and verifies them against `gradle/verification-metadata.xml`. Local builds retain the original repository order. [Google's mirror documentation](https://maven-central.storage.googleapis.com/index.html)
 
 ## CodeQL
 
