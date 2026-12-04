@@ -13,6 +13,7 @@ status=0
 # --continue runs every task that can still run, so one failure does not hide the others.
 # Strict verification overrides a lenient or off setting in gradle.properties.
 bash gradlew --no-daemon --continue --stacktrace --dependency-verification strict \
+  ${AVOSKA_GRADLE_OFFLINE:+"--offline"} ${AVOSKA_GRADLE_INFO:+"$AVOSKA_GRADLE_INFO"} \
   lint testDebugUnitTest assembleDebug bundleRelease assembleDebugAndroidTest || status=1
 # The expected outputs by name, so a missing one fails instead of being skipped.
 bash dev/check-16kb.sh app/build/outputs/apk/debug/app-debug.apk \
