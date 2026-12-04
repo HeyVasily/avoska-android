@@ -33,7 +33,7 @@ jobs:
           - language: actions
             build-mode: none
           - language: go
-            build-mode: autobuild
+            build-mode: manual
           - language: java-kotlin
             build-mode: manual
     steps:
@@ -62,9 +62,13 @@ jobs:
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
+      - name: Build the Go bridge
+        if: matrix.language == 'go'
+        working-directory: engine
+        run: go build -a -tags noassets ./...
       # CodeQL sees only the Kotlin that is compiled here, so the build cache stays off.
       - name: Build the app
-        if: matrix.build-mode == 'manual'
+        if: matrix.language == 'java-kotlin'
         run: >-
           bash gradlew --no-daemon --no-build-cache --dependency-verification strict
           ${AVOSKA_GRADLE_OFFLINE:+"--offline"} ${AVOSKA_GRADLE_INFO:+"$AVOSKA_GRADLE_INFO"} assembleDebug
