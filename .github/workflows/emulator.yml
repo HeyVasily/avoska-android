@@ -80,7 +80,8 @@ jobs:
       - name: Build the app and its test APK
         run: >-
           bash gradlew --no-daemon --dependency-verification strict
-          ${AVOSKA_GRADLE_OFFLINE:+"--offline"} assembleDebug assembleDebugAndroidTest
+          ${AVOSKA_GRADLE_OFFLINE:+"--offline"} ${AVOSKA_GRADLE_INFO:+"$AVOSKA_GRADLE_INFO"}
+          assembleDebug assembleDebugAndroidTest
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

@@ -474,7 +474,8 @@ BIND_IP="$HOST_IP"
 if [ "$DEVICE_TOOL" = adb ] && [ "$HOST_IP" = 10.0.2.2 ]; then BIND_IP=127.0.0.1; fi
 
 cd "$ROOT"
-./gradlew --console=plain -q --dependency-verification strict ${AVOSKA_GRADLE_OFFLINE:+"--offline"} assembleDebug
+./gradlew --console=plain "${AVOSKA_GRADLE_INFO:--q}" --dependency-verification strict \
+  ${AVOSKA_GRADLE_OFFLINE:+"--offline"} assembleDebug
 APK="$ROOT/app/build/outputs/apk/debug/app-debug.apk"
 # Byte range of the x86_64 bridge library inside the APK, start:end, for the maps check.
 GOJNI_RANGE="$(python3 -I - "$APK" <<'PY'

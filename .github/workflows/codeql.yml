@@ -67,7 +67,7 @@ jobs:
         if: matrix.build-mode == 'manual'
         run: >-
           bash gradlew --no-daemon --no-build-cache --dependency-verification strict
-          ${AVOSKA_GRADLE_OFFLINE:+"--offline"} assembleDebug
+          ${AVOSKA_GRADLE_OFFLINE:+"--offline"} ${AVOSKA_GRADLE_INFO:+"$AVOSKA_GRADLE_INFO"} assembleDebug
       - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: /language:${{ matrix.language }}

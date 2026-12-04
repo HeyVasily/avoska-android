@@ -20,8 +20,8 @@ runs:
           ~/.gradle/caches/modules-2/metadata-*
           ~/.gradle/wrapper/dists
         # A cached unpacked distribution is reused without checking a changed checksum.
-        key: avoska-gradle-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('**/*.gradle*', '**/gradle.properties', '**/gradle.lockfile', 'gradle/**', 'dev/check-android.sh') }}
-        restore-keys: avoska-gradle-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}-
+        key: avoska-gradle-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('**/*.gradle*', '**/gradle.properties', '**/gradle.lockfile', 'gradle/**', 'dev/check-android.sh') }}
+        restore-keys: avoska-gradle-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}-
     - name: Configure Gradle dependency resolution
       shell: bash
       env:
@@ -32,5 +32,6 @@ runs:
           echo 'AVOSKA_GRADLE_OFFLINE=1' >> "$GITHUB_ENV"
         else
           echo 'Gradle will resolve any missing dependencies online with up to four attempts.'
+          echo 'AVOSKA_GRADLE_INFO=--info' >> "$GITHUB_ENV"
           echo 'GRADLE_OPTS=-Dorg.gradle.internal.repository.max.tentatives=4 -Dorg.gradle.internal.repository.initial.backoff=5000' >> "$GITHUB_ENV"
         fi
