@@ -343,8 +343,17 @@ func TestBridgeCancelDownload(t *testing.T) {
 	if _, err := bridge.StartDownload(folderID, `["movie.mkv"]`, root); err == nil {
 		t.Fatal("a second job started while the first was running")
 	}
+	if got := readStagedFiles(t, root); len(got) != 1 || got[0].Name != name || !got[0].Busy {
+		t.Fatalf("running part listed as %+v", got)
+	}
+	if out, err := bridge.DiscardStaged(root, folderID, `["movie.mkv"]`, true); err != nil || out != `{"freedBytes":0,"busy":["movie.mkv"]}` {
+		t.Fatalf("discard of a running part returned %s, %v", out, err)
+	}
 	if err := bridge.CancelDownload(id); err != nil {
 		t.Fatal(err)
+	}
+	if got := readStagedFiles(t, root); len(got) != 1 || got[0].Name != name || got[0].Folder != folderID || got[0].Busy {
+		t.Fatalf("cancelled part listed as %+v", got)
 	}
 	progress := readProgress(t, id)
 	if progress.State != "cancelled" || progress.Reason != "" || progress.BytesDone <= 0 || progress.BytesDone >= int64(len(data)) {
@@ -396,6 +405,26 @@ func TestBridgeCancelDownload(t *testing.T) {
 	assertFile(t, root, name, data)
 	assertStagedBytes(t, root, 0)
 	assertOnlyIgnore(t, p.phone)
+}
+
+type stagedEntry struct {
+	Folder string `json:"folder"`
+	Name   string `json:"name"`
+	Bytes  int64  `json:"bytes"`
+	Busy   bool   `json:"busy"`
+}
+
+func readStagedFiles(t *testing.T, root string) []stagedEntry {
+	t.Helper()
+	raw, err := bridge.StagedFiles(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []stagedEntry
+	if err := json.Unmarshal([]byte(raw), &files); err != nil {
+		t.Fatal(err)
+	}
+	return files
 }
 
 func assertStagedBytes(t *testing.T, root string, want int64) {

@@ -46,7 +46,11 @@ type downloadProgress struct {
 }
 
 type downloadJob struct {
-	id      string
+	id     string
+	folder string
+	stage  string
+	// Staged part names of the job's files, for StagedFiles and DiscardStaged.
+	parts   map[string]bool
 	cancel  context.CancelFunc
 	done    chan struct{}
 	session *downloadSession
@@ -117,10 +121,13 @@ func StartDownload(folder, namesJSON, targetDir string) (id string, err error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	job := &downloadJob{
-		id: randomKey(), cancel: cancel, done: make(chan struct{}), session: &r.downloads,
+		id: randomKey(), folder: folder, stage: stagingDir(target), parts: make(map[string]bool, len(files)),
+		cancel: cancel, done: make(chan struct{}), session: &r.downloads,
 		progress: downloadProgress{State: "running", Files: make([]fileProgress, len(files))},
 	}
 	for i, fi := range files {
+		part, _ := stagingNames(folder, fi.Name)
+		job.parts[part] = true
 		job.progress.Files[i] = fileProgress{Name: fi.Name, BytesTotal: fi.Size, fileIdentity: indexedIdentity(fi)}
 		job.progress.BytesTotal += fi.Size
 	}

@@ -21,6 +21,8 @@ and errors. Calls that return data encode it as JSON or a single string.
 | `FileInfo(folder, name)` | JSON object for a regular file with `size`, `modTime` (RFC 3339), `blocksHash` (hex) and `blockCount`. |
 | `GlobalFiles(folder, namesJSON)` | JSON array in requested name order. Each row has `name`, `state` (`file`, `deleted`, `absent` or `other`), `size`, `modTime`, `blocksHash` and `version`. Only a valid tombstone is reported as `deleted`. Lookups use the index currently available, one name at a time. |
 | `StagedBytes(targetDir)` | Decimal string with disk blocks allocated to the target’s staging files, including bitmaps. Missing staging is zero. |
+| `StagedFiles(targetDir)` | JSON array of staged files whose bitmap names them, with `folder`, `name`, `bytes` (allocated by the part and its bitmap) and `busy` (written by the running job). Works while Syncthing is stopped. |
+| `DiscardStaged(targetDir, folder, namesJSON, orphans)` | Removes the part, bitmap and bitmap temp file of each named file. Names of the running job are skipped. With `orphans`, also removes staged files that no bitmap names. Returns JSON with `freedBytes` and `busy`, the skipped names. Works while Syncthing is stopped. |
 | `StartDownload(folder, namesJSON, targetDir)` | A job ID. Pass a nonempty JSON array of folder-relative file names and an absolute output path inside the app-private directory that contains the engine home (`filesDir` on Android). The output must be disjoint from the shared folders and the engine home. All names must already resolve to regular files in the local index. Duplicate names are downloaded once. |
 | `DownloadProgress(jobID)` | JSON with `state` (`running`, `completed`, `cancelled` or `failed`), an optional `error`, `bytesDone`, `bytesTotal` and `files`. Each file gives its name, byte counts, block reuse and fetch counts, and whether it is complete, along with its pinned `blocksHash`, `modTime` and `version`. The job’s `reason` is empty, `index-changed` or `no-space`. |
 | `CancelDownload(jobID)` | Waits for the job to stop and its parts to close. Repeating cancellation for the latest job is safe. |
@@ -52,6 +54,13 @@ a sibling directory named `.avoska-parts-<SHA-256 of canonical target path>`
 on the same filesystem as the output. The part and bitmap have fixed-length
 names keyed by the SHA-256 of the folder ID, a NUL separator, and the indexed
 file name. Published paths retain their indexed names.
+
+The bitmap also records the folder ID and indexed name, so the staging calls
+can list and discard parts by name. A bitmap from an older bridge gains them
+when its part is next opened. A bitmap is trusted only when its folder and
+name hash to its own file name. While Syncthing is stopped, the staging calls
+use the canonical target path; while it runs, they check the target as a
+download does.
 
 Before writing a batch, the bridge saves its block numbers with the durable
 bitmap. After syncing the part, it atomically records those verified blocks

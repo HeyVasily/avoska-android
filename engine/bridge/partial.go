@@ -106,6 +106,9 @@ func stamp(file *os.File) (partStamp, error) {
 }
 
 type verifiedBlocks struct {
+	// Folder and Name identify the indexed file, since staged names are hashes.
+	Folder     string `json:",omitempty"`
+	Name       string `json:",omitempty"`
 	BlocksHash []byte
 	Stamp      partStamp
 	Bits       []byte
@@ -115,6 +118,7 @@ type verifiedBlocks struct {
 
 type partialFile struct {
 	root   *os.Root
+	folder string
 	file   *os.File
 	part   string
 	bitmap string
@@ -123,7 +127,7 @@ type partialFile struct {
 
 func openPartial(ctx context.Context, stage *os.Root, folder string, fi protocol.FileInfo) (*partialFile, error) {
 	part, bitmap := stagingNames(folder, fi.Name)
-	p := &partialFile{root: stage, part: part, bitmap: bitmap}
+	p := &partialFile{root: stage, folder: folder, part: part, bitmap: bitmap}
 	f, err := stage.OpenFile(part, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0o600)
 	if err != nil {
 		return nil, err
@@ -200,7 +204,12 @@ func (p *partialFile) load(ctx context.Context, fi protocol.FileInfo, reader io.
 		if saved.Stamp == existing {
 			p.state = saved
 			if len(saved.Pending) == 0 {
-				return nil
+				if saved.Folder == p.folder && saved.Name == fi.Name {
+					return nil
+				}
+				// A bitmap from an older bridge gains the file's identity.
+				p.state.Folder, p.state.Name = p.folder, fi.Name
+				return p.saveBitmap()
 			}
 			// The journal was committed before any write changed the part.
 			return p.checkpoint()
@@ -217,6 +226,7 @@ func (p *partialFile) load(ctx context.Context, fi protocol.FileInfo, reader io.
 	if check == nil {
 		p.state = verifiedBlocks{BlocksHash: fi.BlocksHash, Bits: make([]byte, bitmapBytes)}
 	}
+	p.state.Folder, p.state.Name = p.folder, fi.Name
 	if err := verifyOnDisk(ctx, reader, fi, existing.Size, check, p.mark); err != nil {
 		return err
 	}
