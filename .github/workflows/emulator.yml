@@ -4,11 +4,20 @@ name: Emulator
 # master, and on pull requests that change the app, the bridge, their build (Gradle files,
 # wrapper, build scripts, NDK install) or dependencies, or the instrumented tests and how they
 # run; not on pull requests that change only docs or other checks.
-# The end-to-end job with a Syncthing peer runs only weekly and on demand.
+# The end-to-end job with a Syncthing peer runs weekly, twice a day when master has changed
+# since the last scheduled run, and on demand, `repeat` times in parallel.
+# An emulator that does not boot gets its diagnostics kept and one more attempt (docs/ci.md).
 on:
   schedule:
     - cron: '41 3 * * 2'
+    # The end-to-end job only, when master has changed since the last scheduled run.
+    - cron: '17 5,17 * * *'
   workflow_dispatch:
+    inputs:
+      repeat:
+        description: Parallel runs of the end-to-end job (1 to 20)
+        type: number
+        default: 1
   push:
     branches:
       - master
@@ -44,6 +53,7 @@ concurrency:
 jobs:
   instrumented:
     name: Instrumented tests (API ${{ matrix.api }}, ${{ matrix.page-size }} B pages)
+    if: github.event_name != 'schedule' || github.event.schedule == '41 3 * * 2'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
@@ -87,7 +97,11 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Prepare the emulator log directories
+        run: mkdir -p "$RUNNER_TEMP/emulator-1" "$RUNNER_TEMP/emulator-2"
       - name: Run the instrumented tests
+        id: first
+        continue-on-error: true
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           EXPECT_PAGE_SIZE: ${{ matrix.page-size }}
@@ -96,21 +110,103 @@ jobs:
           target: ${{ matrix.target }}
           arch: x86_64
           ram-size: 4096M
-          script: bash dev/instrumented-tests.sh --device
-      - name: Keep the logs of a failed run
-        if: failure()
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-1/emulator.log -logcat-output ${{ runner.temp }}/emulator-1/boot-logcat.txt
+          script: |
+            touch "$RUNNER_TEMP/emulator-1/booted"
+            bash dev/instrumented-tests.sh --device
+      - name: Check that the emulator booted
+        id: boot
+        if: steps.first.outcome == 'failure'
+        run: bash dev/emulator-attempts.sh diagnose "$RUNNER_TEMP/emulator-1" .build/emulator-boot/attempt-1
+      - name: Run the instrumented tests again after a boot failure
+        id: second
+        if: steps.boot.outputs.booted == 'false'
+        continue-on-error: true
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          EXPECT_PAGE_SIZE: ${{ matrix.page-size }}
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-2/emulator.log -logcat-output ${{ runner.temp }}/emulator-2/boot-logcat.txt
+          script: |
+            touch "$RUNNER_TEMP/emulator-2/booted"
+            bash dev/instrumented-tests.sh --device
+      - name: Check that the emulator booted on the second attempt
+        id: boot2
+        if: steps.second.outcome == 'failure'
+        run: bash dev/emulator-attempts.sh diagnose "$RUNNER_TEMP/emulator-2" .build/emulator-boot/attempt-2
+      - name: Report the result
+        env:
+          FIRST: ${{ steps.first.outcome }}
+          FIRST_BOOTED: ${{ steps.boot.outputs.booted }}
+          SECOND: ${{ steps.second.outcome }}
+          SECOND_BOOTED: ${{ steps.boot2.outputs.booted }}
+        run: bash dev/emulator-attempts.sh verdict 'The instrumented tests'
+      - name: Keep the logs of a failed run or a boot failure
+        if: failure() || steps.boot.outputs.booted == 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: instrumented-api${{ matrix.api }}-${{ github.run_attempt }}
-          path: .build/instrumented/
+          path: |
+            .build/instrumented/
+            .build/emulator-boot/
           retention-days: 7
           if-no-files-found: ignore
 
-  e2e:
-    name: End-to-end Syncthing test
+  plan:
+    name: Plan the end-to-end runs
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      runs: ${{ steps.plan.outputs.runs }}
+    steps:
+      # On demand: `repeat` runs. Weekly: one. Twice a day: one when master has changed since the
+      # last scheduled run, none otherwise.
+      - name: Choose the runs
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPEAT: ${{ inputs.repeat }}
+          SCHEDULE: ${{ github.event.schedule }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          SHA: ${{ github.sha }}
+        run: |
+          runs=1
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            if ! [[ "$REPEAT" =~ ^[0-9]+$ ]] || [ "$REPEAT" -lt 1 ] || [ "$REPEAT" -gt 20 ]; then
+              echo "::error::repeat must be a number from 1 to 20, not '$REPEAT'"
+              exit 1
+            fi
+            runs=$REPEAT
+          elif [ "$SCHEDULE" = '17 5,17 * * *' ]; then
+            last="$(gh api "repos/$REPO/actions/workflows/emulator.yml/runs?event=schedule&branch=master&per_page=20" \
+              --jq "[.workflow_runs[] | select(.id != $RUN_ID)][0].head_sha // \"\"")"
+            if [ "$last" = "$SHA" ]; then
+              echo "master is at $SHA, as at the last scheduled run: no end-to-end run"
+              runs=0
+            else
+              echo "master is at $SHA; the last scheduled run was at ${last:-no commit}"
+            fi
+          fi
+          printf 'runs=[%s]\n' "$(seq -s , 1 "$runs")" >>"$GITHUB_OUTPUT"
+
+  e2e:
+    name: End-to-end Syncthing test (run ${{ matrix.run }})
+    needs: plan
+    if: needs.plan.outputs.runs != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ${{ fromJSON(needs.plan.outputs.runs) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -136,7 +232,11 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Prepare the emulator log directories
+        run: mkdir -p "$RUNNER_TEMP/emulator-1" "$RUNNER_TEMP/emulator-2"
       - name: Run the end-to-end test
+        id: first
+        continue-on-error: true
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           E2E_CONNECTED: '1'
@@ -146,10 +246,46 @@ jobs:
           target: google_apis_ps16k
           arch: x86_64
           ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-1/emulator.log -logcat-output ${{ runner.temp }}/emulator-1/boot-logcat.txt
           script: |
+            touch "$RUNNER_TEMP/emulator-1/booted"
             adb shell wm size 1080x1920
             adb shell wm density 360
             bash dev/e2e-emulator.sh
+      - name: Check that the emulator booted
+        id: boot
+        if: steps.first.outcome == 'failure'
+        run: bash dev/emulator-attempts.sh diagnose "$RUNNER_TEMP/emulator-1" .build/emulator-boot/attempt-1
+      - name: Run the end-to-end test again after a boot failure
+        id: second
+        if: steps.boot.outputs.booted == 'false'
+        continue-on-error: true
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          E2E_CONNECTED: '1'
+          E2E_VLC_APK: ${{ runner.temp }}/vlc.apk
+        with:
+          api-level: 36
+          target: google_apis_ps16k
+          arch: x86_64
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-2/emulator.log -logcat-output ${{ runner.temp }}/emulator-2/boot-logcat.txt
+          script: |
+            touch "$RUNNER_TEMP/emulator-2/booted"
+            adb shell wm size 1080x1920
+            adb shell wm density 360
+            bash dev/e2e-emulator.sh
+      - name: Check that the emulator booted on the second attempt
+        id: boot2
+        if: steps.second.outcome == 'failure'
+        run: bash dev/emulator-attempts.sh diagnose "$RUNNER_TEMP/emulator-2" .build/emulator-boot/attempt-2
+      - name: Report the result
+        env:
+          FIRST: ${{ steps.first.outcome }}
+          FIRST_BOOTED: ${{ steps.boot.outputs.booted }}
+          SECOND: ${{ steps.second.outcome }}
+          SECOND_BOOTED: ${{ steps.boot2.outputs.booted }}
+        run: bash dev/emulator-attempts.sh verdict 'The end-to-end test'
       - name: Record failures missing from the test result
         if: failure()
         run: |
@@ -157,14 +293,21 @@ jobs:
           if ! grep -q '^CHECK FAILED' .build/e2e/result.txt 2>/dev/null; then
             echo 'CHECK FAILED: The end-to-end job failed. See the job log.' >> .build/e2e/result.txt
           fi
+      - name: Summarise the waits
+        if: always()
+        run: |
+          if [ -f .build/e2e/waits-summary.txt ]; then
+            { echo '### Waits'; echo '```'; cat .build/e2e/waits-summary.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+          fi
       - name: Keep the end-to-end results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-api36-${{ github.run_attempt }}
+          name: e2e-api36-run${{ matrix.run }}-${{ github.run_attempt }}
           path: |
             .build/e2e/
             .build/screenshots/
+            .build/emulator-boot/
             !.build/e2e/peer/
             !.build/e2e/peer.test
             !.build/e2e/*.http
