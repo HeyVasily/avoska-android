@@ -11,11 +11,14 @@ import app.avoska.engine.EngineStatus
 import app.avoska.engine.EntryState
 import app.avoska.engine.FileRef
 import app.avoska.engine.FolderOffer
+import app.avoska.engine.OpenTarget
 import app.avoska.engine.SyncEngine
 import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.TransferPause
+import app.avoska.open.MimeTypes
+import app.avoska.open.OpenResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +33,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Why Sync, or Resume, is disabled. */
 enum class SyncBlock {
@@ -62,7 +66,8 @@ sealed interface SyncBar {
 }
 
 sealed interface FilesMessage {
-    data class Opened(val name: String) : FilesMessage
+    data object FileMissing : FilesMessage
+    data object NoApp : FilesMessage
     data object DownloadUnavailable : FilesMessage
     data object SyncNotStarted : FilesMessage
     data class DownloadNeedsSpace(val bytes: Long) : FilesMessage
@@ -86,7 +91,14 @@ data class FilesUiState(
     val confirmRemove: FileRow? = null,
     val details: FileRow? = null,
     val message: FilesMessage? = null,
+    /** One-shot: the screen opens this file in another app, then calls [FilesViewModel.openConsumed]. */
+    val open: FileRef? = null,
+    /** Flow 8: no app can play this video; the dialog suggests VLC. */
+    val noPlayer: NoPlayer? = null,
 )
+
+/** [showAddress] once neither a store app nor a browser could open VLC's page. */
+data class NoPlayer(val ref: FileRef, val showAddress: Boolean = false)
 
 private data class LocalUi(
     val tab: FilesTab = FilesTab.ALL,
@@ -95,6 +107,8 @@ private data class LocalUi(
     val remove: FileRef? = null,
     val details: FileRef? = null,
     val message: FilesMessage? = null,
+    val open: FileRef? = null,
+    val noPlayer: NoPlayer? = null,
 )
 
 /** Files at [dir] ("" is the root) of the shared folder [folderId]. */
@@ -163,7 +177,8 @@ class FilesViewModel(
     fun openFile(row: FileRow) {
         val entry = row.entry
         if (entry.localBytes > 0) {
-            local.update { it.copy(message = FilesMessage.Opened(entry.name)) }
+            // An outdated copy opens as it is, without a download.
+            local.update { it.copy(open = entry.ref) }
             return
         }
         if (!engine.downloadNow(entry.ref)) {
@@ -176,9 +191,32 @@ class FilesViewModel(
             val final = engine.entries(folderId, entry.ref.parent)
                 .map { list -> list.firstOrNull { it.ref == entry.ref }?.state }
                 .first { it == null || (it !is EntryState.Downloading && it != EntryState.Waiting(queued = true)) }
-            if (final == EntryState.OnDevice) local.update { it.copy(message = FilesMessage.Opened(entry.name)) }
+            if (final == EntryState.OnDevice) local.update { it.copy(open = entry.ref) }
         }
     }
+
+    fun openConsumed() = local.update { it.copy(open = null) }
+
+    /** Reads the catalogue and the disk, so it runs off the main thread. */
+    suspend fun openTarget(ref: FileRef): OpenTarget? = withContext(Dispatchers.IO) { engine.openTarget(ref) }
+
+    /** What the screen's attempt to open [ref] came to. */
+    fun opened(ref: FileRef, result: OpenResult) = local.update {
+        when (result) {
+            OpenResult.OPENED -> it
+            OpenResult.MISSING -> it.copy(message = FilesMessage.FileMissing)
+            OpenResult.NO_APP -> if (MimeTypes.isVideo(ref.path)) it.copy(noPlayer = NoPlayer(ref)) else it.copy(message = FilesMessage.NoApp)
+        }
+    }
+
+    fun showNoPlayer(ref: FileRef) = local.update { it.copy(noPlayer = NoPlayer(ref)) }
+
+    /** After "Get VLC": closes the dialog, or keeps it with the address when nothing could open it. */
+    fun vlcPageOpened(opened: Boolean) = local.update { ui ->
+        ui.copy(noPlayer = if (opened) null else ui.noPlayer?.copy(showAddress = true))
+    }
+
+    fun dismissNoPlayer() = local.update { it.copy(noPlayer = null) }
 
     /**
      * The user left the screen (navigated away or left the app; not a configuration change):
@@ -272,6 +310,8 @@ class FilesViewModel(
             confirmRemove = ui.remove?.let(byRef::get),
             details = ui.details?.let(byRef::get),
             message = ui.message,
+            open = ui.open,
+            noPlayer = ui.noPlayer,
         )
     }
 

@@ -34,6 +34,12 @@ interface SyncEngine {
     fun downloadNow(ref: FileRef): Boolean
     fun downloadSpaceMissing(ref: FileRef): Long = 0
 
+    /**
+     * Flow 8: the local copy of a file in the catalogue, current or outdated, with the subtitle
+     * files next to it that are on the device too. Null when there is none. Reads the disk.
+     */
+    fun openTarget(ref: FileRef): OpenTarget?
+
     // User-initiated transfer lifecycle.
     fun startSync(): Boolean
     fun pauseSync()
@@ -56,6 +62,9 @@ interface SyncEngine {
     fun acceptFolder(offer: FolderOffer)
     fun ignoreFolder(offer: FolderOffer)
 }
+
+/** A file to open in another app; [name] is its indexed name, for the MIME type. */
+data class OpenTarget(val file: java.io.File, val name: String, val subtitles: List<java.io.File> = emptyList())
 
 data class FileRef(val folderId: String, val path: String) {
     val name: String get() = path.substringAfterLast('/')

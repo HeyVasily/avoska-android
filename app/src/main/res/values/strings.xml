@@ -68,7 +68,18 @@
     <string name="details_location">Folder: %1$s</string>
     <string name="details_state">State: %1$s</string>
     <string name="state_not_selected">Not on device</string>
-    <string name="message_opened">Demo: %1$s would open in another app</string>
+    <!-- Snackbar: the tapped file is listed but its local copy is gone. -->
+    <string name="message_file_missing">This file is no longer on the device</string>
+    <!-- Snackbar: no installed app accepts this kind of file (not a video). -->
+    <string name="message_no_app">No app on this phone can open this file</string>
+    <!-- Dialog when no installed app can play a video. -->
+    <string name="no_player_title">No app can play this video</string>
+    <!-- "VLC" is the name of a free video player app; do not translate it. -->
+    <string name="no_player_text">Videos open in a player app. VLC is free and plays almost any video, with subtitles.</string>
+    <!-- Button: opens VLC's page in an app store, or on its website. -->
+    <string name="no_player_get_vlc">Get VLC</string>
+    <!-- Shown above a web address when neither an app store nor a browser could open it. -->
+    <string name="no_player_address">No app store or browser could open the page. Install VLC from this address:</string>
     <string name="message_download_unavailable">No device is connected, so nothing can be downloaded</string>
 
     <!-- Settings -->

@@ -1,0 +1,36 @@
+package app.avoska.open
+
+/**
+ * The MIME type an opened file is offered under. Video rows always get a `video/` type, so a
+ * player is chosen even where the platform table does not know the extension.
+ */
+object MimeTypes {
+    /** The extensions the file list shows as video, with their types. */
+    val VIDEO = mapOf(
+        "mp4" to "video/mp4", "m4v" to "video/x-m4v", "mkv" to "video/x-matroska", "webm" to "video/webm",
+        "mov" to "video/quicktime", "avi" to "video/x-msvideo", "ts" to "video/mp2t", "m2ts" to "video/mp2t",
+        "mpg" to "video/mpeg", "mpeg" to "video/mpeg", "wmv" to "video/x-ms-wmv", "flv" to "video/x-flv",
+        "3gp" to "video/3gpp",
+    )
+
+    /** Subtitle files that open with a video when they sit next to it. */
+    val SUBTITLES = mapOf(
+        "srt" to "application/x-subrip", "ass" to "text/x-ssa", "ssa" to "text/x-ssa",
+        "vtt" to "text/vtt", "sub" to "text/x-microdvd",
+    )
+
+    private const val FALLBACK = "application/octet-stream"
+
+    fun extension(name: String): String = name.substringAfterLast('/').substringAfterLast('.', "").lowercase()
+
+    fun isVideo(name: String): Boolean = extension(name) in VIDEO
+
+    fun isSubtitle(name: String): Boolean = extension(name) in SUBTITLES
+
+    /** [platform] is the system's table, such as `MimeTypeMap.getMimeTypeFromExtension`. */
+    fun of(name: String, platform: (String) -> String?): String {
+        val extension = extension(name)
+        return VIDEO[extension] ?: SUBTITLES[extension]
+            ?: extension.takeIf { it.isNotEmpty() }?.let(platform)?.takeIf { '/' in it } ?: FALLBACK
+    }
+}

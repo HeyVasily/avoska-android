@@ -113,6 +113,9 @@ class DemoSyncEngine(
         }
     }
 
+    /** The demo has no files on disk. */
+    override fun openTarget(ref: FileRef): OpenTarget? = null
+
     override fun downloadNow(ref: FileRef): Boolean {
         var started = false
         mutate { s ->

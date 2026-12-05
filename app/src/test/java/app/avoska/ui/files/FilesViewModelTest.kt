@@ -6,6 +6,7 @@ import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FileRef
 import app.avoska.engine.MB
 import app.avoska.engine.SyncEngine
+import app.avoska.open.OpenResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -51,8 +52,9 @@ class FilesViewModelTest {
         viewModel.openFile(row("Drone footage raw.mov"))
         assertNull(viewModel.uiState.value.message)
         engine.advance(12_800 * MB)
-        val opened = withTimeout(TIMEOUT) { viewModel.uiState.first { it.message != null } }.message
-        assertEquals(FilesMessage.Opened("Drone footage raw.mov"), opened)
+        assertEquals(drone, withTimeout(TIMEOUT) { viewModel.uiState.first { it.open != null } }.open)
+        viewModel.openConsumed()
+        assertNull(viewModel.uiState.value.open)
         collector.cancel()
     }
 
@@ -66,6 +68,7 @@ class FilesViewModelTest {
             viewModel.uiState.first { s -> s.rows.orEmpty().any { it.entry.name == "Drone footage raw.mov" && it.entry.localBytes > 0 } }
         }
         assertNull(viewModel.uiState.value.message)
+        assertNull(viewModel.uiState.value.open)
         collector.cancel()
     }
 
@@ -87,6 +90,45 @@ class FilesViewModelTest {
         withTimeout(TIMEOUT) {
             viewModel.uiState.first { s -> s.rows.orEmpty().any { it.entry.name == "Drone footage raw.mov" && it.entry.localBytes > 0 } }
         }
+        assertNull(viewModel.uiState.value.message)
+        assertNull(viewModel.uiState.value.open)
+        collector.cancel()
+    }
+
+    @Test
+    fun anOutdatedCopyOpensAsItIsWithoutADownload() = runBlocking {
+        val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
+        val talk = row("Conference talk.mp4")
+        viewModel.openFile(talk)
+        assertEquals(talk.entry.ref, withTimeout(TIMEOUT) { viewModel.uiState.first { it.open != null } }.open)
+        assertEquals(null, engine.status.value.sync)
+        collector.cancel()
+    }
+
+    @Test
+    fun openOutcomes() = runBlocking {
+        val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
+        val video = FileRef(DemoData.FOLDER_ID, "Altai trip 2024.mp4")
+        val pdf = FileRef(DemoData.FOLDER_ID, "Notes.pdf")
+        // The demo has no files on disk, which the screen reports as missing.
+        assertNull(viewModel.openTarget(video))
+
+        viewModel.opened(video, OpenResult.MISSING)
+        assertEquals(FilesMessage.FileMissing, withTimeout(TIMEOUT) { viewModel.uiState.first { it.message != null } }.message)
+        viewModel.messageShown()
+        viewModel.opened(pdf, OpenResult.NO_APP)
+        assertEquals(FilesMessage.NoApp, withTimeout(TIMEOUT) { viewModel.uiState.first { it.message != null } }.message)
+        viewModel.messageShown()
+
+        viewModel.opened(video, OpenResult.NO_APP)
+        assertEquals(NoPlayer(video), withTimeout(TIMEOUT) { viewModel.uiState.first { it.noPlayer != null } }.noPlayer)
+        assertNull(viewModel.uiState.value.message)
+        viewModel.vlcPageOpened(false)
+        assertEquals(NoPlayer(video, showAddress = true), withTimeout(TIMEOUT) { viewModel.uiState.first { it.noPlayer?.showAddress == true } }.noPlayer)
+        viewModel.vlcPageOpened(true)
+        withTimeout(TIMEOUT) { viewModel.uiState.first { it.noPlayer == null } }
+        viewModel.opened(video, OpenResult.OPENED)
+        assertNull(viewModel.uiState.value.noPlayer)
         assertNull(viewModel.uiState.value.message)
         collector.cancel()
     }

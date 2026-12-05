@@ -1,6 +1,7 @@
 package app.avoska.engine
 
 import android.util.Log
+import app.avoska.open.MimeTypes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -220,6 +221,18 @@ internal class RestSyncEngine(
         val files = plannedFiles(TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ref)), snapshot)
         return (neededBytes(files, snapshot) - freeSpace()).coerceAtLeast(0)
     }
+    override fun openTarget(ref: FileRef): OpenTarget? {
+        val held = catalogue.entries(ref.folderId)
+        if (ref.path !in held) return null
+        val file = catalogue.localPath(ref)?.takeIf { it.isFile } ?: return null
+        val base = ref.name.substringBeforeLast('.')
+        val subtitles = held.keys.filter { path ->
+            path != ref.path && path.parentPath() == ref.parent && MimeTypes.isSubtitle(path) &&
+                path.substringAfterLast('/').startsWith(base)
+        }.sorted().mapNotNull { path -> catalogue.localPath(FileRef(ref.folderId, path))?.takeIf { it.isFile } }
+        return OpenTarget(file, ref.name, subtitles)
+    }
+
     override fun startSync(): Boolean = transfers.request(TransferRequest(SyncKind.SYNC))
     override fun pauseSync() { transfers.pause() }
     override fun resumeSync(): Boolean = transfers.resume()

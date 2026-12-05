@@ -1,5 +1,6 @@
 package app.avoska
 
+import android.content.Context
 import android.content.Intent
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
@@ -8,6 +9,7 @@ import app.avoska.engine.MB
 import app.avoska.ui.Screen
 import app.avoska.ui.files.FilesTab
 import app.avoska.ui.files.FilesViewModel
+import java.io.File
 
 /**
  * Debug-only scenes: fixed demo states for screenshots, opened with
@@ -22,7 +24,7 @@ object DebugHooks {
     private var filesAction: ((FilesViewModel) -> Unit)? = null
 
     val scenes = listOf(
-        "files", "files-on-device", "files-syncing", "files-menu", "files-remove", "files-offline",
+        "files", "files-on-device", "files-syncing", "files-menu", "files-remove", "files-offline", "files-no-player",
         "settings", "sync-network", "device-id", "add-device", "pairing-waiting", "folder-offer",
     )
 
@@ -46,6 +48,7 @@ object DebugHooks {
             "files-menu" -> files.also { filesAction = { it.showMenu(ref("Conference talk.mp4")) } }
             "files-remove" -> files.also { filesAction = { it.requestRemove(ref("Altai trip 2024.mp4")) } }
             "files-offline" -> files.also { container.settings.setOfflineMode(true) }
+            "files-no-player" -> files.also { filesAction = { it.showNoPlayer(ref("Conference talk.mp4")) } }
             "settings" -> settings
             "sync-network" -> settings + Screen.SyncNetwork
             "device-id" -> settings + Screen.DeviceId
@@ -58,6 +61,18 @@ object DebugHooks {
             else -> files
         }
     }
+
+    /**
+     * The end-to-end test's subtitle observation: with `files/debug-subtitles-extra` present, a
+     * video also carries VLC's `subtitles_location` extra with the first subtitle's content URI.
+     */
+    fun decorateOpen(context: Context, intent: Intent) {
+        if (!File(context.filesDir, SUBTITLE_EXTRA_MARKER).exists()) return
+        val clip = intent.clipData ?: return
+        if (clip.itemCount > 1) intent.putExtra("subtitles_location", clip.getItemAt(1).uri.toString())
+    }
+
+    private const val SUBTITLE_EXTRA_MARKER = "debug-subtitles-extra"
 
     fun onFilesViewModel(viewModel: FilesViewModel) {
         filesAction?.invoke(viewModel)

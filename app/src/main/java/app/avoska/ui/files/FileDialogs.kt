@@ -1,10 +1,13 @@
 package app.avoska.ui.files
 
+import android.content.ClipData
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -16,15 +19,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.avoska.R
 import app.avoska.engine.EntryState
+import app.avoska.open.FileOpener
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.formatSize
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -150,6 +158,37 @@ fun RemoveDialog(row: FileRow, onConfirm: () -> Unit, onDismiss: () -> Unit) {
         },
         confirmButton = { TextButton(onClick = onConfirm) { Text(stringResource(R.string.remove), fontSize = 15.sp) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), fontSize = 15.sp) } },
+    )
+}
+
+/** Flow 8: no app can play the video. Suggests VLC; shows its address when nothing can open it. */
+@Composable
+fun NoPlayerDialog(showAddress: Boolean, onGetVlc: () -> Unit, onDismiss: () -> Unit) {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.no_player_title)) },
+        text = {
+            Column {
+                Text(stringResource(R.string.no_player_text), fontSize = 15.sp, lineHeight = 22.sp)
+                if (showAddress) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(stringResource(R.string.no_player_address), fontSize = 15.sp, lineHeight = 22.sp)
+                    SelectionContainer { Text(FileOpener.VLC_PAGE, fontSize = 15.sp, lineHeight = 22.sp) }
+                }
+            }
+        },
+        confirmButton = {
+            if (showAddress) {
+                TextButton(onClick = {
+                    scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("VLC", FileOpener.VLC_PAGE))) }
+                }) { Text(stringResource(R.string.copy), fontSize = 15.sp) }
+            } else {
+                TextButton(onClick = onGetVlc) { Text(stringResource(R.string.no_player_get_vlc), fontSize = 15.sp) }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close), fontSize = 15.sp) } },
     )
 }
 

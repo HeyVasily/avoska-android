@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -68,6 +69,7 @@ import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.TransferPause
+import app.avoska.open.FileOpener
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AccentOutlinedButton
 import app.avoska.ui.common.AppTopBar
@@ -92,7 +94,8 @@ fun FilesScreen(
     val snackbar = remember { SnackbarHostState() }
     val message = state.message?.let {
         when (it) {
-            is FilesMessage.Opened -> stringResource(R.string.message_opened, it.name)
+            FilesMessage.FileMissing -> stringResource(R.string.message_file_missing)
+            FilesMessage.NoApp -> stringResource(R.string.message_no_app)
             FilesMessage.DownloadUnavailable -> stringResource(R.string.message_download_unavailable)
             FilesMessage.SyncNotStarted -> stringResource(R.string.message_sync_not_started)
             is FilesMessage.DownloadNeedsSpace -> stringResource(R.string.block_not_enough_space, formatSize(it.bytes))
@@ -114,6 +117,13 @@ fun FilesScreen(
     }
     // Leaving cancels a pending open; a configuration change (rotation, theme) does not.
     val activity = LocalActivity.current
+    val context = LocalContext.current
+    LaunchedEffect(state.open) {
+        val ref = state.open ?: return@LaunchedEffect
+        viewModel.openConsumed()
+        // Started from the activity, so Back in the other app returns here.
+        viewModel.opened(ref, FileOpener.open(activity ?: context, viewModel.openTarget(ref)))
+    }
     fun leftScreen() {
         if (activity?.isChangingConfigurations != true) viewModel.cancelPendingOpen()
     }
@@ -201,6 +211,13 @@ fun FilesScreen(
     }
     state.confirmRemove?.let { RemoveDialog(it, onConfirm = viewModel::confirmRemove, onDismiss = viewModel::dismissRemove) }
     state.details?.let { DetailsDialog(it, onDismiss = viewModel::dismissDetails) }
+    state.noPlayer?.let { noPlayer ->
+        NoPlayerDialog(
+            showAddress = noPlayer.showAddress,
+            onGetVlc = { viewModel.vlcPageOpened(FileOpener.getVlc(activity ?: context)) },
+            onDismiss = viewModel::dismissNoPlayer,
+        )
+    }
 }
 
 @Composable
