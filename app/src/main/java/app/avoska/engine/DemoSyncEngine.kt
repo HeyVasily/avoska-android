@@ -272,7 +272,7 @@ class DemoSyncEngine(
         }
     }
 
-    private fun startTicker() = synchronized(lock) {
+    private fun startTicker(): Unit = synchronized(lock) {
         if (!autoAdvance || ticker?.isActive == true) return
         ticker = scope.launch {
             while (autoAdvance && state.value.active?.paused == false) {
