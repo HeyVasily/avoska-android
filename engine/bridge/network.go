@@ -4,6 +4,7 @@ package bridge
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -61,15 +62,21 @@ func parseNetwork(raw string) (networkOptions, error) {
 	for _, spec := range []struct {
 		addresses []string
 		schemes   []string
+		check     func(*url.URL) error
 	}{
-		{n.ListenAddresses, []string{"tcp", "tcp4", "tcp6", "quic", "quic4", "quic6"}},
-		{n.DiscoveryServers, []string{"http", "https"}},
-		{n.RelayServers, []string{"relay", "dynamic+https", "dynamic+http"}},
+		{n.ListenAddresses, []string{"tcp", "tcp4", "tcp6", "quic", "quic4", "quic6"}, nil},
+		{n.DiscoveryServers, []string{"http", "https"}, checkDiscoveryServer},
+		{n.RelayServers, []string{"relay", "dynamic+https", "dynamic+http"}, checkRelayServer},
 	} {
 		for _, address := range spec.addresses {
 			u, err := url.Parse(address)
 			if err != nil || u.Hostname() == "" || !slices.Contains(spec.schemes, u.Scheme) {
 				return n, fmt.Errorf("invalid network address %q", address)
+			}
+			if spec.check != nil {
+				if err := spec.check(u); err != nil {
+					return n, fmt.Errorf("invalid network address %q: %w", address, err)
+				}
 			}
 		}
 	}
@@ -80,6 +87,51 @@ func parseNetwork(raw string) (networkOptions, error) {
 		}
 	}
 	return n, nil
+}
+
+// The rules Syncthing applies only when it starts using a server
+// (lib/discover/global.go parseOptions, lib/relay/client), checked up front.
+func checkDiscoveryServer(u *url.URL) error {
+	q := u.Query()
+	if id := q.Get("id"); id != "" {
+		if _, err := protocol.DeviceIDFromString(id); err != nil {
+			return errors.New("id is not a valid device ID")
+		}
+	}
+	insecure := q.Get("id") != "" || queryBool(q, "insecure")
+	if u.Scheme == "http" && (!insecure || !queryBool(q, "noannounce")) {
+		return errors.New("http needs insecure (or id) and noannounce")
+	}
+	return nil
+}
+
+func checkRelayServer(u *url.URL) error {
+	if u.Scheme != "relay" {
+		return nil
+	}
+	if u.Port() == "" {
+		return errors.New("a relay needs a port")
+	}
+	if id := u.Query().Get("id"); id != "" {
+		if _, err := protocol.DeviceIDFromString(id); err != nil {
+			return errors.New("id is not a valid device ID")
+		}
+	}
+	return nil
+}
+
+// queryBool is Syncthing's reading of a flag: present and not "false".
+func queryBool(q url.Values, key string) bool {
+	_, ok := q[key]
+	return ok && q.Get(key) != "false"
+}
+
+// ValidateNetwork checks network options as Start would, without starting
+// Syncthing. It returns nil for options Start accepts.
+func ValidateNetwork(networkJSON string) (err error) {
+	defer recoverTo(&err)
+	_, err = parseNetwork(networkJSON)
+	return err
 }
 
 func (n networkOptions) apply(o *config.OptionsConfiguration) {

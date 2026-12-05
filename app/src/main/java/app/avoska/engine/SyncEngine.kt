@@ -57,6 +57,12 @@ interface SyncEngine {
      */
     fun setAppVisible(visible: Boolean)
 
+    /**
+     * Checks network options as Syncthing's start would. Null when they are valid, otherwise the
+     * reason, in English, for display under the form.
+     */
+    fun validateNetwork(networkJson: String): String?
+
     /** Flow 1: adds a device by a validated ID and waits for it to connect. */
     fun addDevice(deviceId: String)
     fun acceptFolder(offer: FolderOffer)
@@ -160,6 +166,8 @@ data class EngineStatus(
     val networkBlock: SyncNetworkBlock? = null,
     /** A deselected copy could not be deleted; it is retried at the next start. */
     val removalFailed: Boolean = false,
+    /** Saved network servers wait for the running transfer to end before Syncthing restarts with them. */
+    val networkPending: Boolean = false,
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
 }

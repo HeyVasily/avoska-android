@@ -186,3 +186,77 @@ func TestExplicitServerMayUsePublicDomain(t *testing.T) {
 		t.Fatalf("explicit relay settings unexpectedly enabled discovery or STUN: %v", opts.RawListenAddresses)
 	}
 }
+
+// The app's network settings screen produces exactly these strings
+// (app/src/test/java/app/avoska/engine/NetworkSettingsTest.kt).
+const (
+	appPublicNetwork = ``
+	appOffNetwork    = `{"discoveryServers":[],"relayServers":[],"stunServers":[]}`
+	appCustomNetwork = `{"discoveryServers":["https://discovery.example.org:8443/?id=` + testDeviceID + `"],` +
+		`"relayServers":["relay://relay.example.org:22067/?id=` + testDeviceID + `","dynamic+https://pool.example.org/endpoint"],` +
+		`"stunServers":["stun.example.org:3478"]}`
+	testDeviceID = "MFZWI3D-BONSGYC-YLTMRWG-C43ENR5-QXGZDMM-FZWI3DP-BONSGYY-LTMRWAD"
+)
+
+func TestValidateNetwork(t *testing.T) {
+	for _, raw := range []string{
+		appPublicNetwork, appOffNetwork, appCustomNetwork, `{}`,
+		`{"discoveryServers":["http://127.0.0.1:8080/?insecure&noannounce"]}`,
+		`{"discoveryServers":["http://127.0.0.1:8080/?id=` + testDeviceID + `&noannounce"]}`,
+		`{"discoveryServers":["https://discovery.example.org/?insecure=true"]}`,
+		`{"relayServers":["relay://10.0.0.1:22067"]}`,
+		`{"relayServers":["dynamic+http://pool.example.org/endpoint"]}`,
+	} {
+		if err := ValidateNetwork(raw); err != nil {
+			t.Errorf("%s: rejected: %v", raw, err)
+		}
+	}
+	for _, raw := range []string{
+		`{"discoveryServers":["http://127.0.0.1:8080/"]}`,
+		`{"discoveryServers":["http://127.0.0.1:8080/?insecure"]}`,
+		`{"discoveryServers":["http://127.0.0.1:8080/?insecure&noannounce=false"]}`,
+		`{"discoveryServers":["https://discovery.example.org/?id=NOTANID"]}`,
+		`{"discoveryServers":["discovery.example.org"]}`,
+		`{"relayServers":["relay://relay.example.org"]}`,
+		`{"relayServers":["relay://relay.example.org:22067/?id=junk"]}`,
+		`{"relayServers":["https://relay.example.org:22067"]}`,
+		`{"stunServers":["stun.example.org"]}`,
+		`{"followRedirects":true}`,
+	} {
+		if err := ValidateNetwork(raw); err == nil {
+			t.Errorf("%s: accepted", raw)
+		}
+	}
+}
+
+func TestAppNetworkSamples(t *testing.T) {
+	public := config.New(protocol.EmptyDeviceID).Options
+	n, err := parseNetwork(appPublicNetwork)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.apply(&public)
+	if !public.GlobalAnnEnabled || !public.RelaysEnabled || public.IsStunDisabled() {
+		t.Fatalf("public sample does not use the public servers: %+v", public)
+	}
+
+	off := config.New(protocol.EmptyDeviceID).Options
+	if n, err = parseNetwork(appOffNetwork); err != nil {
+		t.Fatal(err)
+	}
+	n.apply(&off)
+	if off.GlobalAnnEnabled || off.RelaysEnabled || !off.IsStunDisabled() || !off.LocalAnnEnabled {
+		t.Fatalf("off sample: discovery=%v relays=%v stun disabled=%v local=%v",
+			off.GlobalAnnEnabled, off.RelaysEnabled, off.IsStunDisabled(), off.LocalAnnEnabled)
+	}
+
+	custom := config.New(protocol.EmptyDeviceID).Options
+	if n, err = parseNetwork(appCustomNetwork); err != nil {
+		t.Fatal(err)
+	}
+	n.apply(&custom)
+	if !slices.Equal(custom.GlobalDiscoveryServers(), n.DiscoveryServers) || !slices.Equal(custom.RawStunServers, n.STUNServers) ||
+		!slices.Contains(custom.RawListenAddresses, n.RelayServers[0]) || !slices.Contains(custom.RawListenAddresses, n.RelayServers[1]) {
+		t.Fatalf("custom sample: %v %v %v", custom.RawGlobalAnnServers, custom.RawListenAddresses, custom.RawStunServers)
+	}
+}

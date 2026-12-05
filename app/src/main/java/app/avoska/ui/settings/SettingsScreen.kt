@@ -44,6 +44,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onAddDevice: () -> Unit,
     onSyncNetwork: () -> Unit,
+    onNetworkServers: () -> Unit,
     onShowDeviceId: () -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -89,6 +90,12 @@ fun SettingsScreen(
                 value = stringResource(networkTitle(state.syncNetwork)),
                 chevron = true,
                 onClick = onSyncNetwork,
+            )
+            SettingsRow(
+                title = stringResource(R.string.network_servers),
+                value = stringResource(networkServersTitle(state.networkMode)),
+                chevron = true,
+                onClick = onNetworkServers,
             )
             SettingsRow(
                 title = stringResource(R.string.offline_mode),

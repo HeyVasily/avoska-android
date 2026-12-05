@@ -22,6 +22,7 @@ and errors. Calls that return data encode it as JSON or a single string.
 | `GlobalFiles(folder, namesJSON)` | JSON array in requested name order. Each row has `name`, `state` (`file`, `deleted`, `absent` or `other`), `size`, `modTime`, `blocksHash` and `version`. Only a valid tombstone is reported as `deleted`. Lookups use the index currently available, one name at a time. |
 | `StagedBytes(targetDir)` | Decimal string with disk blocks allocated to the target’s staging files, including bitmaps. Missing staging is zero. |
 | `StagedFiles(targetDir)` | JSON array of staged files whose bitmap names them, with `folder`, `name`, `bytes` (allocated by the part and its bitmap) and `busy` (written by the running job). Works while Syncthing is stopped. |
+| `ValidateNetwork(networkJSON)` | Nil when `Start` would accept the network options, otherwise the reason. Needs no running instance. |
 | `DiscardStaged(targetDir, folder, namesJSON, orphans)` | Removes the part, bitmap and bitmap temp file of each named file. Names of the running job are skipped. With `orphans`, also removes staged files that no bitmap names. Returns JSON with `freedBytes` and `busy`, the skipped names. Works while Syncthing is stopped. |
 | `StartDownload(folder, namesJSON, targetDir)` | A job ID. Pass a nonempty JSON array of folder-relative file names and an absolute output path inside the app-private directory that contains the engine home (`filesDir` on Android). The output must be disjoint from the shared folders and the engine home. All names must already resolve to regular files in the local index. Duplicate names are downloaded once. |
 | `DownloadProgress(jobID)` | JSON with `state` (`running`, `completed`, `cancelled` or `failed`), an optional `error`, `bytesDone`, `bytesTotal` and `files`. Each file gives its name, byte counts, block reuse and fetch counts, and whether it is complete, along with its pinned `blocksHash`, `modTime` and `version`. The job’s `reason` is empty, `index-changed` or `no-space`. |
@@ -86,8 +87,14 @@ defaults and are supplied as arrays of discovery URLs, relay URLs and STUN
 `host:port` addresses. The user selects the server, which controls its
 redirects and any relay addresses its dynamic pool returns. Unknown keys and
 null values are rejected. Local discovery uses
-Syncthing's local discovery setting. The app supplies public defaults until
-the network settings screen is wired up.
+Syncthing's local discovery setting. The app's Discovery and relays screen
+chooses the options; `ValidateNetwork(networkJSON)` checks them as `Start`
+would, without starting Syncthing.
+
+Addresses are checked up front with the rules Syncthing applies only when it
+starts using a server: a discovery URL with `id` needs a valid device ID, an
+`http://` discovery URL needs `insecure` (or `id`) and `noannounce`, and a
+`relay://` URL needs a port and, with `id`, a valid device ID.
 
 `dev/build-bridge.sh` builds an AAR using the Go version and the
 gomobile/gobind tool versions pinned in `go.mod`.

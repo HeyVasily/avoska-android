@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import app.avoska.ui.Screen
 import app.avoska.ui.files.FilesViewModel
+import app.avoska.ui.settings.NetworkServersViewModel
 
 /** Release builds have no debug scenes. The debug source set has the real implementation. */
 object DebugHooks {
@@ -15,6 +16,9 @@ object DebugHooks {
 
     @Suppress("UNUSED_PARAMETER")
     fun decorateOpen(context: Context, intent: Intent) = Unit
+
+    @Suppress("UNUSED_PARAMETER")
+    fun onNetworkServersViewModel(viewModel: NetworkServersViewModel) = Unit
 
     @Suppress("UNUSED_PARAMETER")
     fun onFilesViewModel(viewModel: FilesViewModel) = Unit

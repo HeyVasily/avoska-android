@@ -14,6 +14,7 @@ import androidx.navigation3.ui.NavDisplay
 import app.avoska.AppContainer
 import app.avoska.DebugHooks
 import app.avoska.engine.EngineStatus
+import kotlinx.coroutines.flow.map
 import app.avoska.ui.files.FilesScreen
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.pairing.AddDeviceScreen
@@ -22,6 +23,8 @@ import app.avoska.ui.pairing.ConnectFolderScreen
 import app.avoska.ui.pairing.ConnectFolderViewModel
 import app.avoska.ui.settings.DeviceIdScreen
 import app.avoska.ui.settings.DeviceIdViewModel
+import app.avoska.ui.settings.NetworkServersScreen
+import app.avoska.ui.settings.NetworkServersViewModel
 import app.avoska.ui.settings.SettingsScreen
 import app.avoska.ui.settings.SettingsViewModel
 import app.avoska.ui.settings.SyncNetworkScreen
@@ -38,6 +41,7 @@ sealed interface Screen {
 
     data object Settings : Screen { override val route = "settings" }
     data object SyncNetwork : Screen { override val route = "sync-network" }
+    data object NetworkServers : Screen { override val route = "network-servers" }
     data object DeviceId : Screen { override val route = "device-id" }
 
     data class AddDevice(val firstLaunch: Boolean) : Screen {
@@ -60,6 +64,7 @@ sealed interface Screen {
                 "connect-folder" -> ConnectFolder(parts[1], parts[2].toBoolean())
                 Settings.route -> Settings
                 SyncNetwork.route -> SyncNetwork
+                NetworkServers.route -> NetworkServers
                 DeviceId.route -> DeviceId
                 else -> error("Unknown route $route")
             }
@@ -116,9 +121,17 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
                         onBack = { pop() },
                         onAddDevice = { push(Screen.AddDevice(firstLaunch = false)) },
                         onSyncNetwork = { push(Screen.SyncNetwork) },
+                        onNetworkServers = { push(Screen.NetworkServers) },
                         onShowDeviceId = { push(Screen.DeviceId) },
                     )
                     Screen.SyncNetwork -> SyncNetworkScreen(viewModel { SyncNetworkViewModel(settings) }, onBack = { pop() })
+                    Screen.NetworkServers -> NetworkServersScreen(
+                        viewModel {
+                            NetworkServersViewModel(settings, engine::validateNetwork, engine.status.map { it.networkPending })
+                                .also(DebugHooks::onNetworkServersViewModel)
+                        },
+                        onBack = { pop() },
+                    )
                     Screen.DeviceId -> DeviceIdScreen(viewModel { DeviceIdViewModel(engine) }, onBack = { pop() })
                     is Screen.AddDevice -> AddDeviceScreen(
                         viewModel = viewModel { AddDeviceViewModel(engine) },

@@ -7,6 +7,7 @@ import app.avoska.Preferences
 import app.avoska.SyncNetwork
 import app.avoska.engine.Device
 import app.avoska.engine.EngineStatus
+import app.avoska.engine.NetworkMode
 import app.avoska.engine.SharedFolder
 import app.avoska.engine.SyncEngine
 import kotlinx.coroutines.flow.SharingStarted
@@ -21,6 +22,7 @@ private fun build(status: EngineStatus, prefs: Preferences) = SettingsUiState(
     devices = status.devices,
     folders = status.folders,
     syncNetwork = prefs.syncNetwork,
+    networkMode = prefs.networkServers.mode,
     offlineMode = prefs.offlineMode,
     usedBytes = status.onDeviceBytes,
     freeBytes = status.freeBytes,
@@ -30,6 +32,7 @@ data class SettingsUiState(
     val devices: List<Device>,
     val folders: List<SharedFolder>,
     val syncNetwork: SyncNetwork,
+    val networkMode: NetworkMode,
     val offlineMode: Boolean,
     val usedBytes: Long,
     val freeBytes: Long,

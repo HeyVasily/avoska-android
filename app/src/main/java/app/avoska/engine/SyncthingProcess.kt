@@ -18,8 +18,11 @@ data class SyncthingSession(val apiAddress: String, val apiKey: String, val devi
 
 /** Starts and stops Syncthing. Blocking calls; one instance per process. */
 internal interface SyncthingProcess : Staging {
-    /** Starts Syncthing with the default network servers. Throws if it cannot start. */
-    fun start(home: File): SyncthingSession
+    /** Starts Syncthing with these network options (empty: the public servers). Throws if it cannot start. */
+    fun start(home: File, networkJson: String): SyncthingSession
+
+    /** Null when Syncthing would accept the network options, otherwise why not. */
+    fun validateNetwork(networkJson: String): String?
 
     fun stop()
 
@@ -37,9 +40,16 @@ internal interface SyncthingProcess : Staging {
 
 /** The real Syncthing, in this process through the gomobile bridge (engine/bridge). */
 internal object BridgeProcess : SyncthingProcess {
-    override fun start(home: File): SyncthingSession {
-        Bridge.start(home.absolutePath, "")
+    override fun start(home: File, networkJson: String): SyncthingSession {
+        Bridge.start(home.absolutePath, networkJson)
         return SyncthingSession(Bridge.apiAddress(), Bridge.apiKey(), Bridge.deviceID())
+    }
+
+    override fun validateNetwork(networkJson: String): String? = try {
+        Bridge.validateNetwork(networkJson)
+        null
+    } catch (e: Exception) {
+        e.message ?: e.toString()
     }
 
     override fun stop() = Bridge.stop()

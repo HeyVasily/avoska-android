@@ -271,4 +271,41 @@
 
     <!-- State of a file row: selected by the user, downloads when the user presses Sync. -->
     <string name="state_waiting_for_sync">Waiting for sync</string>
+    <!-- Discovery and relays: a Settings row and its screen. It chooses the internet servers that help this phone find and reach the user's computer when they are not on the same local network. "Discovery", "relay" and "STUN" are Syncthing terms; keep them if your language's Syncthing translation does. -->
+    <string name="network_servers">Discovery and relays</string>
+    <string name="network_servers_intro">Servers that help this phone find your devices and reach them from other networks. Devices on the same local network are found in every mode.</string>
+    <!-- Option of the Discovery and relays screen, and its value in the Settings row: Syncthing's public servers. -->
+    <string name="network_servers_public">Public servers</string>
+    <string name="network_servers_public_hint">Default. Syncthing\'s public discovery, relay and STUN servers.</string>
+    <!-- Option of the Discovery and relays screen, and its value in the Settings row: no internet servers at all. -->
+    <string name="network_servers_off">Off</string>
+    <string name="network_servers_off_hint">Devices are found only on the same local network.</string>
+    <!-- Option of the Discovery and relays screen, and its value in the Settings row: servers the user typed. -->
+    <string name="network_servers_custom">Your servers</string>
+    <string name="network_servers_custom_hint">Only the servers listed below.</string>
+    <!-- Label of the text field with the user's global discovery servers, one address per line. -->
+    <string name="network_servers_discovery">Discovery servers</string>
+    <!-- Label of the text field with the user's relay servers, one address per line. -->
+    <string name="network_servers_relays">Relays</string>
+    <!-- Label of the text field with the user's STUN servers, one host:port per line. -->
+    <string name="network_servers_stun">STUN servers</string>
+    <!-- Hint under each server text field. %1$d is the largest number of lines allowed, 8. -->
+    <string name="network_servers_lines_hint">One per line, up to %1$d</string>
+    <!-- Error under the discovery field: a line does not start with one of these address prefixes. Keep the prefixes as they are. -->
+    <string name="network_servers_bad_discovery">Each line starts with https:// or http://</string>
+    <!-- Error under the relays field: a line does not start with one of these address prefixes. Keep the prefixes as they are. -->
+    <string name="network_servers_bad_relay">Each line starts with relay://, dynamic+https:// or dynamic+http://</string>
+    <!-- Error under the STUN field: a line is not a host name and a port number, like stun.example.org:3478. Keep "host:port" or translate both words. -->
+    <string name="network_servers_bad_stun">Each line is host:port</string>
+    <!-- Error under a server field: the same address is on two lines. -->
+    <string name="network_servers_duplicate">A server is listed twice</string>
+    <!-- Error under a server field. %1$d is the largest number of lines allowed, 8. -->
+    <string name="network_servers_too_many">At most %1$d servers</string>
+    <!-- Error under the server fields when "Your servers" is chosen with every field empty. "Off" as in network_servers_off. -->
+    <string name="network_servers_empty">Add a server, or choose Off</string>
+    <!-- Error when Syncthing refuses the typed servers. %1$s is Syncthing's reason, in English. -->
+    <string name="network_servers_rejected">Syncthing does not accept these servers: %1$s</string>
+    <!-- Text under the Save button when the saved servers wait for a running sync or download to end; then Syncthing restarts with them. -->
+    <string name="network_servers_pending">Applies when the current transfer ends</string>
+    <string name="save">Save</string>
 </resources>

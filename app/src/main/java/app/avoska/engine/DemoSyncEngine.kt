@@ -113,6 +113,9 @@ class DemoSyncEngine(
         }
     }
 
+    /** The demo never starts Syncthing, so any well-formed choice is accepted. */
+    override fun validateNetwork(networkJson: String): String? = null
+
     /** The demo has no files on disk. */
     override fun openTarget(ref: FileRef): OpenTarget? = null
 

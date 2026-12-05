@@ -439,6 +439,33 @@ transfer_cases() {
 }
 
 uidt_idle() { ! uidt_running; }
+
+phone_servers_off() {
+  phone GET /rest/config/options |
+    json "not d['globalAnnounceEnabled'] and not d['relaysEnabled'] and d['stunServers'] in ([], [''])" | grep -q True
+}
+
+# Discovery and relays set to Off: one restart, Syncthing's options say so, and the peer at its
+# static address connects again.
+network_servers_off() {
+  wait_for 20 "Files screen" ui_has "Settings"
+  tap "Settings"
+  wait_for 20 "Settings screen" ui_has "Discovery and relays"
+  tap "Discovery and relays"
+  wait_for 20 "Discovery and relays screen" ui_has "Public servers"
+  tap "Off"
+  local before
+  before="$(started_count)"
+  tap "Save"
+  wait_for 30 "Syncthing restarted with the new servers" started_since "$before"
+  wait_for 30 "global discovery, relays and STUN off" phone_servers_off
+  wait_for 60 "reconnected at the static address" peer_connected
+  [ "$(started_count)" -eq $((before + 1)) ] || die "Syncthing restarted $(($(started_count) - before)) times for one change"
+  adb shell input keyevent KEYCODE_BACK
+  wait_for 20 "Settings shows Off" ui_has "Discovery and relays"
+  adb shell input keyevent KEYCODE_BACK
+  check "Discovery and relays Off: one restart, discovery, relays and STUN off, the peer reconnects"
+}
 no_part() { ! has_part; }
 library_lacks() { [ -z "$(library_file "$1")" ]; }
 library_has() { [ -n "$(library_file "$1")" ]; }
@@ -780,6 +807,7 @@ PY
   wait_for 30 "Syncthing started again" started_since "$before"
   wait_for 60 "reconnected" peer_connected
   check "app visible again: Syncthing restarted and reconnected"
+  network_servers_off
 
   # 7. Offline mode: Syncthing stops and stays stopped.
   wait_for 20 "Files screen" ui_has "Settings"

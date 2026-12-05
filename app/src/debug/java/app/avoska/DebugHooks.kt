@@ -6,9 +6,13 @@ import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FileRef
 import app.avoska.engine.MB
+import app.avoska.engine.NetworkMode
+import app.avoska.engine.NetworkServers
+import app.avoska.engine.ServerList
 import app.avoska.ui.Screen
 import app.avoska.ui.files.FilesTab
 import app.avoska.ui.files.FilesViewModel
+import app.avoska.ui.settings.NetworkServersViewModel
 import java.io.File
 
 /**
@@ -23,9 +27,12 @@ object DebugHooks {
     /** Applied to the next Files screen, then cleared. */
     private var filesAction: ((FilesViewModel) -> Unit)? = null
 
+    /** Applied to the next Discovery and relays screen, then cleared. */
+    private var networkAction: ((NetworkServersViewModel) -> Unit)? = null
+
     val scenes = listOf(
         "files", "files-on-device", "files-syncing", "files-menu", "files-remove", "files-offline", "files-no-player",
-        "settings", "sync-network", "device-id", "add-device", "pairing-waiting", "folder-offer",
+        "settings", "sync-network", "network-servers", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer",
     )
 
     /** Scenes run on the demo engine; without a scene the debug build uses real Syncthing. */
@@ -51,6 +58,21 @@ object DebugHooks {
             "files-no-player" -> files.also { filesAction = { it.showNoPlayer(ref("Conference talk.mp4")) } }
             "settings" -> settings
             "sync-network" -> settings + Screen.SyncNetwork
+            "network-servers" -> settings + Screen.NetworkServers
+            "network-servers-custom" -> (settings + Screen.NetworkServers).also {
+                container.settings.setNetworkServers(
+                    NetworkServers(
+                        NetworkMode.CUSTOM,
+                        discovery = listOf("https://discovery.example.org:8443/?id=MFZWI3D-BONSGYC-YLTMRWG-C43ENR5-QXGZDMM-FZWI3DP-BONSGYY-LTMRWAD"),
+                        relays = listOf("relay://relay.example.org:22067/?id=MFZWI3D-BONSGYC-YLTMRWG-C43ENR5-QXGZDMM-FZWI3DP-BONSGYY-LTMRWAD"),
+                    ),
+                )
+                // A STUN line without its port shows the error under the field.
+                networkAction = {
+                    it.edit(ServerList.STUN, "stun.example.org")
+                    it.save()
+                }
+            }
             "device-id" -> settings + Screen.DeviceId
             "add-device" -> listOf(Screen.AddDevice(firstLaunch = true))
             "pairing-waiting", "folder-offer" -> {
@@ -73,6 +95,11 @@ object DebugHooks {
     }
 
     private const val SUBTITLE_EXTRA_MARKER = "debug-subtitles-extra"
+
+    fun onNetworkServersViewModel(viewModel: NetworkServersViewModel) {
+        networkAction?.invoke(viewModel)
+        networkAction = null
+    }
 
     fun onFilesViewModel(viewModel: FilesViewModel) {
         filesAction?.invoke(viewModel)

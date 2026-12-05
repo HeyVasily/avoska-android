@@ -1,6 +1,8 @@
 package app.avoska
 
 import android.util.Log
+import app.avoska.engine.NetworkMode
+import app.avoska.engine.NetworkServers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,6 +16,7 @@ data class Preferences(
     val syncNetwork: SyncNetwork = SyncNetwork.WIFI,
     val offlineMode: Boolean = false,
     val notificationPermissionAsked: Boolean = false,
+    val networkServers: NetworkServers = NetworkServers(),
 )
 
 /**
@@ -28,6 +31,7 @@ class AppSettings(private val file: File? = null) {
 
     fun setSyncNetwork(network: SyncNetwork) = save(mutable.updateAndGet { it.copy(syncNetwork = network) })
     fun setOfflineMode(enabled: Boolean) = save(mutable.updateAndGet { it.copy(offlineMode = enabled) })
+    fun setNetworkServers(servers: NetworkServers) = save(mutable.updateAndGet { it.copy(networkServers = servers) })
     fun markNotificationPermissionAsked() = save(mutable.updateAndGet { it.copy(notificationPermissionAsked = true) })
 
     /** Written synchronously: a few bytes, and a setting must not be lost if the process dies next. */
@@ -42,6 +46,10 @@ class AppSettings(private val file: File? = null) {
                     setProperty(KEY_NETWORK, p.syncNetwork.name)
                     setProperty(KEY_OFFLINE, p.offlineMode.toString())
                     setProperty(KEY_NOTIFICATION, p.notificationPermissionAsked.toString())
+                    setProperty(KEY_NETWORK_MODE, p.networkServers.mode.name)
+                    setProperty(KEY_DISCOVERY, p.networkServers.discovery.joinToString("\n"))
+                    setProperty(KEY_RELAYS, p.networkServers.relays.joinToString("\n"))
+                    setProperty(KEY_STUN, p.networkServers.stun.joinToString("\n"))
                 }.store(out, null)
             }
             if (!tmp.renameTo(target)) Log.w(TAG, "settings: could not replace ${target.name}")
@@ -55,6 +63,10 @@ class AppSettings(private val file: File? = null) {
         const val KEY_NETWORK = "syncNetwork"
         const val KEY_OFFLINE = "offlineMode"
         const val KEY_NOTIFICATION = "notificationPermissionAsked"
+        const val KEY_NETWORK_MODE = "networkServers"
+        const val KEY_DISCOVERY = "discoveryServers"
+        const val KEY_RELAYS = "relayServers"
+        const val KEY_STUN = "stunServers"
 
         fun load(file: File): Preferences? = runCatching {
             if (!file.exists()) return null
@@ -65,6 +77,13 @@ class AppSettings(private val file: File? = null) {
                     ?.let { name -> SyncNetwork.entries.firstOrNull { it.name == name } } ?: defaults.syncNetwork,
                 offlineMode = props.getProperty(KEY_OFFLINE)?.toBooleanStrictOrNull() ?: defaults.offlineMode,
                 notificationPermissionAsked = props.getProperty(KEY_NOTIFICATION)?.toBooleanStrictOrNull() ?: false,
+                networkServers = NetworkServers(
+                    mode = props.getProperty(KEY_NETWORK_MODE)
+                        ?.let { name -> NetworkMode.entries.firstOrNull { it.name == name } } ?: NetworkMode.PUBLIC,
+                    discovery = NetworkServers.lines(props.getProperty(KEY_DISCOVERY).orEmpty()),
+                    relays = NetworkServers.lines(props.getProperty(KEY_RELAYS).orEmpty()),
+                    stun = NetworkServers.lines(props.getProperty(KEY_STUN).orEmpty()),
+                ),
             )
         }.getOrNull()
     }

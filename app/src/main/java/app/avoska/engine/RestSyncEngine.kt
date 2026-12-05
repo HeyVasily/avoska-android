@@ -54,6 +54,8 @@ internal class RestSyncEngine(
     private val catalogue: Catalogue,
     private val networkBlock: StateFlow<SyncNetworkBlock?>,
     transferHost: TransferHost,
+    /** The bridge's network options as saved; a session starts with them once no transfer holds it. */
+    private val network: StateFlow<String> = MutableStateFlow(""),
 ) : SyncEngine {
     private data class Live(
         val running: Boolean = false,
@@ -90,6 +92,9 @@ internal class RestSyncEngine(
     private val removals = Removals(selection, catalogue, process) { message, error -> Log.w(TAG, message, error) }
     private val removalFailed = MutableStateFlow(false)
 
+    /** The network options of the session; it follows [network] only while no transfer holds Syncthing. */
+    private val appliedNetwork = MutableStateFlow(network.value)
+
     /**
      * Serializes everything that reads, changes and writes back Syncthing's config or ignores:
      * pairing commands and the finishing of interrupted accepts. Without it two accepts of the
@@ -103,16 +108,23 @@ internal class RestSyncEngine(
 
     val transfers = Transfers(transferBackend(), transferHost)
 
-    private val availability = combine(offline, networkBlock, removalFailed, ::Availability)
+    private val availability = combine(offline, networkBlock, removalFailed, network, appliedNetwork) { o, b, r, wanted, applied ->
+        Availability(o, b, r, wanted != applied)
+    }
     override val status: StateFlow<EngineStatus> =
         combine(live, folders, selection.rules, transfers.state, availability, ::buildStatus)
             .flowOn(Dispatchers.Default)
             .stateIn(scope, SharingStarted.Eagerly, buildStatus(
                 live.value, folders.value, selection.rules.value, transfers.state.value,
-                Availability(offline.value, networkBlock.value, removalFailed.value),
+                Availability(offline.value, networkBlock.value, removalFailed.value, false),
             ))
 
-    private data class Availability(val offline: Boolean, val block: SyncNetworkBlock?, val removalFailed: Boolean)
+    private data class Availability(
+        val offline: Boolean,
+        val block: SyncNetworkBlock?,
+        val removalFailed: Boolean,
+        val networkPending: Boolean,
+    )
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -125,8 +137,15 @@ internal class RestSyncEngine(
                     .onFailure { Log.w(TAG, "finish interrupted removals", it) }
             }
             folders.value = cached?.folders.orEmpty().associate { folder -> folder.id to catalogueData(folder.id) }
-            combine(visible, offline, holds) { v, o, h -> !o && (v || h > 0) }.distinctUntilChanged().collectLatest { run ->
-                if (run) runSession()
+            // A change of network servers restarts the session, keyed on the applied options.
+            combine(visible, offline, holds, appliedNetwork, ::sessionOptions)
+                .distinctUntilChanged().collectLatest { options ->
+                    if (options != null) runSession(options)
+                }
+        }
+        scope.launch {
+            combine(network, holds, ::Pair).collect { (wanted, held) ->
+                appliedNetwork.value = appliedOptions(wanted, held, appliedNetwork.value)
             }
         }
         scope.launch { networkBlock.collect { transfers.wake(); offerUpdates() } }
@@ -214,6 +233,8 @@ internal class RestSyncEngine(
         }
         return journalled || selection.saved
     }
+
+    override fun validateNetwork(networkJson: String): String? = process.validateNetwork(networkJson)
 
     override fun downloadNow(ref: FileRef): Boolean = transfers.request(TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ref)))
     override fun downloadSpaceMissing(ref: FileRef): Long {
@@ -321,12 +342,12 @@ internal class RestSyncEngine(
     }
 
     /** One Syncthing run, from start until the coroutine is cancelled (app hidden or offline mode). */
-    private suspend fun runSession() {
+    private suspend fun runSession(networkJson: String) {
         val t0 = System.nanoTime()
         ready.value = false
         live.update { it.copy(failure = null) }
         val session = try {
-            process.start(home)
+            process.start(home, networkJson)
         } catch (e: Exception) {
             Log.e(TAG, "Syncthing did not start", e)
             live.update { it.copy(running = false, failure = e.message ?: e.toString()) }
@@ -613,7 +634,7 @@ internal class RestSyncEngine(
         state: TransferState,
         availability: Availability,
     ): EngineStatus {
-        val (offline, block, removalFailed) = availability
+        val (offline, block, removalFailed, networkPending) = availability
         val devices = buildDevices(l)
         val connected = devices.count { it.connected }
         val views = data.map { (id, d) -> folderView(id, d, rules[id].orEmpty(), state) }
@@ -641,6 +662,7 @@ internal class RestSyncEngine(
             hasPendingFiles = pending.isNotEmpty(),
             networkBlock = block,
             removalFailed = removalFailed,
+            networkPending = networkPending,
         )
     }
 
