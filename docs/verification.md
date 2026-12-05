@@ -52,8 +52,8 @@ Failure event with the exact text the app recognises and no
 `ClusterConfigReceived` from that peer; the app's fix (the folder's device list
 with the password, the device's trust unchanged) lets the download through.
 Staging tests list and discard parts by folder and name with Syncthing stopped
-or running, skip the part a running job writes, remove parts no bitmap names,
-and give a bitmap from an older build its file identity on open.
+or running, skip the part a running job writes, and remove parts no bitmap
+names, including those whose bitmap lacks the file's name.
 
 A network test observes discovery, relay pool and STUN requests at its plain
 custom endpoints on loopback. It verifies there are no DNS lookups in that

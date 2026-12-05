@@ -85,17 +85,14 @@ class SelectionStoreTest {
     }
 
     @Test
-    fun v1KeepsBecomeManualRootsUntilAFinishedRunCoversThem() {
+    fun anotherFormatVersionIsNotReadAndCountsAsNotIntact() {
         val file = File(tmp.root, "selection.json").apply {
-            writeText("""{"version":1,"folders":{"media":{"Series":true,"Series/skip":false,"Film":true}}}""")
+            writeText("""{"version":2,"folders":{"media":{"Series":true}},"manual":{"media":["Series"]}}""")
         }
         val s = store(file)
-        assertEquals(setOf("Series", "Film"), s.snapshot("media").manualRoots)
-        s.markSynced("media", setOf("Series"))
-
-        assertEquals(setOf("Film"), store(file).snapshot("media").manualRoots)
-        assertTrue(s.kept("media", "Series/new"))
-        assertFalse(s.kept("media", "Series/skip"))
+        assertTrue(s.rules.value.isEmpty())
+        assertFalse("nothing may be deleted for being unselected", s.intact)
+        assertTrue(store(File(tmp.root, "other.json").apply { writeText("""{"version":3}""") }).intact)
     }
 
     @Test
@@ -117,9 +114,9 @@ class SelectionStoreTest {
     }
 
     @Test
-    fun v2LoadsWithoutRemovalsAndARemovalIsJournalledWithItsRule() {
+    fun aFileWithoutRemovalsLoadsAndARemovalIsJournalledWithItsRule() {
         val file = File(tmp.root, "selection.json").apply {
-            writeText("""{"version":2,"folders":{"media":{"Series":true}},"manual":{"media":["Series"]}}""")
+            writeText("""{"version":3,"folders":{"media":{"Series":true}},"manual":{"media":["Series"]}}""")
         }
         val s = store(file)
         assertEquals(emptyMap<String, Set<String>>(), s.removals())

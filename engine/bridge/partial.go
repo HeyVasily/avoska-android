@@ -200,16 +200,12 @@ func (p *partialFile) load(ctx context.Context, fi protocol.FileInfo, reader io.
 	var check func(int) bool
 	if json.Unmarshal(raw, &saved) == nil &&
 		bytes.Equal(saved.BlocksHash, fi.BlocksHash) &&
-		len(saved.Bits) == bitmapBytes && saved.Checksum == saved.checksum() {
+		len(saved.Bits) == bitmapBytes && saved.Checksum == saved.checksum() &&
+		saved.Folder == p.folder && saved.Name == fi.Name {
 		if saved.Stamp == existing {
 			p.state = saved
 			if len(saved.Pending) == 0 {
-				if saved.Folder == p.folder && saved.Name == fi.Name {
-					return nil
-				}
-				// A bitmap from an older bridge gains the file's identity.
-				p.state.Folder, p.state.Name = p.folder, fi.Name
-				return p.saveBitmap()
+				return nil
 			}
 			// The journal was committed before any write changed the part.
 			return p.checkpoint()

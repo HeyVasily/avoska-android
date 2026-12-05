@@ -187,49 +187,9 @@ func TestStagedFilesRefuseSymlinkedStaging(t *testing.T) {
 	}
 }
 
-func TestOldBitmapGainsFileIdentityOnOpen(t *testing.T) {
-	root, err := os.OpenRoot(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	data := []byte("block")
-	fi := testFile(data)
-	fi.Name = "nested/old"
-	p, err := openPartial(context.Background(), root, "media", fi)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.file.WriteAt(data, 0); err != nil {
-		t.Fatal(err)
-	}
-	p.mark(0)
-	// Save the bitmap as a bridge without identity fields wrote it.
-	p.folder = ""
-	p.state.Folder, p.state.Name = "", ""
-	if err := p.checkpoint(); err != nil {
-		t.Fatal(err)
-	}
-	p.file.Close()
-	if folder, name, legacy, ok := readStagedName(root, p.bitmap); ok || !legacy {
-		t.Fatalf("old bitmap: named %q/%q (%v), legacy %v", folder, name, ok, legacy)
-	}
-	p, err = openPartial(context.Background(), root, "media", fi)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer p.file.Close()
-	if !p.verified(0) {
-		t.Fatal("the rewrite lost the verified block")
-	}
-	if folder, name, _, ok := readStagedName(root, p.bitmap); !ok || folder != "media" || name != "nested/old" {
-		t.Fatalf("rewritten bitmap names %q/%q (%v)", folder, name, ok)
-	}
-}
-
-// A part whose valid bitmap an older bridge wrote without the file's name is
-// not an orphan: the next download of that file names it and resumes.
-func TestOrphanSweepKeepsOldUnnamedBitmaps(t *testing.T) {
+// A bitmap without the file's name names no part, so the orphan sweep
+// discards both.
+func TestOrphanSweepDiscardsUnnamedBitmaps(t *testing.T) {
 	target := t.TempDir()
 	stagedTestPart(t, target, "f", "old", []byte("old"))
 	part, bitmap := stagingNames("f", "old")
@@ -251,8 +211,8 @@ func TestOrphanSweepKeepsOldUnnamedBitmaps(t *testing.T) {
 	}
 	discardStaged(t, target, "f", nil, true)
 	for _, name := range []string{part, bitmap} {
-		if _, err := os.Lstat(filepath.Join(stagingDir(target), name)); err != nil {
-			t.Fatalf("the orphan sweep removed %s of an old bitmap: %v", name, err)
+		if _, err := os.Lstat(filepath.Join(stagingDir(target), name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s of an unnamed bitmap survived the orphan sweep: %v", name, err)
 		}
 	}
 }

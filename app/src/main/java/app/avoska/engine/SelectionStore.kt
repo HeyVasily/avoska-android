@@ -119,21 +119,16 @@ class SelectionStore(private val file: File) {
         if (!file.exists()) return Selection()
         val root = Json.parseToJsonElement(file.readText()).jsonObject
         val version = (root["version"] as? JsonPrimitive)?.intOrNull
-        require(version in 1..3)
+        // Only the current format: nothing older was ever released.
+        require(version == 3)
         val rules = root["folders"]?.jsonObject.orEmpty().mapValues { (_, rules) ->
             rules.jsonObject.mapNotNull { (path, keep) -> (keep as? JsonPrimitive)?.booleanOrNull?.let { path to it } }.toMap()
         }
-        val manual = if (version == 1) {
-            rules.mapValues { (_, folder) -> folder.filterValues { it }.keys }
-        } else {
-            root["manual"]?.jsonObject.orEmpty().mapValues { (_, paths) ->
-                (paths as JsonArray).map { (it as JsonPrimitive).content }.toSet()
-            }
+        val manual = root["manual"]?.jsonObject.orEmpty().mapValues { (_, paths) ->
+            (paths as JsonArray).map { (it as JsonPrimitive).content }.toSet()
         }
-        val removing = if (version != 3) emptyMap() else {
-            root["removing"]?.jsonObject.orEmpty().mapValues { (_, paths) ->
-                (paths as JsonArray).map { (it as JsonPrimitive).content }.toSet()
-            }
+        val removing = root["removing"]?.jsonObject.orEmpty().mapValues { (_, paths) ->
+            (paths as JsonArray).map { (it as JsonPrimitive).content }.toSet()
         }
         Selection(rules, manual.filterValues { it.isNotEmpty() }, removing.filterValues { it.isNotEmpty() })
             .also { intact = true }
