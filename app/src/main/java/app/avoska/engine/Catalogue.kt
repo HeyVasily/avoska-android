@@ -12,6 +12,8 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.io.UncheckedIOException
 import java.nio.channels.FileChannel
 import java.nio.file.DirectoryNotEmptyException
 import java.nio.file.Files
@@ -120,6 +122,64 @@ class Catalogue(
             }
             flush()
         }
+    }
+
+    /**
+     * Removes local data at or under [root] (a file, a directory, or "" for the whole folder)
+     * that [isKept] does not keep at the moment of deletion: catalogued copies first, then
+     * untracked regular files. Symlinks are never followed. Each file goes before its row, so a
+     * crash leaves at most a row whose file is missing, which loading drops. Flushes once.
+     * Returns false if any deletion failed; what could be removed is removed.
+     */
+    fun remove(folderId: String, root: String, selection: SelectionStore, isKept: (String) -> Boolean): Boolean = synchronized(lock) {
+        recoverMoves(selection)
+        val folder = targetDirectory(folderId)
+        val copies = folders[folderId]
+        var complete = true
+        fun delete(path: File): Boolean = try {
+            Files.deleteIfExists(path.toPath())
+            syncDirectory(checkNotNull(path.parentFile))
+            pruneDirectories(checkNotNull(path.parentFile), folder)
+            true
+        } catch (_: IOException) {
+            complete = false
+            false
+        }
+        if (copies != null) {
+            for (name in copies.keys.filter { it.isAtOrUnder(root) }) {
+                if (isKept(name)) continue
+                val path = localPath(FileRef(folderId, name))
+                if (path != null && !delete(path)) continue
+                copies.remove(name)
+                dirty = true
+            }
+        }
+        val start = if (root.isEmpty()) folder else localPath(FileRef(folderId, root))
+        if (start != null && directoryCandidate(folder) && Files.exists(start.toPath(), NOFOLLOW_LINKS)) {
+            val tracked = copies?.keys.orEmpty()
+            val untracked = mutableListOf<Pair<String, File>>()
+            try {
+                Files.walk(start.toPath()).use { paths ->
+                    paths.filter { Files.isRegularFile(it, NOFOLLOW_LINKS) }.forEach { path ->
+                        val name = folder.toPath().relativize(path).joinToString("/")
+                        if (name !in tracked) untracked += name to path.toFile()
+                    }
+                }
+            } catch (_: IOException) {
+                complete = false
+            } catch (_: UncheckedIOException) {
+                complete = false
+            }
+            for ((name, path) in untracked) {
+                if (!isKept(name)) delete(path)
+            }
+        }
+        try {
+            flush()
+        } catch (_: IOException) {
+            complete = false
+        }
+        complete
     }
 
     fun flush() = synchronized(lock) {

@@ -125,4 +125,31 @@ class CatalogueTest {
         }
         assertEquals(File(root, "new/[x] #1.txt"), library.localPath(FileRef("media", "new/[x] #1.txt")))
     }
+
+    @Test
+    fun removeDeletesUnkeptCopiesAndUntrackedFilesButNotSymlinkTargets() {
+        val original = catalogue()
+        val outside = File(tmp.root, "outside.txt").apply { writeText("outside") }
+        val a = publish(original, "a")
+        val b = publish(original, "dir/b")
+        val c = publish(original, "dir/sub/c")
+        original.flush()
+        val untracked = File(checkNotNull(b.parentFile), "sub/x.part.leftover").apply { writeText("x") }
+        val link = File(checkNotNull(b.parentFile), "link")
+        Files.createSymbolicLink(link.toPath(), outside.toPath())
+
+        assertTrue(original.remove("media", "dir", selection()) { it == "dir/sub/c" })
+        assertTrue(a.isFile)
+        assertFalse(b.exists())
+        assertTrue(c.isFile)
+        assertFalse(untracked.exists())
+        assertTrue(Files.isSymbolicLink(link.toPath()))
+        assertEquals("outside", outside.readText())
+        assertEquals(setOf("a", "dir/sub/c"), catalogue().entries("media").keys)
+
+        assertTrue(original.remove("media", "", selection()) { false })
+        assertEquals(emptyMap<String, FileIdentity>(), catalogue().entries("media"))
+        assertFalse(c.exists())
+        assertFalse(checkNotNull(c.parentFile).exists())
+    }
 }

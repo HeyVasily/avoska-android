@@ -89,9 +89,14 @@ class DemoSyncEngine(
                 .map { s.fileEntry(it) }
         }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
-    override fun setKeep(ref: FileRef, keep: Boolean) = mutate { s ->
+    override fun setKeep(ref: FileRef, keep: Boolean): Boolean {
+        mutate { s -> keepChanged(s, ref, keep) }
+        return true
+    }
+
+    private fun keepChanged(s: DemoState, ref: FileRef, keep: Boolean): DemoState {
         val affected = s.filesUnder(ref).map { it.ref }.toSet()
-        if (keep) {
+        return if (keep) {
             s.copy(files = s.files.mapAffected(affected) { it.copy(keep = true) })
         } else {
             val freed = affected.sumOf { r ->

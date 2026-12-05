@@ -366,6 +366,97 @@ class TransfersTest {
         assertEquals(0, f.backend.holds)
     }
 
+    @Test
+    fun deselectingTheFileOfADownloadNowEndsItWithoutReplanningInALoop() = runTest {
+        val f = fixture(ONE)
+        f.backend.allowCompletion = false
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ONE))
+        assertTrue(f.transfers.request(download))
+        val job = async { f.transfers.run(download) }
+        runCurrent()
+        assertEquals(listOf(listOf(ONE)), f.backend.starts)
+
+        f.backend.kept -= ONE
+        f.transfers.wake()
+        assertEquals(TransferResult.Finished(0), job.await())
+        assertEquals(listOf(listOf(ONE)), f.backend.starts)
+        assertTrue(f.backend.fetched.isEmpty())
+        assertEquals(0, f.backend.holds)
+    }
+
+    @Test
+    fun restartedOrResumedDownloadNowKeepsAnExplicitDeselect() = runTest {
+        val f = fixture(ONE)
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ONE))
+        f.backend.kept -= ONE
+        // Android restarts the job from its extras after the user deselected the file.
+        assertEquals(TransferResult.Finished(0), f.transfers.run(download))
+        assertFalse(ONE in f.backend.kept)
+        assertTrue(f.backend.starts.isEmpty())
+
+        f.backend.kept += ONE
+        f.backend.offline = true
+        assertEquals(TransferResult.Paused(TransferPause.OFFLINE), f.transfers.run(download))
+        f.backend.kept -= ONE
+        f.backend.offline = false
+        assertTrue(f.transfers.resume())
+        assertFalse(ONE in f.backend.kept)
+        assertEquals(TransferResult.Finished(0), f.transfers.run(download))
+        assertTrue(f.backend.starts.isEmpty())
+    }
+
+    @Test
+    fun deselectingABatchMemberDiscardsItsPartAfterTheCancel() = runTest {
+        val first = FileRef("media", "a")
+        val second = FileRef("media", "b")
+        val f = fixture(first, second)
+        f.backend.allowCompletion = false
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertEquals(listOf(listOf(first, second)), f.backend.starts)
+
+        f.backend.kept -= second
+        f.transfers.wake()
+        runCurrent()
+        assertEquals(listOf("cancel"), f.backend.cleanup)
+        assertEquals(listOf("media"), f.backend.discarded)
+        assertEquals(listOf(first), f.backend.starts.last())
+        assertEquals(10L, f.transfers.state.value.status?.totalBytes)
+        f.backend.allowCompletion = true
+        f.transfers.wake()
+        assertEquals(TransferResult.Finished(1), sync.await())
+    }
+
+    @Test
+    fun aFileDeselectedJustBeforeItCompletesIsNotCounted() = runTest {
+        val f = fixture(ONE)
+        f.backend.allowCompletion = false
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        // The bridge publishes the file in the instant between the deselect and the cancel.
+        f.backend.kept -= ONE
+        f.backend.disk += ONE
+        f.transfers.wake()
+        assertEquals(TransferResult.Finished(0), sync.await())
+        assertTrue(f.backend.catalogue.isEmpty())
+        assertFalse(ONE in f.backend.disk)
+    }
+
+    @Test
+    fun aPausedDownloadNowEndsWhenItsFilesAreDeselected() = runTest {
+        val f = fixture(ONE)
+        f.backend.offline = true
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ONE))
+        assertEquals(TransferResult.Paused(TransferPause.OFFLINE), f.transfers.run(download))
+        f.transfers.selectionChanged()
+        assertEquals(TransferPhase.PAUSED, f.transfers.state.value.phase)
+
+        f.backend.kept -= ONE
+        f.transfers.selectionChanged()
+        assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
+        assertEquals(null, f.transfers.state.value.failure)
+    }
+
     private fun TestScope.fixture(vararg refs: FileRef): Fixture {
         val backend = FakeBackend(refs.toList())
         val host = FakeHost()
@@ -455,14 +546,19 @@ class TransfersTest {
             holds--
         }
 
-        override suspend fun plan(request: TransferRequest): List<TransferFile> =
-            refs.filter { it in kept && it !in catalogue }.filter {
+        var plans = 0
+
+        // Mirrors the engine: Sync and updates plan selected files, Download now plans its refs.
+        override suspend fun plan(request: TransferRequest): List<TransferFile> {
+            check(++plans < MAX_PLANS) { "the transfer replans without waiting" }
+            return refs.filter { it !in catalogue }.filter {
                 when (request.kind) {
-                    SyncKind.SYNC -> true
-                    SyncKind.UPDATE -> it in automatic
+                    SyncKind.SYNC -> it in kept
+                    SyncKind.UPDATE -> it in kept && it in automatic
                     SyncKind.SINGLE_DOWNLOAD -> it in request.refs
                 }
             }.map { TransferFile(it, 10) }
+        }
 
         override suspend fun stagedBytes(folderId: String): Long = stage[folderId] ?: 0L
 
@@ -500,8 +596,20 @@ class TransfersTest {
             cancelled = true
         }
 
-        override suspend fun complete(folderId: String, file: TransferFileProgress) {
-            catalogue += FileRef(folderId, file.name)
+        val discarded = mutableListOf<String>()
+
+        override suspend fun complete(folderId: String, file: TransferFileProgress): Boolean {
+            val ref = FileRef(folderId, file.name)
+            if (ref !in kept) {
+                disk -= ref
+                return false
+            }
+            catalogue += ref
+            return true
+        }
+
+        override suspend fun discardUnkept(folderId: String) {
+            discarded += folderId
         }
 
         override suspend fun flush() {
@@ -518,5 +626,6 @@ class TransfersTest {
         val TWO = FileRef("second", "two")
         val SYNC = TransferRequest(SyncKind.SYNC)
         val UPDATE = TransferRequest(SyncKind.UPDATE)
+        const val MAX_PLANS = 1_000
     }
 }

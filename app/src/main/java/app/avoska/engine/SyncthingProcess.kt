@@ -17,7 +17,7 @@ import java.io.File
 data class SyncthingSession(val apiAddress: String, val apiKey: String, val deviceId: String)
 
 /** Starts and stops Syncthing. Blocking calls; one instance per process. */
-internal interface SyncthingProcess {
+internal interface SyncthingProcess : Staging {
     /** Starts Syncthing with the default network servers. Throws if it cannot start. */
     fun start(home: File): SyncthingSession
 
@@ -88,6 +88,18 @@ internal object BridgeProcess : SyncthingProcess {
     override fun cancelDownload(id: String) = Bridge.cancelDownload(id)
 
     override fun stagedBytes(target: File): Long = Bridge.stagedBytes(target.absolutePath).toLong()
+
+    override fun stagedFiles(target: File): List<StagedFile> =
+        Json.parseToJsonElement(Bridge.stagedFiles(target.absolutePath)).jsonArray.map { row ->
+            val item = row.jsonObject
+            StagedFile(item.text("folder"), item.text("name"), item.number("bytes"),
+                item["busy"]?.jsonPrimitive?.booleanOrNull == true)
+        }
+
+    override fun discardStaged(target: File, folderId: String, names: List<String>, orphans: Boolean): List<String> {
+        val result = Json.parseToJsonElement(Bridge.discardStaged(target.absolutePath, folderId, namesJson(names), orphans)).jsonObject
+        return result["busy"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
+    }
 
     private fun namesJson(names: List<String>) = JsonArray(names.map(::JsonPrimitive)).toString()
     private fun JsonObject.text(name: String) = this[name]?.jsonPrimitive?.content.orEmpty()

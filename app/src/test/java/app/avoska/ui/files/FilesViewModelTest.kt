@@ -5,6 +5,7 @@ import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FileRef
 import app.avoska.engine.MB
+import app.avoska.engine.SyncEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -87,6 +88,47 @@ class FilesViewModelTest {
             viewModel.uiState.first { s -> s.rows.orEmpty().any { it.entry.name == "Drone footage raw.mov" && it.entry.localBytes > 0 } }
         }
         assertNull(viewModel.uiState.value.message)
+        collector.cancel()
+    }
+
+    @Test
+    fun deselectAsksOnlyWhenSomethingIsOnTheDevice() = runBlocking {
+        val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
+        val onDevice = withTimeout(TIMEOUT) {
+            viewModel.uiState.first { s -> s.rows.orEmpty().any { it.entry.localBytes > 0 && !it.entry.isFolder } }
+        }.rows!!.first { it.entry.localBytes > 0 && !it.entry.isFolder }
+        viewModel.toggleKeep(onDevice, false)
+        assertEquals(onDevice.entry.ref, withTimeout(TIMEOUT) { viewModel.uiState.first { it.confirmRemove != null } }.confirmRemove?.entry?.ref)
+        assertTrue(engine.status.value.onDeviceBytes > 0)
+        viewModel.confirmRemove()
+        withTimeout(TIMEOUT) {
+            viewModel.uiState.first { s -> s.confirmRemove == null && s.rows.orEmpty().any { it.entry.ref == onDevice.entry.ref && it.entry.localBytes == 0L } }
+        }
+
+        engine.setKeep(drone, true)
+        val selected = withTimeout(TIMEOUT) { viewModel.uiState.first { s -> s.rows.orEmpty().any { it.entry.ref == drone && it.entry.keep } } }
+            .rows!!.single { it.entry.ref == drone }
+        viewModel.toggleKeep(selected, false)
+        assertNull(viewModel.uiState.value.confirmRemove)
+        withTimeout(TIMEOUT) { viewModel.uiState.first { s -> s.rows.orEmpty().any { it.entry.ref == drone && !it.entry.keep } } }
+        assertNull(viewModel.uiState.value.message)
+        collector.cancel()
+    }
+
+    @Test
+    fun aChoiceThatCouldNotBeSavedSaysSo() = runBlocking {
+        val failing = object : SyncEngine by engine {
+            override fun setKeep(ref: FileRef, keep: Boolean): Boolean {
+                engine.setKeep(ref, keep)
+                return false
+            }
+        }
+        val model = FilesViewModel(failing, AppSettings(), DemoData.FOLDER_ID, dir = "")
+        val collector = launch(Dispatchers.Default) { model.uiState.collect {} }
+        val row = withTimeout(TIMEOUT) { model.uiState.first { s -> s.rows.orEmpty().any { it.entry.ref == drone } } }
+            .rows!!.single { it.entry.ref == drone }
+        model.toggleKeep(row, true)
+        assertEquals(FilesMessage.SelectionNotSaved, withTimeout(TIMEOUT) { model.uiState.first { it.message != null } }.message)
         collector.cancel()
     }
 

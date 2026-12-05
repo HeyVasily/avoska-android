@@ -79,7 +79,11 @@ internal interface TransferBackend {
     suspend fun start(folderId: String, names: List<String>): String
     suspend fun progress(id: String): TransferProgress
     suspend fun cancel(id: String)
-    suspend fun complete(folderId: String, file: TransferFileProgress)
+    /** Records a published file; false when it was deselected meanwhile and has been removed. */
+    suspend fun complete(folderId: String, file: TransferFileProgress): Boolean
+
+    /** Discards staged parts of the folder's deselected files after their batch was cancelled. */
+    suspend fun discardUnkept(folderId: String)
     suspend fun flush()
     suspend fun finish(request: TransferRequest)
     fun report(error: Exception) = Unit
@@ -125,7 +129,10 @@ internal class Transfers(
         val recorded = mutableSetOf<String>()
     }
 
-    fun request(request: TransferRequest): Boolean = synchronized(lock) {
+    fun request(request: TransferRequest): Boolean = request(request, select = true)
+
+    /** A resumed request keeps the current selection: an explicit deselect wins. */
+    private fun request(request: TransferRequest, select: Boolean): Boolean = synchronized(lock) {
         val pending = scheduled
         if (backend.gate(request) != null || (pending != null && pending.kind != SyncKind.UPDATE)) return false
         val active = running
@@ -171,7 +178,7 @@ internal class Transfers(
         if (accepted) {
             cancelledStart = null
             suppressUpdates = false
-            if (request.kind == SyncKind.SINGLE_DOWNLOAD) request.refs.forEach(backend::select)
+            if (select && request.kind == SyncKind.SINGLE_DOWNLOAD) request.refs.forEach(backend::select)
             if (replaceSync) {
                 checkNotNull(active).instruction = NETWORK_PAUSE
                 active.wake.trySend(Unit)
@@ -187,7 +194,17 @@ internal class Transfers(
     fun resume(): Boolean = synchronized(lock) {
         val paused = mutable.value
         if (paused.phase != TransferPhase.PAUSED) return false
-        request(checkNotNull(paused.request))
+        request(checkNotNull(paused.request), select = false)
+    }
+
+    /** Ends a paused Download now once none of its files or folders is selected any more. */
+    fun selectionChanged() = synchronized(lock) {
+        val current = mutable.value
+        val request = current.request ?: return@synchronized
+        if (current.phase == TransferPhase.PAUSED && running == null && scheduled == null &&
+            request.kind == SyncKind.SINGLE_DOWNLOAD && request.refs.none(backend::isKept)) {
+            setOutcome(request, TransferResult.Stopped)
+        }
     }
 
     fun appOpened() = synchronized(lock) {
@@ -270,7 +287,6 @@ internal class Transfers(
         stoppedForConnectivity: () -> Boolean = { false },
     ): TransferResult {
         val run = Run(request)
-        var restoreSelection = false
         while (true) {
             val previous = synchronized(lock) {
                 cancelledStart?.let { (cancelled, result) ->
@@ -293,7 +309,6 @@ internal class Transfers(
                 }
 
                 if (active == null) {
-                    restoreSelection = scheduled != request
                     if (scheduled == request) scheduled = null
                     running = run
                     val current = mutable.value
@@ -313,10 +328,10 @@ internal class Transfers(
             previous.ended.await()
         }
 
-        // If Android restarted a Download job from its extras, restore the requested keep rules.
+        // A job Android restarted from its extras does not select its files again: an explicit
+        // deselect since the request wins, and the plan below skips what is no longer selected.
         var result: TransferResult = TransferResult.Failed(SyncFailure.OTHER)
         try {
-            if (restoreSelection && request.kind == SyncKind.SINGLE_DOWNLOAD) request.refs.forEach(backend::select)
             val gate = backend.gate(request)
             result = if (gate != null) {
                 TransferResult.Paused(gate)
@@ -401,7 +416,8 @@ internal class Transfers(
                 continue
             }
             val priorities = synchronized(lock) { run.priorities }
-            val plan = backend.plan(run.request).sortedBy { file ->
+            // A Download now plans its refs whether selected or not; deselected files are dropped here.
+            val plan = backend.plan(run.request).filter { backend.isKept(it.ref) }.sortedBy { file ->
                 priorities.indexOfFirst { inside(file.ref, it) }.takeIf { it >= 0 } ?: priorities.size
             }
             interruption(run)?.let { return it }
@@ -448,12 +464,14 @@ internal class Transfers(
             interruption(run)?.let { return it }
             if (needsReplan(run, priorities, batch.files)) {
                 cancelBatch(run)
+                backend.discardUnkept(batch.folder)
                 return null
             }
 
             val progress = backend.progress(batch.id)
             record(run, batch, progress)
             val pending = plan.filterNot { it.ref.folderId == batch.folder && it.ref.path in batch.recorded }
+                .filter { backend.isKept(it.ref) }
             publish(run, pending, batch.files, progress.files)
             when (progress.state) {
                 "completed" -> {
@@ -478,11 +496,12 @@ internal class Transfers(
         val names = batch.files.mapTo(mutableSetOf()) { it.ref.path }
         for (file in progress.files) {
             if (file.completed && file.name in names && file.name !in batch.recorded) {
-                backend.complete(batch.folder, file)
                 batch.recorded += file.name
-                run.filesDone++
-                run.bytesDone += file.bytesTotal
-                run.dirty = true
+                if (backend.complete(batch.folder, file)) {
+                    run.filesDone++
+                    run.bytesDone += file.bytesTotal
+                    run.dirty = true
+                }
             }
         }
         val now = nowMillis()

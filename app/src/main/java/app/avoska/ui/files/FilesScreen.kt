@@ -96,6 +96,8 @@ fun FilesScreen(
             FilesMessage.DownloadUnavailable -> stringResource(R.string.message_download_unavailable)
             FilesMessage.SyncNotStarted -> stringResource(R.string.message_sync_not_started)
             is FilesMessage.DownloadNeedsSpace -> stringResource(R.string.block_not_enough_space, formatSize(it.bytes))
+            FilesMessage.SelectionNotSaved -> stringResource(R.string.message_selection_not_saved)
+            FilesMessage.RemoveFailed -> stringResource(R.string.message_remove_failed)
         }
     }
     val scope = rememberCoroutineScope()

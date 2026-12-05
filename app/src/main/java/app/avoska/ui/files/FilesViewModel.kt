@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -64,7 +66,8 @@ sealed interface FilesMessage {
     data object DownloadUnavailable : FilesMessage
     data object SyncNotStarted : FilesMessage
     data class DownloadNeedsSpace(val bytes: Long) : FilesMessage
-
+    data object SelectionNotSaved : FilesMessage
+    data object RemoveFailed : FilesMessage
 }
 
 data class FilesUiState(
@@ -129,15 +132,28 @@ class FilesViewModel(
                 ),
             )
 
+    init {
+        viewModelScope.launch {
+            engine.status.map { it.removalFailed }.distinctUntilChanged().filter { it }.collect {
+                local.update { it.copy(message = FilesMessage.RemoveFailed) }
+            }
+        }
+    }
+
     fun selectTab(tab: FilesTab) = local.update { it.copy(tab = tab) }
     fun selectSort(sort: SortOrder) = local.update { it.copy(sort = sort) }
 
     fun toggleKeep(row: FileRow, keep: Boolean) {
         when {
-            keep -> engine.setKeep(row.entry.ref, true)
+            keep -> setKeep(row.entry.ref, true)
             row.entry.localBytes > 0 -> requestRemove(row.entry.ref)
-            else -> engine.setKeep(row.entry.ref, false)
+            // Flow 4: nothing on the device, at most a partial download, so no confirmation.
+            else -> setKeep(row.entry.ref, false)
         }
+    }
+
+    private fun setKeep(ref: FileRef, keep: Boolean) {
+        if (!engine.setKeep(ref, keep)) local.update { it.copy(message = FilesMessage.SelectionNotSaved) }
     }
 
     /**
@@ -189,7 +205,7 @@ class FilesViewModel(
     }
 
     fun confirmRemove() {
-        local.value.remove?.let { engine.setKeep(it, false) }
+        local.value.remove?.let { setKeep(it, false) }
         local.update { it.copy(remove = null) }
     }
 

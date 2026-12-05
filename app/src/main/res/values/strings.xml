@@ -201,6 +201,10 @@
     <!-- Files: messages -->
 
     <!-- Short message at the bottom of the Files screen when the system did not let a sync or download start. -->
+    <!-- Snackbar: the selection file could not be written, for example because storage is full. -->
+    <string name="message_selection_not_saved">Your choice could not be saved. It applies until Avoska closes.</string>
+    <!-- Snackbar after a deselect: a local copy could not be deleted. -->
+    <string name="message_remove_failed">Some files could not be removed from the device. Avoska tries again the next time it starts.</string>
     <string name="message_sync_not_started">Sync could not start. Try again.</string>
 
     <!-- Short message at the bottom of the Files screen after the user declined the system notification permission on the first Sync or Download now. The sync runs anyway. -->

@@ -19,8 +19,12 @@ interface SyncEngine {
     /** Every file with a local copy in the folder, across subfolders. */
     fun onDevice(folderId: String): Flow<List<Entry>>
 
-    /** Selects or deselects a file, or everything under a folder. */
-    fun setKeep(ref: FileRef, keep: Boolean)
+    /**
+     * Selects or deselects a file, or everything under a folder. Deselecting also removes everything
+     * local at or under [ref]: published copies, catalogue entries and partial downloads. Returns
+     * false when the choice could not be saved; it then holds until the app stops.
+     */
+    fun setKeep(ref: FileRef, keep: Boolean): Boolean
 
     /**
      * Flow 6: downloads this file or folder at once, on any network, without starting anything else
@@ -145,6 +149,8 @@ data class EngineStatus(
     val spaceRequired: Long = pendingBytes,
     val hasPendingFiles: Boolean = pendingBytes > 0,
     val networkBlock: SyncNetworkBlock? = null,
+    /** A deselected copy could not be deleted; it is retried at the next start. */
+    val removalFailed: Boolean = false,
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
 }
