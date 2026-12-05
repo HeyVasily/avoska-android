@@ -346,7 +346,7 @@ func TestLateKillRechecksOnlyInFlightBlocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	p := partialFile{root: root, file: f, part: part, bitmap: bitmap}
+	p := partialFile{root: root, folder: "media", file: f, part: part, bitmap: bitmap}
 	reader := &countingReader{ReaderAt: f}
 	if err := p.load(context.Background(), fi, reader); err != nil {
 		t.Fatal(err)
