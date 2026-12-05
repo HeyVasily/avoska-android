@@ -561,7 +561,7 @@ select_and_sync() {
 }
 
 transfer_cases() {
-  local before wifi_drop
+  local before wifi_drop restart
   wait_for 25 "Sync available for Notes.pdf" ui_enabled "Sync"
   tap "Sync"
   wait_for 45 "Notes.pdf published" matches_peer_file "Notes.pdf"
@@ -578,10 +578,14 @@ transfer_cases() {
   wait_for 20 "running notification" running_notification_matches 'android\.title=.*Syncing · [0-9]+%'
   transfer_screenshot notification
   close_shade
+  log_mark "before the background completion" >/dev/null
+  before=$MARK
   wait_for 130 "background download publishes Big video.mkv" matches_peer_file "Big video.mkv"
   check "UIDT remains active at Home and publishes the file byte-for-byte"
+  wait_for 30 "the background session stops after its job" engine_since "$before" 'Syncthing stopped in'
+  restart=$(date +%s)
   open_app
-  wait_for 45 "peer reconnects after background completion" peer_connected
+  wait_for 45 "peer has a new connection after background completion" peer_connected_since "$restart"
 
   select_and_sync "Big resume.mkv"
   wait_for 25 "resume fixture stages its first blocks" has_part
@@ -604,14 +608,13 @@ transfer_cases() {
 
   log_mark "before resume" >/dev/null
   before=$MARK
+  restart=$(date +%s)
   open_app
-  wait_for 45 "peer reconnects for resume" peer_connected
+  wait_for 45 "peer has a new connection for resume" peer_connected_since "$restart"
   wait_for 25 "Sync resumes the pending file" ui_enabled "Sync"
   tap "Sync"
   wait_for 25 "UIDT resumes the pending file" uidt_running
-  # The peer keeps its old connection until it notices the drop; only a connection it set up after
-  # this moment proves the phone is back.
-  wifi_drop=$EPOCHREALTIME
+  wifi_drop=$(date +%s)
   adb shell svc wifi disable
   wait_for 15 "Wi-Fi is off" not wifi_on
   wait_for 35 "network pause in the app" paused_for_network "No network connection"
@@ -634,7 +637,7 @@ transfer_cases() {
   check "Sync pauses when Wi-Fi is lost, waits for Resume, and completes using staged blocks"
 
   # Exercise the failure surface with a real system stop without waiting for the inactivity timer.
-  wait_for 35 "peer reconnects before failure fixture" peer_connected
+  wait_for 35 "peer is connected after the Wi-Fi drop before the failure fixture" peer_connected_since "$wifi_drop"
   wait_for 25 "the resumed transfer has ended" ui_has "Sync"
   tap_switch "Series"
   wait_for 20 "Sync available for the failure fixture" ui_enabled "Sync"
@@ -679,8 +682,9 @@ transfer_cases() {
   wait_for 30 "the browsing session stops after the deletion" engine_since "$before" 'Syncthing stopped in'
   wait_for 10 "the tombstoned copy is cleaned up" not library_has 'Updated notes.pdf'
   check "a tombstoned copy is cleaned up when browsing ends"
+  restart=$(date +%s)
   open_app
-  wait_for 45 "peer reconnects after rename and delete" peer_connected
+  wait_for 45 "peer has a new connection after rename and delete" peer_connected_since "$restart"
 }
 
 wifi_on() { #@observer
@@ -699,8 +703,11 @@ device_json_holds() { #@observer
 
 peer_connected() { peer_holds /rest/system/connections "d['connections'].get('$PHONE_ID', {}).get('connected', False)"; } #@observer
 
-# peer_connected_since <epoch seconds>: the peer has a connection to the phone that it set up after
-# that moment (its startedAt; the peer runs on this host, so both use the host clock).
+# peer_connected_since <epoch seconds>: the peer has a connection to the phone that it set up at
+# or after that second. Take the time with `date +%s` before the restart or drop: the peer keeps a
+# stale connection until it notices the drop, so only a newer one proves the phone is back. The
+# peer runs on this host, so both times use the host clock; Syncthing reports startedAt in whole
+# seconds (a fraction, if any, is cut to microseconds for fromisoformat).
 peer_connected_since() { #@observer
   local out
   out="$(peer GET /rest/system/connections)" || return 2
@@ -714,8 +721,8 @@ try:
     started = re.sub(r"(\.\d{6})\d+", r"\1", c["startedAt"])
     t = datetime.datetime.fromisoformat(started).timestamp()
     print("connection started at " + c["startedAt"])
-    sys.exit(0 if t > float(sys.argv[2]) else 1)
-except (ValueError, KeyError, TypeError) as e:
+    sys.exit(0 if t >= int(sys.argv[2]) else 1)
+except Exception as e:
     print(f"{type(e).__name__}: {e}")
     sys.exit(2)' "$PHONE_ID" "$1" "$out"
 }
@@ -754,14 +761,15 @@ network_servers_off() {
   tap "Discovery and relays"
   wait_for 20 "Discovery and relays screen" ui_has "Public servers"
   tap "Off"
-  local before
+  local before restart
   log_mark "before Discovery and relays Off" >/dev/null
   before=$MARK
+  restart=$(date +%s)
   tap "Save"
   wait_for 30 "Syncthing restarted with the new servers" engine_since "$before" 'Syncthing started'
   wait_for 30 "global discovery, relays and STUN off" phone_holds /rest/config/options \
     "not d['globalAnnounceEnabled'] and not d['relaysEnabled'] and d['stunServers'] in ([], [''])"
-  wait_for 60 "reconnected at the static address" peer_connected
+  wait_for 60 "a new connection at the static address" peer_connected_since "$restart"
   local starts
   log_mark "after the reconnect" >/dev/null
   starts="$(tail -c "+$((before + 1))" "$LOGCAT" | grep -c ' AvoskaEngine *: Syncthing started')" || true
@@ -995,10 +1003,12 @@ vlc_stage() {
   # Offline mode was left on: turn it off and reconnect.
   tap "Settings"
   wait_for 20 "Settings screen" ui_has "Offline mode"
+  local restart
+  restart=$(date +%s)
   tap_switch "Offline mode"
   wait_for 20 "Offline mode is off" not ui_checked "Offline mode"
   adb shell input keyevent KEYCODE_BACK
-  wait_for 90 "reconnected after offline mode" peer_connected
+  wait_for 90 "a new connection after offline mode" peer_connected_since "$restart"
   wait_for 30 "Clips folder" ui_has "Clips"
   tap "Clips"
   wait_for 20 "Clips folder content" ui_has "$CLIP"
@@ -1232,7 +1242,7 @@ PY
   deselect_cases
 
   # 6. Leaving the screen stops Syncthing; coming back starts it again.
-  local xy
+  local xy restart
   log_mark "before HOME" >/dev/null
   before=$MARK
   mark_trigger HOME
@@ -1247,9 +1257,10 @@ PY
   check "app in background: Syncthing stopped, REST API closed, peer sees the phone disconnected"
   log_mark "before return" >/dev/null
   before=$MARK
+  restart=$(date +%s)
   open_app
   wait_for 30 "Syncthing started again" engine_since "$before" 'Syncthing started'
-  wait_for 60 "reconnected" peer_connected
+  wait_for 60 "a new connection after the return" peer_connected_since "$restart"
   check "app visible again: Syncthing restarted and reconnected"
   network_servers_off
 
