@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.webkit.MimeTypeMap
+import androidx.annotation.VisibleForTesting
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import app.avoska.DebugHooks
@@ -29,10 +30,12 @@ object FileOpener {
 
     fun mimeType(name: String): String = MimeTypes.of(name) { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) }
 
-    /** ACTION_VIEW with a read grant for the file and its subtitles, which travel in the clip data. */
-    fun viewIntent(context: Context, target: OpenTarget): Intent {
+    /**
+     * ACTION_VIEW with a read grant for the file and its subtitles, which travel in the clip data.
+     * [mime] is the type the file is offered under.
+     */
+    fun viewIntent(context: Context, target: OpenTarget, mime: String = mimeType(target.name)): Intent {
         val uri = uri(context, target.file)
-        val mime = mimeType(target.name)
         val clip = ClipData(target.name, arrayOf(mime), ClipData.Item(uri))
         target.subtitles.forEach { clip.addItem(ClipData.Item(uri(context, it))) }
         return Intent(Intent.ACTION_VIEW).apply {
@@ -42,10 +45,14 @@ object FileOpener {
         }
     }
 
-    fun open(context: Context, target: OpenTarget?): OpenResult {
-        if (target == null || !target.file.isFile) return OpenResult.MISSING
+    fun open(context: Context, target: OpenTarget?): OpenResult = open(context, target, target?.let { mimeType(it.name) })
+
+    /** [open] with the type the file is offered under: tests pass one that no installed app handles. */
+    @VisibleForTesting
+    internal fun open(context: Context, target: OpenTarget?, mime: String?): OpenResult {
+        if (target == null || mime == null || !target.file.isFile) return OpenResult.MISSING
         val intent = try {
-            viewIntent(context, target)
+            viewIntent(context, target, mime)
         } catch (_: IllegalArgumentException) {
             return OpenResult.MISSING // outside the provider's library path
         }
