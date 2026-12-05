@@ -1,0 +1,6 @@
+#@observer
+uidt_running() {
+  adb shell dumpsys jobscheduler >"$OUT/jobs.txt" || return 2
+  grep -q SyncJobService "$OUT/jobs.txt"
+}
+uidt_idle() { ! uidt_running; } #@observer

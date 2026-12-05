@@ -7,7 +7,7 @@ How the app is checked, from host-only tests to the installed app on an emulator
 | Host Go tests | `bash dev/test-engine.sh` | Bridge API, downloads, cancellation and recovery against real Syncthing peers ([engine/README.md](../engine/README.md)) |
 | App build | `bash dev/build-app.sh` | Bridge AAR, debug and minified release APKs, lint, JVM unit tests, 16 KB checks |
 | Emulator, instrumented tests | `bash dev/instrumented-tests.sh` | The installed app starts Syncthing through the bridge, the library runs from the APK; also in CI on 4 KB and 16 KB pages |
-| Emulator, real engine | `bash dev/e2e-emulator.sh [--screenshots]` | Installed app with Syncthing in-process, paired with a peer on the host, also in CI weekly and on demand |
+| Emulator, real engine | `bash dev/e2e-emulator.sh [--screenshots]` | Installed app with Syncthing in-process, paired with a peer on the host, also in CI twice a day when `master` has changed, weekly and on demand |
 | Emulator, demo screens | `bash dev/screenshots.sh` | Debug scenes on the demo engine ([screenshots](design/screenshots/README.md)) |
 
 ## Toolchain
@@ -88,27 +88,42 @@ By default the script leases an emulator from `android-broker`. CI uses `E2E_CON
 
 The script checks, in order:
 
-1. The installed app starts Syncthing in its own process (logcat line from `AvoskaEngine`; a `base.apk` mapping in `/proc/<pid>/maps` whose offset lies inside `libgojni.so`'s bytes in the APK, since the library is mapped from the APK without extraction).
-2. The peer adds the phone's device ID (from logcat) and shares the folder with it. The phone adds the peer through the app's Add a device screen: the ID is typed in chunks of 8 characters and each chunk checked in the field (the emulator's `input text` drops characters under load), and Enter, the field's Done action, adds it.
+1. The installed app starts Syncthing in its own process (`AvoskaEngine` line in the logcat stream; a `base.apk` mapping in `/proc/<pid>/maps` whose offset lies inside `libgojni.so`'s bytes in the APK, since the library is mapped from the APK without extraction).
+2. The peer adds the phone's device ID (from the logcat stream) and shares the folder with it. The phone adds the peer through the app's Add a device screen: the ID is typed in chunks of 8 characters and each chunk checked in the field (the emulator's `input text` drops characters under load), and Enter, the field's Done action, adds it.
 3. The phone gets a static address for the peer through its REST API, called with `adb shell` and the key from the debug app's config (`run-as`). In broker mode the peer listens on the host's IP address because the broker's adb server runs in another network namespace.
 4. The folder offer appears on the Connect a folder screen and is accepted in the app.
 5. Files lists the peer names, sizes and subdirectory content.
 6. Nothing is downloaded: the folder is receive-only and ignores `*`. The phone's database has 0 local bytes and needs nothing. Only `.stignore` is on disk, and the peer sees the phone at 100%. Selecting a file stores the intent in `files/selection.json`.
 7. Sync publishes the selected file under `files/library`. The app copy and the peer copy have the same SHA-256, and an unselected file remains absent.
-8. Home during a throttled transfer leaves the UIDT job active in JobScheduler. Android's notification service reports the progress notification, and the job publishes the file byte-for-byte in the background.
+8. Home during a throttled transfer leaves the UIDT job active in JobScheduler. Android's notification service reports the progress notification, and the job publishes the file byte-for-byte in the background; then the background session stops.
 9. After some blocks are staged, the peer is paused to hold the notification steady while the test taps Stop. This ends the background session and leaves a part file. Sync resumes with the durable blocks.
-10. Disabling Wi-Fi pauses the unmetered transfer. The bar shows the current network reason, and the notification records the reason at the pause. Turning Wi-Fi back on enables Resume and leaves the transfer paused until it is pressed. The resumed copy matches the peer and the engine reports reused blocks.
+10. Disabling Wi-Fi pauses the unmetered transfer. The bar shows the current network reason, and the notification records the reason at the pause. Turning Wi-Fi back on gives a new peer connection, one the peer set up after the drop (its `startedAt`), and enables Resume and leaves the transfer paused until it is pressed. The resumed copy matches the peer and the engine reports reused blocks.
 11. Forcing a system stop of an active UIDT job shows the failure in the bar and notification.
 12. Editing a selected file on the peer triggers WorkManager. Renaming it moves the local copy without a transfer and preserves selection. Deleting it from the peer keeps the local copy until the browsing session ends.
-13. Home without a transfer: Syncthing stops within 5 s (logcat; the open `/rest/events` long-poll is cancelled, not waited out), its REST API closes, the peer sees the phone disconnect. Opening the app starts it again and reconnects.
+13. Home without a transfer: Syncthing stops within 5 s (device log times from the mark before Home to the stop line; the open `/rest/events` long-poll is cancelled, not waited out), its REST API closes, the peer sees the phone disconnect. Opening the app starts it again and reconnects.
 14. Offline mode in Settings: Syncthing stops within 5 s and stays stopped; Files says "Offline mode". After `am force-stop` and a cold start, the stored setting keeps Syncthing stopped.
 15. Deselect: a folder deselected while its Sync stages a part loses the part and its copies, and the job ends without "Sync failed". On-device files ask first; afterwards no regular file is left under `files/library`, the catalogue is empty and `selection.json` has no pending removal. Screenshots `deselect-confirm` and `deselect-done`.
 16. Discovery and relays set to Off: Syncthing restarts once, its options have global discovery, relays and STUN off, and the peer at its static address connects again.
 17. No crash in logcat.
 18. With `E2E_VLC_APK` (CI fetches the newest F-Droid VLC with `dev/fetch-vlc.sh`): the peer also shares a generated colour clip (`dev/e2e-clip.py`, one palette colour per 10 seconds) and its subtitles. Tapping the clip downloads it and opens it in VLC through `content://app.avoska.files/`; VLC's first-run tips are dismissed, and a UI dump is saved if they are not recognised. The screen colour shows playback, and fast forward must move it at least two colours on. Back returns to the app. Whether VLC shows the subtitles from the intent's `ClipData`, or from VLC's `subtitles_location` extra (a debug-only marker file adds it), is logged as an observation, not a check. Screenshots `vlc-playing`, `vlc-after-seek`, `vlc-subtitles-clipdata` and `vlc-subtitles-extra`.
 
-A "System UI isn't responding" dialog, which the loaded emulator sometimes shows, is dismissed with Wait; the same dialog for the app fails the run. When the device phase ends, the script collects `logcat.txt` and saves the screen as `final.png` or `failure.png`.
+Device setup sets each setting and reads it back: animations off, the screen awake on any power source, the "Viewing full screen" note confirmed, the demo status bar allowed and night mode off; `hide_error_dialogs` is set where the image accepts it, and the log says so either way. A system "isn't responding" dialog that still shows, in a UI dump or in focus, is answered with Wait and the observation counts as unknown; the same dialog for the app fails the run. When the device phase ends, the script collects `logcat.txt` and saves the screen as `final.png` or `failure.png`.
 
-Results go to `.build/e2e/result.txt`, one `CHECK ok:` line per check. Logcat, the peer log and raw screenshots stay in `.build/e2e/` until the next run. The script removes the peer's temporary data on exit. The transfer captures are written to `.build/screenshots/`. `--screenshots` also saves the `real-*` screenshots in [design/screenshots](design/screenshots/README.md).
+### Rules for the script
+
+`dev/lint-e2e.sh` enforces these rules in `dev/e2e-emulator.sh`; `dev/lint-e2e-baseline.txt` lists the remaining exceptions, and the list only shrinks.
+
+- **Synchronise on conditions.** `wait_for` and `wait_until` ask an observer once a second until it holds, with a wall-clock timeout. `E2E_TIMEOUT_SCALE` multiplies every timeout. The wait primitive is the only place that sleeps.
+- **Observers answer true, false or unknown.** An observer (tagged `#@observer`) returns 0, 1, or 2 and more when it could not observe, for example when adb failed. A wait retries unknown like false, and `not` negates true and false and keeps unknown. Each predicate of a wait or `refute` is a tagged observer, also after `not`.
+- **Bound every call.** Each adb call has a wall-clock timeout (`ADB_TIMEOUT`, default 60 s) and each peer request one of 30 s; a call that times out reads as unknown, and a wait that times out reports its last observation.
+- **Read app events from the logcat stream.** One host-side `adb logcat` stream of the main, system and crash buffers runs for the whole device phase into `logcat-stream.txt`. `log_mark` writes a marker to the device log and waits until the stream has it; a check for an event after a stimulus reads the stream after the mark taken before the stimulus. `logcat -d` serves diagnostics only.
+- **Reconnect means a new connection.** After a phone restart or a network drop, the trigger starts on a new whole second (`second_mark`) and the wait asks the peer for a connection it set up at or after that second (`peer_connected_since`, by `startedAt`, which Syncthing reports in whole seconds), because the peer keeps a stale connection until it notices the drop.
+- **Read adb and curl output whole** before `grep -q`, `grep -m1` or `head`, so an early exit cannot fail the pipeline with SIGPIPE.
+- **Confirm commands.** Taps wait for their target on screen; the shade, Home, Wi-Fi, night mode and toggles are confirmed by the state they change.
+- **Claim absence at a barrier.** `refute` fails when its observer holds or cannot observe; the lint counts each use until gates and a state probe replace them.
+
+Every wait appends its description, timeout, elapsed time, polls and unknown answers to `waits.jsonl`. At the end, `waits-summary.txt` lists the waits that used most of their timeout; a wait above half of it is a margin to look at before it fails.
+
+Results go to `.build/e2e/result.txt`, one `CHECK ok:` line per check. The logcat stream, the waits, the peer log and raw screenshots stay in `.build/e2e/` until the next run. The script removes the peer's temporary data on exit. The transfer captures are written to `.build/screenshots/`. `--screenshots` also saves the `real-*` screenshots in [design/screenshots](design/screenshots/README.md).
 
 The broker's API 36 image has 4 KB pages (`getconf PAGE_SIZE` is 4096). CI runs the instrumented and end-to-end tests on the API 36 `google_apis_ps16k` image. [CI emulator jobs](ci.md#emulator)

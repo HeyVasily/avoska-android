@@ -1,0 +1,6 @@
+has_part() {
+  adb shell find files -name '*.part' >/dev/null
+}
+transfer() {
+  wait_for 25 "no part is left" not has_part
+}

@@ -1,0 +1,6 @@
+has_part() {
+  adb shell find files -name '*.part' >/dev/null
+}
+transfer() {
+  wait_until 25 "a part is staged" has_part || die "no part"
+}

@@ -1,0 +1,4 @@
+tap_and_settle() {
+  adb shell input tap 10 10
+  sleep 2
+}
