@@ -583,7 +583,7 @@ transfer_cases() {
   wait_for 130 "background download publishes Big video.mkv" matches_peer_file "Big video.mkv"
   check "UIDT remains active at Home and publishes the file byte-for-byte"
   wait_for 30 "the background session stops after its job" engine_since "$before" 'Syncthing stopped in'
-  restart=$(date +%s)
+  second_mark restart
   open_app
   wait_for 45 "peer has a new connection after background completion" peer_connected_since "$restart"
 
@@ -608,13 +608,13 @@ transfer_cases() {
 
   log_mark "before resume" >/dev/null
   before=$MARK
-  restart=$(date +%s)
+  second_mark restart
   open_app
   wait_for 45 "peer has a new connection for resume" peer_connected_since "$restart"
   wait_for 25 "Sync resumes the pending file" ui_enabled "Sync"
   tap "Sync"
   wait_for 25 "UIDT resumes the pending file" uidt_running
-  wifi_drop=$(date +%s)
+  second_mark wifi_drop
   adb shell svc wifi disable
   wait_for 15 "Wi-Fi is off" not wifi_on
   wait_for 35 "network pause in the app" paused_for_network "No network connection"
@@ -682,7 +682,7 @@ transfer_cases() {
   wait_for 30 "the browsing session stops after the deletion" engine_since "$before" 'Syncthing stopped in'
   wait_for 10 "the tombstoned copy is cleaned up" not library_has 'Updated notes.pdf'
   check "a tombstoned copy is cleaned up when browsing ends"
-  restart=$(date +%s)
+  second_mark restart
   open_app
   wait_for 45 "peer has a new connection after rename and delete" peer_connected_since "$restart"
 }
@@ -703,11 +703,23 @@ device_json_holds() { #@observer
 
 peer_connected() { peer_holds /rest/system/connections "d['connections'].get('$PHONE_ID', {}).get('connected', False)"; } #@observer
 
-# peer_connected_since <epoch seconds>: the peer has a connection to the phone that it set up at
-# or after that second. Take the time with `date +%s` before the restart or drop: the peer keeps a
-# stale connection until it notices the drop, so only a newer one proves the phone is back. The
-# peer runs on this host, so both times use the host clock; Syncthing reports startedAt in whole
-# seconds (a fraction, if any, is cut to microseconds for fromisoformat).
+clock_reached() { [ "$(date +%s)" -ge "$1" ]; } #@observer
+
+# second_mark VAR: set VAR to the next whole second and wait until the clock reaches it. Call it
+# right before a restart or drop and pass VAR to peer_connected_since. Syncthing reports startedAt
+# in whole seconds, so a connection set up before the mark has startedAt <= VAR - 1 and any
+# connection set up after the trigger has startedAt >= VAR.
+second_mark() {
+  local mark
+  mark=$(( $(date +%s) + 1 ))
+  wait_for 3 "the clock reaches the next second" clock_reached "$mark"
+  printf -v "$1" '%s' "$mark"
+}
+
+# peer_connected_since <second_mark>: the peer has a connection to the phone that it set up after
+# the mark. The peer keeps a stale connection until it notices the drop, so only a newer one
+# proves the phone is back. The peer runs on this host, so both use the host clock (a fraction
+# in startedAt, if any, is cut to microseconds for fromisoformat).
 peer_connected_since() { #@observer
   local out
   out="$(peer GET /rest/system/connections)" || return 2
@@ -764,7 +776,7 @@ network_servers_off() {
   local before restart
   log_mark "before Discovery and relays Off" >/dev/null
   before=$MARK
-  restart=$(date +%s)
+  second_mark restart
   tap "Save"
   wait_for 30 "Syncthing restarted with the new servers" engine_since "$before" 'Syncthing started'
   wait_for 30 "global discovery, relays and STUN off" phone_holds /rest/config/options \
@@ -1004,7 +1016,7 @@ vlc_stage() {
   tap "Settings"
   wait_for 20 "Settings screen" ui_has "Offline mode"
   local restart
-  restart=$(date +%s)
+  second_mark restart
   tap_switch "Offline mode"
   wait_for 20 "Offline mode is off" not ui_checked "Offline mode"
   adb shell input keyevent KEYCODE_BACK
@@ -1257,7 +1269,7 @@ PY
   check "app in background: Syncthing stopped, REST API closed, peer sees the phone disconnected"
   log_mark "before return" >/dev/null
   before=$MARK
-  restart=$(date +%s)
+  second_mark restart
   open_app
   wait_for 30 "Syncthing started again" engine_since "$before" 'Syncthing started'
   wait_for 60 "a new connection after the return" peer_connected_since "$restart"
