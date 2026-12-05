@@ -111,9 +111,98 @@ class RestJsonTest {
             ),
             since = 6,
         )
-        assertEquals(EventBatch(lastId = 9, count = 3, changedFolders = setOf("e2e-media", "other"), configChanged = false), batch)
+        assertEquals(
+            EventBatch(
+                lastId = 9,
+                count = 3,
+                changedFolders = setOf("e2e-media", "other"),
+                configChanged = false,
+                encryption = listOf(SyncthingEvent("DeviceConnected", device = peer)),
+            ),
+            batch,
+        )
         assertTrue(parseEvents(json("""[{"id":10,"type":"ConfigSaved","data":{}}]"""), 9).configChanged)
         assertEquals(EventBatch(9, 0, emptySet(), false), parseEvents(json("[]"), 9))
+    }
+
+    @Test
+    fun theDefaultSubscriptionCountsOnlyEventsThatNeedARefreshAndKeepsPasswordEvents() {
+        val batch = parseEvents(
+            json(
+                """
+                [{"id":20,"type":"StateChanged","data":{"folder":"e2e-media","from":"idle","to":"scanning"}},
+                 {"id":21,"type":"ClusterConfigReceived","data":{"device":"$peer"}},
+                 {"id":22,"type":"Failure","data":"different encryption passwords used"},
+                 {"id":23,"type":"DeviceDisconnected","data":{"id":"$peer","error":"EOF"}}]
+                """,
+            ),
+            since = 19,
+        )
+        assertEquals(23, batch.lastId)
+        assertEquals(1, batch.count) // DeviceDisconnected only
+        assertEquals(
+            listOf(
+                SyncthingEvent("ClusterConfigReceived", device = peer),
+                SyncthingEvent("Failure", text = "different encryption passwords used"),
+                SyncthingEvent("DeviceDisconnected", device = peer),
+            ),
+            batch.encryption,
+        )
+    }
+
+    @Test
+    fun offerFlagsUntrustedDevicesAndFolderPasswordsAreParsed() {
+        val offers = parsePendingFolders(
+            json("""{"media":{"offeredBy":{"$peer":{"label":"Media","remoteEncrypted":true,"receiveEncrypted":false}}}}"""),
+        )
+        assertEquals(listOf(FolderOffer("media", "Media", peer, remoteEncrypted = true)), offers)
+        val config = parseConfig(
+            json(
+                """
+                {"devices":[{"deviceID":"$peer","name":"server","untrusted":true}],
+                 "folders":[{"id":"media","path":"/x","devices":[{"deviceID":"$phone","encryptionPassword":""},
+                                                              {"deviceID":"$peer","encryptionPassword":"secret"}]}]}
+                """,
+            ),
+        )
+        assertTrue(config.devices.single().untrusted)
+        assertEquals(setOf(peer), config.folders.single().passwordDevices)
+    }
+
+    @Test
+    fun aFolderPasswordGoesIntoTheSameWriteAsTheDevice() {
+        val defaults = json("""{"id":"","type":"sendreceive","devices":[],"paused":false}""")
+        val folder = newFolderConfig(defaults, FolderOffer("media", "Media", peer), "/x", password = "secret")
+        assertEquals(
+            json("""[{"deviceID":"$peer","encryptionPassword":"secret"}]"""),
+            folder["devices"],
+        )
+        val existing = json("""{"id":"media","devices":[{"deviceID":"$phone"},{"deviceID":"$peer","encryptionPassword":"old","introducedBy":""}]}""")
+        assertEquals(
+            json("""[{"deviceID":"$phone"},{"deviceID":"$peer","encryptionPassword":"new","introducedBy":""}]"""),
+            folderDevicesPatch(existing, peer, "new")["devices"],
+        )
+        // The same password changes nothing, so nothing is written (C27).
+        assertEquals(existing.jsonObject["devices"], folderDevicesPatch(existing, peer, "old")["devices"])
+        assertEquals(json("""{"untrusted":true}"""), untrustedDevicePatch())
+    }
+
+    @Test
+    fun aDeviceIsMarkedUntrustedOnlyWhenEveryFolderSharedWithItHasAPassword() {
+        fun config(plainPassword: String) = parseConfig(
+            json(
+                """
+                {"devices":[{"deviceID":"$peer","name":"nas"}],
+                 "folders":[{"id":"plain","path":"/a","devices":[{"deviceID":"$peer","encryptionPassword":"$plainPassword"}]},
+                            {"id":"secret","path":"/b","devices":[{"deviceID":"$peer","encryptionPassword":"pw"}]},
+                            {"id":"other","path":"/c","devices":[{"deviceID":"$phone"}]}]}
+                """,
+            ),
+        )
+        // A plain folder would be unshared by Syncthing if the device became untrusted.
+        assertFalse(canMarkUntrusted(config(""), peer))
+        assertTrue(canMarkUntrusted(config("pw2"), peer))
+        assertFalse(canMarkUntrusted(config("pw2"), "UNKNOWN"))
     }
 
     @Test

@@ -1,5 +1,7 @@
 package app.avoska.engine
 
+import app.avoska.open.MimeTypes
+
 /**
  * One folder as the screens see it: Syncthing's global tree, the user's selection rules and the
  * local copies, combined into rows. Pure, so it runs in JVM tests.
@@ -93,9 +95,6 @@ internal class FolderView(
     }
 
     private companion object {
-        val VIDEO = setOf("mp4", "mkv", "mov", "avi", "webm", "m4v", "ts", "m2ts", "mpg", "mpeg", "wmv", "flv", "3gp")
-
-        fun kindOf(path: String): FileKind =
-            if (path.substringAfterLast('.', "").lowercase() in VIDEO) FileKind.VIDEO else FileKind.DOCUMENT
+        fun kindOf(path: String): FileKind = if (MimeTypes.isVideo(path)) FileKind.VIDEO else FileKind.DOCUMENT
     }
 }

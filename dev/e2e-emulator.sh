@@ -2,8 +2,8 @@
 # End-to-end check on an Android emulator: the debug app runs Syncthing in-process,
 # pairs with a computer-side peer (Syncthing from the same pin, run on this host), accepts the
 # peer's folder through the app's UI and lists the peer's files, and nothing is downloaded.
-# It also verifies Sync, background completion, Stop and resume, and a network pause.
-# See docs/verification.md.
+# It also verifies Sync, background completion, Stop and resume, a network pause and deselect,
+# and, with E2E_VLC_APK, opening and seeking a video in VLC. See docs/verification.md.
 #
 # Usage: bash dev/e2e-emulator.sh [--screenshots]
 #   --screenshots  also saves docs/design/screenshots/real-*.png (light and dark)
@@ -12,6 +12,7 @@
 #   E2E_CONNECTED=1 uses a connected x86_64 emulator (select with ANDROID_SERIAL).
 #   E2E_HOST_IP overrides the address the emulator dials (default: 10.0.2.2 when connected,
 #   otherwise this host's source address for its default route).
+#   E2E_VLC_APK=path/to/vlc.apk adds the VLC stage (dev/fetch-vlc.sh downloads the APK).
 # Results: .build/e2e/result.txt; logs and raw screenshots in .build/e2e/.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -59,7 +60,7 @@ peer() { # peer <method> <path> [json body]
 }
 
 peer_scanned() {
-  peer GET "/rest/db/status?folder=$FOLDER_ID" | json "d['globalFiles'] == ${#PEER_FILES[@]} and d['state'] == 'idle'" | grep True >/dev/null
+  peer GET "/rest/db/status?folder=$FOLDER_ID" | json "d['globalFiles'] == $PEER_FILE_COUNT and d['state'] == 'idle'" | grep True >/dev/null
 }
 
 json() { python3 -I -c "import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1], {'d': d}))" "$1"; }
@@ -140,6 +141,7 @@ PY
 }
 
 ui_has() { ui_dump && ui has "$1"; }
+ui_lacks() { ui_dump && ! ui has "$1"; }
 ui_enabled() { ui_dump && ui enabled "$1"; }
 paused_for_network() {
   # The notification records the reason when the job stopped. The bar shows the current reason.
@@ -288,6 +290,10 @@ has_part() {
   adb shell run-as "$PKG" find files/library -name '*.part' -type f -size +0c | grep -q '\.part'
 }
 
+library_regular_files() {
+  adb shell run-as "$PKG" find files/library -type f 2>/dev/null | tr -d '\r' || true
+}
+
 uidt_running() {
   adb shell dumpsys jobscheduler "$PKG" >"$OUT/jobscheduler.txt"
   awk '/Active jobs:/{active=1} /User-initiated jobs:|Pending jobs:|Recently completed jobs:/{active=0}
@@ -433,6 +439,273 @@ transfer_cases() {
   wait_for 45 "peer reconnects after rename and delete" peer_connected
 }
 
+uidt_idle() { ! uidt_running; }
+
+phone_servers_off() {
+  phone GET /rest/config/options |
+    json "not d['globalAnnounceEnabled'] and not d['relaysEnabled'] and d['stunServers'] in ([], [''])" | grep -q True
+}
+
+# Discovery and relays set to Off: one restart, Syncthing's options say so, and the peer at its
+# static address connects again.
+network_servers_off() {
+  wait_for 20 "Files screen" ui_has "Settings"
+  tap "Settings"
+  wait_for 20 "Settings screen" ui_has "Discovery and relays"
+  tap "Discovery and relays"
+  wait_for 20 "Discovery and relays screen" ui_has "Public servers"
+  tap "Off"
+  local before
+  before="$(started_count)"
+  tap "Save"
+  wait_for 30 "Syncthing restarted with the new servers" started_since "$before"
+  wait_for 30 "global discovery, relays and STUN off" phone_servers_off
+  wait_for 60 "reconnected at the static address" peer_connected
+  [ "$(started_count)" -eq $((before + 1)) ] || die "Syncthing restarted $(($(started_count) - before)) times for one change"
+  adb shell input keyevent KEYCODE_BACK
+  wait_for 20 "Settings shows Off" ui_has "Discovery and relays"
+  adb shell input keyevent KEYCODE_BACK
+  check "Discovery and relays Off: one restart, discovery, relays and STUN off, the peer reconnects"
+}
+no_part() { ! has_part; }
+library_lacks() { [ -z "$(library_file "$1")" ]; }
+library_has() { [ -n "$(library_file "$1")" ]; }
+
+SERIES_ANSWER=
+series_deselect_answered() {
+  ui_dump || return 1
+  if ui has "Remove from device?"; then
+    SERIES_ANSWER=dialog
+  elif ui has "Series" && ! ui checked "Series"; then
+    SERIES_ANSWER=off
+  else
+    return 1
+  fi
+}
+
+# deselect_with_dialog <row>: an on-device entry asks before its local copy goes.
+deselect_with_dialog() {
+  tap_switch "$1"
+  wait_for 15 "remove confirmation for $1" ui_has "Remove from device?"
+}
+
+deselect_cases() {
+  # A partial download mid-Sync: the part goes, the job ends without a failure.
+  wait_for 25 "Sync available for Series" ui_enabled "Sync"
+  tap "Sync"
+  wait_for 25 "UIDT starts for Series" uidt_running
+  wait_for 25 "Series stages a part" has_part
+  tap_switch "Series"
+  # Two exclusive outcomes: the confirmation (an episode was already published), or the switch off.
+  wait_for 15 "the Series deselect asks or takes effect" series_deselect_answered
+  if [ "$SERIES_ANSWER" = dialog ]; then
+    log "Series had a published episode, so its deselect asked first"
+    tap "Remove"
+    wait_for 15 "the confirmation closes" ui_lacks "Remove from device?"
+  fi
+  wait_for 30 "the Sync job ends after the deselect" uidt_idle
+  wait_for 20 "the part of the deselected folder is gone" no_part
+  library_lacks "Episode 01.mkv" && library_lacks "Episode 02.mkv" || die "a deselected episode remains"
+  ui_dump
+  ! ui has "Sync failed" || die "deselecting during a Sync reported a failure"
+  check "deselecting a folder mid-Sync removes its parts and copies and ends the job without a failure"
+
+  # On-device files ask first; then the copy, its catalogue entry and its space go.
+  deselect_with_dialog "Big video.mkv"
+  transfer_screenshot deselect-confirm
+  tap "Remove"
+  wait_for 20 "Big video.mkv removed" library_lacks "Big video.mkv"
+  transfer_screenshot deselect-done
+  deselect_with_dialog "Big resume.mkv"
+  tap "Remove"
+  wait_for 20 "Big resume.mkv removed" library_lacks "Big resume.mkv"
+  local left catalogue selection
+  left="$(library_regular_files)"
+  [ -z "$left" ] || die "files remain under files/library: ${left//$'\n'/, }"
+  catalogue="$(adb shell run-as "$PKG" cat files/catalogue.json)"
+  json "d['folders'] == {}" <<<"$catalogue" | grep -q True || die "catalogue not empty: $catalogue"
+  selection="$(adb shell run-as "$PKG" cat files/selection.json)"
+  json "d.get('removing', {}) == {}" <<<"$selection" | grep -q True || die "removal journal not empty: $selection"
+  check "deselecting on-device files asks first and leaves no file under files/library, an empty catalogue and journal"
+}
+
+# ---------------------------------------------------------------- VLC stage (E2E_VLC_APK)
+VLC=org.videolan.vlc
+CLIP="Colour clip.avi"
+RAW="$OUT/frame.raw"
+
+# The dumps are read whole before grep: under pipefail, grep -m1 or -q closing the pipe early
+# fails the pipeline with SIGPIPE on dumpsys, whatever matched.
+top_activity() {
+  local dump
+  dump="$(adb shell dumpsys activity activities | tr -d '\r')" || return 1
+  grep -m1 -E 'topResumedActivity|mResumedActivity' <<<"$dump"
+}
+focused_window() {
+  local dump
+  dump="$(adb shell dumpsys window | tr -d '\r')" || return 1
+  grep -m1 'mCurrentFocus=' <<<"$dump"
+}
+avoska_on_top() { [[ "$(focused_window)" == *" $PKG/"* ]]; }
+
+# vlc_playing: VLC is on top with the clip's content URI. If another app also plays video, the
+# system "Open with" dialog is answered with VLC, just once.
+vlc_playing() {
+  local top
+  top="$(top_activity)"
+  if grep -qE 'ResolverActivity|ChooserActivity|intentresolver' <<<"$top"; then
+    log "VLC: the system asked which app opens the clip"
+    tap "VLC"
+    ui_dump && ui has "Just once" && tap "Just once"
+    return 1
+  fi
+  local activities
+  [[ "$top" == *"$VLC/"* ]] &&
+    activities="$(adb shell dumpsys activity activities)" &&
+    [[ "$activities" == *"dat=content://$PKG.files/"* ]]
+}
+
+FRAME=-1
+# FRAME_FROM and FRAME_AT bound the moment of the last capture (epoch seconds, before and after).
+FRAME_FROM=0
+FRAME_AT=0
+frame_index() {
+  FRAME_FROM=$(date +%s)
+  adb exec-out screencap >"$RAW" || return 1
+  FRAME_AT=$(date +%s)
+  FRAME="$(python3 -I "$ROOT/dev/e2e-clip.py" index "$RAW")"
+  [ "$FRAME" -ge 0 ]
+}
+
+# seeked_past <colour> <since>: the screen shows a colour that playback alone cannot reach. The
+# clip shows one colour per 10 s, so playing from <colour> (captured no earlier than <since>,
+# epoch seconds) reaches at most <colour> + 1 + elapsed/10 by the end of this capture; a seek
+# must show at least one more. The +1 covers the whole seconds that date +%s drops.
+seeked_past() {
+  frame_index || return 1
+  local elapsed=$((FRAME_AT - $2 + 1))
+  [ "$FRAME" -ge $(($1 + 2 + elapsed / 10)) ]
+}
+
+# wait_until <seconds> <command...>: like wait_for, but returns failure instead of failing the
+# run, and keeps the command's variables (it runs in this shell).
+wait_until() {
+  local timeout=$1 i
+  shift
+  for ((i = 0; i < timeout; i++)); do
+    if "$@" >/dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+# VLC's first playback shows player tips with Next and a Close control.
+vlc_tips_or_frame() { { ui_dump && { ui has "Close" || ui has "Video player tips" || ui has "Got it"; }; } || frame_index; }
+
+dismiss_vlc_first_run() {
+  local i
+  wait_for 30 "VLC shows the clip or its first-run tips" vlc_tips_or_frame
+  for i in 1 2 3 4 5 6; do
+    ui_dump || continue
+    if ui has "Got it"; then
+      # Android's own "Viewing full screen" note, in case the setting below did not stop it.
+      tap "Got it"
+    elif ui has "Close"; then
+      tap "Close"
+    elif ui has "Next"; then
+      tap "Next"
+    else
+      break
+    fi
+    log "VLC: dismissed a first-run screen (step $i)"
+  done
+  if ! wait_until 20 frame_index; then
+    ui_dump || true
+    cp -- "$UI_XML" "$OUT/vlc-first-run-ui.xml" 2>/dev/null || true
+    die "VLC first-run screen not recognised (see .build/e2e/vlc-first-run-ui.xml)"
+  fi
+}
+
+# subtitle_pixels: the most near-white pixels in the video's lower third over 8 frames, about a
+# second apart, since VLC's controls fade out meanwhile. An observation, never a failure.
+subtitle_pixels() {
+  local best=0 n i
+  for ((i = 0; i < 8; i++)); do
+    adb exec-out screencap >"$RAW" || continue
+    n="$(python3 -I "$ROOT/dev/e2e-clip.py" subtitle "$RAW")"
+    ((n > best)) && best=$n
+    sleep 1
+  done
+  printf '%s\n' "$best"
+}
+
+open_clip() {
+  tap "$CLIP"
+  wait_for 120 "VLC opens the clip from a content URI" vlc_playing
+}
+
+vlc_stage() {
+  [ -n "${E2E_VLC_APK:-}" ] || return 0
+  adb install -r "$E2E_VLC_APK" >/dev/null
+  adb shell pm grant "$VLC" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
+  log "VLC: $(adb shell dumpsys package "$VLC" | tr -d '\r' | grep -m1 versionName | tr -d ' ')"
+  # VLC plays full screen; Android would cover it with a one-time "Viewing full screen" note.
+  adb shell settings put secure immersive_mode_confirmations confirmed
+  # Offline mode was left on: turn it off and reconnect.
+  tap "Settings"
+  wait_for 20 "Settings screen" ui_has "Offline mode"
+  tap_switch "Offline mode"
+  adb shell input keyevent KEYCODE_BACK
+  wait_for 90 "reconnected after offline mode" peer_connected
+  wait_for 30 "Clips folder" ui_has "Clips"
+  tap "Clips"
+  wait_for 20 "Clips folder content" ui_has "$CLIP"
+  tap_switch "Colour clip.srt"
+  wait_for 25 "Sync available for the subtitles" ui_enabled "Sync"
+  tap "Sync"
+  wait_for 60 "subtitles on the device" library_has "Colour clip.srt"
+  wait_for 30 "the subtitle Sync has ended" uidt_idle
+
+  # The first open downloads the clip, then opens it; it also meets VLC's first-run tips.
+  open_clip
+  check "tapping a video not on the device downloads it and opens it in VLC through content://$PKG.files"
+  dismiss_vlc_first_run
+  adb shell input keyevent KEYCODE_BACK
+  wait_for 20 "Back returns to Avoska" avoska_on_top
+
+  open_clip
+  wait_until 20 frame_index || die "no colour of the clip on screen"
+  local i0 t0
+  i0=$FRAME
+  t0=$FRAME_FROM
+  transfer_screenshot vlc-playing
+  check "VLC plays the clip (colour $i0)"
+  # Each fast forward jumps several seconds; four of them outrun playback by more than one colour.
+  for _ in 1 2 3 4; do adb shell input keyevent KEYCODE_MEDIA_FAST_FORWARD; done
+  wait_until 8 seeked_past "$i0" "$t0" ||
+    die "VLC did not seek: colour $i0 at $t0, last $FRAME at $FRAME_AT, which playback alone explains"
+  transfer_screenshot vlc-after-seek
+  log "VLC media session: $(adb shell dumpsys media_session | tr -d '\r' | grep -m1 -oE 'position=[0-9]+' || true)"
+  check "VLC seeks forward (colour $i0 to $FRAME in $((FRAME_AT - t0)) s, more than playback covers)"
+  local clipdata extra
+  clipdata="$(subtitle_pixels)"
+  transfer_screenshot vlc-subtitles-clipdata
+  adb shell input keyevent KEYCODE_BACK
+  wait_for 20 "Back returns to Avoska" avoska_on_top
+  check "Back from VLC returns to Avoska"
+
+  adb shell run-as "$PKG" touch files/debug-subtitles-extra
+  open_clip
+  wait_until 20 frame_index || die "no colour of the clip on screen"
+  extra="$(subtitle_pixels)"
+  transfer_screenshot vlc-subtitles-extra
+  adb shell input keyevent KEYCODE_BACK
+  adb shell run-as "$PKG" rm files/debug-subtitles-extra
+  wait_for 20 "Back returns to Avoska" avoska_on_top
+  log "SUBTITLES clip data: $clipdata near-white pixels in the video's lower third ($( ((clipdata >= 200)) && echo shown || echo not shown))"
+  log "SUBTITLES subtitles_location extra: $extra near-white pixels ($( ((extra >= 200)) && echo shown || echo not shown))"
+}
+
 device_main() {
   adb wait-for-device
   until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
@@ -552,18 +825,19 @@ PY
   sleep 5
   status="$(phone GET "/rest/db/status?folder=$FOLDER_ID")"
   json "'globalFiles=%s globalBytes=%s localFiles=%s localBytes=%s needFiles=%s needBytes=%s state=%s' % (d['globalFiles'], d['globalBytes'], d['localFiles'], d['localBytes'], d['needFiles'], d['needBytes'], d['state'])" <<<"$status" | tee -a "$OUT/result.txt" >/dev/null
-  json "d['globalFiles'] == ${#PEER_FILES[@]} and d['localBytes'] == 0 and d['needBytes'] == 0" <<<"$status" | grep True >/dev/null || die "phone db status: $status"
+  json "d['globalFiles'] == $PEER_FILE_COUNT and d['localBytes'] == 0 and d['needBytes'] == 0" <<<"$status" | grep True >/dev/null || die "phone db status: $status"
   local files
   files="$(adb shell run-as "$PKG" find files/folders -type f | tr -d '\r')"
   log "files under files/folders: ${files//$'\n'/, }"
   [[ "$files" =~ ^files/folders/$FOLDER_ID-[0-9a-f]{12}/\.stignore$ ]] || die "unexpected files in the app's folder directory"
-  check "nothing downloaded: phone has ${#PEER_FILES[@]} global files, 0 local bytes, need 0; only .stignore on disk"
+  check "nothing downloaded: phone has $PEER_FILE_COUNT global files, 0 local bytes, need 0; only .stignore on disk"
   completion="$(peer GET "/rest/db/completion?folder=$FOLDER_ID&device=$PHONE_ID")"
   log "peer's view of the phone: $(json "'completion=%s needItems=%s needBytes=%s' % (d['completion'], d['needItems'], d['needBytes'])" <<<"$completion")"
   json "d['completion'] == 100 and d['needBytes'] == 0" <<<"$completion" | grep True >/dev/null || die "peer completion: $completion"
   check "peer sees the phone at 100% with nothing needed"
 
   transfer_cases
+  deselect_cases
 
   # 6. Leaving the screen stops Syncthing; coming back starts it again.
   local before t0
@@ -582,6 +856,7 @@ PY
   wait_for 30 "Syncthing started again" started_since "$before"
   wait_for 60 "reconnected" peer_connected
   check "app visible again: Syncthing restarted and reconnected"
+  network_servers_off
 
   # 7. Offline mode: Syncthing stops and stays stopped.
   wait_for 20 "Files screen" ui_has "Settings"
@@ -613,6 +888,11 @@ PY
     die "the app crashed"
   fi
   check "no crash in logcat"
+  vlc_stage
+  if adb logcat -d -b crash | grep "$PKG" >/dev/null; then
+    adb logcat -d -b crash | tee -a "$OUT/result.txt"
+    die "the app crashed during the VLC stage"
+  fi
   adb shell "${demo[@]}" exit >/dev/null
   log "E2E PASSED"
 }
@@ -636,6 +916,8 @@ if [ "${1:-}" = --device ]; then
     [ "$status" != 0 ] || screenshot=final.png
     save_diagnostic "$screenshot" adb exec-out screencap -p
     save_diagnostic logcat.txt adb logcat -d
+    save_diagnostic activities.txt adb shell dumpsys activity activities
+    save_diagnostic windows.txt adb shell dumpsys window
   }
   trap save_device_diagnostics EXIT
   device_main
@@ -720,6 +1002,13 @@ for entry in "${PEER_FILES[@]}"; do
   mkdir -p "$(dirname "$PEER_DIR/$name")"
   head -c "${entry##*:}" /dev/urandom >"$PEER_DIR/$name"
 done
+PEER_FILE_COUNT=${#PEER_FILES[@]}
+if [ -n "${E2E_VLC_APK:-}" ]; then
+  [ -f "$E2E_VLC_APK" ] || { printf 'E2E_VLC_APK: no file %s\n' "$E2E_VLC_APK" >&2; exit 1; }
+  # A colour-coded clip and its subtitles, generated rather than committed.
+  python3 -I "$ROOT/dev/e2e-clip.py" make "$PEER_DIR/Clips"
+  PEER_FILE_COUNT=$((PEER_FILE_COUNT + 2))
+fi
 cat >"$PEER_HOME/config.xml" <<EOF
 <configuration version="52">
     <gui enabled="true" tls="false">
@@ -750,7 +1039,7 @@ peer PUT "/rest/config/folders/$FOLDER_ID" "{\"id\":\"$FOLDER_ID\",\"label\":\"$
 wait_for 60 "peer scanned its folder" peer_scanned
 log "peer: device $PEER_ID, listening on tcp://$PEER_BEP, folder '$FOLDER_LABEL' with ${#PEER_FILES[@]} files"
 
-export APK GOJNI_RANGE PEER_ID PEER_KEY PEER_GUI PEER_BEP PEER_DIR OUT SCREENSHOTS
+export APK GOJNI_RANGE PEER_ID PEER_KEY PEER_GUI PEER_BEP PEER_DIR OUT SCREENSHOTS PEER_FILE_COUNT
 if [ "$DEVICE_TOOL" = adb ]; then
   bash "$ROOT/dev/e2e-emulator.sh" --device
 else

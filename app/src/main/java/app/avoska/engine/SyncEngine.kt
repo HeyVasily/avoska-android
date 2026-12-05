@@ -19,8 +19,12 @@ interface SyncEngine {
     /** Every file with a local copy in the folder, across subfolders. */
     fun onDevice(folderId: String): Flow<List<Entry>>
 
-    /** Selects or deselects a file, or everything under a folder. */
-    fun setKeep(ref: FileRef, keep: Boolean)
+    /**
+     * Selects or deselects a file, or everything under a folder. Deselecting also removes everything
+     * local at or under [ref]: published copies, catalogue entries and partial downloads. Returns
+     * false when the choice could not be saved; it then holds until the app stops.
+     */
+    fun setKeep(ref: FileRef, keep: Boolean): Boolean
 
     /**
      * Flow 6: downloads this file or folder at once, on any network, without starting anything else
@@ -29,6 +33,12 @@ interface SyncEngine {
      */
     fun downloadNow(ref: FileRef): Boolean
     fun downloadSpaceMissing(ref: FileRef): Long = 0
+
+    /**
+     * Flow 8: the local copy of a file in the catalogue, current or outdated, with the subtitle
+     * files next to it that are on the device too. Null when there is none. Reads the disk.
+     */
+    fun openTarget(ref: FileRef): OpenTarget?
 
     // User-initiated transfer lifecycle.
     fun startSync(): Boolean
@@ -47,11 +57,28 @@ interface SyncEngine {
      */
     fun setAppVisible(visible: Boolean)
 
-    /** Flow 1: adds a device by a validated ID and waits for it to connect. */
-    fun addDevice(deviceId: String)
-    fun acceptFolder(offer: FolderOffer)
+    /**
+     * Checks network options as Syncthing's start would. Null when they are valid, otherwise the
+     * reason, in English, for display under the form.
+     */
+    fun validateNetwork(networkJson: String): String?
+
+    /**
+     * Flow 1: adds a device by a validated ID and waits for it to connect. An [untrusted] device
+     * gets only encrypted data, and folders shared with it take a folder password.
+     */
+    fun addDevice(deviceId: String, untrusted: Boolean = false)
+
+    /** Accepts [offer]; [password] is the folder password, for an untrusted or encrypting device. */
+    fun acceptFolder(offer: FolderOffer, password: String? = null)
+
+    /** Flow 9: replaces the folder password of [folderId] for [deviceId], then marks the device untrusted. */
+    fun setFolderPassword(folderId: String, deviceId: String, password: String)
     fun ignoreFolder(offer: FolderOffer)
 }
+
+/** A file to open in another app; [name] is its indexed name, for the MIME type. */
+data class OpenTarget(val file: java.io.File, val name: String, val subtitles: List<java.io.File> = emptyList())
 
 data class FileRef(val folderId: String, val path: String) {
     val name: String get() = path.substringAfterLast('/')
@@ -90,12 +117,35 @@ data class Entry(
     val isFolder: Boolean get() = kind == FileKind.FOLDER
 }
 
-data class Device(val id: String, val name: String?, val connected: Boolean)
+data class Device(
+    val id: String,
+    val name: String?,
+    val connected: Boolean,
+    /** Folders shared with it take a folder password. */
+    val untrusted: Boolean = false,
+    /** The folder password check, for a device that uses one or has a problem with it. */
+    val password: PasswordCheck? = null,
+)
 
-data class SharedFolder(val id: String, val label: String, val deviceCount: Int)
+data class SharedFolder(
+    val id: String,
+    val label: String,
+    val deviceCount: Int,
+    val deviceIds: List<String> = emptyList(),
+    /** Devices this folder is shared with under a folder password. */
+    val passwordDeviceIds: Set<String> = emptySet(),
+)
 
 /** A folder a connected device wants to share with this phone. */
-data class FolderOffer(val folderId: String, val label: String, val deviceId: String)
+data class FolderOffer(
+    val folderId: String,
+    val label: String,
+    val deviceId: String,
+    /** The device holds this folder encrypted: accepting it needs the folder password. */
+    val remoteEncrypted: Boolean = false,
+    /** The device would hold this phone's copy encrypted: it treats the phone as untrusted. */
+    val receiveEncrypted: Boolean = false,
+)
 
 sealed interface Connection {
     data object Connecting : Connection
@@ -145,6 +195,10 @@ data class EngineStatus(
     val spaceRequired: Long = pendingBytes,
     val hasPendingFiles: Boolean = pendingBytes > 0,
     val networkBlock: SyncNetworkBlock? = null,
+    /** A deselected copy could not be deleted; it is retried at the next start. */
+    val removalFailed: Boolean = false,
+    /** Saved network servers wait for the running transfer to end before Syncthing restarts with them. */
+    val networkPending: Boolean = false,
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
 }

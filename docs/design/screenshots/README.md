@@ -10,14 +10,19 @@ Screenshots of the demo app on the emulator, one per screen and state, in the li
 | File menu, file on device and outdated | `files-menu-light.png` | `files-menu-dark.png` | `files-states.html` |
 | Remove confirmation | `files-remove-light.png` | `files-remove-dark.png` | `files-states.html` |
 | Offline mode | `files-offline-light.png` | `files-offline-dark.png` | `files-states.html` |
+| No player for a video | `files-no-player-light.png` | `files-no-player-dark.png` | none |
 | Settings | `settings-light.png` | `settings-dark.png` | `settings.html` |
 | Sync network | `sync-network-light.png` | `sync-network-dark.png` | `settings.html` |
+| Discovery and relays | `network-servers-light.png` | `network-servers-dark.png` | none |
+| Discovery and relays, your servers with a problem | `network-servers-custom-light.png` | `network-servers-custom-dark.png` | none |
+| Folder password, accepting an offer | `folder-password-light.png` | `folder-password-dark.png` | none |
+| Folder password, wrong password | `folder-password-wrong-light.png` | `folder-password-wrong-dark.png` | none |
 | My device ID | `device-id-light.png` | `device-id-dark.png` | `settings.html` |
 | Add a device, first launch | `add-device-light.png` | `add-device-dark.png` | `first-launch.html` |
 | Waiting for the device | `pairing-waiting-light.png` | `pairing-waiting-dark.png` | `first-launch.html` |
 | Folder offer | `folder-offer-light.png` | `folder-offer-dark.png` | `first-launch.html` |
 
-The system notification in `first-launch.html` is not built yet.
+The system notification in `first-launch.html` is not built yet. Screens without a mockup follow [ui.md](../ui.md#other-screens).
 
 ## Real engine
 
@@ -48,4 +53,5 @@ Run `bash dev/screenshots.sh` (or `bash dev/screenshots.sh <scene>...` for some 
 - Connect a folder has a back arrow, which the mockup does not draw, so the step can be left without adding another device.
 - The QR code is real (generated with `io.nayuki:qrcodegen`), and the device ID is shown in two lines of four groups so it fits a phone screen.
 - Fonts and spacing follow Android's Roboto and the Material 3 components, so text sits a few pixels differently than in the browser mockups.
-- The emulator screen is 1080 x 1920, shorter than the 390 x 844 mockup frame, so Settings is cut off below "Show my device ID" and scrolls.
+- The emulator screen is 1080 x 1920, shorter than the 390 x 844 mockup frame, so Settings is cut off and scrolls.
+- Add a device has the Untrusted device switch, and Settings the Discovery and relays row, which the mockups do not draw.

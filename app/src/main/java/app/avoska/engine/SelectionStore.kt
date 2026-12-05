@@ -17,6 +17,7 @@ import java.io.File
 /**
  * What the user chose to keep on the device, per folder. A path gets the choice of its
  * nearest rule, itself or an ancestor. Newly selected roots wait for a user-started transfer.
+ * Deselected roots whose local data is still being removed are journalled in the same file.
  */
 class SelectionStore(private val file: File) {
     data class FolderSelection(val rules: Map<String, Boolean>, val manualRoots: Set<String>)
@@ -24,9 +25,17 @@ class SelectionStore(private val file: File) {
     private data class Selection(
         val rules: Map<String, Map<String, Boolean>> = emptyMap(),
         val manual: Map<String, Set<String>> = emptyMap(),
+        val removing: Map<String, Set<String>> = emptyMap(),
     )
 
     private val lock = Any()
+
+    /**
+     * Whether the selection was read from an intact file. Without one, "not kept" says nothing
+     * about the user's choice, so nothing may be deleted for that reason alone.
+     */
+    var intact: Boolean = false
+        private set
     private var current = load()
     private val mutableRules = MutableStateFlow(current.rules)
     private val mutableManual = MutableStateFlow(current.manual)
@@ -39,16 +48,45 @@ class SelectionStore(private val file: File) {
     }
 
     fun set(folderId: String, path: String, keep: Boolean) = synchronized(lock) {
+        val next = withRule(folderId, path, keep)
+        if (next != current) update(next)
+    }
+
+    /**
+     * Deselects [path] and journals the removal of its local data, in one durable write. Returns
+     * false, with nothing changed, when the write fails.
+     */
+    fun beginRemoval(folderId: String, path: String): Boolean = synchronized(lock) {
+        val next = withRule(folderId, path, keep = false)
+        val roots = next.removing[folderId].orEmpty().filterNot { it.isAtOrUnder(path) }.toSet() + path
+        runCatching { update(next.copy(removing = next.removing + (folderId to roots)), strict = true) }.isSuccess
+    }
+
+    /** Clears a finished removal. If the write fails, the next start repeats the removal. */
+    fun endRemoval(folderId: String, path: String) = synchronized(lock) {
+        val roots = current.removing[folderId].orEmpty()
+        if (path in roots) {
+            val rest = roots - path
+            update(current.copy(removing = if (rest.isEmpty()) current.removing - folderId else current.removing + (folderId to rest)))
+        }
+    }
+
+    /** Journalled removals that have not finished, per folder. */
+    fun removals(): Map<String, Set<String>> = synchronized(lock) { current.removing }
+
+    /** Whether the last change reached disk. */
+    val saved: Boolean get() = synchronized(lock) { !needsSave }
+
+    private fun withRule(folderId: String, path: String, keep: Boolean): Selection {
         val folder = current.rules[folderId].orEmpty()
         val outside = folder.filterKeys { !it.isAtOrUnder(path) }
         val next = if (path.isNotEmpty() && isKept(outside, path.parentPath()) == keep) outside else outside + (path to keep)
-        if (next != folder) {
-            val roots = current.manual[folderId].orEmpty().filterNot { it.isAtOrUnder(path) }.toSet()
-            update(Selection(
-                rules = if (next.isEmpty()) current.rules - folderId else current.rules + (folderId to next),
-                manual = replaceRoots(folderId, if (keep) roots + path else roots),
-            ))
-        }
+        if (next == folder) return current
+        val roots = current.manual[folderId].orEmpty().filterNot { it.isAtOrUnder(path) }.toSet()
+        return current.copy(
+            rules = if (next.isEmpty()) current.rules - folderId else current.rules + (folderId to next),
+            manual = replaceRoots(folderId, if (keep) roots + path else roots),
+        )
     }
 
     fun markSynced(folderId: String, roots: Set<String>) = synchronized(lock) {
@@ -70,7 +108,7 @@ class SelectionStore(private val file: File) {
 
     fun removeFolder(folderId: String) = synchronized(lock) {
         if (folderId in current.rules || folderId in current.manual) {
-            update(Selection(current.rules - folderId, current.manual - folderId))
+            update(current.copy(rules = current.rules - folderId, manual = current.manual - folderId))
         }
     }
 
@@ -81,18 +119,19 @@ class SelectionStore(private val file: File) {
         if (!file.exists()) return Selection()
         val root = Json.parseToJsonElement(file.readText()).jsonObject
         val version = (root["version"] as? JsonPrimitive)?.intOrNull
-        require(version == 1 || version == 2)
+        // Only the current format: nothing older was ever released.
+        require(version == 3)
         val rules = root["folders"]?.jsonObject.orEmpty().mapValues { (_, rules) ->
             rules.jsonObject.mapNotNull { (path, keep) -> (keep as? JsonPrimitive)?.booleanOrNull?.let { path to it } }.toMap()
         }
-        val manual = if (version == 1) {
-            rules.mapValues { (_, folder) -> folder.filterValues { it }.keys }
-        } else {
-            root["manual"]?.jsonObject.orEmpty().mapValues { (_, paths) ->
-                (paths as JsonArray).map { (it as JsonPrimitive).content }.toSet()
-            }
+        val manual = root["manual"]?.jsonObject.orEmpty().mapValues { (_, paths) ->
+            (paths as JsonArray).map { (it as JsonPrimitive).content }.toSet()
         }
-        Selection(rules, manual.filterValues { it.isNotEmpty() })
+        val removing = root["removing"]?.jsonObject.orEmpty().mapValues { (_, paths) ->
+            (paths as JsonArray).map { (it as JsonPrimitive).content }.toSet()
+        }
+        Selection(rules, manual.filterValues { it.isNotEmpty() }, removing.filterValues { it.isNotEmpty() })
+            .also { intact = true }
     }.getOrDefault(Selection())
 
     private var needsSave = false
@@ -100,9 +139,10 @@ class SelectionStore(private val file: File) {
     /** UI choices survive in memory if a write fails. A journaled move has to persist its rule. */
     private fun update(next: Selection, strict: Boolean = false) {
         val json = buildJsonObject {
-            put("version", 2)
+            put("version", 3)
             put("folders", JsonObject(next.rules.mapValues { (_, rules) -> JsonObject(rules.mapValues { JsonPrimitive(it.value) }) }))
             put("manual", JsonObject(next.manual.mapValues { (_, roots) -> JsonArray(roots.sorted().map(::JsonPrimitive)) }))
+            put("removing", JsonObject(next.removing.mapValues { (_, roots) -> JsonArray(roots.sorted().map(::JsonPrimitive)) }))
         }
         val result = runCatching { writeAtomicJson(file, json) }
         if (strict) result.getOrThrow()

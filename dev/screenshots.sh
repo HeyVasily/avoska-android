@@ -7,8 +7,9 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # Keep in sync with DebugHooks.scenes.
-all_scenes=(files files-on-device files-syncing files-menu files-remove files-offline
-  settings sync-network device-id add-device pairing-waiting folder-offer)
+all_scenes=(files files-on-device files-syncing files-menu files-remove files-offline files-no-player
+  settings sync-network network-servers network-servers-custom device-id add-device pairing-waiting folder-offer
+  folder-password folder-password-wrong)
 
 # Runs on the leased emulator: android-broker sets ANDROID_SERIAL and ADB_SERVER_SOCKET.
 capture() {

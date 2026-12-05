@@ -37,6 +37,14 @@ Tapping a row opens the file, or downloads and then opens it if it is not on the
 
 Settings, adding a device, the folder offer and the notification are as drawn in the mockups. Devices and folders are managed in Settings.
 
+Screens without a mockup follow the Sync network screen:
+
+- Discovery and relays: an intro line, three radio rows (Public servers, Off, Your servers) with a hint each. Your servers shows three multi-line fields (Discovery servers, Relays, STUN servers) with "One per line, up to 8" or the problem under each. Save is a filled button, enabled when something changed; a waiting change says so under it.
+- Folder password: a line naming the device and folder, a hint, a password field with Show or Hide at its end, the check result under it in the status colours, and a filled Save, or Accept when it accepts an offer.
+- Add a device has an Untrusted device switch with a hint under the device ID field.
+- Files shows a password problem as a banner like the offer banner, with a Fix action.
+- No player for a video: a dialog with Get VLC, and the address with Copy when no app opens it.
+
 ## Rejected layouts
 
 Bottom navigation tabs, a selection mode on long-press, a floating Sync button, a sync card at the top, a home dashboard, a separate sync screen.

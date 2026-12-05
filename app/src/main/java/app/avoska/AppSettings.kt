@@ -1,6 +1,8 @@
 package app.avoska
 
 import android.util.Log
+import app.avoska.engine.NetworkMode
+import app.avoska.engine.NetworkServers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,7 +16,21 @@ data class Preferences(
     val syncNetwork: SyncNetwork = SyncNetwork.WIFI,
     val offlineMode: Boolean = false,
     val notificationPermissionAsked: Boolean = false,
-)
+    val networkServers: NetworkServers = NetworkServers(),
+    /**
+     * The saved network servers could not be read. Syncthing then does not start, with a visible
+     * failure, rather than fall back to the public servers; saving a choice clears it.
+     */
+    val networkUnreadable: Boolean = false,
+) {
+    /** The bridge's network options; unreadable settings give options the bridge refuses. */
+    fun networkJson(): String = if (networkUnreadable) UNREADABLE_NETWORK else networkServers.toJson()
+
+    companion object {
+        /** An option name the bridge rejects, so a start fails instead of using any servers. */
+        const val UNREADABLE_NETWORK = "{\"unreadableNetworkSettings\":[]}"
+    }
+}
 
 /**
  * User preferences that outlive the engine: the sync job reads them without starting Syncthing.
@@ -28,6 +44,8 @@ class AppSettings(private val file: File? = null) {
 
     fun setSyncNetwork(network: SyncNetwork) = save(mutable.updateAndGet { it.copy(syncNetwork = network) })
     fun setOfflineMode(enabled: Boolean) = save(mutable.updateAndGet { it.copy(offlineMode = enabled) })
+    fun setNetworkServers(servers: NetworkServers) =
+        save(mutable.updateAndGet { it.copy(networkServers = servers, networkUnreadable = false) })
     fun markNotificationPermissionAsked() = save(mutable.updateAndGet { it.copy(notificationPermissionAsked = true) })
 
     /** Written synchronously: a few bytes, and a setting must not be lost if the process dies next. */
@@ -42,7 +60,14 @@ class AppSettings(private val file: File? = null) {
                     setProperty(KEY_NETWORK, p.syncNetwork.name)
                     setProperty(KEY_OFFLINE, p.offlineMode.toString())
                     setProperty(KEY_NOTIFICATION, p.notificationPermissionAsked.toString())
+                    // Unreadable settings stay unreadable until the user chooses again.
+                    setProperty(KEY_NETWORK_MODE, if (p.networkUnreadable) UNREADABLE else p.networkServers.mode.name)
+                    setProperty(KEY_DISCOVERY, p.networkServers.discovery.joinToString("\n"))
+                    setProperty(KEY_RELAYS, p.networkServers.relays.joinToString("\n"))
+                    setProperty(KEY_STUN, p.networkServers.stun.joinToString("\n"))
                 }.store(out, null)
+                // On disk before the rename, so a power loss cannot leave an empty or partial file.
+                out.fd.sync()
             }
             if (!tmp.renameTo(target)) Log.w(TAG, "settings: could not replace ${target.name}")
         } catch (e: Exception) {
@@ -55,17 +80,37 @@ class AppSettings(private val file: File? = null) {
         const val KEY_NETWORK = "syncNetwork"
         const val KEY_OFFLINE = "offlineMode"
         const val KEY_NOTIFICATION = "notificationPermissionAsked"
+        const val KEY_NETWORK_MODE = "networkServers"
+        const val KEY_DISCOVERY = "discoveryServers"
+        const val KEY_RELAYS = "relayServers"
+        const val KEY_STUN = "stunServers"
+
+        const val UNREADABLE = "UNREADABLE"
 
         fun load(file: File): Preferences? = runCatching {
             if (!file.exists()) return null
             val props = Properties().apply { file.inputStream().use(::load) }
             val defaults = Preferences()
+            // Every save writes the key, so a file without it or with an unknown value is unreadable
+            // (for example truncated): nothing says which servers the user chose.
+            val mode = props.getProperty(KEY_NETWORK_MODE)
+            val knownMode = mode?.let { name -> NetworkMode.entries.firstOrNull { it.name == name } }
             Preferences(
                 syncNetwork = props.getProperty(KEY_NETWORK)
                     ?.let { name -> SyncNetwork.entries.firstOrNull { it.name == name } } ?: defaults.syncNetwork,
                 offlineMode = props.getProperty(KEY_OFFLINE)?.toBooleanStrictOrNull() ?: defaults.offlineMode,
                 notificationPermissionAsked = props.getProperty(KEY_NOTIFICATION)?.toBooleanStrictOrNull() ?: false,
+                networkUnreadable = knownMode == null,
+                networkServers = NetworkServers(
+                    mode = knownMode ?: NetworkMode.OFF,
+                    discovery = NetworkServers.lines(props.getProperty(KEY_DISCOVERY).orEmpty()),
+                    relays = NetworkServers.lines(props.getProperty(KEY_RELAYS).orEmpty()),
+                    stun = NetworkServers.lines(props.getProperty(KEY_STUN).orEmpty()),
+                ),
             )
-        }.getOrNull()
+        }.getOrElse {
+            // The file is there but cannot be read: nothing says which servers the user chose.
+            Preferences(networkUnreadable = true, networkServers = NetworkServers(NetworkMode.OFF))
+        }
     }
 }
