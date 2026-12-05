@@ -23,14 +23,14 @@ touches:
 The emulator end-to-end test is race-free by construction: it waits on exact app state, holds in-flight steps with a gate, confirms every command, and uses time only as an upper bound. A lint enforces these patterns, and repeated runs are all green.
 
 ## Steps
-- [ ] Guard rails in the test harness:
+- [x] Guard rails in the test harness:
   - a `repeat` input on the Emulator workflow;
   - one streamed host logcat with a cursor;
   - wall-clock waits that record their headroom;
   - observers that report "unknown" separately from "false";
   - device setup with read-back;
   - `dev/lint-e2e.sh` with a shrinking baseline, run by `dev/check.sh`.
-- [ ] Emulator boot diagnostics:
+- [x] Emulator boot diagnostics:
   - a job whose emulator does not boot uploads its boot log, the emulator's own log and the runner's KVM and disk state;
   - it is retried once, visibly;
   - every such failure gets its cause found.
@@ -44,13 +44,15 @@ The emulator end-to-end test is race-free by construction: it waits on exact app
   - keep only physical contracts in the end-to-end test;
   - drop checks that other regularly run tests cover (size strings, Discovery and relays Off, rename details);
   - run VLC, the newest from F-Droid, as its own job.
-- [ ] Schedule: run the full end-to-end job twice a day when master has changed since the last scheduled run.
+- [x] Schedule: run the full end-to-end job twice a day when master has changed since the last scheduled run.
 - [ ] Stress lanes (slow emulator, random harness delay, scaled timeouts), and the flake policy in `docs/ci.md` and `docs/verification.md`.
 
 ## Done
 - The design is the race classes found in `dev/e2e-emulator.sh` and the mechanisms that rule each one out.
 - Three races seen on master runs are fixed by synchronising on conditions: the block reuse log line, VLC's first start, and the job timeout command.
-- Branch `e2e-guard-rails` holds the guard rails, boot diagnostics and schedule: wall-clock waits with `waits.jsonl`, tri-state observers, the logcat stream with marks, device setup with read-back, `dev/lint-e2e.sh` (baseline 48 violations on the master script, 9 on the branch), `dev/emulator-attempts.sh`, the `repeat` input and the twice-daily schedule. `docs/ci.md` and `docs/verification.md` describe them.
+- Branch `e2e-guard-rails` holds the guard rails, boot diagnostics and schedule: wall-clock waits with `waits.jsonl`, tri-state observers, the logcat stream with marks, device setup with read-back, `dev/lint-e2e.sh` (48 violations on the master script, 9 accepted on the branch, all one-shot negatives), `dev/emulator-attempts.sh`, the `repeat` input and the twice-daily schedule. `docs/ci.md` and `docs/verification.md` describe them.
+- Proof on 05aeab3: Emulator run https://github.com/HeyVasily/avoska-android/actions/runs/47569055374 with `repeat=10`, all 10 end-to-end jobs and both instrumented jobs green, no boot retry. 2010 waits, none timed out; two waits use about half of their timeout: the resumed and the background 64 MiB downloads over the 1 MiB/s peer throttle.
+- `hide_error_dialogs` reads back 1 on the API 36 image, yet a System UI "isn't responding" dialog still takes focus after boot; `focused_window` and `ui_dump` answer it with Wait.
 
 ## Next
-Prove the branch with `repeat=10` on one head, fixing the root cause of every red run. Then the state probe.
+The 9 baseline entries are one-shot negatives (`refute`): the state probe and gates replace them. The download waits that use half of their timeout depend on the peer throttle; gates remove that dependence. The scheduled run's change check runs first on `master` after merge. Then the state probe.
