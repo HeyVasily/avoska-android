@@ -3,7 +3,8 @@
 #
 # Usage: bash dev/lint-e2e.sh [--self-test | --write-baseline]
 #   (no option)       checks dev/e2e-emulator.sh against dev/lint-e2e-baseline.txt
-#   --self-test       every dev/testdata/lint-e2e/bad/<rule>.e2e breaks <rule>, every good/*.e2e passes
+#   --self-test       every dev/testdata/lint-e2e/bad/<rule>[--case].e2e breaks <rule>, every
+#                     good/*.e2e passes
 #   --write-baseline  rewrites the baseline from the current violations
 #
 # Functions are tagged on their definition line or the comment line above it:
@@ -18,7 +19,8 @@
 #   observer-call   call an observer only as the predicate of wait_for or wait_until, or inside
 #                   another observer; a one-shot `refute` at a barrier counts as a call
 #   observer-not    negate an observer with `not`, so unknown stays unknown
-#   untagged-wait   tag every wait predicate as an observer
+#   untagged-wait   tag every predicate of wait_for, wait_until and refute as an observer, also
+#                   after `not`
 #
 # The baseline lists accepted violations as "rule<TAB>line". It may only shrink: a violation
 # missing from it fails, and so does an entry that no longer occurs.
@@ -143,13 +145,22 @@ def check(path):
             if re.search(CMD_START + re.escape(name) + r"(?=\s|$|;|\))", body) or re.search(
                     REFUTE + re.escape(name) + r"\b", body):
                 add("observer-call")
-        for m in re.finditer(r"\b(" + "|".join(WAITS) + r")\s+(\S+)\s+", code):
+        def predicate(rest):
+            """The observer a wait or refute asks, looking through `not`."""
+            words = re.match(r"([A-Za-z_]\w*)(?:\s+([A-Za-z_]\w*))?", rest)
+            if not words:
+                return None
+            return words.group(2) or "" if words.group(1) == "not" else words.group(1)
+
+        preds = []
+        for m in re.finditer(r"\b(?:" + "|".join(WAITS) + r")\s+\S+\s+", code):
             rest = code[m.end():]
-            if m.group(1) == "wait_for":
-                q = re.match(r"\"(?:[^\"\\]|\\.)*\"\s+|'[^']*'\s+|\S+\s+", rest)
-                rest = rest[q.end():] if q else ""
-            pred = re.match(r"[A-Za-z_]\w*", rest)
-            if pred and pred.group(0) not in observers and pred.group(0) != "not" and not tagged("wait"):
+            q = re.match(r"\"(?:[^\"\\]|\\.)*\"\s+|'[^']*'\s+|\S+\s+", rest)
+            preds.append(predicate(rest[q.end():] if q else ""))
+        for m in re.finditer(REFUTE, code):
+            preds.append(predicate(code[m.end():]))
+        for pred in preds:
+            if pred is not None and pred not in observers and not tagged("wait"):
                 add("untagged-wait")
     return found
 
@@ -169,7 +180,7 @@ if mode == "--self-test":
             path = os.path.join(FIXTURES, kind, f)
             rules = {r for r, _, _ in check(path)}
             if kind == "bad":
-                rule = os.path.splitext(f)[0]
+                rule = os.path.splitext(f)[0].split("--")[0]
                 if rule not in RULES:
                     print(f"{path}: not named after a rule"); status = 1
                 elif rule not in rules:

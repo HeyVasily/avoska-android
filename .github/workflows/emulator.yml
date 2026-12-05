@@ -170,7 +170,7 @@ jobs:
       runs: ${{ steps.plan.outputs.runs }}
     steps:
       # On demand: `repeat` runs. Weekly: one. Twice a day: one when master has changed since the
-      # last scheduled run, none otherwise.
+      # last completed scheduled run that was not cancelled, none otherwise.
       - name: Choose the runs
         id: plan
         env:
@@ -190,9 +190,9 @@ jobs:
             runs=$REPEAT
           elif [ "$SCHEDULE" = '17 5,17 * * *' ]; then
             last="$(gh api "repos/$REPO/actions/workflows/emulator.yml/runs?event=schedule&branch=master&per_page=20" \
-              --jq "[.workflow_runs[] | select(.id != $RUN_ID)][0].head_sha // \"\"")"
+              --jq "[.workflow_runs[] | select(.id != $RUN_ID and .status == \"completed\" and .conclusion != \"cancelled\")][0].head_sha // \"\"")"
             if [ "$last" = "$SHA" ]; then
-              echo "master is at $SHA, as at the last scheduled run: no end-to-end run"
+              echo "master is at $SHA, as at the last completed scheduled run: no end-to-end run"
               runs=0
             else
               echo "master is at $SHA; the last scheduled run was at ${last:-no commit}"

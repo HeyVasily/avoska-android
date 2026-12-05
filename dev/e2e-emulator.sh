@@ -40,7 +40,10 @@ PEER_FILES=(
   "Series/Episode 02.mkv:16000000"
 )
 
-log() { printf '%s\n' "$*" | tee -a "$OUT/result.txt"; }
+# Messages go to result.txt and to the job log (fd 3), also from observers whose output a wait
+# redirects.
+exec 3>&1
+log() { printf '%s\n' "$*" | tee -a "$OUT/result.txt" >&3; }
 check() { log "CHECK ok: $*"; }
 die() {
   log "CHECK FAILED: $*"
@@ -130,10 +133,15 @@ PY
 }
 
 peer() { # peer <method> <path> [json body]
-  local args=(-fsS -X "$1" -H "X-API-Key: $PEER_KEY")
+  local args=(-fsS --max-time 30 -X "$1" -H "X-API-Key: $PEER_KEY")
   [ $# -lt 3 ] || args+=(-H 'Content-Type: application/json' -d "$3")
   curl "${args[@]}" "http://$PEER_GUI$2"
 }
+
+# adb: every call has a wall-clock timeout (ADB_TIMEOUT seconds, default 60), so a stalled device
+# cannot hang an observation; a timed-out call fails like any other adb failure, and an observer
+# reads that as unknown.
+adb() { timeout --foreground -k 5 "${ADB_TIMEOUT:-60}" adb "$@"; }
 
 json() { python3 -I -c "import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1], {'d': d}))" "$1"; }
 # json_holds <expression> <json>: 0 if the expression holds for the JSON, 1 if not, 2 if the JSON
@@ -265,7 +273,12 @@ located() { #@observer
   ui_dump || return
   XY="$(ui "$1" "${2:-}")"
 }
-field_is() { ui_dump || return; [ "$(ui field-text)" = "$1" ]; } #@observer
+field_is() { #@observer
+  local text
+  ui_dump || return
+  text="$(ui field-text)" || return
+  [ "$text" = "$1" ]
+}
 field_focused() { ui_dump || return; ui field-focused; } #@observer
 
 # type_device_id <id>: types the ID without dashes (the app accepts that) in short chunks and
@@ -355,7 +368,8 @@ LOGCAT_PID=
 MARK_N=0
 start_logcat_stream() {
   adb logcat -c
-  adb logcat -b main,system,crash -D -v epoch >"$LOGCAT" 2>"$OUT/logcat-stream-error.txt" &
+  # The stream runs for the whole phase, so it bypasses the adb wrapper's timeout.
+  command adb logcat -b main,system,crash -D -v epoch >"$LOGCAT" 2>"$OUT/logcat-stream-error.txt" &
   LOGCAT_PID=$!
   log_mark "stream started" >/dev/null
 }
@@ -404,9 +418,14 @@ engine_since() { log_since "$1" " [IWEF] AvoskaEngine *: $2"; } #@observer
 
 # app_crashes: crash-buffer lines of this app in the stream, up to now.
 app_crashes() {
+  [ -r "$LOGCAT" ] || return 2
   awk -v pkg="$PKG" '/^--------- (beginning of|switch to) /{crash = ($NF == "crash"); next} crash && index($0, pkg)' "$LOGCAT"
 }
-app_crashed() { [ -n "$(app_crashes)" ]; } #@observer
+app_crashed() { #@observer
+  local out
+  out="$(app_crashes)" || return 2
+  [ -n "$out" ]
+}
 
 # mark_trigger <what>: logs a marker on the device just before a trigger, for stop_within.
 mark_trigger() { adb shell log -t AvoskaE2E "'trigger ${1//[!A-Za-z0-9 ]/}'"; }
@@ -511,7 +530,10 @@ running_notification_matches() { #@observer
 }
 
 # The shade: expand and collapse are confirmed by the focused window.
-shade_open() { [[ "$(focused_window)" == *NotificationShade* ]]; } #@observer
+shade_open() { #@observer
+  focused_window || return
+  [[ "$FOCUS" == *NotificationShade* ]]
+}
 open_shade() {
   adb shell cmd statusbar expand-notifications
   wait_for 15 "the notification shade is open" shade_open
@@ -636,6 +658,7 @@ transfer_cases() {
   peer POST "/rest/db/scan?folder=$FOLDER_ID" >/dev/null
   wait_for 45 "renamed file is moved locally" matches_peer_file "Updated notes.pdf"
   refute "old published path remains after rename" library_has 'Notes.pdf'
+  log_mark "after the rename" >/dev/null
   refute "rename triggered a content download" engine_since "$before" 'Download published'
   wait_for 10 "the selection follows the rename" \
     device_json_holds files/selection.json "d['folders']['$FOLDER_ID'].get('Updated notes.pdf', False)"
@@ -716,6 +739,7 @@ network_servers_off() {
     "not d['globalAnnounceEnabled'] and not d['relaysEnabled'] and d['stunServers'] in ([], [''])"
   wait_for 60 "reconnected at the static address" peer_connected
   local starts
+  log_mark "after the reconnect" >/dev/null
   starts="$(tail -c "+$((before + 1))" "$LOGCAT" | grep -c ' AvoskaEngine *: Syncthing started')" || true
   [ "$starts" -eq 1 ] || die "Syncthing restarted $starts times for one change"
   adb shell input keyevent KEYCODE_BACK
@@ -801,23 +825,24 @@ top_activity() { #@observer
   dump="$(adb shell dumpsys activity activities | tr -d '\r')" || return 2
   grep -m1 -E 'topResumedActivity|mResumedActivity' <<<"$dump" || return 2
 }
-# focused_window: the focused window. A system "isn't responding" dialog in focus is answered with
-# Wait (in ui_dump) and the answer is unknown; the same dialog for this app fails the run.
+# focused_window: FOCUS is the focused window. It runs in this shell, not in $(...), so its die
+# ends the run. A system "isn't responding" dialog in focus is answered with Wait (in ui_dump) and
+# the answer is unknown; the same dialog for this app fails the run.
+FOCUS=
 focused_window() { #@observer
-  local dump focus
-  dump="$(adb shell dumpsys window | tr -d '\r')" || return 2
-  focus="$(grep -m1 'mCurrentFocus=' <<<"$dump")" || return 2
-  if [[ "$focus" == *"Application Not Responding: "* ]]; then
-    [[ "$focus" != *"Application Not Responding: $PKG"* ]] || die "the app is not responding (ANR dialog)"
+  local dump
+  FOCUS=
+  dump="$(adb shell dumpsys window)" || return 2
+  FOCUS="$(grep -m1 'mCurrentFocus=' <<<"${dump//$'\r'/}")" || return 2
+  if [[ "$FOCUS" == *"Application Not Responding: "* ]]; then
+    [[ "$FOCUS" != *"Application Not Responding: $PKG"* ]] || die "the app is not responding (ANR dialog)"
     ui_dump
     return 2
   fi
-  printf '%s\n' "$focus"
 }
 avoska_on_top() { #@observer
-  local w
-  w="$(focused_window)" || return
-  [[ "$w" == *" $PKG/"* ]]
+  focused_window || return
+  [[ "$FOCUS" == *" $PKG/"* ]]
 }
 
 # vlc_playing: VLC is on top with the clip's content URI. If another app also plays video, the
@@ -929,7 +954,7 @@ open_clip() {
 
 vlc_stage() {
   [ -n "${E2E_VLC_APK:-}" ] || return 0
-  adb install -r "$E2E_VLC_APK" >/dev/null
+  ADB_TIMEOUT=300 adb install -r "$E2E_VLC_APK" >/dev/null
   adb shell pm grant "$VLC" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
   local package version
   package="$(adb shell dumpsys package "$VLC" | tr -d '\r')"
@@ -1088,7 +1113,7 @@ device_main() {
   log "device: $(adb shell getprop ro.build.fingerprint | tr -d '\r')"
   log "device: ABI $(adb shell getprop ro.product.cpu.abi | tr -d '\r'), PAGE_SIZE $(adb shell getconf PAGE_SIZE | tr -d '\r'), kernel $(adb shell uname -r | tr -d '\r')"
   adb uninstall "$PKG" >/dev/null 2>&1 || true
-  adb install -t "$APK" >/dev/null
+  ADB_TIMEOUT=300 adb install -t "$APK" >/dev/null
   check "debug APK installed"
   adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS
   local demo=(am broadcast -a com.android.systemui.demo -e command)
