@@ -200,17 +200,23 @@ class FilesViewModel(
         pendingOpen?.cancel()
         pendingOpen = viewModelScope.launch {
             if (!onDevice) {
-                // Ends when the file is on the device, or when a run that fetched it no longer does
-                // (stopped). The first states can predate the request, before the engine selected
-                // and queued the file, so "not fetching" counts only after fetching was seen.
+                // Ends when the file is on the device, when a run that fetched it no longer does, or
+                // when the transfer this request started is over (stopped, failed, or it never
+                // queued the file). An automatic update is not that transfer. The first states can predate the request, so "not fetching" and
+                // "no transfer" count only after fetching or the transfer was seen.
+                val state = engine.entries(folderId, entry.ref.parent).map { list -> list.firstOrNull { it.ref == entry.ref }?.state }
                 var fetching = false
-                val final = engine.entries(folderId, entry.ref.parent)
-                    .map { list -> list.firstOrNull { it.ref == entry.ref }?.state }
-                    .first { state ->
-                        if (state is EntryState.Downloading || state == EntryState.Waiting(queued = true)) fetching = true
-                        state == null || state == EntryState.OnDevice || (fetching && state !is EntryState.Downloading && state != EntryState.Waiting(queued = true))
-                    }
-                if (final != EntryState.OnDevice) return@launch
+                var transfer = false
+                val final = combine(state, engine.status.map { it.sync != null && it.sync.kind != SyncKind.UPDATE }, ::Pair).first { (s, active) ->
+                    if (s is EntryState.Downloading || s == EntryState.Waiting(queued = true)) fetching = true
+                    if (active) transfer = true
+                    s == null || s == EntryState.OnDevice || (transfer && !active) ||
+                        (fetching && s !is EntryState.Downloading && s != EntryState.Waiting(queued = true))
+                }.first
+                // The two flows arrive independently: a transfer that just ended may be seen before
+                // the file it published. The engine marks the file before it ends the transfer, so a
+                // fresh read shows it.
+                if (final != EntryState.OnDevice && state.first() != EntryState.OnDevice) return@launch
             }
             // The lookup reads the catalogue and the disk; leaving the screen cancels it like the wait.
             val target = withContext(Dispatchers.IO) { engine.openTarget(entry.ref) }
@@ -245,6 +251,8 @@ class FilesViewModel(
     fun cancelPendingOpen() {
         pendingOpen?.cancel()
         pendingOpen = null
+        // A file found just before the user left is not opened on return.
+        openConsumed()
     }
 
     fun showMenu(ref: FileRef) = local.update { it.copy(menu = ref) }

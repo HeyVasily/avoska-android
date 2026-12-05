@@ -4,6 +4,10 @@ import app.avoska.AppSettings
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FileRef
+import kotlinx.coroutines.flow.StateFlow
+import app.avoska.engine.SyncStatus
+import app.avoska.engine.SyncKind
+import app.avoska.engine.EngineStatus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.Flow
 import app.avoska.engine.FileKind
@@ -18,6 +22,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
@@ -257,6 +264,89 @@ class FilesViewModelTest {
         rows.value = listOf(entry(EntryState.Downloading(10, 100)))
         rows.value = listOf(entry(EntryState.OnDevice, local = 100))
         assertEquals(OpenRequest(clip, target), withTimeout(TIMEOUT) { model.uiState.first { it.open != null } }.open)
+        collector.cancel()
+    }
+
+    @Test
+    fun aDownloadThatEndsBeforeFetchingTheFileEndsTheOpen() = runBlocking {
+        // The Download now ends before the file is ever queued (Syncthing failed to start, Stop
+        // during start, nothing to fetch). A later Sync must not open the file without a tap.
+        val clip = FileRef(DemoData.FOLDER_ID, "Clip.avi")
+        fun entry(state: EntryState, local: Long = 0) = Entry(clip, FileKind.VIDEO, 100, 0, true, state, local)
+        val rows = MutableStateFlow(listOf(entry(EntryState.Waiting(queued = false))))
+        val running = SyncStatus(SyncKind.SINGLE_DOWNLOAD, 0, 100, 0, 1, paused = false, starting = true)
+        val status = MutableStateFlow(engine.status.value.copy(sync = null))
+        val model = FilesViewModel(
+            object : SyncEngine by engine {
+                override val status: StateFlow<EngineStatus> = status
+                override fun entries(folderId: String, dir: String): Flow<List<Entry>> = rows
+                override fun downloadNow(ref: FileRef): Boolean {
+                    status.value = status.value.copy(sync = running)
+                    return true
+                }
+                override fun openTarget(ref: FileRef) = OpenTarget(java.io.File("/library/Clip.avi"), "Clip.avi")
+            },
+            AppSettings(),
+            DemoData.FOLDER_ID,
+            dir = "",
+        )
+        val collector = launch(Dispatchers.Default) { model.uiState.collect {} }
+        val row = withTimeout(TIMEOUT) { model.uiState.first { !it.rows.isNullOrEmpty() } }.rows!!.single()
+        model.openFile(row)
+        status.value = status.value.copy(sync = null)
+        withTimeout(TIMEOUT) { while (model.isOpenPending) delay(1) }
+        rows.value = listOf(entry(EntryState.OnDevice, local = 100)) // a later Sync fetched it
+        withTimeout(TIMEOUT) { model.uiState.first { s -> s.rows.orEmpty().any { it.entry.state == EntryState.OnDevice } } }
+        assertNull(model.uiState.value.open)
+        collector.cancel()
+    }
+
+    @Test
+    fun theTransferEndingBeforeItsFileShowsOnTheDeviceStillOpensIt() = runBlocking {
+        // The status and the file list arrive independently; the file was marked first.
+        val clip = FileRef(DemoData.FOLDER_ID, "Clip.avi")
+        fun entry(state: EntryState, local: Long = 0) = Entry(clip, FileKind.VIDEO, 100, 0, true, state, local)
+        val current = MutableStateFlow(listOf(entry(EntryState.Downloading(50, 100))))
+        var calls = 0
+        var collections = 0
+        // The wait's own collection lags behind; a fresh collection reads the current list.
+        val lagging = flow {
+            if (collections++ == 0) {
+                emit(listOf(entry(EntryState.Downloading(50, 100))))
+                awaitCancellation()
+            } else {
+                emitAll(current)
+            }
+        }
+        val status = MutableStateFlow(engine.status.value.copy(sync = SyncStatus(SyncKind.SINGLE_DOWNLOAD, 50, 100, 1, 1, paused = false)))
+        val target = OpenTarget(java.io.File("/library/Clip.avi"), "Clip.avi")
+        val model = FilesViewModel(
+            object : SyncEngine by engine {
+                override val status: StateFlow<EngineStatus> = status
+                override fun entries(folderId: String, dir: String): Flow<List<Entry>> = if (calls++ == 0) current else lagging
+                override fun downloadNow(ref: FileRef) = true
+                override fun openTarget(ref: FileRef) = target
+            },
+            AppSettings(),
+            DemoData.FOLDER_ID,
+            dir = "",
+        )
+        val collector = launch(Dispatchers.Default) { model.uiState.collect {} }
+        val row = withTimeout(TIMEOUT) { model.uiState.first { !it.rows.isNullOrEmpty() } }.rows!!.single()
+        model.openFile(row)
+        current.value = listOf(entry(EntryState.OnDevice, local = 100))
+        status.value = status.value.copy(sync = null)
+        assertEquals(OpenRequest(clip, target), withTimeout(TIMEOUT) { model.uiState.first { it.open != null } }.open)
+        collector.cancel()
+    }
+
+    @Test
+    fun leavingTheScreenDropsAnOpenThatWasAlreadyFound() = runBlocking {
+        val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
+        viewModel.openFile(row("Conference talk.mp4"))
+        withTimeout(TIMEOUT) { viewModel.uiState.first { it.open != null } }
+        viewModel.cancelPendingOpen()
+        withTimeout(TIMEOUT) { viewModel.uiState.first { it.open == null } }
         collector.cancel()
     }
 
