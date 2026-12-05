@@ -29,9 +29,16 @@ interface SyncEngine {
     /**
      * Flow 6: downloads this file or folder at once, on any network, without starting anything else
      * that is selected and without resuming a paused sync. Selects it only if the download can start.
-     * Returns false when it cannot: offline, connecting, no device connected, or nothing to download.
+     * Returns the ID of the transfer that will fetch it, which is a running sync's when the download
+     * joins it, or null when it cannot: offline, connecting, no device connected, or nothing to download.
      */
-    fun downloadNow(ref: FileRef): Boolean
+    fun downloadNow(ref: FileRef): Long?
+
+    /**
+     * Whether transfer [id] still runs, is paused, or is about to start. It follows the transfer
+     * at once, without the delay [status] may have.
+     */
+    fun transferPresent(id: Long): Flow<Boolean>
     fun downloadSpaceMissing(ref: FileRef): Long = 0
 
     /**
@@ -172,6 +179,8 @@ data class SyncStatus(
     val pauseReason: TransferPause? = null,
     val starting: Boolean = false,
     val waitingForDevice: Boolean = false,
+    /** Identifies the transfer: unique per transfer, the same while it is paused and resumed. */
+    val id: Long = 0,
 )
 
 /** Flow 7: why the last sync ended without finishing. */

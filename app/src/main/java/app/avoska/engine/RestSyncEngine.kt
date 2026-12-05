@@ -262,7 +262,8 @@ internal class RestSyncEngine(
 
     override fun validateNetwork(networkJson: String): String? = process.validateNetwork(networkJson)
 
-    override fun downloadNow(ref: FileRef): Boolean = transfers.request(TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ref)))
+    override fun downloadNow(ref: FileRef): Long? = transfers.submit(TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ref)))
+    override fun transferPresent(id: Long): Flow<Boolean> = transfers.state.map { it.has(id) }.distinctUntilChanged()
     override fun downloadSpaceMissing(ref: FileRef): Long {
         val snapshot = folders.value
         val files = plannedFiles(TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ref)), snapshot)

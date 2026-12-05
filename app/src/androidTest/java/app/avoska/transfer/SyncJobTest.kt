@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -146,7 +147,7 @@ class SyncJobTest {
                 runBlocking { withTimeout(3_000) { container.networkBlock.first { it == SyncNetworkBlock.OFF } } }
                 assertEquals(TransferPhase.RUNNING, transfers.state.value.phase)
                 assertEquals(sync, transfers.state.value.request)
-                assertTrue(container.engine.downloadNow(file))
+                assertNotNull(container.engine.downloadNow(file))
             }
 
             compose.waitUntil(30_000) {

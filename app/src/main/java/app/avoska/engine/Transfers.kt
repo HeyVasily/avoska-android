@@ -51,7 +51,12 @@ internal data class TransferState(
     val queued: Set<FileRef> = emptySet(),
     val active: Set<FileRef> = emptySet(),
     val progress: Map<FileRef, TransferFileProgress> = emptyMap(),
-)
+    /** The ID of a transfer accepted while another run still holds the job; it starts when that run ends. */
+    val next: Long? = null,
+) {
+    /** Whether transfer [id] runs, is paused, or is about to start. */
+    fun has(id: Long): Boolean = status?.id == id || next == id
+}
 
 internal sealed interface TransferResult {
     data class Finished(val files: Int) : TransferResult
@@ -107,11 +112,13 @@ internal class Transfers(
 
     private var running: Run? = null
     private var scheduled: TransferRequest? = null
+    private var scheduledId = 0L
+    private var lastId = 0L
     private var cancelledStart: Pair<TransferRequest, TransferResult>? = null
     private var suppressUpdates = false
     private var updatesEnabled = true
 
-    private class Run(val request: TransferRequest) {
+    private class Run(val request: TransferRequest, val id: Long) {
         val wake = Channel<Unit>(Channel.CONFLATED)
         val ended = CompletableDeferred<Unit>()
         var instruction: TransferResult? = null
@@ -129,41 +136,55 @@ internal class Transfers(
         val recorded = mutableSetOf<String>()
     }
 
-    fun request(request: TransferRequest): Boolean = request(request, select = true)
+    fun request(request: TransferRequest): Boolean = submit(request) != null
+
+    /**
+     * Requests a transfer. Returns the ID of the transfer that will fetch [request]'s files, or null
+     * when it cannot. A request that joins a running sync gets that sync's ID. A transfer keeps its
+     * ID while it is paused and when it resumes.
+     */
+    fun submit(request: TransferRequest): Long? = submit(request, select = true)
 
     /** A resumed request keeps the current selection: an explicit deselect wins. */
-    private fun request(request: TransferRequest, select: Boolean): Boolean = synchronized(lock) {
+    private fun submit(request: TransferRequest, select: Boolean): Long? = synchronized(lock) {
         val pending = scheduled
-        if (backend.gate(request) != null || (pending != null && pending.kind != SyncKind.UPDATE)) return false
+        if (backend.gate(request) != null || (pending != null && pending.kind != SyncKind.UPDATE)) return null
         val active = running
         var replaceSync = false
         if (active != null && active.request.kind != SyncKind.UPDATE) {
-            if (active.request.kind != SyncKind.SYNC || request.kind != SyncKind.SINGLE_DOWNLOAD) return false
+            if (active.request.kind != SyncKind.SYNC || request.kind != SyncKind.SINGLE_DOWNLOAD) return null
             replaceSync = active.instruction == NETWORK_PAUSE ||
                 (active.instruction == null && backend.gate(active.request) == TransferPause.NETWORK)
             if (!replaceSync) {
-                if (active.instruction != null) return false
+                if (active.instruction != null) return null
                 request.refs.forEach(backend::select)
                 active.priorities = (request.refs + active.priorities).distinct()
                 active.wake.trySend(Unit)
-                return true
+                return active.id
             }
         }
-        if (request.kind == SyncKind.UPDATE && (!updatesEnabled || active != null || pending != null)) return false
+        if (request.kind == SyncKind.UPDATE && (!updatesEnabled || active != null || pending != null)) return null
 
         val estimate = backend.estimate(request)
         if (estimate > backend.freeBytes()) {
             if (active == null) mutable.value = mutable.value.copy(failure = SyncFailure.OUT_OF_SPACE)
-            return false
+            return null
         }
         val previous = mutable.value
+        val previousId = scheduledId
+        // Resuming the paused transfer continues it under its ID.
+        val id = previous.status?.takeIf { previous.phase == TransferPhase.PAUSED && previous.request == request }?.id
+            ?: ++lastId
         scheduled = request
-        if (active == null) {
-            mutable.value = TransferState(
+        scheduledId = id
+        mutable.value = if (active == null) {
+            TransferState(
                 phase = TransferPhase.STARTING,
                 request = request,
-                status = initialStatus(request, estimate, starting = true),
+                status = initialStatus(request, id, estimate, starting = true),
             )
+        } else {
+            previous.copy(next = id)
         }
         val accepted = try {
             if (request.kind == SyncKind.UPDATE) {
@@ -185,16 +206,17 @@ internal class Transfers(
             }
         } else {
             scheduled = pending
+            scheduledId = previousId
             mutable.value = if (active == null && pending == null) TransferState(failure = SyncFailure.OTHER)
                 else previous.copy(failure = SyncFailure.OTHER)
         }
-        accepted
+        if (accepted) id else null
     }
 
     fun resume(): Boolean = synchronized(lock) {
         val paused = mutable.value
         if (paused.phase != TransferPhase.PAUSED) return false
-        request(checkNotNull(paused.request), select = false)
+        submit(checkNotNull(paused.request), select = false) != null
     }
 
     /** Ends a paused Download now once none of its files or folders is selected any more. */
@@ -246,6 +268,7 @@ internal class Transfers(
         if (pending != null) cancelledStart = pending to result
         val active = running
         if (active != null) {
+            if (pending != null) mutable.value = mutable.value.copy(next = null)
             active.instruction = result
             active.wake.trySend(Unit)
         } else {
@@ -266,7 +289,7 @@ internal class Transfers(
         } else if (scheduled == request) {
             scheduled = null
             cancelledStart = request to result
-            if (active == null) setOutcome(request, result)
+            if (active == null) setOutcome(request, result) else mutable.value = mutable.value.copy(next = null)
         }
     }
 
@@ -286,7 +309,7 @@ internal class Transfers(
         request: TransferRequest,
         stoppedForConnectivity: () -> Boolean = { false },
     ): TransferResult {
-        val run = Run(request)
+        var started: Run? = null
         while (true) {
             val previous = synchronized(lock) {
                 cancelledStart?.let { (cancelled, result) ->
@@ -309,14 +332,20 @@ internal class Transfers(
                 }
 
                 if (active == null) {
-                    if (scheduled == request) scheduled = null
-                    running = run
                     val current = mutable.value
-                    val bytes = if (current.request == request) current.status?.totalBytes ?: 0L else 0L
+                    val shown = current.status?.takeIf { current.request == request }
+                    // A transfer keeps the ID it was requested, or paused, with.
+                    val id = when {
+                        scheduled == request -> scheduledId
+                        shown != null -> shown.id
+                        else -> ++lastId
+                    }
+                    if (scheduled == request) scheduled = null
+                    started = Run(request, id).also { running = it }
                     mutable.value = TransferState(
                         phase = TransferPhase.RUNNING,
                         request = request,
-                        status = initialStatus(request, bytes),
+                        status = initialStatus(request, id, shown?.totalBytes ?: 0L),
                     )
                 } else {
                     if (active.instruction == null) active.instruction = TransferResult.Stopped
@@ -327,6 +356,7 @@ internal class Transfers(
             if (previous == null) break
             previous.ended.await()
         }
+        val run = checkNotNull(started)
 
         // A job Android restarted from its extras does not select its files again: an explicit
         // deselect since the request wins, and the plan below skips what is no longer selected.
@@ -373,7 +403,7 @@ internal class Transfers(
                                 mutable.value = TransferState(
                                     phase = TransferPhase.STARTING,
                                     request = next,
-                                    status = initialStatus(next, 0, starting = true),
+                                    status = initialStatus(next, scheduledId, 0, starting = true),
                                 )
                             }
                         }
@@ -575,6 +605,7 @@ internal class Transfers(
                     count,
                     paused = false,
                     waitingForDevice = run.disconnectedAt != null,
+                    id = run.id,
                 ),
                 progress = rows,
                 queued = waiting,
@@ -587,7 +618,7 @@ internal class Transfers(
         mutable.value = when (result) {
             is TransferResult.Paused -> {
                 if (request == null) return
-                val status = mutable.value.status ?: initialStatus(request, 0)
+                val status = mutable.value.status ?: initialStatus(request, ++lastId, 0)
                 TransferState(
                     phase = TransferPhase.PAUSED,
                     request = request,
@@ -604,8 +635,8 @@ internal class Transfers(
         }
     }
 
-    private fun initialStatus(request: TransferRequest, bytes: Long, starting: Boolean = false) =
-        SyncStatus(request.kind, 0, bytes, 0, 0, paused = false, starting = starting)
+    private fun initialStatus(request: TransferRequest, id: Long, bytes: Long, starting: Boolean = false) =
+        SyncStatus(request.kind, 0, bytes, 0, 0, paused = false, starting = starting, id = id)
 
     private companion object {
         const val MAX_BATCH = 500

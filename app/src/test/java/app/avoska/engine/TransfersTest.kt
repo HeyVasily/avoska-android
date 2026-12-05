@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -110,6 +111,109 @@ class TransfersTest {
         assertEquals(listOf(TWO), f.backend.fetched)
         assertEquals(1, f.backend.maxHolds)
         assertFalse(f.transfers.resume())
+    }
+
+    @Test
+    fun aTransferKeepsItsIdWhilePausedAndResumedAndATapJoiningItGetsThatId() = runTest {
+        val f = fixture(ONE, TWO)
+        f.backend.allowCompletion = false
+        val id = f.transfers.submit(SYNC)!!
+        assertEquals(id, f.transfers.state.value.status?.id)
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertEquals(id, f.transfers.state.value.status?.id)
+        assertEquals(id, f.transfers.submit(TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO))))
+
+        f.transfers.pause()
+        assertEquals(TransferResult.Paused(TransferPause.USER), sync.await())
+        assertTrue(f.transfers.state.value.has(id))
+        assertTrue(f.transfers.resume())
+        assertEquals(id, f.transfers.state.value.status?.id)
+        val resumed = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertEquals(id, f.transfers.state.value.status?.id)
+
+        f.transfers.stop()
+        assertEquals(TransferResult.Stopped, resumed.await())
+        assertFalse(f.transfers.state.value.has(id))
+        val next = f.transfers.submit(SYNC)!!
+        assertNotEquals(id, next)
+    }
+
+    @Test
+    fun aSystemRestartedPausedTransferKeepsItsId() = runTest {
+        val f = fixture(ONE)
+        f.backend.allowCompletion = false
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ONE))
+        val id = f.transfers.submit(download)!!
+        val job = async { f.transfers.run(download) }
+        runCurrent()
+        f.backend.offline = true
+        f.transfers.wake()
+        assertEquals(TransferResult.Paused(TransferPause.OFFLINE), job.await())
+        assertEquals(id, f.transfers.state.value.status?.id)
+        f.backend.offline = false
+        f.backend.allowCompletion = true
+        // Android runs the job again from its extras, without a new request.
+        val again = async { f.transfers.run(download) }
+        runCurrent()
+        assertEquals(TransferResult.Finished(1), again.await())
+        assertFalse(f.transfers.state.value.has(id))
+    }
+
+    @Test
+    fun aDownloadReplacingANetworkPausedSyncHasItsIdFromTheRequest() = runTest {
+        val f = fixture(ONE, TWO)
+        f.backend.allowCompletion = false
+        val syncId = f.transfers.submit(SYNC)!!
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        val release = CompletableDeferred<Unit>()
+        f.backend.releaseGate = release
+        f.backend.networkAllowed = false
+        f.transfers.wake()
+        runCurrent()
+
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO))
+        val id = f.transfers.submit(download)!!
+        assertNotEquals(syncId, id)
+        // The sync still holds the job and is shown, but the download is already present.
+        assertEquals(syncId, f.transfers.state.value.status?.id)
+        assertTrue(f.transfers.state.value.has(id))
+        f.transfers.systemStopped(SYNC, cancelledByApp = true)
+        val userJob = async { f.transfers.run(download) }
+        runCurrent()
+        assertTrue(f.transfers.state.value.has(id))
+
+        release.complete(Unit)
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
+        runCurrent()
+        assertEquals(id, f.transfers.state.value.status?.id)
+        f.backend.allowCompletion = true
+        f.transfers.wake()
+        assertEquals(TransferResult.Finished(1), userJob.await())
+        assertFalse(f.transfers.state.value.has(id))
+    }
+
+    @Test
+    fun stoppingADownloadThatWaitsToReplaceASyncEndsItAtOnce() = runTest {
+        val f = fixture(ONE, TWO)
+        f.backend.allowCompletion = false
+        f.transfers.submit(SYNC)
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        val release = CompletableDeferred<Unit>()
+        f.backend.releaseGate = release
+        f.backend.networkAllowed = false
+        f.transfers.wake()
+        runCurrent()
+
+        val id = f.transfers.submit(TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO)))!!
+        f.transfers.stop()
+        assertFalse(f.transfers.state.value.has(id))
+        release.complete(Unit)
+        sync.await()
+        assertFalse(f.transfers.state.value.has(id))
     }
 
     @Test

@@ -193,25 +193,19 @@ class FilesViewModel(
         val entry = row.entry
         // An outdated copy opens as it is, without a download.
         val onDevice = entry.localBytes > 0
-        if (!onDevice && !engine.downloadNow(entry.ref)) {
+        val transfer = if (onDevice) null else engine.downloadNow(entry.ref) ?: run {
             downloadFailed(entry.ref)
             return
         }
         pendingOpen?.cancel()
         pendingOpen = viewModelScope.launch {
-            if (!onDevice) {
-                // Ends when the file is on the device, when a run that fetched it no longer does, or
-                // when the transfer this request started is over (stopped, failed, or it never
-                // queued the file). An automatic update is not that transfer. The first states can predate the request, so "not fetching" and
-                // "no transfer" count only after fetching or the transfer was seen.
+            if (transfer != null) {
+                // Ends when the file is on the device, or when the transfer that fetches it is gone
+                // (finished, stopped, failed, or replaced). A paused transfer still counts: resuming
+                // it opens the file.
                 val state = engine.entries(folderId, entry.ref.parent).map { list -> list.firstOrNull { it.ref == entry.ref }?.state }
-                var fetching = false
-                var transfer = false
-                val final = combine(state, engine.status.map { it.sync != null && it.sync.kind != SyncKind.UPDATE }, ::Pair).first { (s, active) ->
-                    if (s is EntryState.Downloading || s == EntryState.Waiting(queued = true)) fetching = true
-                    if (active) transfer = true
-                    s == null || s == EntryState.OnDevice || (transfer && !active) ||
-                        (fetching && s !is EntryState.Downloading && s != EntryState.Waiting(queued = true))
+                val final = combine(state, engine.transferPresent(transfer), ::Pair).first { (s, present) ->
+                    s == null || s == EntryState.OnDevice || !present
                 }.first
                 // The two flows arrive independently: a transfer that just ended may be seen before
                 // the file it published. The engine marks the file before it ends the transfer, so a
@@ -263,7 +257,7 @@ class FilesViewModel(
         local.update { it.copy(menu = null) }
         when (action) {
             MenuAction.DOWNLOAD_NOW ->
-                if (!engine.downloadNow(row.entry.ref)) downloadFailed(row.entry.ref)
+                if (engine.downloadNow(row.entry.ref) == null) downloadFailed(row.entry.ref)
             MenuAction.OPEN -> openFile(row)
             MenuAction.REMOVE -> requestRemove(row.entry.ref)
             MenuAction.DETAILS -> local.update { it.copy(details = row.entry.ref) }

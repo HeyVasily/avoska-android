@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
@@ -105,6 +106,42 @@ class FilesViewModelTest {
         }
         assertNull(viewModel.uiState.value.message)
         assertNull(viewModel.uiState.value.open)
+        collector.cancel()
+    }
+
+    @Test
+    fun stoppingTheTapDownloadEndsThePendingOpenWhateverTheViewModelSawOfIt() = runBlocking {
+        // The file list reaches the view model only after the stop, so it never sees the tap's
+        // download fetch the file: the losing order of the race on a busy machine.
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var gated = false
+        val model = FilesViewModel(
+            object : SyncEngine by engine {
+                override fun entries(folderId: String, dir: String): Flow<List<Entry>> =
+                    if (!gated) {
+                        gated = true
+                        engine.entries(folderId, dir)
+                    } else {
+                        flow {
+                            gate.await()
+                            emitAll(engine.entries(folderId, dir))
+                        }
+                    }
+            },
+            AppSettings(),
+            DemoData.FOLDER_ID,
+            dir = "",
+        )
+        val collector = launch(Dispatchers.Default) { model.uiState.collect {} }
+        val row = withTimeout(TIMEOUT) { model.uiState.first { s -> s.rows.orEmpty().any { it.entry.ref == drone } } }
+            .rows!!.single { it.entry.ref == drone }
+        engine.startSync()
+        engine.pauseSync()
+        model.openFile(row)
+        engine.stopSync() // stops the tap-download; the paused sync is still there
+        gate.complete(Unit)
+        withTimeout(TIMEOUT) { while (model.isOpenPending) delay(1) }
+        assertNull(model.uiState.value.open)
         collector.cancel()
     }
 
@@ -249,7 +286,8 @@ class FilesViewModelTest {
         val model = FilesViewModel(
             object : SyncEngine by engine {
                 override fun entries(folderId: String, dir: String): Flow<List<Entry>> = rows
-                override fun downloadNow(ref: FileRef) = true
+                override fun downloadNow(ref: FileRef) = TRANSFER
+                override fun transferPresent(id: Long): Flow<Boolean> = MutableStateFlow(id == TRANSFER)
                 override fun openTarget(ref: FileRef) = target
             },
             AppSettings(),
@@ -274,16 +312,17 @@ class FilesViewModelTest {
         val clip = FileRef(DemoData.FOLDER_ID, "Clip.avi")
         fun entry(state: EntryState, local: Long = 0) = Entry(clip, FileKind.VIDEO, 100, 0, true, state, local)
         val rows = MutableStateFlow(listOf(entry(EntryState.Waiting(queued = false))))
-        val running = SyncStatus(SyncKind.SINGLE_DOWNLOAD, 0, 100, 0, 1, paused = false, starting = true)
+        val running = SyncStatus(SyncKind.SINGLE_DOWNLOAD, 0, 100, 0, 1, paused = false, starting = true, id = TRANSFER)
         val status = MutableStateFlow(engine.status.value.copy(sync = null))
         val model = FilesViewModel(
             object : SyncEngine by engine {
                 override val status: StateFlow<EngineStatus> = status
                 override fun entries(folderId: String, dir: String): Flow<List<Entry>> = rows
-                override fun downloadNow(ref: FileRef): Boolean {
+                override fun downloadNow(ref: FileRef): Long {
                     status.value = status.value.copy(sync = running)
-                    return true
+                    return TRANSFER
                 }
+                override fun transferPresent(id: Long): Flow<Boolean> = status.map { it.sync?.id == id }
                 override fun openTarget(ref: FileRef) = OpenTarget(java.io.File("/library/Clip.avi"), "Clip.avi")
             },
             AppSettings(),
@@ -318,13 +357,14 @@ class FilesViewModelTest {
                 emitAll(current)
             }
         }
-        val status = MutableStateFlow(engine.status.value.copy(sync = SyncStatus(SyncKind.SINGLE_DOWNLOAD, 50, 100, 1, 1, paused = false)))
+        val status = MutableStateFlow(engine.status.value.copy(sync = SyncStatus(SyncKind.SINGLE_DOWNLOAD, 50, 100, 1, 1, paused = false, id = TRANSFER)))
         val target = OpenTarget(java.io.File("/library/Clip.avi"), "Clip.avi")
         val model = FilesViewModel(
             object : SyncEngine by engine {
                 override val status: StateFlow<EngineStatus> = status
                 override fun entries(folderId: String, dir: String): Flow<List<Entry>> = if (calls++ == 0) current else lagging
-                override fun downloadNow(ref: FileRef) = true
+                override fun downloadNow(ref: FileRef) = TRANSFER
+                override fun transferPresent(id: Long): Flow<Boolean> = status.map { it.sync?.id == id }
                 override fun openTarget(ref: FileRef) = target
             },
             AppSettings(),
@@ -352,5 +392,6 @@ class FilesViewModelTest {
 
     private companion object {
         const val TIMEOUT = 5_000L
+        const val TRANSFER = 7L
     }
 }
