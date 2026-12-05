@@ -41,7 +41,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -66,7 +65,6 @@ import app.avoska.engine.Connection
 import app.avoska.engine.Entry
 import app.avoska.engine.EntryState
 import app.avoska.engine.FileKind
-import app.avoska.engine.OpenTarget
 import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncNetworkBlock
@@ -123,11 +121,12 @@ fun FilesScreen(
     // Leaving cancels a pending open; a configuration change (rotation, theme) does not.
     val activity = LocalActivity.current
     val context = LocalContext.current
-    // Started from the current activity, so Back in the other app returns here.
-    val opener by rememberUpdatedState { target: OpenTarget? -> FileOpener.open(activity ?: context, target) }
     LaunchedEffect(state.open) {
-        val ref = state.open ?: return@LaunchedEffect
-        viewModel.launchOpen(ref) { opener(it) }
+        val request = state.open ?: return@LaunchedEffect
+        // Nothing suspends from here on, so the consumed state cannot cancel the open. Started from
+        // the current activity, so Back in the other app returns here.
+        viewModel.openConsumed()
+        viewModel.opened(request.ref, FileOpener.open(activity ?: context, request.target))
     }
     fun leftScreen() {
         if (activity?.isChangingConfigurations != true) viewModel.cancelPendingOpen()

@@ -53,7 +53,7 @@ class FilesViewModelTest {
         viewModel.openFile(row("Drone footage raw.mov"))
         assertNull(viewModel.uiState.value.message)
         engine.advance(12_800 * MB)
-        assertEquals(drone, withTimeout(TIMEOUT) { viewModel.uiState.first { it.open != null } }.open)
+        assertEquals(drone, withTimeout(TIMEOUT) { viewModel.uiState.first { it.open != null } }.open?.ref)
         viewModel.openConsumed()
         withTimeout(TIMEOUT) { viewModel.uiState.first { it.open == null } }
         collector.cancel()
@@ -101,7 +101,7 @@ class FilesViewModelTest {
         val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
         val talk = row("Conference talk.mp4")
         viewModel.openFile(talk)
-        assertEquals(talk.entry.ref, withTimeout(TIMEOUT) { viewModel.uiState.first { it.open != null } }.open)
+        assertEquals(talk.entry.ref, withTimeout(TIMEOUT) { viewModel.uiState.first { it.open != null } }.open?.ref)
         assertEquals(null, engine.status.value.sync)
         collector.cancel()
     }
@@ -181,29 +181,48 @@ class FilesViewModelTest {
         assertEquals("Movies", fresh.uiState.value.title)
     }
 
-    @Test
-    fun anOpenRequestSurvivesTheStateChangeThatConsumesIt() = runBlocking {
-        // The lookup is slow, as on a large catalogue; the opener must still run once, with its result.
-        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val slow = object : SyncEngine by engine {
+    /** The engine with a lookup that waits for [gate], as on a large catalogue. */
+    private fun slowLookup(gate: kotlinx.coroutines.CompletableDeferred<Unit>) = FilesViewModel(
+        object : SyncEngine by engine {
             override fun openTarget(ref: FileRef): OpenTarget? {
                 runBlocking { gate.await() }
-                return null
+                return OpenTarget(java.io.File("/library/${ref.path}"), ref.name)
             }
-        }
-        val model = FilesViewModel(slow, AppSettings(), DemoData.FOLDER_ID, dir = "")
+        },
+        AppSettings(),
+        DemoData.FOLDER_ID,
+        dir = "",
+    )
+
+    @Test
+    fun theViewModelLooksUpTheFileBeforeTheScreenOpensIt() = runBlocking {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val model = slowLookup(gate)
         val collector = launch(Dispatchers.Default) { model.uiState.collect {} }
-        val talk = FileRef(DemoData.FOLDER_ID, "Conference talk.mp4")
-        val opened = kotlinx.coroutines.CompletableDeferred<OpenTarget?>()
-        model.launchOpen(talk) { target ->
-            opened.complete(target)
-            OpenResult.MISSING
-        }
-        // The request is consumed at once; the open goes on.
-        withTimeout(TIMEOUT) { model.uiState.first { it.open == null } }
+        val talk = withTimeout(TIMEOUT) { model.uiState.first { s -> s.rows.orEmpty().any { it.entry.name == "Conference talk.mp4" } } }
+            .rows!!.single { it.entry.name == "Conference talk.mp4" }
+        model.openFile(talk)
+        assertTrue(model.isOpenPending)
+        assertNull("nothing to open before the lookup ends", model.uiState.value.open)
         gate.complete(Unit)
-        assertNull(withTimeout(TIMEOUT) { opened.await() })
-        withTimeout(TIMEOUT) { model.uiState.first { it.message == FilesMessage.FileMissing } }
+        val request = withTimeout(TIMEOUT) { model.uiState.first { it.open != null } }.open!!
+        assertEquals(talk.entry.ref, request.ref)
+        assertEquals(OpenTarget(java.io.File("/library/Conference talk.mp4"), "Conference talk.mp4"), request.target)
+        collector.cancel()
+    }
+
+    @Test
+    fun leavingTheScreenDuringTheLookupCancelsTheOpen() = runBlocking {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val model = slowLookup(gate)
+        val collector = launch(Dispatchers.Default) { model.uiState.collect {} }
+        val talk = withTimeout(TIMEOUT) { model.uiState.first { s -> s.rows.orEmpty().any { it.entry.name == "Conference talk.mp4" } } }
+            .rows!!.single { it.entry.name == "Conference talk.mp4" }
+        model.openFile(talk)
+        model.cancelPendingOpen()
+        gate.complete(Unit)
+        withTimeout(TIMEOUT) { while (model.isOpenPending) delay(1) }
+        assertNull(model.uiState.value.open)
         collector.cancel()
     }
 

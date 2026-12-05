@@ -30,8 +30,15 @@ class AppSettingsTest {
         )
         AppSettings(file).setNetworkServers(custom)
         assertEquals(custom, AppSettings(file).preferences.value.networkServers)
-        file.writeText("syncNetwork=NOPE\nofflineMode=maybe\n")
-        assertEquals("a file from before the choice uses the default", Preferences(), AppSettings(file).preferences.value)
+        file.writeText("syncNetwork=NOPE\nofflineMode=maybe\nnetworkServers=OFF\n")
+        assertEquals("invalid values fall back to the defaults", Preferences(networkServers = NetworkServers(NetworkMode.OFF)), AppSettings(file).preferences.value)
+        // A truncated file has no network choice: fail closed, never the public servers.
+        for (truncated in listOf("", "syncNetwork=WIFI\n")) {
+            file.writeText(truncated)
+            val prefs = AppSettings(file).preferences.value
+            assertTrue(prefs.networkUnreadable)
+            assertEquals(Preferences.UNREADABLE_NETWORK, prefs.networkJson())
+        }
     }
 
     @Test

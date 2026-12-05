@@ -553,18 +553,21 @@ vlc_playing() {
 }
 
 FRAME=-1
+# FRAME_FROM and FRAME_AT bound the moment of the last capture (epoch seconds, before and after).
+FRAME_FROM=0
 FRAME_AT=0
 frame_index() {
-  FRAME_AT=$(date +%s)
+  FRAME_FROM=$(date +%s)
   adb exec-out screencap >"$RAW" || return 1
+  FRAME_AT=$(date +%s)
   FRAME="$(python3 -I "$ROOT/dev/e2e-clip.py" index "$RAW")"
   [ "$FRAME" -ge 0 ]
 }
 
 # seeked_past <colour> <since>: the screen shows a colour that playback alone cannot reach. The
-# clip shows one colour per 10 s, so playing from <colour> (read at or after <since>, epoch
-# seconds) reaches at most <colour> + 1 + elapsed/10 by the time of this screen capture; a seek
-# must show at least one more.
+# clip shows one colour per 10 s, so playing from <colour> (captured no earlier than <since>,
+# epoch seconds) reaches at most <colour> + 1 + elapsed/10 by the end of this capture; a seek
+# must show at least one more. The +1 covers the whole seconds that date +%s drops.
 seeked_past() {
   frame_index || return 1
   local elapsed=$((FRAME_AT - $2 + 1))
@@ -656,7 +659,7 @@ vlc_stage() {
   wait_until 20 frame_index || die "no colour of the clip on screen"
   local i0 t0
   i0=$FRAME
-  t0=$FRAME_AT
+  t0=$FRAME_FROM
   transfer_screenshot vlc-playing
   check "VLC plays the clip (colour $i0)"
   # Each fast forward jumps several seconds; four of them outrun playback by more than one colour.

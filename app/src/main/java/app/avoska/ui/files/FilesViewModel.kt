@@ -100,11 +100,17 @@ data class FilesUiState(
     val confirmRemove: FileRow? = null,
     val details: FileRow? = null,
     val message: FilesMessage? = null,
-    /** One-shot: the screen opens this file in another app, then calls [FilesViewModel.openConsumed]. */
-    val open: FileRef? = null,
+    /**
+     * One-shot: the screen opens this file in another app at once from its current activity,
+     * after calling [FilesViewModel.openConsumed]. The view model has already looked it up.
+     */
+    val open: OpenRequest? = null,
     /** Flow 8: no app can play this video; the dialog suggests VLC. */
     val noPlayer: NoPlayer? = null,
 )
+
+/** A file to open and what the engine found for it: null when no copy is on the device. */
+data class OpenRequest(val ref: FileRef, val target: OpenTarget?)
 
 /** [showAddress] once neither a store app nor a browser could open VLC's page. */
 data class NoPlayer(val ref: FileRef, val showAddress: Boolean = false)
@@ -116,7 +122,7 @@ private data class LocalUi(
     val remove: FileRef? = null,
     val details: FileRef? = null,
     val message: FilesMessage? = null,
-    val open: FileRef? = null,
+    val open: OpenRequest? = null,
     val noPlayer: NoPlayer? = null,
 )
 
@@ -185,39 +191,28 @@ class FilesViewModel(
      */
     fun openFile(row: FileRow) {
         val entry = row.entry
-        if (entry.localBytes > 0) {
-            // An outdated copy opens as it is, without a download.
-            local.update { it.copy(open = entry.ref) }
-            return
-        }
-        if (!engine.downloadNow(entry.ref)) {
+        // An outdated copy opens as it is, without a download.
+        val onDevice = entry.localBytes > 0
+        if (!onDevice && !engine.downloadNow(entry.ref)) {
             downloadFailed(entry.ref)
             return
         }
         pendingOpen?.cancel()
         pendingOpen = viewModelScope.launch {
-            // Ends when the file is on the device, or when no run fetches it any more (stopped).
-            val final = engine.entries(folderId, entry.ref.parent)
-                .map { list -> list.firstOrNull { it.ref == entry.ref }?.state }
-                .first { it == null || (it !is EntryState.Downloading && it != EntryState.Waiting(queued = true)) }
-            if (final == EntryState.OnDevice) local.update { it.copy(open = entry.ref) }
+            if (!onDevice) {
+                // Ends when the file is on the device, or when no run fetches it any more (stopped).
+                val final = engine.entries(folderId, entry.ref.parent)
+                    .map { list -> list.firstOrNull { it.ref == entry.ref }?.state }
+                    .first { it == null || (it !is EntryState.Downloading && it != EntryState.Waiting(queued = true)) }
+                if (final != EntryState.OnDevice) return@launch
+            }
+            // The lookup reads the catalogue and the disk; leaving the screen cancels it like the wait.
+            val target = withContext(Dispatchers.IO) { engine.openTarget(entry.ref) }
+            local.update { it.copy(open = OpenRequest(entry.ref, target)) }
         }
     }
 
     fun openConsumed() = local.update { it.copy(open = null) }
-
-    /**
-     * Consumes [open][FilesUiState.open] for [ref] and opens it. The lookup reads the catalogue and
-     * the disk off the main thread; [opener] then starts the other app on the main thread. It runs
-     * in the view model's scope, so the state change that consumes the request cannot cancel it.
-     */
-    fun launchOpen(ref: FileRef, opener: (OpenTarget?) -> OpenResult) {
-        openConsumed()
-        viewModelScope.launch {
-            val target = withContext(Dispatchers.IO) { engine.openTarget(ref) }
-            opened(ref, opener(target))
-        }
-    }
 
     /** What the screen's attempt to open [ref] came to. */
     fun opened(ref: FileRef, result: OpenResult) = local.update {

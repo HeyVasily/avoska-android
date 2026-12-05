@@ -66,6 +66,8 @@ class AppSettings(private val file: File? = null) {
                     setProperty(KEY_RELAYS, p.networkServers.relays.joinToString("\n"))
                     setProperty(KEY_STUN, p.networkServers.stun.joinToString("\n"))
                 }.store(out, null)
+                // On disk before the rename, so a power loss cannot leave an empty or partial file.
+                out.fd.sync()
             }
             if (!tmp.renameTo(target)) Log.w(TAG, "settings: could not replace ${target.name}")
         } catch (e: Exception) {
@@ -89,7 +91,8 @@ class AppSettings(private val file: File? = null) {
             if (!file.exists()) return null
             val props = Properties().apply { file.inputStream().use(::load) }
             val defaults = Preferences()
-            // No key: settings from before the choice existed, so the default. An unknown value: unreadable.
+            // Every save writes the key, so a file without it or with an unknown value is unreadable
+            // (for example truncated): nothing says which servers the user chose.
             val mode = props.getProperty(KEY_NETWORK_MODE)
             val knownMode = mode?.let { name -> NetworkMode.entries.firstOrNull { it.name == name } }
             Preferences(
@@ -97,9 +100,9 @@ class AppSettings(private val file: File? = null) {
                     ?.let { name -> SyncNetwork.entries.firstOrNull { it.name == name } } ?: defaults.syncNetwork,
                 offlineMode = props.getProperty(KEY_OFFLINE)?.toBooleanStrictOrNull() ?: defaults.offlineMode,
                 notificationPermissionAsked = props.getProperty(KEY_NOTIFICATION)?.toBooleanStrictOrNull() ?: false,
-                networkUnreadable = mode != null && knownMode == null,
+                networkUnreadable = knownMode == null,
                 networkServers = NetworkServers(
-                    mode = knownMode ?: if (mode == null) NetworkMode.PUBLIC else NetworkMode.OFF,
+                    mode = knownMode ?: NetworkMode.OFF,
                     discovery = NetworkServers.lines(props.getProperty(KEY_DISCOVERY).orEmpty()),
                     relays = NetworkServers.lines(props.getProperty(KEY_RELAYS).orEmpty()),
                     stun = NetworkServers.lines(props.getProperty(KEY_STUN).orEmpty()),
