@@ -141,6 +141,7 @@ PY
 }
 
 ui_has() { ui_dump && ui has "$1"; }
+ui_lacks() { ui_dump && ! ui has "$1"; }
 ui_enabled() { ui_dump && ui enabled "$1"; }
 paused_for_network() {
   # The notification records the reason when the job stopped. The bar shows the current reason.
@@ -470,6 +471,18 @@ no_part() { ! has_part; }
 library_lacks() { [ -z "$(library_file "$1")" ]; }
 library_has() { [ -n "$(library_file "$1")" ]; }
 
+SERIES_ANSWER=
+series_deselect_answered() {
+  ui_dump || return 1
+  if ui has "Remove from device?"; then
+    SERIES_ANSWER=dialog
+  elif ui has "Series" && ! ui checked "Series"; then
+    SERIES_ANSWER=off
+  else
+    return 1
+  fi
+}
+
 # deselect_with_dialog <row>: an on-device entry asks before its local copy goes.
 deselect_with_dialog() {
   tap_switch "$1"
@@ -483,10 +496,12 @@ deselect_cases() {
   wait_for 25 "UIDT starts for Series" uidt_running
   wait_for 25 "Series stages a part" has_part
   tap_switch "Series"
-  wait_for 10 "the Series row responds" ui_dump
-  if ui has "Remove from device?"; then
+  # Two exclusive outcomes: the confirmation (an episode was already published), or the switch off.
+  wait_for 15 "the Series deselect asks or takes effect" series_deselect_answered
+  if [ "$SERIES_ANSWER" = dialog ]; then
     log "Series had a published episode, so its deselect asked first"
     tap "Remove"
+    wait_for 15 "the confirmation closes" ui_lacks "Remove from device?"
   fi
   wait_for 30 "the Sync job ends after the deselect" uidt_idle
   wait_for 20 "the part of the deselected folder is gone" no_part
@@ -538,13 +553,23 @@ vlc_playing() {
 }
 
 FRAME=-1
+FRAME_AT=0
 frame_index() {
+  FRAME_AT=$(date +%s)
   adb exec-out screencap >"$RAW" || return 1
   FRAME="$(python3 -I "$ROOT/dev/e2e-clip.py" index "$RAW")"
   [ "$FRAME" -ge 0 ]
 }
 
-seeked_to() { frame_index && [ "$FRAME" -ge "$1" ]; }
+# seeked_past <colour> <since>: the screen shows a colour that playback alone cannot reach. The
+# clip shows one colour per 10 s, so playing from <colour> (read at or after <since>, epoch
+# seconds) reaches at most <colour> + 1 + elapsed/10 by the time of this screen capture; a seek
+# must show at least one more.
+seeked_past() {
+  frame_index || return 1
+  local elapsed=$((FRAME_AT - $2 + 1))
+  [ "$FRAME" -ge $(($1 + 2 + elapsed / 10)) ]
+}
 
 # wait_until <seconds> <command...>: like wait_for, but returns failure instead of failing the
 # run, and keeps the command's variables (it runs in this shell).
@@ -629,15 +654,18 @@ vlc_stage() {
 
   open_clip
   wait_until 20 frame_index || die "no colour of the clip on screen"
-  local i0
+  local i0 t0
   i0=$FRAME
+  t0=$FRAME_AT
   transfer_screenshot vlc-playing
   check "VLC plays the clip (colour $i0)"
+  # Each fast forward jumps several seconds; four of them outrun playback by more than one colour.
   for _ in 1 2 3 4; do adb shell input keyevent KEYCODE_MEDIA_FAST_FORWARD; done
-  wait_until 8 seeked_to $((i0 + 2)) || die "VLC did not seek two colours past $i0 (last $FRAME)"
+  wait_until 8 seeked_past "$i0" "$t0" ||
+    die "VLC did not seek: colour $i0 at $t0, last $FRAME at $FRAME_AT, which playback alone explains"
   transfer_screenshot vlc-after-seek
   log "VLC media session: $(adb shell dumpsys media_session | tr -d '\r' | grep -m1 -oE 'position=[0-9]+' || true)"
-  check "VLC seeks forward (colour $i0 to $FRAME)"
+  check "VLC seeks forward (colour $i0 to $FRAME in $((FRAME_AT - t0)) s, more than playback covers)"
   local clipdata extra
   clipdata="$(subtitle_pixels)"
   transfer_screenshot vlc-subtitles-clipdata
