@@ -765,3 +765,111 @@ func TestBridgeServerPeer(t *testing.T) {
 		})
 	}
 }
+
+// Syncthing's texts for a folder password that does not fit, as the phone's
+// Failure events carry them. The app recognises exactly these
+// (app/src/main/java/app/avoska/engine/EncryptionWatch.kt); a Syncthing
+// update that changes them fails here.
+const (
+	failureWrongPassword    = "different encryption passwords used"
+	failurePasswordRequired = "remote expects to exchange encrypted data, but is configured for plain data"
+)
+
+// TestBridgeServerPeerPassword: the phone gives an untrusted server a wrong
+// password, or none. Syncthing reports it once as a Failure event and sends
+// no cluster config confirmation; the fix through the app's requests
+// (the folder's device list with the password, then the device marked
+// untrusted) lets the download through.
+func TestBridgeServerPeerPassword(t *testing.T) {
+	const password = "test-folder-password"
+	for _, tc := range []struct {
+		name, phonePassword, failure string
+	}{
+		{"wrong", "not-the-password", failureWrongPassword},
+		{"missing", "", failurePasswordRequired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			computer, server, phone := newNode(t, "computer"), newNode(t, "server"), newNode(t, "phone")
+			files := map[string][]byte{"film/a.mkv": randomData(31, 2<<20)}
+			for name, data := range files {
+				computer.writeFile(name, data)
+			}
+			computer.configureBridgePeer(config.FolderTypeSendReceive, bridgeShare{server, password}, bridgeShare{phone, ""})
+			server.configureBridgePeer(config.FolderTypeReceiveEncrypted, bridgeShare{computer, ""}, bridgeShare{phone, ""})
+			phone.configureBridgePeer(config.FolderTypeReceiveOnly, bridgeShare{computer, ""}, bridgeShare{server, tc.phonePassword})
+
+			computer.startSubprocess()
+			computer.scan()
+			server.startSubprocess()
+			waitFor(t, waitTimeout, "server has the computer's files", func() bool {
+				c := computer.completionOf(server)
+				return c.Completion == 100 && c.NeedItems == 0 && c.RemoteState == "valid"
+			})
+			computer.stop()
+			phone.startBridge()
+			phone.setIgnoreAll()
+			phone.patchFolder(map[string]any{"paused": false})
+
+			// The default subscription, as the app reads it: buffered from the start.
+			since, failures, confirmed := 0, 0, false
+			collect := func() {
+				for _, ev := range phone.events(since, time.Second) {
+					since = ev.ID
+					switch ev.Type {
+					case "Failure":
+						var text string
+						if json.Unmarshal(ev.Data, &text) == nil && text == tc.failure {
+							failures++
+						}
+					case "ClusterConfigReceived":
+						var data struct{ Device string }
+						if json.Unmarshal(ev.Data, &data) == nil && data.Device == server.id.String() {
+							confirmed = true
+						}
+					}
+				}
+			}
+			waitFor(t, waitTimeout, "Failure "+strconv.Quote(tc.failure), func() bool {
+				collect()
+				return failures > 0
+			})
+			if confirmed {
+				t.Fatal("the server's cluster config was confirmed despite the password failure")
+			}
+			if _, err := bridge.FileInfo(folderID, "film/a.mkv"); err == nil {
+				t.Fatal("the phone has the server's index despite the password failure")
+			}
+
+			// The app's fix: the folder's device list with the password, in one write...
+			var folder struct {
+				Devices []map[string]any `json:"devices"`
+			}
+			phone.get("/rest/config/folders/"+folderID, &folder)
+			for _, dev := range folder.Devices {
+				if dev["deviceID"] == server.id.String() {
+					dev["encryptionPassword"] = password
+				}
+			}
+			if err := phone.do("PATCH", "/rest/config/folders/"+folderID, map[string]any{"devices": folder.Devices}, nil); err != nil {
+				t.Fatal(err)
+			}
+			// ...then the device marked untrusted, after the folder has its password.
+			if err := phone.do("PATCH", "/rest/config/devices/"+server.id.String(), map[string]any{"untrusted": true}, nil); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, waitTimeout, "the server's cluster config is confirmed", func() bool {
+				collect()
+				if !confirmed {
+					return false
+				}
+				_, err := bridge.FileInfo(folderID, "film/a.mkv")
+				return err == nil
+			})
+			root := phone.downloadTempDir()
+			finishedDownload(t, startDownload(t, root, "film/a.mkv"))
+			for name, data := range files {
+				assertFile(t, root, name, data)
+			}
+		})
+	}
+}

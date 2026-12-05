@@ -51,17 +51,21 @@ object DemoData {
         )
     }
 
+    const val HOME_PC_ID = "N6YPKZD-N3NQJ6R-IWJQYBW-USK6JHL-OKMGC4S-OH3CBGV-W5A3P3K-OGEJMQN"
+    const val LAPTOP_ID = "L3WA3RA-ZVKBTPX-P3SL4BG-7WU4PDT-A4WHDEF-3VP7HLR-OCEJPG5-4D5FBAC"
+    const val NAS_ID = "AR66B5K-DY7RVSR-25W3PIO-MXZMGAX-2XOIFGH-3FEEPYD-IYUX24M-KPNADAC"
+
     fun initialState() = DemoState(
         thisDeviceId = THIS_DEVICE_ID,
         files = files().associateBy { it.ref },
         devices = listOf(
-            Device("N6YPKZD-N3NQJ6R-IWJQYBW-USK6JHL-OKMGC4S-OH3CBGV-W5A3P3K-OGEJMQN", "Home PC", connected = true),
-            Device("L3WA3RA-ZVKBTPX-P3SL4BG-7WU4PDT-A4WHDEF-3VP7HLR-OCEJPG5-4D5FBAC", "Laptop", connected = true),
-            Device("AR66B5K-DY7RVSR-25W3PIO-MXZMGAX-2XOIFGH-3FEEPYD-IYUX24M-KPNADAC", "NAS", connected = false),
+            Device(HOME_PC_ID, "Home PC", connected = true),
+            Device(LAPTOP_ID, "Laptop", connected = true),
+            Device(NAS_ID, "NAS", connected = false),
         ),
         folders = listOf(
-            SharedFolder(FOLDER_ID, FOLDER_LABEL, deviceCount = 3),
-            SharedFolder("books", "Books", deviceCount = 1),
+            SharedFolder(FOLDER_ID, FOLDER_LABEL, deviceCount = 3, deviceIds = listOf(HOME_PC_ID, LAPTOP_ID, NAS_ID)),
+            SharedFolder("books", "Books", deviceCount = 1, deviceIds = listOf(HOME_PC_ID)),
         ),
         offers = emptyList(),
         connecting = true,

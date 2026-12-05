@@ -28,8 +28,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.io.File
 import java.io.IOException
@@ -66,6 +68,8 @@ internal class RestSyncEngine(
         val config: ConfigSnapshot? = null,
         val connected: Set<String> = emptySet(),
         val offers: List<FolderOffer> = emptyList(),
+        /** Folder password results of this session. */
+        val encryption: EncryptionWatch = EncryptionWatch(),
     )
 
     /** One folder's global tree and local copies, as last read. */
@@ -259,8 +263,10 @@ internal class RestSyncEngine(
     override fun resumeSync(): Boolean = transfers.resume()
     override fun stopSync() { transfers.stop() }
 
-    override fun addDevice(deviceId: String) = command("add device") { api ->
-        api.put("rest", "config", "devices", deviceId, body = newDeviceConfig(api.get("rest", "config", "defaults", "device"), deviceId))
+    override fun addDevice(deviceId: String, untrusted: Boolean) = command("add device") { api ->
+        val device = newDeviceConfig(api.get("rest", "config", "defaults", "device"), deviceId)
+        // A new device shares no folder yet, so it can be untrusted from the first write.
+        api.put("rest", "config", "devices", deviceId, body = if (untrusted) JsonObject(device + untrustedDevicePatch()) else device)
     }
 
     /**
@@ -268,20 +274,51 @@ internal class RestSyncEngine(
      * that accepting it downloads nothing (the harness order: paused, ignores, unpause). If the
      * folder already exists (offered by another device too), the offering device is added to it.
      */
-    override fun acceptFolder(offer: FolderOffer) = command("accept folder") { api ->
+    override fun acceptFolder(offer: FolderOffer, password: String?) = command("accept folder") { api ->
         val existing = parseConfig(api.get("rest", "config")).folders.firstOrNull { it.id == offer.folderId }
         if (existing != null) {
-            if (offer.deviceId !in existing.deviceIds) {
-                val folder = api.get("rest", "config", "folders", offer.folderId)
-                api.patch("rest", "config", "folders", offer.folderId, body = folderDevicesPatch(folder, offer.deviceId))
+            if (offer.deviceId !in existing.deviceIds || password != null) {
+                writeFolderDevice(api, offer.folderId, offer.deviceId, password)
             }
             return@command
         }
         val dir = File(dataRoot, folderDirName(offer.folderId))
         val defaults = api.get("rest", "config", "defaults", "folder")
         prepareFolderDir(dir)
-        api.put("rest", "config", "folders", offer.folderId, body = newFolderConfig(defaults, offer, dir.absolutePath))
+        api.put("rest", "config", "folders", offer.folderId, body = newFolderConfig(defaults, offer, dir.absolutePath, password))
+        if (password != null) {
+            passwordSaved(offer.deviceId)
+            markUntrusted(api, offer.deviceId)
+        }
         finishAccept(api, offer.folderId, dir)
+    }
+
+    override fun setFolderPassword(folderId: String, deviceId: String, password: String) = command("set folder password") { api ->
+        writeFolderDevice(api, folderId, deviceId, password)
+    }
+
+    /**
+     * Shares [folderId] with [deviceId], with [password] in the same write, then marks the device
+     * untrusted. An unchanged password writes nothing and keeps the last result (C27).
+     */
+    private fun writeFolderDevice(api: RestApi, folderId: String, deviceId: String, password: String?) {
+        val folder = api.get("rest", "config", "folders", folderId)
+        val patch = folderDevicesPatch(folder, deviceId, password)
+        if (patch["devices"] != folder.jsonObject["devices"]) {
+            api.patch("rest", "config", "folders", folderId, body = patch)
+            if (password != null) passwordSaved(deviceId)
+        } else if (password == null) {
+            return
+        }
+        if (password != null) markUntrusted(api, deviceId)
+    }
+
+    private fun passwordSaved(deviceId: String) = live.update { it.copy(encryption = it.encryption.passwordSaved(deviceId)) }
+
+    private fun markUntrusted(api: RestApi, deviceId: String) {
+        if (parseConfig(api.get("rest", "config")).devices.firstOrNull { it.id == deviceId }?.untrusted != true) {
+            api.patch("rest", "config", "devices", deviceId, body = untrustedDevicePatch())
+        }
     }
 
     private fun prepareFolderDir(dir: File) {
@@ -345,7 +382,7 @@ internal class RestSyncEngine(
     private suspend fun runSession(networkJson: String) {
         val t0 = System.nanoTime()
         ready.value = false
-        live.update { it.copy(failure = null) }
+        live.update { it.copy(failure = null, encryption = EncryptionWatch()) }
         val session = try {
             process.start(home, networkJson)
         } catch (e: Exception) {
@@ -416,6 +453,7 @@ internal class RestSyncEngine(
             try {
                 val batch = withContext(Dispatchers.IO) { parseEvents(rest.events(since), since) }
                 since = batch.lastId
+                if (batch.encryption.isNotEmpty()) live.update { it.copy(encryption = it.encryption.reduce(batch.encryption)) }
                 if (batch.count > 0) requests.send(if (batch.configChanged) null else batch.changedFolders)
             } catch (e: CancellationException) {
                 throw e
@@ -619,12 +657,21 @@ internal class RestSyncEngine(
         }
     }
 
-    private fun buildDevices(l: Live): List<Device> = l.config?.devices?.filter { it.id != l.deviceId }
-        ?.map { Device(it.id, it.name.ifBlank { null }, connected = l.running && it.id in l.connected) }
-        ?: cached?.devices.orEmpty()
+    private fun buildDevices(l: Live): List<Device> = l.config?.let { config ->
+        val withPassword = config.folders.flatMap { it.passwordDevices }.toSet()
+        config.devices.filter { it.id != l.deviceId }.map {
+            Device(
+                it.id,
+                it.name.ifBlank { null },
+                connected = l.running && it.id in l.connected,
+                untrusted = it.untrusted,
+                password = l.encryption.check(it.id, usesPassword = it.id in withPassword),
+            )
+        }
+    } ?: cached?.devices.orEmpty()
 
     private fun buildFolders(l: Live): List<SharedFolder> = l.config?.folders
-        ?.map { f -> SharedFolder(f.id, f.label, f.deviceIds.count { it != l.deviceId }) }
+        ?.map { f -> f.deviceIds.filter { it != l.deviceId }.let { ids -> SharedFolder(f.id, f.label, ids.size, ids) } }
         ?: cached?.folders.orEmpty()
 
     private fun buildStatus(

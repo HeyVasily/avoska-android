@@ -308,4 +308,38 @@
     <!-- Text under the Save button when the saved servers wait for a running sync or download to end; then Syncthing restarts with them. -->
     <string name="network_servers_pending">Applies when the current transfer ends</string>
     <string name="save">Save</string>
+    <!-- Folder passwords. An "untrusted device" is Syncthing's term for a device that stores a folder only in encrypted form, such as a rented server; the user's computer sets a "folder password" for it. Use the words your language's Syncthing translation uses. -->
+    <!-- Switch on the Add a device screen. -->
+    <string name="untrusted_device">Untrusted device</string>
+    <!-- Hint under the "Untrusted device" switch. -->
+    <string name="untrusted_device_hint">For a device that stores your folders encrypted, such as a server. Its folders need their folder password.</string>
+    <!-- Title of the Folder password screen and label of its text field. -->
+    <string name="folder_password">Folder password</string>
+    <!-- First text of the Folder password screen. %1$s is a device name, %2$s a folder name. -->
+    <string name="folder_password_intro">%1$s stores the folder %2$s encrypted. Enter its folder password.</string>
+    <string name="folder_password_hint">Use the same folder password as on your computer. A device that does not hold the folder yet takes the password entered here.</string>
+    <!-- Button at the end of the password field that shows the typed password. -->
+    <string name="password_show">Show</string>
+    <!-- The same button while the password is shown: hides it again. -->
+    <string name="password_hide">Hide</string>
+    <!-- Under the password field after Save, while the connected device checks the password. -->
+    <string name="password_checking">Checking the password…</string>
+    <!-- Under the password field after Save, while the device is offline. %1$s is the device name. -->
+    <string name="password_checked_on_connect">The password is checked when %1$s connects.</string>
+    <string name="password_accepted">Password accepted</string>
+    <string name="password_wrong">Wrong password. The device holds this folder with another password.</string>
+    <string name="password_required">The device holds this folder encrypted. Enter its folder password.</string>
+    <string name="password_not_encrypted">The device does not hold this folder encrypted, so it needs no password. Remove the device and add it again as a trusted device.</string>
+    <!-- Short state in the device row of Settings and in the Files banner: the folder password does not match. -->
+    <string name="password_problem_wrong">Wrong folder password</string>
+    <!-- Short state in the device row of Settings and in the Files banner: the device holds encrypted data and the phone has no password for it. -->
+    <string name="password_problem_required">Folder password needed</string>
+    <!-- Short state in the device row of Settings and in the Files banner: a password is set, but the device holds plain data. -->
+    <string name="password_problem_not_encrypted">Holds no encrypted data</string>
+    <!-- Banner on the Files screen. %1$s is a device name, %2$s one of the strings password_problem_*. -->
+    <string name="password_banner">%1$s: %2$s</string>
+    <!-- Button in the Files banner that opens the Folder password screen. -->
+    <string name="password_banner_action">Fix</string>
+    <!-- Banner on the Files screen and text of a folder offer, instead of offer_banner, when the other device would store this phone's copy encrypted: it treats the phone as untrusted. The app can only show plain files, so the user can only ignore the offer. %1$s is a device name, %2$s a folder name. -->
+    <string name="offer_banner_untrusted_phone">%1$s offers %2$s encrypted only, which this app cannot show. Share it from there with this phone as a trusted device.</string>
 </resources>

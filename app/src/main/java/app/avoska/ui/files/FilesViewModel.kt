@@ -12,6 +12,7 @@ import app.avoska.engine.EntryState
 import app.avoska.engine.FileRef
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.OpenTarget
+import app.avoska.engine.PasswordCheck
 import app.avoska.engine.SyncEngine
 import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncKind
@@ -75,6 +76,12 @@ sealed interface FilesMessage {
     data object RemoveFailed : FilesMessage
 }
 
+/** A folder offer; one that [needsPassword] opens the Folder password screen before it is accepted. */
+data class OfferItem(val offer: FolderOffer, val deviceName: String, val needsPassword: Boolean)
+
+/** A device of the folder whose folder password Syncthing refused. */
+data class PasswordProblem(val deviceId: String, val deviceName: String, val check: PasswordCheck)
+
 data class FilesUiState(
     val title: String,
     val connection: Connection,
@@ -85,8 +92,10 @@ data class FilesUiState(
     val onDeviceBytes: Long? = null,
     val bar: SyncBar,
     val canDownload: Boolean,
-    /** Flow 2: folders offered later by any device, with the offering device's name. */
-    val offers: List<Pair<FolderOffer, String>> = emptyList(),
+    /** Flow 2: folders offered later by any device. */
+    val offers: List<OfferItem> = emptyList(),
+    /** A device of this folder whose folder password does not work. */
+    val passwordProblem: PasswordProblem? = null,
     val menu: FileRow? = null,
     val confirmRemove: FileRow? = null,
     val details: FileRow? = null,
@@ -115,7 +124,7 @@ private data class LocalUi(
 class FilesViewModel(
     private val engine: SyncEngine,
     private val settings: AppSettings,
-    private val folderId: String,
+    val folderId: String,
     private val dir: String,
 ) : ViewModel() {
     private val local = MutableStateFlow(LocalUi())
@@ -304,8 +313,16 @@ class FilesViewModel(
             bar = syncBar(status, prefs),
             canDownload = status.canDownload,
             offers = status.pendingOffers.map { offer ->
-                offer to (status.devices.firstOrNull { it.id == offer.deviceId }?.name ?: offer.deviceId.substringBefore('-'))
+                val device = status.devices.firstOrNull { it.id == offer.deviceId }
+                OfferItem(
+                    offer,
+                    deviceName = device?.name ?: offer.deviceId.substringBefore('-'),
+                    needsPassword = offer.remoteEncrypted || device?.untrusted == true,
+                )
             },
+            passwordProblem = status.folders.firstOrNull { it.id == folderId }?.deviceIds.orEmpty()
+                .firstNotNullOfOrNull { id -> status.devices.firstOrNull { it.id == id && it.password in PasswordCheck.PROBLEMS } }
+                ?.let { PasswordProblem(it.id, it.name ?: it.id.substringBefore('-'), it.password!!) },
             menu = ui.menu?.let(byRef::get),
             confirmRemove = ui.remove?.let(byRef::get),
             details = ui.details?.let(byRef::get),

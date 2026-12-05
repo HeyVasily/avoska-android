@@ -46,6 +46,8 @@ fun SettingsScreen(
     onSyncNetwork: () -> Unit,
     onNetworkServers: () -> Unit,
     onShowDeviceId: () -> Unit,
+    /** Opens the Folder password screen for a folder shared with an untrusted device. */
+    onFolderPassword: (folderId: String, deviceId: String) -> Unit = { _, _ -> },
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var showAbout by rememberSaveable { mutableStateOf(false) }
@@ -62,11 +64,22 @@ fun SettingsScreen(
         ) {
             SectionHeader(stringResource(R.string.section_devices))
             state.devices.forEach { device ->
+                val problem = passwordProblem(device.password)
+                // An untrusted device, or one with a password problem, opens the password of its first folder.
+                val folder = state.folders.firstOrNull { device.id in it.deviceIds }
+                    ?.takeIf { device.untrusted || problem != null }
                 SettingsRow(
                     icon = R.drawable.ic_pc,
                     title = device.name ?: device.id.substringBefore('-'),
-                    value = stringResource(if (device.connected) R.string.connected else R.string.offline),
-                    valueColor = if (device.connected) LocalStatusColors.current.ok else MaterialTheme.colorScheme.onSurfaceVariant,
+                    hint = if (device.untrusted) stringResource(R.string.untrusted_device) else null,
+                    value = stringResource(problem ?: if (device.connected) R.string.connected else R.string.offline),
+                    valueColor = when {
+                        problem != null -> MaterialTheme.colorScheme.error
+                        device.connected -> LocalStatusColors.current.ok
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    chevron = folder != null,
+                    onClick = folder?.let { { onFolderPassword(it.id, device.id) } },
                 )
             }
             SettingsRow(

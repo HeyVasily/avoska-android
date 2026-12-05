@@ -191,20 +191,39 @@ class DemoSyncEngine(
     /** The demo has no Syncthing to start or stop. */
     override fun setAppVisible(visible: Boolean) = Unit
 
-    override fun addDevice(deviceId: String) {
+    override fun addDevice(deviceId: String, untrusted: Boolean) {
         mutate { s ->
-            if (s.devices.any { it.id == deviceId }) s else s.copy(devices = s.devices + Device(deviceId, null, connected = false))
+            if (s.devices.any { it.id == deviceId }) {
+                s
+            } else {
+                s.copy(devices = s.devices + Device(deviceId, null, connected = false, untrusted = untrusted))
+            }
         }
         scheduleConnect(PAIRING_DELAY_MILLIS)
     }
 
-    override fun acceptFolder(offer: FolderOffer) = mutate { s ->
+    override fun acceptFolder(offer: FolderOffer, password: String?) = mutate { s ->
         val folders = if (s.folders.any { it.id == offer.folderId }) {
             s.folders
         } else {
-            s.folders + SharedFolder(offer.folderId, offer.label, deviceCount = 1)
+            s.folders + SharedFolder(offer.folderId, offer.label, deviceCount = 1, deviceIds = listOf(offer.deviceId))
         }
-        s.copy(offers = s.offers - offer, folders = folders)
+        val accepted = s.copy(offers = s.offers - offer, folders = folders)
+        if (password == null) accepted else accepted.withPassword(offer.deviceId)
+    }
+
+    /** The demo has no folder data to check a password against: a connected device accepts any. */
+    override fun setFolderPassword(folderId: String, deviceId: String, password: String) = mutate { it.withPassword(deviceId) }
+
+    private fun DemoState.withPassword(deviceId: String) = copy(
+        devices = devices.map {
+            if (it.id != deviceId) it else it.copy(untrusted = true, password = if (it.connected) PasswordCheck.ACCEPTED else PasswordCheck.CHECKING)
+        },
+    )
+
+    /** Debug scenes: shows [check] for [deviceId]. */
+    fun showPasswordCheck(deviceId: String, check: PasswordCheck) = mutate { s ->
+        s.copy(devices = s.devices.map { if (it.id == deviceId) it.copy(untrusted = true, password = check) else it })
     }
 
     override fun ignoreFolder(offer: FolderOffer) = mutate { s -> s.copy(offers = s.offers - offer) }
@@ -213,7 +232,7 @@ class DemoSyncEngine(
     fun connectPendingDevices() = mutate { s ->
         val newDevices = s.devices.filter { it.name == null && !s.offline }
         val offers = newDevices
-            .map { FolderOffer(DemoData.OFFERED_FOLDER_ID, DemoData.OFFERED_FOLDER_LABEL, it.id) }
+            .map { FolderOffer(DemoData.OFFERED_FOLDER_ID, DemoData.OFFERED_FOLDER_LABEL, it.id, remoteEncrypted = it.untrusted) }
             .filter { offer -> s.folders.none { it.id == offer.folderId } && offer !in s.offers }
         s.copy(
             connecting = false,

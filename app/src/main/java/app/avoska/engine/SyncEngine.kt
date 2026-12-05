@@ -63,9 +63,17 @@ interface SyncEngine {
      */
     fun validateNetwork(networkJson: String): String?
 
-    /** Flow 1: adds a device by a validated ID and waits for it to connect. */
-    fun addDevice(deviceId: String)
-    fun acceptFolder(offer: FolderOffer)
+    /**
+     * Flow 1: adds a device by a validated ID and waits for it to connect. An [untrusted] device
+     * gets only encrypted data, and folders shared with it take a folder password.
+     */
+    fun addDevice(deviceId: String, untrusted: Boolean = false)
+
+    /** Accepts [offer]; [password] is the folder password, for an untrusted or encrypting device. */
+    fun acceptFolder(offer: FolderOffer, password: String? = null)
+
+    /** Flow 9: replaces the folder password of [folderId] for [deviceId], then marks the device untrusted. */
+    fun setFolderPassword(folderId: String, deviceId: String, password: String)
     fun ignoreFolder(offer: FolderOffer)
 }
 
@@ -109,12 +117,28 @@ data class Entry(
     val isFolder: Boolean get() = kind == FileKind.FOLDER
 }
 
-data class Device(val id: String, val name: String?, val connected: Boolean)
+data class Device(
+    val id: String,
+    val name: String?,
+    val connected: Boolean,
+    /** Folders shared with it take a folder password. */
+    val untrusted: Boolean = false,
+    /** The folder password check, for a device that uses one or has a problem with it. */
+    val password: PasswordCheck? = null,
+)
 
-data class SharedFolder(val id: String, val label: String, val deviceCount: Int)
+data class SharedFolder(val id: String, val label: String, val deviceCount: Int, val deviceIds: List<String> = emptyList())
 
 /** A folder a connected device wants to share with this phone. */
-data class FolderOffer(val folderId: String, val label: String, val deviceId: String)
+data class FolderOffer(
+    val folderId: String,
+    val label: String,
+    val deviceId: String,
+    /** The device holds this folder encrypted: accepting it needs the folder password. */
+    val remoteEncrypted: Boolean = false,
+    /** The device would hold this phone's copy encrypted: it treats the phone as untrusted. */
+    val receiveEncrypted: Boolean = false,
+)
 
 sealed interface Connection {
     data object Connecting : Connection

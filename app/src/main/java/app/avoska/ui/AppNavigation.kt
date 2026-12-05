@@ -23,6 +23,8 @@ import app.avoska.ui.pairing.ConnectFolderScreen
 import app.avoska.ui.pairing.ConnectFolderViewModel
 import app.avoska.ui.settings.DeviceIdScreen
 import app.avoska.ui.settings.DeviceIdViewModel
+import app.avoska.ui.settings.FolderPasswordScreen
+import app.avoska.ui.settings.FolderPasswordViewModel
 import app.avoska.ui.settings.NetworkServersScreen
 import app.avoska.ui.settings.NetworkServersViewModel
 import app.avoska.ui.settings.SettingsScreen
@@ -44,6 +46,11 @@ sealed interface Screen {
     data object NetworkServers : Screen { override val route = "network-servers" }
     data object DeviceId : Screen { override val route = "device-id" }
 
+    /** The password of [folderId] for [deviceId]; [forOffer] accepts the device's offer with it. */
+    data class FolderPassword(val folderId: String, val deviceId: String, val forOffer: Boolean) : Screen {
+        override val route get() = listOf("folder-password", deviceId, forOffer, folderId).joinToString(SEPARATOR)
+    }
+
     data class AddDevice(val firstLaunch: Boolean) : Screen {
         override val route get() = listOf("add-device", firstLaunch).joinToString(SEPARATOR)
     }
@@ -56,7 +63,11 @@ sealed interface Screen {
         private const val SEPARATOR = "\n"
 
         fun fromRoute(route: String): Screen {
-            // At most three parts, so a newline inside a directory name stays in the last one.
+            // At most three or four parts, so a newline inside a name stays in the last one.
+            if (route.startsWith("folder-password$SEPARATOR")) {
+                val p = route.split(SEPARATOR, limit = 4)
+                return FolderPassword(p[3], p[1], p[2].toBoolean())
+            }
             val parts = route.split(SEPARATOR, limit = 3)
             return when (parts[0]) {
                 "files" -> Files(parts[1], parts[2])
@@ -115,6 +126,7 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
                         onOpenFolder = { push(Screen.Files(key.folderId, it)) },
                         onOpenSettings = { push(Screen.Settings) },
                         notificationDenials = container.notificationDenials,
+                        onFolderPassword = { folderId, deviceId, forOffer -> push(Screen.FolderPassword(folderId, deviceId, forOffer)) },
                     )
                     Screen.Settings -> SettingsScreen(
                         viewModel = viewModel { SettingsViewModel(engine, settings) },
@@ -123,6 +135,13 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
                         onSyncNetwork = { push(Screen.SyncNetwork) },
                         onNetworkServers = { push(Screen.NetworkServers) },
                         onShowDeviceId = { push(Screen.DeviceId) },
+                        onFolderPassword = { folderId, deviceId -> push(Screen.FolderPassword(folderId, deviceId, forOffer = false)) },
+                    )
+                    is Screen.FolderPassword -> FolderPasswordScreen(
+                        viewModel = viewModel { FolderPasswordViewModel(engine, key.folderId, key.deviceId, key.forOffer) },
+                        onBack = { pop() },
+                        onAccepted = { replaceAll(Screen.Files(it)) },
+                        folderId = key.folderId,
                     )
                     Screen.SyncNetwork -> SyncNetworkScreen(viewModel { SyncNetworkViewModel(settings) }, onBack = { pop() })
                     Screen.NetworkServers -> NetworkServersScreen(
@@ -149,6 +168,7 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
                             // Back to where Add device was opened, normally Settings.
                             backStack.removeAll { it is Screen.ConnectFolder || it is Screen.AddDevice }
                         },
+                        onFolderPassword = { push(Screen.FolderPassword(it, key.deviceId, forOffer = true)) },
                     )
                 }
             }
