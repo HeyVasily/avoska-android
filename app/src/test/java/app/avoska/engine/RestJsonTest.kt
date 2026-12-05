@@ -188,6 +188,24 @@ class RestJsonTest {
     }
 
     @Test
+    fun aDeviceIsMarkedUntrustedOnlyWhenEveryFolderSharedWithItHasAPassword() {
+        fun config(plainPassword: String) = parseConfig(
+            json(
+                """
+                {"devices":[{"deviceID":"$peer","name":"nas"}],
+                 "folders":[{"id":"plain","path":"/a","devices":[{"deviceID":"$peer","encryptionPassword":"$plainPassword"}]},
+                            {"id":"secret","path":"/b","devices":[{"deviceID":"$peer","encryptionPassword":"pw"}]},
+                            {"id":"other","path":"/c","devices":[{"deviceID":"$phone"}]}]}
+                """,
+            ),
+        )
+        // A plain folder would be unshared by Syncthing if the device became untrusted.
+        assertFalse(canMarkUntrusted(config(""), peer))
+        assertTrue(canMarkUntrusted(config("pw2"), peer))
+        assertFalse(canMarkUntrusted(config("pw2"), "UNKNOWN"))
+    }
+
+    @Test
     fun acceptedFolderIsReceiveOnlyAndPaused() {
         val defaults = json("""{"id":"","label":"","path":"~","type":"sendreceive","devices":[],"paused":false,"minDiskFree":{"value":1,"unit":"%"},"rescanIntervalS":3600}""")
         val folder = newFolderConfig(defaults, FolderOffer("e2e-media", "E2E Media", peer), "/data/folders/e2e-media")

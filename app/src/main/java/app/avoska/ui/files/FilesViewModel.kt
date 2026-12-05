@@ -124,7 +124,7 @@ private data class LocalUi(
 class FilesViewModel(
     private val engine: SyncEngine,
     private val settings: AppSettings,
-    val folderId: String,
+    private val folderId: String,
     private val dir: String,
 ) : ViewModel() {
     private val local = MutableStateFlow(LocalUi())
@@ -206,8 +206,18 @@ class FilesViewModel(
 
     fun openConsumed() = local.update { it.copy(open = null) }
 
-    /** Reads the catalogue and the disk, so it runs off the main thread. */
-    suspend fun openTarget(ref: FileRef): OpenTarget? = withContext(Dispatchers.IO) { engine.openTarget(ref) }
+    /**
+     * Consumes [open][FilesUiState.open] for [ref] and opens it. The lookup reads the catalogue and
+     * the disk off the main thread; [opener] then starts the other app on the main thread. It runs
+     * in the view model's scope, so the state change that consumes the request cannot cancel it.
+     */
+    fun launchOpen(ref: FileRef, opener: (OpenTarget?) -> OpenResult) {
+        openConsumed()
+        viewModelScope.launch {
+            val target = withContext(Dispatchers.IO) { engine.openTarget(ref) }
+            opened(ref, opener(target))
+        }
+    }
 
     /** What the screen's attempt to open [ref] came to. */
     fun opened(ref: FileRef, result: OpenResult) = local.update {

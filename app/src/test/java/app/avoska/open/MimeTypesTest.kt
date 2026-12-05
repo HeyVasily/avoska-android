@@ -35,4 +35,15 @@ class MimeTypesTest {
         assertTrue(MimeTypes.isSubtitle("c.ass"))
         assertFalse(MimeTypes.isSubtitle("srt"))
     }
+
+    @Test
+    fun subtitlesBelongToTheVideoWithTheExactStem() {
+        assertTrue(MimeTypes.isSubtitleFor("Movie.mkv", "Movie.srt"))
+        assertTrue(MimeTypes.isSubtitleFor("Movie.mkv", "Movie.en.srt"))
+        assertTrue(MimeTypes.isSubtitleFor("Movie.2024.mkv", "Movie.2024.de.ass"))
+        assertFalse(MimeTypes.isSubtitleFor("Movie.mkv", "Movie 2.srt"))
+        assertFalse(MimeTypes.isSubtitleFor("Movie.mkv", "Movies.srt"))
+        assertFalse(MimeTypes.isSubtitleFor("Movie.mkv", "Movie.en.forced.srt"))
+        assertFalse(MimeTypes.isSubtitleFor("Movie.mkv", "Movie.txt"))
+    }
 }

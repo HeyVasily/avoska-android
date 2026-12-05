@@ -46,8 +46,8 @@ fun SettingsScreen(
     onSyncNetwork: () -> Unit,
     onNetworkServers: () -> Unit,
     onShowDeviceId: () -> Unit,
-    /** Opens the Folder password screen for a folder shared with an untrusted device. */
-    onFolderPassword: (folderId: String, deviceId: String) -> Unit = { _, _ -> },
+    /** Opens the Folder password screen for a device, which lets the user pick the folder. */
+    onFolderPassword: (deviceId: String) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var showAbout by rememberSaveable { mutableStateOf(false) }
@@ -65,9 +65,10 @@ fun SettingsScreen(
             SectionHeader(stringResource(R.string.section_devices))
             state.devices.forEach { device ->
                 val problem = passwordProblem(device.password)
-                // An untrusted device, or one with a password problem, opens the password of its first folder.
-                val folder = state.folders.firstOrNull { device.id in it.deviceIds }
-                    ?.takeIf { device.untrusted || problem != null }
+                // A device that uses or needs a folder password opens the screen; the problem is the device's.
+                val shared = state.folders.filter { device.id in it.deviceIds }
+                val opens = shared.isNotEmpty() &&
+                    (device.untrusted || problem != null || shared.any { device.id in it.passwordDeviceIds })
                 SettingsRow(
                     icon = R.drawable.ic_pc,
                     title = device.name ?: device.id.substringBefore('-'),
@@ -78,8 +79,8 @@ fun SettingsScreen(
                         device.connected -> LocalStatusColors.current.ok
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
-                    chevron = folder != null,
-                    onClick = folder?.let { { onFolderPassword(it.id, device.id) } },
+                    chevron = opens,
+                    onClick = if (opens) { { onFolderPassword(device.id) } } else null,
                 )
             }
             SettingsRow(

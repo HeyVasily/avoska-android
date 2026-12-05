@@ -27,6 +27,17 @@ object MimeTypes {
 
     fun isSubtitle(name: String): Boolean = extension(name) in SUBTITLES
 
+    /**
+     * Whether [candidate] is a subtitle file of the video [video], both file names in one directory:
+     * the video's exact stem, then `.`, an optional language part without dots, and a subtitle
+     * extension ("Movie.srt", "Movie.en.srt"; not "Movie 2.srt").
+     */
+    fun isSubtitleFor(video: String, candidate: String): Boolean {
+        val stem = video.substringBeforeLast('.')
+        if (!isSubtitle(candidate) || !candidate.startsWith("$stem.")) return false
+        return candidate.removePrefix("$stem.").count { it == '.' } <= 1
+    }
+
     /** [platform] is the system's table, such as `MimeTypeMap.getMimeTypeFromExtension`. */
     fun of(name: String, platform: (String) -> String?): String {
         val extension = extension(name)

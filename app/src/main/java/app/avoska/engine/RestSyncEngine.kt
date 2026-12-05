@@ -247,14 +247,9 @@ internal class RestSyncEngine(
         return (neededBytes(files, snapshot) - freeSpace()).coerceAtLeast(0)
     }
     override fun openTarget(ref: FileRef): OpenTarget? {
-        val held = catalogue.entries(ref.folderId)
-        if (ref.path !in held) return null
-        val file = catalogue.localPath(ref)?.takeIf { it.isFile } ?: return null
-        val base = ref.name.substringBeforeLast('.')
-        val subtitles = held.keys.filter { path ->
-            path != ref.path && path.parentPath() == ref.parent && MimeTypes.isSubtitle(path) &&
-                path.substringAfterLast('/').startsWith(base)
-        }.sorted().mapNotNull { path -> catalogue.localPath(FileRef(ref.folderId, path))?.takeIf { it.isFile } }
+        val (file, subtitles) = catalogue.copyWithSiblings(ref) { path ->
+            path.parentPath() == ref.parent && MimeTypes.isSubtitleFor(ref.name, path.substringAfterLast('/'))
+        } ?: return null
         return OpenTarget(file, ref.name, subtitles)
     }
 
@@ -288,7 +283,7 @@ internal class RestSyncEngine(
         api.put("rest", "config", "folders", offer.folderId, body = newFolderConfig(defaults, offer, dir.absolutePath, password))
         if (password != null) {
             passwordSaved(offer.deviceId)
-            markUntrusted(api, offer.deviceId)
+            markUntrustedIfAllEncrypted(api, offer.deviceId)
         }
         finishAccept(api, offer.folderId, dir)
     }
@@ -298,8 +293,10 @@ internal class RestSyncEngine(
     }
 
     /**
-     * Shares [folderId] with [deviceId], with [password] in the same write, then marks the device
-     * untrusted. An unchanged password writes nothing and keeps the last result (C27).
+     * Shares [folderId] with [deviceId], with [password] in the same write. The device's trust is
+     * left as it is, as in stock Syncthing: a password on the folder's device entry is enough to
+     * receive from a device that holds the folder encrypted. An unchanged password writes nothing
+     * and keeps the last result (C27).
      */
     private fun writeFolderDevice(api: RestApi, folderId: String, deviceId: String, password: String?) {
         val folder = api.get("rest", "config", "folders", folderId)
@@ -307,16 +304,18 @@ internal class RestSyncEngine(
         if (patch["devices"] != folder.jsonObject["devices"]) {
             api.patch("rest", "config", "folders", folderId, body = patch)
             if (password != null) passwordSaved(deviceId)
-        } else if (password == null) {
-            return
         }
-        if (password != null) markUntrusted(api, deviceId)
     }
 
     private fun passwordSaved(deviceId: String) = live.update { it.copy(encryption = it.encryption.passwordSaved(deviceId)) }
 
-    private fun markUntrusted(api: RestApi, deviceId: String) {
-        if (parseConfig(api.get("rest", "config")).devices.firstOrNull { it.id == deviceId }?.untrusted != true) {
+    /**
+     * After an encrypted accept: marks the device untrusted only when every folder shared with it
+     * has a password for it. Syncthing unshares, without a word, a folder an untrusted device has
+     * without one.
+     */
+    private fun markUntrustedIfAllEncrypted(api: RestApi, deviceId: String) {
+        if (canMarkUntrusted(parseConfig(api.get("rest", "config")), deviceId)) {
             api.patch("rest", "config", "devices", deviceId, body = untrustedDevicePatch())
         }
     }
@@ -671,7 +670,9 @@ internal class RestSyncEngine(
     } ?: cached?.devices.orEmpty()
 
     private fun buildFolders(l: Live): List<SharedFolder> = l.config?.folders
-        ?.map { f -> f.deviceIds.filter { it != l.deviceId }.let { ids -> SharedFolder(f.id, f.label, ids.size, ids) } }
+        ?.map { f ->
+            f.deviceIds.filter { it != l.deviceId }.let { ids -> SharedFolder(f.id, f.label, ids.size, ids, f.passwordDevices) }
+        }
         ?: cached?.folders.orEmpty()
 
     private fun buildStatus(

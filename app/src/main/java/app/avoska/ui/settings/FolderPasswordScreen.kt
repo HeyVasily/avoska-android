@@ -1,24 +1,30 @@
 package app.avoska.ui.settings
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -32,7 +38,7 @@ import app.avoska.ui.theme.LocalStatusColors
 
 /** Flow 1 and flow 9: the folder password for an untrusted device. */
 @Composable
-fun FolderPasswordScreen(viewModel: FolderPasswordViewModel, onBack: () -> Unit, onAccepted: (folderId: String) -> Unit, folderId: String) {
+fun FolderPasswordScreen(viewModel: FolderPasswordViewModel, onBack: () -> Unit, onAccepted: (folderId: String) -> Unit) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     Scaffold(
         topBar = { AppTopBar(stringResource(R.string.folder_password), onBack = onBack) },
@@ -45,12 +51,45 @@ fun FolderPasswordScreen(viewModel: FolderPasswordViewModel, onBack: () -> Unit,
                 .padding(padding)
                 .padding(horizontal = 16.dp),
         ) {
-            Text(
-                stringResource(R.string.folder_password_intro, state.deviceName, state.folderLabel),
-                fontSize = 16.sp,
-                lineHeight = 22.sp,
-                modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
-            )
+            val folder = state.folder
+            if (state.choices.size > 1) {
+                // The device's result is not tied to one folder: the user picks the folder.
+                Text(
+                    stringResource(R.string.folder_password_pick, state.deviceName),
+                    fontSize = 16.sp,
+                    lineHeight = 22.sp,
+                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                )
+                Column(Modifier.selectableGroup()) {
+                    state.choices.forEach { choice ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .selectable(selected = choice == folder, role = Role.RadioButton) { viewModel.selectFolder(choice.id) },
+                        ) {
+                            RadioButton(selected = choice == folder, onClick = null, modifier = Modifier.padding(end = 12.dp))
+                            Column {
+                                Text(choice.label, fontSize = 16.sp, lineHeight = 22.sp)
+                                Text(
+                                    stringResource(if (choice.hasPassword) R.string.folder_password_set else R.string.folder_password_none),
+                                    fontSize = 13.sp,
+                                    lineHeight = 18.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (folder != null) {
+                Text(
+                    stringResource(R.string.folder_password_intro, state.deviceName, folder.label),
+                    fontSize = 16.sp,
+                    lineHeight = 22.sp,
+                    modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
+                )
+            }
             Text(
                 stringResource(R.string.folder_password_hint),
                 fontSize = 13.sp,
@@ -78,8 +117,11 @@ fun FolderPasswordScreen(viewModel: FolderPasswordViewModel, onBack: () -> Unit,
                 Text(text, fontSize = 13.sp, lineHeight = 18.sp, color = color, modifier = Modifier.padding(top = 8.dp))
             }
             Button(
-                onClick = { if (viewModel.save() && state.forOffer) onAccepted(folderId) },
-                enabled = state.password.isNotEmpty(),
+                onClick = {
+                    val accepted = state.folder?.id
+                    if (viewModel.save() && state.forOffer && accepted != null) onAccepted(accepted)
+                },
+                enabled = state.canSave,
                 modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp).heightIn(min = 48.dp),
             ) { Text(stringResource(if (state.forOffer) R.string.accept else R.string.save), fontSize = 16.sp) }
         }

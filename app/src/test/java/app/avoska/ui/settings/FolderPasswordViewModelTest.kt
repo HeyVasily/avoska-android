@@ -43,6 +43,29 @@ class FolderPasswordViewModelTest {
         assertTrue(status.pendingOffers.isEmpty())
         assertTrue(status.folders.any { it.id == offer.folderId })
         assertEquals(PasswordCheck.ACCEPTED, status.devices.single { it.id == offer.deviceId }.password)
+        assertTrue(offer.deviceId in status.folders.single { it.id == offer.folderId }.passwordDeviceIds)
+    }
+
+    @Test
+    fun aDeviceWithAPlainAndAnEncryptedFolderLetsTheUserPickAndStaysTrusted() = runBlocking {
+        engine.connectPendingDevices()
+        // The Home PC shares Movies and Books. Syncthing's result names no folder, so nothing is preselected.
+        engine.showPasswordCheck(DemoData.HOME_PC_ID, PasswordCheck.REQUIRED)
+        val viewModel = FolderPasswordViewModel(engine, folderId = "", DemoData.HOME_PC_ID, forOffer = false)
+        val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
+        val picking = withTimeout(TIMEOUT) { viewModel.uiState.first { it.choices.size == 2 } }
+        assertEquals(null, picking.folder)
+        viewModel.onPassword("books password")
+        assertFalse("no folder picked, nothing saved", viewModel.save())
+        viewModel.selectFolder("books")
+        withTimeout(TIMEOUT) { viewModel.uiState.first { it.canSave } }
+        assertTrue(viewModel.save())
+        val status = engine.status.value
+        assertTrue(DemoData.HOME_PC_ID in status.folders.single { it.id == "books" }.passwordDeviceIds)
+        assertFalse("the plain folder keeps no password", DemoData.HOME_PC_ID in status.folders.single { it.id == DemoData.FOLDER_ID }.passwordDeviceIds)
+        assertFalse("saving a password does not change the device's trust", status.devices.single { it.id == DemoData.HOME_PC_ID }.untrusted)
+        withTimeout(TIMEOUT) { viewModel.uiState.first { s -> s.choices.single { it.id == "books" }.hasPassword } }
+        collector.cancel()
     }
 
     @Test

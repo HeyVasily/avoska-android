@@ -317,6 +317,12 @@
     <string name="folder_password">Folder password</string>
     <!-- First text of the Folder password screen. %1$s is a device name, %2$s a folder name. -->
     <string name="folder_password_intro">%1$s stores the folder %2$s encrypted. Enter its folder password.</string>
+    <!-- First text of the Folder password screen when the device shares several folders with this phone. %1$s is a device name. -->
+    <string name="folder_password_pick">Which folder does %1$s store encrypted?</string>
+    <!-- Under a folder name in that list: this phone has a folder password for the folder on that device. -->
+    <string name="folder_password_set">Folder password set</string>
+    <!-- Under a folder name in that list: no folder password for the folder on that device. -->
+    <string name="folder_password_none">No folder password</string>
     <string name="folder_password_hint">Use the same folder password as on your computer. A device that does not hold the folder yet takes the password entered here.</string>
     <!-- Button at the end of the password field that shows the typed password. -->
     <string name="password_show">Show</string>

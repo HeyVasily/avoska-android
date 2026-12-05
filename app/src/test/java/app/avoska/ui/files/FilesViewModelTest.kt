@@ -5,6 +5,7 @@ import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FileRef
 import app.avoska.engine.MB
+import app.avoska.engine.OpenTarget
 import app.avoska.engine.SyncEngine
 import app.avoska.open.OpenResult
 import kotlinx.coroutines.CoroutineScope
@@ -110,9 +111,6 @@ class FilesViewModelTest {
         val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
         val video = FileRef(DemoData.FOLDER_ID, "Altai trip 2024.mp4")
         val pdf = FileRef(DemoData.FOLDER_ID, "Notes.pdf")
-        // The demo has no files on disk, which the screen reports as missing.
-        assertNull(viewModel.openTarget(video))
-
         viewModel.opened(video, OpenResult.MISSING)
         // The state is combined on another thread: wait for this message, not the previous one.
         withTimeout(TIMEOUT) { viewModel.uiState.first { it.message == FilesMessage.FileMissing } }
@@ -181,6 +179,32 @@ class FilesViewModelTest {
         assertNull(fresh.uiState.value.rows)
         assertNull(fresh.uiState.value.onDeviceBytes)
         assertEquals("Movies", fresh.uiState.value.title)
+    }
+
+    @Test
+    fun anOpenRequestSurvivesTheStateChangeThatConsumesIt() = runBlocking {
+        // The lookup is slow, as on a large catalogue; the opener must still run once, with its result.
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val slow = object : SyncEngine by engine {
+            override fun openTarget(ref: FileRef): OpenTarget? {
+                runBlocking { gate.await() }
+                return null
+            }
+        }
+        val model = FilesViewModel(slow, AppSettings(), DemoData.FOLDER_ID, dir = "")
+        val collector = launch(Dispatchers.Default) { model.uiState.collect {} }
+        val talk = FileRef(DemoData.FOLDER_ID, "Conference talk.mp4")
+        val opened = kotlinx.coroutines.CompletableDeferred<OpenTarget?>()
+        model.launchOpen(talk) { target ->
+            opened.complete(target)
+            OpenResult.MISSING
+        }
+        // The request is consumed at once; the open goes on.
+        withTimeout(TIMEOUT) { model.uiState.first { it.open == null } }
+        gate.complete(Unit)
+        assertNull(withTimeout(TIMEOUT) { opened.await() })
+        withTimeout(TIMEOUT) { model.uiState.first { it.message == FilesMessage.FileMissing } }
+        collector.cancel()
     }
 
     private companion object {

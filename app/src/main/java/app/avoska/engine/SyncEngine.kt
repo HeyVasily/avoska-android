@@ -127,7 +127,14 @@ data class Device(
     val password: PasswordCheck? = null,
 )
 
-data class SharedFolder(val id: String, val label: String, val deviceCount: Int, val deviceIds: List<String> = emptyList())
+data class SharedFolder(
+    val id: String,
+    val label: String,
+    val deviceCount: Int,
+    val deviceIds: List<String> = emptyList(),
+    /** Devices this folder is shared with under a folder password. */
+    val passwordDeviceIds: Set<String> = emptySet(),
+)
 
 /** A folder a connected device wants to share with this phone. */
 data class FolderOffer(

@@ -209,21 +209,23 @@ class DemoSyncEngine(
             s.folders + SharedFolder(offer.folderId, offer.label, deviceCount = 1, deviceIds = listOf(offer.deviceId))
         }
         val accepted = s.copy(offers = s.offers - offer, folders = folders)
-        if (password == null) accepted else accepted.withPassword(offer.deviceId)
+        if (password == null) accepted else accepted.withPassword(offer.folderId, offer.deviceId)
     }
 
     /** The demo has no folder data to check a password against: a connected device accepts any. */
-    override fun setFolderPassword(folderId: String, deviceId: String, password: String) = mutate { it.withPassword(deviceId) }
+    override fun setFolderPassword(folderId: String, deviceId: String, password: String) = mutate { it.withPassword(folderId, deviceId) }
 
-    private fun DemoState.withPassword(deviceId: String) = copy(
+    /** Like the real engine, a saved password leaves the device's trust as it is. */
+    private fun DemoState.withPassword(folderId: String, deviceId: String) = copy(
+        folders = folders.map { if (it.id == folderId) it.copy(passwordDeviceIds = it.passwordDeviceIds + deviceId) else it },
         devices = devices.map {
-            if (it.id != deviceId) it else it.copy(untrusted = true, password = if (it.connected) PasswordCheck.ACCEPTED else PasswordCheck.CHECKING)
+            if (it.id != deviceId) it else it.copy(password = if (it.connected) PasswordCheck.ACCEPTED else PasswordCheck.CHECKING)
         },
     )
 
     /** Debug scenes: shows [check] for [deviceId]. */
     fun showPasswordCheck(deviceId: String, check: PasswordCheck) = mutate { s ->
-        s.copy(devices = s.devices.map { if (it.id == deviceId) it.copy(untrusted = true, password = check) else it })
+        s.copy(devices = s.devices.map { if (it.id == deviceId) it.copy(password = check) else it })
     }
 
     override fun ignoreFolder(offer: FolderOffer) = mutate { s -> s.copy(offers = s.offers - offer) }

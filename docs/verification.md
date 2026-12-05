@@ -50,7 +50,7 @@ and receive-encrypted peers also serve files while the original computer
 is stopped. With a wrong or missing folder password, the phone gets Syncthing's
 Failure event with the exact text the app recognises and no
 `ClusterConfigReceived` from that peer; the app's fix (the folder's device list
-with the password, then the device marked untrusted) lets the download through.
+with the password, the device's trust unchanged) lets the download through.
 Staging tests list and discard parts by folder and name with Syncthing stopped
 or running, skip the part a running job writes, remove parts no bitmap names,
 and give a bitmap from an older build its file identity on open.

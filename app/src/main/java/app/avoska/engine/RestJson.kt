@@ -212,6 +212,15 @@ fun folderDevicesPatch(folder: JsonElement, deviceId: String, password: String? 
     return buildJsonObject { put("devices", JsonArray(added)) }
 }
 
+/**
+ * Whether [deviceId] can be marked untrusted without losing a folder: it is not yet, and every
+ * folder shared with it has a password for it.
+ */
+fun canMarkUntrusted(config: ConfigSnapshot, deviceId: String): Boolean {
+    val device = config.devices.firstOrNull { it.id == deviceId } ?: return false
+    return !device.untrusted && config.folders.filter { deviceId in it.deviceIds }.all { deviceId in it.passwordDevices }
+}
+
 /** PATCH /rest/config/devices/{id} body that marks the device untrusted. */
 fun untrustedDevicePatch(): JsonObject = buildJsonObject { put("untrusted", true) }
 

@@ -777,9 +777,9 @@ const (
 
 // TestBridgeServerPeerPassword: the phone gives an untrusted server a wrong
 // password, or none. Syncthing reports it once as a Failure event and sends
-// no cluster config confirmation; the fix through the app's requests
-// (the folder's device list with the password, then the device marked
-// untrusted) lets the download through.
+// no cluster config confirmation; the fix through the app's request (the
+// folder's device list with the password, the device's trust unchanged) lets
+// the download through.
 func TestBridgeServerPeerPassword(t *testing.T) {
 	const password = "test-folder-password"
 	for _, tc := range []struct {
@@ -840,7 +840,7 @@ func TestBridgeServerPeerPassword(t *testing.T) {
 				t.Fatal("the phone has the server's index despite the password failure")
 			}
 
-			// The app's fix: the folder's device list with the password, in one write...
+			// The app's fix: the folder's device list with the password, in one write.
 			var folder struct {
 				Devices []map[string]any `json:"devices"`
 			}
@@ -851,10 +851,6 @@ func TestBridgeServerPeerPassword(t *testing.T) {
 				}
 			}
 			if err := phone.do("PATCH", "/rest/config/folders/"+folderID, map[string]any{"devices": folder.Devices}, nil); err != nil {
-				t.Fatal(err)
-			}
-			// ...then the device marked untrusted, after the folder has its password.
-			if err := phone.do("PATCH", "/rest/config/devices/"+server.id.String(), map[string]any{"untrusted": true}, nil); err != nil {
 				t.Fatal(err)
 			}
 			waitFor(t, waitTimeout, "the server's cluster config is confirmed", func() bool {

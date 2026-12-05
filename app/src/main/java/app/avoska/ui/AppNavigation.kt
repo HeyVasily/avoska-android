@@ -46,7 +46,10 @@ sealed interface Screen {
     data object NetworkServers : Screen { override val route = "network-servers" }
     data object DeviceId : Screen { override val route = "device-id" }
 
-    /** The password of [folderId] for [deviceId]; [forOffer] accepts the device's offer with it. */
+    /**
+     * The folder password for [deviceId]: of [folderId], or of a folder the user picks when it is
+     * empty; [forOffer] accepts the device's offer of [folderId] with it.
+     */
     data class FolderPassword(val folderId: String, val deviceId: String, val forOffer: Boolean) : Screen {
         override val route get() = listOf("folder-password", deviceId, forOffer, folderId).joinToString(SEPARATOR)
     }
@@ -135,13 +138,12 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
                         onSyncNetwork = { push(Screen.SyncNetwork) },
                         onNetworkServers = { push(Screen.NetworkServers) },
                         onShowDeviceId = { push(Screen.DeviceId) },
-                        onFolderPassword = { folderId, deviceId -> push(Screen.FolderPassword(folderId, deviceId, forOffer = false)) },
+                        onFolderPassword = { deviceId -> push(Screen.FolderPassword("", deviceId, forOffer = false)) },
                     )
                     is Screen.FolderPassword -> FolderPasswordScreen(
                         viewModel = viewModel { FolderPasswordViewModel(engine, key.folderId, key.deviceId, key.forOffer) },
                         onBack = { pop() },
                         onAccepted = { replaceAll(Screen.Files(it)) },
-                        folderId = key.folderId,
                     )
                     Screen.SyncNetwork -> SyncNetworkScreen(viewModel { SyncNetworkViewModel(settings) }, onBack = { pop() })
                     Screen.NetworkServers -> NetworkServersScreen(
