@@ -28,8 +28,8 @@ data class DemoFile(
     val needsDownload: Boolean get() = keep && local != LocalCopy.CURRENT
 }
 
-/** A sync or single-file download: [queue] in order, complete files included. */
-data class DemoRun(val kind: SyncKind, val queue: List<FileRef>, val paused: Boolean)
+/** A sync or single-file download: [queue] in order, complete files included. [id] identifies it, paused or not. */
+data class DemoRun(val kind: SyncKind, val queue: List<FileRef>, val paused: Boolean, val id: Long)
 
 data class DemoState(
     val thisDeviceId: String,
@@ -67,6 +67,7 @@ class DemoSyncEngine(
     private val mutableStatus = MutableStateFlow(initial.toStatus())
     override val status: StateFlow<EngineStatus> = mutableStatus.asStateFlow()
     private var ticker: Job? = null
+    private var lastRunId = 0L
 
     @Volatile
     var autoAdvance: Boolean = autoAdvance
@@ -119,33 +120,42 @@ class DemoSyncEngine(
     /** The demo has no files on disk. */
     override fun openTarget(ref: FileRef): OpenTarget? = null
 
-    override fun downloadNow(ref: FileRef): Boolean {
-        var started = false
+    override fun downloadNow(ref: FileRef): Long? {
+        var started: Long? = null
         mutate { s ->
             val targets = s.filesUnder(ref).filter { it.local != LocalCopy.CURRENT }.map { it.ref }
             if (!s.canDownload || targets.isEmpty()) return@mutate s
-            started = true
             val selected = s.copy(files = s.files.mapAffected(targets.toSet()) { it.copy(keep = true) }, failure = null)
             val active = s.active
             when {
                 // A running sync fetches these first; nothing else is added.
-                active != null && !active.paused ->
+                active != null && !active.paused -> {
+                    started = active.id
                     selected.copy(active = active.copy(queue = targets + (active.queue - targets.toSet())))
+                }
                 // A paused run is set aside until this download ends. There is only one set-aside
-                // run: a paused download replaced here rejoins it, so its files keep waiting.
+                // run: a paused download replaced here rejoins it, so its files keep waiting. That
+                // download ends as a transfer either way: its files wait under the set-aside run's
+                // ID, or under a new one when nothing was set aside. A paused sync keeps its ID.
                 active != null -> selected.copy(
-                    active = DemoRun(SyncKind.SINGLE_DOWNLOAD, targets, paused = false),
-                    suspended = s.suspended.absorb(active).without(targets.toSet()),
+                    active = DemoRun(SyncKind.SINGLE_DOWNLOAD, targets, paused = false, id = ++lastRunId).also { started = it.id },
+                    suspended = (
+                        s.suspended?.absorb(active)
+                            ?: if (active.kind == SyncKind.SYNC) active else active.copy(id = ++lastRunId)
+                        ).without(targets.toSet()),
                 ).finishRunsWithoutWork()
                 else -> selected.copy(
-                    active = DemoRun(SyncKind.SINGLE_DOWNLOAD, targets, paused = false),
+                    active = DemoRun(SyncKind.SINGLE_DOWNLOAD, targets, paused = false, id = ++lastRunId).also { started = it.id },
                     suspended = s.suspended?.without(targets.toSet()),
                 ).finishRunsWithoutWork()
             }
         }
-        if (started) startTicker()
+        if (started != null) startTicker()
         return started
     }
+
+    override fun transferPresent(id: Long): Flow<Boolean> =
+        state.map { s -> s.active?.id == id || s.suspended?.id == id }.distinctUntilChanged()
 
     override fun startSync(): Boolean {
         var started = false
@@ -153,7 +163,7 @@ class DemoSyncEngine(
             val queue = s.files.values.filter { it.needsDownload }.map { it.ref }
             if (!s.canDownload || s.active != null || s.suspended != null || queue.isEmpty()) return@mutate s
             started = true
-            s.copy(active = DemoRun(SyncKind.SYNC, queue, paused = false), failure = null)
+            s.copy(active = DemoRun(SyncKind.SYNC, queue, paused = false, id = ++lastRunId), failure = null)
         }
         if (started) startTicker()
         return started
@@ -307,9 +317,8 @@ private fun DemoState.filesUnder(ref: FileRef): List<DemoFile> {
 private fun Map<FileRef, DemoFile>.mapAffected(affected: Set<FileRef>, change: (DemoFile) -> DemoFile) =
     mapValues { (ref, file) -> if (ref in affected) change(file) else file }
 
-/** This set-aside run with the files of [other] added at the end; [other] itself if there is none. */
-private fun DemoRun?.absorb(other: DemoRun): DemoRun =
-    this?.copy(queue = queue + (other.queue - queue.toSet())) ?: other
+/** This set-aside run with the files of [other] added at the end. */
+private fun DemoRun.absorb(other: DemoRun): DemoRun = copy(queue = queue + (other.queue - queue.toSet()))
 
 private fun DemoRun.without(refs: Set<FileRef>): DemoRun? = copy(queue = queue - refs).takeIf { it.queue.isNotEmpty() }
 
@@ -350,6 +359,7 @@ private fun DemoState.toStatus(): EngineStatus {
                 fileNumber = (queued.indexOf(current) + 1).coerceAtLeast(1),
                 fileCount = queued.size,
                 paused = run.paused || active == null,
+                id = run.id,
             )
         },
         failure = failure,

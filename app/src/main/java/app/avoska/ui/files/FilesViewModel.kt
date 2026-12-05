@@ -1,5 +1,6 @@
 package app.avoska.ui.files
 
+import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.avoska.AppSettings
@@ -135,9 +136,15 @@ class FilesViewModel(
 ) : ViewModel() {
     private val local = MutableStateFlow(LocalUi())
     private var pendingOpen: Job? = null
+    /** The file [pendingOpen] opens. */
+    private var pendingRef: FileRef? = null
 
     /** True while a tapped file is downloading and will open when the download ends. */
     internal val isOpenPending: Boolean get() = pendingOpen?.isActive == true
+
+    /** The pending open, for tests to wait on. */
+    @VisibleForTesting
+    internal val openJob: Job? get() = pendingOpen
 
     private val onDeviceHere = engine.onDevice(folderId).map { list ->
         if (dir.isEmpty()) list else list.filter { it.ref.path.startsWith("$dir/") }
@@ -182,6 +189,12 @@ class FilesViewModel(
     }
 
     private fun setKeep(ref: FileRef, keep: Boolean) {
+        // Deselecting the tapped file ends its download, so it does not open later by itself.
+        val pending = pendingRef
+        if (!keep && pending != null && pending.folderId == ref.folderId &&
+            (ref.path.isEmpty() || pending.path == ref.path || pending.path.startsWith(ref.path + "/"))) {
+            cancelPendingOpen()
+        }
         if (!engine.setKeep(ref, keep)) local.update { it.copy(message = FilesMessage.SelectionNotSaved) }
     }
 
@@ -193,25 +206,20 @@ class FilesViewModel(
         val entry = row.entry
         // An outdated copy opens as it is, without a download.
         val onDevice = entry.localBytes > 0
-        if (!onDevice && !engine.downloadNow(entry.ref)) {
+        val transfer = if (onDevice) null else engine.downloadNow(entry.ref) ?: run {
             downloadFailed(entry.ref)
             return
         }
         pendingOpen?.cancel()
+        pendingRef = entry.ref
         pendingOpen = viewModelScope.launch {
-            if (!onDevice) {
-                // Ends when the file is on the device, when a run that fetched it no longer does, or
-                // when the transfer this request started is over (stopped, failed, or it never
-                // queued the file). An automatic update is not that transfer. The first states can predate the request, so "not fetching" and
-                // "no transfer" count only after fetching or the transfer was seen.
+            if (transfer != null) {
+                // Ends when the file is on the device, or when the transfer that fetches it is gone
+                // (finished, stopped, failed, or replaced). A paused transfer still counts: resuming
+                // it opens the file.
                 val state = engine.entries(folderId, entry.ref.parent).map { list -> list.firstOrNull { it.ref == entry.ref }?.state }
-                var fetching = false
-                var transfer = false
-                val final = combine(state, engine.status.map { it.sync != null && it.sync.kind != SyncKind.UPDATE }, ::Pair).first { (s, active) ->
-                    if (s is EntryState.Downloading || s == EntryState.Waiting(queued = true)) fetching = true
-                    if (active) transfer = true
-                    s == null || s == EntryState.OnDevice || (transfer && !active) ||
-                        (fetching && s !is EntryState.Downloading && s != EntryState.Waiting(queued = true))
+                val final = combine(state, engine.transferPresent(transfer), ::Pair).first { (s, present) ->
+                    s == null || s == EntryState.OnDevice || !present
                 }.first
                 // The two flows arrive independently: a transfer that just ended may be seen before
                 // the file it published. The engine marks the file before it ends the transfer, so a
@@ -251,6 +259,7 @@ class FilesViewModel(
     fun cancelPendingOpen() {
         pendingOpen?.cancel()
         pendingOpen = null
+        pendingRef = null
         // A file found just before the user left is not opened on return.
         openConsumed()
     }
@@ -263,7 +272,7 @@ class FilesViewModel(
         local.update { it.copy(menu = null) }
         when (action) {
             MenuAction.DOWNLOAD_NOW ->
-                if (!engine.downloadNow(row.entry.ref)) downloadFailed(row.entry.ref)
+                if (engine.downloadNow(row.entry.ref) == null) downloadFailed(row.entry.ref)
             MenuAction.OPEN -> openFile(row)
             MenuAction.REMOVE -> requestRemove(row.entry.ref)
             MenuAction.DETAILS -> local.update { it.copy(details = row.entry.ref) }

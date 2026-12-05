@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -99,7 +100,7 @@ class DemoSyncEngineTest {
 
     @Test
     fun downloadNowFetchesOnlyThatFile() {
-        assertTrue(engine.downloadNow(drone))
+        assertNotNull(engine.downloadNow(drone))
         val sync = status.sync!!
         assertEquals(SyncKind.SINGLE_DOWNLOAD, sync.kind)
         assertEquals(1, sync.fileCount)
@@ -115,12 +116,17 @@ class DemoSyncEngineTest {
         engine.startSync()
         engine.advance(1_000 * MB)
         engine.pauseSync()
-        assertTrue(engine.downloadNow(drone))
+        val syncId = status.sync!!.id
+        val download = engine.downloadNow(drone)
+        assertNotNull(download)
         assertEquals(SyncKind.SINGLE_DOWNLOAD, status.sync?.kind)
+        assertEquals(download, status.sync!!.id)
+        assertTrue(download != syncId)
         assertFalse(status.sync!!.paused)
         engine.advance(12_800 * MB)
         // The single download ended; the sync is back, still paused and untouched.
         val sync = status.sync!!
+        assertEquals(syncId, sync.id)
         assertEquals(SyncKind.SYNC, sync.kind)
         assertTrue(sync.paused)
         assertEquals(1_000 * MB, sync.doneBytes)
@@ -135,7 +141,7 @@ class DemoSyncEngineTest {
         engine.downloadNow(drone)
         engine.advance(1_000 * MB)
         engine.pauseSync()
-        assertTrue(engine.downloadNow(courses))
+        assertNotNull(engine.downloadNow(courses))
         // The paused drone download stays selected with its partial bytes, queued in the paused sync.
         assertTrue(entry(drone.path).keep)
         assertEquals(EntryState.Waiting(queued = true), entry(drone.path).state)
@@ -148,9 +154,32 @@ class DemoSyncEngineTest {
     }
 
     @Test
+    fun aPausedDownloadReplacedByAnotherEndsAsATransferWhetherOrNotASyncIsSetAside() {
+        val courses = ref("Courses/Kotlin basics.mp4")
+        val first = engine.downloadNow(drone)!!
+        engine.pauseSync()
+        assertNotNull(engine.downloadNow(courses))
+        assertFalse(present(first))
+
+        engine.stopSync() // the courses download
+        engine.stopSync() // the set-aside drone download
+        assertTrue(engine.startSync())
+        val sync = status.sync!!.id
+        engine.pauseSync()
+        val second = engine.downloadNow(drone)!!
+        engine.pauseSync()
+        assertNotNull(engine.downloadNow(courses))
+        assertFalse(present(second))
+        assertTrue("the set-aside sync keeps its ID", present(sync))
+    }
+
+    private fun present(id: Long) = runBlocking { engine.transferPresent(id).first() }
+
+    @Test
     fun downloadNowDuringARunningSyncFetchesThatFileFirst() {
         engine.startSync()
-        assertTrue(engine.downloadNow(drone))
+        // The tap joins the running sync: it gets the sync's ID.
+        assertEquals(status.sync!!.id, engine.downloadNow(drone))
         assertEquals(SyncKind.SYNC, status.sync?.kind)
         assertTrue(downloading(drone.path))
     }
@@ -158,12 +187,12 @@ class DemoSyncEngineTest {
     @Test
     fun downloadNowChangesNothingWhenItCannotStart() {
         engine.setOffline(true)
-        assertFalse(engine.downloadNow(drone))
+        assertNull(engine.downloadNow(drone))
         assertFalse(entry(drone.path).keep)
         engine.setOffline(false)
-        assertFalse(engine.downloadNow(drone)) // still connecting
+        assertNull(engine.downloadNow(drone)) // still connecting
         assertFalse(entry(drone.path).keep)
-        assertFalse(engine.downloadNow(ref("Notes.pdf"))) // already on the device
+        assertNull(engine.downloadNow(ref("Notes.pdf"))) // already on the device
     }
 
     @Test
