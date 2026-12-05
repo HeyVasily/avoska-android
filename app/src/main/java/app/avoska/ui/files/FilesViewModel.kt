@@ -200,10 +200,16 @@ class FilesViewModel(
         pendingOpen?.cancel()
         pendingOpen = viewModelScope.launch {
             if (!onDevice) {
-                // Ends when the file is on the device, or when no run fetches it any more (stopped).
+                // Ends when the file is on the device, or when a run that fetched it no longer does
+                // (stopped). The first states can predate the request, before the engine selected
+                // and queued the file, so "not fetching" counts only after fetching was seen.
+                var fetching = false
                 val final = engine.entries(folderId, entry.ref.parent)
                     .map { list -> list.firstOrNull { it.ref == entry.ref }?.state }
-                    .first { it == null || (it !is EntryState.Downloading && it != EntryState.Waiting(queued = true)) }
+                    .first { state ->
+                        if (state is EntryState.Downloading || state == EntryState.Waiting(queued = true)) fetching = true
+                        state == null || state == EntryState.OnDevice || (fetching && state !is EntryState.Downloading && state != EntryState.Waiting(queued = true))
+                    }
                 if (final != EntryState.OnDevice) return@launch
             }
             // The lookup reads the catalogue and the disk; leaving the screen cancels it like the wait.

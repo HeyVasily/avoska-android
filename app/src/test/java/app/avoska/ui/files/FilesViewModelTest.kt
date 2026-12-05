@@ -4,6 +4,11 @@ import app.avoska.AppSettings
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FileRef
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.Flow
+import app.avoska.engine.FileKind
+import app.avoska.engine.EntryState
+import app.avoska.engine.Entry
 import app.avoska.engine.MB
 import app.avoska.engine.OpenTarget
 import app.avoska.engine.SyncEngine
@@ -223,6 +228,35 @@ class FilesViewModelTest {
         gate.complete(Unit)
         withTimeout(TIMEOUT) { while (model.isOpenPending) delay(1) }
         assertNull(model.uiState.value.open)
+        collector.cancel()
+    }
+
+    @Test
+    fun aStateFromBeforeTheDownloadStartedDoesNotEndTheOpen() = runBlocking {
+        // A real engine selects and queues the file after downloadNow returns, so the first state
+        // the view model reads is still "not selected".
+        val clip = FileRef(DemoData.FOLDER_ID, "Clip.avi")
+        fun entry(state: EntryState, local: Long = 0) = Entry(clip, FileKind.VIDEO, 100, 0, state != EntryState.NotSelected, state, local)
+        val rows = MutableStateFlow(listOf(entry(EntryState.NotSelected)))
+        val target = OpenTarget(java.io.File("/library/Clip.avi"), "Clip.avi")
+        val model = FilesViewModel(
+            object : SyncEngine by engine {
+                override fun entries(folderId: String, dir: String): Flow<List<Entry>> = rows
+                override fun downloadNow(ref: FileRef) = true
+                override fun openTarget(ref: FileRef) = target
+            },
+            AppSettings(),
+            DemoData.FOLDER_ID,
+            dir = "",
+        )
+        val collector = launch(Dispatchers.Default) { model.uiState.collect {} }
+        val row = withTimeout(TIMEOUT) { model.uiState.first { !it.rows.isNullOrEmpty() } }.rows!!.single()
+        model.openFile(row)
+        withTimeout(TIMEOUT) { model.uiState.first { s -> s.rows.orEmpty().any { it.entry.state == EntryState.NotSelected } } }
+        assertTrue("still waiting for the download", model.isOpenPending)
+        rows.value = listOf(entry(EntryState.Downloading(10, 100)))
+        rows.value = listOf(entry(EntryState.OnDevice, local = 100))
+        assertEquals(OpenRequest(clip, target), withTimeout(TIMEOUT) { model.uiState.first { it.open != null } }.open)
         collector.cancel()
     }
 
