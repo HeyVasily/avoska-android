@@ -311,7 +311,26 @@
     <string name="network_servers_unreadable">Your saved choice could not be read. Syncthing does not start until you choose again and save.</string>
     <!-- Value of the Discovery and relays row in Settings in the same case. As short as possible. -->
     <string name="network_servers_unreadable_short">Choose again</string>
+    <!-- Under Relays in the list of public servers: the address is not a relay but a list of them. -->
+    <string name="network_servers_public_relays_note">Syncthing picks relays from the list at this address.</string>
+    <!-- Under STUN servers in the list of public servers. syncthing.net is a domain name; keep it as is. -->
+    <string name="network_servers_public_stun_note">Syncthing first asks syncthing.net for STUN servers, then uses these.</string>
+    <!-- Accessibility label of the button that copies one server address. %1$s is the address, such as https://discovery-lookup.syncthing.net/v2/. -->
+    <string name="network_servers_copy_address">Copy %1$s</string>
     <string name="network_servers_pending">Applies when the current transfer ends</string>
+    <!-- Under Save on the Discovery and relays screen, after the choice was saved. Hidden again on the next change. -->
+    <string name="network_servers_saved">Saved</string>
+    <!-- Below Save when Public servers is chosen: expands the list of Syncthing's public server addresses. -->
+    <string name="network_servers_show_addresses">Show addresses</string>
+    <!-- The same control when the list is expanded: collapses it. -->
+    <string name="network_servers_hide_addresses">Hide addresses</string>
+    <!-- Title of the dialog when the user leaves Discovery and relays with changes that are not saved. -->
+    <string name="network_servers_discard_title">Discard changes?</string>
+    <string name="network_servers_discard_text">Your changes to Discovery and relays are not saved.</string>
+    <!-- Button of that dialog: leave the screen and drop the changes. -->
+    <string name="discard">Discard</string>
+    <!-- Button of that dialog: stay on the screen with the changes. -->
+    <string name="keep_editing">Keep editing</string>
     <string name="save">Save</string>
     <!-- Folder passwords. An "untrusted device" is Syncthing's term for a device that stores a folder only in encrypted form, such as a rented server; the user's computer sets a "folder password" for it. Use the words your language's Syncthing translation uses. -->
     <!-- Switch on the Add a device screen. -->

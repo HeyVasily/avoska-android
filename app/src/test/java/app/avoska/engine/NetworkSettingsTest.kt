@@ -1,10 +1,15 @@
 package app.avoska.engine
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class NetworkSettingsTest {
     private val id = "MFZWI3D-BONSGYC-YLTMRWG-C43ENR5-QXGZDMM-FZWI3DP-BONSGYY-LTMRWAD"
@@ -31,6 +36,26 @@ class NetworkSettingsTest {
                 """"stunServers":["stun.example.org:3478"]}""",
             custom.toJson(),
         )
+    }
+
+    @Test
+    fun thePublicServersAreTheBridgeSample() {
+        // engine/bridge/network_test.go TestPublicServersSample ties the same file to Syncthing's defaults.
+        val sample = Json.parseToJsonElement(File("../engine/bridge/testdata/public-servers.json").readText()).jsonObject
+        fun list(key: String) = sample.getValue(key).jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(list("discoveryServers"), PublicServers.discovery)
+        assertEquals(list("relayServers"), PublicServers.relays)
+        assertEquals(list("stunServers"), PublicServers.stun)
+    }
+
+    @Test
+    fun onlyWebAddressesAreLinks() {
+        assertEquals("https://discovery-lookup.syncthing.net/v2/?noannounce", PublicServers.linkTarget("https://discovery-lookup.syncthing.net/v2/?noannounce"))
+        assertEquals("http://127.0.0.1:8080/?insecure", PublicServers.linkTarget("http://127.0.0.1:8080/?insecure"))
+        assertEquals("https://relays.syncthing.net/endpoint", PublicServers.linkTarget("dynamic+https://relays.syncthing.net/endpoint"))
+        assertNull(PublicServers.linkTarget("relay://relay.example.org:22067/?id=$id"))
+        assertNull(PublicServers.linkTarget("stun.example.org:3478"))
+        assertNull(PublicServers.linkTarget("httpsx://odd.example.org"))
     }
 
     @Test

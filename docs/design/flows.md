@@ -119,7 +119,7 @@ If every device stays disconnected for five minutes, the transfer stops and the 
 
 - A file of any type on the device: tap opens it in an external app through `FileProvider`. If several apps can open it, the system chooser appears.
 - No app can open it: the app says so. For video it suggests installing VLC: a dialog opens VLC's store page, or VLC's web page when no store app is installed, or shows the address with Copy when neither opens.
-- Subtitle files next to a video with the same base name are passed to the player with it.
+- Subtitle files next to a video with the same base name are passed to the player with it. VLC 3.7.2 does not show them; this is a known limitation of the first release, followed up in `docs/tasks/todo/external-subtitles.md`.
 - A file not on the device: tap downloads it and then opens it (flow 6).
 - An outdated file on the device opens as is.
 
@@ -129,7 +129,7 @@ If every device stays disconnected for five minutes, the transfer stops and the 
 - Folders: list with the devices each is shared with, and an action to remove a folder. Removing it asks to confirm deleting its downloaded files.
 - This phone's device ID: QR code and text.
 - Sync network: off; Wi-Fi (default, any unmetered network); Wi-Fi and mobile data except roaming; any network. It applies to Sync and automatic updates. Off means there is no Sync and no automatic updates, only single-file downloads. Periodic background sync, when it is added after the first release, will obey the same setting.
-- Discovery and relays: Public servers (default), Off, or Your servers with lists of discovery, relay and STUN servers, up to eight each; redirects from your servers are followed. Save checks them; with a transfer running the change waits for it to end.
+- Discovery and relays: Public servers (default), Off, or Your servers with lists of discovery, relay and STUN servers, up to eight each; redirects from your servers are followed. Public servers can show the addresses it uses, collapsed by default, to select, copy or open in the browser. Save checks them and confirms with "Saved"; with a transfer running the change waits for it to end. Leaving with changes not saved asks whether to discard them.
 - Untrusted devices: the row says Untrusted device and opens Folder password for a folder shared with it. A password problem shows in the row and as a banner on Files: Wrong folder password, Folder password needed, or Holds no encrypted data. Folder password never shows the stored password; typing replaces it, and a Show button reveals what is typed. After Save it shows Checking, Password accepted, the problem, or that the password is checked when the device connects.
 - Offline mode: a toggle. When on, the app uses no network.
 - Storage: space used by downloaded files, free space.

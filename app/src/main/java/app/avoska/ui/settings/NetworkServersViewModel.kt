@@ -43,8 +43,16 @@ data class NetworkServersUiState(
     val emptyCustom: Boolean = false,
     /** Syncthing's own reason, in English, when it rejects what the app accepted. */
     val rejected: String? = null,
-    /** The draft differs from what is saved. */
+    /** Save is enabled: the draft differs from what is saved, or the saved choice is unreadable. */
     val changed: Boolean = false,
+    /** The user changed the form and did not save it: Back asks before discarding. */
+    val unsaved: Boolean = false,
+    /** The last Save succeeded and nothing was changed since. */
+    val saved: Boolean = false,
+    /** The public server addresses are expanded. */
+    val addressesShown: Boolean = false,
+    /** Back was pressed with [unsaved] changes: the screen asks whether to discard them. */
+    val confirmDiscard: Boolean = false,
     /** Saved servers wait for the running transfer to end. */
     val pending: Boolean = false,
     /** The saved choice could not be read; Syncthing does not start until one is saved. */
@@ -65,6 +73,9 @@ class NetworkServersViewModel(
         val problems: Map<ServerList, ServerProblem> = emptyMap(),
         val emptyCustom: Boolean = false,
         val rejected: String? = null,
+        val saved: Boolean = false,
+        val addressesShown: Boolean = false,
+        val confirmDiscard: Boolean = false,
     )
 
     private val form = MutableStateFlow(Form(NetworkServersDraft.of(settings.preferences.value.networkServers)))
@@ -77,17 +88,48 @@ class NetworkServersViewModel(
         state(form.value, settings.preferences.value.networkServers, false, settings.preferences.value.networkUnreadable),
     )
 
-    private fun state(f: Form, saved: NetworkServers, pending: Boolean, unreadable: Boolean) = NetworkServersUiState(
-        draft = f.draft,
-        problems = f.problems,
-        emptyCustom = f.emptyCustom,
-        rejected = f.rejected,
-        changed = unreadable || f.draft.servers().normalized() != saved.normalized(),
-        pending = pending,
-        unreadable = unreadable,
-    )
+    /**
+     * The form differs from what is saved: Back asks before discarding it. Derived from the form
+     * itself, eagerly on the main thread, so it changes in the same frame as the edit.
+     */
+    val unsaved: StateFlow<Boolean> = combine(form, settings.preferences) { f, prefs -> isUnsaved(f, prefs.networkServers) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, isUnsaved(form.value, settings.preferences.value.networkServers))
 
-    fun selectMode(mode: NetworkMode) = form.update { it.copy(draft = it.draft.copy(mode = mode), emptyCustom = false, rejected = null) }
+    private fun isUnsaved(f: Form, saved: NetworkServers) = f.draft.servers().normalized() != saved.normalized()
+
+    private fun state(f: Form, saved: NetworkServers, pending: Boolean, unreadable: Boolean): NetworkServersUiState {
+        val unsaved = isUnsaved(f, saved)
+        return NetworkServersUiState(
+            draft = f.draft,
+            problems = f.problems,
+            emptyCustom = f.emptyCustom,
+            rejected = f.rejected,
+            changed = unreadable || unsaved,
+            unsaved = unsaved,
+            saved = f.saved,
+            pending = pending,
+            unreadable = unreadable,
+            addressesShown = f.addressesShown,
+            confirmDiscard = f.confirmDiscard && unsaved,
+        )
+    }
+
+    fun selectMode(mode: NetworkMode) =
+        form.update {
+            // Tapping the option already chosen changes nothing, so "Saved" stays.
+            it.copy(draft = it.draft.copy(mode = mode), emptyCustom = false, rejected = null, saved = it.saved && it.draft.mode == mode)
+        }
+
+    fun toggleAddresses() = form.update { it.copy(addressesShown = !it.addressesShown) }
+
+    /** Back: returns whether the screen may close now; otherwise it asks to discard the changes. */
+    fun requestBack(): Boolean {
+        if (!isUnsaved(form.value, settings.preferences.value.networkServers)) return true
+        form.update { it.copy(confirmDiscard = true) }
+        return false
+    }
+
+    fun keepEditing() = form.update { it.copy(confirmDiscard = false) }
 
     fun edit(list: ServerList, text: String) = form.update {
         val draft = when (list) {
@@ -95,7 +137,7 @@ class NetworkServersViewModel(
             ServerList.RELAYS -> it.draft.copy(relays = text)
             ServerList.STUN -> it.draft.copy(stun = text)
         }
-        it.copy(draft = draft, problems = it.problems - list, emptyCustom = false, rejected = null)
+        it.copy(draft = draft, problems = it.problems - list, emptyCustom = false, rejected = null, saved = false)
     }
 
     /** Saves the form if the app and the bridge both accept it. Returns whether it was saved. */
@@ -104,15 +146,15 @@ class NetworkServersViewModel(
         val problems = NetworkValidation.check(servers)
         val emptyCustom = NetworkValidation.isEmptyCustom(servers)
         if (problems.isNotEmpty() || emptyCustom) {
-            form.update { it.copy(problems = problems, emptyCustom = emptyCustom, rejected = null) }
+            form.update { it.copy(problems = problems, emptyCustom = emptyCustom, rejected = null, saved = false) }
             return false
         }
         validate(servers.toJson())?.let { reason ->
-            form.update { it.copy(rejected = reason) }
+            form.update { it.copy(rejected = reason, saved = false) }
             return false
         }
         settings.setNetworkServers(servers)
-        form.update { Form(NetworkServersDraft.of(servers)) }
+        form.update { Form(NetworkServersDraft.of(servers), saved = true, addressesShown = it.addressesShown) }
         return true
     }
 }

@@ -33,7 +33,7 @@ object DebugHooks {
 
     val scenes = listOf(
         "files", "files-on-device", "files-syncing", "files-menu", "files-remove", "files-offline", "files-no-player",
-        "settings", "sync-network", "network-servers", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer",
+        "settings", "sync-network", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer",
         "folder-password", "folder-password-wrong",
     )
 
@@ -61,6 +61,7 @@ object DebugHooks {
             "settings" -> settings
             "sync-network" -> settings + Screen.SyncNetwork
             "network-servers" -> settings + Screen.NetworkServers
+            "network-servers-addresses" -> (settings + Screen.NetworkServers).also { networkAction = { it.toggleAddresses() } }
             "network-servers-custom" -> (settings + Screen.NetworkServers).also {
                 container.settings.setNetworkServers(
                     NetworkServers(

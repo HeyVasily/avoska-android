@@ -19,10 +19,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class NetworkServersViewModelTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
     private val settings = AppSettings()
     private val validated = mutableListOf<String>()
     private var bridgeAnswer: String? = null
@@ -80,6 +86,85 @@ class NetworkServersViewModelTest {
         )
         pending.value = true
         await { it.pending }
+        collector.cancel()
+    }
+
+    @Test
+    fun backAsksBeforeDiscardingChangesThatAreNotSaved() = runBlocking {
+        val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
+        assertTrue("nothing changed: Back leaves", viewModel.requestBack())
+        await { !it.unsaved && !it.confirmDiscard }
+
+        viewModel.selectMode(NetworkMode.OFF)
+        assertTrue("Back's handler is enabled at once, before the screen state follows", viewModel.unsaved.value)
+        await { it.unsaved }
+        assertFalse(viewModel.requestBack())
+        await { it.confirmDiscard }
+        viewModel.keepEditing()
+        await { !it.confirmDiscard && it.unsaved }
+
+        // Back to what is saved: nothing to discard.
+        viewModel.selectMode(NetworkMode.PUBLIC)
+        assertFalse(viewModel.unsaved.value)
+        await { !it.unsaved }
+        assertTrue(viewModel.requestBack())
+        await { !it.confirmDiscard }
+
+        // Lists typed under Your servers do not count once another mode is chosen.
+        viewModel.selectMode(NetworkMode.CUSTOM)
+        viewModel.edit(ServerList.STUN, "stun.example.org:3478")
+        viewModel.selectMode(NetworkMode.PUBLIC)
+        assertTrue(viewModel.requestBack())
+
+        viewModel.selectMode(NetworkMode.OFF)
+        assertTrue(viewModel.save())
+        await { !it.unsaved && it.saved }
+        assertTrue("saved changes leave without asking", viewModel.requestBack())
+        collector.cancel()
+    }
+
+    @Test
+    fun anUnreadableChoiceEnablesSaveButBackDoesNotAsk() = runBlocking {
+        val file = File(tmp.root, "settings.properties")
+        file.writeText("networkServers=SOMETIMES\n")
+        val form = NetworkServersViewModel(AppSettings(file), { null }, pending)
+        val collector = launch(Dispatchers.Default) { form.uiState.collect {} }
+        withTimeout(TIMEOUT) { form.uiState.first { it.unreadable && it.changed && !it.unsaved } }
+        assertTrue(form.requestBack())
+        collector.cancel()
+    }
+
+    @Test
+    fun saveConfirmsUntilTheNextChange() = runBlocking {
+        val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
+        viewModel.selectMode(NetworkMode.CUSTOM)
+        assertFalse(viewModel.save())
+        await { it.emptyCustom && !it.saved }
+        viewModel.edit(ServerList.STUN, "stun.example.org:3478")
+        assertTrue(viewModel.save())
+        await { it.saved }
+        viewModel.selectMode(NetworkMode.CUSTOM)
+        await { it.saved && !it.unsaved }
+        viewModel.edit(ServerList.STUN, "stun.example.org:3479")
+        await { !it.saved && it.unsaved }
+
+        bridgeAnswer = "invalid network address"
+        assertFalse(viewModel.save())
+        await { it.rejected != null && !it.saved }
+        collector.cancel()
+    }
+
+    @Test
+    fun theAddressListStartsCollapsedAndStaysAsChosenAfterSave() = runBlocking {
+        val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
+        assertFalse(viewModel.uiState.value.addressesShown)
+        viewModel.toggleAddresses()
+        await { it.addressesShown }
+        viewModel.selectMode(NetworkMode.OFF)
+        assertTrue(viewModel.save())
+        await { it.saved && it.addressesShown }
+        viewModel.toggleAddresses()
+        await { !it.addressesShown }
         collector.cancel()
     }
 

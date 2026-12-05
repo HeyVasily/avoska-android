@@ -89,8 +89,16 @@ class FileProviderTest {
         } finally {
             outside.delete()
         }
-        // A generic binary type that no app on the test images handles.
-        val unknown = File(dir, "probe.avoska-no-app").apply { writeBytes(bytes) }
-        assertEquals(OpenResult.NO_APP, FileOpener.open(context, OpenTarget(unknown, unknown.name)))
+        // A type of the test's own, under a top-level type no app registers, so no installed app can
+        // claim it. Generic types such as application/octet-stream have handlers on some images.
+        val unknown = OpenTarget(File(dir, "probe.bin").apply { writeBytes(bytes) }, "probe.bin")
+        // Names the cause if an image ever has a handler; it sees only the apps visible to this app.
+        val handlers = context.packageManager.queryIntentActivities(FileOpener.viewIntent(context, unknown, NO_APP_TYPE), 0)
+        assertEquals("apps that open $NO_APP_TYPE", emptyList<String>(), handlers.map { it.activityInfo.packageName + "/" + it.activityInfo.name })
+        assertEquals(OpenResult.NO_APP, FileOpener.open(context, unknown, NO_APP_TYPE))
+    }
+
+    private companion object {
+        const val NO_APP_TYPE = "x-avoska-test/no-app"
     }
 }
