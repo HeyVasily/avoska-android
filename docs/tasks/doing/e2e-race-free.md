@@ -4,6 +4,12 @@ assignee: agent
 depends_on: []
 touches:
   - dev/e2e-emulator.sh
+  - dev/lint-e2e.sh
+  - dev/lint-e2e-baseline.txt
+  - dev/testdata/lint-e2e/
+  - dev/emulator-attempts.sh
+  - dev/check.sh
+  - .github/workflows/ci.yml
   - .github/workflows/emulator.yml
   - app/src/debug/
   - app/src/main/java/app/avoska/engine/RestSyncEngine.kt
@@ -44,6 +50,7 @@ The emulator end-to-end test is race-free by construction: it waits on exact app
 ## Done
 - The design is the race classes found in `dev/e2e-emulator.sh` and the mechanisms that rule each one out.
 - Three races seen on master runs are fixed by synchronising on conditions: the block reuse log line, VLC's first start, and the job timeout command.
+- Branch `e2e-guard-rails` holds the guard rails, boot diagnostics and schedule: wall-clock waits with `waits.jsonl`, tri-state observers, the logcat stream with marks, device setup with read-back, `dev/lint-e2e.sh` (baseline 48 violations on the master script, 9 on the branch), `dev/emulator-attempts.sh`, the `repeat` input and the twice-daily schedule. `docs/ci.md` and `docs/verification.md` describe them.
 
 ## Next
-Start with the guard rails and boot diagnostics, then the state probe.
+Prove the branch with `repeat=10` on one head, fixing the root cause of every red run. Then the state probe.
