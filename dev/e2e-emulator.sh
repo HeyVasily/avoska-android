@@ -587,14 +587,17 @@ wait_until() {
 }
 
 # VLC's first playback shows player tips with Next and a Close control.
-vlc_tips_or_frame() { { ui_dump && { ui has "Close" || ui has "Video player tips"; }; } || frame_index; }
+vlc_tips_or_frame() { { ui_dump && { ui has "Close" || ui has "Video player tips" || ui has "Got it"; }; } || frame_index; }
 
 dismiss_vlc_first_run() {
   local i
   wait_for 30 "VLC shows the clip or its first-run tips" vlc_tips_or_frame
   for i in 1 2 3 4 5 6; do
     ui_dump || continue
-    if ui has "Close"; then
+    if ui has "Got it"; then
+      # Android's own "Viewing full screen" note, in case the setting below did not stop it.
+      tap "Got it"
+    elif ui has "Close"; then
       tap "Close"
     elif ui has "Next"; then
       tap "Next"
@@ -633,6 +636,8 @@ vlc_stage() {
   adb install -r "$E2E_VLC_APK" >/dev/null
   adb shell pm grant "$VLC" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
   log "VLC: $(adb shell dumpsys package "$VLC" | tr -d '\r' | grep -m1 versionName | tr -d ' ')"
+  # VLC plays full screen; Android would cover it with a one-time "Viewing full screen" note.
+  adb shell settings put secure immersive_mode_confirmations confirmed
   # Offline mode was left on: turn it off and reconnect.
   tap "Settings"
   wait_for 20 "Settings screen" ui_has "Offline mode"
