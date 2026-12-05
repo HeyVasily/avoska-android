@@ -96,6 +96,7 @@ class NetworkServersViewModelTest {
         await { !it.unsaved && !it.confirmDiscard }
 
         viewModel.selectMode(NetworkMode.OFF)
+        assertTrue("Back's handler is enabled at once, before the screen state follows", viewModel.unsaved.value)
         await { it.unsaved }
         assertFalse(viewModel.requestBack())
         await { it.confirmDiscard }
@@ -104,6 +105,7 @@ class NetworkServersViewModelTest {
 
         // Back to what is saved: nothing to discard.
         viewModel.selectMode(NetworkMode.PUBLIC)
+        assertFalse(viewModel.unsaved.value)
         await { !it.unsaved }
         assertTrue(viewModel.requestBack())
         await { !it.confirmDiscard }
@@ -141,6 +143,8 @@ class NetworkServersViewModelTest {
         viewModel.edit(ServerList.STUN, "stun.example.org:3478")
         assertTrue(viewModel.save())
         await { it.saved }
+        viewModel.selectMode(NetworkMode.CUSTOM)
+        await { it.saved && !it.unsaved }
         viewModel.edit(ServerList.STUN, "stun.example.org:3479")
         await { !it.saved && it.unsaved }
 

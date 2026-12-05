@@ -88,8 +88,17 @@ class NetworkServersViewModel(
         state(form.value, settings.preferences.value.networkServers, false, settings.preferences.value.networkUnreadable),
     )
 
+    /**
+     * The form differs from what is saved: Back asks before discarding it. Derived from the form
+     * itself, eagerly on the main thread, so it changes in the same frame as the edit.
+     */
+    val unsaved: StateFlow<Boolean> = combine(form, settings.preferences) { f, prefs -> isUnsaved(f, prefs.networkServers) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, isUnsaved(form.value, settings.preferences.value.networkServers))
+
+    private fun isUnsaved(f: Form, saved: NetworkServers) = f.draft.servers().normalized() != saved.normalized()
+
     private fun state(f: Form, saved: NetworkServers, pending: Boolean, unreadable: Boolean): NetworkServersUiState {
-        val unsaved = f.draft.servers().normalized() != saved.normalized()
+        val unsaved = isUnsaved(f, saved)
         return NetworkServersUiState(
             draft = f.draft,
             problems = f.problems,
@@ -106,14 +115,16 @@ class NetworkServersViewModel(
     }
 
     fun selectMode(mode: NetworkMode) =
-        form.update { it.copy(draft = it.draft.copy(mode = mode), emptyCustom = false, rejected = null, saved = false) }
+        form.update {
+            // Tapping the option already chosen changes nothing, so "Saved" stays.
+            it.copy(draft = it.draft.copy(mode = mode), emptyCustom = false, rejected = null, saved = it.saved && it.draft.mode == mode)
+        }
 
     fun toggleAddresses() = form.update { it.copy(addressesShown = !it.addressesShown) }
 
     /** Back: returns whether the screen may close now; otherwise it asks to discard the changes. */
     fun requestBack(): Boolean {
-        val f = form.value
-        if (f.draft.servers().normalized() == settings.preferences.value.networkServers.normalized()) return true
+        if (!isUnsaved(form.value, settings.preferences.value.networkServers)) return true
         form.update { it.copy(confirmDiscard = true) }
         return false
     }

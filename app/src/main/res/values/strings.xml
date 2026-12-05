@@ -315,8 +315,8 @@
     <string name="network_servers_public_relays_note">Syncthing picks relays from the list at this address.</string>
     <!-- Under STUN servers in the list of public servers. syncthing.net is a domain name; keep it as is. -->
     <string name="network_servers_public_stun_note">Syncthing first asks syncthing.net for STUN servers, then uses these.</string>
-    <!-- Accessibility label of the button that copies one server address; the address follows it. -->
-    <string name="network_servers_copy">Copy</string>
+    <!-- Accessibility label of the button that copies one server address. %1$s is the address, such as https://discovery-lookup.syncthing.net/v2/. -->
+    <string name="network_servers_copy_address">Copy %1$s</string>
     <string name="network_servers_pending">Applies when the current transfer ends</string>
     <!-- Under Save on the Discovery and relays screen, after the choice was saved. Hidden again on the next change. -->
     <string name="network_servers_saved">Saved</string>

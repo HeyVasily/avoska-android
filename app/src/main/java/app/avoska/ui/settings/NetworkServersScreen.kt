@@ -63,8 +63,9 @@ import kotlinx.coroutines.launch
 @Composable
 fun NetworkServersScreen(viewModel: NetworkServersViewModel, onBack: () -> Unit) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val unsaved by viewModel.unsaved.collectAsStateWithLifecycle()
     val back = { if (viewModel.requestBack()) onBack() }
-    BackHandler(enabled = state.unsaved, onBack = back)
+    BackHandler(enabled = unsaved, onBack = back)
     Scaffold(
         topBar = { AppTopBar(stringResource(R.string.network_servers), onBack = back) },
         containerColor = MaterialTheme.colorScheme.background,
@@ -272,7 +273,6 @@ private fun ServerAddresses(label: Int, addresses: List<String>, note: Int? = nu
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        val copy = stringResource(R.string.network_servers_copy)
         addresses.forEach { address ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SelectionContainer(Modifier.weight(1f)) {
@@ -281,7 +281,7 @@ private fun ServerAddresses(label: Int, addresses: List<String>, note: Int? = nu
                 IconButton(onClick = {
                     scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(address, address))) }
                 }) {
-                    Icon(painterResource(R.drawable.ic_copy), contentDescription = "$copy: $address", modifier = Modifier.size(20.dp))
+                    Icon(painterResource(R.drawable.ic_copy), contentDescription = stringResource(R.string.network_servers_copy_address, address), modifier = Modifier.size(20.dp))
                 }
             }
         }
