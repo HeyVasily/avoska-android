@@ -26,7 +26,7 @@ The system notification in `first-launch.html` is not built yet. Screens without
 
 ## Real engine
 
-Taken by `bash dev/e2e-emulator.sh --screenshots` ([verification.md](../../verification.md)): the debug app with Syncthing running in-process, paired with a peer on the host that shares the folder "Test media". Nothing is downloaded, so no file is on the device and Sync is disabled with the reason. The peer's device ID is new on every run.
+Taken by `bash dev/e2e-emulator.sh --screenshots` ([verification.md](../../verification.md)): the debug app with Syncthing running in-process, paired with a peer on the host that shares the folder "Test media". Nothing is selected, so no file is on the device and Sync is disabled: everything selected is on the device. The peer's device ID is new on every run.
 
 | Screen or state | Light | Dark |
 |---|---|---|

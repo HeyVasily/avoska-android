@@ -1,6 +1,8 @@
 package app.avoska.ui.settings
 
 import android.content.ClipData
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,6 +16,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -22,11 +25,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.painterResource
@@ -58,8 +63,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun NetworkServersScreen(viewModel: NetworkServersViewModel, onBack: () -> Unit) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val back = { if (viewModel.requestBack()) onBack() }
+    BackHandler(enabled = state.unsaved, onBack = back)
     Scaffold(
-        topBar = { AppTopBar(stringResource(R.string.network_servers), onBack = onBack) },
+        topBar = { AppTopBar(stringResource(R.string.network_servers), onBack = back) },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         Column(
@@ -109,11 +116,6 @@ fun NetworkServersScreen(viewModel: NetworkServersViewModel, onBack: () -> Unit)
                     }
                 }
             }
-            if (state.draft.mode == NetworkMode.PUBLIC) {
-                ServerAddresses(R.string.network_servers_discovery, PublicServers.discovery)
-                ServerAddresses(R.string.network_servers_relays, PublicServers.relays, R.string.network_servers_public_relays_note)
-                ServerAddresses(R.string.network_servers_stun, PublicServers.stun, R.string.network_servers_public_stun_note)
-            }
             if (state.draft.mode == NetworkMode.CUSTOM) {
                 ServerField(ServerList.DISCOVERY, R.string.network_servers_discovery, state.draft.discovery, state.problems, viewModel)
                 ServerField(ServerList.RELAYS, R.string.network_servers_relays, state.draft.relays, state.problems, viewModel)
@@ -138,6 +140,15 @@ fun NetworkServersScreen(viewModel: NetworkServersViewModel, onBack: () -> Unit)
                 enabled = state.changed,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth().heightIn(min = 48.dp),
             ) { Text(stringResource(R.string.save), fontSize = 16.sp) }
+            if (state.saved) {
+                Text(
+                    stringResource(R.string.network_servers_saved),
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
             if (state.pending) {
                 Text(
                     stringResource(R.string.network_servers_pending),
@@ -147,7 +158,58 @@ fun NetworkServersScreen(viewModel: NetworkServersViewModel, onBack: () -> Unit)
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
+            if (state.draft.mode == NetworkMode.PUBLIC) {
+                AddressesToggle(state.addressesShown, viewModel::toggleAddresses)
+                if (state.addressesShown) {
+                    ServerAddresses(R.string.network_servers_discovery, PublicServers.discovery)
+                    ServerAddresses(R.string.network_servers_relays, PublicServers.relays, R.string.network_servers_public_relays_note)
+                    ServerAddresses(R.string.network_servers_stun, PublicServers.stun, R.string.network_servers_public_stun_note)
+                }
+            }
         }
+    }
+    if (state.confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = viewModel::keepEditing,
+            title = { Text(stringResource(R.string.network_servers_discard_title)) },
+            text = { Text(stringResource(R.string.network_servers_discard_text)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.keepEditing()
+                    onBack()
+                }) { Text(stringResource(R.string.discard)) }
+            },
+            dismissButton = { TextButton(onClick = viewModel::keepEditing) { Text(stringResource(R.string.keep_editing)) } },
+        )
+    }
+}
+
+/** Shows or hides the public server addresses; a chevron points right when hidden, down when shown. */
+@Composable
+private fun AddressesToggle(shown: Boolean, onToggle: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .padding(top = 8.dp)
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onToggle)
+            .padding(horizontal = 16.dp),
+    ) {
+        Text(
+            stringResource(if (shown) R.string.network_servers_hide_addresses else R.string.network_servers_show_addresses),
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f),
+        )
+        Icon(
+            painterResource(R.drawable.ic_next),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp).rotate(if (shown) 90f else 0f),
+        )
     }
 }
 
