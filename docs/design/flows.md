@@ -22,7 +22,7 @@ The app follows the Syncthing model. It can be connected to any number of device
 - A running transfer job also keeps Syncthing running. On an orderly session stop, after a job or an app visit, the app reconciles once more and removes unmatched tombstoned copies.
 - Downloads run only in a background job: Sync (flow 5), automatic updates (flow 5a) and Download now (flow 6). Sync and automatic updates run only on the networks the sync network setting (flow 9) allows.
 - Offline mode on: Syncthing does not run and the app uses no network.
-- Global discovery and relays are on, as in stock Syncthing, with no setting.
+- Global discovery, relays and STUN use Syncthing's public servers by default, as in stock Syncthing. Discovery and relays (flow 9) turns them off or replaces them with the user's own servers. Local discovery stays on. A change restarts Syncthing once no transfer holds it.
 - App leaves the screen with no sync running: Syncthing stops.
 - Download job running: Syncthing runs inside the job until it finishes, is paused or is stopped.
 
@@ -33,6 +33,8 @@ The app follows the Syncthing model. It can be connected to any number of device
 1. The user adds a device: scans the QR code of its device ID, or pastes the ID. Syncthing on a computer shows this QR code under Actions > Show ID. The camera permission is requested when the user taps Scan; if it is refused, pasting still works.
 2. The app shows "Waiting for the device" and a hint: confirm the new device in Syncthing on the computer. The other side sees the phone's connection attempt and offers to add it, so the phone's ID does not have to be typed there. The phone's own ID is available as QR code and text behind a "Show my ID" action.
 3. When a device shares a folder, the app shows the offer with the folder name and the offering device. The user accepts it. The folder is added as receive-only with nothing selected.
+   - The device was added with the Untrusted device switch on, or it holds the folder encrypted: Accept opens Folder password first. The password is saved with the folder in one step.
+   - The device would store the phone's copy encrypted, so it treats the phone as untrusted: the offer explains that the app cannot show such a folder and offers only Ignore.
 4. The app opens Files.
 
 Errors: an invalid device ID is rejected at entry. If no connection appears, the screen stays on step 2 with a hint that both devices must be online and must have added each other.
@@ -64,6 +66,8 @@ A folder offered later by any device appears as a banner on Files with an accept
 
 - A file that is not on the device: deselected at once.
 - A file or folder that is on the device: the app asks to confirm deleting the local copy and shows the size it frees. On confirmation the copy is deleted at once.
+- Partial downloads of deselected files are deleted too, without asking. A running Sync drops the file and goes on with the rest; a Download now of that file ends. Nothing comes back by itself: a restarted or resumed transfer leaves deselected files alone.
+- A deletion that fails is retried at the next start, and the app says so.
 
 ### 5. Sync
 
@@ -114,7 +118,8 @@ If every device stays disconnected for five minutes, the transfer stops and the 
 ### 8. Opening a file
 
 - A file of any type on the device: tap opens it in an external app through `FileProvider`. If several apps can open it, the system chooser appears.
-- No app can open it: the app says so. For video it suggests installing VLC.
+- No app can open it: the app says so. For video it suggests installing VLC: a dialog opens VLC's store page, or VLC's web page when no store app is installed, or shows the address with Copy when neither opens.
+- Subtitle files next to a video with the same base name are passed to the player with it.
 - A file not on the device: tap downloads it and then opens it (flow 6).
 - An outdated file on the device opens as is.
 
@@ -124,6 +129,8 @@ If every device stays disconnected for five minutes, the transfer stops and the 
 - Folders: list with the devices each is shared with, and an action to remove a folder. Removing it asks to confirm deleting its downloaded files.
 - This phone's device ID: QR code and text.
 - Sync network: off; Wi-Fi (default, any unmetered network); Wi-Fi and mobile data except roaming; any network. It applies to Sync and automatic updates. Off means there is no Sync and no automatic updates, only single-file downloads. Periodic background sync, when it is added after the first release, will obey the same setting.
+- Discovery and relays: Public servers (default), Off, or Your servers with lists of discovery, relay and STUN servers, up to eight each. Save checks them; with a transfer running the change waits for it to end.
+- Untrusted devices: the row says Untrusted device and opens Folder password for a folder shared with it. A password problem shows in the row and as a banner on Files: Wrong folder password, Folder password needed, or Holds no encrypted data. Folder password never shows the stored password; typing replaces it, and a Show button reveals what is typed. After Save it shows Checking, Password accepted, the problem, or that the password is checked when the device connects.
 - Offline mode: a toggle. When on, the app uses no network.
 - Storage: space used by downloaded files, free space.
 - About: version, open-source licences.

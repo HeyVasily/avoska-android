@@ -56,14 +56,14 @@ Milestone 2 builds downloads on option A (`docs/decisions.md`, Sync protocol). E
 - Verification: JVM unit tests for the network rule and the job state machine; emulator end-to-end: select one file, press Sync, the file on the device equals the peer's and an unselected file is absent; the job keeps running with the app in the background; Stop mid-download, then Sync resumes from the partial file; switching the emulator to a disallowed network pauses the sync.
 
 ### Stage 4. Deselect and opening files
-- [ ] Deselect (flow 4): a file not on the device is deselected at once; a file or folder on the device asks to confirm, then deletes the local copy, its `.part` and bitmap, and the catalogue entry.
-- [ ] Opening (flow 8): files open in an external app through `FileProvider` with `content://` URIs; with no app that can open it, the app says so and suggests VLC for video. Tapping a file not on the device downloads and then opens it (flow 6).
+- [x] Deselect (flow 4): a file not on the device is deselected at once; a file or folder on the device asks to confirm, then deletes the local copy, its `.part` and bitmap, and the catalogue entry.
+- [x] Opening (flow 8): files open in an external app through `FileProvider` with `content://` URIs; with no app that can open it, the app says so and suggests VLC for video. Tapping a file not on the device downloads and then opens it (flow 6).
 - [ ] VLC opens and seeks a video from the app; external subtitle behaviour in VLC is recorded in `Done`. The test installs the latest VLC release from F-Droid; it runs only in the optional periodic end-to-end job, so F-Droid is not hit on every run.
 - Verification: emulator end-to-end for deselect (file gone, catalogue empty, space freed) and for open and seek in VLC.
 
 ### Stage 5. Settings: relays and discovery, untrusted devices
 - [ ] Settings, Network: select Syncthing's public defaults, disable global discovery, relays and STUN, or supply custom endpoints in place of the public defaults. The user chooses whether to trust redirects from a custom endpoint. Update `docs/design/flows.md` (section "When Syncthing runs" and flow 9) and `docs/design/ui.md` to match the decision.
-- [ ] Folder password screen: a device can be marked untrusted when added, and a folder shared with it takes the folder password, as in stock Syncthing. A wrong password is reported in the app.
+- [x] Folder password screen: a device can be marked untrusted when added, and a folder shared with it takes the folder password, as in stock Syncthing. A wrong password is reported in the app.
 - Verification: host tests (custom and disabled servers, untrusted server with right and wrong password); emulator screenshots of both screens attached to the pull request.
 
 ### Stage 6. Acceptance
@@ -79,7 +79,7 @@ The task ships as four pull requests: Stage 1 (engine); Stages 2 and 3 (catalogu
 
 - The bridge embeds Syncthing v2.1.7 with Go 1.26.11. It exposes one-level browsing, file metadata, and downloadable file lists with per-file and job progress.
 - Downloads use an eight-read, 32 MiB window per peer across jobs in one engine session. The scheduler waits through temporary index gaps, retries transport errors after a cooldown, and adds a provider after a read has waited 30 seconds. It keeps existing reads alive and accepts the first response that matches the indexed length and SHA-256. Parts and bitmaps persist in the separate staging directory, and progress counts checkpointed bytes.
-- The app pairs, accepts receive-only folders, lists files and records selections. Syncthing's folder ignore stays `*` during browsing and downloads. The app supplies public infrastructure defaults, and the bridge can force custom or disabled discovery, relay and STUN settings on every start.
+- The app pairs, accepts receive-only folders, lists files and records selections. Syncthing's folder ignore stays `*` during browsing and downloads. Settings, Discovery and relays chooses Syncthing's public servers, none, or the user's own; the bridge forces them on every start and checks them before Save.
 - Virtual-clock scheduler tests cover offline and silent providers, delays up to 12 minutes, reconnects, content failures, peer windows, parking, checkpointing, and disk-full recovery. Host integration tests cover cancellation, resume after SIGKILL, indexed filenames, trusted and encrypted server peers, and custom network requests. The synthetic 20 GB index case is opt-in. The API and verification commands are in [engine/README.md](../../../engine/README.md) and [docs/verification.md](../../verification.md).
 - `bash dev/test-engine.sh` passed in the loopback-only network namespace. The opt-in index scale test also passed for 10,110 entries in a 19.5 GiB library. `bash dev/check.sh` passed, including lint, JVM tests, Android builds and 16 KB alignment.
 - The Milestone 1 emulator check passed on API 36 with 4 KB pages. The installed app paired with a real peer, accepted its folder, listed the files and recorded a selection with zero local bytes. Background and offline transitions stopped Syncthing. Runtime verification on a 16 KB Android image remains in Stage 6.
@@ -90,6 +90,10 @@ The task ships as four pull requests: Stage 1 (engine); Stages 2 and 3 (catalogu
 - The UIDT instrumented test passed on API 34 and API 36. A resumed activity scheduled the job, and the running notification's Pause action ended it and left a paused notification with Resume.
 - The Stage 2–3 peer test passed on API 36 with 4 KB pages. It verified selective downloads by SHA-256, UIDT completion after Home, Stop and staged-block reuse, Wi-Fi pause and notification Resume, and the failure bar and notification after a system stop. An automatic update replaced a selected file, its rename followed the selection without a download, and the final reconciliation removed its tombstoned copy.
 
+- Stage 4 deletes local copies and partial downloads on deselect through a removal journal in `selection.json` that a start finishes. The bridge lists and discards staged parts by folder and name, also with Syncthing stopped. An explicit deselect ends a Download now of that file and is not undone by a restarted or resumed job. Files open in another app through `FileProvider` with a read grant, subtitles with the same base name in `ClipData`; a video with no player offers VLC. The end-to-end test covers deselect and, with the newest F-Droid VLC, opening and seeking a generated colour clip.
+- Stage 5 adds Discovery and relays to Settings (Public servers, Off, Your servers), applied by restarting Syncthing once no transfer holds it. Add a device can mark a device untrusted; accepting its folder asks for the folder password, written with the folder in one configuration change. Wrong, missing and unneeded passwords are read from Syncthing's events and shown in Settings, on Files and on the Folder password screen. Host tests pin Syncthing's password texts and the fix through the app's requests.
+
 ## Next
 
-Review Stages 2–3. Stage 4 starts with local deletion on deselect and opening verified copies through `FileProvider`.
+- Run the end-to-end job on the Stages 4–5 branch and record here whether VLC shows the external subtitles from `ClipData` or from its `subtitles_location` extra; then tick the VLC bullet.
+- Decide how the user chooses whether to trust redirects from custom servers (open question in the Stage 5 design); until then custom servers control their redirects, as in stock Syncthing.
