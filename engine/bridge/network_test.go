@@ -10,7 +10,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -259,5 +262,37 @@ func TestAppNetworkSamples(t *testing.T) {
 	if !slices.Equal(custom.GlobalDiscoveryServers(), n.DiscoveryServers) || !slices.Equal(custom.RawStunServers, n.STUNServers) ||
 		!slices.Contains(custom.RawListenAddresses, n.RelayServers[0]) || !slices.Contains(custom.RawListenAddresses, n.RelayServers[1]) {
 		t.Fatalf("custom sample: %v %v %v", custom.RawGlobalAnnServers, custom.RawListenAddresses, custom.RawStunServers)
+	}
+}
+
+// The public servers the app lists on its Discovery and relays screen
+// (app.avoska.engine.PublicServers, checked against the same file by
+// NetworkSettingsTest) are the pinned Syncthing's defaults: global discovery,
+// the relay pool among the default listen addresses, and the STUN servers
+// used after the DNS lookup.
+func TestPublicServersSample(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "public-servers.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sample networkOptions
+	if err := json.Unmarshal(raw, &sample); err != nil {
+		t.Fatal(err)
+	}
+	defaults := config.New(protocol.EmptyDeviceID).Options
+	var pools []string
+	for _, address := range config.DefaultListenAddresses {
+		if strings.HasPrefix(address, "dynamic+") {
+			pools = append(pools, address)
+		}
+	}
+	if !slices.Equal(sample.DiscoveryServers, defaults.GlobalDiscoveryServers()) {
+		t.Errorf("discovery: sample %v, Syncthing %v", sample.DiscoveryServers, defaults.GlobalDiscoveryServers())
+	}
+	if !slices.Equal(sample.RelayServers, pools) {
+		t.Errorf("relays: sample %v, Syncthing %v", sample.RelayServers, pools)
+	}
+	if !slices.Equal(sample.STUNServers, config.DefaultFallbackStunServers) {
+		t.Errorf("STUN: sample %v, Syncthing %v", sample.STUNServers, config.DefaultFallbackStunServers)
 	}
 }

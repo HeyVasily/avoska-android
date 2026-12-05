@@ -1,17 +1,22 @@
 package app.avoska.ui.settings
 
+import android.content.ClipData
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -19,21 +24,35 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.avoska.R
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.NetworkServers
+import app.avoska.engine.PublicServers
 import app.avoska.engine.ServerList
 import app.avoska.engine.ServerProblem
 import app.avoska.ui.common.AppTopBar
+import kotlinx.coroutines.launch
 
 /** Flow 9, Discovery and relays: public, no or the user's own internet servers. */
 @Composable
@@ -89,6 +108,11 @@ fun NetworkServersScreen(viewModel: NetworkServersViewModel, onBack: () -> Unit)
                         }
                     }
                 }
+            }
+            if (state.draft.mode == NetworkMode.PUBLIC) {
+                ServerAddresses(R.string.network_servers_discovery, PublicServers.discovery)
+                ServerAddresses(R.string.network_servers_relays, PublicServers.relays, R.string.network_servers_public_relays_note)
+                ServerAddresses(R.string.network_servers_stun, PublicServers.stun, R.string.network_servers_public_stun_note)
             }
             if (state.draft.mode == NetworkMode.CUSTOM) {
                 ServerField(ServerList.DISCOVERY, R.string.network_servers_discovery, state.draft.discovery, state.problems, viewModel)
@@ -165,6 +189,47 @@ private fun ServerField(
         ),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
     )
+}
+
+/**
+ * Read-only server addresses: long-press selects them for the system's Copy, web addresses open in
+ * the browser, and each has a Copy button. Android shows its own confirmation of a copy.
+ */
+@Composable
+private fun ServerAddresses(label: Int, addresses: List<String>, note: Int? = null) {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    val linkStyle = TextLinkStyles(SpanStyle(color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline))
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp)) {
+        Text(stringResource(label), fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+        if (note != null) {
+            Text(
+                stringResource(note),
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        val copy = stringResource(R.string.network_servers_copy)
+        addresses.forEach { address ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SelectionContainer(Modifier.weight(1f)) {
+                    Text(serverAddressText(address, linkStyle), fontSize = 14.sp, lineHeight = 20.sp)
+                }
+                IconButton(onClick = {
+                    scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(address, address))) }
+                }) {
+                    Icon(painterResource(R.drawable.ic_copy), contentDescription = "$copy: $address", modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+    }
+}
+
+/** [address] with a link to its web page when it has one ([PublicServers.linkTarget]). */
+internal fun serverAddressText(address: String, linkStyle: TextLinkStyles? = null): AnnotatedString = buildAnnotatedString {
+    val target = PublicServers.linkTarget(address)
+    if (target == null) append(address) else withLink(LinkAnnotation.Url(target, linkStyle)) { append(address) }
 }
 
 fun networkServersTitle(mode: NetworkMode): Int = when (mode) {

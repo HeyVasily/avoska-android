@@ -84,3 +84,42 @@ internal fun sessionOptions(visible: Boolean, offline: Boolean, holds: Int, appl
 
 /** Saved options replace the applied ones only while no transfer holds the session (C21). */
 internal fun appliedOptions(wanted: String, holds: Int, applied: String): String = if (holds == 0) wanted else applied
+
+/**
+ * The servers Syncthing uses in Public mode, as the pinned Syncthing defines them. The bridge
+ * test and NetworkSettingsTest both compare engine/bridge/testdata/public-servers.json, so these
+ * lists cannot drift from Syncthing's.
+ */
+object PublicServers {
+    val discovery = listOf(
+        "https://discovery-lookup.syncthing.net/v2/?noannounce",
+        "https://discovery-announce-v4.syncthing.net/v2/?nolookup",
+        "https://discovery-announce-v6.syncthing.net/v2/?nolookup",
+    )
+
+    /** The relay pool: Syncthing picks relays from the list this address returns. */
+    val relays = listOf("dynamic+https://relays.syncthing.net/endpoint")
+
+    /** Used after the STUN servers that syncthing.net names in DNS. */
+    val stun = listOf(
+        "stun.counterpath.com:3478",
+        "stun.hitv.com:3478",
+        "stun.internetcalls.com:3478",
+        "stun.miwifi.com:3478",
+        "stun.schlund.de:3478",
+        "stun.sipgate.net:3478",
+        "stun.voip.aebc.com:3478",
+        "stun.voipbuster.com:3478",
+        "stun.voipstunt.com:3478",
+    )
+
+    /**
+     * The web address a server address opens in a browser: http and https addresses themselves,
+     * the https address of a relay pool. Null for relay and STUN addresses, which are no web pages.
+     */
+    fun linkTarget(address: String): String? = when {
+        address.startsWith("https://") || address.startsWith("http://") -> address
+        address.startsWith("dynamic+https://") || address.startsWith("dynamic+http://") -> address.removePrefix("dynamic+")
+        else -> null
+    }
+}
