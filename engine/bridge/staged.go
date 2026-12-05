@@ -93,7 +93,10 @@ func busyParts(stage *os.Root) map[string]bool {
 type stageEntry struct {
 	part, bitmap string
 	folder, name string // empty when no bitmap names the part
-	bytes        int64
+	// legacy: a valid bitmap from a bridge that did not record the name. Its
+	// part stays until a download opens it and records the name.
+	legacy bool
+	bytes  int64
 }
 
 // scanStage groups parts, bitmaps and bitmap temp files by their staged base
@@ -132,8 +135,11 @@ func scanStage(stage *os.Root) (map[string]*stageEntry, error) {
 		if e.bitmap == "" {
 			continue
 		}
-		folder, name, ok := readStagedName(stage, e.bitmap)
-		if ok {
+		folder, name, legacy, ok := readStagedName(stage, e.bitmap)
+		switch {
+		case legacy:
+			e.legacy = true
+		case ok:
 			if part, _ := stagingNames(folder, name); part == base+".part" {
 				e.folder, e.name = folder, name
 			}
@@ -142,18 +148,23 @@ func scanStage(stage *os.Root) (map[string]*stageEntry, error) {
 	return entries, nil
 }
 
-func readStagedName(stage *os.Root, bitmap string) (folder, name string, ok bool) {
+// readStagedName reads the file identity of a bitmap. legacy reports a
+// bitmap without one that is otherwise valid: an older bridge wrote it.
+func readStagedName(stage *os.Root, bitmap string) (folder, name string, legacy, ok bool) {
 	f, err := stage.OpenFile(bitmap, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
-		return "", "", false
+		return "", "", false, false
 	}
 	defer f.Close()
 	var saved verifiedBlocks
 	// The identity fields come first; the size bound only stops a runaway read.
-	if err := json.NewDecoder(io.LimitReader(f, 64<<20)).Decode(&saved); err != nil || saved.Name == "" {
-		return "", "", false
+	if err := json.NewDecoder(io.LimitReader(f, 64<<20)).Decode(&saved); err != nil {
+		return "", "", false, false
 	}
-	return saved.Folder, saved.Name, true
+	if saved.Name == "" {
+		return "", "", saved.Folder == "" && len(saved.BlocksHash) > 0 && saved.Checksum == saved.checksum(), false
+	}
+	return saved.Folder, saved.Name, false, true
 }
 
 // StagedFiles returns a JSON array of the staged files whose bitmap names
@@ -251,7 +262,7 @@ func DiscardStaged(targetDir, folder, namesJSON string, orphans bool) (result st
 	}
 	if orphans {
 		for base, e := range entries {
-			if e.name != "" || busy[base+".part"] {
+			if e.name != "" || e.legacy || busy[base+".part"] {
 				continue
 			}
 			if err := remove(base); err != nil {

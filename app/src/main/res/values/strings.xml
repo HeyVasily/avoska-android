@@ -306,6 +306,10 @@
     <!-- Error when Syncthing refuses the typed servers. %1$s is Syncthing's reason, in English. -->
     <string name="network_servers_rejected">Syncthing does not accept these servers: %1$s</string>
     <!-- Text under the Save button when the saved servers wait for a running sync or download to end; then Syncthing restarts with them. -->
+    <!-- On the Discovery and relays screen when the saved choice could not be read from storage. Syncthing then does not start, so the app uses no server the user did not choose. -->
+    <string name="network_servers_unreadable">Your saved choice could not be read. Syncthing does not start until you choose again and save.</string>
+    <!-- Value of the Discovery and relays row in Settings in the same case. As short as possible. -->
+    <string name="network_servers_unreadable_short">Choose again</string>
     <string name="network_servers_pending">Applies when the current transfer ends</string>
     <string name="save">Save</string>
     <!-- Folder passwords. An "untrusted device" is Syncthing's term for a device that stores a folder only in encrypted form, such as a rented server; the user's computer sets a "folder password" for it. Use the words your language's Syncthing translation uses. -->

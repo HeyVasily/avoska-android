@@ -96,8 +96,27 @@ internal class RestSyncEngine(
     private val removals = Removals(selection, catalogue, process) { message, error -> Log.w(TAG, message, error) }
     private val removalFailed = MutableStateFlow(false)
 
+    /** Journalled roots whose last removal failed; the warning stays while any is left. */
+    private val failedRemovals = mutableSetOf<Pair<String, String>>()
+
+    private fun removalDone(folderId: String, root: String, complete: Boolean) = synchronized(failedRemovals) {
+        // A removal at a root covers the roots under it, which the journal merged into it.
+        if (complete) failedRemovals.removeAll { (f, r) -> f == folderId && r.isAtOrUnder(root) } else failedRemovals += folderId to root
+        removalFailed.value = failedRemovals.isNotEmpty()
+    }
+
     /** The network options of the session; it follows [network] only while no transfer holds Syncthing. */
     private val appliedNetwork = MutableStateFlow(network.value)
+
+    /** The options of the session that is running, if any. */
+    private val sessionNetwork = MutableStateFlow<String?>(null)
+
+    /** Holds and the applied options change together, so a new hold never meets a pending restart. */
+    private val holdLock = Any()
+
+    private fun applyNetwork() = synchronized(holdLock) {
+        appliedNetwork.value = appliedOptions(network.value, holds.value, appliedNetwork.value)
+    }
 
     /**
      * Serializes everything that reads, changes and writes back Syncthing's config or ignores:
@@ -136,8 +155,14 @@ internal class RestSyncEngine(
                 runCatching { catalogue.recoverMoves(selection) }
                     .onFailure { Log.w(TAG, "replay catalogue journal", it) }
                 // Deselects that a stop interrupted finish before anything lists the library.
-                runCatching { removals.recover() }
-                    .onSuccess { removalFailed.value = !it }
+                val known = cached?.folders.orEmpty().map { it.id } + selection.rules.value.keys
+                runCatching { removals.recover(known.distinct()) }
+                    .onSuccess { swept ->
+                        synchronized(failedRemovals) {
+                            selection.removals().forEach { (folderId, roots) -> roots.forEach { failedRemovals += folderId to it } }
+                            removalFailed.value = !swept || failedRemovals.isNotEmpty()
+                        }
+                    }
                     .onFailure { Log.w(TAG, "finish interrupted removals", it) }
             }
             folders.value = cached?.folders.orEmpty().associate { folder -> folder.id to catalogueData(folder.id) }
@@ -147,11 +172,7 @@ internal class RestSyncEngine(
                     if (options != null) runSession(options)
                 }
         }
-        scope.launch {
-            combine(network, holds, ::Pair).collect { (wanted, held) ->
-                appliedNetwork.value = appliedOptions(wanted, held, appliedNetwork.value)
-            }
-        }
+        scope.launch { network.collect { applyNetwork() } }
         scope.launch { networkBlock.collect { transfers.wake(); offerUpdates() } }
     }
 
@@ -220,7 +241,8 @@ internal class RestSyncEngine(
         transfers.selectionChanged()
         scope.launch(Dispatchers.IO) {
             val complete = catalogueLock.withLock { removals.finish(ref.folderId, ref.path) }
-            removalFailed.value = !complete
+            // A root that failed earlier keeps the warning until its own removal succeeds.
+            removalDone(ref.folderId, ref.path, complete)
             val requests = refreshRequests
             if (requests != null) {
                 requests.trySend(setOf(ref.folderId))
@@ -381,6 +403,7 @@ internal class RestSyncEngine(
     private suspend fun runSession(networkJson: String) {
         val t0 = System.nanoTime()
         ready.value = false
+        sessionNetwork.value = networkJson
         live.update { it.copy(failure = null, encryption = EncryptionWatch()) }
         val session = try {
             process.start(home, networkJson)
@@ -420,6 +443,7 @@ internal class RestSyncEngine(
             }
         } finally {
             ready.value = false
+            sessionNetwork.value = null
             withContext(NonCancellable + Dispatchers.IO) {
                 if (offline.value) holds.first { it == 0 }
                 refreshRequests = null
@@ -586,15 +610,20 @@ internal class RestSyncEngine(
         }
 
         override suspend fun acquire() {
-            holds.update { it + 1 }
-            combine(ready, live, offline) { loaded, session, disabled ->
-                loaded || session.failure != null || disabled
+            synchronized(holdLock) { holds.update { it + 1 } }
+            // Ready only counts for a session with the applied options: one about to restart for
+            // new options is not used.
+            combine(ready, live, offline, sessionNetwork, appliedNetwork) { loaded, session, disabled, running, applied ->
+                (loaded && running == applied) || session.failure != null || disabled
             }.first { it }
             check(ready.value) { "Syncthing could not start" }
         }
 
         override suspend fun release() {
-            holds.update { it - 1 }
+            synchronized(holdLock) {
+                holds.update { it - 1 }
+                applyNetwork()
+            }
             combine(live, visible, offline) { session, foreground, disabled ->
                 !session.running || (foreground && !disabled)
             }.first { it }

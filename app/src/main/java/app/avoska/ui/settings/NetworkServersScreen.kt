@@ -57,6 +57,15 @@ fun NetworkServersScreen(viewModel: NetworkServersViewModel, onBack: () -> Unit)
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
             )
+            if (state.unreadable) {
+                Text(
+                    stringResource(R.string.network_servers_unreadable),
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
             Column(Modifier.selectableGroup()) {
                 NetworkMode.entries.forEach { mode ->
                     val selected = mode == state.draft.mode

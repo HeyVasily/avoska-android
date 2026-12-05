@@ -102,8 +102,8 @@ class AppContainer(context: Context, demo: Boolean) {
             },
             networkBlock = networkBlock,
             transferHost = checkNotNull(host),
-            network = settings.preferences.map { it.networkServers.toJson() }
-                .stateIn(appScope, SharingStarted.Eagerly, settings.preferences.value.networkServers.toJson()),
+            network = settings.preferences.map { it.networkJson() }
+                .stateIn(appScope, SharingStarted.Eagerly, settings.preferences.value.networkJson()),
         )
     }
 }

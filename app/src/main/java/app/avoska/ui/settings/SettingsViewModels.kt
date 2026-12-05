@@ -22,7 +22,7 @@ private fun build(status: EngineStatus, prefs: Preferences) = SettingsUiState(
     devices = status.devices,
     folders = status.folders,
     syncNetwork = prefs.syncNetwork,
-    networkMode = prefs.networkServers.mode,
+    networkMode = prefs.networkServers.mode.takeUnless { prefs.networkUnreadable },
     offlineMode = prefs.offlineMode,
     usedBytes = status.onDeviceBytes,
     freeBytes = status.freeBytes,
@@ -32,7 +32,8 @@ data class SettingsUiState(
     val devices: List<Device>,
     val folders: List<SharedFolder>,
     val syncNetwork: SyncNetwork,
-    val networkMode: NetworkMode,
+    /** Null when the saved choice could not be read. */
+    val networkMode: NetworkMode?,
     val offlineMode: Boolean,
     val usedBytes: Long,
     val freeBytes: Long,

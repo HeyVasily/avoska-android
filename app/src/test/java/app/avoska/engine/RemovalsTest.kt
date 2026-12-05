@@ -29,6 +29,38 @@ class RemovalsTest {
         }
 
         fun held() = catalogue.entries(FOLDER).keys
+
+        /** A copy on disk that no catalogue row records. */
+        fun untracked(name: String): File = checkNotNull(catalogue.localPath(FileRef(FOLDER, name))).also { file ->
+            file.parentFile?.mkdirs()
+            file.writeText("copy")
+        }
+    }
+
+    @Test
+    fun aDeselectedCopyPublishedJustBeforeTheProcessDiedIsRemovedAtStart() {
+        val before = Engine()
+        before.selection.set(FOLDER, "Kept", true)
+        before.selection.set(FOLDER, "Late", true)
+        // The transfer published Late/one.mkv after its deselect, then died before recording it.
+        before.selection.set(FOLDER, "Late", false)
+        val late = before.untracked("Late/one.mkv")
+        val kept = before.untracked("Kept/two.mkv")
+
+        assertTrue(Engine().removals.recover(listOf(FOLDER)))
+        assertFalse(late.exists())
+        assertTrue("an untracked copy that is still selected stays", kept.exists())
+    }
+
+    @Test
+    fun withoutAnIntactSelectionNothingUntrackedIsRemoved() {
+        val copy = Engine().untracked("one.mkv")
+        File(tmp.root, "selection.json").writeText("{not json")
+        assertTrue(Engine().removals.recover(listOf(FOLDER)))
+        assertTrue(copy.exists())
+        File(tmp.root, "selection.json").delete()
+        assertTrue(Engine().removals.recover(listOf(FOLDER)))
+        assertTrue(copy.exists())
     }
 
     @Test

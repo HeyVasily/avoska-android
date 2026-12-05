@@ -107,7 +107,7 @@ fun SettingsScreen(
             )
             SettingsRow(
                 title = stringResource(R.string.network_servers),
-                value = stringResource(networkServersTitle(state.networkMode)),
+                value = stringResource(state.networkMode?.let(::networkServersTitle) ?: R.string.network_servers_unreadable_short),
                 chevron = true,
                 onClick = onNetworkServers,
             )

@@ -47,6 +47,8 @@ data class NetworkServersUiState(
     val changed: Boolean = false,
     /** Saved servers wait for the running transfer to end. */
     val pending: Boolean = false,
+    /** The saved choice could not be read; Syncthing does not start until one is saved. */
+    val unreadable: Boolean = false,
 )
 
 /**
@@ -68,20 +70,21 @@ class NetworkServersViewModel(
     private val form = MutableStateFlow(Form(NetworkServersDraft.of(settings.preferences.value.networkServers)))
 
     val uiState: StateFlow<NetworkServersUiState> = combine(form, settings.preferences, pending) { f, prefs, p ->
-        state(f, prefs.networkServers, p)
+        state(f, prefs.networkServers, p, prefs.networkUnreadable)
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5_000L),
-        state(form.value, settings.preferences.value.networkServers, false),
+        state(form.value, settings.preferences.value.networkServers, false, settings.preferences.value.networkUnreadable),
     )
 
-    private fun state(f: Form, saved: NetworkServers, pending: Boolean) = NetworkServersUiState(
+    private fun state(f: Form, saved: NetworkServers, pending: Boolean, unreadable: Boolean) = NetworkServersUiState(
         draft = f.draft,
         problems = f.problems,
         emptyCustom = f.emptyCustom,
         rejected = f.rejected,
-        changed = f.draft.servers().normalized() != saved.normalized(),
+        changed = unreadable || f.draft.servers().normalized() != saved.normalized(),
         pending = pending,
+        unreadable = unreadable,
     )
 
     fun selectMode(mode: NetworkMode) = form.update { it.copy(draft = it.draft.copy(mode = mode), emptyCustom = false, rejected = null) }

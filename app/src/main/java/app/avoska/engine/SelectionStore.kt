@@ -29,6 +29,13 @@ class SelectionStore(private val file: File) {
     )
 
     private val lock = Any()
+
+    /**
+     * Whether the selection was read from an intact file. Without one, "not kept" says nothing
+     * about the user's choice, so nothing may be deleted for that reason alone.
+     */
+    var intact: Boolean = false
+        private set
     private var current = load()
     private val mutableRules = MutableStateFlow(current.rules)
     private val mutableManual = MutableStateFlow(current.manual)
@@ -129,6 +136,7 @@ class SelectionStore(private val file: File) {
             }
         }
         Selection(rules, manual.filterValues { it.isNotEmpty() }, removing.filterValues { it.isNotEmpty() })
+            .also { intact = true }
     }.getOrDefault(Selection())
 
     private var needsSave = false

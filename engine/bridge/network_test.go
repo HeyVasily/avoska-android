@@ -222,6 +222,8 @@ func TestValidateNetwork(t *testing.T) {
 		`{"relayServers":["https://relay.example.org:22067"]}`,
 		`{"stunServers":["stun.example.org"]}`,
 		`{"followRedirects":true}`,
+		// The app sends this when its saved choice is unreadable (Preferences.UNREADABLE_NETWORK).
+		`{"unreadableNetworkSettings":[]}`,
 	} {
 		if err := ValidateNetwork(raw); err == nil {
 			t.Errorf("%s: accepted", raw)

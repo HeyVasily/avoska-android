@@ -42,9 +42,25 @@ internal class Removals(
         return local
     }
 
-    /** Repeats every journalled removal. False if any of them still failed. */
-    fun recover(): Boolean = selection.removals().entries.fold(true) { ok, (folderId, roots) ->
-        roots.fold(ok) { all, root -> finish(folderId, root) && all }
+    /**
+     * At start, before any transfer: repeats every journalled removal, then deletes untracked
+     * copies of [folderIds] that are not kept (a deselected file published just before the
+     * process died). The second step needs an intact selection. False if a deletion failed.
+     */
+    fun recover(folderIds: Collection<String> = emptyList()): Boolean {
+        val journalled = selection.removals().entries.fold(true) { ok, (folderId, roots) ->
+            roots.fold(ok) { all, root -> finish(folderId, root) && all }
+        }
+        if (!selection.intact) return journalled
+        return folderIds.fold(journalled) { ok, folderId ->
+            val swept = try {
+                catalogue.removeUntracked(folderId) { isKept(folderId, it) }
+            } catch (e: Exception) {
+                report("remove untracked copies at start", e)
+                false
+            }
+            swept && ok
+        }
     }
 
     /** Discards the folder's staged parts that are no longer selected, after their batch stopped. */

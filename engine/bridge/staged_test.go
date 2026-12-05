@@ -211,8 +211,8 @@ func TestOldBitmapGainsFileIdentityOnOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.file.Close()
-	if folder, name, ok := readStagedName(root, p.bitmap); ok {
-		t.Fatalf("old bitmap already named %q/%q", folder, name)
+	if folder, name, legacy, ok := readStagedName(root, p.bitmap); ok || !legacy {
+		t.Fatalf("old bitmap: named %q/%q (%v), legacy %v", folder, name, ok, legacy)
 	}
 	p, err = openPartial(context.Background(), root, "media", fi)
 	if err != nil {
@@ -222,7 +222,37 @@ func TestOldBitmapGainsFileIdentityOnOpen(t *testing.T) {
 	if !p.verified(0) {
 		t.Fatal("the rewrite lost the verified block")
 	}
-	if folder, name, ok := readStagedName(root, p.bitmap); !ok || folder != "media" || name != "nested/old" {
+	if folder, name, _, ok := readStagedName(root, p.bitmap); !ok || folder != "media" || name != "nested/old" {
 		t.Fatalf("rewritten bitmap names %q/%q (%v)", folder, name, ok)
+	}
+}
+
+// A part whose valid bitmap an older bridge wrote without the file's name is
+// not an orphan: the next download of that file names it and resumes.
+func TestOrphanSweepKeepsOldUnnamedBitmaps(t *testing.T) {
+	target := t.TempDir()
+	stagedTestPart(t, target, "f", "old", []byte("old"))
+	part, bitmap := stagingNames("f", "old")
+	path := filepath.Join(stagingDir(target), bitmap)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved verifiedBlocks
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	saved.Folder, saved.Name = "", ""
+	if raw, err = json.Marshal(saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	discardStaged(t, target, "f", nil, true)
+	for _, name := range []string{part, bitmap} {
+		if _, err := os.Lstat(filepath.Join(stagingDir(target), name)); err != nil {
+			t.Fatalf("the orphan sweep removed %s of an old bitmap: %v", name, err)
+		}
 	}
 }

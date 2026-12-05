@@ -3,6 +3,8 @@ package app.avoska
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.NetworkServers
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -28,7 +30,24 @@ class AppSettingsTest {
         )
         AppSettings(file).setNetworkServers(custom)
         assertEquals(custom, AppSettings(file).preferences.value.networkServers)
-        file.writeText("syncNetwork=NOPE\nofflineMode=maybe\nnetworkServers=SOMETIMES\n")
-        assertEquals(Preferences(), AppSettings(file).preferences.value)
+        file.writeText("syncNetwork=NOPE\nofflineMode=maybe\n")
+        assertEquals("a file from before the choice uses the default", Preferences(), AppSettings(file).preferences.value)
+    }
+
+    @Test
+    fun anUnreadableNetworkChoiceNeverFallsBackToThePublicServers() {
+        val file = File(tmp.root, "settings.properties")
+        AppSettings(file).setNetworkServers(NetworkServers(NetworkMode.OFF))
+        file.writeText(file.readText().replace("networkServers=OFF", "networkServers=SOMETIMES"))
+        val unreadable = AppSettings(file)
+        assertTrue(unreadable.preferences.value.networkUnreadable)
+        // The bridge refuses these options, so Syncthing does not start with any servers.
+        assertEquals(Preferences.UNREADABLE_NETWORK, unreadable.preferences.value.networkJson())
+        // Another setting saved meanwhile keeps it unreadable; a new choice clears it.
+        unreadable.setOfflineMode(true)
+        assertTrue(AppSettings(file).preferences.value.networkUnreadable)
+        unreadable.setNetworkServers(NetworkServers())
+        assertFalse(AppSettings(file).preferences.value.networkUnreadable)
+        assertEquals("", AppSettings(file).preferences.value.networkJson())
     }
 }
