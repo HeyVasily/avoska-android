@@ -1,0 +1,197 @@
+package app.avoska.engine
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class RemovalsTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    private val library get() = File(tmp.root, "library")
+    private val staging = FakeStaging()
+
+    /** A fresh set of objects over the same files, as after a process restart. */
+    private inner class Engine {
+        val selection = SelectionStore(File(tmp.root, "selection.json"))
+        val catalogue = Catalogue(File(tmp.root, "catalogue.json"), library)
+        val removals = Removals(selection, catalogue, staging)
+
+        fun publish(name: String): File = checkNotNull(catalogue.localPath(FileRef(FOLDER, name))).also { file ->
+            file.parentFile?.mkdirs()
+            file.writeText("copy")
+            catalogue.put(FOLDER, FileIdentity(name, 4, "2026-01-01T00:00:00Z", "v1", "hash-$name"))
+            catalogue.flush()
+        }
+
+        fun held() = catalogue.entries(FOLDER).keys
+
+        /** A copy on disk that no catalogue row records. */
+        fun untracked(name: String): File = checkNotNull(catalogue.localPath(FileRef(FOLDER, name))).also { file ->
+            file.parentFile?.mkdirs()
+            file.writeText("copy")
+        }
+    }
+
+    @Test
+    fun aDeselectedCopyPublishedJustBeforeTheProcessDiedIsRemovedAtStart() {
+        val before = Engine()
+        before.selection.set(FOLDER, "Kept", true)
+        before.selection.set(FOLDER, "Late", true)
+        // The transfer published Late/one.mkv after its deselect, then died before recording it.
+        before.selection.set(FOLDER, "Late", false)
+        val late = before.untracked("Late/one.mkv")
+        val kept = before.untracked("Kept/two.mkv")
+
+        assertTrue(Engine().removals.recover(listOf(FOLDER)))
+        assertFalse(late.exists())
+        assertTrue("an untracked copy that is still selected stays", kept.exists())
+    }
+
+    @Test
+    fun withoutAnIntactSelectionNothingUntrackedIsRemoved() {
+        val copy = Engine().untracked("one.mkv")
+        File(tmp.root, "selection.json").writeText("{not json")
+        assertTrue(Engine().removals.recover(listOf(FOLDER)))
+        assertTrue(copy.exists())
+        File(tmp.root, "selection.json").delete()
+        assertTrue(Engine().removals.recover(listOf(FOLDER)))
+        assertTrue(copy.exists())
+    }
+
+    @Test
+    fun aRemovalInterruptedAfterTheJournalFinishesAtTheNextStart() {
+        val before = Engine()
+        before.selection.set(FOLDER, "Series", true)
+        val one = before.publish("Series/one.mkv")
+        val two = before.publish("Series/two.mkv")
+        staging.parts += StagedFile(FOLDER, "Series/three.mkv", 10, busy = false)
+        assertTrue(before.selection.beginRemoval(FOLDER, "Series"))
+
+        // The process dies here: nothing is deleted yet.
+        val after = Engine()
+        assertEquals(setOf("Series/one.mkv", "Series/two.mkv"), after.held())
+        assertTrue(after.removals.recover())
+        assertFalse(one.exists())
+        assertFalse(two.exists())
+        assertEquals(emptySet<String>(), Engine().held())
+        assertEquals(emptyMap<String, Set<String>>(), Engine().selection.removals())
+        assertEquals(listOf(listOf("Series/three.mkv")), staging.discarded)
+    }
+
+    @Test
+    fun aRowWhoseFileWasAlreadyUnlinkedIsDroppedAndTheRestRemoved() {
+        val before = Engine()
+        val one = before.publish("one.mkv")
+        val two = before.publish("two.mkv")
+        assertTrue(before.selection.beginRemoval(FOLDER, ""))
+        // The process died after one unlink, before the catalogue flush.
+        assertTrue(one.delete())
+
+        val after = Engine()
+        assertEquals(setOf("two.mkv"), after.held())
+        assertTrue(after.removals.recover())
+        assertFalse(two.exists())
+        assertEquals(emptySet<String>(), Engine().held())
+    }
+
+    @Test
+    fun aChildSelectedAgainBeforeTheRemovalRunsIsSpared() {
+        val engine = Engine()
+        engine.selection.set(FOLDER, "Series", true)
+        val one = engine.publish("Series/one.mkv")
+        val two = engine.publish("Series/two.mkv")
+        staging.parts += StagedFile(FOLDER, "Series/one.mkv", 10, busy = false)
+        assertTrue(engine.selection.beginRemoval(FOLDER, "Series"))
+        engine.selection.set(FOLDER, "Series/one.mkv", true)
+
+        assertTrue(engine.removals.finish(FOLDER, "Series"))
+        assertTrue(one.isFile)
+        assertFalse(two.exists())
+        assertEquals(setOf("Series/one.mkv"), Engine().held())
+        assertTrue(staging.discarded.isEmpty())
+    }
+
+    @Test
+    fun aFailedUnlinkKeepsTheJournalForTheNextStart() {
+        val engine = Engine()
+        val one = engine.publish("dir/one.mkv")
+        val dir = checkNotNull(one.parentFile)
+        assertTrue(dir.setWritable(false))
+        try {
+            assumeTrue("needs a user that file permissions bind", !dir.canWrite())
+            assertTrue(engine.selection.beginRemoval(FOLDER, "dir"))
+            assertFalse(engine.removals.finish(FOLDER, "dir"))
+            assertTrue(one.isFile)
+            assertEquals(mapOf(FOLDER to setOf("dir")), Engine().selection.removals())
+        } finally {
+            dir.setWritable(true)
+        }
+        val after = Engine()
+        assertTrue(after.removals.recover())
+        assertFalse(one.exists())
+        assertEquals(emptyMap<String, Set<String>>(), Engine().selection.removals())
+    }
+
+    @Test
+    fun busyPartsStayAndUnkeptPartsAreDiscardedAfterACancel() {
+        val engine = Engine()
+        engine.selection.set(FOLDER, "keep.mkv", true)
+        staging.parts += listOf(
+            StagedFile(FOLDER, "keep.mkv", 10, busy = false),
+            StagedFile(FOLDER, "drop.mkv", 10, busy = true),
+            StagedFile("other", "drop.mkv", 10, busy = false),
+        )
+        engine.removals.discardUnkept(FOLDER)
+        assertEquals(listOf(listOf("drop.mkv")), staging.discarded)
+        assertEquals(listOf("drop.mkv"), staging.skipped)
+    }
+
+    @Test
+    fun theSessionSweepDropsUnselectedAndDeletedPartsAndKeepsUnknownOnes() {
+        val staged = listOf(
+            StagedFile(FOLDER, "kept.mkv", 1, busy = false),
+            StagedFile(FOLDER, "deleted.mkv", 1, busy = false),
+            StagedFile(FOLDER, "unselected.mkv", 1, busy = false),
+            StagedFile(FOLDER, "running.mkv", 1, busy = true),
+        )
+        val kept = setOf("kept.mkv", "deleted.mkv", "running.mkv")
+        assertEquals(
+            listOf("deleted.mkv", "unselected.mkv"),
+            Removals.sweepNames(staged, { it in kept }, tombstoned = setOf("deleted.mkv", "running.mkv")),
+        )
+
+        val engine = Engine()
+        engine.selection.set(FOLDER, "kept.mkv", true)
+        staging.parts += staged
+        engine.removals.sweep(FOLDER) { names -> names.filter { it == "deleted.mkv" }.toSet() }
+        assertEquals(listOf(listOf("deleted.mkv", "unselected.mkv")), staging.discarded)
+        assertEquals(listOf(true), staging.orphanSweeps)
+    }
+
+    private class FakeStaging : Staging {
+        val parts = mutableListOf<StagedFile>()
+        val discarded = mutableListOf<List<String>>()
+        val skipped = mutableListOf<String>()
+        val orphanSweeps = mutableListOf<Boolean>()
+
+        override fun stagedFiles(target: File): List<StagedFile> = parts.toList()
+
+        override fun discardStaged(target: File, folderId: String, names: List<String>, orphans: Boolean): List<String> {
+            if (orphans) orphanSweeps += true
+            val busy = parts.filter { it.folderId == folderId && it.name in names && it.busy }.map { it.name }
+            skipped += busy
+            discarded += names
+            parts.removeAll { it.folderId == folderId && it.name in names && !it.busy }
+            return busy
+        }
+    }
+
+    private companion object {
+        const val FOLDER = "media"
+    }
+}

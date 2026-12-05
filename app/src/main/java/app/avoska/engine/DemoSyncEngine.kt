@@ -89,9 +89,14 @@ class DemoSyncEngine(
                 .map { s.fileEntry(it) }
         }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
-    override fun setKeep(ref: FileRef, keep: Boolean) = mutate { s ->
+    override fun setKeep(ref: FileRef, keep: Boolean): Boolean {
+        mutate { s -> keepChanged(s, ref, keep) }
+        return true
+    }
+
+    private fun keepChanged(s: DemoState, ref: FileRef, keep: Boolean): DemoState {
         val affected = s.filesUnder(ref).map { it.ref }.toSet()
-        if (keep) {
+        return if (keep) {
             s.copy(files = s.files.mapAffected(affected) { it.copy(keep = true) })
         } else {
             val freed = affected.sumOf { r ->
@@ -107,6 +112,12 @@ class DemoSyncEngine(
             ).finishRunsWithoutWork()
         }
     }
+
+    /** The demo never starts Syncthing, so any well-formed choice is accepted. */
+    override fun validateNetwork(networkJson: String): String? = null
+
+    /** The demo has no files on disk. */
+    override fun openTarget(ref: FileRef): OpenTarget? = null
 
     override fun downloadNow(ref: FileRef): Boolean {
         var started = false
@@ -180,20 +191,41 @@ class DemoSyncEngine(
     /** The demo has no Syncthing to start or stop. */
     override fun setAppVisible(visible: Boolean) = Unit
 
-    override fun addDevice(deviceId: String) {
+    override fun addDevice(deviceId: String, untrusted: Boolean) {
         mutate { s ->
-            if (s.devices.any { it.id == deviceId }) s else s.copy(devices = s.devices + Device(deviceId, null, connected = false))
+            if (s.devices.any { it.id == deviceId }) {
+                s
+            } else {
+                s.copy(devices = s.devices + Device(deviceId, null, connected = false, untrusted = untrusted))
+            }
         }
         scheduleConnect(PAIRING_DELAY_MILLIS)
     }
 
-    override fun acceptFolder(offer: FolderOffer) = mutate { s ->
+    override fun acceptFolder(offer: FolderOffer, password: String?) = mutate { s ->
         val folders = if (s.folders.any { it.id == offer.folderId }) {
             s.folders
         } else {
-            s.folders + SharedFolder(offer.folderId, offer.label, deviceCount = 1)
+            s.folders + SharedFolder(offer.folderId, offer.label, deviceCount = 1, deviceIds = listOf(offer.deviceId))
         }
-        s.copy(offers = s.offers - offer, folders = folders)
+        val accepted = s.copy(offers = s.offers - offer, folders = folders)
+        if (password == null) accepted else accepted.withPassword(offer.folderId, offer.deviceId)
+    }
+
+    /** The demo has no folder data to check a password against: a connected device accepts any. */
+    override fun setFolderPassword(folderId: String, deviceId: String, password: String) = mutate { it.withPassword(folderId, deviceId) }
+
+    /** Like the real engine, a saved password leaves the device's trust as it is. */
+    private fun DemoState.withPassword(folderId: String, deviceId: String) = copy(
+        folders = folders.map { if (it.id == folderId) it.copy(passwordDeviceIds = it.passwordDeviceIds + deviceId) else it },
+        devices = devices.map {
+            if (it.id != deviceId) it else it.copy(password = if (it.connected) PasswordCheck.ACCEPTED else PasswordCheck.CHECKING)
+        },
+    )
+
+    /** Debug scenes: shows [check] for [deviceId]. */
+    fun showPasswordCheck(deviceId: String, check: PasswordCheck) = mutate { s ->
+        s.copy(devices = s.devices.map { if (it.id == deviceId) it.copy(password = check) else it })
     }
 
     override fun ignoreFolder(offer: FolderOffer) = mutate { s -> s.copy(offers = s.offers - offer) }
@@ -202,7 +234,7 @@ class DemoSyncEngine(
     fun connectPendingDevices() = mutate { s ->
         val newDevices = s.devices.filter { it.name == null && !s.offline }
         val offers = newDevices
-            .map { FolderOffer(DemoData.OFFERED_FOLDER_ID, DemoData.OFFERED_FOLDER_LABEL, it.id) }
+            .map { FolderOffer(DemoData.OFFERED_FOLDER_ID, DemoData.OFFERED_FOLDER_LABEL, it.id, remoteEncrypted = it.untrusted) }
             .filter { offer -> s.folders.none { it.id == offer.folderId } && offer !in s.offers }
         s.copy(
             connecting = false,
@@ -240,7 +272,7 @@ class DemoSyncEngine(
         }
     }
 
-    private fun startTicker() = synchronized(lock) {
+    private fun startTicker(): Unit = synchronized(lock) {
         if (!autoAdvance || ticker?.isActive == true) return
         ticker = scope.launch {
             while (autoAdvance && state.value.active?.paused == false) {

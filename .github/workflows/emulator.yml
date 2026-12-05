@@ -129,6 +129,8 @@ jobs:
         run: bash dev/install-ndk.sh
       - name: Set up Gradle dependencies
         uses: ./.github/actions/gradle-dependencies # zizmor: ignore[self-repository] actionlint lacks support for self-repository syntax
+      - name: Fetch the latest VLC from F-Droid
+        run: bash dev/fetch-vlc.sh "$RUNNER_TEMP/vlc.apk"
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -138,6 +140,7 @@ jobs:
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           E2E_CONNECTED: '1'
+          E2E_VLC_APK: ${{ runner.temp }}/vlc.apk
         with:
           api-level: 36
           target: google_apis_ps16k
@@ -161,6 +164,7 @@ jobs:
           name: e2e-api36-${{ github.run_attempt }}
           path: |
             .build/e2e/
+            .build/screenshots/
             !.build/e2e/peer/
             !.build/e2e/peer.test
             !.build/e2e/*.http

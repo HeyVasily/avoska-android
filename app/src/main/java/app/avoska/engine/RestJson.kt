@@ -17,9 +17,17 @@ import java.time.Instant
  * run in JVM tests; nothing from Syncthing leaks past this file and RestApi.
  */
 
-data class ConfigDevice(val id: String, val name: String)
+data class ConfigDevice(val id: String, val name: String, val untrusted: Boolean = false)
 
-data class ConfigFolder(val id: String, val label: String, val path: String, val deviceIds: List<String>, val paused: Boolean = false)
+data class ConfigFolder(
+    val id: String,
+    val label: String,
+    val path: String,
+    val deviceIds: List<String>,
+    val paused: Boolean = false,
+    /** Devices this folder is shared with under a folder password. */
+    val passwordDevices: Set<String> = emptySet(),
+)
 
 data class ConfigSnapshot(val devices: List<ConfigDevice>, val folders: List<ConfigFolder>)
 
@@ -34,13 +42,15 @@ private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
 
 private fun JsonObject.arr(key: String): JsonArray = this[key] as? JsonArray ?: JsonArray(emptyList())
 
+private fun JsonObject.bool(key: String): Boolean = (this[key] as? JsonPrimitive)?.booleanOrNull ?: false
+
 /** GET /rest/config. */
 fun parseConfig(json: JsonElement): ConfigSnapshot {
     val root = json.jsonObject
     return ConfigSnapshot(
         devices = root.arr("devices").map { d ->
             val o = d.jsonObject
-            ConfigDevice(o.str("deviceID"), o.str("name"))
+            ConfigDevice(o.str("deviceID"), o.str("name"), o.bool("untrusted"))
         },
         folders = root.arr("folders").map { f ->
             val o = f.jsonObject
@@ -49,7 +59,9 @@ fun parseConfig(json: JsonElement): ConfigSnapshot {
                 label = o.str("label").ifEmpty { o.str("id") },
                 path = o.str("path"),
                 deviceIds = o.arr("devices").map { it.jsonObject.str("deviceID") },
-                paused = (o["paused"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                paused = o.bool("paused"),
+                passwordDevices = o.arr("devices").map { it.jsonObject }
+                    .filter { it.str("encryptionPassword").isNotEmpty() }.map { it.str("deviceID") }.toSet(),
             )
         },
     )
@@ -65,7 +77,14 @@ fun parseConnectedDevices(json: JsonElement): Set<String> =
 fun parsePendingFolders(json: JsonElement): List<FolderOffer> =
     json.jsonObject.flatMap { (folderId, value) ->
         value.jsonObject.obj("offeredBy").orEmpty().map { (deviceId, offer) ->
-            FolderOffer(folderId, (offer as? JsonObject)?.str("label")?.ifEmpty { null } ?: folderId, deviceId)
+            val o = offer as? JsonObject ?: JsonObject(emptyMap())
+            FolderOffer(
+                folderId,
+                o.str("label").ifEmpty { folderId },
+                deviceId,
+                remoteEncrypted = o.bool("remoteEncrypted"),
+                receiveEncrypted = o.bool("receiveEncrypted"),
+            )
         }
     }.sortedWith(compareBy({ it.label }, { it.deviceId }))
 
@@ -101,27 +120,50 @@ private fun JsonObject.long(key: String): Long = (this[key] as? JsonPrimitive)?.
 
 private fun parseTime(text: String): Long = runCatching { Instant.parse(text).toEpochMilli() }.getOrDefault(0L)
 
-/** GET /rest/events: the last event ID, and the folders whose file lists changed. */
-data class EventBatch(val lastId: Long, val count: Int, val changedFolders: Set<String>, val configChanged: Boolean)
+/**
+ * GET /rest/events: the last event ID, the number of events that need a refresh, the folders whose
+ * file lists changed, and the events about folder passwords ([EncryptionWatch]).
+ */
+data class EventBatch(
+    val lastId: Long,
+    val count: Int,
+    val changedFolders: Set<String>,
+    val configChanged: Boolean,
+    val encryption: List<SyncthingEvent> = emptyList(),
+)
 
 private val INDEX_EVENTS = setOf("LocalIndexUpdated", "RemoteIndexUpdated", "FolderSummary")
 
 fun parseEvents(json: JsonElement, since: Long): EventBatch {
     val events = json as? JsonArray ?: return EventBatch(since, 0, emptySet(), false)
     var last = since
+    var count = 0
     val folders = mutableSetOf<String>()
     var config = false
+    val encryption = mutableListOf<SyncthingEvent>()
     for (e in events) {
         val o = e as? JsonObject ?: continue
         last = maxOf(last, o.long("id"))
         val type = o.str("type")
+        if (type in WATCHED_EVENTS) count++
         if (type in INDEX_EVENTS) o.obj("data")?.str("folder")?.takeIf { it.isNotEmpty() }?.let(folders::add)
         if (type == "ConfigSaved") config = true
+        if (type in EncryptionWatch.TYPES) {
+            val data = o["data"]
+            encryption += SyncthingEvent(
+                type,
+                device = (data as? JsonObject)?.let { it.str("id").ifEmpty { it.str("device") } }?.ifEmpty { null },
+                text = data.string(),
+            )
+        }
     }
-    return EventBatch(last, events.size, folders, config)
+    return EventBatch(last, count, folders, config, encryption)
 }
 
-/** The event types the app listens to; everything else is filtered out by Syncthing. */
+/**
+ * The event types that need a refresh. The app reads Syncthing's default subscription, which
+ * buffers from the start, because a filtered one only sees events after its first request.
+ */
 val WATCHED_EVENTS = listOf(
     "ConfigSaved", "DeviceConnected", "DeviceDisconnected", "DevicePaused", "DeviceResumed",
     "PendingFoldersChanged", "LocalIndexUpdated", "RemoteIndexUpdated", "FolderSummary",
@@ -136,7 +178,7 @@ fun newDeviceConfig(defaults: JsonElement, deviceId: String): JsonObject =
  * device, created paused. It is unpaused only after its ignores
  * are `*`, so accepting it downloads nothing.
  */
-fun newFolderConfig(defaults: JsonElement, offer: FolderOffer, path: String): JsonObject =
+fun newFolderConfig(defaults: JsonElement, offer: FolderOffer, path: String, password: String? = null): JsonObject =
     JsonObject(
         defaults.jsonObject + mapOf(
             "id" to JsonPrimitive(offer.folderId),
@@ -144,20 +186,43 @@ fun newFolderConfig(defaults: JsonElement, offer: FolderOffer, path: String): Js
             "path" to JsonPrimitive(path),
             "type" to JsonPrimitive("receiveonly"),
             "paused" to JsonPrimitive(true),
-            "devices" to JsonArray(listOf(buildJsonObject { put("deviceID", offer.deviceId) })),
+            "devices" to JsonArray(listOf(folderDevice(offer.deviceId, password))),
         ),
     )
 
+private fun folderDevice(deviceId: String, password: String?) = buildJsonObject {
+    put("deviceID", deviceId)
+    if (password != null) put("encryptionPassword", password)
+}
+
 /**
  * PATCH /rest/config/folders/{id} body that adds [deviceId] to the folder's devices and keeps the
- * ones it has (a PATCH replaces the whole list).
+ * ones it has (a PATCH replaces the whole list). With [password], the device's entry gets it as
+ * its folder password, in the same write: Syncthing unshares a folder that an untrusted device
+ * has without one.
  */
-fun folderDevicesPatch(folder: JsonElement, deviceId: String): JsonObject {
+fun folderDevicesPatch(folder: JsonElement, deviceId: String, password: String? = null): JsonObject {
     val devices = (folder.jsonObject["devices"] as? JsonArray).orEmpty()
     val known = devices.any { (it as? JsonObject)?.str("deviceID") == deviceId }
-    val added = if (known) devices else devices + buildJsonObject { put("deviceID", deviceId) }
+    val updated = devices.map { d ->
+        val o = d as? JsonObject
+        if (password != null && o?.str("deviceID") == deviceId) JsonObject(o + ("encryptionPassword" to JsonPrimitive(password))) else d
+    }
+    val added = if (known) updated else updated + folderDevice(deviceId, password)
     return buildJsonObject { put("devices", JsonArray(added)) }
 }
+
+/**
+ * Whether [deviceId] can be marked untrusted without losing a folder: it is not yet, and every
+ * folder shared with it has a password for it.
+ */
+fun canMarkUntrusted(config: ConfigSnapshot, deviceId: String): Boolean {
+    val device = config.devices.firstOrNull { it.id == deviceId } ?: return false
+    return !device.untrusted && config.folders.filter { deviceId in it.deviceIds }.all { deviceId in it.passwordDevices }
+}
+
+/** PATCH /rest/config/devices/{id} body that marks the device untrusted. */
+fun untrustedDevicePatch(): JsonObject = buildJsonObject { put("untrusted", true) }
 
 /** PATCH /rest/config/devices/{id} body that adds [offer] to the device's ignored folders. */
 fun ignoreFolderPatch(device: JsonElement, offer: FolderOffer, now: Instant): JsonObject {

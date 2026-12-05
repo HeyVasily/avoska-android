@@ -1,0 +1,86 @@
+package app.avoska.engine
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+/** Flow 9, Discovery and relays: which global discovery, relay and STUN servers Syncthing uses. */
+enum class NetworkMode { PUBLIC, OFF, CUSTOM }
+
+/**
+ * The saved choice. Custom lists replace Syncthing's public servers; an empty list turns its
+ * service off. Local discovery on the same network stays on in every mode.
+ */
+data class NetworkServers(
+    val mode: NetworkMode = NetworkMode.PUBLIC,
+    val discovery: List<String> = emptyList(),
+    val relays: List<String> = emptyList(),
+    val stun: List<String> = emptyList(),
+) {
+    /** The bridge's `networkJSON` (engine/README.md, Network options). */
+    fun toJson(): String = when (mode) {
+        NetworkMode.PUBLIC -> ""
+        NetworkMode.OFF -> servers(emptyList(), emptyList(), emptyList())
+        NetworkMode.CUSTOM -> servers(discovery, relays, stun)
+    }
+
+    private fun servers(discovery: List<String>, relays: List<String>, stun: List<String>): String = JsonObject(
+        linkedMapOf(
+            "discoveryServers" to JsonArray(discovery.map(::JsonPrimitive)),
+            "relayServers" to JsonArray(relays.map(::JsonPrimitive)),
+            "stunServers" to JsonArray(stun.map(::JsonPrimitive)),
+        ),
+    ).toString()
+
+    companion object {
+        const val MAX_ENTRIES = 8
+
+        /** One entry per line; blank lines and surrounding spaces do not count. */
+        fun lines(text: String): List<String> = text.lines().map(String::trim).filter(String::isNotEmpty)
+    }
+}
+
+/** Why a custom list cannot be saved, per list. The bridge has the last word at Save. */
+enum class ServerProblem { SCHEME, DUPLICATE, TOO_MANY }
+
+enum class ServerList { DISCOVERY, RELAYS, STUN }
+
+object NetworkValidation {
+    /** The first problem of each list that has one. */
+    fun check(servers: NetworkServers): Map<ServerList, ServerProblem> = buildMap {
+        if (servers.mode != NetworkMode.CUSTOM) return@buildMap
+        mapOf(
+            ServerList.DISCOVERY to servers.discovery,
+            ServerList.RELAYS to servers.relays,
+            ServerList.STUN to servers.stun,
+        ).forEach { (list, entries) -> problem(list, entries)?.let { put(list, it) } }
+    }
+
+    /** Custom with every list empty is Off; the screen asks to choose Off instead. */
+    fun isEmptyCustom(servers: NetworkServers): Boolean =
+        servers.mode == NetworkMode.CUSTOM && servers.discovery.isEmpty() && servers.relays.isEmpty() && servers.stun.isEmpty()
+
+    private fun problem(list: ServerList, entries: List<String>): ServerProblem? = when {
+        entries.size > NetworkServers.MAX_ENTRIES -> ServerProblem.TOO_MANY
+        entries.size != entries.toSet().size -> ServerProblem.DUPLICATE
+        entries.any { !wellFormed(list, it) } -> ServerProblem.SCHEME
+        else -> null
+    }
+
+    private fun wellFormed(list: ServerList, entry: String): Boolean = when (list) {
+        ServerList.DISCOVERY -> entry.startsWith("https://") || entry.startsWith("http://")
+        ServerList.RELAYS -> listOf("relay://", "dynamic+https://", "dynamic+http://").any(entry::startsWith)
+        ServerList.STUN -> !entry.contains("://") && entry.substringAfterLast(':', "").toIntOrNull() != null &&
+            entry.substringBeforeLast(':').isNotEmpty()
+    }
+}
+
+/**
+ * The network options a Syncthing session runs with, or null when none should run: the app is
+ * in the background with no transfer holding it, or offline mode is on. A change restarts it.
+ */
+internal fun sessionOptions(visible: Boolean, offline: Boolean, holds: Int, applied: String): String? =
+    applied.takeIf { !offline && (visible || holds > 0) }
+
+/** Saved options replace the applied ones only while no transfer holds the session (C21). */
+internal fun appliedOptions(wanted: String, holds: Int, applied: String): String = if (holds == 0) wanted else applied

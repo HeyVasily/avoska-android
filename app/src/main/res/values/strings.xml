@@ -68,7 +68,18 @@
     <string name="details_location">Folder: %1$s</string>
     <string name="details_state">State: %1$s</string>
     <string name="state_not_selected">Not on device</string>
-    <string name="message_opened">Demo: %1$s would open in another app</string>
+    <!-- Snackbar: the tapped file is listed but its local copy is gone. -->
+    <string name="message_file_missing">This file is no longer on the device</string>
+    <!-- Snackbar: no installed app accepts this kind of file (not a video). -->
+    <string name="message_no_app">No app on this phone can open this file</string>
+    <!-- Dialog when no installed app can play a video. -->
+    <string name="no_player_title">No app can play this video</string>
+    <!-- "VLC" is the name of a free video player app; do not translate it. -->
+    <string name="no_player_text">Videos open in a player app. VLC is free and plays almost any video, with subtitles.</string>
+    <!-- Button: opens VLC's page in an app store, or on its website. -->
+    <string name="no_player_get_vlc">Get VLC</string>
+    <!-- Shown above a web address when neither an app store nor a browser could open it. -->
+    <string name="no_player_address">No app store or browser could open the page. Install VLC from this address:</string>
     <string name="message_download_unavailable">No device is connected, so nothing can be downloaded</string>
 
     <!-- Settings -->
@@ -201,6 +212,10 @@
     <!-- Files: messages -->
 
     <!-- Short message at the bottom of the Files screen when the system did not let a sync or download start. -->
+    <!-- Snackbar: the selection file could not be written, for example because storage is full. -->
+    <string name="message_selection_not_saved">Your choice could not be saved. It applies until Avoska closes.</string>
+    <!-- Snackbar after a deselect: a local copy could not be deleted. -->
+    <string name="message_remove_failed">Some files could not be removed from the device. Avoska tries again the next time it starts.</string>
     <string name="message_sync_not_started">Sync could not start. Try again.</string>
 
     <!-- Short message at the bottom of the Files screen after the user declined the system notification permission on the first Sync or Download now. The sync runs anyway. -->
@@ -256,4 +271,86 @@
 
     <!-- State of a file row: selected by the user, downloads when the user presses Sync. -->
     <string name="state_waiting_for_sync">Waiting for sync</string>
+    <!-- Discovery and relays: a Settings row and its screen. It chooses the internet servers that help this phone find and reach the user's computer when they are not on the same local network. "Discovery", "relay" and "STUN" are Syncthing terms; keep them if your language's Syncthing translation does. -->
+    <string name="network_servers">Discovery and relays</string>
+    <string name="network_servers_intro">Servers that help this phone find your devices and reach them from other networks. Devices on the same local network are found in every mode.</string>
+    <!-- Option of the Discovery and relays screen, and its value in the Settings row: Syncthing's public servers. -->
+    <string name="network_servers_public">Public servers</string>
+    <string name="network_servers_public_hint">Default. Syncthing\'s public discovery, relay and STUN servers.</string>
+    <!-- Option of the Discovery and relays screen, and its value in the Settings row: no internet servers at all. -->
+    <string name="network_servers_off">Off</string>
+    <string name="network_servers_off_hint">Devices are found only on the same local network.</string>
+    <!-- Option of the Discovery and relays screen, and its value in the Settings row: servers the user typed. -->
+    <string name="network_servers_custom">Your servers</string>
+    <!-- Hint of the Your servers option. Like Syncthing itself, the app follows redirects that these servers send. -->
+    <string name="network_servers_custom_hint">Only the servers listed below. Redirects from your servers are followed.</string>
+    <!-- Label of the text field with the user's global discovery servers, one address per line. -->
+    <string name="network_servers_discovery">Discovery servers</string>
+    <!-- Label of the text field with the user's relay servers, one address per line. -->
+    <string name="network_servers_relays">Relays</string>
+    <!-- Label of the text field with the user's STUN servers, one host:port per line. -->
+    <string name="network_servers_stun">STUN servers</string>
+    <!-- Hint under each server text field. %1$d is the largest number of lines allowed, 8. -->
+    <string name="network_servers_lines_hint">One per line, up to %1$d</string>
+    <!-- Error under the discovery field: a line does not start with one of these address prefixes. Keep the prefixes as they are. -->
+    <string name="network_servers_bad_discovery">Each line starts with https:// or http://</string>
+    <!-- Error under the relays field: a line does not start with one of these address prefixes. Keep the prefixes as they are. -->
+    <string name="network_servers_bad_relay">Each line starts with relay://, dynamic+https:// or dynamic+http://</string>
+    <!-- Error under the STUN field: a line is not a host name and a port number, like stun.example.org:3478. Keep "host:port" or translate both words. -->
+    <string name="network_servers_bad_stun">Each line is host:port</string>
+    <!-- Error under a server field: the same address is on two lines. -->
+    <string name="network_servers_duplicate">A server is listed twice</string>
+    <!-- Error under a server field. %1$d is the largest number of lines allowed, 8. -->
+    <string name="network_servers_too_many">At most %1$d servers</string>
+    <!-- Error under the server fields when "Your servers" is chosen with every field empty. "Off" as in network_servers_off. -->
+    <string name="network_servers_empty">Add a server, or choose Off</string>
+    <!-- Error when Syncthing refuses the typed servers. %1$s is Syncthing's reason, in English. -->
+    <string name="network_servers_rejected">Syncthing does not accept these servers: %1$s</string>
+    <!-- Text under the Save button when the saved servers wait for a running sync or download to end; then Syncthing restarts with them. -->
+    <!-- On the Discovery and relays screen when the saved choice could not be read from storage. Syncthing then does not start, so the app uses no server the user did not choose. -->
+    <string name="network_servers_unreadable">Your saved choice could not be read. Syncthing does not start until you choose again and save.</string>
+    <!-- Value of the Discovery and relays row in Settings in the same case. As short as possible. -->
+    <string name="network_servers_unreadable_short">Choose again</string>
+    <string name="network_servers_pending">Applies when the current transfer ends</string>
+    <string name="save">Save</string>
+    <!-- Folder passwords. An "untrusted device" is Syncthing's term for a device that stores a folder only in encrypted form, such as a rented server; the user's computer sets a "folder password" for it. Use the words your language's Syncthing translation uses. -->
+    <!-- Switch on the Add a device screen. -->
+    <string name="untrusted_device">Untrusted device</string>
+    <!-- Hint under the "Untrusted device" switch. -->
+    <string name="untrusted_device_hint">For a device that stores your folders encrypted, such as a server. Its folders need their folder password.</string>
+    <!-- Title of the Folder password screen and label of its text field. -->
+    <string name="folder_password">Folder password</string>
+    <!-- First text of the Folder password screen. %1$s is a device name, %2$s a folder name. -->
+    <string name="folder_password_intro">%1$s stores the folder %2$s encrypted. Enter its folder password.</string>
+    <!-- First text of the Folder password screen when the device shares several folders with this phone. %1$s is a device name. -->
+    <string name="folder_password_pick">Which folder does %1$s store encrypted?</string>
+    <!-- Under a folder name in that list: this phone has a folder password for the folder on that device. -->
+    <string name="folder_password_set">Folder password set</string>
+    <!-- Under a folder name in that list: no folder password for the folder on that device. -->
+    <string name="folder_password_none">No folder password</string>
+    <string name="folder_password_hint">Use the same folder password as on your computer. A device that does not hold the folder yet takes the password entered here.</string>
+    <!-- Button at the end of the password field that shows the typed password. -->
+    <string name="password_show">Show</string>
+    <!-- The same button while the password is shown: hides it again. -->
+    <string name="password_hide">Hide</string>
+    <!-- Under the password field after Save, while the connected device checks the password. -->
+    <string name="password_checking">Checking the password…</string>
+    <!-- Under the password field after Save, while the device is offline. %1$s is the device name. -->
+    <string name="password_checked_on_connect">The password is checked when %1$s connects.</string>
+    <string name="password_accepted">Password accepted</string>
+    <string name="password_wrong">Wrong password. The device holds this folder with another password.</string>
+    <string name="password_required">The device holds this folder encrypted. Enter its folder password.</string>
+    <string name="password_not_encrypted">The device does not hold this folder encrypted, so it needs no password. Remove the device and add it again as a trusted device.</string>
+    <!-- Short state in the device row of Settings and in the Files banner: the folder password does not match. -->
+    <string name="password_problem_wrong">Wrong folder password</string>
+    <!-- Short state in the device row of Settings and in the Files banner: the device holds encrypted data and the phone has no password for it. -->
+    <string name="password_problem_required">Folder password needed</string>
+    <!-- Short state in the device row of Settings and in the Files banner: a password is set, but the device holds plain data. -->
+    <string name="password_problem_not_encrypted">Holds no encrypted data</string>
+    <!-- Banner on the Files screen. %1$s is a device name, %2$s one of the strings password_problem_*. -->
+    <string name="password_banner">%1$s: %2$s</string>
+    <!-- Button in the Files banner that opens the Folder password screen. -->
+    <string name="password_banner_action">Fix</string>
+    <!-- Banner on the Files screen and text of a folder offer, instead of offer_banner, when the other device would store this phone's copy encrypted: it treats the phone as untrusted. The app can only show plain files, so the user can only ignore the offer. %1$s is a device name, %2$s a folder name. -->
+    <string name="offer_banner_untrusted_phone">%1$s offers %2$s encrypted only, which this app cannot show. Share it from there with this phone as a trusted device.</string>
 </resources>

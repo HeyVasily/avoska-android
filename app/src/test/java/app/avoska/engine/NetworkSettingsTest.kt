@@ -1,0 +1,94 @@
+package app.avoska.engine
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NetworkSettingsTest {
+    private val id = "MFZWI3D-BONSGYC-YLTMRWG-C43ENR5-QXGZDMM-FZWI3DP-BONSGYY-LTMRWAD"
+
+    // The same strings as engine/bridge/network_test.go appPublicNetwork, appOffNetwork and
+    // appCustomNetwork: the bridge test proves Syncthing accepts them and what they turn on.
+    @Test
+    fun theJsonOfEachModeMatchesTheBridgeSamples() {
+        assertEquals("", NetworkServers().toJson())
+        assertEquals("", NetworkServers(NetworkMode.PUBLIC, discovery = listOf("https://kept.example.org")).toJson())
+        assertEquals(
+            """{"discoveryServers":[],"relayServers":[],"stunServers":[]}""",
+            NetworkServers(NetworkMode.OFF, relays = listOf("relay://kept.example.org:1")).toJson(),
+        )
+        val custom = NetworkServers(
+            NetworkMode.CUSTOM,
+            discovery = listOf("https://discovery.example.org:8443/?id=$id"),
+            relays = listOf("relay://relay.example.org:22067/?id=$id", "dynamic+https://pool.example.org/endpoint"),
+            stun = listOf("stun.example.org:3478"),
+        )
+        assertEquals(
+            """{"discoveryServers":["https://discovery.example.org:8443/?id=$id"],""" +
+                """"relayServers":["relay://relay.example.org:22067/?id=$id","dynamic+https://pool.example.org/endpoint"],""" +
+                """"stunServers":["stun.example.org:3478"]}""",
+            custom.toJson(),
+        )
+    }
+
+    @Test
+    fun linesDropBlanksAndSpaces() {
+        assertEquals(listOf("a", "b"), NetworkServers.lines("  a \n\n\tb\n  \n"))
+    }
+
+    @Test
+    fun customListsAreCheckedPerList() {
+        val ok = NetworkServers(
+            NetworkMode.CUSTOM,
+            discovery = listOf("http://10.0.0.1:8080/?insecure&noannounce"),
+            relays = listOf("dynamic+http://pool.example.org/"),
+            stun = listOf("[2001:db8::1]:3478"),
+        )
+        assertEquals(emptyMap<ServerList, ServerProblem>(), NetworkValidation.check(ok))
+        val bad = NetworkServers(
+            NetworkMode.CUSTOM,
+            discovery = listOf("discovery.example.org"),
+            relays = List(NetworkServers.MAX_ENTRIES + 1) { "relay://r$it.example.org:1" },
+            stun = listOf("stun.example.org:3478", "stun.example.org:3478"),
+        )
+        assertEquals(
+            mapOf(
+                ServerList.DISCOVERY to ServerProblem.SCHEME,
+                ServerList.RELAYS to ServerProblem.TOO_MANY,
+                ServerList.STUN to ServerProblem.DUPLICATE,
+            ),
+            NetworkValidation.check(bad),
+        )
+        assertEquals(
+            ServerProblem.SCHEME,
+            NetworkValidation.check(NetworkServers(NetworkMode.CUSTOM, stun = listOf("stun.example.org")))[ServerList.STUN],
+        )
+        // Lists of other modes are not checked: they are kept only for a switch back.
+        assertEquals(emptyMap<ServerList, ServerProblem>(), NetworkValidation.check(bad.copy(mode = NetworkMode.OFF)))
+    }
+
+    @Test
+    fun customWithoutAnyServerIsRefused() {
+        assertTrue(NetworkValidation.isEmptyCustom(NetworkServers(NetworkMode.CUSTOM)))
+        assertFalse(NetworkValidation.isEmptyCustom(NetworkServers(NetworkMode.OFF)))
+        assertFalse(NetworkValidation.isEmptyCustom(NetworkServers(NetworkMode.CUSTOM, stun = listOf("s.example.org:1"))))
+    }
+
+    @Test
+    fun savedOptionsWaitForTheTransferAndThenRestartTheSession() {
+        val off = NetworkServers(NetworkMode.OFF).toJson()
+        // Saved during a transfer: the running session keeps its options.
+        assertEquals("", appliedOptions(wanted = off, holds = 1, applied = ""))
+        assertEquals("", sessionOptions(visible = true, offline = false, holds = 1, applied = ""))
+        // The transfer ends: the session key changes, so the session restarts with the new options.
+        val applied = appliedOptions(wanted = off, holds = 0, applied = "")
+        assertEquals(off, applied)
+        assertEquals(off, sessionOptions(visible = true, offline = false, holds = 0, applied = applied))
+        // No session in the background without a hold, nor in offline mode.
+        assertNull(sessionOptions(visible = false, offline = false, holds = 0, applied = off))
+        assertNull(sessionOptions(visible = true, offline = true, holds = 0, applied = off))
+        assertEquals(off, sessionOptions(visible = false, offline = false, holds = 2, applied = off))
+    }
+}

@@ -19,6 +19,8 @@ data class AddDeviceUiState(
     val input: String = "",
     val invalid: Boolean = false,
     val scannedDemo: Boolean = false,
+    /** Flow 1: the device stores folders encrypted; their folder password is asked when they are accepted. */
+    val untrusted: Boolean = false,
 )
 
 /** Flow 1, step 1: enter a device ID by scanning or pasting it. */
@@ -29,7 +31,9 @@ class AddDeviceViewModel(private val engine: SyncEngine) : ViewModel() {
     fun onInput(text: String) = state.update { it.copy(input = text, invalid = false) }
 
     /** There is no camera scanner yet: the demo fills in an example ID instead. */
-    fun scan() = state.update { AddDeviceUiState(input = DemoData.SCANNED_DEVICE_ID, scannedDemo = true) }
+    fun scan() = state.update { it.copy(input = DemoData.SCANNED_DEVICE_ID, invalid = false, scannedDemo = true) }
+
+    fun setUntrusted(untrusted: Boolean) = state.update { it.copy(untrusted = untrusted) }
 
     fun scanMessageShown() = state.update { it.copy(scannedDemo = false) }
 
@@ -39,7 +43,7 @@ class AddDeviceViewModel(private val engine: SyncEngine) : ViewModel() {
         if (id == null) {
             state.update { it.copy(invalid = true) }
         } else {
-            engine.addDevice(id)
+            engine.addDevice(id, state.value.untrusted)
         }
         return id
     }

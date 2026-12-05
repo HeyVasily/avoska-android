@@ -1,0 +1,73 @@
+package app.avoska.open
+
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
+import androidx.core.net.toUri
+import app.avoska.DebugHooks
+import app.avoska.engine.OpenTarget
+import java.io.File
+
+enum class OpenResult { OPENED, NO_APP, MISSING }
+
+/**
+ * Flow 8: opens a file on the device in another app through `content://` URIs from the app's
+ * [FileProvider], with a read grant only. The system picks the app, or asks when several match.
+ */
+object FileOpener {
+    const val VLC_PACKAGE = "org.videolan.vlc"
+    const val VLC_PAGE = "https://www.videolan.org/vlc/download-android.html"
+
+    fun authority(context: Context): String = "${context.packageName}.files"
+
+    fun uri(context: Context, file: File): Uri = FileProvider.getUriForFile(context, authority(context), file)
+
+    fun mimeType(name: String): String = MimeTypes.of(name) { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) }
+
+    /** ACTION_VIEW with a read grant for the file and its subtitles, which travel in the clip data. */
+    fun viewIntent(context: Context, target: OpenTarget): Intent {
+        val uri = uri(context, target.file)
+        val mime = mimeType(target.name)
+        val clip = ClipData(target.name, arrayOf(mime), ClipData.Item(uri))
+        target.subtitles.forEach { clip.addItem(ClipData.Item(uri(context, it))) }
+        return Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            clipData = clip
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    fun open(context: Context, target: OpenTarget?): OpenResult {
+        if (target == null || !target.file.isFile) return OpenResult.MISSING
+        val intent = try {
+            viewIntent(context, target)
+        } catch (_: IllegalArgumentException) {
+            return OpenResult.MISSING // outside the provider's library path
+        }
+        DebugHooks.decorateOpen(context, intent)
+        if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            context.startActivity(intent)
+            OpenResult.OPENED
+        } catch (_: ActivityNotFoundException) {
+            OpenResult.NO_APP
+        }
+    }
+
+    /** Opens VLC's store page, in any store app, or else VideoLAN's page. False if neither opens. */
+    fun getVlc(context: Context): Boolean = listOf("market://details?id=$VLC_PACKAGE", VLC_PAGE).any { address ->
+        val intent = Intent(Intent.ACTION_VIEW, address.toUri())
+        if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            context.startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        }
+    }
+}

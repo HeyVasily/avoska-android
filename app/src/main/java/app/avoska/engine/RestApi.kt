@@ -50,7 +50,6 @@ class RestApi(private val session: SyncthingSession, client: OkHttpClient = shar
             mapOf(
                 "since" to since.toString(),
                 "timeout" to EVENT_TIMEOUT_SECONDS.toString(),
-                "events" to WATCHED_EVENTS.joinToString(","),
             ),
         )
         val call = client.newCall(request("GET", url, null))

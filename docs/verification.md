@@ -47,12 +47,21 @@ A real peer supplies an indexed 255-byte basename under `footage.part` and
 files whose names would collide with adjacent staging files. A separate real
 index test checks composed and decomposed spellings of the same file. Real trusted
 and receive-encrypted peers also serve files while the original computer
-is stopped.
+is stopped. With a wrong or missing folder password, the phone gets Syncthing's
+Failure event with the exact text the app recognises and no
+`ClusterConfigReceived` from that peer; the app's fix (the folder's device list
+with the password, the device's trust unchanged) lets the download through.
+Staging tests list and discard parts by folder and name with Syncthing stopped
+or running, skip the part a running job writes, and remove parts no bitmap
+names, including those whose bitmap lacks the file's name.
 
 A network test observes discovery, relay pool and STUN requests at its plain
 custom endpoints on loopback. It verifies there are no DNS lookups in that
 fixture and disabled mode makes no requests to those services. Custom servers
-replace the public defaults and can redirect requests.
+replace the public defaults and can redirect requests. `ValidateNetwork`
+applies Syncthing's run-time rules for discovery and relay addresses before a
+start, and the three JSON strings the app's Discovery and relays screen writes
+are checked as golden samples.
 The stock public addresses are checked as configuration. The 20 GB index
 scale case is opt-in. Run it with
 `ENGINE_INDEX_SCALE=1 bash dev/test-engine.sh -test.run '^TestBridgeIndexScale$'`.
@@ -93,7 +102,10 @@ The script checks, in order:
 12. Editing a selected file on the peer triggers WorkManager. Renaming it moves the local copy without a transfer and preserves selection. Deleting it from the peer keeps the local copy until the browsing session ends.
 13. Home without a transfer: Syncthing stops within 5 s (logcat; the open `/rest/events` long-poll is cancelled, not waited out), its REST API closes, the peer sees the phone disconnect. Opening the app starts it again and reconnects.
 14. Offline mode in Settings: Syncthing stops within 5 s and stays stopped; Files says "Offline mode". After `am force-stop` and a cold start, the stored setting keeps Syncthing stopped.
-15. No crash in logcat.
+15. Deselect: a folder deselected while its Sync stages a part loses the part and its copies, and the job ends without "Sync failed". On-device files ask first; afterwards no regular file is left under `files/library`, the catalogue is empty and `selection.json` has no pending removal. Screenshots `deselect-confirm` and `deselect-done`.
+16. Discovery and relays set to Off: Syncthing restarts once, its options have global discovery, relays and STUN off, and the peer at its static address connects again.
+17. No crash in logcat.
+18. With `E2E_VLC_APK` (CI fetches the newest F-Droid VLC with `dev/fetch-vlc.sh`): the peer also shares a generated colour clip (`dev/e2e-clip.py`, one palette colour per 10 seconds) and its subtitles. Tapping the clip downloads it and opens it in VLC through `content://app.avoska.files/`; VLC's first-run tips are dismissed, and a UI dump is saved if they are not recognised. The screen colour shows playback, and fast forward must move it at least two colours on. Back returns to the app. Whether VLC shows the subtitles from the intent's `ClipData`, or from VLC's `subtitles_location` extra (a debug-only marker file adds it), is logged as an observation, not a check. Screenshots `vlc-playing`, `vlc-after-seek`, `vlc-subtitles-clipdata` and `vlc-subtitles-extra`.
 
 A "System UI isn't responding" dialog, which the loaded emulator sometimes shows, is dismissed with Wait; the same dialog for the app fails the run. When the device phase ends, the script collects `logcat.txt` and saves the screen as `final.png` or `failure.png`.
 

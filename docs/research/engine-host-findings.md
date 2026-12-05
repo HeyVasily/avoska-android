@@ -167,6 +167,15 @@ A stock way to hold downloads while the index stays fresh was found after the qu
 - Connections are reported as connected about 1 s before the connection is started and index exchange begins (read in source; consistent with the stop measurements).
 - Lower `protocol.CloseTimeout` (for example to 1 s) before starting the app instance.
 
+## Deselect, network servers and folder passwords
+
+Read in the source of the pinned Syncthing; the password texts are also pinned by `TestBridgeServerPeerPassword`.
+
+- Redirects: the global discovery clients are private to `lib/discover` and follow HTTP redirects. Only the dynamic relay pool's HTTP client is reachable from outside, as an exported variable. A switch for redirects from custom servers needs the bridge's own forwarding.
+- Folder passwords: a wrong password gives `different encryption passwords used`; a missing one `remote expects to exchange encrypted data, but is configured for plain data` (or, for a device marked untrusted, `device is untrusted, but configured to receive plain data`); a password for a device with plain data `remote expects to exchange plain data, but local data is encrypted (folder-type receive-encrypted)`. Each is logged as a Failure event, with no device, once per folder and device until the folder restarts; a configuration change restarts it. The device then sends no `ClusterConfigReceived`, and the connection closes; the reason in `DeviceDisconnected` depends on which side closes first.
+- Events: a `/rest/events` request with an `events` filter creates its subscription on the first request, so earlier events are lost. The default subscription buffers from the start of Syncthing.
+- `/rest/system/error` is probably empty under the bridge, which replaces Syncthing's log handler; the app does not read it.
+
 ## Not verified
 
 - Anything on Android: storage, the Go runtime as a shared library, memory, TLS on the GUI, a UNIX-socket GUI.

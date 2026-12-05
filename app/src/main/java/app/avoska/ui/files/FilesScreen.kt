@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -68,9 +69,11 @@ import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.TransferPause
+import app.avoska.open.FileOpener
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AccentOutlinedButton
 import app.avoska.ui.common.AppTopBar
+import app.avoska.ui.settings.passwordProblem
 import app.avoska.ui.common.ThinProgress
 import app.avoska.ui.common.formatProgress
 import app.avoska.ui.common.formatSize
@@ -87,15 +90,20 @@ fun FilesScreen(
     onOpenFolder: (String) -> Unit,
     onOpenSettings: () -> Unit,
     notificationDenials: Flow<Unit> = emptyFlow(),
+    /** Opens the Folder password screen for a folder and device; true to accept the device's offer. */
+    onFolderPassword: (folderId: String, deviceId: String, forOffer: Boolean) -> Unit = { _, _, _ -> },
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val message = state.message?.let {
         when (it) {
-            is FilesMessage.Opened -> stringResource(R.string.message_opened, it.name)
+            FilesMessage.FileMissing -> stringResource(R.string.message_file_missing)
+            FilesMessage.NoApp -> stringResource(R.string.message_no_app)
             FilesMessage.DownloadUnavailable -> stringResource(R.string.message_download_unavailable)
             FilesMessage.SyncNotStarted -> stringResource(R.string.message_sync_not_started)
             is FilesMessage.DownloadNeedsSpace -> stringResource(R.string.block_not_enough_space, formatSize(it.bytes))
+            FilesMessage.SelectionNotSaved -> stringResource(R.string.message_selection_not_saved)
+            FilesMessage.RemoveFailed -> stringResource(R.string.message_remove_failed)
         }
     }
     val scope = rememberCoroutineScope()
@@ -112,6 +120,14 @@ fun FilesScreen(
     }
     // Leaving cancels a pending open; a configuration change (rotation, theme) does not.
     val activity = LocalActivity.current
+    val context = LocalContext.current
+    LaunchedEffect(state.open) {
+        val request = state.open ?: return@LaunchedEffect
+        // Nothing suspends from here on, so the consumed state cannot cancel the open. Started from
+        // the current activity, so Back in the other app returns here.
+        viewModel.openConsumed()
+        viewModel.opened(request.ref, FileOpener.open(activity ?: context, request.target))
+    }
     fun leftScreen() {
         if (activity?.isChangingConfigurations != true) viewModel.cancelPendingOpen()
     }
@@ -143,11 +159,43 @@ fun FilesScreen(
                 if (state.connection == Connection.Disabled) {
                     OfflineBanner(onTurnOff = viewModel::turnOffOfflineMode)
                 }
-                state.offers.forEach { (offer, deviceName) ->
+                state.passwordProblem?.let { problem ->
                     OfferBanner(
-                        text = stringResource(R.string.offer_banner, deviceName, offer.label),
-                        onIgnore = { viewModel.ignoreOffer(offer) },
-                        onAccept = { viewModel.acceptOffer(offer) },
+                        text = stringResource(
+                            R.string.password_banner,
+                            problem.deviceName,
+                            stringResource(checkNotNull(passwordProblem(problem.check))),
+                        ),
+                        actions = {
+                            // The problem is the device's, not necessarily this folder's: the screen lets the user pick.
+                            TextButton(onClick = { onFolderPassword("", problem.deviceId, false) }) {
+                                Text(stringResource(R.string.password_banner_action), fontSize = 15.sp)
+                            }
+                        },
+                    )
+                }
+                state.offers.forEach { item ->
+                    val offer = item.offer
+                    OfferBanner(
+                        text = if (offer.receiveEncrypted) {
+                            stringResource(R.string.offer_banner_untrusted_phone, item.deviceName, offer.label)
+                        } else {
+                            stringResource(R.string.offer_banner, item.deviceName, offer.label)
+                        },
+                        actions = {
+                            TextButton(onClick = { viewModel.ignoreOffer(offer) }) { Text(stringResource(R.string.ignore), fontSize = 15.sp) }
+                            if (!offer.receiveEncrypted) {
+                                TextButton(
+                                    onClick = {
+                                        if (item.needsPassword) {
+                                            onFolderPassword(offer.folderId, offer.deviceId, true)
+                                        } else {
+                                            viewModel.acceptOffer(offer)
+                                        }
+                                    },
+                                ) { Text(stringResource(R.string.accept), fontSize = 15.sp) }
+                            }
+                        },
                     )
                 }
                 Tabs(state, viewModel::selectTab)
@@ -199,6 +247,13 @@ fun FilesScreen(
     }
     state.confirmRemove?.let { RemoveDialog(it, onConfirm = viewModel::confirmRemove, onDismiss = viewModel::dismissRemove) }
     state.details?.let { DetailsDialog(it, onDismiss = viewModel::dismissDetails) }
+    state.noPlayer?.let { noPlayer ->
+        NoPlayerDialog(
+            showAddress = noPlayer.showAddress,
+            onGetVlc = { viewModel.vlcPageOpened(FileOpener.getVlc(activity ?: context)) },
+            onDismiss = viewModel::dismissNoPlayer,
+        )
+    }
 }
 
 @Composable
@@ -231,7 +286,7 @@ private fun OfflineBanner(onTurnOff: () -> Unit) {
 }
 
 @Composable
-private fun OfferBanner(text: String, onIgnore: () -> Unit, onAccept: () -> Unit) {
+private fun OfferBanner(text: String, actions: @Composable () -> Unit) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         shape = RoundedCornerShape(12.dp),
@@ -245,8 +300,7 @@ private fun OfferBanner(text: String, onIgnore: () -> Unit, onAccept: () -> Unit
                 lineHeight = 18.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            TextButton(onClick = onIgnore) { Text(stringResource(R.string.ignore), fontSize = 15.sp) }
-            TextButton(onClick = onAccept) { Text(stringResource(R.string.accept), fontSize = 15.sp) }
+            actions()
         }
     }
 }

@@ -44,6 +44,8 @@ fun ConnectFolderScreen(
     onBack: () -> Unit,
     onAccepted: (folderId: String) -> Unit,
     onDone: () -> Unit,
+    /** Opens the Folder password screen to accept an offer that needs the folder password. */
+    onFolderPassword: (folderId: String) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val device = state.device
@@ -73,9 +75,18 @@ fun ConnectFolderScreen(
                             OfferCard(
                                 folder = offer.label,
                                 deviceName = device?.name.orEmpty(),
-                                onAccept = {
-                                    viewModel.accept(offer)
-                                    onAccepted(offer.folderId)
+                                onAccept = when {
+                                    // The device would store this phone's copy encrypted: nothing to show.
+                                    offer.receiveEncrypted -> null
+                                    offer.remoteEncrypted || device?.untrusted == true -> {
+                                        { onFolderPassword(offer.folderId) }
+                                    }
+                                    else -> {
+                                        {
+                                            viewModel.accept(offer)
+                                            onAccepted(offer.folderId)
+                                        }
+                                    }
                                 },
                                 onIgnore = { viewModel.ignore(offer) },
                             )
@@ -120,7 +131,7 @@ private fun DeviceLine(name: String, status: String, connected: Boolean) {
 }
 
 @Composable
-private fun OfferCard(folder: String, deviceName: String, onAccept: () -> Unit, onIgnore: () -> Unit) {
+private fun OfferCard(folder: String, deviceName: String, onAccept: (() -> Unit)?, onIgnore: () -> Unit) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(16.dp),
@@ -141,7 +152,11 @@ private fun OfferCard(folder: String, deviceName: String, onAccept: () -> Unit, 
                 }
             }
             Text(
-                stringResource(R.string.folder_offer_hint),
+                if (onAccept != null) {
+                    stringResource(R.string.folder_offer_hint)
+                } else {
+                    stringResource(R.string.offer_banner_untrusted_phone, deviceName, folder)
+                },
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -153,8 +168,10 @@ private fun OfferCard(folder: String, deviceName: String, onAccept: () -> Unit, 
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 TextButton(onClick = onIgnore) { Text(stringResource(R.string.ignore), fontSize = 16.sp) }
-                Button(onClick = onAccept, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(stringResource(R.string.accept), fontSize = 16.sp)
+                if (onAccept != null) {
+                    Button(onClick = onAccept, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text(stringResource(R.string.accept), fontSize = 16.sp)
+                    }
                 }
             }
         }

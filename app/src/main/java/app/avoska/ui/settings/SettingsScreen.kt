@@ -44,7 +44,10 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onAddDevice: () -> Unit,
     onSyncNetwork: () -> Unit,
+    onNetworkServers: () -> Unit,
     onShowDeviceId: () -> Unit,
+    /** Opens the Folder password screen for a device, which lets the user pick the folder. */
+    onFolderPassword: (deviceId: String) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var showAbout by rememberSaveable { mutableStateOf(false) }
@@ -61,11 +64,23 @@ fun SettingsScreen(
         ) {
             SectionHeader(stringResource(R.string.section_devices))
             state.devices.forEach { device ->
+                val problem = passwordProblem(device.password)
+                // A device that uses or needs a folder password opens the screen; the problem is the device's.
+                val shared = state.folders.filter { device.id in it.deviceIds }
+                val opens = shared.isNotEmpty() &&
+                    (device.untrusted || problem != null || shared.any { device.id in it.passwordDeviceIds })
                 SettingsRow(
                     icon = R.drawable.ic_pc,
                     title = device.name ?: device.id.substringBefore('-'),
-                    value = stringResource(if (device.connected) R.string.connected else R.string.offline),
-                    valueColor = if (device.connected) LocalStatusColors.current.ok else MaterialTheme.colorScheme.onSurfaceVariant,
+                    hint = if (device.untrusted) stringResource(R.string.untrusted_device) else null,
+                    value = stringResource(problem ?: if (device.connected) R.string.connected else R.string.offline),
+                    valueColor = when {
+                        problem != null -> MaterialTheme.colorScheme.error
+                        device.connected -> LocalStatusColors.current.ok
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    chevron = opens,
+                    onClick = if (opens) { { onFolderPassword(device.id) } } else null,
                 )
             }
             SettingsRow(
@@ -89,6 +104,12 @@ fun SettingsScreen(
                 value = stringResource(networkTitle(state.syncNetwork)),
                 chevron = true,
                 onClick = onSyncNetwork,
+            )
+            SettingsRow(
+                title = stringResource(R.string.network_servers),
+                value = stringResource(state.networkMode?.let(::networkServersTitle) ?: R.string.network_servers_unreadable_short),
+                chevron = true,
+                onClick = onNetworkServers,
             )
             SettingsRow(
                 title = stringResource(R.string.offline_mode),

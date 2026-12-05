@@ -11,23 +11,30 @@ import app.avoska.engine.EngineStatus
 import app.avoska.engine.EntryState
 import app.avoska.engine.FileRef
 import app.avoska.engine.FolderOffer
+import app.avoska.engine.OpenTarget
+import app.avoska.engine.PasswordCheck
 import app.avoska.engine.SyncEngine
 import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.TransferPause
+import app.avoska.open.MimeTypes
+import app.avoska.open.OpenResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Why Sync, or Resume, is disabled. */
 enum class SyncBlock {
@@ -60,12 +67,20 @@ sealed interface SyncBar {
 }
 
 sealed interface FilesMessage {
-    data class Opened(val name: String) : FilesMessage
+    data object FileMissing : FilesMessage
+    data object NoApp : FilesMessage
     data object DownloadUnavailable : FilesMessage
     data object SyncNotStarted : FilesMessage
     data class DownloadNeedsSpace(val bytes: Long) : FilesMessage
-
+    data object SelectionNotSaved : FilesMessage
+    data object RemoveFailed : FilesMessage
 }
+
+/** A folder offer; one that [needsPassword] opens the Folder password screen before it is accepted. */
+data class OfferItem(val offer: FolderOffer, val deviceName: String, val needsPassword: Boolean)
+
+/** A device of the folder whose folder password Syncthing refused. */
+data class PasswordProblem(val deviceId: String, val deviceName: String, val check: PasswordCheck)
 
 data class FilesUiState(
     val title: String,
@@ -77,13 +92,28 @@ data class FilesUiState(
     val onDeviceBytes: Long? = null,
     val bar: SyncBar,
     val canDownload: Boolean,
-    /** Flow 2: folders offered later by any device, with the offering device's name. */
-    val offers: List<Pair<FolderOffer, String>> = emptyList(),
+    /** Flow 2: folders offered later by any device. */
+    val offers: List<OfferItem> = emptyList(),
+    /** A device of this folder whose folder password does not work. */
+    val passwordProblem: PasswordProblem? = null,
     val menu: FileRow? = null,
     val confirmRemove: FileRow? = null,
     val details: FileRow? = null,
     val message: FilesMessage? = null,
+    /**
+     * One-shot: the screen opens this file in another app at once from its current activity,
+     * after calling [FilesViewModel.openConsumed]. The view model has already looked it up.
+     */
+    val open: OpenRequest? = null,
+    /** Flow 8: no app can play this video; the dialog suggests VLC. */
+    val noPlayer: NoPlayer? = null,
 )
+
+/** A file to open and what the engine found for it: null when no copy is on the device. */
+data class OpenRequest(val ref: FileRef, val target: OpenTarget?)
+
+/** [showAddress] once neither a store app nor a browser could open VLC's page. */
+data class NoPlayer(val ref: FileRef, val showAddress: Boolean = false)
 
 private data class LocalUi(
     val tab: FilesTab = FilesTab.ALL,
@@ -92,6 +122,8 @@ private data class LocalUi(
     val remove: FileRef? = null,
     val details: FileRef? = null,
     val message: FilesMessage? = null,
+    val open: OpenRequest? = null,
+    val noPlayer: NoPlayer? = null,
 )
 
 /** Files at [dir] ("" is the root) of the shared folder [folderId]. */
@@ -129,15 +161,28 @@ class FilesViewModel(
                 ),
             )
 
+    init {
+        viewModelScope.launch {
+            engine.status.map { it.removalFailed }.distinctUntilChanged().filter { it }.collect {
+                local.update { it.copy(message = FilesMessage.RemoveFailed) }
+            }
+        }
+    }
+
     fun selectTab(tab: FilesTab) = local.update { it.copy(tab = tab) }
     fun selectSort(sort: SortOrder) = local.update { it.copy(sort = sort) }
 
     fun toggleKeep(row: FileRow, keep: Boolean) {
         when {
-            keep -> engine.setKeep(row.entry.ref, true)
+            keep -> setKeep(row.entry.ref, true)
             row.entry.localBytes > 0 -> requestRemove(row.entry.ref)
-            else -> engine.setKeep(row.entry.ref, false)
+            // Flow 4: nothing on the device, at most a partial download, so no confirmation.
+            else -> setKeep(row.entry.ref, false)
         }
+    }
+
+    private fun setKeep(ref: FileRef, keep: Boolean) {
+        if (!engine.setKeep(ref, keep)) local.update { it.copy(message = FilesMessage.SelectionNotSaved) }
     }
 
     /**
@@ -146,23 +191,58 @@ class FilesViewModel(
      */
     fun openFile(row: FileRow) {
         val entry = row.entry
-        if (entry.localBytes > 0) {
-            local.update { it.copy(message = FilesMessage.Opened(entry.name)) }
-            return
-        }
-        if (!engine.downloadNow(entry.ref)) {
+        // An outdated copy opens as it is, without a download.
+        val onDevice = entry.localBytes > 0
+        if (!onDevice && !engine.downloadNow(entry.ref)) {
             downloadFailed(entry.ref)
             return
         }
         pendingOpen?.cancel()
         pendingOpen = viewModelScope.launch {
-            // Ends when the file is on the device, or when no run fetches it any more (stopped).
-            val final = engine.entries(folderId, entry.ref.parent)
-                .map { list -> list.firstOrNull { it.ref == entry.ref }?.state }
-                .first { it == null || (it !is EntryState.Downloading && it != EntryState.Waiting(queued = true)) }
-            if (final == EntryState.OnDevice) local.update { it.copy(message = FilesMessage.Opened(entry.name)) }
+            if (!onDevice) {
+                // Ends when the file is on the device, when a run that fetched it no longer does, or
+                // when the transfer this request started is over (stopped, failed, or it never
+                // queued the file). An automatic update is not that transfer. The first states can predate the request, so "not fetching" and
+                // "no transfer" count only after fetching or the transfer was seen.
+                val state = engine.entries(folderId, entry.ref.parent).map { list -> list.firstOrNull { it.ref == entry.ref }?.state }
+                var fetching = false
+                var transfer = false
+                val final = combine(state, engine.status.map { it.sync != null && it.sync.kind != SyncKind.UPDATE }, ::Pair).first { (s, active) ->
+                    if (s is EntryState.Downloading || s == EntryState.Waiting(queued = true)) fetching = true
+                    if (active) transfer = true
+                    s == null || s == EntryState.OnDevice || (transfer && !active) ||
+                        (fetching && s !is EntryState.Downloading && s != EntryState.Waiting(queued = true))
+                }.first
+                // The two flows arrive independently: a transfer that just ended may be seen before
+                // the file it published. The engine marks the file before it ends the transfer, so a
+                // fresh read shows it.
+                if (final != EntryState.OnDevice && state.first() != EntryState.OnDevice) return@launch
+            }
+            // The lookup reads the catalogue and the disk; leaving the screen cancels it like the wait.
+            val target = withContext(Dispatchers.IO) { engine.openTarget(entry.ref) }
+            local.update { it.copy(open = OpenRequest(entry.ref, target)) }
         }
     }
+
+    fun openConsumed() = local.update { it.copy(open = null) }
+
+    /** What the screen's attempt to open [ref] came to. */
+    fun opened(ref: FileRef, result: OpenResult) = local.update {
+        when (result) {
+            OpenResult.OPENED -> it
+            OpenResult.MISSING -> it.copy(message = FilesMessage.FileMissing)
+            OpenResult.NO_APP -> if (MimeTypes.isVideo(ref.path)) it.copy(noPlayer = NoPlayer(ref)) else it.copy(message = FilesMessage.NoApp)
+        }
+    }
+
+    fun showNoPlayer(ref: FileRef) = local.update { it.copy(noPlayer = NoPlayer(ref)) }
+
+    /** After "Get VLC": closes the dialog, or keeps it with the address when nothing could open it. */
+    fun vlcPageOpened(opened: Boolean) = local.update { ui ->
+        ui.copy(noPlayer = if (opened) null else ui.noPlayer?.copy(showAddress = true))
+    }
+
+    fun dismissNoPlayer() = local.update { it.copy(noPlayer = null) }
 
     /**
      * The user left the screen (navigated away or left the app; not a configuration change):
@@ -171,6 +251,8 @@ class FilesViewModel(
     fun cancelPendingOpen() {
         pendingOpen?.cancel()
         pendingOpen = null
+        // A file found just before the user left is not opened on return.
+        openConsumed()
     }
 
     fun showMenu(ref: FileRef) = local.update { it.copy(menu = ref) }
@@ -189,7 +271,7 @@ class FilesViewModel(
     }
 
     fun confirmRemove() {
-        local.value.remove?.let { engine.setKeep(it, false) }
+        local.value.remove?.let { setKeep(it, false) }
         local.update { it.copy(remove = null) }
     }
 
@@ -250,12 +332,22 @@ class FilesViewModel(
             bar = syncBar(status, prefs),
             canDownload = status.canDownload,
             offers = status.pendingOffers.map { offer ->
-                offer to (status.devices.firstOrNull { it.id == offer.deviceId }?.name ?: offer.deviceId.substringBefore('-'))
+                val device = status.devices.firstOrNull { it.id == offer.deviceId }
+                OfferItem(
+                    offer,
+                    deviceName = device?.name ?: offer.deviceId.substringBefore('-'),
+                    needsPassword = offer.remoteEncrypted || device?.untrusted == true,
+                )
             },
+            passwordProblem = status.folders.firstOrNull { it.id == folderId }?.deviceIds.orEmpty()
+                .firstNotNullOfOrNull { id -> status.devices.firstOrNull { it.id == id && it.password in PasswordCheck.PROBLEMS } }
+                ?.let { PasswordProblem(it.id, it.name ?: it.id.substringBefore('-'), it.password!!) },
             menu = ui.menu?.let(byRef::get),
             confirmRemove = ui.remove?.let(byRef::get),
             details = ui.details?.let(byRef::get),
             message = ui.message,
+            open = ui.open,
+            noPlayer = ui.noPlayer,
         )
     }
 

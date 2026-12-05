@@ -12,6 +12,8 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.io.UncheckedIOException
 import java.nio.channels.FileChannel
 import java.nio.file.DirectoryNotEmptyException
 import java.nio.file.Files
@@ -63,6 +65,21 @@ class Catalogue(
         folders[folderId].orEmpty().values.filter {
             it.from == null && localPath(FileRef(folderId, it.identity.name))?.isFile == true
         }.associate { it.identity.name to it.identity }
+    }
+
+    /**
+     * The local copy of [ref] and those of its catalogued siblings whose names [sibling] accepts,
+     * for opening. Only the rows are read under the lock; the disk is checked after it.
+     */
+    fun copyWithSiblings(ref: FileRef, sibling: (String) -> Boolean): Pair<File, List<File>>? {
+        val siblings = synchronized(lock) {
+            val copies = folders[ref.folderId] ?: return null
+            if (copies[ref.path]?.from != null || ref.path !in copies) return null
+            copies.values.filter { it.from == null && it.identity.name != ref.path && sibling(it.identity.name) }
+                .map { it.identity.name }.sorted()
+        }
+        val file = localPath(ref)?.takeIf { it.isFile } ?: return null
+        return file to siblings.mapNotNull { name -> localPath(FileRef(ref.folderId, name))?.takeIf { it.isFile } }
     }
 
     /** Record a completed publication. Transfer progress controls when to flush. */
@@ -120,6 +137,90 @@ class Catalogue(
             }
             flush()
         }
+    }
+
+    /**
+     * Removes local data at or under [root] (a file, a directory, or "" for the whole folder)
+     * that [isKept] does not keep at the moment of deletion: catalogued copies first, then
+     * untracked regular files. Symlinks are never followed. Each file goes before its row, so a
+     * crash leaves at most a row whose file is missing, which loading drops. Flushes once.
+     * Returns false if any deletion failed; what could be removed is removed.
+     */
+    fun remove(folderId: String, root: String, selection: SelectionStore, isKept: (String) -> Boolean): Boolean = synchronized(lock) {
+        recoverMoves(selection)
+        val folder = targetDirectory(folderId)
+        val copies = folders[folderId]
+        var complete = true
+        fun delete(path: File): Boolean = try {
+            Files.deleteIfExists(path.toPath())
+            syncDirectory(checkNotNull(path.parentFile))
+            pruneDirectories(checkNotNull(path.parentFile), folder)
+            true
+        } catch (_: IOException) {
+            complete = false
+            false
+        }
+        if (copies != null) {
+            for (name in copies.keys.filter { it.isAtOrUnder(root) }) {
+                if (isKept(name)) continue
+                val path = localPath(FileRef(folderId, name))
+                if (path != null && !delete(path)) continue
+                copies.remove(name)
+                dirty = true
+            }
+        }
+        if (!removeUntracked(folderId, root, isKept, ::delete)) complete = false
+        try {
+            flush()
+        } catch (_: IOException) {
+            complete = false
+        }
+        complete
+    }
+
+    /**
+     * Deletes regular files under [folderId]'s library directory that no row tracks and
+     * [isKept] does not keep: a copy published by a transfer that the process did not live to
+     * record after its file was deselected. The engine runs it at start, only with an intact
+     * selection, before any transfer. False if a deletion failed.
+     */
+    fun removeUntracked(folderId: String, isKept: (String) -> Boolean): Boolean = synchronized(lock) {
+        val folder = targetDirectory(folderId)
+        removeUntracked(folderId, "", isKept) { path ->
+            try {
+                Files.deleteIfExists(path.toPath())
+                syncDirectory(checkNotNull(path.parentFile))
+                pruneDirectories(checkNotNull(path.parentFile), folder)
+                true
+            } catch (_: IOException) {
+                false
+            }
+        }
+    }
+
+    private fun removeUntracked(folderId: String, root: String, isKept: (String) -> Boolean, delete: (File) -> Boolean): Boolean {
+        val folder = targetDirectory(folderId)
+        val start = if (root.isEmpty()) folder else localPath(FileRef(folderId, root))
+        if (start == null || !directoryCandidate(folder) || !Files.exists(start.toPath(), NOFOLLOW_LINKS)) return true
+        val tracked = folders[folderId]?.keys.orEmpty()
+        val untracked = mutableListOf<Pair<String, File>>()
+        var complete = true
+        try {
+            Files.walk(start.toPath()).use { paths ->
+                paths.filter { Files.isRegularFile(it, NOFOLLOW_LINKS) }.forEach { path ->
+                    val name = folder.toPath().relativize(path).joinToString("/")
+                    if (name !in tracked) untracked += name to path.toFile()
+                }
+            }
+        } catch (_: IOException) {
+            complete = false
+        } catch (_: UncheckedIOException) {
+            complete = false
+        }
+        for ((name, path) in untracked) {
+            if (!isKept(name) && !delete(path)) complete = false
+        }
+        return complete
     }
 
     fun flush() = synchronized(lock) {

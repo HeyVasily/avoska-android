@@ -85,17 +85,14 @@ class SelectionStoreTest {
     }
 
     @Test
-    fun v1KeepsBecomeManualRootsUntilAFinishedRunCoversThem() {
+    fun anotherFormatVersionIsNotReadAndCountsAsNotIntact() {
         val file = File(tmp.root, "selection.json").apply {
-            writeText("""{"version":1,"folders":{"media":{"Series":true,"Series/skip":false,"Film":true}}}""")
+            writeText("""{"version":2,"folders":{"media":{"Series":true}},"manual":{"media":["Series"]}}""")
         }
         val s = store(file)
-        assertEquals(setOf("Series", "Film"), s.snapshot("media").manualRoots)
-        s.markSynced("media", setOf("Series"))
-
-        assertEquals(setOf("Film"), store(file).snapshot("media").manualRoots)
-        assertTrue(s.kept("media", "Series/new"))
-        assertFalse(s.kept("media", "Series/skip"))
+        assertTrue(s.rules.value.isEmpty())
+        assertFalse("nothing may be deleted for being unselected", s.intact)
+        assertTrue(store(File(tmp.root, "other.json").apply { writeText("""{"version":3}""") }).intact)
     }
 
     @Test
@@ -114,5 +111,55 @@ class SelectionStoreTest {
         assertFalse(reloaded.kept("media", "Archive/future"))
         reloaded.set("media", "Series", false)
         assertTrue(reloaded.snapshot("media").manualRoots.isEmpty())
+    }
+
+    @Test
+    fun aFileWithoutRemovalsLoadsAndARemovalIsJournalledWithItsRule() {
+        val file = File(tmp.root, "selection.json").apply {
+            writeText("""{"version":3,"folders":{"media":{"Series":true}},"manual":{"media":["Series"]}}""")
+        }
+        val s = store(file)
+        assertEquals(emptyMap<String, Set<String>>(), s.removals())
+        assertTrue(s.beginRemoval("media", "Series/Episode 01.mkv"))
+
+        val reloaded = store(file)
+        assertEquals(mapOf("media" to setOf("Series/Episode 01.mkv")), reloaded.removals())
+        assertFalse(reloaded.kept("media", "Series/Episode 01.mkv"))
+        assertTrue(reloaded.kept("media", "Series/Episode 02.mkv"))
+        // A folder removal replaces the journalled roots inside it.
+        assertTrue(reloaded.beginRemoval("media", "Series"))
+        assertEquals(mapOf("media" to setOf("Series")), store(file).removals())
+
+        reloaded.endRemoval("media", "Series")
+        assertEquals(emptyMap<String, Set<String>>(), store(file).removals())
+        assertEquals(null, store(file).rules.value["media"])
+    }
+
+    @Test
+    fun aRemovalOfSomethingNotSelectedIsStillJournalled() {
+        val file = File(tmp.root, "selection.json")
+        val s = store(file)
+        assertTrue(s.beginRemoval("media", "left over.mkv"))
+        assertEquals(mapOf("media" to setOf("left over.mkv")), store(file).removals())
+    }
+
+    @Test
+    fun aFailedJournalWriteChangesNothing() {
+        val file = File(tmp.root, "selection.json")
+        val s = store(file)
+        s.set("media", "a.mkv", true)
+        assertTrue(File(file.path + ".tmp").mkdir())
+        assertFalse(s.beginRemoval("media", "a.mkv"))
+        assertTrue(s.kept("media", "a.mkv"))
+        assertEquals(emptyMap<String, Set<String>>(), s.removals())
+        s.set("media", "a.mkv", false)
+        assertFalse(s.saved)
+        assertFalse(s.kept("media", "a.mkv"))
+    }
+
+    @Test
+    fun aCorruptFileHasNoRemovals() {
+        val file = File(tmp.root, "selection.json").apply { writeText("""{"version":3,"removing":{"media":""") }
+        assertEquals(emptyMap<String, Set<String>>(), store(file).removals())
     }
 }
