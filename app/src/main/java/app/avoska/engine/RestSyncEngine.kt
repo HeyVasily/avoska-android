@@ -654,7 +654,14 @@ internal class RestSyncEngine(
                     Log.i(TAG, "Download published after a deselect and removed")
                     return@withLock false
                 }
-                catalogue.put(folderId, FileIdentity(file.name, file.bytesTotal, file.modTime, file.version, file.blocksHash))
+                val identity = FileIdentity(file.name, file.bytesTotal, file.modTime, file.version, file.blocksHash)
+                catalogue.put(folderId, identity)
+                // On the device from now on, not only after the next refresh: otherwise the file reads
+                // as waiting between the end of its transfer and that refresh.
+                folders.update { current ->
+                    val data = current[folderId] ?: return@update current
+                    current + (folderId to data.copy(local = data.local + (file.name to LocalCopy.CURRENT), held = data.held + (file.name to identity)))
+                }
                 Log.i(TAG, "Download published, blocks reused=${file.blocksReused}, fetched=${file.blocksFetched}")
                 true
             }
