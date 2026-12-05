@@ -54,7 +54,7 @@ class FilesViewModelTest {
         engine.advance(12_800 * MB)
         assertEquals(drone, withTimeout(TIMEOUT) { viewModel.uiState.first { it.open != null } }.open)
         viewModel.openConsumed()
-        assertNull(viewModel.uiState.value.open)
+        withTimeout(TIMEOUT) { viewModel.uiState.first { it.open == null } }
         collector.cancel()
     }
 
@@ -114,10 +114,11 @@ class FilesViewModelTest {
         assertNull(viewModel.openTarget(video))
 
         viewModel.opened(video, OpenResult.MISSING)
-        assertEquals(FilesMessage.FileMissing, withTimeout(TIMEOUT) { viewModel.uiState.first { it.message != null } }.message)
+        // The state is combined on another thread: wait for this message, not the previous one.
+        withTimeout(TIMEOUT) { viewModel.uiState.first { it.message == FilesMessage.FileMissing } }
         viewModel.messageShown()
         viewModel.opened(pdf, OpenResult.NO_APP)
-        assertEquals(FilesMessage.NoApp, withTimeout(TIMEOUT) { viewModel.uiState.first { it.message != null } }.message)
+        withTimeout(TIMEOUT) { viewModel.uiState.first { it.message == FilesMessage.NoApp } }
         viewModel.messageShown()
 
         viewModel.opened(video, OpenResult.NO_APP)
