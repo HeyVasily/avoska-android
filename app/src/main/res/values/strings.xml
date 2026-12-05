@@ -282,7 +282,8 @@
     <string name="network_servers_off_hint">Devices are found only on the same local network.</string>
     <!-- Option of the Discovery and relays screen, and its value in the Settings row: servers the user typed. -->
     <string name="network_servers_custom">Your servers</string>
-    <string name="network_servers_custom_hint">Only the servers listed below.</string>
+    <!-- Hint of the Your servers option. Like Syncthing itself, the app follows redirects that these servers send. -->
+    <string name="network_servers_custom_hint">Only the servers listed below. Redirects from your servers are followed.</string>
     <!-- Label of the text field with the user's global discovery servers, one address per line. -->
     <string name="network_servers_discovery">Discovery servers</string>
     <!-- Label of the text field with the user's relay servers, one address per line. -->

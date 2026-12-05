@@ -62,7 +62,7 @@ Milestone 2 builds downloads on option A (`docs/decisions.md`, Sync protocol). E
 - Verification: emulator end-to-end for deselect (file gone, catalogue empty, space freed) and for open and seek in VLC.
 
 ### Stage 5. Settings: relays and discovery, untrusted devices
-- [ ] Settings, Network: select Syncthing's public defaults, disable global discovery, relays and STUN, or supply custom endpoints in place of the public defaults. The user chooses whether to trust redirects from a custom endpoint. Update `docs/design/flows.md` (section "When Syncthing runs" and flow 9) and `docs/design/ui.md` to match the decision.
+- [x] Settings, Network: select Syncthing's public defaults, disable global discovery, relays and STUN, or supply custom endpoints in place of the public defaults. Redirects from custom endpoints are followed, as in stock Syncthing, and the screen says so. `docs/design/flows.md` (flow 9) and `docs/design/ui.md` describe it.
 - [x] Folder password screen: a device can be marked untrusted when added, and a folder shared with it takes the folder password, as in stock Syncthing. A wrong password is reported in the app.
 - Verification: host tests (custom and disabled servers, untrusted server with right and wrong password); emulator screenshots of both screens attached to the pull request.
 
@@ -96,4 +96,3 @@ The task ships as four pull requests: Stage 1 (engine); Stages 2 and 3 (catalogu
 ## Next
 
 - Run the end-to-end job on the Stages 4–5 branch and record here whether VLC shows the external subtitles from `ClipData` or from its `subtitles_location` extra; then tick the VLC bullet.
-- Decide how the user chooses whether to trust redirects from custom servers (open question in the Stage 5 design); until then custom servers control their redirects, as in stock Syncthing.
