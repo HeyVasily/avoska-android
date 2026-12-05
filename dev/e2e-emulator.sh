@@ -561,7 +561,7 @@ select_and_sync() {
 }
 
 transfer_cases() {
-  local before
+  local before wifi_drop
   wait_for 25 "Sync available for Notes.pdf" ui_enabled "Sync"
   tap "Sync"
   wait_for 45 "Notes.pdf published" matches_peer_file "Notes.pdf"
@@ -609,6 +609,9 @@ transfer_cases() {
   wait_for 25 "Sync resumes the pending file" ui_enabled "Sync"
   tap "Sync"
   wait_for 25 "UIDT resumes the pending file" uidt_running
+  # The peer keeps its old connection until it notices the drop; only a connection it set up after
+  # this moment proves the phone is back.
+  wifi_drop=$EPOCHREALTIME
   adb shell svc wifi disable
   wait_for 15 "Wi-Fi is off" not wifi_on
   wait_for 35 "network pause in the app" paused_for_network "No network connection"
@@ -619,7 +622,7 @@ transfer_cases() {
   close_shade
   adb shell svc wifi enable
   wait_for 15 "Wi-Fi is on" wifi_on
-  wait_for 45 "Wi-Fi returns and reconnects to the peer" peer_connected
+  wait_for 120 "Wi-Fi returns and the peer has a new connection to the phone" peer_connected_since "$wifi_drop"
   wait_for 45 "the app allows Resume on Wi-Fi" ui_enabled "Resume"
   refute "UIDT resumed automatically" uidt_running
   open_shade
@@ -695,6 +698,27 @@ device_json_holds() { #@observer
 }
 
 peer_connected() { peer_holds /rest/system/connections "d['connections'].get('$PHONE_ID', {}).get('connected', False)"; } #@observer
+
+# peer_connected_since <epoch seconds>: the peer has a connection to the phone that it set up after
+# that moment (its startedAt; the peer runs on this host, so both use the host clock).
+peer_connected_since() { #@observer
+  local out
+  out="$(peer GET /rest/system/connections)" || return 2
+  python3 -I -c '
+import datetime, json, re, sys
+try:
+    c = json.loads(sys.argv[3])["connections"].get(sys.argv[1], {})
+    if not c.get("connected"):
+        print("not connected")
+        sys.exit(1)
+    started = re.sub(r"(\.\d{6})\d+", r"\1", c["startedAt"])
+    t = datetime.datetime.fromisoformat(started).timestamp()
+    print("connection started at " + c["startedAt"])
+    sys.exit(0 if t > float(sys.argv[2]) else 1)
+except (ValueError, KeyError, TypeError) as e:
+    print(f"{type(e).__name__}: {e}")
+    sys.exit(2)' "$PHONE_ID" "$1" "$out"
+}
 
 # files_listed: every peer entry and the expected sizes are on the Files screen.
 files_listed() { #@observer
