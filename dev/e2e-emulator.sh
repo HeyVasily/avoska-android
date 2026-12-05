@@ -534,8 +534,19 @@ VLC=org.videolan.vlc
 CLIP="Colour clip.avi"
 RAW="$OUT/frame.raw"
 
-top_activity() { adb shell dumpsys activity activities | tr -d '\r' | grep -m1 -E 'topResumedActivity|mResumedActivity'; }
-avoska_on_top() { top_activity | grep -q "$PKG/"; }
+# The dumps are read whole before grep: under pipefail, grep -m1 or -q closing the pipe early
+# fails the pipeline with SIGPIPE on dumpsys, whatever matched.
+top_activity() {
+  local dump
+  dump="$(adb shell dumpsys activity activities | tr -d '\r')" || return 1
+  grep -m1 -E 'topResumedActivity|mResumedActivity' <<<"$dump"
+}
+focused_window() {
+  local dump
+  dump="$(adb shell dumpsys window | tr -d '\r')" || return 1
+  grep -m1 'mCurrentFocus=' <<<"$dump"
+}
+avoska_on_top() { [[ "$(focused_window)" == *" $PKG/"* ]]; }
 
 # vlc_playing: VLC is on top with the clip's content URI. If another app also plays video, the
 # system "Open with" dialog is answered with VLC, just once.
@@ -548,8 +559,10 @@ vlc_playing() {
     ui_dump && ui has "Just once" && tap "Just once"
     return 1
   fi
-  grep -q "$VLC/" <<<"$top" &&
-    adb shell dumpsys activity activities | grep -q "dat=content://$PKG.files/"
+  local activities
+  [[ "$top" == *"$VLC/"* ]] &&
+    activities="$(adb shell dumpsys activity activities)" &&
+    [[ "$activities" == *"dat=content://$PKG.files/"* ]]
 }
 
 FRAME=-1
@@ -903,6 +916,8 @@ if [ "${1:-}" = --device ]; then
     [ "$status" != 0 ] || screenshot=final.png
     save_diagnostic "$screenshot" adb exec-out screencap -p
     save_diagnostic logcat.txt adb logcat -d
+    save_diagnostic activities.txt adb shell dumpsys activity activities
+    save_diagnostic windows.txt adb shell dumpsys window
   }
   trap save_device_diagnostics EXIT
   device_main
