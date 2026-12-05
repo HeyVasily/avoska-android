@@ -241,6 +241,9 @@ phone_rest_down() { ! phone GET /rest/noauth/health >/dev/null 2>&1; }
 logcat_has() { adb logcat -d -s AvoskaEngine:I | grep "$1" >/dev/null; }
 started_count() { adb logcat -d -s AvoskaEngine:I | grep -c 'Syncthing started' || true; }
 stopped_count() { adb logcat -d -s AvoskaEngine:I | grep -c 'Syncthing stopped in' || true; }
+reused_count() { adb logcat -d -s AvoskaEngine:I | grep -Ec 'blocks reused=[1-9][0-9]*' || true; }
+# The file can match the peer before the app logs its publication (next progress poll).
+reused_since() { [ "$(reused_count)" -gt "$1" ]; }
 
 peer_connected() { peer GET /rest/system/connections | json "d['connections'].get('$PHONE_ID', {}).get('connected', False)" | grep True >/dev/null; }
 peer_disconnected() { ! peer_connected; }
@@ -359,7 +362,7 @@ transfer_cases() {
   peer PATCH "/rest/config/devices/$PHONE_ID" '{"paused":false}' >/dev/null
   check "Stop ends UIDT and Syncthing and preserves a partial file"
 
-  count="$(adb logcat -d -s AvoskaEngine:I | grep -Ec 'blocks reused=[1-9][0-9]*' || true)"
+  count="$(reused_count)"
   adb shell am start -W -n "$PKG/.MainActivity" >/dev/null
   wait_for 45 "peer reconnects for resume" peer_connected
   wait_for 25 "Sync resumes the pending file" ui_has "Sync"
@@ -380,9 +383,7 @@ transfer_cases() {
   wait_for 20 "notification Resume action" ui_has "Resume"
   tap "Resume"
   wait_for 130 "resumed download matches the peer" matches_peer_file "Big resume.mkv"
-  local after
-  after="$(adb logcat -d -s AvoskaEngine:I | grep -Ec 'blocks reused=[1-9][0-9]*' || true)"
-  ((after > count)) || die "resumed download did not report reusing blocks"
+  wait_for 20 "the engine reports reusing staged blocks for the resumed download" reused_since "$count"
   check "Sync pauses when Wi-Fi is lost, waits for Resume, and completes using staged blocks"
 
   # Exercise the failure surface with a real system stop without waiting for the inactivity timer.
