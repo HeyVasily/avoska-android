@@ -58,7 +58,7 @@ Milestone 2 builds downloads on option A (`docs/decisions.md`, Sync protocol). E
 ### Stage 4. Deselect and opening files
 - [x] Deselect (flow 4): a file not on the device is deselected at once; a file or folder on the device asks to confirm, then deletes the local copy, its `.part` and bitmap, and the catalogue entry.
 - [x] Opening (flow 8): files open in an external app through `FileProvider` with `content://` URIs; with no app that can open it, the app says so and suggests VLC for video. Tapping a file not on the device downloads and then opens it (flow 6).
-- [ ] VLC opens and seeks a video from the app; external subtitle behaviour in VLC is recorded in `Done`. The test installs the latest VLC release from F-Droid; it runs only in the optional periodic end-to-end job, so F-Droid is not hit on every run.
+- [x] VLC opens and seeks a video from the app; external subtitle behaviour in VLC is recorded in `Done`. The test installs the latest VLC release from F-Droid; it runs only in the optional periodic end-to-end job, so F-Droid is not hit on every run.
 - Verification: emulator end-to-end for deselect (file gone, catalogue empty, space freed) and for open and seek in VLC.
 
 ### Stage 5. Settings: relays and discovery, untrusted devices
@@ -91,8 +91,9 @@ The task ships as four pull requests: Stage 1 (engine); Stages 2 and 3 (catalogu
 - The Stage 2–3 peer test passed on API 36 with 4 KB pages. It verified selective downloads by SHA-256, UIDT completion after Home, Stop and staged-block reuse, Wi-Fi pause and notification Resume, and the failure bar and notification after a system stop. An automatic update replaced a selected file, its rename followed the selection without a download, and the final reconciliation removed its tombstoned copy.
 
 - Stage 4 deletes local copies and partial downloads on deselect through a removal journal in `selection.json` that a start finishes. The bridge lists and discards staged parts by folder and name, also with Syncthing stopped. An explicit deselect ends a Download now of that file and is not undone by a restarted or resumed job. Files open in another app through `FileProvider` with a read grant, subtitles with the same base name in `ClipData`; a video with no player offers VLC. The end-to-end test covers deselect and, with the newest F-Droid VLC, opening and seeking a generated colour clip.
+- VLC 3.7.2 on the API 36 emulator opens the clip from the app, plays it and seeks forward. It shows the external subtitles neither from `ClipData` nor from its `subtitles_location` extra: the end-to-end test measures no subtitle text in either case.
 - Stage 5 adds Discovery and relays to Settings (Public servers, Off, Your servers), applied by restarting Syncthing once no transfer holds it. Add a device can mark a device untrusted; accepting its folder asks for the folder password, written with the folder in one configuration change. Wrong, missing and unneeded passwords are read from Syncthing's events and shown in Settings, on Files and on the Folder password screen. Host tests pin Syncthing's password texts and the fix through the app's requests.
 
 ## Next
 
-- Run the end-to-end job on the Stages 4–5 branch and record here whether VLC shows the external subtitles from `ClipData` or from its `subtitles_location` extra; then tick the VLC bullet.
+- Review and merge the Stages 4–5 branch.
