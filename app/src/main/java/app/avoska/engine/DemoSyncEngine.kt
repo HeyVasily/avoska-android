@@ -134,10 +134,15 @@ class DemoSyncEngine(
                     selected.copy(active = active.copy(queue = targets + (active.queue - targets.toSet())))
                 }
                 // A paused run is set aside until this download ends. There is only one set-aside
-                // run: a paused download replaced here rejoins it, so its files keep waiting.
+                // run: a paused download replaced here rejoins it, so its files keep waiting. That
+                // download ends as a transfer either way: its files wait under the set-aside run's
+                // ID, or under a new one when nothing was set aside. A paused sync keeps its ID.
                 active != null -> selected.copy(
                     active = DemoRun(SyncKind.SINGLE_DOWNLOAD, targets, paused = false, id = ++lastRunId).also { started = it.id },
-                    suspended = s.suspended.absorb(active).without(targets.toSet()),
+                    suspended = (
+                        s.suspended?.absorb(active)
+                            ?: if (active.kind == SyncKind.SYNC) active else active.copy(id = ++lastRunId)
+                        ).without(targets.toSet()),
                 ).finishRunsWithoutWork()
                 else -> selected.copy(
                     active = DemoRun(SyncKind.SINGLE_DOWNLOAD, targets, paused = false, id = ++lastRunId).also { started = it.id },
@@ -312,9 +317,8 @@ private fun DemoState.filesUnder(ref: FileRef): List<DemoFile> {
 private fun Map<FileRef, DemoFile>.mapAffected(affected: Set<FileRef>, change: (DemoFile) -> DemoFile) =
     mapValues { (ref, file) -> if (ref in affected) change(file) else file }
 
-/** This set-aside run with the files of [other] added at the end; [other] itself if there is none. */
-private fun DemoRun?.absorb(other: DemoRun): DemoRun =
-    this?.copy(queue = queue + (other.queue - queue.toSet())) ?: other
+/** This set-aside run with the files of [other] added at the end. */
+private fun DemoRun.absorb(other: DemoRun): DemoRun = copy(queue = queue + (other.queue - queue.toSet()))
 
 private fun DemoRun.without(refs: Set<FileRef>): DemoRun? = copy(queue = queue - refs).takeIf { it.queue.isNotEmpty() }
 

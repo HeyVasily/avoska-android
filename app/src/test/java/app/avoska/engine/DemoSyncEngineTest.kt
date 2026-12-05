@@ -154,6 +154,28 @@ class DemoSyncEngineTest {
     }
 
     @Test
+    fun aPausedDownloadReplacedByAnotherEndsAsATransferWhetherOrNotASyncIsSetAside() {
+        val courses = ref("Courses/Kotlin basics.mp4")
+        val first = engine.downloadNow(drone)!!
+        engine.pauseSync()
+        assertNotNull(engine.downloadNow(courses))
+        assertFalse(present(first))
+
+        engine.stopSync() // the courses download
+        engine.stopSync() // the set-aside drone download
+        assertTrue(engine.startSync())
+        val sync = status.sync!!.id
+        engine.pauseSync()
+        val second = engine.downloadNow(drone)!!
+        engine.pauseSync()
+        assertNotNull(engine.downloadNow(courses))
+        assertFalse(present(second))
+        assertTrue("the set-aside sync keeps its ID", present(sync))
+    }
+
+    private fun present(id: Long) = runBlocking { engine.transferPresent(id).first() }
+
+    @Test
     fun downloadNowDuringARunningSyncFetchesThatFileFirst() {
         engine.startSync()
         // The tap joins the running sync: it gets the sync's ID.

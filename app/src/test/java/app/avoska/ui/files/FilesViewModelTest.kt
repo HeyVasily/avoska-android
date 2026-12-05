@@ -20,7 +20,6 @@ import app.avoska.open.OpenResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.emitAll
@@ -33,6 +32,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -95,7 +95,8 @@ class FilesViewModelTest {
         engine.stopSync() // stops the tap-download; the paused sync is still there
         // The view model sees the stop on another thread. Without this wait the later download
         // could reach it first, and the file would open.
-        withTimeout(TIMEOUT) { while (viewModel.isOpenPending) delay(1) }
+        withTimeout(TIMEOUT) { viewModel.openJob?.join() }
+        assertFalse(viewModel.isOpenPending)
         assertTrue(engine.status.value.sync!!.paused)
         engine.resumeSync()
         engine.advance(6_800 * MB) // the sync finishes; the drone file was not part of it
@@ -140,8 +141,52 @@ class FilesViewModelTest {
         model.openFile(row)
         engine.stopSync() // stops the tap-download; the paused sync is still there
         gate.complete(Unit)
-        withTimeout(TIMEOUT) { while (model.isOpenPending) delay(1) }
+        withTimeout(TIMEOUT) { model.openJob?.join() }
+        assertFalse(model.isOpenPending)
         assertNull(model.uiState.value.open)
+        collector.cancel()
+    }
+
+    @Test
+    fun deselectingTheTappedFileEndsItsOpenAtOnceEvenWhenItWasSelectedAgain() = runBlocking {
+        val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
+        engine.startSync()
+        val row = row("Drone footage raw.mov")
+        viewModel.openFile(row) // joins the running sync
+        assertTrue(viewModel.isOpenPending)
+        viewModel.toggleKeep(row, false)
+        assertFalse("ends with the deselect, without waiting for any state", viewModel.isOpenPending)
+        // Selected again and fetched by the same sync: not opened without a new tap.
+        engine.setKeep(drone, true)
+        assertEquals(engine.status.value.sync!!.id, engine.downloadNow(drone))
+        engine.advance(12_800 * MB)
+        withTimeout(TIMEOUT) {
+            viewModel.uiState.first { s -> s.rows.orEmpty().any { it.entry.ref == drone && it.entry.localBytes > 0 } }
+        }
+        assertNull(viewModel.uiState.value.open)
+        collector.cancel()
+    }
+
+    @Test
+    fun removingTheTappedFileEndsItsOpenAtOnce() = runBlocking {
+        val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
+        val row = row("Drone footage raw.mov")
+        viewModel.openFile(row)
+        engine.advance(1_000 * MB)
+        viewModel.requestRemove(drone)
+        viewModel.confirmRemove()
+        assertFalse(viewModel.isOpenPending)
+        collector.cancel()
+    }
+
+    @Test
+    fun deselectingAnotherFileKeepsTheOpen() = runBlocking {
+        val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
+        viewModel.openFile(row("Drone footage raw.mov"))
+        viewModel.toggleKeep(row("Conference talk.mp4").let { it.copy(entry = it.entry.copy(localBytes = 0)) }, false)
+        assertTrue(viewModel.isOpenPending)
+        engine.advance(12_800 * MB)
+        assertEquals(drone, withTimeout(TIMEOUT) { viewModel.uiState.first { it.open != null } }.open?.ref)
         collector.cancel()
     }
 
@@ -270,7 +315,8 @@ class FilesViewModelTest {
         model.openFile(talk)
         model.cancelPendingOpen()
         gate.complete(Unit)
-        withTimeout(TIMEOUT) { while (model.isOpenPending) delay(1) }
+        withTimeout(TIMEOUT) { model.openJob?.join() }
+        assertFalse(model.isOpenPending)
         assertNull(model.uiState.value.open)
         collector.cancel()
     }
@@ -333,7 +379,8 @@ class FilesViewModelTest {
         val row = withTimeout(TIMEOUT) { model.uiState.first { !it.rows.isNullOrEmpty() } }.rows!!.single()
         model.openFile(row)
         status.value = status.value.copy(sync = null)
-        withTimeout(TIMEOUT) { while (model.isOpenPending) delay(1) }
+        withTimeout(TIMEOUT) { model.openJob?.join() }
+        assertFalse(model.isOpenPending)
         rows.value = listOf(entry(EntryState.OnDevice, local = 100)) // a later Sync fetched it
         withTimeout(TIMEOUT) { model.uiState.first { s -> s.rows.orEmpty().any { it.entry.state == EntryState.OnDevice } } }
         assertNull(model.uiState.value.open)

@@ -1,5 +1,6 @@
 package app.avoska.ui.files
 
+import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.avoska.AppSettings
@@ -135,9 +136,15 @@ class FilesViewModel(
 ) : ViewModel() {
     private val local = MutableStateFlow(LocalUi())
     private var pendingOpen: Job? = null
+    /** The file [pendingOpen] opens. */
+    private var pendingRef: FileRef? = null
 
     /** True while a tapped file is downloading and will open when the download ends. */
     internal val isOpenPending: Boolean get() = pendingOpen?.isActive == true
+
+    /** The pending open, for tests to wait on. */
+    @VisibleForTesting
+    internal val openJob: Job? get() = pendingOpen
 
     private val onDeviceHere = engine.onDevice(folderId).map { list ->
         if (dir.isEmpty()) list else list.filter { it.ref.path.startsWith("$dir/") }
@@ -182,6 +189,12 @@ class FilesViewModel(
     }
 
     private fun setKeep(ref: FileRef, keep: Boolean) {
+        // Deselecting the tapped file ends its download, so it does not open later by itself.
+        val pending = pendingRef
+        if (!keep && pending != null && pending.folderId == ref.folderId &&
+            (ref.path.isEmpty() || pending.path == ref.path || pending.path.startsWith(ref.path + "/"))) {
+            cancelPendingOpen()
+        }
         if (!engine.setKeep(ref, keep)) local.update { it.copy(message = FilesMessage.SelectionNotSaved) }
     }
 
@@ -198,6 +211,7 @@ class FilesViewModel(
             return
         }
         pendingOpen?.cancel()
+        pendingRef = entry.ref
         pendingOpen = viewModelScope.launch {
             if (transfer != null) {
                 // Ends when the file is on the device, or when the transfer that fetches it is gone
@@ -245,6 +259,7 @@ class FilesViewModel(
     fun cancelPendingOpen() {
         pendingOpen?.cancel()
         pendingOpen = null
+        pendingRef = null
         // A file found just before the user left is not opened on return.
         openConsumed()
     }

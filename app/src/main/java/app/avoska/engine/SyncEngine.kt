@@ -180,7 +180,7 @@ data class SyncStatus(
     val starting: Boolean = false,
     val waitingForDevice: Boolean = false,
     /** Identifies the transfer: unique per transfer, the same while it is paused and resumed. */
-    val id: Long = 0,
+    val id: Long,
 )
 
 /** Flow 7: why the last sync ended without finishing. */
