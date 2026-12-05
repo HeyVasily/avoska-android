@@ -119,7 +119,7 @@ If every device stays disconnected for five minutes, the transfer stops and the 
 
 - A file of any type on the device: tap opens it in an external app through `FileProvider`. If several apps can open it, the system chooser appears.
 - No app can open it: the app says so. For video it suggests installing VLC: a dialog opens VLC's store page, or VLC's web page when no store app is installed, or shows the address with Copy when neither opens.
-- Subtitle files next to a video with the same base name are passed to the player with it.
+- Subtitle files next to a video with the same base name are passed to the player with it. VLC 3.7.2 does not show them; this is a known limitation of the first release, followed up in `docs/tasks/todo/external-subtitles.md`.
 - A file not on the device: tap downloads it and then opens it (flow 6).
 - An outdated file on the device opens as is.
 
