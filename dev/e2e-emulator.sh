@@ -241,17 +241,28 @@ phone_rest_down() { ! phone GET /rest/noauth/health >/dev/null 2>&1; }
 logcat_has() { adb logcat -d -s AvoskaEngine:I | grep "$1" >/dev/null; }
 started_count() { adb logcat -d -s AvoskaEngine:I | grep -c 'Syncthing started' || true; }
 stopped_count() { adb logcat -d -s AvoskaEngine:I | grep -c 'Syncthing stopped in' || true; }
+reused_count() { adb logcat -d -s AvoskaEngine:I | grep -Ec 'blocks reused=[1-9][0-9]*' || true; }
+# The file can match the peer before the app logs its publication (next progress poll).
+reused_since() { [ "$(reused_count)" -gt "$1" ]; }
 
 peer_connected() { peer GET /rest/system/connections | json "d['connections'].get('$PHONE_ID', {}).get('connected', False)" | grep True >/dev/null; }
 peer_disconnected() { ! peer_connected; }
 phone_has_peer() { phone GET "/rest/config/devices/$PEER_ID"; }
 stopped_since() { [ "$(stopped_count)" -gt "$1" ]; }
-# stop_within <what> <t0 ns>: Syncthing must stop within STOP_LIMIT_MS of the trigger (the
-# process lifecycle waits 700 ms before ON_STOP; Stop itself takes about 1 s).
+# mark_trigger <what>: logs a marker on the device just before a trigger, for stop_within.
+mark_trigger() { adb shell log -t AvoskaE2E "trigger $1"; }
+# stop_within <what>: Syncthing must stop within STOP_LIMIT_MS of the trigger's marker (the
+# process lifecycle waits 700 ms before ON_STOP; Stop itself takes about 1 s). Both times come
+# from logcat, so the harness's polling does not count.
 STOP_LIMIT_MS=5000
 stop_within() {
-  local ms=$((($(date +%s%N) - $2) / 1000000))
-  log "Syncthing stopped within ${ms} ms of $1 (limit ${STOP_LIMIT_MS} ms, polling included)"
+  local ms
+  ms="$(adb logcat -d -v epoch -s AvoskaE2E:I AvoskaEngine:I | tr -d '\r' |
+    awk -v m="AvoskaE2E: trigger $1" 'index($0, m) {t0 = $1; t1 = ""; next}
+      t0 != "" && t1 == "" && /Syncthing stopped in/ {t1 = $1}
+      END {if (t0 == "" || t1 == "") exit 1; printf "%d\n", (t1 - t0) * 1000}')" ||
+    die "no stop after the $1 marker in logcat"
+  log "Syncthing stopped ${ms} ms after $1 (limit ${STOP_LIMIT_MS} ms, logcat times)"
   ((ms <= STOP_LIMIT_MS)) || die "Syncthing took ${ms} ms to stop after $1"
 }
 started_since() { [ "$(started_count)" -gt "$1" ]; }
@@ -300,6 +311,15 @@ uidt_running() {
        active && /app\.avoska.*SyncJobService/{found=1} END{exit !found}' "$OUT/jobscheduler.txt"
 }
 
+# Until onStartJob returns the job is still binding, and `timeout` answers "No matching executing
+# jobs found." without stopping it; once it matches, the job is stopped, so retrying is safe.
+time_out_transfer_job() {
+  local out
+  out="$(adb shell cmd jobscheduler timeout -u 0 "$PKG" "$TRANSFER_JOB_ID" | tr -d '\r')"
+  printf '%s\n' "$out" >>"$OUT/jobscheduler-timeout.txt"
+  [ -n "$out" ] && [[ "$out" != *"No matching executing jobs"* ]]
+}
+
 running_notification_matches() {
   local key
   key="$(adb shell cmd notification list | tr -d '\r' |
@@ -312,15 +332,15 @@ running_notification_matches() {
 select_and_sync() {
   wait_for 25 "the previous transfer has left the Sync bar" ui_has "Sync"
   tap_switch "$1"
-  wait_for 25 "Sync enabled for $1" ui_has "Sync"
-  # The row changes before the engine's refreshed plan and the button can lag by one frame.
-  sleep 1
+  # The row changes before the engine's refreshed plan; a tap on the disabled button does nothing.
+  wait_for 25 "Sync enabled for $1" ui_enabled "Sync"
   tap "Sync"
   wait_for 30 "UIDT starts for $1" uidt_running
 }
 
 transfer_cases() {
   local before count
+  wait_for 25 "Sync available for Notes.pdf" ui_enabled "Sync"
   tap "Sync"
   wait_for 45 "Notes.pdf published" matches_peer_file "Notes.pdf"
   [ -z "$(library_file 'Big video.mkv')" ] || die "unselected file was downloaded"
@@ -359,10 +379,10 @@ transfer_cases() {
   peer PATCH "/rest/config/devices/$PHONE_ID" '{"paused":false}' >/dev/null
   check "Stop ends UIDT and Syncthing and preserves a partial file"
 
-  count="$(adb logcat -d -s AvoskaEngine:I | grep -Ec 'blocks reused=[1-9][0-9]*' || true)"
+  count="$(reused_count)"
   adb shell am start -W -n "$PKG/.MainActivity" >/dev/null
   wait_for 45 "peer reconnects for resume" peer_connected
-  wait_for 25 "Sync resumes the pending file" ui_has "Sync"
+  wait_for 25 "Sync resumes the pending file" ui_enabled "Sync"
   tap "Sync"
   wait_for 25 "UIDT resumes the pending file" uidt_running
   adb shell svc wifi disable
@@ -380,20 +400,17 @@ transfer_cases() {
   wait_for 20 "notification Resume action" ui_has "Resume"
   tap "Resume"
   wait_for 130 "resumed download matches the peer" matches_peer_file "Big resume.mkv"
-  local after
-  after="$(adb logcat -d -s AvoskaEngine:I | grep -Ec 'blocks reused=[1-9][0-9]*' || true)"
-  ((after > count)) || die "resumed download did not report reusing blocks"
+  wait_for 20 "the engine reports reusing staged blocks for the resumed download" reused_since "$count"
   check "Sync pauses when Wi-Fi is lost, waits for Resume, and completes using staged blocks"
 
   # Exercise the failure surface with a real system stop without waiting for the inactivity timer.
   wait_for 35 "peer reconnects before failure fixture" peer_connected
   wait_for 25 "the resumed transfer has ended" ui_has "Sync"
   tap_switch "Series"
-  wait_for 20 "Sync available for the failure fixture" ui_has "Sync"
-  sleep 1
+  wait_for 20 "Sync available for the failure fixture" ui_enabled "Sync"
   tap "Sync"
   wait_for 20 "UIDT starts for failure fixture" uidt_running
-  adb shell cmd jobscheduler timeout -u 0 "$PKG" "$TRANSFER_JOB_ID" >>"$OUT/jobscheduler-timeout.txt"
+  wait_for 20 "the system times out the executing transfer job" time_out_transfer_job
   wait_for 30 "failure in Sync bar" ui_has "Sync failed"
   transfer_screenshot sync-failed
   adb shell cmd statusbar expand-notifications
@@ -440,6 +457,30 @@ transfer_cases() {
 }
 
 uidt_idle() { ! uidt_running; }
+ui_checked() { ui_dump && ui checked "$1"; }
+selection_has() { adb shell run-as "$PKG" cat files/selection.json | tee "$OUT/selection.json" | grep -F "$1" >/dev/null; }
+
+# files_listed: every peer entry and the expected sizes are on the Files screen.
+files_listed() {
+  local entry name size
+  ui_dump || return 1
+  ui texts >"$OUT/files-texts.txt"
+  for entry in "${PEER_FILES[@]}"; do
+    name="${entry%:*}"
+    # The transfer cases check the second large file separately.
+    [[ "$name" == "Big resume.mkv" ]] && continue
+    [[ "$name" == */* ]] && name="${name%%/*}"
+    ui has "$name" || return 1
+  done
+  for size in "67.1 MB" "200 KB" "1 KB" "10 B"; do
+    grep -q "^$size" "$OUT/files-texts.txt" || return 1
+  done
+}
+
+peer_sees_phone_complete() {
+  peer GET "/rest/db/completion?folder=$FOLDER_ID&device=$PHONE_ID" >"$OUT/peer-completion.json" &&
+    json "d['completion'] == 100 and d['needBytes'] == 0" <"$OUT/peer-completion.json" | grep True >/dev/null
+}
 
 phone_servers_off() {
   phone GET /rest/config/options |
@@ -489,6 +530,15 @@ deselect_with_dialog() {
   wait_for 15 "remove confirmation for $1" ui_has "Remove from device?"
 }
 
+removal_settled() {
+  library_regular_files >"$OUT/removal-library.txt"
+  adb shell run-as "$PKG" cat files/catalogue.json >"$OUT/removal-catalogue.json"
+  adb shell run-as "$PKG" cat files/selection.json >"$OUT/removal-selection.json"
+  [ ! -s "$OUT/removal-library.txt" ] &&
+    json "d['folders'] == {}" <"$OUT/removal-catalogue.json" | grep -q True &&
+    json "d.get('removing', {}) == {}" <"$OUT/removal-selection.json" | grep -q True
+}
+
 deselect_cases() {
   # A partial download mid-Sync: the part goes, the job ends without a failure.
   wait_for 25 "Sync available for Series" ui_enabled "Sync"
@@ -519,13 +569,9 @@ deselect_cases() {
   deselect_with_dialog "Big resume.mkv"
   tap "Remove"
   wait_for 20 "Big resume.mkv removed" library_lacks "Big resume.mkv"
-  local left catalogue selection
-  left="$(library_regular_files)"
-  [ -z "$left" ] || die "files remain under files/library: ${left//$'\n'/, }"
-  catalogue="$(adb shell run-as "$PKG" cat files/catalogue.json)"
-  json "d['folders'] == {}" <<<"$catalogue" | grep -q True || die "catalogue not empty: $catalogue"
-  selection="$(adb shell run-as "$PKG" cat files/selection.json)"
-  json "d.get('removing', {}) == {}" <<<"$selection" | grep -q True || die "removal journal not empty: $selection"
+  # The catalogue entry and the removal journal are cleared after the file is gone.
+  wait_for 20 "no file under files/library, an empty catalogue and removal journal (see .build/e2e/removal-*)" \
+    removal_settled
   check "deselecting on-device files asks first and leaves no file under files/library, an empty catalogue and journal"
 }
 
@@ -602,6 +648,21 @@ wait_until() {
 # VLC's first playback shows player tips with Next and a Close control.
 vlc_tips_or_frame() { { ui_dump && { ui has "Close" || ui has "Video player tips" || ui has "Got it"; }; } || frame_index; }
 
+# vlc_session_playing: VLC's media session reports PLAYING. Its session is new on this first
+# open, since VLC was force-stopped after the warm-up.
+vlc_session_playing() {
+  local dump
+  dump="$(adb shell dumpsys media_session | tr -d '\r')" || return 1
+  printf '%s\n' "$dump" >"$OUT/media-session.txt"
+  awk -v pkg="package=$VLC" '/package=/{vlc = ($1 == pkg)} vlc && /state=PlaybackState \{state=PLAYING\(3\)/{f=1} END{exit !f}' <<<"$dump"
+}
+
+vlc_font_cache_built() {
+  local dump
+  dump="$(adb logcat -d -s VLC/FontCache:I)" || return 1
+  grep 'Font cache built' <<<"$dump" >/dev/null
+}
+
 dismiss_vlc_first_run() {
   local i
   wait_for 30 "VLC shows the clip or its first-run tips" vlc_tips_or_frame
@@ -619,11 +680,12 @@ dismiss_vlc_first_run() {
     fi
     log "VLC: dismissed a first-run screen (step $i)"
   done
-  if ! wait_until 20 frame_index; then
+  if ! wait_until 30 vlc_session_playing; then
     ui_dump || true
     cp -- "$UI_XML" "$OUT/vlc-first-run-ui.xml" 2>/dev/null || true
-    die "VLC first-run screen not recognised (see .build/e2e/vlc-first-run-ui.xml)"
+    die "VLC did not start playing the clip after its first-run screens (see .build/e2e/vlc-first-run-ui.xml and media-session.txt)"
   fi
+  wait_until 20 frame_index || die "VLC plays the clip but no colour of it is on screen (see .build/e2e/frame.raw)"
 }
 
 # subtitle_pixels: the most near-white pixels in the video's lower third over 8 frames, about a
@@ -649,6 +711,12 @@ vlc_stage() {
   adb install -r "$E2E_VLC_APK" >/dev/null
   adb shell pm grant "$VLC" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
   log "VLC: $(adb shell dumpsys package "$VLC" | tr -d '\r' | grep -m1 versionName | tr -d ' ')"
+  # On its first start VLC builds a font cache before it opens any media; on a slow runner that
+  # took 49 s. A launcher start builds it and keeps it on disk, outside the playback waits.
+  adb shell am start -W -n "$VLC/.StartActivity" >/dev/null
+  wait_for 120 "VLC builds its font cache on its first start" vlc_font_cache_built
+  log "VLC: $(adb logcat -d -s VLC/FontCache:I | tr -d '\r' | grep -m1 'Font cache built' | sed 's/.*VLC\/FontCache: //')"
+  adb shell am force-stop "$VLC"
   # VLC plays full screen; Android would cover it with a one-time "Viewing full screen" note.
   adb shell settings put secure immersive_mode_confirmations confirmed
   # Offline mode was left on: turn it off and reconnect.
@@ -780,21 +848,7 @@ PY
   if [ "$SCREENSHOTS" = 1 ]; then screenshot folder-offer; fi
   tap "Accept"
   wait_for 60 "Files screen lists the peer's files" ui_has "Big video.mkv"
-  sleep 3
-  ui_dump
-  local entry name size missing=0
-  for entry in "${PEER_FILES[@]}"; do
-    name="${entry%:*}"
-    # The transfer cases check the second large file separately.
-    [[ "$name" == "Big resume.mkv" ]] && continue
-    [[ "$name" == */* ]] && name="${name%%/*}"
-    ui has "$name" || { log "missing on screen: $name"; missing=1; }
-  done
-  [ "$missing" = 0 ] || { ui texts >"$OUT/files-texts.txt"; die "Files screen does not list every peer entry (see .build/e2e/files-texts.txt)"; }
-  ui texts >"$OUT/files-texts.txt"
-  for size in "67.1 MB" "200 KB" "1 KB" "10 B"; do
-    grep -q "^$size" "$OUT/files-texts.txt" || die "size $size not shown"
-  done
+  wait_for 20 "Files screen lists every peer entry with its size (see .build/e2e/files-texts.txt)" files_listed
   check "Files screen shows the peer names and sizes, including special characters"
   if [ "$SCREENSHOTS" = 1 ]; then screenshot files; fi
   tap "Series"
@@ -804,7 +858,7 @@ PY
   ui texts | grep '^16 MB' >/dev/null || die "Episode 02 size missing"
   check "subdirectory Series lists both episodes and their sizes"
   adb shell input keyevent KEYCODE_BACK
-  sleep 2
+  wait_for 20 "Files screen after Back" ui_has "Notes.pdf"
 
   # 5. Accepting downloaded nothing; the folder is receive-only with `*` ignores.
   local folder ignores status completion
@@ -815,12 +869,9 @@ PY
   check "phone folder: receive-only, ignores [*]"
 
   # Select one file: the intent is stored, nothing is armed or downloaded.
-  ui_has "Notes.pdf" || die "Notes.pdf not on screen"
   tap_switch "Notes.pdf"
-  sleep 2
-  ui_dump
-  ui checked "Notes.pdf" || die "Notes.pdf switch did not turn on"
-  adb shell run-as "$PKG" cat files/selection.json | tee "$OUT/selection.json" | grep 'Notes.pdf' >/dev/null || die "selection not stored"
+  wait_for 20 "Notes.pdf switch turns on" ui_checked "Notes.pdf"
+  wait_for 20 "selection stored in files/selection.json" selection_has "Notes.pdf"
   check "selecting Notes.pdf stored the intent in files/selection.json: $(cat "$OUT/selection.json")"
   sleep 5
   status="$(phone GET "/rest/db/status?folder=$FOLDER_ID")"
@@ -831,21 +882,22 @@ PY
   log "files under files/folders: ${files//$'\n'/, }"
   [[ "$files" =~ ^files/folders/$FOLDER_ID-[0-9a-f]{12}/\.stignore$ ]] || die "unexpected files in the app's folder directory"
   check "nothing downloaded: phone has $PEER_FILE_COUNT global files, 0 local bytes, need 0; only .stignore on disk"
-  completion="$(peer GET "/rest/db/completion?folder=$FOLDER_ID&device=$PHONE_ID")"
+  # The peer learns the phone's state from its next index update.
+  wait_for 30 "the peer sees the phone at 100% (see .build/e2e/peer-completion.json)" peer_sees_phone_complete
+  completion="$(cat "$OUT/peer-completion.json")"
   log "peer's view of the phone: $(json "'completion=%s needItems=%s needBytes=%s' % (d['completion'], d['needItems'], d['needBytes'])" <<<"$completion")"
-  json "d['completion'] == 100 and d['needBytes'] == 0" <<<"$completion" | grep True >/dev/null || die "peer completion: $completion"
   check "peer sees the phone at 100% with nothing needed"
 
   transfer_cases
   deselect_cases
 
   # 6. Leaving the screen stops Syncthing; coming back starts it again.
-  local before t0
+  local before xy
   before="$(stopped_count)"
+  mark_trigger HOME
   adb shell input keyevent KEYCODE_HOME
-  t0=$(date +%s%N)
   wait_for 20 "Syncthing stopped after HOME" stopped_since "$before"
-  stop_within "HOME" "$t0"
+  stop_within HOME
   log "logcat: $(adb logcat -d -s AvoskaEngine:I | grep 'Syncthing stopped in' | tail -1 | sed 's/.*AvoskaEngine: //')"
   phone_rest_down || die "REST still answers in the background"
   wait_for 30 "peer sees the phone disconnected" peer_disconnected
@@ -863,13 +915,16 @@ PY
   tap "Settings"
   wait_for 20 "Settings screen" ui_has "Offline mode"
   before="$(stopped_count)"
-  tap_switch "Offline mode"
-  t0=$(date +%s%N)
+  { ui_dump && xy="$(ui switch "Offline mode")"; } || die "no switch next to 'Offline mode'"
+  mark_trigger "offline mode"
+  # shellcheck disable=SC2086 # two numbers
+  adb shell input tap $xy
   wait_for 20 "Syncthing stopped in offline mode" stopped_since "$before"
-  stop_within "offline mode" "$t0"
+  stop_within "offline mode"
   sleep 3
   phone_rest_down || die "REST answers in offline mode"
-  peer_connected && die "peer still connected in offline mode"
+  # The peer notices the closed connection on its own schedule.
+  wait_for 30 "peer sees the phone disconnected in offline mode" peer_disconnected
   adb shell input keyevent KEYCODE_BACK
   wait_for 20 "Files screen in offline mode" ui_has "Offline mode"
   check "offline mode: Syncthing stopped and stays stopped, Files status says Offline mode"
