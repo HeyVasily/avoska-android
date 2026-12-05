@@ -1,0 +1,5 @@
+peer_connected() { peer GET /rest/system/connections >/dev/null; } #@observer
+transfer() {
+  peer_connected || die "not connected"
+  refute "the peer is connected" peer_connected
+}

@@ -1,0 +1,3 @@
+started() { #@observer
+  adb logcat -d -s AvoskaEngine:I | grep 'Syncthing started' >/dev/null
+}

@@ -47,6 +47,12 @@ jobs:
           persist-credentials: false
       - name: Lint workflows and shell scripts
         run: bash dev/lint-workflows.sh
+      - name: Lint the end-to-end script
+        if: ${{ !cancelled() }}
+        run: bash dev/lint-e2e.sh
+      - name: Self-test the end-to-end lint
+        if: ${{ !cancelled() }}
+        run: bash dev/lint-e2e.sh --self-test
 
   # Every step after the checkout is skipped until the Gradle project exists.
   android:

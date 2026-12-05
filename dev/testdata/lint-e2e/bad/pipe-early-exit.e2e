@@ -1,0 +1,7 @@
+uidt_running() { #@observer
+  adb shell dumpsys jobscheduler app.avoska |
+    grep -q SyncJobService
+}
+version() {
+  curl -fsS http://127.0.0.1/version | head -1
+}

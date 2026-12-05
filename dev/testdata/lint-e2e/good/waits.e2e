@@ -1,0 +1,29 @@
+wait_until() { #@wait
+  local limit=$1
+  shift 2
+  while ! "$@"; do
+    sleep 1
+  done
+}
+uidt_running() { #@observer
+  local dump
+  dump="$(adb shell dumpsys jobscheduler app.avoska)" || return 2
+  grep -q SyncJobService <<<"$dump"
+}
+not() { #@observer
+  "$@"
+}
+transfer() {
+  wait_for 30 "UIDT starts" uidt_running
+  wait_for 30 "UIDT ends" not uidt_running
+  wait_until 10 "UIDT 'quoted' ends" not uidt_running || die "still running"
+  # sleep 5 in a comment, and uidt_running in a comment
+  log "the job is \"done\": $(head -1 "$OUT/jobs.txt")"
+  python3 -I - <<'PY'
+import time
+time.sleep(1)  # a heredoc is not shell: sleep 1 | head
+PY
+}
+save_logs() { #@diagnostics
+  adb logcat -d >"$OUT/logcat.txt"
+}

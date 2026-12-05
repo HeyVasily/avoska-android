@@ -3,11 +3,13 @@
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 failed=()
-for check in check-secrets check-repo lint-workflows check-android; do
+for check in check-secrets check-repo lint-workflows lint-e2e check-android; do
   printf '== %s\n' "$check"
   bash "dev/$check.sh" || failed+=("$check")
 done
 printf '== lint-workflows --self-test\n'
 bash dev/lint-workflows.sh --self-test || failed+=("lint-workflows --self-test")
+printf '== lint-e2e --self-test\n'
+bash dev/lint-e2e.sh --self-test || failed+=("lint-e2e --self-test")
 [ "${#failed[@]}" -eq 0 ] || { printf 'failed: %s\n' "${failed[*]}" >&2; exit 1; }
 printf 'all checks passed\n'
