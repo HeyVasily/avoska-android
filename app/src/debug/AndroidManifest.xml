@@ -11,5 +11,11 @@
             android:authorities="${applicationId}.e2e"
             android:exported="true"
             android:permission="android.permission.DUMP" />
+        <!-- The resilience suite's app actions; call() checks DUMP itself (docs/verification.md). -->
+        <provider
+            android:name="app.avoska.probe.EngineCommandProvider"
+            android:authorities="${applicationId}.e2e.command"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
     </application>
 </manifest>

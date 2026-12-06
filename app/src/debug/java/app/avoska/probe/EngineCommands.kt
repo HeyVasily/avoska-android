@@ -1,0 +1,49 @@
+package app.avoska.probe
+
+import app.avoska.AppSettings
+import app.avoska.SyncNetwork
+import app.avoska.engine.DeviceIds
+import app.avoska.engine.FileRef
+import app.avoska.engine.SyncEngine
+
+/**
+ * Debug-only app actions for the resilience suite (dev/resilience): each command calls the engine
+ * or settings method that the app's screens call for the same action, so a test drives the app
+ * without tapping. [EngineCommandProvider] exposes them to the shell.
+ */
+internal class EngineCommands(private val engine: SyncEngine, private val settings: AppSettings) {
+    /** What a command did: [ok] is the engine's own answer, [detail] says why it is false. */
+    data class Result(val ok: Boolean, val detail: String = "")
+
+    fun run(method: String, args: Map<String, String>): Result {
+        fun arg(name: String) = requireNotNull(args[name]?.takeIf { it.isNotEmpty() }) { "$method needs $name" }
+        fun ref() = FileRef(arg("folder"), arg("path"))
+        return when (method) {
+            // FilesViewModel.toggleKeep and confirmRemove end in the same setKeep call.
+            "select" -> saved(engine.setKeep(ref(), true))
+            "deselect" -> saved(engine.setKeep(ref(), false))
+            // FilesViewModel.sync: no Sync while the sync network setting is Off.
+            "sync" -> when {
+                settings.preferences.value.syncNetwork == SyncNetwork.OFF -> Result(false, "the sync network setting is Off")
+                engine.startSync() -> Result(true)
+                else -> Result(false, "the sync did not start")
+            }
+            "stop" -> Result(true).also { engine.stopSync() }
+            "resume" -> if (engine.resumeSync()) Result(true) else Result(false, "nothing to resume, or it cannot download")
+            // AddDeviceViewModel and ConnectFolderViewModel (PairingViewModels.kt).
+            "addDevice" -> when (val id = DeviceIds.normalize(arg("device"))) {
+                null -> Result(false, "not a device ID")
+                else -> Result(true).also { engine.addDevice(id) }
+            }
+            "acceptFolder" -> {
+                val folder = arg("folder")
+                val device = arg("device")
+                val offer = engine.status.value.pendingOffers.firstOrNull { it.folderId == folder && it.deviceId == device }
+                if (offer == null) Result(false, "no offer of $folder from $device") else Result(true).also { engine.acceptFolder(offer) }
+            }
+            else -> throw IllegalArgumentException("unknown command $method")
+        }
+    }
+
+    private fun saved(saved: Boolean) = if (saved) Result(true) else Result(false, "the selection was not saved")
+}
