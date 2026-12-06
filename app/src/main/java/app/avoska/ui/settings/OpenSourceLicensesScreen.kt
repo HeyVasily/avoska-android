@@ -63,11 +63,11 @@ internal fun parseOpenSourceLicenses(json: String): List<OpenSourceLicense> =
     }
 
 @Composable
-private fun OpenSourceLicense.summary() = stringResource(
-    R.string.license_summary,
-    displayVersion,
-    if (license == "MPL-2.0") stringResource(R.string.mozilla_public_license) else license,
-)
+private fun OpenSourceLicense.summary(): String {
+    val mpl = stringResource(R.string.mozilla_public_license)
+    val licenses = license.split(" / ").joinToString(" / ") { id -> if (id == "MPL-2.0") mpl else id }
+    return stringResource(R.string.license_summary, displayVersion, licenses)
+}
 
 @Composable
 private fun bundledLicenses(): List<OpenSourceLicense> {

@@ -169,7 +169,7 @@ androidComponents.onVariants { variant ->
             root.file("LICENSE"),
             root.file("engine/go.mod"),
             root.file("dev/license_inventory.py"),
-            root.file("dev/go_toolchain_notices.py"),
+            root.file("dev/go_source_notices.py"),
         )
         runtimeArtifacts.set(artifactArguments)
         appVersion.set(versionName)

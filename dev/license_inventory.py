@@ -1,4 +1,6 @@
 """Read the build inputs independently of the generated license JSON."""
+from hashlib import sha256
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -12,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "dev/licenses"
 ALLOWED = {
     "Apache-2.0", "BSD-1-Clause", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MIT",
-    "MPL-2.0", "Public Domain", "SunPro",
+    "MPL-2.0", "Public Domain", "SunPro", "Unicode-3.0",
 }
 SYNCTHING = "github.com/syncthing/syncthing"
 ENGINE = "github.com/HeyVasily/avoska-android/engine"
@@ -140,3 +142,27 @@ def packaged_components(artifacts, bridge):
                 psl[owner] = data
             native.update({(owner[0], name): version for name, version in libraries.items()})
     return psl, native
+
+
+def maven_unicode_tables(artifacts):
+    reviewed = json.loads((DATA / "maven.json").read_text())
+    tables = {}
+    for (component, version), paths in sorted(artifacts.items()):
+        record = reviewed.get(f"{component}:{version}", [])
+        table = record[2].get("unicodeTable") if len(record) > 2 else None
+        if not table:
+            continue
+        nested_jar, filename = table["entry"].split("!/")
+        for path in sorted(paths, key=lambda p: p.name):
+            with ZipFile(path) as aar:
+                if nested_jar not in aar.namelist():
+                    continue
+                with ZipFile(BytesIO(aar.read(nested_jar))) as jar:
+                    if filename in jar.namelist():
+                        data = jar.read(filename)
+                        if sha256(data).hexdigest() != table["sha256"] or table["dexMarker"].encode() not in data:
+                            raise ValueError(f"{component}:{version}: review its Unicode table")
+                        tables[component] = table
+        if component not in tables:
+            raise ValueError(f"{component}:{version}: missing its reviewed Unicode table")
+    return tables

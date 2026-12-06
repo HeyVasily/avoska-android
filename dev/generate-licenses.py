@@ -7,10 +7,10 @@ from pathlib import Path
 import re
 from zipfile import ZipFile
 
-from go_toolchain_notices import toolchain_notices
+from go_source_notices import source_notices, supplemental_notices, unicode_versions
 from license_inventory import (
-    ALLOWED, DATA, GO_VERSION, NDK_ID, PSL_ID, ROOT, SQLITE_MODULE, SYNCTHING,
-    artifacts_by_coordinate, go, go_build, go_modules, module_directory, packaged_components,
+    ALLOWED, DATA, ENGINE, GO_VERSION, NDK_ID, PSL_ID, ROOT, SQLITE_MODULE, SYNCTHING,
+    artifacts_by_coordinate, go, go_build, go_modules, maven_unicode_tables, module_directory, packaged_components,
     sqlite_header,
 )
 
@@ -27,7 +27,16 @@ def entry(component, version, licenses, texts, name=None, source=None):
     return result
 
 
-def go_licenses(build, modules, cache, goroot):
+def with_unicode(licenses, texts, versions):
+    if versions:
+        version = ", ".join(sorted(versions))
+        texts.append(f"Unicode {version} data")
+        texts.append((DATA / "Unicode-3.0.txt").read_text())
+        licenses.add("Unicode-3.0")
+    return sorted(licenses), texts
+
+
+def go_licenses(modules, cache, goroot, notices, unicode):
     reviewed = json.loads((DATA / "go.json").read_text())
     attribution_sources = json.loads((DATA / "go-attribution.json").read_text())
 
@@ -59,8 +68,9 @@ def go_licenses(build, modules, cache, goroot):
         return set(licenses), texts
 
     licenses, texts = license_parts("Go", goroot)
-    source_licenses, source_notices = toolchain_notices(build, goroot)
-    yield entry("go", GO_VERSION, sorted(licenses | source_licenses), [*texts, *source_notices],
+    supplemental, credits = supplemental_notices(notices.get("go", {}), texts)
+    yield entry("go", GO_VERSION,
+                *with_unicode(licenses | supplemental, texts + credits, unicode.get("go")),
                 name="Go standard library")
     for path, version in sorted(modules.items()):
         directory = module_directory(cache, path, version)
@@ -78,7 +88,10 @@ def go_licenses(build, modules, cache, goroot):
             name = "Syncthing"
             notice = (directory / "lib/syncthing/syncthing.go").read_text().splitlines()[0]
             texts.insert(0, notice.removeprefix("// "))
-        result = entry(path, version, sorted(licenses), texts, name, source)
+        supplemental, credits = supplemental_notices(notices.get(path, {}), texts)
+        result = entry(path, version,
+                       *with_unicode(licenses | supplemental, texts + credits, unicode.get(path)),
+                       name, source)
         if path == SYNCTHING:
             # The module path lacks a /v2 suffix. Its pseudo-version cannot encode the v2 release tag.
             releases = json.loads((DATA / "syncthing-releases.json").read_text())
@@ -112,11 +125,13 @@ def embedded_licenses(psl, native, mpl):
     reviewed_maven = json.loads((DATA / "maven.json").read_text())
     for (component, version), asset in sorted(psl.items()):
         record = reviewed_maven[f"{component}:{version}"]
-        if len(record) < 3 or sha256(asset).hexdigest() != record[2].get("publicSuffixSha256"):
-            raise ValueError(f"{component}:{version}: review the embedded Public Suffix List")
+        metadata = record[2] if len(record) > 2 else {}
+        revision = metadata.get("publicSuffixRevision", "")
+        if sha256(asset).hexdigest() != metadata.get("publicSuffixSha256") or not re.fullmatch(r"[a-f0-9]{40}", revision):
+            raise ValueError(f"{component}:{version}: review the embedded Public Suffix List and its revision")
         notice = (DATA / "public-suffix-list.txt").read_text()
         yield entry(PSL_ID, version, ["MPL-2.0"], [notice, mpl], name="Public Suffix List",
-                    source="https://publicsuffix.org/list/")
+                    source=f"https://github.com/publicsuffix/list/blob/{revision}/public_suffix_list.dat")
 
 
 
@@ -129,7 +144,7 @@ def archive_notices(archive):
                 yield from archive_notices(nested)
 
 
-def maven_licenses(components):
+def maven_licenses(components, unicode):
     reviewed = json.loads((DATA / "maven.json").read_text())
     for (component, version), paths in sorted(components.items()):
         coordinate = f"{component}:{version}"
@@ -147,7 +162,8 @@ def maven_licenses(components):
             texts.append((DATA / "qrcodegen-1.8.0.txt").read_text())
         else:
             raise ValueError(f"{coordinate}: provide the full license text")
-        yield entry(component, version, [license_id], texts)
+        versions = [unicode[component]["version"]] if component in unicode else []
+        yield entry(component, version, *with_unicode({license_id}, texts, versions))
 
 
 def main():
@@ -164,11 +180,15 @@ def main():
     env = json.loads(go("env", "-json", "GOMODCACHE", "GOROOT"))
     cache, goroot = Path(env["GOMODCACHE"]), Path(env["GOROOT"])
     mpl = (module_directory(cache, SYNCTHING, modules[SYNCTHING]) / "LICENSE").read_text()
+    notices, linked = source_notices(build, cache, goroot)
+    app_texts = [(ROOT / "LICENSE").read_text()]
+    app_licenses, app_credits = supplemental_notices(notices.get(ENGINE, {}), app_texts)
     entries = [
-        *go_licenses(build, modules, cache, goroot),
+        *go_licenses(modules, cache, goroot, notices, unicode_versions(linked)),
         *embedded_licenses(psl, native, mpl),
-        *maven_licenses(artifacts),
-        entry("app.avoska", args.app_version, ["MIT"], [(ROOT / "LICENSE").read_text()], name="Avoska"),
+        *maven_licenses(artifacts, maven_unicode_tables(artifacts)),
+        entry("app.avoska", args.app_version, sorted({"MIT"} | app_licenses),
+              app_texts + app_credits, name="Avoska"),
     ]
     if len({item["id"] for item in entries}) != len(entries):
         raise ValueError("Duplicate component IDs in the license inventory")
