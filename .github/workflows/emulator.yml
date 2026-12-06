@@ -73,7 +73,7 @@ jobs:
           - api: 36
             target: google_apis_ps16k
             page-size: 16384
-            ram: 2560M
+            ram: 4096M
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -260,7 +260,7 @@ jobs:
           api-level: 36
           target: google_apis_ps16k
           arch: x86_64
-          ram-size: 2560M
+          ram-size: 4096M
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-1/emulator.log -logcat-output ${{ runner.temp }}/emulator-1/boot-logcat.txt
           script: |
             touch "$RUNNER_TEMP/emulator-1/booted"
@@ -285,7 +285,7 @@ jobs:
           api-level: 36
           target: google_apis_ps16k
           arch: x86_64
-          ram-size: 2560M
+          ram-size: 4096M
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-2/emulator.log -logcat-output ${{ runner.temp }}/emulator-2/boot-logcat.txt
           script: |
             touch "$RUNNER_TEMP/emulator-2/booted"
