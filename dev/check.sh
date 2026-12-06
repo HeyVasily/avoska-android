@@ -11,5 +11,7 @@ printf '== lint-workflows --self-test\n'
 bash dev/lint-workflows.sh --self-test || failed+=("lint-workflows --self-test")
 printf '== lint-e2e --self-test\n'
 bash dev/lint-e2e.sh --self-test || failed+=("lint-e2e --self-test")
+printf '== emulator readiness\n'
+python3 dev/test-emulator-attempts.py || failed+=("emulator readiness")
 [ "${#failed[@]}" -eq 0 ] || { printf 'failed: %s\n' "${failed[*]}" >&2; exit 1; }
 printf 'all checks passed\n'
