@@ -40,6 +40,18 @@ class OracleTest(unittest.TestCase):
         s["library"]["files"]["Clip 002.mkv"]["sha256"] = "0" * 64
         self.assertEqual(["copies"], [i for i, _ in oracle.check(s)])
 
+    def test_a_deleted_files_part_waits_for_the_end_of_the_session(self):
+        s = load("good.json")
+        s["library"]["staging"] = [f"library/.avoska-parts-ab/{oracle.staged_stem('Clip 002.mkv')}.part"]
+        self.assertEqual([], oracle.check(s))
+        s["library"]["files"].pop("Clip 002.mkv")
+        s["catalogue"]["folders"]["resilience"] = [r for r in s["catalogue"]["folders"]["resilience"] if r["name"] != "Clip 002.mkv"]
+        s["session_ended"] = True
+        s["probe"]["engine"]["running"] = False
+        self.assertEqual(["staging"], [i for i, _ in oracle.check(s)])
+        s["library"]["staging"] = []
+        self.assertEqual([], oracle.check(s))
+
     def test_check_command_exits_nonzero_on_a_broken_fixture(self):
         run = os.path.join(os.path.dirname(HERE), "run.py")
         good = subprocess.run([sys.executable, run, "--check", os.path.join(FIXTURES, "good.json")], capture_output=True, timeout=60)

@@ -9,27 +9,41 @@ A snapshot (JSON) holds:
 - `catalogue` and `selection`: the app's JSON files (null when absent or unreadable), and
   `app_files`: the names directly in files/, for leftover `.tmp` files;
 - `probe`: the state probe's snapshot; `active_jobs`: the app's executing JobScheduler jobs;
-- `crashes`: crash-buffer lines of the app since the run began.
+- `crashes`: crash-buffer lines of the app since the run began;
+- `session_ended`: true for the check after the app left the screen and Syncthing stopped.
+
+While the browsing session runs, a file deleted on the peer may keep its copy and its staged part:
+the final reconciliation at the end of the session removes them (docs/decisions.md, "Index
+completeness"). After the session, neither may be left.
 
 `check` returns every violation as (invariant, message); none means the checkpoint holds.
 """
+
+import hashlib
+import os
 
 from scenario import FOLDER_ID, is_kept
 
 INVARIANTS = {
     "peer-index": "the peer has indexed exactly the folder the harness wrote",
-    "copies": "every file on the phone is the peer's indexed version, or one whole version of a file deleted on the peer",
+    "copies": "every file on the phone is the peer's indexed version, or, while the session runs, one whole version of a file deleted on the peer",
     "complete": "every selected, indexed file is on the phone",
     "selection": "only selected files are on the phone, and explicit selections hold",
     "catalogue": "catalogue rows and files match one to one",
-    "staging": "staging is empty",
+    "staging": "staging is empty, but for parts of files deleted on the peer while the session runs",
     "idle": "nothing is stuck: transfer idle, no failure, no hold, nothing to fetch, no app job running",
     "crash": "the app did not crash",
 }
 
 
+def staged_stem(path):
+    """The bridge's staging name of a file without its suffix (engine/bridge/partial.go)."""
+    return hashlib.sha256(f"{FOLDER_ID}\0{path}".encode()).hexdigest()
+
+
 def check(s):
     v = []
+    ended = bool(s.get("session_ended"))
     model = s["model"]
     live = model["files"]
     deleted = set(model["deleted"])
@@ -69,7 +83,9 @@ def check(s):
                 v.append(("copies", f"{path!r} on the phone is {version}, not the indexed one"))
         elif path in deleted:
             # A copy of a deleted file stays until the browsing session ends; it must be whole.
-            if copy["sha256"] not in history.get(path, []):
+            if ended:
+                v.append(("copies", f"{path!r}, deleted on the peer, is still on the phone after the session ended"))
+            elif copy["sha256"] not in history.get(path, []):
                 v.append(("copies", f"{path!r}, deleted on the peer, holds bytes the peer never had at that path"))
         else:
             v.append(("copies", f"{path!r} is on the phone but was never indexed at that path"))
@@ -105,7 +121,11 @@ def check(s):
         if by_name[name].get("size") != library[name]["size"]:
             v.append(("catalogue", f"the row of {name!r} says {by_name[name].get('size')} bytes, the file has {library[name]['size']}"))
 
+    deleted_stems = {staged_stem(p) for p in deleted}
     for path in s["library"].get("staging", []):
+        stem = os.path.basename(path).split(".", 1)[0]
+        if not ended and stem in deleted_stems:
+            continue
         v.append(("staging", f"staged data is left: {path}"))
 
     probe = s.get("probe") or {}
@@ -115,6 +135,8 @@ def check(s):
     if transfer.get("failure"):
         v.append(("idle", f"the transfer reports the failure {transfer['failure']}"))
     session = probe.get("session", {})
+    if probe.get("engine", {}).get("running", False) == ended:
+        v.append(("idle", f"Syncthing is {'running' if ended else 'stopped'} {'after' if ended else 'during'} the session"))
     if session.get("holds", 0) != 0:
         v.append(("idle", f"the engine has {session.get('holds')} holds"))
     auto = probe.get("reconcile", {}).get("auto", {}).get(FOLDER_ID)

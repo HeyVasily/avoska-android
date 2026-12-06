@@ -110,6 +110,10 @@ class Run:
         for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
             self.setting("global", key, "0")
         self.setting("global", "stay_on_while_plugged_in", "7")
+        # Wi-Fi is the only network, so it is the default one even where the emulator cannot
+        # validate it (the API 34 image then prefers cellular, which the Wi-Fi setting blocks).
+        shell("svc data disable")
+        self.wait(20, "mobile data is off", lambda: (shell("settings get global mobile_data") or "").strip() == "0", "HARNESS")
         shell("input keyevent KEYCODE_WAKEUP")
         shell("wm dismiss-keyguard")
         self.log(f"device: {(shell('getprop ro.build.fingerprint') or '').strip()}, "
@@ -325,7 +329,7 @@ class Run:
                 return attempt
         raise Failure("STUCK", "idle", f"{CONVERGE_SYNCS} Syncs did not converge; the last ended with {result}")
 
-    def snapshot(self):
+    def snapshot(self, ended=False):
         before = device.shell(f"content read --uri '{device.PROBE}/state'")
         files = device.inventory(FOLDER)
         catalogue, read1 = device.read_json("files/catalogue.json")
@@ -349,27 +353,44 @@ class Run:
             "library": {k: files[k] for k in ("files", "staging", "other")},
             "app_files": files["app_files"],
             "catalogue": catalogue, "selection": selection,
-            "probe": probe, "active_jobs": jobs, "crashes": self.logcat.crashes(),
+            "probe": probe, "active_jobs": jobs, "crashes": self.logcat.crashes(), "session_ended": ended,
         }
 
-    def checkpoint(self):
+    def checkpoint(self, ended=False):
         state = {}
 
         def holds():
-            snap = self.snapshot()
+            snap = self.snapshot(ended)
             if snap is None:
                 return None, "could not collect a consistent snapshot"
             state["snap"], state["violations"] = snap, oracle.check(snap)
             return not state["violations"], "; ".join(f"{i}: {m}" for i, m in state["violations"])[:600]
-        ok, _ = self.w.until(90, f"round {self.round}: every invariant holds", holds)
+        when = "after the session" if ended else "during the session"
+        ok, _ = self.w.until(90, f"round {self.round}: every invariant holds {when}", holds)
         if "snap" in state:
-            with open(os.path.join(self.out, f"checkpoint-round{self.round}.json"), "w", encoding="utf-8") as f:
+            name = f"checkpoint-round{self.round}{'-ended' if ended else ''}.json"
+            with open(os.path.join(self.out, name), "w", encoding="utf-8") as f:
                 json.dump(state["snap"], f, indent=1, ensure_ascii=False)
         if not ok:
             if "violations" not in state:
                 raise Failure("HARNESS", None, "could not collect a consistent snapshot of the phone")
             first = state["violations"][0][0]
             raise Failure("INVARIANT", first, "\n".join(f"  {i}: {m}" for i, m in state["violations"]))
+
+    def end_session(self):
+        """Home: Syncthing stops and its final reconciliation runs; then the app opens again."""
+        snapshot = self.probe.read() or self.probe.last
+        boot, stops = snapshot["boot"], snapshot["engine"]["stops"]
+        shell("input keyevent KEYCODE_HOME")
+        self.wait(15, "Avoska has left the screen", device.app_left)
+        self.wait(30, "Syncthing stopped after Home",
+                  self.probe.holds(lambda d: d["boot"] == boot and d["engine"]["stops"] > stops and not d["engine"]["running"]))
+        self.checkpoint(ended=True)
+        self.disrupted = int(time.time()) + 1
+        self.wait(3, "the clock reaches the next second", lambda: time.time() >= self.disrupted, "HARNESS")
+        self.open_app()
+        self.wait(120, "the peer has a new connection to the phone",
+                  lambda: self.peer.connected_since(self.phone_id, self.disrupted))
 
     def play(self):
         self.log(f"resilience: seed {self.seed}, {self.args.rounds} rounds; replay: {self.replay()}")
@@ -390,10 +411,13 @@ class Run:
             syncs = self.converge()
             t_converge = time.monotonic()
             self.checkpoint()
+            t_check = time.monotonic()
+            self.end_session()
             done = time.monotonic()
             timings.append(round(done - t, 1))
             self.log(f"ROUND {i} ok in {done - t:.0f} s (kick-off and burst {t_burst - t:.0f} s, heal and converge "
-                     f"{t_converge - t_burst:.0f} s with {syncs} Syncs, checkpoint {done - t_converge:.0f} s); "
+                     f"{t_converge - t_burst:.0f} s with {syncs} Syncs, checkpoint {t_check - t_converge:.0f} s, "
+                     f"session end, checkpoint and reopen {done - t_check:.0f} s); "
                      f"{len(self.model.files)} files, {sum(1 for v in self.model.intent.values() if v == 'selected')} selected")
         return timings
 
