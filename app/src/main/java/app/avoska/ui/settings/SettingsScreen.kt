@@ -46,6 +46,7 @@ fun SettingsScreen(
     onSyncNetwork: () -> Unit,
     onNetworkServers: () -> Unit,
     onShowDeviceId: () -> Unit,
+    onOpenSourceLicenses: () -> Unit,
     /** Opens the Folder password screen for a device, which lets the user pick the folder. */
     onFolderPassword: (deviceId: String) -> Unit = {},
 ) {
@@ -123,6 +124,12 @@ fun SettingsScreen(
                 title = stringResource(R.string.storage),
                 value = stringResource(R.string.storage_value, formatSize(state.usedBytes), formatSize(state.freeBytes)),
             )
+            SettingsRow(
+                title = stringResource(R.string.open_source_software),
+                hint = stringResource(R.string.open_source_software_hint),
+                chevron = true,
+                onClick = onOpenSourceLicenses,
+            )
             SettingsRow(title = stringResource(R.string.about), chevron = true, onClick = { showAbout = true })
         }
     }
@@ -154,7 +161,7 @@ private fun SectionHeader(text: String) {
 }
 
 @Composable
-private fun SettingsRow(
+internal fun SettingsRow(
     title: String,
     icon: Int? = null,
     hint: String? = null,

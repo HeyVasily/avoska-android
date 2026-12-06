@@ -1,0 +1,27 @@
+{
+  "android-bionic-crt": {
+    "license": "BSD-2-Clause",
+    "sha256": "943dd5f9945d117fc631760545f49f369ea7a22e2bb217b60d87d80edce34be3"
+  },
+  "com.squareup.okhttp3:okhttp-android": {
+    "license": "Apache-2.0 / Unicode-3.0",
+    "sha256": "aed37e3c87f2ca47eb1b260ade1d08d48d4b16fa92b9287f9e3fda8640adbc64"
+  },
+  "go": {
+    "license": "BSD-1-Clause / BSD-3-Clause / MIT / Public Domain / SunPro / Unicode-3.0",
+    "sha256": "c0fe50158dad9594edd0b948700b2a2ff5261dcb7a6ee3a3e9b7c8ebbc28e93a"
+  },
+  "golang.org/x/net": {
+    "license": "BSD-3-Clause / Unicode-3.0",
+    "sha256": "76330f3180d85053a291981e76a704b0ba1e19c8f018f5d8ab356dddd27519a4"
+  },
+  "golang.org/x/text": {
+    "license": "BSD-3-Clause / Unicode-3.0",
+    "sha256": "6ad1d822213fea1ae1ccf521d545d547a3ac4a0ab1e28c50abe75875aec0000e"
+  },
+  "publicsuffix.org/list": {
+    "license": "MPL-2.0",
+    "sha256": "b23e4ec0b794501c5ef9d5bcb1b4df25471af795861869fffaffb63801f52c3a",
+    "source": "https://github.com/publicsuffix/list/blob/bf32ba1ae6228a185ebf297d636f1c6541149c45/public_suffix_list.dat"
+  }
+}

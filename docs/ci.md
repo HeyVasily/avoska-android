@@ -7,7 +7,7 @@ The repository is public. `.github/workflows/ci.yml` runs on every pull request 
 | Secrets | `dev/check-secrets.sh` | gitleaks over the full git history and the uncommitted working tree |
 | Repository rules | `dev/check-repo.sh` | signing keys, `local.properties` and similar files, APK/AAB files, files over 1 MiB (except `gradle/verification-metadata.xml`), Cyrillic text, development machine paths, missing dependency protections (below) |
 | Workflows | `dev/lint-workflows.sh` | actionlint, zizmor and ShellCheck; secrets outside an environment or in a pull request workflow (below) |
-| Android | `dev/check-android.sh` | Android Lint, unit tests, a debug build, the release App Bundle, the instrumented test APK (compiled only), then `dev/check-16kb.sh` and `dev/check-debug-probe.sh` (the end-to-end state probe is in the debug build only) |
+| Android | `dev/check-android.sh` | Android Lint, unit tests, a debug build, the release App Bundle, the instrumented test APK (compiled only), then `dev/check-16kb.sh` `dev/check-debug-probe.sh` (the end-to-end state probe is in the debug build only) and `dev/check-licenses.py` |
 | CodeQL | `.github/workflows/codeql.yml` | code scanning of Kotlin, Go and the workflows; not part of `dev/check.sh` |
 | Emulator | `.github/workflows/emulator.yml` | instrumented tests, cold starts, the database after kills, a Go panic's trace, a Sync job under device conditions, and the release bundle on API 34 (4 KB pages) and API 36 (16 KB pages); not part of `dev/check.sh` |
 | End-to-end Syncthing | `.github/workflows/emulator.yml` | real peer pairing, selective download, background completion, stop and network resume, deselect, and opening a video in VLC on API 36 (16 KB pages) without page size compatibility mode, twice a day when `master` has changed, weekly and on demand |
@@ -22,6 +22,44 @@ Tools (actionlint, zizmor, gitleaks, OSV-Scanner, yq, bundletool) are official r
 `dev/check-android.sh` does nothing until `gradlew` exists. From then on it runs `lint`, `testDebugUnitTest`, `assembleDebug`, `bundleRelease` and `assembleDebugAndroidTest` for all modules, and needs a JDK and `ANDROID_HOME`. CI also validates the Gradle wrapper and keeps the reports of a failed build for 7 days.
 
 The app build compiles the Syncthing bridge from `engine/` (`dev/build-bridge.sh`), so it also needs Go and NDK 30.0.16248370 in `ANDROID_NDK_HOME`. GitHub runners ship an older NDK; in CI `dev/install-ndk.sh` installs the expected one with `sdkmanager`.
+
+### Open source software
+
+Every app build generates `assets/open-source-licenses.json` for its variant. The generator reads
+the Go build metadata from both bridge libraries. It copies linked modules' licenses from the
+module cache, including replacement modules, and reads reviewed attribution from the pinned
+sources when an Apache license uses a template. It scans the Go PC-line tables of both bridge
+libraries for toolchain and module sources, adds file-level notices from those sources and
+the cgo runtime files, and follows generator references that resolve to pinned source files. The inventory
+records the NDK versions from the Android ELF notes and shares the Bionic startup notice across
+the reviewed versions. Syncthing's exact Go version stays in the inventory, while the screen
+shows the release tag recorded for its commit in `dev/licenses/syncthing-releases.json`.
+
+Gradle supplies the AARs and JARs selected for the runtime classpath. The generator preserves
+license and notice files inside those archives, including nested JARs. It checks the digest of
+OkHttp's embedded Public Suffix List against the pinned Maven record, includes the MPL-2.0 notice
+and license, and links to the list revision that produces those exact bytes. It includes the
+pinned Unicode license and copyright notice for the Go, x/net, x/text, and OkHttp entries with
+Unicode tables. Python 3 runs generation offline with the same Go and Gradle caches used by the
+build.
+
+The allow list is Apache-2.0, BSD-1-Clause, BSD-2-Clause, BSD-3-Clause, ISC, MIT, MPL-2.0,
+Public Domain, SunPro, and Unicode-3.0. Review new Go license or file notice digests and Maven
+runtime coordinates in `dev/licenses/`. For a dependency update, check the exact upstream license
+and notices before updating those records. `dev/check.sh` uses Gradle's resolved coordinates and
+the linked Go module versions to validate the debug APK and release App Bundle inventories. It
+also checks the packaged native library metadata, Public Suffix List and Unicode tables, along
+with license IDs and byte equality of each packaged and generated inventory. The checker
+rebuilds every Go license entry from the pinned linked sources and compares its license IDs and
+full notice hash with the packaged entry. The reviewed notice records pin the exact text hashes and license IDs for the Go standard library, Public Suffix
+List, Unicode-bearing components, and Bionic. Tests cover upstream file credits and reject
+missing components, wrong versions, disallowed licenses, and damaged notices even when both
+JSON copies match.
+
+The Compose tests check the Open source software row and subtitle in Settings, open Syncthing's
+detail, and check the source link and Back in both themes. On a successful run the Emulator workflow uploads `license-screenshots-api*` artifacts with
+`open-source-software-settings-{light,dark}.png`, `open-source-software-{light,dark}.png`, and
+`syncthing-license-{light,dark}.png`.
 
 ### Gradle dependency cache
 

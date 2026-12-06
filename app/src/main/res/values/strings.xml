@@ -372,4 +372,9 @@
     <string name="password_banner_action">Fix</string>
     <!-- Banner on the Files screen and text of a folder offer, instead of offer_banner, when the other device would store this phone's copy encrypted: it treats the phone as untrusted. The app can only show plain files, so the user can only ignore the offer. %1$s is a device name, %2$s a folder name. -->
     <string name="offer_banner_untrusted_phone">%1$s offers %2$s encrypted only, which this app cannot show. Share it from there with this phone as a trusted device.</string>
+    <string name="open_source_software">Open source software</string>
+    <string name="open_source_software_hint">Components Avoska uses and their licenses</string>
+    <string name="license_summary">%1$s · %2$s</string>
+    <string name="mozilla_public_license">Mozilla Public License 2.0</string>
+    <string name="license_source">View source</string>
 </resources>

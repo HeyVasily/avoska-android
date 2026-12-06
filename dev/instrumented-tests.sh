@@ -91,6 +91,11 @@ adb shell am instrument -w -e pageSize "$expected" -e gojniRange "$range" -e not
   "$RUNNER" | tr -d '\r' | tee "$OUT/instrument.txt"
 printf 'instrumented tests: %ds\n' "$(( $(date +%s) - start ))"
 grep -qE '^OK \([1-9][0-9]* tests?\)$' "$OUT/instrument.txt" || fail "instrumented tests failed (see above)"
+for screenshot in open-source-software-settings-light open-source-software-settings-dark \
+  open-source-software-light open-source-software-dark syncthing-license-light syncthing-license-dark; do
+  adb exec-out run-as "$PKG" cat "files/$screenshot.png" > "$OUT/$screenshot.png" ||
+    fail "could not collect $screenshot.png"
+done
 
 # check_crashes <when>: fails on an app crash in the crash log, then clears it for the next step.
 check_crashes() {
