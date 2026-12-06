@@ -52,6 +52,26 @@ class OracleTest(unittest.TestCase):
         s["library"]["staging"] = []
         self.assertEqual([], oracle.check(s))
 
+    def test_a_published_copy_renamed_on_the_peer_must_move(self):
+        found = {i for i, _ in oracle.check(load("case-rename-published-lost.json"))}
+        self.assertEqual({"complete", "selection"}, found)
+        s = load("case-rename-published-lost.json")
+        s["session_ended"] = True
+        s["probe"]["engine"]["running"] = False
+        s["library"]["files"].pop("Clip 002.mkv")
+        s["catalogue"]["folders"]["resilience"] = [r for r in s["catalogue"]["folders"]["resilience"] if r["name"] != "Clip 002.mkv"]
+        self.assertEqual({"complete", "selection"}, {i for i, _ in oracle.check(s)}, "after the session too")
+
+    def test_a_file_renamed_before_its_first_copy_may_be_absent(self):
+        self.assertEqual([], oracle.check(load("case-rename-unpublished-absent.json")))
+        s = load("case-rename-unpublished-absent.json")
+        s["library"]["files"]["Café 009.txt"] = dict(s["model"]["files"]["Café 009.txt"])
+        del s["library"]["files"]["Café 009.txt"]["mtime"]
+        s["catalogue"]["folders"]["resilience"].append({"name": "Café 009.txt", "size": 1500, "modTime": "t", "version": "v", "blocksHash": "b"})
+        self.assertEqual(["selection"], [i for i, _ in oracle.check(s)], "present only while the app keeps it")
+        s["selection"]["folders"]["resilience"]["Café 009.txt"] = True
+        self.assertEqual([], oracle.check(s))
+
     def test_check_command_exits_nonzero_on_a_broken_fixture(self):
         run = os.path.join(os.path.dirname(HERE), "run.py")
         good = subprocess.run([sys.executable, run, "--check", os.path.join(FIXTURES, "good.json")], capture_output=True, timeout=60)

@@ -4,6 +4,7 @@
 #
 # Usage: bash dev/resilience.sh [--seed N] [--rounds R]
 #   --seed N    the scenario's seed (default: a random one, printed first); a failure prints it
+#               with the replay command, which names the API (E2E_API) of the failed run
 #   --rounds R  rounds per run (default 3)
 # Env: ANDROID_HOME, ANDROID_NDK_HOME (as for dev/build-app.sh).
 #   E2E_CONNECTED=1 uses a connected x86_64 emulator (select with ANDROID_SERIAL); otherwise the
@@ -33,7 +34,7 @@ for tool in "$DEVICE_TOOL" python3 go; do
   command -v "$tool" >/dev/null || { printf '%s is required\n' "$tool" >&2; exit 1; }
 done
 if [ "$DEVICE_TOOL" = adb ]; then
-  adb get-state >/dev/null || { printf 'connect an emulator and select it with ANDROID_SERIAL\n' >&2; exit 1; }
+  timeout 30 adb get-state >/dev/null || { printf 'connect an emulator and select it with ANDROID_SERIAL\n' >&2; exit 1; }
   HOST_IP="${E2E_HOST_IP:-10.0.2.2}"
 else
   # The broker's adb server runs in another network namespace: the peer listens on this host's address.

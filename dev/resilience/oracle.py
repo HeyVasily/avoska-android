@@ -1,14 +1,18 @@
 """Invariants at a round's checkpoint, as pure functions over one snapshot (no device).
 
 A snapshot (JSON) holds:
-- `model`: the harness's peer folder: `files` {path: {size, sha256}}, `deleted` [paths],
-  `history` {path: [sha256 of every content installed there]}, `intent` {path: selected|deselected};
-- `peer_index`: {path: size} of the peer's indexed files (REST `/rest/db/browse`);
+- `model`: the harness's peer folder: `files` {path: {size, sha256, mtime}}, `deleted` [paths],
+  `history` {path: [sha256 of every content installed there]}, and `expected` {path: true, false
+  or null}: the selection the app must hold, kept by the harness apart from the app's own
+  (scenario.Model); a path missing there is not selected;
+- `peer_index`: {path: {size, mtime}} of the peer's indexed files (REST `/rest/db/browse`); the
+  mtime, unique per content, binds the index to the content the harness wrote;
 - `library`: `files` {path: {size, sha256}} under files/library/<folder>/, `staging` [files under
   files/library/.avoska-parts-*], `other` [anything else that is not a directory];
 - `catalogue` and `selection`: the app's JSON files (null when absent or unreadable), and
   `app_files`: the names directly in files/, for leftover `.tmp` files;
-- `probe`: the state probe's snapshot; `active_jobs`: the app's executing JobScheduler jobs;
+- `probe`: the state probe's snapshot; `active_jobs`: the app's JobScheduler jobs that run or
+  wait to run (`active: …` or `pending: …`);
 - `crashes`: crash-buffer lines of the app since the run began;
 - `session_ended`: true for the check after the app left the screen and Syncthing stopped.
 
@@ -28,10 +32,10 @@ INVARIANTS = {
     "peer-index": "the peer has indexed exactly the folder the harness wrote",
     "copies": "every file on the phone is the peer's indexed version, or, while the session runs, one whole version of a file deleted on the peer",
     "complete": "every selected, indexed file is on the phone",
-    "selection": "only selected files are on the phone, and explicit selections hold",
-    "catalogue": "catalogue rows and files match one to one",
+    "selection": "the app's selection and its copies are the expected selection",
+    "catalogue": "catalogue rows are loadable and match the files one to one",
     "staging": "staging is empty, but for parts of files deleted on the peer while the session runs",
-    "idle": "nothing is stuck: transfer idle, no failure, no hold, nothing to fetch, no app job running",
+    "idle": "nothing is stuck: transfer idle, no failure, no hold, nothing to fetch, no app job running or pending",
     "crash": "the app did not crash",
 }
 
@@ -49,13 +53,14 @@ def check(s):
     deleted = set(model["deleted"])
     history = model["history"]
 
-    # The peer's index is the harness's folder: names and sizes.
+    # The peer's index is the harness's folder: names, sizes and mtimes.
     index = s["peer_index"]
     for path, entry in sorted(live.items()):
-        if path not in index:
+        got = index.get(path)
+        if got is None:
             v.append(("peer-index", f"the peer has not indexed {path!r}"))
-        elif index[path] != entry["size"]:
-            v.append(("peer-index", f"the peer indexed {path!r} with {index[path]} bytes, not {entry['size']}"))
+        elif (got.get("size"), got.get("mtime")) != (entry["size"], entry["mtime"]):
+            v.append(("peer-index", f"the peer indexed {path!r} with {got}, not size {entry['size']} and mtime {entry['mtime']}"))
     for path in sorted(set(index) - set(live)):
         v.append(("peer-index", f"the peer indexed {path!r}, which the harness did not write"))
 
@@ -72,13 +77,30 @@ def check(s):
         if name in app_files:
             v.append(("selection" if name.startswith("selection") else "catalogue", f"{name} is left in files/"))
 
-    # Copies on the phone.
+    # The expected selection against the app's selection and its copies.
     library = s["library"]["files"]
+    expected = model.get("expected", {})
+    for path in sorted(live):
+        want = expected.get(path, False)
+        kept = is_kept(rules, path)
+        present = path in library
+        if want is True:
+            if not kept:
+                v.append(("selection", f"{path!r} is selected, but the app does not keep it"))
+            if not present:
+                v.append(("complete", f"{path!r} is selected and indexed but not on the phone"))
+        elif want is False:
+            if kept:
+                v.append(("selection", f"{path!r} is not selected, but the app keeps it"))
+            elif present:
+                v.append(("selection", f"{path!r} is on the phone but not selected"))
+        elif present and not kept:
+            v.append(("selection", f"{path!r} is on the phone, but the app does not keep it"))
+
+    # Copies on the phone.
     for path, copy in sorted(library.items()):
         if path in live:
-            if not is_kept(rules, path):
-                v.append(("selection", f"{path!r} is on the phone but not selected"))
-            elif copy["sha256"] != live[path]["sha256"]:
+            if copy["sha256"] != live[path]["sha256"]:
                 version = "an older version" if copy["sha256"] in history.get(path, []) else "bytes the peer never had at that path"
                 v.append(("copies", f"{path!r} on the phone is {version}, not the indexed one"))
         elif path in deleted:
@@ -91,29 +113,41 @@ def check(s):
             v.append(("copies", f"{path!r} is on the phone but was never indexed at that path"))
     for path in s["library"].get("other", []):
         v.append(("copies", f"{path!r} under files/library is neither a file nor a directory"))
-    for path in sorted(live):
-        if is_kept(rules, path) and path not in library:
-            v.append(("complete", f"{path!r} is selected and indexed but not on the phone"))
-    for path, action in sorted(model.get("intent", {}).items()):
-        if path in live and is_kept(rules, path) != (action == "selected"):
-            v.append(("selection", f"{path!r} was explicitly {action}, but the app has it {'kept' if is_kept(rules, path) else 'not kept'}"))
 
-    # The catalogue.
+    # The catalogue: rows Catalogue.load accepts, one per copy, in this run's folder only.
     catalogue = s.get("catalogue")
-    if not isinstance(catalogue, dict) or catalogue.get("version") != 1:
-        if library:
-            v.append(("catalogue", f"catalogue.json is not a version 1 catalogue: {str(catalogue)[:200]}"))
-        rows = []
+    rows = []
+    if catalogue is None and not library:
+        pass
+    elif not isinstance(catalogue, dict) or catalogue.get("version") != 1 or not isinstance(catalogue.get("folders"), dict):
+        v.append(("catalogue", f"catalogue.json is not a version 1 catalogue: {str(catalogue)[:200]}"))
     else:
-        rows = catalogue.get("folders", {}).get(FOLDER_ID, [])
+        for folder, folder_rows in sorted(catalogue["folders"].items()):
+            if not isinstance(folder_rows, list):
+                v.append(("catalogue", f"the rows of folder {folder!r} are not a list"))
+            elif folder != FOLDER_ID:
+                v.append(("catalogue", f"{len(folder_rows)} rows for folder {folder!r}, which this run never shared"))
+            else:
+                rows = folder_rows
     by_name = {}
     for row in rows:
-        if row.get("name") in by_name:
-            v.append(("catalogue", f"two catalogue rows for {row.get('name')!r}"))
-        by_name[row.get("name")] = row
+        if not isinstance(row, dict):
+            v.append(("catalogue", f"a catalogue row is not an object: {str(row)[:100]}"))
+            continue
+        name = row.get("name")
+        missing = [k for k in ("name", "modTime", "version", "blocksHash")
+                   if not isinstance(row.get(k), (str, int, float)) or isinstance(row.get(k), bool)]
+        size = row.get("size")
+        if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+            missing.append("size")
+        if missing:
+            v.append(("catalogue", f"the row of {name!r} cannot be loaded: no valid {', '.join(missing)}"))
+        if name in by_name:
+            v.append(("catalogue", f"two catalogue rows for {name!r}"))
+        by_name[name] = row
         if "from" in row:
-            v.append(("catalogue", f"the row of {row.get('name')!r} is a pending local move from {row['from']!r}"))
-    for name in sorted(set(by_name) - set(library)):
+            v.append(("catalogue", f"the row of {name!r} is a pending local move from {row['from']!r}"))
+    for name in sorted(set(by_name) - set(library), key=str):
         v.append(("catalogue", f"a catalogue row for {name!r}, which is not on the phone"))
     for name in sorted(set(library) - set(by_name)):
         v.append(("catalogue", f"{name!r} is on the phone without a catalogue row"))
@@ -143,7 +177,7 @@ def check(s):
     if auto != 0:
         v.append(("idle", f"the last folder read leaves {auto} files for the next update"))
     for job in s.get("active_jobs", []):
-        v.append(("idle", f"an app job is still running: {job}"))
+        v.append(("idle", f"an app job runs or waits to run: {job}"))
 
     for line in s.get("crashes", []):
         v.append(("crash", line))

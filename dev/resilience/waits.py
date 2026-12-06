@@ -2,7 +2,9 @@
 
 An observer answers one question about the system: True when the condition holds, False when it
 does not, None when it could not observe (unknown). A wait asks once a second until the observer
-holds or the scaled timeout has passed; unknown is retried like False. This is the only module
+holds or the scaled timeout has passed; unknown is retried like False. While a wait runs, every
+subprocess call is cut to the wait's remaining time, and an answer that comes after the deadline
+counts as a timeout. This is the only module
 that sleeps, and every subprocess call of the suite goes through `run` with a timeout
 (docs/verification.md, "Resilience suite"). Every wait appends a line to waits.jsonl in the format
 of the end-to-end test.
@@ -14,6 +16,7 @@ import subprocess
 import time
 
 DEFAULT_TIMEOUT = 60
+_deadlines = []  # the deadlines (monotonic) of the waits that run now
 
 
 class Timeout(Exception):
@@ -33,20 +36,26 @@ class Waits:
         start = time.monotonic()
         deadline = start + limit * self.scale
         polls = unknown = 0
-        while True:
-            polls += 1
-            answer = observer()
-            detail = ""
-            if isinstance(answer, tuple):
-                answer, detail = answer
-            now = time.monotonic()
-            if answer is True:
-                break
-            if answer is None:
-                unknown += 1
-            if now >= deadline:
-                break
-            time.sleep(min(1.0, max(0.0, deadline - now)))
+        _deadlines.append(deadline)
+        try:
+            while True:
+                polls += 1
+                answer = observer()
+                detail = ""
+                if isinstance(answer, tuple):
+                    answer, detail = answer
+                now = time.monotonic()
+                if now > deadline:
+                    if answer is True:
+                        answer, detail = False, f"held only after the deadline: {detail}"
+                    break
+                if answer is True:
+                    break
+                if answer is None:
+                    unknown += 1
+                time.sleep(min(1.0, max(0.0, deadline - now)))
+        finally:
+            _deadlines.pop()
         ok = answer is True
         with open(self.log_path, "a", encoding="utf-8") as f:
             f.write(json.dumps({
@@ -68,6 +77,8 @@ class Waits:
 def run(args, timeout=DEFAULT_TIMEOUT, stdin=None, binary=False):
     """Runs a command with a wall-clock timeout. Returns (returncode, stdout); a timeout or a
     missing program gives returncode None, which observers read as unknown."""
+    if _deadlines:
+        timeout = min(timeout, max(1.0, min(_deadlines) - time.monotonic()))
     try:
         p = subprocess.run(args, input=stdin, capture_output=True, timeout=timeout, check=False)
     except (subprocess.TimeoutExpired, OSError):

@@ -56,6 +56,7 @@ class Run:
         self.t0 = time.monotonic()
         self.disrupted = 0
         self.wifi_off = False
+        self.api = None
 
     # ------------------------------------------------------------------ output
     def log(self, text):
@@ -69,7 +70,10 @@ class Run:
             f.write(json.dumps(event, ensure_ascii=False) + "\n")
 
     def replay(self):
-        return f"dev/resilience.sh --seed {self.seed} --rounds {self.args.rounds}"
+        """The seed reproduces the plan and every file's bytes; which file a step aimed at "the
+        file being downloaded" hits depends on the staging the phone shows, as the trace records."""
+        api = f"E2E_API={self.api} " if self.api else ""
+        return f"{api}bash dev/resilience.sh --seed {self.seed} --rounds {self.args.rounds}"
 
     def wait(self, limit, what, observer, kind="STUCK"):
         try:
@@ -81,6 +85,9 @@ class Run:
     def scan(self):
         if not self.peer.scan(FOLDER):
             raise Failure("HARNESS", None, "the peer's scan failed")
+
+    def expected_index(self):
+        return {p: {"size": e["size"], "mtime": e["mtime"]} for p, e in self.model.files.items()}
 
     def setup_peer(self):
         self.peer.start()
@@ -94,8 +101,7 @@ class Run:
             "id": FOLDER, "label": scenario.FOLDER_LABEL, "path": self.peer.folder, "type": "sendreceive",
             "fsWatcherEnabled": False, "rescanIntervalS": 0,
         })
-        self.wait(60, "the peer indexed the initial folder", lambda: self.peer.index(FOLDER) == {
-            p: e["size"] for p, e in self.model.files.items()}, "HARNESS")
+        self.wait(60, "the peer indexed the initial folder", lambda: self.peer.index(FOLDER) == self.expected_index(), "HARNESS")
         self.log(f"peer: device {self.peer.device_id}, {self.peer.address}, {len(self.model.files)} files")
 
     # ------------------------------------------------------------------ device
@@ -112,8 +118,9 @@ class Run:
         self.setting("global", "stay_on_while_plugged_in", "7")
         shell("input keyevent KEYCODE_WAKEUP")
         shell("wm dismiss-keyguard")
-        self.log(f"device: {(shell('getprop ro.build.fingerprint') or '').strip()}, "
-                 f"PAGE_SIZE {(shell('getconf PAGE_SIZE') or '').strip()}")
+        self.api = (shell("getprop ro.build.version.sdk") or "").strip() or None
+        self.log(f"device: {(shell('getprop ro.build.fingerprint') or '').strip()}, API {self.api}, "
+                 f"PAGE_SIZE {(shell('getconf PAGE_SIZE') or '').strip()}; replay: {self.replay()}")
         adb("uninstall", PKG)
         rc, out = adb("install", "-t", self.args.apk, timeout=300)
         if rc != 0:
@@ -197,9 +204,16 @@ class Run:
     # ------------------------------------------------------------------ waits on state
     def phone_has_index(self):
         """Waits until the phone has the peer's index up to the peer's current sequence."""
-        self.wait(60, "the peer's folder is idle", lambda: (self.peer.status(FOLDER) or {}).get("state") == "idle", "HARNESS")
-        status = self.peer.status(FOLDER)
-        sequence = status["sequence"]
+        seen = {}
+
+        def idle():
+            status = self.peer.status(FOLDER)
+            if not isinstance(status, dict):
+                return None, "no answer"
+            seen["sequence"] = status.get("sequence")
+            return status.get("state") == "idle" and isinstance(seen["sequence"], int), str(status)[:200]
+        self.wait(60, "the peer's folder is idle", idle, "HARNESS")
+        sequence = seen["sequence"]
 
         def known():
             s, detail = device.phone_json(f"/rest/db/status?folder={FOLDER}")
@@ -210,10 +224,13 @@ class Run:
         self.wait(180, f"the phone has the peer's index up to sequence {sequence}", known)
 
     def active_paths(self):
-        parts = device.staged_parts()
-        if parts is None:
-            return []
-        return [p for p in self.model.live() if device.part_name(FOLDER, p) in parts]
+        seen = {}
+
+        def read():
+            seen["parts"] = device.staged_parts()
+            return (None if seen["parts"] is None else True), ""
+        self.wait(30, "the phone's staging can be read", read, "HARNESS")
+        return [p for p in self.model.live() if device.part_name(FOLDER, p) in seen["parts"]]
 
     # ------------------------------------------------------------------ steps
     def step(self, step):
@@ -242,10 +259,11 @@ class Run:
             record["size"] = step["size"]
         elif op == "rename":
             new = self.model.new_path(step, path)
+            published = self.published(path)
             self.peer.rename(path, new)
-            self.model.rename(path, new)
+            self.model.rename(path, new, published)
             self.scan()
-            record["to"] = new
+            record.update(to=new, published=published)
         elif op == "delete":
             self.peer.delete(path)
             self.model.delete(path)
@@ -267,22 +285,47 @@ class Run:
         self.trace(**record)
 
     def select(self, path, keep):
-        ok, detail = self.command("select" if keep else "deselect", folder=FOLDER, path=path)
-        if ok:
-            (self.model.select if keep else self.model.deselect)(path)
-        return ok if ok else detail
+        method = "select" if keep else "deselect"
+        ok, detail = self.command(method, folder=FOLDER, path=path)
+        if not ok:
+            raise Failure("INVARIANT", "selection", f"the app refused to {method} {path!r}: {detail}")
+        (self.model.select if keep else self.model.deselect)(path)
+        return True
+
+    def published(self, path):
+        """Whether the phone has its copy of `path` now."""
+        seen = {}
+
+        def read():
+            seen["v"] = device.published(FOLDER, path)
+            return (None if seen["v"] is None else True), ""
+        self.wait(30, f"the phone's copy of {path!r} can be read", read, "HARNESS")
+        return seen["v"]
+
+    def app_pid(self):
+        """The app's process IDs, once they can be read ("" when it has none)."""
+        seen = {}
+
+        def read():
+            seen["v"] = device.pid()
+            return (None if seen["v"] is None else True), ""
+        self.wait(20, "the app's process can be read", read, "HARNESS")
+        return seen["v"]
 
     def kill(self):
-        before = device.pid()
-        boot = self.probe.last["boot"] if self.probe.last else None
-        if not before:
+        if not self.app_pid():
             self.open_app()
-            return {"pid": None}
+        before = self.app_pid()
+        if not before:
+            raise Failure("STUCK", None, "the app has no process after it was opened")
+        boot = self.probe.last["boot"] if self.probe.last else None
+        # The new connection must start after the kill: Syncthing reports whole seconds.
         self.disrupted = int(time.time()) + 1
+        self.wait(3, "the clock reaches the next second", lambda: time.time() >= self.disrupted, "HARNESS")
         shell(f"run-as {PKG} kill -9 {before}")
         def gone():
             now = device.pid()
-            return (None if now is None else before not in now.split()), f"pids {now!r}"
+            return (None if now is None else not set(before.split()) & set(now.split())), f"pids {now!r}"
         self.wait(20, f"process {before} is gone", gone, "HARNESS")
         self.open_app()
         self.wait(30, "the new process's engine sees the app visible",
@@ -352,7 +395,7 @@ class Run:
         files = device.inventory(FOLDER)
         catalogue, read1 = device.read_json("files/catalogue.json")
         selection, read2 = device.read_json("files/selection.json")
-        jobs = device.active_jobs()
+        jobs = device.app_jobs()
         after = device.shell(f"content read --uri '{device.PROBE}/state'")
         index = self.peer.index(FOLDER)
         if None in (before, files, jobs, index) or not (read1 and read2):
@@ -365,8 +408,8 @@ class Run:
             return None
         m = self.model
         return {
-            "model": {"files": {p: {"size": e["size"], "sha256": e["sha256"]} for p, e in m.files.items()},
-                      "deleted": sorted(m.deleted), "history": m.history, "intent": m.intent},
+            "model": {"files": {p: {"size": e["size"], "sha256": e["sha256"], "mtime": e["mtime"]} for p, e in m.files.items()},
+                      "deleted": sorted(m.deleted), "history": m.history, "expected": m.expected},
             "peer_index": index,
             "library": {k: files[k] for k in ("files", "staging", "other")},
             "app_files": files["app_files"],
@@ -375,23 +418,27 @@ class Run:
         }
 
     def checkpoint(self, ended=False):
+        """Waits until the phone is quiet (the idle invariant: transfer idle, no hold, nothing to
+        fetch, no app job running or pending) on a consistent snapshot, then checks every invariant
+        on that one snapshot. A violation fails at once: a later update must not erase it."""
         state = {}
 
-        def holds():
+        def quiet():
             snap = self.snapshot(ended)
             if snap is None:
                 return None, "could not collect a consistent snapshot"
             state["snap"], state["violations"] = snap, oracle.check(snap)
-            return not state["violations"], "; ".join(f"{i}: {m}" for i, m in state["violations"])[:600]
+            busy = [m for i, m in state["violations"] if i == "idle"]
+            return not busy, "; ".join(busy)[:600]
         when = "after the session" if ended else "during the session"
-        ok, _ = self.w.until(90, f"round {self.round}: every invariant holds {when}", holds)
+        ok, last = self.w.until(90, f"round {self.round}: the phone is quiet {when}", quiet)
         if "snap" in state:
             name = f"checkpoint-round{self.round}{'-ended' if ended else ''}.json"
             with open(os.path.join(self.out, name), "w", encoding="utf-8") as f:
                 json.dump(state["snap"], f, indent=1, ensure_ascii=False)
-        if not ok:
-            if "violations" not in state:
-                raise Failure("HARNESS", None, "could not collect a consistent snapshot of the phone")
+        if "violations" not in state:
+            raise Failure("HARNESS", None, f"could not collect a consistent snapshot of the phone: {last}")
+        if state["violations"]:
             first = state["violations"][0][0]
             raise Failure("INVARIANT", first, "\n".join(f"  {i}: {m}" for i, m in state["violations"]))
 
@@ -411,7 +458,7 @@ class Run:
                   lambda: self.peer.connected_since(self.phone_id, self.disrupted))
 
     def play(self):
-        self.log(f"resilience: seed {self.seed}, {self.args.rounds} rounds; replay: {self.replay()}")
+        self.log(f"resilience: seed {self.seed}, {self.args.rounds} rounds")
         with open(os.path.join(self.out, "scenario.json"), "w", encoding="utf-8") as f:
             json.dump(self.scenario, f, indent=1, ensure_ascii=False)
         self.setup_peer()
@@ -436,7 +483,7 @@ class Run:
             self.log(f"ROUND {i} ok in {done - t:.0f} s (kick-off and burst {t_burst - t:.0f} s, heal and converge "
                      f"{t_converge - t_burst:.0f} s with {syncs} Syncs, checkpoint {t_check - t_converge:.0f} s, "
                      f"session end, checkpoint and reopen {done - t_check:.0f} s); "
-                     f"{len(self.model.files)} files, {sum(1 for v in self.model.intent.values() if v == 'selected')} selected")
+                     f"{len(self.model.files)} files, {len(self.model.selected())} selected")
         return timings
 
 
@@ -456,7 +503,7 @@ def save_diagnostics(out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--seed", type=int)
-    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--rounds", type=int, default=3, help="rounds per run, at least 1")
     parser.add_argument("--apk")
     parser.add_argument("--peer")
     parser.add_argument("--out", default=".build/resilience")
@@ -471,6 +518,8 @@ def main():
             print(f"INVARIANT {invariant}: {message}")
         print("every invariant holds" if not violations else f"{len(violations)} violations")
         return 1 if violations else 0
+    if args.rounds < 1:
+        parser.error("--rounds must be at least 1")
     if not (args.apk and args.peer):
         parser.error("--apk and --peer are required for a run")
     if args.seed is None:
