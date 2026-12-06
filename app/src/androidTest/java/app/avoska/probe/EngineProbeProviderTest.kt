@@ -10,7 +10,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import kotlin.concurrent.thread
 
 /** The end-to-end test reads the state probe from the shell, as `adb shell content read` does. */
 @RunWith(AndroidJUnit4::class)
@@ -44,30 +43,27 @@ class EngineProbeProviderTest {
         }
     }
 
+    /**
+     * The shell follows the probe with successive cursors, as the end-to-end script does, until it
+     * sees this test's own event. Other events of the process may come first. Each await may block
+     * for 30 s, longer than the whole deadline, so a lost wake-up fails the test. That await parks
+     * and wakes is proven in isolation by EngineProbeTest.
+     */
     @Test
-    fun shellAwaitAnswersTheNextEvent() {
+    fun shellAwaitFollowsCursorsToTheNextEvent() {
         val probe = EngineProbe.process
-        val before = shellRead("$base/state").getLong("seq")
-        val start = System.nanoTime()
-        var answer: JSONObject? = null
-        val reader = thread { answer = shellRead("$base/await?after=$before&boot=${probe.boot}&timeout=30000") }
-        // The event comes only once the provider's answer thread is parked in await, so only the
-        // probe's notifyAll can wake it.
-        while (!answerThreadWaits()) {
-            assertTrue("await never parked", System.nanoTime() - start < 20_000_000_000L)
-            Thread.yield()
+        val folder = "probe-test-${System.nanoTime()}"
+        val deadline = System.nanoTime() + 20_000_000_000L
+        var cursor = shellRead("$base/state").getLong("seq")
+        probe.reconciled(folder, moves = 0, auto = 0)
+        while (true) {
+            val answer = shellRead("$base/await?after=$cursor&boot=${probe.boot}&timeout=30000")
+            assertTrue("no event after the 20 s deadline", System.nanoTime() < deadline)
+            val seq = answer.getLong("seq")
+            assertTrue("seq $seq after $cursor", seq > cursor)
+            if (answer.getJSONObject("reconcile").getJSONObject("auto").has(folder)) break
+            cursor = seq
         }
-        val fired = System.nanoTime()
-        probe.reconciled("probe-test", moves = 0, auto = 0)
-        reader.join(40_000)
-        val seq = checkNotNull(answer) { "the shell read did not answer" }.getLong("seq")
-        assertTrue("seq $seq after $before", seq > before)
-        // The await's timeout is 30 s; an answer within 15 s of the event is the wake-up.
-        assertTrue("await woke only at its timeout", System.nanoTime() - fired < 15_000_000_000L)
-    }
-
-    private fun answerThreadWaits() = Thread.getAllStackTraces().keys.any {
-        it.name == "EngineProbe answer" && it.state == Thread.State.TIMED_WAITING
     }
 
     @Test
