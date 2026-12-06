@@ -23,6 +23,8 @@ Tools (actionlint, zizmor, gitleaks, OSV-Scanner, yq, bundletool) are official r
 
 The app build compiles the Syncthing bridge from `engine/` (`dev/build-bridge.sh`), so it also needs Go and NDK 30.0.16248370 in `ANDROID_NDK_HOME`. GitHub runners ship an older NDK; in CI `dev/install-ndk.sh` installs the expected one with `sdkmanager`.
 
+For pull requests that change `app/`, `engine/`, `gradle/` or the Gradle build files, the `android` job keeps the debug APK from a successful build as the `avoska-debug-apk` artifact for 7 days. Downloading the artifact requires signing in to GitHub.
+
 ### Open source software
 
 Every app build generates `assets/open-source-licenses.json` for its variant. The generator reads
