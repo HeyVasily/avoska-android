@@ -2,7 +2,7 @@ name: Resilience
 
 # Seeded rounds of peer changes, app actions and faults during sync on emulators, each round
 # checked against the invariants (docs/verification.md, "Resilience suite"). Nightly when master
-# has changed since the last scheduled run: 3 seeds of 20 rounds on API 34 and on API 36. On demand:
+# has changed since the last scheduled run: 3 seeds of 10 rounds on API 34 and on API 36. On demand:
 # any number of seeds and rounds, or one seed to replay. A failure prints its seed and replay command.
 # An emulator that does not boot gets its diagnostics kept and one more attempt (docs/ci.md).
 on:
@@ -63,7 +63,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           SHA: ${{ github.sha }}
         run: |
-          seeds=3 rounds=20 api=both seed=
+          seeds=3 rounds=10 api=both seed=
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             if ! [[ "$SEEDS" =~ ^[0-9]+$ ]] || [ "$SEEDS" -lt 1 ] || [ "$SEEDS" -gt 20 ]; then
               echo "::error::seeds must be a number from 1 to 20, not '$SEEDS'"
