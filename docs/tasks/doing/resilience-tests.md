@@ -32,7 +32,7 @@ A failing run prints its seed and replays from it.
 - Invariants after each round, during the browsing session and again after it ends: peer index, copies, complete, selection, catalogue, staging, idle, crash.
 - Debug engine commands (`EngineCommandProvider`, DUMP-checked) for select, deselect, sync, stop, resume, the sync network setting, add device and accept folder; a JVM test, an instrumented test, and `dev/check-debug-probe.sh` keeps them out of release.
 - Host tests in `dev/check.sh` and CI: determinism by seed, a golden step list, scenarios on the model, the suite's synchronisation rules, and a failing fixture per invariant.
-- Workflow `Resilience`: nightly when `master` has changed (3 seeds of 20 rounds on API 34 and on API 36), on demand with seeds, rounds, API and a replay seed; artifacts with the seed, trace, waits, logcat and peer log. Described in [ci.md](../../ci.md#resilience).
+- Workflow `Resilience`: nightly when `master` has changed (3 seeds of 10 rounds on API 34 and on API 36), on demand with seeds, rounds, API and a replay seed; artifacts with the seed, trace, waits, logcat and peer log. Described in [ci.md](../../ci.md#resilience).
 - A rename before the first copy is published is a known limitation in [decisions.md](../../decisions.md).
 
 ## Next
@@ -45,3 +45,4 @@ Small steps, each green on a Resilience dispatch before merge:
 6. Shrinking a failing seed to a minimal trace, kept in a corpus that is replayed every night.
 7. An issue opened or commented per failure signature from a failed nightly run.
 8. An API 37 lane once the SDK has the image: a long sync and the local network permission flow.
+9. Raise the nightly rounds from 10 once nightly job times are measured, keeping each job within 60 minutes.
