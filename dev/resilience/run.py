@@ -1,0 +1,470 @@
+"""Resilience run: one seed on one emulator. Started by dev/resilience.sh, which builds the app and
+the peer; see docs/verification.md, "Resilience suite".
+
+  python3 dev/resilience/run.py --seed N --rounds R --apk APK --peer PEER_BINARY --out DIR
+  python3 dev/resilience/run.py --check SNAPSHOT.json   (the invariants on a saved snapshot)
+
+A run pairs the debug app with a host peer, then plays R rounds: a burst of seeded steps while a
+transfer is in flight, heal, converge with Sync, and a checkpoint of every invariant (oracle.py).
+A failure prints the seed, the round, the invariant and the replay command.
+"""
+
+import argparse
+import json
+import os
+import random
+import sys
+import time
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import device  # noqa: E402
+import oracle  # noqa: E402
+import scenario  # noqa: E402
+import waits  # noqa: E402
+from device import PKG, adb, shell  # noqa: E402
+from peer import Peer  # noqa: E402
+
+FOLDER = scenario.FOLDER_ID
+CONVERGE_SYNCS = 8
+
+
+class Failure(Exception):
+    """A red run: `kind` is INVARIANT, STUCK or HARNESS."""
+
+    def __init__(self, kind, invariant, message):
+        super().__init__(message)
+        self.kind = kind
+        self.invariant = invariant
+
+
+class Run:
+    def __init__(self, args):
+        self.args = args
+        self.out = args.out
+        self.seed = args.seed
+        self.scenario = scenario.generate(self.seed, args.rounds)
+        self.model = scenario.Model(self.seed)
+        self.w = waits.Waits(os.path.join(self.out, "waits.jsonl"))
+        self.probe = device.Probe()
+        self.logcat = device.Logcat(os.path.join(self.out, "logcat-stream.txt"))
+        self.peer = Peer(args.peer, os.path.join(self.out, "peer-run"), args.bind_ip, args.host_ip,
+                         os.path.join(self.out, "peer.log"))
+        self.phone_id = None
+        self.round = 0
+        self.t0 = time.monotonic()
+        self.disrupted = 0
+        self.wifi_off = False
+
+    # ------------------------------------------------------------------ output
+    def log(self, text):
+        print(text, flush=True)
+        with open(os.path.join(self.out, "result.txt"), "a", encoding="utf-8") as f:
+            f.write(text + "\n")
+
+    def trace(self, **event):
+        event = {"t": round(time.monotonic() - self.t0, 3), "round": self.round, **event}
+        with open(os.path.join(self.out, "trace.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(event, ensure_ascii=False) + "\n")
+
+    def replay(self):
+        return f"dev/resilience.sh --seed {self.seed} --rounds {self.args.rounds}"
+
+    def wait(self, limit, what, observer, kind="STUCK"):
+        try:
+            return self.w.wait(limit, what, observer)
+        except waits.Timeout as e:
+            raise Failure(kind, None, str(e)) from None
+
+    # ------------------------------------------------------------------ peer
+    def scan(self):
+        if not self.peer.scan(FOLDER):
+            raise Failure("HARNESS", None, "the peer's scan failed")
+
+    def setup_peer(self):
+        self.peer.start()
+        self.wait(60, "the peer's REST API", lambda: self.peer.up(), "HARNESS")
+        self.peer.device_id = self.peer.rest("GET", "/rest/system/status")["myID"]
+        self.peer.rest("PATCH", f"/rest/config/devices/{self.peer.device_id}", {"name": "Resilience computer"})
+        for f in self.scenario["initial"]:
+            path = self.model.new_path(f)
+            self.peer.write(path, *self.model.install(path, f["content"], f["size"]))
+        self.peer.rest("PUT", f"/rest/config/folders/{FOLDER}", {
+            "id": FOLDER, "label": scenario.FOLDER_LABEL, "path": self.peer.folder, "type": "sendreceive",
+            "fsWatcherEnabled": False, "rescanIntervalS": 0,
+        })
+        self.wait(60, "the peer indexed the initial folder", lambda: self.peer.index(FOLDER) == {
+            p: e["size"] for p, e in self.model.files.items()}, "HARNESS")
+        self.log(f"peer: device {self.peer.device_id}, {self.peer.address}, {len(self.model.files)} files")
+
+    # ------------------------------------------------------------------ device
+    def setting(self, namespace, key, value):
+        shell(f"settings put {namespace} {key} {value}")
+        got = (shell(f"settings get {namespace} {key}") or "").strip()
+        if got != value:
+            raise Failure("HARNESS", None, f"device setting {namespace} {key} reads {got!r} after setting {value!r}")
+
+    def setup_device(self):
+        self.wait(600, "the emulator has booted", lambda: (shell("getprop sys.boot_completed") or "").strip() == "1", "HARNESS")
+        for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
+            self.setting("global", key, "0")
+        self.setting("global", "stay_on_while_plugged_in", "7")
+        shell("input keyevent KEYCODE_WAKEUP")
+        shell("wm dismiss-keyguard")
+        self.log(f"device: {(shell('getprop ro.build.fingerprint') or '').strip()}, "
+                 f"PAGE_SIZE {(shell('getconf PAGE_SIZE') or '').strip()}")
+        adb("uninstall", PKG)
+        rc, out = adb("install", "-t", self.args.apk, timeout=300)
+        if rc != 0:
+            raise Failure("HARNESS", None, f"the debug APK did not install: {out.strip()[-300:]}")
+        shell(f"pm grant {PKG} android.permission.POST_NOTIFICATIONS")
+        self.logcat.start()
+        self.logcat.mark(self.w, "stream started")
+        self.open_app()
+
+        def started():
+            line = self.logcat.engine_line(r"Syncthing started: device [A-Z0-9-]+,")
+            if line:
+                self.phone_id = line.split("Syncthing started: device ", 1)[1].split(",", 1)[0]
+            return bool(line)
+        self.wait(90, "Syncthing started in the app (logcat)", started)
+        self.log(f"phone: device {self.phone_id}")
+
+    def open_app(self):
+        shell(f"am start -W -n {PKG}/.MainActivity", timeout=60)
+        self.wait(30, "Avoska has focus", device.app_on_top)
+
+    def command(self, method, **extras):
+        """Runs an engine command once it answers; returns its (ok, detail)."""
+        answer = {}
+
+        def observe():
+            ok, detail = device.command(method, **extras)
+            answer["v"] = (ok, detail)
+            return (None if ok is None else True), detail
+        self.wait(30, f"the engine answers {method}", observe, "HARNESS")
+        return answer["v"]
+
+    def pair(self):
+        p = self.peer
+        p.rest("PUT", f"/rest/config/devices/{self.phone_id}", {"deviceID": self.phone_id, "name": "Resilience phone", "addresses": ["dynamic"]})
+        p.rest("PATCH", f"/rest/config/folders/{FOLDER}", {"devices": [{"deviceID": p.device_id}, {"deviceID": self.phone_id}]})
+        ok, detail = self.command("addDevice", device=p.device_id)
+        if not ok:
+            raise Failure("HARNESS", None, f"addDevice: {detail}")
+        self.wait(30, "the phone's config has the peer",
+                  lambda: device.phone_rest("GET", f"/rest/config/devices/{p.device_id}")[0])
+        if device.phone_rest("PATCH", f"/rest/config/devices/{p.device_id}", json.dumps({"addresses": [p.address]}))[0] is not True:
+            raise Failure("HARNESS", None, "could not set the peer's address on the phone")
+        self.wait(90, "the peer is connected to the phone", lambda: p.connected_since(self.phone_id, 0))
+
+        def accepted():
+            ok, detail = device.command("acceptFolder", folder=FOLDER, device=p.device_id)
+            return ok, detail
+        self.wait(60, "the folder offer is accepted", accepted)
+
+        def folder_ready():
+            cfg, detail = device.phone_json(f"/rest/config/folders/{FOLDER}")
+            ignores, _ = device.phone_json(f"/rest/db/ignores?folder={FOLDER}")
+            if cfg is None or ignores is None:
+                return None, detail
+            return cfg.get("type") == "receiveonly" and cfg.get("paused") is False and ignores.get("ignore") == ["*"], str(cfg)[:200]
+        self.wait(60, "the phone's folder is receive-only, ignores * and runs", folder_ready)
+        self.log("paired: folder accepted, receive-only, ignores *")
+
+    # ------------------------------------------------------------------ waits on state
+    def phone_has_index(self):
+        """Waits until the phone has the peer's index up to the peer's current sequence."""
+        self.wait(60, "the peer's folder is idle", lambda: (self.peer.status(FOLDER) or {}).get("state") == "idle", "HARNESS")
+        status = self.peer.status(FOLDER)
+        sequence = status["sequence"]
+
+        def known():
+            s, detail = device.phone_json(f"/rest/db/status?folder={FOLDER}")
+            if s is None:
+                return None, detail
+            got = s.get("remoteSequence", {}).get(self.peer.device_id, -1)
+            return got >= sequence, f"phone has sequence {got} of {sequence}"
+        self.wait(180, f"the phone has the peer's index up to sequence {sequence}", known)
+
+    def active_paths(self):
+        parts = device.staged_parts()
+        if parts is None:
+            return []
+        return [p for p in self.model.live() if device.part_name(FOLDER, p) in parts]
+
+    # ------------------------------------------------------------------ steps
+    def step(self, step):
+        op = step["op"]
+        record = {"op": op}
+        if op in ("modify", "rename", "delete", "deselect", "select", "reselect"):
+            active = self.active_paths() if step.get("target") == "active" else []
+            path = self.model.resolve(step, active)
+            record["path"] = path
+            if step.get("target") == "active":
+                record["active"] = active
+            if path is None:
+                record["skipped"] = "no candidate"
+                self.trace(**record)
+                return
+        if op == "create":
+            path = self.model.new_path(step)
+            self.peer.write(path, *self.model.install(path, step["content"], step["size"]))
+            self.scan()
+            record.update(path=path, size=step["size"])
+            if step.get("select"):
+                record["select"] = self.select(path, True)
+        elif op == "modify":
+            self.peer.write(path, *self.model.install(path, step["content"], step["size"]))
+            self.scan()
+            record["size"] = step["size"]
+        elif op == "rename":
+            new = self.model.new_path(step, path)
+            self.peer.rename(path, new)
+            self.model.rename(path, new)
+            self.scan()
+            record["to"] = new
+        elif op == "delete":
+            self.peer.delete(path)
+            self.model.delete(path)
+            self.scan()
+        elif op in ("select", "reselect"):
+            record["ok"] = self.select(path, True)
+        elif op == "deselect":
+            record["ok"] = self.select(path, False)
+        elif op in ("sync", "stop", "resume"):
+            record["ok"], record["detail"] = self.command(op)
+        elif op == "kill":
+            record.update(self.kill())
+        elif op == "wifi_off":
+            shell("svc wifi disable")
+            self.wait(20, "Wi-Fi is off", lambda: device.wifi_on() is False, "HARNESS")
+            self.wifi_off = True
+        elif op == "wifi_on":
+            self.wifi_on()
+        self.trace(**record)
+
+    def select(self, path, keep):
+        ok, detail = self.command("select" if keep else "deselect", folder=FOLDER, path=path)
+        if ok:
+            (self.model.select if keep else self.model.deselect)(path)
+        return ok if ok else detail
+
+    def kill(self):
+        before = device.pid()
+        boot = self.probe.last["boot"] if self.probe.last else None
+        if not before:
+            self.open_app()
+            return {"pid": None}
+        self.disrupted = int(time.time()) + 1
+        shell(f"run-as {PKG} kill -9 {before}")
+        def gone():
+            now = device.pid()
+            return (None if now is None else before not in now.split()), f"pids {now!r}"
+        self.wait(20, f"process {before} is gone", gone, "HARNESS")
+        self.open_app()
+        self.wait(30, "the new process's engine sees the app visible",
+                  self.probe.holds(lambda d: d["boot"] != boot and d["session"]["visible"]))
+        return {"pid": before}
+
+    def wifi_on(self):
+        self.disrupted = int(time.time()) + 1
+        shell("svc wifi enable")
+        self.wait(20, "Wi-Fi is on", lambda: device.wifi_on() is True, "HARNESS")
+        self.wifi_off = False
+
+    # ------------------------------------------------------------------ round
+    def kickoff(self, steps):
+        for step in steps[:-1]:
+            self.step(step)
+        self.phone_has_index()
+        self.sync_accepted()
+        self.wait(120, "a download is in flight (transfer RUNNING, a part with bytes)", self.in_flight)
+        self.trace(op="gate", active=self.active_paths())
+
+    def sync_accepted(self):
+        def observe():
+            ok, detail = device.command("sync")
+            return ok, detail
+        self.wait(60, "Sync starts", observe)
+        self.trace(op="sync", ok=True)
+
+    def in_flight(self):
+        snapshot = self.probe.read()
+        if snapshot is None:
+            return None, "no probe"
+        parts = device.staged_parts()
+        return snapshot["transfer"]["phase"] == "RUNNING" and bool(parts), f"{snapshot['transfer']}, parts {parts}"
+
+    def heal(self):
+        if self.wifi_off:
+            self.wifi_on()
+        if device.app_on_top()[0] is not True:
+            self.open_app()
+        if self.disrupted:
+            self.wait(120, "the peer has a new connection to the phone",
+                      lambda: self.peer.connected_since(self.phone_id, self.disrupted))
+        self.trace(op="heal")
+
+    def converge(self):
+        self.phone_has_index()
+        for attempt in range(1, CONVERGE_SYNCS + 1):
+            last = self.wait(600, "the transfer has ended or paused",
+                             self.probe.holds(lambda d: d["transfer"]["phase"] in ("IDLE", "PAUSED")))
+            if self.probe.last["transfer"]["phase"] == "PAUSED":
+                self.command("stop")
+                self.wait(60, "the paused transfer is stopped", self.probe.holds(lambda d: d["transfer"]["phase"] == "IDLE"))
+            boot, ends = self.probe.last["boot"], self.probe.last["job"]["ends"]
+            self.sync_accepted()
+            self.wait(600, "the converging Sync job ends",
+                      self.probe.holds(lambda d: d["boot"] != boot or d["job"]["ends"] > ends))
+            result = self.probe.last["job"]["result"]
+            self.trace(op="converge", attempt=attempt, result=result, last=last[:200])
+            if self.probe.last["boot"] == boot and result == "Finished(files=0)":
+                return attempt
+        raise Failure("STUCK", "idle", f"{CONVERGE_SYNCS} Syncs did not converge; the last ended with {result}")
+
+    def snapshot(self):
+        before = device.shell(f"content read --uri '{device.PROBE}/state'")
+        files = device.inventory(FOLDER)
+        catalogue, read1 = device.read_json("files/catalogue.json")
+        selection, read2 = device.read_json("files/selection.json")
+        jobs = device.active_jobs()
+        after = device.shell(f"content read --uri '{device.PROBE}/state'")
+        index = self.peer.index(FOLDER)
+        if None in (before, files, jobs, index) or not (read1 and read2):
+            return None
+        try:
+            probe_before, probe = json.loads(before), json.loads(after)
+        except (TypeError, ValueError):
+            return None
+        if (probe_before["boot"], probe_before["seq"]) != (probe["boot"], probe["seq"]):
+            return None
+        m = self.model
+        return {
+            "model": {"files": {p: {"size": e["size"], "sha256": e["sha256"]} for p, e in m.files.items()},
+                      "deleted": sorted(m.deleted), "history": m.history, "intent": m.intent},
+            "peer_index": index,
+            "library": {k: files[k] for k in ("files", "staging", "other")},
+            "app_files": files["app_files"],
+            "catalogue": catalogue, "selection": selection,
+            "probe": probe, "active_jobs": jobs, "crashes": self.logcat.crashes(),
+        }
+
+    def checkpoint(self):
+        state = {}
+
+        def holds():
+            snap = self.snapshot()
+            if snap is None:
+                return None, "could not collect a consistent snapshot"
+            state["snap"], state["violations"] = snap, oracle.check(snap)
+            return not state["violations"], "; ".join(f"{i}: {m}" for i, m in state["violations"])[:600]
+        ok, _ = self.w.until(90, f"round {self.round}: every invariant holds", holds)
+        if "snap" in state:
+            with open(os.path.join(self.out, f"checkpoint-round{self.round}.json"), "w", encoding="utf-8") as f:
+                json.dump(state["snap"], f, indent=1, ensure_ascii=False)
+        if not ok:
+            if "violations" not in state:
+                raise Failure("HARNESS", None, "could not collect a consistent snapshot of the phone")
+            first = state["violations"][0][0]
+            raise Failure("INVARIANT", first, "\n".join(f"  {i}: {m}" for i, m in state["violations"]))
+
+    def play(self):
+        self.log(f"resilience: seed {self.seed}, {self.args.rounds} rounds; replay: {self.replay()}")
+        with open(os.path.join(self.out, "scenario.json"), "w", encoding="utf-8") as f:
+            json.dump(self.scenario, f, indent=1, ensure_ascii=False)
+        self.setup_peer()
+        self.setup_device()
+        self.pair()
+        timings = []
+        for i, rnd in enumerate(self.scenario["plan"], 1):
+            self.round = i
+            t = time.monotonic()
+            self.kickoff(rnd["kickoff"])
+            for step in rnd["burst"]:
+                self.step(step)
+            t_burst = time.monotonic()
+            self.heal()
+            syncs = self.converge()
+            t_converge = time.monotonic()
+            self.checkpoint()
+            done = time.monotonic()
+            timings.append(round(done - t, 1))
+            self.log(f"ROUND {i} ok in {done - t:.0f} s (kick-off and burst {t_burst - t:.0f} s, heal and converge "
+                     f"{t_converge - t_burst:.0f} s with {syncs} Syncs, checkpoint {done - t_converge:.0f} s); "
+                     f"{len(self.model.files)} files, {sum(1 for v in self.model.intent.values() if v == 'selected')} selected")
+        return timings
+
+
+def save_diagnostics(out):
+    for name, args in (("logcat.txt", ["logcat", "-d"]), ("jobscheduler.txt", ["shell", "dumpsys", "jobscheduler", PKG]),
+                       ("activities.txt", ["shell", "dumpsys", "activity", "activities"])):
+        rc, text = adb(*args, timeout=60)
+        if rc == 0:
+            with open(os.path.join(out, name), "w", encoding="utf-8") as f:
+                f.write(text)
+    rc, png = adb("exec-out", "screencap", "-p", timeout=60, binary=True)
+    if rc == 0:
+        with open(os.path.join(out, "final.png"), "wb") as f:
+            f.write(png)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--apk")
+    parser.add_argument("--peer")
+    parser.add_argument("--out", default=".build/resilience")
+    parser.add_argument("--host-ip", default="10.0.2.2")
+    parser.add_argument("--bind-ip", default="127.0.0.1")
+    parser.add_argument("--check", metavar="SNAPSHOT", help="check the invariants on a saved snapshot")
+    args = parser.parse_args()
+    if args.check:
+        with open(args.check, encoding="utf-8") as f:
+            violations = oracle.check(json.load(f))
+        for invariant, message in violations:
+            print(f"INVARIANT {invariant}: {message}")
+        print("every invariant holds" if not violations else f"{len(violations)} violations")
+        return 1 if violations else 0
+    if not (args.apk and args.peer):
+        parser.error("--apk and --peer are required for a run")
+    if args.seed is None:
+        args.seed = random.SystemRandom().randrange(1, 10**9)
+    os.makedirs(args.out, exist_ok=True)
+    run = Run(args)
+    verdict = {"seed": args.seed, "rounds": args.rounds, "replay": run.replay()}
+    code = 0
+    try:
+        verdict["round_seconds"] = run.play()
+        run.logcat.mark(run.w, "crash check")
+        crashes = run.logcat.crashes()
+        if crashes:
+            raise Failure("INVARIANT", "crash", "\n".join(crashes))
+        verdict["result"] = "pass"
+        run.log(f"RESILIENCE PASSED: seed {args.seed}, {args.rounds} rounds")
+    except Exception as e:  # noqa: BLE001 - every error is a red run with the seed and replay
+        if not isinstance(e, Failure):
+            import traceback
+            e = Failure("HARNESS", None, traceback.format_exc())
+        code = 1
+        verdict.update(result="fail", kind=e.kind, invariant=e.invariant, round=run.round, message=str(e))
+        run.log(f"RESILIENCE FAILED: seed {args.seed}, round {run.round}, {e.kind}"
+                f"{' ' + e.invariant + ' (' + oracle.INVARIANTS.get(e.invariant, '') + ')' if e.invariant else ''}\n{e}\n"
+                f"replay: {run.replay()}")
+    finally:
+        run.trace(op="end", result=verdict.get("result", "error"))
+        save_diagnostics(args.out)
+        run.logcat.stop()
+        run.peer.stop()
+        with open(os.path.join(args.out, "verdict.json"), "w", encoding="utf-8") as f:
+            json.dump(verdict, f, indent=1)
+        with open(os.path.join(args.out, "waits-summary.txt"), "w", encoding="utf-8") as f:
+            f.write(waits.summary(os.path.join(args.out, "waits.jsonl")))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
