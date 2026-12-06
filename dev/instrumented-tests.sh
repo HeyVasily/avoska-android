@@ -209,11 +209,13 @@ restarted_from() {
 output_has_local() { grep -qF -- "$2" <<<"$1"; }
 process_gone() { [ "$(app_pid)" != "$1" ]; }
 # rerun_after_kill <old pid> <what>: JobScheduler keeps the Sync job after its process died and
-# runs it again in a new process. It may hold a ready job back for a while; the script then asks
-# it to run the job now.
+# runs it again in a new process. It may hold the job back for a while after it notices the
+# death; once the job is no longer active, the script asks it to run the job now.
+job_settled() { restarted_from "$1" || ! job_active; }
 rerun_after_kill() {
   local state
   wait_until 30 "$2: process $1 ends" process_gone "$1" || return 1
+  wait_until 30 "$2: JobScheduler notices the end of process $1" job_settled "$1" || return 1
   if ! restarted_from "$1"; then
     state="$(job_state)"
     case "$state" in
