@@ -45,6 +45,9 @@ class BackgroundSyncTest {
             check(scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS)
         }
         compose.waitUntil(30_000) { transfers.state.value.phase == TransferPhase.RUNNING }
+        // The job's transfer has started checking for devices before the app leaves the screen.
+        val checks = transfers.checks.value
+        compose.waitUntil(30_000) { transfers.checks.value >= checks + 2 }
         ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand("input keyevent KEYCODE_HOME")).close()
         // In the background: the activity has stopped, and the transfer still runs.
         waitUntil("the activity stops", 30_000) { compose.activityRule.scenario.state == Lifecycle.State.CREATED }

@@ -32,6 +32,8 @@ for f in "$APK" "$TEST_APK"; do
 done
 rm -rf "$OUT"
 mkdir -p "$OUT"
+# The script's own output also goes to the results, next to the logs it explains.
+exec > >(tee "$OUT/output.txt") 2>&1
 status=0
 fail() { printf '::error::%s\n' "$*"; status=1; }
 die() { fail "$*"; exit 1; }
@@ -344,11 +346,14 @@ condition() {
     fail "$name: the Sync job did not keep running"
   fi
 }
-# A system stop of the Sync job for restricted battery use: STOP_REASON_BACKGROUND_RESTRICTION
-# or STOP_REASON_APP_STANDBY (android.app.job.JobParameters).
+# restriction_stop_in <pid>: the system stopped the Sync job in this process with a reason that
+# restricted battery use gives (android.app.job.JobParameters): STOP_REASON_BACKGROUND_RESTRICTION
+# (11), STOP_REASON_APP_STANDBY (12) or STOP_REASON_USER (13, the user's battery setting; API 36
+# reports this one). The process outlives the stop, so it is not a force-stop.
 restriction_stop_in() {
-  output_has_local "$(app_log "$1")" "$JOB_STOPPED_LINE 11" ||
-    output_has_local "$(app_log "$1")" "$JOB_STOPPED_LINE 12"
+  local log
+  log="$(app_log "$1")"
+  grep -qE "$JOB_STOPPED_LINE 1[123]\$" <<<"$log" && [ "$(app_pid)" = "$1" ]
 }
 
 if plain="$(background_sync)"; then
@@ -388,9 +393,10 @@ if plain="$(background_sync)"; then
   fi
   adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || fail "could not grant notifications again"
   # Restricted battery use: the system stops the live job for the restriction, and the app says
-  # so in its notification.
+  # so in its notification. This process started without the notification permission, so its
+  # running notification is not checked here.
   pid="$(app_pid)"
-  if ! wait_until 30 "the Sync job shows its running notification" job_healthy "$pid"; then
+  if ! { [ -n "$pid" ] && job_active && job_running_in "$pid"; }; then
     fail "restricted battery use: the Sync job was not running before (job $(job_state || true))"
   elif restriction_stop_in "$pid"; then
     fail "restricted battery use: process $pid logged a restriction stop before the restriction"
@@ -405,10 +411,12 @@ if plain="$(background_sync)"; then
   else
     fail "restricted battery use: no restriction stop reported (job $(job_state || true))"
   fi
+  adb shell dumpsys jobscheduler >"$OUT/jobscheduler-background.txt" 2>&1 || true
   adb shell cmd appops set "$PKG" RUN_ANY_IN_BACKGROUND allow >/dev/null || true
   adb shell am set-standby-bucket "$PKG" active >/dev/null || true
   adb shell dumpsys battery reset >/dev/null || true
 else
+  adb shell dumpsys jobscheduler >"$OUT/jobscheduler-background.txt" 2>&1 || true
   fail "the Sync job did not run again after a process kill"
 fi
 adb shell cmd jobscheduler cancel -u 0 "$PKG" "$SYNC_JOB" >/dev/null 2>&1 || true
