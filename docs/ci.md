@@ -43,7 +43,7 @@ and notices before updating these records. `dev/check.sh` runs the generation th
 generated inventories.
 
 The Compose tests open the list from Settings, open Syncthing's detail, and check the source link
-and Back in both themes. The Emulator workflow's instrumented artifacts include
+and Back in both themes. On a successful run the Emulator workflow uploads `license-screenshots-api*` artifacts with
 `open-source-licenses-{light,dark}.png` and `syncthing-license-{light,dark}.png`.
 
 ### Gradle dependency cache
