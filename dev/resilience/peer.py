@@ -73,9 +73,11 @@ def http_request(address, method, path, headers, body, timeout):
     answer = http.client.HTTPResponse(_Received(b"".join(received)), method=method)
     try:
         answer.begin()
-        return answer.status, answer.read()
+        status, data = answer.status, answer.read()
     except http.client.HTTPException as e:
         raise OSError(f"a malformed HTTP answer: {e}") from None
+    left()  # a whole answer, read and parsed within the deadline
+    return status, data
 
 
 class Peer:

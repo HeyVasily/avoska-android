@@ -5,6 +5,7 @@ import socket
 import sys
 import threading
 import time
+import types
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -70,6 +71,23 @@ class HttpRequestTest(unittest.TestCase):
         finally:
             server.close()
         self.assertLess(time.monotonic() - start, 3)
+
+    def test_an_answer_parsed_after_the_deadline_is_a_timeout(self):
+        server = Server([b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"], 0.01)
+        clock, makefile = peer.time, peer._Received.makefile
+        late = {"by": 0.0}
+
+        def slow_makefile(received, *args, **kwargs):
+            late["by"] = 10.0  # parsing starts after the deadline
+            return makefile(received, *args, **kwargs)
+        peer.time = types.SimpleNamespace(monotonic=lambda: clock.monotonic() + late["by"])
+        peer._Received.makefile = slow_makefile
+        try:
+            with self.assertRaises(TimeoutError):
+                peer.http_request(server.address, "GET", "/x", {}, None, 5)
+        finally:
+            peer.time, peer._Received.makefile = clock, makefile
+            server.close()
 
     def test_rest_answers_none_for_a_slow_stream(self):
         server = Server([b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n"] + [b"x"] * 1000, 0.1)
