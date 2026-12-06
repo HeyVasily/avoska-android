@@ -25,10 +25,16 @@ ready_16kb() {
 
   # sys.boot_completed can precede delivery of BOOT_COMPLETED to user 0.
   timeout 120 adb logcat -b main -b system -s ActivityManager:I \
-    -e 'Finished processing BOOT_COMPLETED for u0$' -m 1 || return 1
-  timeout 60 adb shell am wait-for-broadcast-idle || return 1
+    -e 'Finished processing BOOT_COMPLETED for u0$' -m 1 || {
+    printf '::error::Could not confirm delivery of BOOT_COMPLETED to user 0\n' >&2
+    return 1
+  }
+  timeout 60 adb shell am wait-for-broadcast-idle || {
+    printf '::error::Could not confirm that the broadcast queues are idle\n' >&2
+    return 1
+  }
 
-  local deadline=$((SECONDS + 120)) stable_since=$SECONDS previous= kills available
+  local deadline=$((SECONDS + 120)) stable_since=$SECONDS previous='' kills='' available=''
   while [ "$SECONDS" -lt "$deadline" ]; do
     kills="$(timeout 10 adb logcat -d -b main -b system -s lowmemorykiller lmkd |
       awk '/: Kill / { last = $0 } END { print last }')" || return 1
