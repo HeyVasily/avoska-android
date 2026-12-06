@@ -57,6 +57,7 @@ class Run:
         self.disrupted = 0
         self.wifi_off = False
         self.api = None
+        self.moving = set()  # new names of published copies whose move the app has not shown yet
 
     # ------------------------------------------------------------------ output
     def log(self, text):
@@ -246,6 +247,12 @@ class Run:
                 record["skipped"] = "no candidate"
                 self.trace(**record)
                 return
+            if op in ("select", "reselect", "deselect") and path in self.moving and not self.moved(path):
+                # The app lists a renamed copy under its new name once it has moved the copy and its
+                # selection; until then the user cannot act on that name.
+                record["skipped"] = "the app has not moved the copy to this name yet"
+                self.trace(**record)
+                return
         if op == "create":
             path = self.model.new_path(step)
             self.peer.write(path, *self.model.install(path, step["content"], step["size"]))
@@ -262,6 +269,9 @@ class Run:
             published = self.published(path)
             self.peer.rename(path, new)
             self.model.rename(path, new, published)
+            self.moving.discard(path)
+            if published:
+                self.moving.add(new)
             self.scan()
             record.update(to=new, published=published)
         elif op == "delete":
@@ -300,6 +310,24 @@ class Run:
             seen["v"] = device.published(FOLDER, path)
             return (None if seen["v"] is None else True), ""
         self.wait(30, f"the phone's copy of {path!r} can be read", read, "HARNESS")
+        return seen["v"]
+
+    def moved(self, path):
+        """Whether the app has moved a renamed copy to `path`: the copy is there and the app's
+        selection keeps it."""
+        seen = {}
+
+        def read():
+            copy = device.published(FOLDER, path)
+            selection, read_ok = device.read_json("files/selection.json")
+            if copy is None or not read_ok:
+                return None, "could not read the copy or selection.json"
+            rules = selection.get("folders", {}).get(FOLDER, {}) if isinstance(selection, dict) else {}
+            seen["v"] = bool(copy and scenario.is_kept(rules, path))
+            return True, ""
+        self.wait(30, f"the app's copy and selection of {path!r} can be read", read, "HARNESS")
+        if seen["v"]:
+            self.moving.discard(path)
         return seen["v"]
 
     def app_pid(self):

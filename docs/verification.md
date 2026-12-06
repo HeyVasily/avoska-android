@@ -166,7 +166,7 @@ A run is one seed: `--seed N` fixes the plan of every round and the bytes of eve
 1. **Kick-off:** the peer creates a large file, the app selects it and one other unselected file, and Sync starts. The burst begins once the probe shows the transfer `RUNNING` and staging holds a part with bytes.
 2. **Burst:** 6 to 9 seeded steps:
    - **peer changes:** modify, rename or move, delete and create, half of them aimed at the file being downloaded (its part name in staging);
-   - **app actions:** select, deselect, reselect, Sync, Stop and Resume; a refused select or deselect fails the run, a refused Sync or Resume is recorded;
+   - **app actions:** select, deselect, reselect, Sync, Stop and Resume; a refused select or deselect fails the run, a refused Sync or Resume is recorded; a select or deselect of a renamed copy's new name is skipped until the app has moved the copy and its selection there, since the app lists it only then;
    - **faults:** a process kill (`kill -9` of an observed process, in a new second, then the app is opened again), and Wi-Fi off, back on one to three steps later or at the heal.
 3. **Heal:** Wi-Fi on, the app in front, and the peer connected, by a connection set up after the last kill or reopen.
 4. **Converge:** once the phone has the peer's index up to its sequence (`remoteSequence` in the phone's `/rest/db/status`), Sync runs until a Sync job ends with `Finished(files=0)`; a paused transfer is stopped first.
