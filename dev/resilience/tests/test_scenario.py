@@ -61,6 +61,7 @@ class GeneratorTest(unittest.TestCase):
 
 class ModelTest(unittest.TestCase):
     def setUp(self):
+        self.carried_deselects = 0
         # Names, not bytes, matter here: a short stand-in for each content keeps the test fast.
         self.content_bytes = scenario.content_bytes
         scenario.content_bytes = lambda seed, content, size: f"{seed}:{content}:{size}".encode()
@@ -69,7 +70,9 @@ class ModelTest(unittest.TestCase):
         scenario.content_bytes = self.content_bytes
 
     def play(self, seed, active_first=False):
-        """Plays a scenario on the model alone; returns the resolved steps."""
+        """Plays a scenario on the model alone; returns the model and the resolved steps. A rename
+        sees a held copy for every other selected name, and a checkpoint finds the copy of every
+        other carried name."""
         s = scenario.generate(seed, 3)
         m = scenario.Model(seed)
         for f in s["initial"]:
@@ -80,6 +83,8 @@ class ModelTest(unittest.TestCase):
                 op = step["op"]
                 active = m.live()[:1] if active_first else []
                 path = m.resolve(step, active) if op in ("modify", "rename", "delete", "select", "reselect", "deselect") else None
+                if op == "deselect" and path in m.carry:
+                    self.carried_deselects += 1
                 if op == "create":
                     path = m.new_path(step)
                     self.assertNotIn(path, m.files)
@@ -95,16 +100,18 @@ class ModelTest(unittest.TestCase):
                     new = m.new_path(step, path)
                     self.assertNotIn(new, m.files)
                     self.assertNotIn(new, m.deleted, "a name is never reused")
-                    if seed % 3 == 0:
-                        m.observe(m.files[path]["sha256"])
-                    m.rename(path, new)
+                    m.rename(path, new, held=len(resolved) % 2 == 0)
                 elif op == "delete":
                     m.delete(path)
                 elif op in ("select", "reselect"):
                     m.select(path)
                 elif op == "deselect":
                     m.deselect(path)
+                if path is not None and op in ("select", "reselect", "deselect"):
+                    self.assertIn(path, m.files, "selections name live files")
+                    self.assertFalse(path.endswith("/") or path in ("", "Series"), "selections name files")
                 resolved.append((op, path))
+            m.settle({p for i, p in enumerate(sorted(m.carry)) if i % 2 == 0})
         return m, resolved
 
     def test_scenarios_play_on_the_model(self):
@@ -116,6 +123,23 @@ class ModelTest(unittest.TestCase):
                 self.assertEqual(entry["sha256"], m.history[path][-1])
             self.assertEqual(resolved, self.play(seed, active_first=seed % 2 == 0)[1])
 
+    def test_after_settle_every_name_is_selected_or_not(self):
+        for seed in range(40):
+            m, _ = self.play(seed)
+            self.assertEqual({}, m.carry)
+            self.assertTrue(all(v in (True, False) for v in m.expected_map().values()), f"seed {seed}")
+            self.assertTrue(m.selected <= set(m.files), f"seed {seed}: a selected name that is not live")
+
+    def test_a_deselect_can_aim_at_a_renamed_name(self):
+        for seed in range(40):
+            self.play(seed)
+        self.assertGreater(self.carried_deselects, 0, "the 40 seeds never deselect a name a rename carried")
+
+    def test_selections_name_live_files_and_no_name_is_reused(self):
+        # play() asserts both on every step of 40 seeds, with and without the file being downloaded.
+        for seed in range(40):
+            self.play(seed, active_first=True)
+
     def test_the_active_file_is_preferred(self):
         m = scenario.Model(1)
         for i, size in enumerate((10, 20, 30), 1):
@@ -125,53 +149,125 @@ class ModelTest(unittest.TestCase):
         self.assertEqual("f3", m.resolve(step, ["f3"]))
         self.assertEqual("f1", m.resolve(step, []), "without a download, a selected file")
 
-    def test_a_rename_carries_the_selection_of_a_published_content_only(self):
+    def model(self, *names):
         m = scenario.Model(1)
-        for i, name in enumerate(("a", "b", "c"), 1):
+        for i, name in enumerate(names, 1):
             m.install(name, i, 10)
-        m.select("a")
-        m.select("b")
-        m.observe(m.files["a"]["sha256"])
-        m.rename("a", "a2")
-        m.rename("b", "b2")
-        m.rename("c", "c2")
-        self.assertEqual({"a2": True, "b2": None, "c2": False}, m.expected_map())
+        return m
 
-    def test_a_chain_of_renames_keeps_a_published_contents_obligation(self):
-        m = scenario.Model(1)
-        m.install("A", 1, 10)
+    def test_a_rename_gives_due_open_or_nothing(self):
+        due, open_ = scenario.DUE, scenario.OPEN
+        cases = [
+            # (selected, carry of the old name, held) -> carry of the new name
+            ((False, due, False), due),
+            ((True, None, True), due),
+            ((True, None, False), open_),
+            ((False, open_, True), open_),
+            ((False, open_, False), open_),
+            ((False, None, True), None),
+            ((False, None, False), None),
+        ]
+        for (selected, carry, held), want in cases:
+            with self.subTest(selected=selected, carry=carry, held=held):
+                m = self.model("A")
+                if selected:
+                    m.select("A")
+                if carry:
+                    m.carry["A"] = carry
+                self.assertEqual(want, m.rename("A", "B", held))
+                self.assertEqual(want, m.carry.get("B"))
+                self.assertNotIn("A", m.selected)
+                self.assertNotIn("A", m.carry)
+                self.assertEqual({"B": {due: True, open_: None, None: False}[want]}, m.expected_map())
+
+    def test_a_chain_of_renames_stays_due_without_new_evidence(self):
+        m = self.model("A")
         m.select("A")
-        m.observe(m.files["A"]["sha256"])
-        m.rename("A", "B")
-        m.rename("B", "C")
+        m.rename("A", "B", held=True)
+        m.rename("B", "C", held=False)
         self.assertEqual({"C": True}, m.expected_map())
 
-    def test_a_newer_content_renamed_before_it_is_published_is_optional(self):
-        m = scenario.Model(1)
-        m.install("A", 1, 10)
-        m.select("A")
-        m.observe(m.files["A"]["sha256"])
+    def test_a_copy_of_an_older_content_is_not_held(self):
+        m = self.model("A")
+        old = m.files["A"]["sha256"]
+        self.assertTrue(m.holds("A", old))
         m.install("A", 2, 20)
-        m.rename("A", "B")
+        self.assertFalse(m.holds("A", old))
+        self.assertFalse(m.holds("A", ""), "no copy")
+        self.assertFalse(m.holds("B", old), "not a live name")
+        m.select("A")
+        m.rename("A", "B", m.holds("A", old))
         self.assertEqual({"B": None}, m.expected_map())
 
-    def test_a_newer_content_after_a_rename_is_optional(self):
-        m = scenario.Model(1)
-        m.install("A", 1, 10)
+    def test_a_modify_makes_a_due_name_open(self):
+        m = self.model("A")
         m.select("A")
-        m.observe(m.files["A"]["sha256"])
-        m.rename("A", "B")
+        m.rename("A", "B", held=True)
         m.install("B", 2, 20)
         self.assertEqual({"B": None}, m.expected_map())
 
-    def test_an_explicit_choice_wins_over_a_carried_one(self):
-        m = scenario.Model(1)
-        m.install("A", 1, 10)
+    def test_a_modify_keeps_a_settled_name_selected(self):
+        m = self.model("A")
         m.select("A")
-        m.observe(m.files["A"]["sha256"])
-        m.rename("A", "B")
+        m.rename("A", "B", held=True)
+        self.assertEqual({"B": True}, m.settle({"B"}))
+        m.install("B", 2, 20)
+        self.assertEqual({"B": True}, m.expected_map())
+
+    def test_an_explicit_select_survives_a_modify_of_a_carried_name(self):
+        m = self.model("A")
+        m.select("A")
+        m.rename("A", "B", held=True)
+        m.select("B")
+        m.install("B", 2, 20)
+        self.assertEqual(scenario.OPEN, m.carry["B"])
+        self.assertEqual({"B": True}, m.expected_map())
+
+    def test_a_deselect_drops_the_carry(self):
+        m = self.model("A")
+        m.select("A")
+        m.rename("A", "B", held=True)
         m.deselect("B")
+        self.assertEqual({}, m.carry)
         self.assertEqual({"B": False}, m.expected_map())
+
+    def test_deselect_reselect_rename_without_a_copy_is_open(self):
+        m = self.model("A")
+        m.select("A")
+        m.deselect("A")
+        m.select("A")
+        # The deselect removed the copy; the reselect has not fetched it yet.
+        m.rename("A", "B", m.holds("A", ""))
+        self.assertEqual({"B": None}, m.expected_map())
+
+    def test_settle_selects_due_names_and_open_names_with_a_copy(self):
+        m = self.model("A", "B", "C")
+        for name in ("A", "B", "C"):
+            m.select(name)
+        m.rename("A", "A2", held=True)
+        m.rename("B", "B2", held=False)
+        m.rename("C", "C2", held=False)
+        self.assertEqual({"A2": True, "B2": True, "C2": False}, m.settle({"A2", "B2"}))
+        self.assertEqual({}, m.carry)
+        self.assertEqual({"A2": True, "B2": True, "C2": False}, m.expected_map())
+
+    def test_settle_changes_no_name_outside_the_carry(self):
+        m = self.model("kept", "dropped", "other", "A")
+        m.select("kept")
+        m.select("A")
+        m.rename("A", "B", held=False)
+        before = {p: m.expected(p) for p in ("kept", "dropped", "other")}
+        self.assertEqual({"B": False}, m.settle({"other"}))
+        self.assertEqual(before, {p: m.expected(p) for p in ("kept", "dropped", "other")})
+        self.assertEqual({"kept"}, m.selected)
+
+    def test_a_deselected_name_renamed_again_stays_unselected(self):
+        m = self.model("A")
+        m.select("A")
+        m.rename("A", "B", held=True)
+        m.deselect("B")
+        m.rename("B", "C", held=False)
+        self.assertEqual({"C": False}, m.expected_map(), "the deselect holds through a chain")
 
     def test_kept_follows_the_nearest_rule(self):
         rules = {"Series": True, "Series/Clip 001.mkv": False}
@@ -181,7 +277,7 @@ class ModelTest(unittest.TestCase):
         self.assertTrue(scenario.is_kept({"": True}, "a/b"))
 
 
-GOLDEN_SEED_7 = ['sync', 'deselect', 'modify', 'modify', 'rename', 'create']
+GOLDEN_SEED_7 = ['modify', 'create', 'create', 'modify', 'kill', 'wifi_off', 'kill', 'wifi_on', 'resume', 'wifi_off']
 
 if __name__ == "__main__":
     unittest.main()

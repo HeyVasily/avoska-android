@@ -69,6 +69,42 @@ def staged_stem(path):
     return hashlib.sha256(f"{FOLDER_ID}\0{path}".encode()).hexdigest()
 
 
+def is_primitive(value):
+    """A JsonPrimitive, JsonNull included: not an object or an array."""
+    return not isinstance(value, (dict, list))
+
+
+def load_selection(selection):
+    """SelectionStore.load on a present selection.json: (this run's folder's rules, None), or
+    ({}, why) where the app falls back to the empty selection, or (rules, why) where it loads but
+    journals unfinished removals."""
+    def fail(why):
+        return {}, f"selection.json {why}: {str(selection)[:200]}"
+    if not isinstance(selection, dict):
+        return fail("is not a JSON object")
+    if as_int(selection.get("version")) != 3:
+        return fail("is not version 3")
+    folders = selection.get("folders", {})
+    if not isinstance(folders, dict) or not all(isinstance(r, dict) for r in folders.values()):
+        return fail("has folders that are not objects of rules")
+    lists = {}
+    for key in ("manual", "removing"):
+        value = selection.get(key, {})
+        if not isinstance(value, dict) or not all(isinstance(paths, list) and all(map(is_primitive, paths)) for paths in value.values()):
+            return fail(f"has a {key!r} that is not an object of lists of paths")
+        lists[key] = {folder: paths for folder, paths in value.items() if paths}
+    declined = selection.get("declined", {})
+    if not isinstance(declined, dict) or not all(isinstance(names, dict) and all(map(is_primitive, names.values()))
+                                                 for names in declined.values()):
+        return fail("has a 'declined' that is not an object of names and contents")
+    raw = folders.get(FOLDER_ID, {})
+    rules = {p: as_bool(k) for p, k in raw.items()}
+    rules = {p: k for p, k in rules.items() if k is not None}
+    if lists["removing"]:
+        return rules, f"selection.json has pending removals: {lists['removing']}"
+    return rules, None
+
+
 def check(s):
     v = []
     ended = bool(s.get("session_ended"))
@@ -90,18 +126,9 @@ def check(s):
 
     # selection.json as SelectionStore loads it; an absent file is the empty selection.
     app_files = s.get("app_files", [])
-    selection = s.get("selection")
-    rules = {}
-    if "selection.json" in app_files:
-        folders = selection.get("folders", {}) if isinstance(selection, dict) else None
-        if as_int(selection.get("version") if isinstance(selection, dict) else None) != 3 or not isinstance(folders, dict):
-            v.append(("selection", f"selection.json is not a version 3 selection: {str(selection)[:200]}"))
-        else:
-            raw = folders.get(FOLDER_ID, {})
-            rules = {p: as_bool(k) for p, k in raw.items()} if isinstance(raw, dict) else {}
-            rules = {p: k for p, k in rules.items() if k is not None}
-            if selection.get("removing"):
-                v.append(("selection", f"selection.json has pending removals: {selection['removing']}"))
+    rules, problem = load_selection(s.get("selection")) if "selection.json" in app_files else ({}, None)
+    if problem:
+        v.append(("selection", problem))
     for name in ("selection.json.tmp", "catalogue.json.tmp"):
         if name in app_files:
             v.append(("selection" if name.startswith("selection") else "catalogue", f"{name} is left in files/"))

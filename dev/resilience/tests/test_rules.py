@@ -51,6 +51,39 @@ class RulesTest(unittest.TestCase):
                 if isinstance(n, ast.List) and n.elts and isinstance(n.elts[0], ast.Constant) and n.elts[0].value == "adb":
                     self.fail(f"{name}:{n.lineno} calls adb directly")
 
+    def test_the_model_changes_only_in_steps_and_after_a_passed_checkpoint(self):
+        """run.py changes the expected selection in the steps (and the initial folder), and
+        settles it only in `checkpoint`, after the last way that checkpoint can fail."""
+        mutators = {"install", "delete", "rename", "select", "deselect", "settle"}
+        allowed = {"setup_peer": {"install"}, "step": mutators - {"settle"}, "select": {"select", "deselect"},
+                   "checkpoint": {"settle"}}
+        found = set()
+        for fn in ast.walk(tree("run.py")):
+            if not isinstance(fn, ast.FunctionDef):
+                continue
+            for n in ast.walk(fn):
+                f = n.func if isinstance(n, ast.Call) else None
+                if (isinstance(f, ast.Attribute) and isinstance(f.value, ast.Attribute) and f.value.attr == "model"
+                        and f.attr in mutators):
+                    self.assertIn(f.attr, allowed.get(fn.name, set()), f"run.py:{n.lineno} {fn.name} calls model.{f.attr}")
+                    found.add(f.attr)
+                    if f.attr == "settle":
+                        raises = [r.lineno for r in ast.walk(fn) if isinstance(r, ast.Raise)]
+                        self.assertGreater(n.lineno, max(raises), "settle comes after every failure of the checkpoint")
+            # The run's own attributes of the model's state are read, never assigned.
+            for n in ast.walk(fn):
+                if isinstance(n, (ast.Assign, ast.AugAssign)):
+                    for t in (n.targets if isinstance(n, ast.Assign) else [n.target]):
+                        for a in ast.walk(t):
+                            self.assertFalse(isinstance(a, ast.Attribute) and isinstance(a.value, ast.Attribute)
+                                             and a.value.attr == "model", f"run.py:{n.lineno} assigns to the model")
+        self.assertEqual(mutators, found)
+        run_tree = tree("run.py")
+        called = {id(n.func) for n in ast.walk(run_tree) if isinstance(n, ast.Call)}
+        for n in ast.walk(run_tree):
+            if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Attribute) and n.value.attr == "model" and n.attr in mutators:
+                self.assertIn(id(n), called, f"run.py:{n.lineno} passes model.{n.attr} around instead of calling it")
+
 
 if __name__ == "__main__":
     unittest.main()

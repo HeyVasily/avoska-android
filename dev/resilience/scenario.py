@@ -9,7 +9,7 @@ trace records the resolved value.
 import hashlib
 import random
 
-VERSION = 1
+VERSION = 2
 FOLDER_ID = "resilience"
 FOLDER_LABEL = "Resilience"
 
@@ -18,6 +18,8 @@ PEER_STEPS = {"modify": 10, "rename": 8, "delete": 5, "create": 5}
 APP_STEPS = {"select": 6, "deselect": 6, "reselect": 3, "sync": 6, "stop": 4, "resume": 4}
 FAULT_STEPS = {"kill": 3, "wifi_off": 3}
 TARGETS = {"active": 50, "selected": 25, "unselected": 15, "any": 10}
+
+DUE, OPEN = "due", "open"
 
 LARGE = (24_000_000, 48_000_000)
 SMALL = (1_000, 600_000)
@@ -133,15 +135,16 @@ class Model:
     `history` lists every content ever installed at a path, so a copy can be checked to be one
     whole version; `deleted` holds tombstoned paths.
 
-    The expected selection is kept apart from the app's own and follows content, not names:
-    - `explicit`: the user's last select or deselect of a name;
-    - `published`: the contents the phone was seen to hold (`observe`);
-    - `carried`: what a rename brought to a name: the expectation of the old name, True when that
-      content was published (the app moves the copy and its selection), None (either) when it was
-      not (docs/decisions.md, "Rename before the first copy"), False when the old name was not
-      selected. A newer content at that name turns True into None: the obligation belongs to the
-      published content.
-    `expected(path)` is True (the content's copy must be there), False (no copy, not kept) or None.
+    The expected selection is kept apart from the app's own and stores no evidence
+    (docs/verification.md, "Resilience suite"):
+    - `selected`: the names the app is known to keep: it acknowledged a select, or a passed
+      checkpoint showed the copy (`settle`);
+    - `carry`: names a rename produced in the current round: DUE when the app must move the copy
+      and its selection there, OPEN when either outcome is allowed (docs/decisions.md, "Rename
+      before the first copy"). `settle` resolves every carried name at the next passed checkpoint.
+    The one observation, whether the phone holds the old name's current content, is read just
+    before the rename and passed to `rename`; it is not stored.
+    `expected(path)` is True (the copy must be there), False (no copy, not kept) or None (either).
     """
 
     def __init__(self, seed):
@@ -149,11 +152,9 @@ class Model:
         self.files = {}
         self.history = {}
         self.deleted = set()
-        self.explicit = {}
-        self.carried = {}
-        self.published = set()
-        self.by_sha = {}
-        self.deselected = []
+        self.selected = set()
+        self.carry = {}
+        self.deselected = []  # for "reselect": names the user deselected, oldest first
 
     def content(self, content, size):
         data = content_bytes(self.seed, content, size)
@@ -164,23 +165,20 @@ class Model:
         data, digest = self.content(content, size)
         self.files[path] = {"content": content, "size": size, "sha256": digest, "mtime": content_mtime(content)}
         self.history.setdefault(path, []).append(digest)
-        self.by_sha[digest] = content
         self.deleted.discard(path)
-        if self.carried.get(path) is True:
-            # The obligation went with the published content, which the peer no longer indexes;
-            # the newer version is optional until the user chooses this name.
-            self.carried[path] = None
+        if self.carry.get(path) == DUE:
+            # A copy not moved yet can no longer match; a moved one stays and is updated.
+            self.carry[path] = OPEN
         return data, content_mtime(content)
 
-    def observe(self, sha256):
-        """The phone holds a whole copy with this digest: its content is published."""
-        if sha256 in self.by_sha:
-            self.published.add(self.by_sha[sha256])
+    def holds(self, path, sha256):
+        """Whether a phone copy with this digest is the current content of `path`."""
+        return path in self.files and sha256 == self.files[path]["sha256"]
 
     def expected(self, path):
-        if path in self.explicit:
-            return self.explicit[path]
-        return self.carried.get(path, False)
+        if path in self.selected or self.carry.get(path) == DUE:
+            return True
+        return None if self.carry.get(path) == OPEN else False
 
     def expected_map(self):
         return {p: self.expected(p) for p in sorted(self.files)}
@@ -188,36 +186,53 @@ class Model:
     def delete(self, path):
         self.files.pop(path)
         self.deleted.add(path)
-        self.explicit.pop(path, None)
-        self.carried.pop(path, None)
+        self.selected.discard(path)
+        self.carry.pop(path, None)
 
-    def rename(self, old, new):
-        was = self.expected(old)
+    def rename(self, old, new, held):
+        """The peer renames `old` to `new`; `held`: the phone has a copy of `old`'s current content."""
+        if self.carry.get(old) == DUE or (old in self.selected and held):
+            value = DUE
+        elif old in self.selected or self.carry.get(old) == OPEN:
+            value = OPEN
+        else:
+            value = None
         entry = self.files.pop(old)
         self.files[new] = entry
         self.history.setdefault(new, []).append(entry["sha256"])
         self.deleted.add(old)
         self.deleted.discard(new)
-        self.explicit.pop(old, None)
-        self.carried.pop(old, None)
-        if was is False:
-            self.carried[new] = False
-        else:
-            self.carried[new] = True if entry["content"] in self.published else None
+        self.selected.discard(old)
+        self.carry.pop(old, None)
+        if value:
+            self.carry[new] = value
         if old in self.deselected:
             self.deselected.remove(old)
+        return value
 
     def select(self, path):
-        self.explicit[path] = True
+        self.selected.add(path)
         if path in self.deselected:
             self.deselected.remove(path)
 
     def deselect(self, path):
-        self.explicit[path] = False
+        self.selected.discard(path)
+        self.carry.pop(path, None)
         if path not in self.deselected:
             self.deselected.append(path)
 
-    def selected(self):
+    def settle(self, present):
+        """After a passed checkpoint: each carried name is selected when its copy is on the phone
+        (`present`, the library's paths) and unselected otherwise. Returns {name: selected}."""
+        decided = {}
+        for path in sorted(self.carry):
+            decided[path] = path in present
+            if decided[path]:
+                self.selected.add(path)
+        self.carry.clear()
+        return decided
+
+    def selected_paths(self):
         return sorted(p for p in self.files if self.expected(p) is True)
 
     def live(self):
@@ -230,7 +245,7 @@ class Model:
             found = sorted(p for p in active if p in self.files)
             return found or self.candidates("selected")
         if target == "selected":
-            return self.selected() or self.live()
+            return self.selected_paths() or self.live()
         if target == "unselected":
             return [p for p in self.live() if self.expected(p) is not True] or self.live()
         return self.live()

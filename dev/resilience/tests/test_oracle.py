@@ -11,6 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
 import oracle  # noqa: E402
+import scenario  # noqa: E402
 
 FIXTURES = os.path.join(HERE, "fixtures")
 
@@ -82,7 +83,60 @@ class OracleTest(unittest.TestCase):
         s["selection"]["folders"]["resilience"]["Clip 001.mkv"] = "true"
         self.assertEqual([], oracle.check(s))
         s["selection"]["version"] = True
-        self.assertIn("selection.json is not a version 3 selection", " ".join(m for _, m in oracle.check(s)))
+        self.assertIn("selection.json is not version 3", " ".join(m for _, m in oracle.check(s)))
+
+    def test_selection_json_loads_as_the_app_loads_it(self):
+        rules = {"a": True, "b": False}
+        cases = [
+            # (selection.json, the rules SelectionStore.load gives, whether the oracle reports it)
+            ({"version": 3, "folders": {"resilience": rules}}, rules, False),
+            ({"version": "3", "folders": {"resilience": rules}}, rules, False),
+            ({"version": 3}, {}, False),
+            ({"version": 3, "folders": {"resilience": {"a": "true", "b": 1, "c": None, "d": [True]}}}, {"a": True}, False),
+            ({"version": 3, "folders": {"resilience": rules, "x": {}}, "manual": {"resilience": ["a", 1, None, True]}}, rules, False),
+            ({"version": 3, "folders": {"resilience": rules}, "removing": {"resilience": []}}, rules, False),
+            ({"version": 3, "folders": {"resilience": rules}, "removing": {"resilience": ["b"]}}, rules, True),
+            (None, {}, True),
+            ([], {}, True),
+            ({"folders": {"resilience": rules}}, {}, True),
+            ({"version": 2, "folders": {"resilience": rules}}, {}, True),
+            ({"version": True, "folders": {"resilience": rules}}, {}, True),
+            ({"version": 3.0, "folders": {"resilience": rules}}, {}, True),
+            ({"version": 3, "folders": None}, {}, True),
+            ({"version": 3, "folders": {"resilience": rules, "other": []}}, {}, True),
+            ({"version": 3, "folders": {"resilience": rules, "other": True}}, {}, True),
+            ({"version": 3, "folders": {"resilience": []}}, {}, True),
+            ({"version": 3, "folders": {"resilience": rules}, "manual": None}, {}, True),
+            ({"version": 3, "folders": {"resilience": rules}, "manual": {"other": "a"}}, {}, True),
+            ({"version": 3, "folders": {"resilience": rules}, "manual": {"other": [["a"]]}}, {}, True),
+            ({"version": 3, "folders": {"resilience": rules}, "removing": {"other": [{"a": 1}]}}, {}, True),
+            ({"version": 3, "folders": {"resilience": rules}, "removing": []}, {}, True),
+            ({"version": 3, "folders": {"resilience": rules}, "declined": {"resilience": {"c": "10:h"}}}, rules, False),
+            ({"version": 3, "folders": {"resilience": rules}, "declined": {"resilience": ["c"]}}, {}, True),
+            ({"version": 3, "folders": {"resilience": rules}, "declined": {"resilience": {"c": {"size": 1}}}}, {}, True),
+            ({"version": 3, "folders": {"resilience": rules}, "declined": None}, {}, True),
+        ]
+        for selection, want, reported in cases:
+            with self.subTest(selection=selection):
+                got, problem = oracle.load_selection(selection)
+                self.assertEqual(want, got)
+                self.assertEqual(reported, problem is not None, problem)
+
+    def test_a_settled_destination_that_disappears_fails(self):
+        s = load("good.json")
+        m = scenario.Model(1)
+        m.files = {p: dict(e) for p, e in s["model"]["files"].items()}
+        m.select("Clip 001.mkv")
+        m.carry["Series/Clip 003.mkv"] = scenario.OPEN  # renamed before its first copy
+        m.carry["Café 009.txt"] = scenario.OPEN
+        s["model"]["expected"] = m.expected_map()
+        self.assertEqual([], oracle.check(s))
+        self.assertEqual({"Series/Clip 003.mkv": True, "Café 009.txt": True}, m.settle(set(s["library"]["files"])))
+        s["model"]["expected"] = m.expected_map()
+        s["library"]["files"].pop("Café 009.txt")
+        s["catalogue"]["folders"]["resilience"] = [r for r in s["catalogue"]["folders"]["resilience"] if r["name"] != "Café 009.txt"]
+        del s["selection"]["folders"]["resilience"]["Café 009.txt"]
+        self.assertEqual({"selection", "complete"}, {i for i, _ in oracle.check(s)})
 
     def test_a_present_catalogue_must_load_and_an_absent_one_is_empty(self):
         s = load("good.json")
