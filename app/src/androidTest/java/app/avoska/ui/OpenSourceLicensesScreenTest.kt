@@ -38,7 +38,7 @@ class OpenSourceLicensesScreenTest {
     private fun checkLicenses(dark: Boolean) {
         val theme = if (dark) "dark" else "light"
         val container = (compose.activity.application as AvoskaApp).container()
-        val licensesTitle = compose.activity.getString(R.string.open_source_licenses)
+        val softwareTitle = compose.activity.getString(R.string.open_source_software)
         var openedUri = ""
         val uriHandler = object : UriHandler {
             override fun openUri(uri: String) {
@@ -54,11 +54,15 @@ class OpenSourceLicensesScreenTest {
             }
         }
 
-        compose.onNodeWithText(licensesTitle).performScrollTo().performClick()
+        val subtitle = compose.activity.getString(R.string.open_source_software_hint)
+        compose.onNodeWithText(subtitle).performScrollTo().assertIsDisplayed()
+        capture("open-source-software-settings-$theme")
+        compose.onNodeWithText(softwareTitle).performClick()
+        compose.onNodeWithText(softwareTitle).assertIsDisplayed()
         compose.onNodeWithText("Syncthing").assertIsDisplayed()
         compose.onNodeWithText("Mozilla Public License 2.0", substring = true).assertIsDisplayed()
         compose.onNodeWithText("2.1.7 (d6d0181f7d46)", substring = true).assertIsDisplayed()
-        capture("open-source-licenses-$theme")
+        capture("open-source-software-$theme")
 
         compose.onNodeWithText("Syncthing").performClick()
         compose.onNodeWithText("Mozilla Public License Version 2.0", substring = true).assertIsDisplayed()
@@ -73,7 +77,7 @@ class OpenSourceLicensesScreenTest {
         }
 
         compose.onNodeWithContentDescription(compose.activity.getString(R.string.back)).performClick()
-        compose.onNodeWithText(licensesTitle).assertIsDisplayed()
+        compose.onNodeWithText(softwareTitle).assertIsDisplayed()
     }
 
     private fun capture(name: String) {

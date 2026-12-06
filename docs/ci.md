@@ -23,7 +23,7 @@ Tools (actionlint, zizmor, gitleaks, OSV-Scanner, yq, bundletool) are official r
 
 The app build compiles the Syncthing bridge from `engine/` (`dev/build-bridge.sh`), so it also needs Go and NDK 30.0.16248370 in `ANDROID_NDK_HOME`. GitHub runners ship an older NDK; in CI `dev/install-ndk.sh` installs the expected one with `sdkmanager`.
 
-### Open source licenses
+### Open source software
 
 Every app build generates `assets/open-source-licenses.json` for its variant. The generator reads
 the Go build metadata from both bridge libraries. It copies linked modules' licenses from the
@@ -56,9 +56,10 @@ List, Unicode-bearing components, and Bionic. Tests cover upstream file credits 
 missing components, wrong versions, disallowed licenses, and damaged notices even when both
 JSON copies match.
 
-The Compose tests open the list from Settings, open Syncthing's detail, and check the source link
-and Back in both themes. On a successful run the Emulator workflow uploads `license-screenshots-api*` artifacts with
-`open-source-licenses-{light,dark}.png` and `syncthing-license-{light,dark}.png`.
+The Compose tests check the Open source software row and subtitle in Settings, open Syncthing's
+detail, and check the source link and Back in both themes. On a successful run the Emulator workflow uploads `license-screenshots-api*` artifacts with
+`open-source-software-settings-{light,dark}.png`, `open-source-software-{light,dark}.png`, and
+`syncthing-license-{light,dark}.png`.
 
 ### Gradle dependency cache
 

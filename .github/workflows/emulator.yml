@@ -156,12 +156,12 @@ jobs:
           SECOND: ${{ steps.second.outcome }}
           SECOND_BOOTED: ${{ steps.boot2.outputs.booted }}
         run: bash dev/emulator-attempts.sh verdict 'The instrumented tests'
-      - name: Keep the open source license screenshots
+      - name: Keep the open source software screenshots
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: license-screenshots-api${{ matrix.api }}-${{ github.run_attempt }}
           path: |
-            .build/instrumented/open-source-licenses-*.png
+            .build/instrumented/open-source-software-*.png
             .build/instrumented/syncthing-license-*.png
           include-hidden-files: true
           retention-days: 7

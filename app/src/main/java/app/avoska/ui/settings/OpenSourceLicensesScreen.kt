@@ -84,7 +84,7 @@ private fun String.wrapComponentName() = ComponentSeparators.replace(this) { "${
 @Composable
 fun OpenSourceLicensesScreen(onBack: () -> Unit, onOpenLicense: (String) -> Unit) {
     val licenses = bundledLicenses()
-    Scaffold(topBar = { AppTopBar(stringResource(R.string.open_source_licenses), onBack = onBack) }) { padding ->
+    Scaffold(topBar = { AppTopBar(stringResource(R.string.open_source_software), onBack = onBack) }) { padding ->
         LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
             items(licenses, key = { it.id }) { entry ->
                 SettingsRow(

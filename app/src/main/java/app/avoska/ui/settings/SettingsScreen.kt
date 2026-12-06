@@ -125,7 +125,8 @@ fun SettingsScreen(
                 value = stringResource(R.string.storage_value, formatSize(state.usedBytes), formatSize(state.freeBytes)),
             )
             SettingsRow(
-                title = stringResource(R.string.open_source_licenses),
+                title = stringResource(R.string.open_source_software),
+                hint = stringResource(R.string.open_source_software_hint),
                 chevron = true,
                 onClick = onOpenSourceLicenses,
             )
