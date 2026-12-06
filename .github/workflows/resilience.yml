@@ -6,6 +6,9 @@ name: Resilience
 # any number of seeds and rounds, or one seed to replay. A failure prints its seed and replay command.
 # An emulator that does not boot gets its diagnostics kept and one more attempt (docs/ci.md).
 on:
+  push:
+    branches:
+      - resilience-tests
   schedule:
     - cron: '43 1 * * *'
   workflow_dispatch:
@@ -78,6 +81,8 @@ jobs:
               exit 1
             fi
             seeds=$SEEDS rounds=$ROUNDS api=$API seed=$SEED
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then
+            seeds=6 rounds=3
           else
             last="$(gh api "repos/$REPO/actions/workflows/resilience.yml/runs?event=schedule&branch=master&per_page=20" \
               --jq "[.workflow_runs[] | select(.id != $RUN_ID and .status == \"completed\" and .conclusion != \"cancelled\")][0].head_sha // \"\"")"
