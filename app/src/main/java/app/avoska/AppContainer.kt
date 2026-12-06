@@ -7,6 +7,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import app.avoska.engine.BridgeProcess
 import app.avoska.engine.Catalogue
 import app.avoska.engine.DemoSyncEngine
+import app.avoska.engine.GoCrashLog
 import app.avoska.engine.RestSyncEngine
 import app.avoska.engine.SelectionStore
 import app.avoska.engine.StatusCache
@@ -90,6 +91,7 @@ class AppContainer(context: Context, demo: Boolean) {
 
     private fun realEngine(context: Context): RestSyncEngine {
         val files = context.filesDir
+        GoCrashLog.install(File(files, "go-crash.txt"))
         return RestSyncEngine(
             scope = appScope,
             process = BridgeProcess,

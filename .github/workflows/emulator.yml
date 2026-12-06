@@ -26,6 +26,8 @@ on:
       - '.github/actions/gradle-dependencies/**'
       - '.github/workflows/emulator.yml'
       - 'dev/instrumented-tests.sh'
+      - 'dev/bundle-smoke.sh'
+      - 'dev/page-size-compat.sh'
       - 'dev/build-app.sh'
       - 'dev/build-bridge.sh'
       - 'dev/install-ndk.sh'
@@ -87,11 +89,11 @@ jobs:
       - name: Set up Gradle dependencies
         uses: ./.github/actions/gradle-dependencies # zizmor: ignore[self-repository] actionlint lacks support for self-repository syntax
       # Built before the emulator starts, so the emulator runs only the tests.
-      - name: Build the app and its test APK
+      - name: Build the app, its test APK and the release bundle
         run: >-
           bash gradlew --no-daemon --dependency-verification strict
           ${AVOSKA_GRADLE_OFFLINE:+"--offline"} ${AVOSKA_GRADLE_INFO:+"$AVOSKA_GRADLE_INFO"}
-          assembleDebug assembleDebugAndroidTest
+          assembleDebug assembleDebugAndroidTest bundleRelease
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -116,7 +118,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-1/emulator.log -logcat-output ${{ runner.temp }}/emulator-1/boot-logcat.txt
           script: |
             touch "$RUNNER_TEMP/emulator-1/booted"
-            bash dev/instrumented-tests.sh --device
+            status=0; bash dev/instrumented-tests.sh --device || status=1; bash dev/bundle-smoke.sh --device || status=1; exit "$status"
       - name: Check that the emulator booted
         id: boot
         if: steps.first.outcome == 'failure'
@@ -136,7 +138,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-2/emulator.log -logcat-output ${{ runner.temp }}/emulator-2/boot-logcat.txt
           script: |
             touch "$RUNNER_TEMP/emulator-2/booted"
-            bash dev/instrumented-tests.sh --device
+            status=0; bash dev/instrumented-tests.sh --device || status=1; bash dev/bundle-smoke.sh --device || status=1; exit "$status"
       - name: Check that the emulator booted on the second attempt
         id: boot2
         if: steps.second.outcome == 'failure'
@@ -155,6 +157,7 @@ jobs:
           name: instrumented-api${{ matrix.api }}-${{ github.run_attempt }}
           path: |
             .build/instrumented/
+            .build/bundle-smoke/
             .build/emulator-boot/
           retention-days: 7
           if-no-files-found: ignore
@@ -258,6 +261,7 @@ jobs:
             adb shell wm size 1080x1920
             adb shell wm density 360
             bash dev/e2e-emulator.sh
+            bash dev/page-size-compat.sh check
       - name: Check that the emulator booted
         id: boot
         if: steps.first.outcome == 'failure'
@@ -281,6 +285,7 @@ jobs:
             adb shell wm size 1080x1920
             adb shell wm density 360
             bash dev/e2e-emulator.sh
+            bash dev/page-size-compat.sh check
       - name: Check that the emulator booted on the second attempt
         id: boot2
         if: steps.second.outcome == 'failure'

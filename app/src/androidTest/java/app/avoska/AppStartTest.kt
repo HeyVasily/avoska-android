@@ -40,7 +40,8 @@ class AppStartTest {
     }
 
     /**
-     * The bridge library runs from the APK in place, not extracted, at the expected page size.
+     * The bridge library runs from the APK in place, not extracted, at the expected page size,
+     * which Android and the Go runtime both report.
      * dev/instrumented-tests.sh passes the expected page size and the byte range of the device
      * ABI's libgojni.so in the APK ("start:end").
      */
@@ -65,5 +66,6 @@ class AppStartTest {
             bridgeCode.isNotEmpty(),
         )
         assertEquals("page size", expectedPageSize.toLong(), Os.sysconf(OsConstants._SC_PAGESIZE))
+        assertEquals("page size in the Go runtime", expectedPageSize.toLong(), Bridge.pageSize())
     }
 }

@@ -27,6 +27,10 @@ and errors. Calls that return data encode it as JSON or a single string.
 | `StartDownload(folder, namesJSON, targetDir)` | A job ID. Pass a nonempty JSON array of folder-relative file names and an absolute output path inside the app-private directory that contains the engine home (`filesDir` on Android). The output must be disjoint from the shared folders and the engine home. All names must already resolve to regular files in the local index. Duplicate names are downloaded once. |
 | `DownloadProgress(jobID)` | JSON with `state` (`running`, `completed`, `cancelled` or `failed`), an optional `error`, `bytesDone`, `bytesTotal` and `files`. Each file gives its name, byte counts, block reuse and fetch counts, and whether it is complete, along with its pinned `blocksHash`, `modTime` and `version`. The job’s `reason` is empty, `index-changed` or `no-space`. |
 | `CancelDownload(jobID)` | Waits for the job to stop and its parts to close. Repeating cancellation for the latest job is safe. |
+| `PageSize()` | The memory page size the Go runtime uses. |
+| `SetCrashOutput(path)` | The Go runtime also writes the trace of a fatal error to this file, replacing its content, for the life of the process. |
+| `PanicForTest(message)` | Panics on a new goroutine, which ends the process. Only the instrumented crash test calls it. |
+| `CheckDatabase(home)` | With Syncthing stopped, SQLite's integrity check of every database file in the home, one `name: result` line each; an error unless every result is `ok`. |
 
 A session retains the latest job's snapshot and accepts one active job. Each
 download pins the indexed size, modification time and block list at job start.

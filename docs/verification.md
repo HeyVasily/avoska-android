@@ -6,7 +6,8 @@ How the app is checked, from host-only tests to the installed app on an emulator
 |---|---|---|
 | Host Go tests | `bash dev/test-engine.sh` | Bridge API, downloads, cancellation and recovery against real Syncthing peers ([engine/README.md](../engine/README.md)) |
 | App build | `bash dev/build-app.sh` | Bridge AAR, debug and minified release APKs, lint, JVM unit tests, 16 KB checks |
-| Emulator, instrumented tests | `bash dev/instrumented-tests.sh` | The installed app starts Syncthing through the bridge, the library runs from the APK; also in CI on 4 KB and 16 KB pages |
+| Emulator, instrumented tests | `bash dev/instrumented-tests.sh` | The installed app starts Syncthing through the bridge, the library runs from the APK; cold starts, the database after kills, Go crash traces, the watcher and a Sync job under device conditions; also in CI on 4 KB and 16 KB pages |
+| Emulator, release bundle | `bash dev/bundle-smoke.sh` | The minified release bundle's APKs install, start Syncthing and keep its identity when installed again; in CI next to the instrumented tests |
 | Emulator, real engine | `bash dev/e2e-emulator.sh [--screenshots]` | Installed app with Syncthing in-process, paired with a peer on the host, also in CI twice a day when `master` has changed, weekly and on demand |
 | Emulator, demo screens | `bash dev/screenshots.sh` | Debug scenes on the demo engine ([screenshots](design/screenshots/README.md)) |
 
@@ -67,9 +68,15 @@ scale case is opt-in. Run it with
 `ENGINE_INDEX_SCALE=1 bash dev/test-engine.sh -test.run '^TestBridgeIndexScale$'`.
 [Host setup and scale controls](../engine/README.md#running)
 
+A host test publishes names with leading and trailing spaces, a newline, a tab,
+a case-only pair, a directory ending in a space, and pattern characters
+byte-for-byte. Bridge tests check `CheckDatabase` on a clean and a damaged
+database, and that a panic from `PanicForTest` leaves its trace in the file
+`SetCrashOutput` names.
+
 ## Transfer tests
 
-JVM tests exercise catalogue persistence and journal recovery, selection migration, reconciliation, network capabilities, and the transfer state machine with fake hosts and virtual time. The instrumented UIDT test schedules a real job from a resumed activity and checks its notification. The host suite checks batched index arrival and tombstones, pinned download identity, allocated stage bytes, and atomic replacement.
+JVM tests exercise catalogue persistence and journal recovery, selection migration, reconciliation, network capabilities, and the transfer state machine with fake hosts and virtual time. The instrumented UIDT test schedules a real job from a resumed activity and checks its notification. `dev/instrumented-tests.sh` also starts a Sync job, leaves the app in the background and kills the process: JobScheduler must keep the job and run it again in a new process; when it holds a ready job back, the script asks it to run the job at once. In that process, without instrumentation, the job keeps running after the app's task is removed from Recents, in Doze and with Battery Saver on. Denying notifications ends the process, and the job runs again the same way. With restricted battery use the system stops the job, and the app shows the stop in its notification. The host suite checks batched index arrival and tombstones, pinned download identity, allocated stage bytes, and atomic replacement.
 
 ## The bridge build
 
@@ -146,4 +153,4 @@ Every wait appends its description, timeout, elapsed time, polls and unknown ans
 
 Results go to `.build/e2e/result.txt`, one `CHECK ok:` line per check. The logcat stream, the waits, the peer log and raw screenshots stay in `.build/e2e/` until the next run. The script removes the peer's temporary data on exit. The transfer captures are written to `.build/screenshots/`. `--screenshots` also saves the `real-*` screenshots in [design/screenshots](design/screenshots/README.md).
 
-The broker's API 36 image has 4 KB pages (`getconf PAGE_SIZE` is 4096). CI runs the instrumented and end-to-end tests on the API 36 `google_apis_ps16k` image. [CI emulator jobs](ci.md#emulator)
+The broker's API 36 image has 4 KB pages (`getconf PAGE_SIZE` is 4096). CI runs the instrumented and end-to-end tests on the API 36 `google_apis_ps16k` image, and after the end-to-end test `dev/page-size-compat.sh check` confirms the app ran without page size compatibility mode. [CI emulator jobs](ci.md#emulator)

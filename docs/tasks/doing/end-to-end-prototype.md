@@ -12,6 +12,8 @@ touches:
   - docs/ci.md
   - docs/verification.md
   - docs/research/engine-host-findings.md
+  - docs/research/build-strategy.md
+  - docs/research/16kb-page-size.md
   - docs/design/screenshots/**
 ---
 
@@ -71,6 +73,7 @@ Milestone 2 builds downloads on option A (`docs/decisions.md`, Sync protocol). E
 - [ ] Every other assumption the prototype relies on is tested the same way; the table "A prototype must settle these" in `docs/research/build-strategy.md` is closed.
 - [ ] The end-to-end CI job covers download, resume, deselect and open; `docs/verification.md` and `docs/ci.md` describe it.
 - [ ] `bash dev/check.sh` passes.
+- The long, heavy emulator checks belong to the Resilience suite (`docs/tasks/todo/resilience-tests.md`).
 
 ## Pull requests
 The task ships as four pull requests: Stage 1 (engine); Stages 2 and 3 (catalogue, jobs and notification); Stages 4 and 5 (deselect, opening, settings, password screen); Stage 6 (acceptance and end-to-end coverage).
