@@ -28,10 +28,12 @@ class GeneratorTest(unittest.TestCase):
     def test_rounds_and_steps(self):
         s = scenario.generate(5, 4)
         self.assertEqual(4, len(s["plan"]))
-        for rnd in s["plan"]:
-            self.assertEqual(["create", "select", "sync"], [x["op"] for x in rnd["kickoff"]])
-            self.assertTrue(rnd["kickoff"][0]["select"])
-            self.assertGreaterEqual(rnd["kickoff"][0]["size"], scenario.LARGE[0])
+        for number, rnd in enumerate(s["plan"]):
+            anchor = "select" if number == 0 else "rename"
+            self.assertEqual([anchor, "create", "select", "sync"], [x["op"] for x in rnd["kickoff"]])
+            self.assertTrue(rnd["kickoff"][0]["anchor"])
+            self.assertTrue(rnd["kickoff"][1]["select"])
+            self.assertGreaterEqual(rnd["kickoff"][1]["size"], scenario.LARGE[0])
             self.assertGreaterEqual(len(rnd["burst"]), 6)
             self.assertTrue({x["op"] for x in rnd["burst"]} <= OPS)
 

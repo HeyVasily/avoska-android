@@ -251,6 +251,8 @@ class Run:
     def step(self, step):
         op = step["op"]
         record = {"op": op}
+        if step.get("anchor"):
+            record["anchor"] = True  # the round's guaranteed plain rename, or the select before it
         if op in ("modify", "rename", "delete", "deselect", "select", "reselect"):
             active = self.active_paths() if step.get("target") == "active" else []
             path = self.model.resolve(step, active)

@@ -75,9 +75,14 @@ def generate(seed, rounds=3):
         return {"target": weighted(TARGETS), "pick": round(rng.random(), 6)}
 
     plan = []
-    for _ in range(rounds):
+    for number in range(rounds):
+        # The anchor: round 1 selects it; from round 2 on, each round starts with its plain rename.
+        if number == 0:
+            anchor = {"op": "select", "anchor": True}
+        else:
+            anchor = {"op": "rename", "anchor": True, "name_id": next_id("name"), "move": False}
         # The kick-off makes sure a large, unfetched, selected file is in flight when the burst starts.
-        kickoff = [
+        kickoff = [anchor] + [
             {"op": "create", **new_file(LARGE, "video"), "select": True},
             {"op": "select", "target": "unselected", "pick": round(rng.random(), 6)},
             {"op": "sync"},
@@ -148,6 +153,9 @@ class Model:
       copy moves with its selection; OPEN for a race (any other selected or carried name):
       absent and not kept, or present, kept and whole;
     - `moves`: {new name: old name} of this round's plain renames, for the reuse check.
+    - `anchor`: the file the generator's anchor steps hit: round 1 selects it, and each later
+      round starts with its plain rename, so every run of two or more rounds checks `reuse`; no
+      other step hits it.
     `expected(path)` is True (the copy must be there), False (no copy, not kept) or None (either).
     """
 
@@ -163,6 +171,7 @@ class Model:
         self.carry = {}
         self.moves = {}
         self.deselected = []  # for "reselect": names the user deselected, oldest first
+        self.anchor = None  # the file of the anchor steps, which no other step touches
 
     def content(self, content, size):
         data = content_bytes(self.seed, content, size)
@@ -224,6 +233,8 @@ class Model:
         self.carry.pop(old, None)
         self.moves.pop(old, None)
         self.renamed.add(new)
+        if old == self.anchor:
+            self.anchor = new
         if value:
             self.carry[new] = value
         if value == DUE:
@@ -288,12 +299,17 @@ class Model:
         return self.live()
 
     def resolve(self, step, active=()):
-        """The live path a step hits, or None when there is no candidate."""
+        """The live path a step hits, or None when there is no candidate. An anchor step hits the
+        anchor, first the smallest initial file; no other step does."""
+        if step.get("anchor"):
+            if self.anchor is None:
+                self.anchor = min(self.live(), key=lambda p: (self.files[p]["size"], p))
+            return self.anchor
         if step["op"] == "reselect":
-            found = [p for p in self.deselected if p in self.files and self.choosable(p)]
+            found = [p for p in self.deselected if p in self.files and self.choosable(p) and p != self.anchor]
             if found:
                 return found[min(int(step["pick"] * len(found)), len(found) - 1)]
-        found = self.candidates(step.get("target", "any"), active)
+        found = [p for p in self.candidates(step.get("target", "any"), active) if p != self.anchor]
         if step["op"] in ("select", "reselect", "deselect"):
             found = [p for p in found if self.choosable(p)]
         if not found:

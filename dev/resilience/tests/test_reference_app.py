@@ -131,6 +131,8 @@ class Harness:
         self.model = scenario.Model(seed)
         self.app = app
         self.marks = {}  # a rename's new name -> the app's publications before it, as run.py's logcat mark
+        self.reused = 0  # plain renames that a passed checkpoint during the session checked
+        self.anchored = 0  # of those, the anchor's
 
     def index(self):
         return {p: (e["sha256"], e["size"]) for p, e in self.model.files.items()}
@@ -203,6 +205,9 @@ class Harness:
         else:
             self.converge()
         violations = oracle.check(self.snapshot(ended))
+        if not violations and not ended:
+            self.reused += len(self.model.moves)
+            self.anchored += self.model.anchor in self.model.moves
         if not violations:
             self.model.settle(set(self.app.library))
         return violations
@@ -231,11 +236,13 @@ def play_steps(h, steps, lag):
                 clock()
 
 
-def play(seed, app, rounds=3):
+def play(seed, app, rounds=3, harness=None):
     """A generated scenario on the reference app, with each clock running late at random; (round,
-    violations) of the first failure, or None."""
+    violations) of the first failure, or None. `harness` (a list) receives the harness."""
     s = scenario.generate(seed, rounds)
     h = Harness(seed, app)
+    if harness is not None:
+        harness.append(h)
     lag = random.Random(f"lag:{seed}")
     for f in s["initial"]:
         h.model.install(h.model.new_path(f), f["content"], f["size"])
@@ -271,6 +278,32 @@ class ReferenceAppTest(unittest.TestCase):
     def test_a_correct_app_passes_every_random_scenario(self):
         for seed in range(300):
             self.assertIsNone(play(seed, ReferenceApp()), f"seed {seed}")
+
+    def test_every_round_from_the_second_checks_a_plain_rename(self):
+        for rounds in (2, 3):
+            for seed in range(200):
+                out = []
+                self.assertIsNone(play(seed, ReferenceApp(), rounds, out), f"seed {seed}")
+                self.assertEqual(rounds - 1, out[0].anchored, f"seed {seed}, {rounds} rounds")
+                self.assertGreaterEqual(out[0].reused, out[0].anchored)
+
+    def test_no_other_step_hits_the_anchor(self):
+        for seed in range(40):
+            s = scenario.generate(seed, 3)
+            m = scenario.Model(seed)
+            for f in s["initial"]:
+                m.install(m.new_path(f), f["content"], f["size"])
+            for rnd in s["plan"]:
+                for step in rnd["kickoff"] + rnd["burst"]:
+                    if step["op"] in PATH_STEPS and not step.get("anchor"):
+                        for active in ([], m.live()):
+                            self.assertNotEqual(m.anchor, m.resolve(step, active), f"seed {seed}: {step}")
+                    elif step.get("anchor"):
+                        path = m.resolve(step)
+                        if step["op"] == "rename":
+                            m.rename(path, m.new_path(step, path), held=True)
+                        else:
+                            m.select(path)
 
     def settled_a(self, app=None):
         """A harness where A is selected, on the phone and confirmed by a passed checkpoint."""

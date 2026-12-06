@@ -163,7 +163,7 @@ The broker's API 36 image has 4 KB pages (`getconf PAGE_SIZE` is 4096). CI runs 
 
 A run is one seed: `--seed N` fixes the plan of every round and the bytes of every file. Which file a step aimed at the file being downloaded hits depends on the staging the phone shows; `trace.jsonl` records it. The run prints its replay command with the API it ran on, `E2E_API=34 bash dev/resilience.sh --seed N --rounds R`. After pairing, it plays R rounds (default 3, at least 1). Each round:
 
-1. **Kick-off:** the peer creates a large file, the app selects it and one other unselected file, and Sync starts. The burst begins once the probe shows the transfer `RUNNING` and staging holds a part with bytes.
+1. **Kick-off:** first the anchor step: round 1 selects the smallest initial file, and each later round renames it once, a plain rename that the round's checkpoint checks with `reuse`; no other step of the run touches the anchor. Then the peer creates a large file, the app selects it and one other unselected file, and Sync starts. The burst begins once the probe shows the transfer `RUNNING` and staging holds a part with bytes.
 2. **Burst:** 6 to 9 seeded steps:
    - **peer changes:** modify, rename or move, delete and create, half of them aimed at the file being downloaded (its part name in staging);
    - **app actions:** select, deselect, reselect, Sync, Stop and Resume; a refused select or deselect fails the run, a refused Sync or Resume is recorded. No select or deselect aims at a name a rename produced in the current round: the app's `followMove` keeps a moved name over an earlier deselect, and a select races the move, which [resilience-renames](tasks/todo/resilience-renames.md) covers;
