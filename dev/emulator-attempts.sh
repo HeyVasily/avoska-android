@@ -4,7 +4,9 @@
 # directory; the job's script writes "booted" there first, so a missing marker means the emulator
 # did not boot.
 #
-# Usage: bash dev/emulator-attempts.sh diagnose ATTEMPT_DIR OUT_DIR
+# Usage: bash dev/emulator-attempts.sh ready-16kb
+#          waits for the boot broadcasts and guest memory pressure to settle
+#        bash dev/emulator-attempts.sh diagnose ATTEMPT_DIR OUT_DIR
 #          writes booted=true or booted=false to GITHUB_OUTPUT; when the emulator did not boot,
 #          saves its logs and the runner's KVM, memory, disk and process state in OUT_DIR, then
 #          stops what is left of the emulator so the next attempt starts clean
@@ -12,6 +14,39 @@
 #          fails unless the first attempt passed, or the first did not boot and the second passed;
 #          reads FIRST, FIRST_BOOTED, SECOND and SECOND_BOOTED (step outcomes and outputs)
 set -uo pipefail
+
+ready_16kb() {
+  local page
+  page="$(timeout 10 adb shell getconf PAGE_SIZE | tr -d '\r')" || return 1
+  if [ "$page" != 16384 ]; then
+    printf '::error::Expected 16384-byte pages, found %s\n' "$page" >&2
+    return 1
+  fi
+
+  # sys.boot_completed can precede delivery of BOOT_COMPLETED to user 0.
+  timeout 120 adb logcat -b main -b system -s ActivityManager:I \
+    -e 'Finished processing BOOT_COMPLETED for u0$' -m 1 || return 1
+  timeout 60 adb shell am wait-for-broadcast-idle || return 1
+
+  local deadline=$((SECONDS + 120)) stable_since=$SECONDS previous= kills available
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    kills="$(timeout 10 adb logcat -d -b main -b system -s lowmemorykiller lmkd |
+      awk '/: Kill / { last = $0 } END { print last }')" || return 1
+    available="$(timeout 10 adb shell cat /proc/meminfo |
+      awk '$1 == "MemAvailable:" { print $2 }')" || return 1
+    if [ "$kills" != "$previous" ] || [ "${available:-0}" -lt 524288 ]; then
+      stable_since=$SECONDS
+    elif [ "$((SECONDS - stable_since))" -ge 10 ]; then
+      printf '16 KB emulator ready: %s KiB available, no lmkd kills for 10s\n' "$available"
+      return 0
+    fi
+    previous=$kills
+    sleep 1
+  done
+  printf '::error::Guest memory pressure persisted: %s KiB available. Last lmkd kill: %s\n' \
+    "$available" "$kills" >&2
+  return 1
+}
 
 diagnose() {
   local attempt=$1 out=$2
@@ -81,7 +116,8 @@ verdict() {
 }
 
 case "${1:-}" in
+  ready-16kb) ready_16kb ;;
   diagnose) diagnose "${2:?attempt directory}" "${3:?output directory}" ;;
   verdict) verdict "${2:?job name}" ;;
-  *) printf 'usage: emulator-attempts.sh diagnose ATTEMPT_DIR OUT_DIR | verdict NAME\n' >&2; exit 2 ;;
+  *) printf 'usage: emulator-attempts.sh ready-16kb | diagnose ATTEMPT_DIR OUT_DIR | verdict NAME\n' >&2; exit 2 ;;
 esac
