@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Resilience suite on an Android emulator: seeded rounds of peer changes, app actions and faults
+# during sync, each round checked against the invariants. See docs/verification.md.
+#
+# Usage: bash dev/resilience.sh [--seed N] [--rounds R]
+#   --seed N    the scenario's seed (default: a random one, printed first); a failure prints it
+#   --rounds R  rounds per run (default 3)
+# Env: ANDROID_HOME, ANDROID_NDK_HOME (as for dev/build-app.sh).
+#   E2E_CONNECTED=1 uses a connected x86_64 emulator (select with ANDROID_SERIAL); otherwise the
+#   script leases one from android-broker (E2E_API, default 36).
+#   E2E_HOST_IP overrides the address the emulator dials (as in dev/e2e-emulator.sh).
+#   E2E_TIMEOUT_SCALE (default 1) multiplies every wait's timeout.
+# Results: .build/resilience/ (result.txt, verdict.json, scenario.json, trace.jsonl, waits.jsonl,
+# logcat and peer logs, a snapshot per checkpoint).
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OUT="$ROOT/.build/resilience"
+args=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --seed|--rounds)
+      if [ $# -lt 2 ] || ! [[ "$2" =~ ^[0-9]+$ ]]; then printf '%s needs a number\n' "$1" >&2; exit 2; fi
+      args+=("$1" "$2")
+      shift 2
+      ;;
+    *) printf 'unknown argument: %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+
+DEVICE_TOOL=android-broker
+if [ "${E2E_CONNECTED:-0}" = 1 ]; then DEVICE_TOOL=adb; fi
+for tool in "$DEVICE_TOOL" python3 go; do
+  command -v "$tool" >/dev/null || { printf '%s is required\n' "$tool" >&2; exit 1; }
+done
+if [ "$DEVICE_TOOL" = adb ]; then
+  adb get-state >/dev/null || { printf 'connect an emulator and select it with ANDROID_SERIAL\n' >&2; exit 1; }
+  HOST_IP="${E2E_HOST_IP:-10.0.2.2}"
+else
+  # The broker's adb server runs in another network namespace: the peer listens on this host's address.
+  HOST_IP="${E2E_HOST_IP:-$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')}"
+fi
+[ -n "$HOST_IP" ] || { printf 'could not find the host address; set E2E_HOST_IP\n' >&2; exit 1; }
+BIND_IP="$HOST_IP"
+if [ "$DEVICE_TOOL" = adb ] && [ "$HOST_IP" = 10.0.2.2 ]; then BIND_IP=127.0.0.1; fi
+
+# This directory holds only what the previous run of this script wrote.
+python3 -I - "$ROOT" <<'PY'
+from pathlib import Path
+from shutil import rmtree
+import sys
+
+build = Path(sys.argv[1]) / ".build"
+out = build / "resilience"
+if build.is_symlink() or out.is_symlink():
+    sys.exit("Refusing to clean a symlinked resilience output path")
+if out.exists():
+    rmtree(out)
+PY
+mkdir -p "$OUT"
+cd "$ROOT"
+./gradlew --console=plain "${AVOSKA_GRADLE_INFO:--q}" --dependency-verification strict \
+  ${AVOSKA_GRADLE_OFFLINE:+"--offline"} assembleDebug
+(cd engine && go test -c -tags noassets -o "$OUT/peer.test" .)
+
+run=(python3 "$ROOT/dev/resilience/run.py" "${args[@]}" --apk "$ROOT/app/build/outputs/apk/debug/app-debug.apk"
+  --peer "$OUT/peer.test" --out "$OUT" --host-ip "$HOST_IP" --bind-ip "$BIND_IP")
+if [ "$DEVICE_TOOL" = adb ]; then
+  "${run[@]}"
+else
+  android-broker run --device phone --api "${E2E_API:-36}" --wait 900 -- "${run[@]}"
+fi

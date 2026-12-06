@@ -1,0 +1,53 @@
+"""The invariants on fixtures: the good snapshot holds, and each broken one fails on its own
+invariant (the name says which: bad-<invariant>-<what>.json)."""
+
+import json
+import os
+import subprocess
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+
+import oracle  # noqa: E402
+
+FIXTURES = os.path.join(HERE, "fixtures")
+
+
+def load(name):
+    with open(os.path.join(FIXTURES, name), encoding="utf-8") as f:
+        return json.load(f)
+
+
+class OracleTest(unittest.TestCase):
+    def test_the_good_snapshot_holds(self):
+        self.assertEqual([], oracle.check(load("good.json")))
+
+    def test_every_broken_snapshot_fails_on_its_invariant(self):
+        bad = sorted(n for n in os.listdir(FIXTURES) if n.startswith("bad-"))
+        covered = set()
+        for name in bad:
+            expected = next(i for i in sorted(oracle.INVARIANTS, key=len, reverse=True) if name.startswith(f"bad-{i}"))
+            with self.subTest(name):
+                found = {i for i, _ in oracle.check(load(name))}
+                self.assertEqual({expected}, found)
+            covered.add(expected)
+        self.assertEqual(set(oracle.INVARIANTS), covered, "every invariant has a fixture that must fail")
+
+    def test_a_copy_of_a_deleted_file_must_be_a_whole_version(self):
+        s = load("good.json")
+        s["library"]["files"]["Clip 002.mkv"]["sha256"] = "0" * 64
+        self.assertEqual(["copies"], [i for i, _ in oracle.check(s)])
+
+    def test_check_command_exits_nonzero_on_a_broken_fixture(self):
+        run = os.path.join(os.path.dirname(HERE), "run.py")
+        good = subprocess.run([sys.executable, run, "--check", os.path.join(FIXTURES, "good.json")], capture_output=True, timeout=60)
+        bad = subprocess.run([sys.executable, run, "--check", os.path.join(FIXTURES, "bad-copies-torn.json")], capture_output=True, timeout=60)
+        self.assertEqual(0, good.returncode, good.stdout)
+        self.assertEqual(1, bad.returncode, bad.stdout)
+        self.assertIn(b"INVARIANT copies", bad.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
