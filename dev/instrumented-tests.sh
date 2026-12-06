@@ -348,12 +348,11 @@ condition() {
 }
 # restriction_stop_in <pid>: the system stopped the Sync job in this process with a reason that
 # restricted battery use gives (android.app.job.JobParameters): STOP_REASON_BACKGROUND_RESTRICTION
-# (11), STOP_REASON_APP_STANDBY (12) or STOP_REASON_USER (13, the user's battery setting; API 36
-# reports this one). The process outlives the stop, so it is not a force-stop.
+# (11) or STOP_REASON_APP_STANDBY (12). The process outlives the stop.
 restriction_stop_in() {
   local log
   log="$(app_log "$1")"
-  grep -qE "$JOB_STOPPED_LINE 1[123]\$" <<<"$log" && [ "$(app_pid)" = "$1" ]
+  grep -qE "$JOB_STOPPED_LINE 1[12]\$" <<<"$log" && [ "$(app_pid)" = "$1" ]
 }
 
 if plain="$(background_sync)"; then
