@@ -104,10 +104,38 @@ abstract class GenerateOpenSourceLicenses @Inject constructor(
     fun generate() {
         processes.exec {
             commandLine(
-                "python3", generator.get().asFile,
+                "python3", "-B", generator.get().asFile,
                 "--bridge", bridge.get().asFile,
                 "--output", assets.file("open-source-licenses.json").get().asFile,
                 "--app-version", appVersion.get(),
+            )
+            args(runtimeArtifacts.get())
+        }
+    }
+}
+
+abstract class CheckOpenSourceLicenses @Inject constructor(
+    private val processes: ExecOperations,
+) : DefaultTask() {
+    @get:InputFile abstract val checker: RegularFileProperty
+    @get:InputFile abstract val bridge: RegularFileProperty
+    @get:InputFile abstract val inventory: RegularFileProperty
+    @get:InputFile abstract val archive: RegularFileProperty
+    @get:InputFiles abstract val runtimeFiles: ConfigurableFileCollection
+    @get:Input abstract val runtimeArtifacts: ListProperty<String>
+    @get:Input abstract val appVersion: Property<String>
+    @get:Input abstract val archivePrefix: Property<String>
+
+    @TaskAction
+    fun check() {
+        processes.exec {
+            commandLine(
+                "python3", "-B", checker.get().asFile,
+                "--bridge", bridge.get().asFile,
+                "--inventory", inventory.get().asFile,
+                "--app-version", appVersion.get(),
+                "--archive", archive.get().asFile,
+                "--prefix", archivePrefix.get(),
             )
             args(runtimeArtifacts.get())
         }
@@ -119,9 +147,19 @@ androidComponents.onVariants { variant ->
     val buildDirectory = layout.buildDirectory
     val artifacts = variant.runtimeConfiguration.incoming.artifacts
     val versionName = variant.outputs.single().versionName
-    val generateLicenses = tasks.register<GenerateOpenSourceLicenses>(
-        "generate${variant.name.replaceFirstChar(Char::uppercaseChar)}OpenSourceLicenses",
-    ) {
+    val artifactArguments = artifacts.resolvedArtifacts.map { resolved ->
+        resolved.map { artifact ->
+            val id = artifact.id.componentIdentifier
+            val coordinate = if (id is ModuleComponentIdentifier) {
+                "${id.group}:${id.module}:${id.version}"
+            } else {
+                id.displayName
+            }
+            "$coordinate=${artifact.file.absolutePath}"
+        }.sorted()
+    }
+    val variantTitle = variant.name.replaceFirstChar(Char::uppercaseChar)
+    val generateLicenses = tasks.register<GenerateOpenSourceLicenses>("generate${variantTitle}OpenSourceLicenses") {
         dependsOn(buildBridge)
         generator.set(root.file("dev/generate-licenses.py"))
         bridge.set(bridgeAar)
@@ -130,23 +168,29 @@ androidComponents.onVariants { variant ->
             root.dir("dev/licenses"),
             root.file("LICENSE"),
             root.file("engine/go.mod"),
-            root.file("dev/build-bridge.sh"),
+            root.file("dev/license_inventory.py"),
+            root.file("dev/go_toolchain_notices.py"),
         )
-        runtimeArtifacts.set(artifacts.resolvedArtifacts.map { resolved ->
-            resolved.map { artifact ->
-                val id = artifact.id.componentIdentifier
-                val coordinate = if (id is ModuleComponentIdentifier) {
-                    "${id.group}:${id.module}:${id.version}"
-                } else {
-                    id.displayName
-                }
-                "$coordinate=${artifact.file.absolutePath}"
-            }.sorted()
-        })
+        runtimeArtifacts.set(artifactArguments)
         appVersion.set(versionName)
         assets.set(buildDirectory.dir("generated/open-source-licenses/${variant.name}"))
         // The Go toolchain and module cache supply license texts outside the Gradle inputs.
         outputs.upToDateWhen { false }
     }
     variant.sources.assets!!.addGeneratedSourceDirectory(generateLicenses, GenerateOpenSourceLicenses::assets)
+
+    val release = variant.name == "release"
+    tasks.register<CheckOpenSourceLicenses>("check${variantTitle}OpenSourceLicenses") {
+        dependsOn(if (release) "bundle$variantTitle" else "assemble$variantTitle")
+        checker.set(root.file("dev/check-licenses.py"))
+        bridge.set(bridgeAar)
+        inventory.set(generateLicenses.flatMap { it.assets.file("open-source-licenses.json") })
+        archive.set(buildDirectory.file(
+            if (release) "outputs/bundle/release/app-release.aab" else "outputs/apk/debug/app-debug.apk",
+        ))
+        runtimeFiles.from(artifacts.artifactFiles)
+        runtimeArtifacts.set(artifactArguments)
+        appVersion.set(versionName)
+        archivePrefix.set(if (release) "base/" else "")
+    }
 }

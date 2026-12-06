@@ -14,7 +14,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -35,6 +39,7 @@ internal data class OpenSourceLicense(
     val license: String,
     val text: String,
     val source: String?,
+    val displayVersion: String = version,
 )
 
 internal fun parseOpenSourceLicenses(json: String): List<OpenSourceLicense> =
@@ -42,13 +47,15 @@ internal fun parseOpenSourceLicenses(json: String): List<OpenSourceLicense> =
         val entry = element.jsonObject
         fun required(key: String) = requireNotNull(entry.getValue(key).jsonPrimitive.contentOrNull)
             .also { require(it.isNotBlank()) { "Empty license field: $key" } }
+        val version = required("version")
         OpenSourceLicense(
             id = required("id"),
             name = required("name"),
-            version = required("version"),
+            version = version,
             license = required("license"),
             text = required("text"),
             source = entry["source"]?.jsonPrimitive?.contentOrNull,
+            displayVersion = entry["displayVersion"]?.jsonPrimitive?.contentOrNull ?: version,
         )
     }.also { entries ->
         require(entries.isNotEmpty())
@@ -58,7 +65,7 @@ internal fun parseOpenSourceLicenses(json: String): List<OpenSourceLicense> =
 @Composable
 private fun OpenSourceLicense.summary() = stringResource(
     R.string.license_summary,
-    version,
+    displayVersion,
     if (license == "MPL-2.0") stringResource(R.string.mozilla_public_license) else license,
 )
 
@@ -70,6 +77,10 @@ private fun bundledLicenses(): List<OpenSourceLicense> {
     }
 }
 
+private val ComponentSeparators = Regex("[:.-]")
+
+private fun String.wrapComponentName() = ComponentSeparators.replace(this) { "${it.value}\u200B" }
+
 @Composable
 fun OpenSourceLicensesScreen(onBack: () -> Unit, onOpenLicense: (String) -> Unit) {
     val licenses = bundledLicenses()
@@ -77,7 +88,7 @@ fun OpenSourceLicensesScreen(onBack: () -> Unit, onOpenLicense: (String) -> Unit
         LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
             items(licenses, key = { it.id }) { entry ->
                 SettingsRow(
-                    title = entry.name,
+                    title = entry.name.wrapComponentName(),
                     hint = entry.summary(),
                     chevron = true,
                     onClick = { onOpenLicense(entry.id) },
@@ -91,7 +102,8 @@ fun OpenSourceLicensesScreen(onBack: () -> Unit, onOpenLicense: (String) -> Unit
 fun LicenseDetailScreen(componentId: String, onBack: () -> Unit) {
     val entry = bundledLicenses().first { it.id == componentId }
     val uriHandler = LocalUriHandler.current
-    Scaffold(topBar = { AppTopBar(entry.name, onBack = onBack) }) { padding ->
+    var showSourceUrl by rememberSaveable(entry.id) { mutableStateOf(false) }
+    Scaffold(topBar = { AppTopBar(entry.name.wrapComponentName(), onBack = onBack) }) { padding ->
         Column(
             Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -101,8 +113,19 @@ fun LicenseDetailScreen(componentId: String, onBack: () -> Unit) {
                 style = MaterialTheme.typography.titleMedium,
             )
             entry.source?.let { source ->
-                TextButton(onClick = { uriHandler.openUri(source) }) {
+                TextButton(onClick = {
+                    try {
+                        uriHandler.openUri(source)
+                    } catch (_: IllegalArgumentException) {
+                        showSourceUrl = true
+                    }
+                }) {
                     Text(stringResource(R.string.license_source))
+                }
+                if (showSourceUrl) {
+                    SelectionContainer {
+                        Text(source, style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
             }
             SelectionContainer {

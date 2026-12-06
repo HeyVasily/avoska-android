@@ -3,18 +3,17 @@ import argparse
 from hashlib import sha256
 from io import BytesIO
 import json
-import os
 from pathlib import Path
 import re
-import subprocess
-from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "dev/licenses"
-ALLOWED = {"Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MIT", "MPL-2.0", "Public Domain"}
-SYNCTHING = "github.com/syncthing/syncthing"
-ENGINE = "github.com/HeyVasily/avoska-android/engine"
+from go_toolchain_notices import toolchain_notices
+from license_inventory import (
+    ALLOWED, DATA, GO_VERSION, NDK_ID, PSL_ID, ROOT, SQLITE_MODULE, SYNCTHING,
+    artifacts_by_coordinate, go, go_build, go_modules, module_directory, packaged_components,
+    sqlite_header,
+)
+
 LEGAL_FILE = re.compile(r"(license|notice|copying|copyright|patents)([._-].*)?", re.I)
 
 
@@ -28,18 +27,9 @@ def entry(component, version, licenses, texts, name=None, source=None):
     return result
 
 
-def go_licenses(bridge):
+def go_licenses(build, modules, cache, goroot):
     reviewed = json.loads((DATA / "go.json").read_text())
-    version = re.search(r"^go (\S+)$", (ROOT / "engine/go.mod").read_text(), re.M)[1]
-    toolchain = f"go{version}"
-
-    def go(*args):
-        return subprocess.check_output(
-            ("go", *args), cwd=ROOT / "engine", env={**os.environ, "GOTOOLCHAIN": toolchain}, text=True,
-        )
-
-    cache = Path(go("env", "GOMODCACHE").strip())
-    goroot = Path(go("env", "GOROOT").strip())
+    attribution_sources = json.loads((DATA / "go-attribution.json").read_text())
 
     def license_parts(component, directory, extra=()):
         paths = sorted(p for p in directory.iterdir() if p.is_file() and LEGAL_FILE.fullmatch(p.name))
@@ -55,34 +45,25 @@ def go_licenses(bridge):
                     raise ValueError(f"{component}: review {path.name} (SHA-256 {digest})")
                 licenses.extend(reviewed[digest])
             texts.append(raw.decode("utf-8"))
+        if any(re.search(r"Copyright\s+\[yyyy\]", text, re.I) for text in texts):
+            if source := attribution_sources.get(component):
+                attribution = next(
+                    line.removeprefix("// ") for line in (directory / source).read_text().splitlines()
+                    if line.startswith("// Copyright ")
+                )
+                texts.insert(0, attribution)
+            elif not any(path.name.lower().startswith("notice") for path in paths):
+                raise ValueError(f"{component}: review the upstream copyright attribution")
         if "Apache-2.0" in licenses and not any("TERMS AND CONDITIONS FOR USE" in t for t in texts):
             texts.append((DATA / "Apache-2.0.txt").read_text())
-        return sorted(set(licenses)), texts
+        return set(licenses), texts
 
-    modules = {}
-    with ZipFile(bridge) as aar, TemporaryDirectory() as tmp:
-        libraries = sorted(n for n in aar.namelist() if re.fullmatch(r"jni/[^/]+/libgojni\.so", n))
-        if not libraries:
-            raise ValueError("Bridge AAR contains no Go libraries")
-        for library in libraries:
-            binary = Path(tmp) / "libgojni.so"
-            binary.write_bytes(aar.read(library))
-            info = json.loads(go("version", "-m", "-json", str(binary)))
-            if info["GoVersion"] != toolchain:
-                raise ValueError(f"{library}: expected Go {version}, found {info['GoVersion']}")
-            for dep in info["Deps"]:
-                if dep["Path"] != ENGINE:
-                    module = dep.get("Replace") or dep
-                    modules[module["Path"], module["Version"]] = module
-
-    yield entry("go", version, *license_parts("Go", goroot), name="Go standard library")
-    if not any(path == SYNCTHING for path, _ in modules):
-        raise ValueError("Bridge build metadata is missing Syncthing")
-    for path, version in sorted(modules):
-        escaped = re.sub(r"[A-Z]", lambda match: "!" + match[0].lower(), path)
-        directory = cache / f"{escaped}@{version}"
-        if not modules[path, version].get("Sum"):
-            raise ValueError(f"{path}@{version}: expected a checksummed Go module")
+    licenses, texts = license_parts("Go", goroot)
+    source_licenses, source_notices = toolchain_notices(build, goroot)
+    yield entry("go", GO_VERSION, sorted(licenses | source_licenses), [*texts, *source_notices],
+                name="Go standard library")
+    for path, version in sorted(modules.items()):
+        directory = module_directory(cache, path, version)
         extra = {
             "github.com/hashicorp/golang-lru/v2": ("simplelru/LICENSE_list",),
             "github.com/prometheus/client_golang": ("internal/github.com/golang/gddo/LICENSE",),
@@ -97,11 +78,16 @@ def go_licenses(bridge):
             name = "Syncthing"
             notice = (directory / "lib/syncthing/syncthing.go").read_text().splitlines()[0]
             texts.insert(0, notice.removeprefix("// "))
-        yield entry(path, version, licenses, texts, name, source)
+        result = entry(path, version, sorted(licenses), texts, name, source)
+        if path == SYNCTHING:
+            # The module path lacks a /v2 suffix. Its pseudo-version cannot encode the v2 release tag.
+            releases = json.loads((DATA / "syncthing-releases.json").read_text())
+            release = releases.get(ref)
+            result["displayVersion"] = f"{release} ({ref})" if release else ref
+        yield result
 
-        if path == "github.com/mattn/go-sqlite3":
-            header = (directory / "sqlite3-binding.h").read_text()
-            sqlite_version = re.search(r'^#define SQLITE_VERSION\s+"([^"]+)"', header, re.M)[1]
+        if path == SQLITE_MODULE:
+            sqlite_version, header = sqlite_header(cache, version)
             notice = re.search(r"(?s)/\*\n(.*?)\n\*{5,}", header)[1]
             if "disclaims copyright" not in notice:
                 raise ValueError("Review the SQLite amalgamation copyright notice")
@@ -110,13 +96,28 @@ def go_licenses(bridge):
                         name="SQLite")
 
 
-def ndk_license():
-    script = (ROOT / "dev/build-bridge.sh").read_text()
-    version = re.search(r"^NDK_VERSION=(\S+)$", script, re.M)[1]
-    # The Android linker adds the Bionic startup objects to both bridge libraries.
-    notice = (DATA / f"bionic-crt-{version}.txt").read_text()
-    return entry("android-bionic-crt", version, ["BSD-2-Clause"], [notice],
-                 name="Android NDK startup code")
+def embedded_licenses(psl, native, mpl):
+    reviewed = {
+        ("bridge", "libgojni.so"): "r30 (16248370)",
+        ("androidx.graphics:graphics-path", "libandroidx.graphics.path.so"): "r27 (12077973)",
+    }
+    for (owner, filename), version in native.items():
+        if reviewed.get((owner, Path(filename).name)) != version:
+            raise ValueError(f"{owner}: review native startup notices for {filename} from {version}")
+    if native:
+        notice = (DATA / "bionic-crt.txt").read_text()
+        yield entry(NDK_ID, ", ".join(sorted(set(native.values()))), ["BSD-2-Clause"], [notice],
+                    name="Android NDK startup code")
+
+    reviewed_maven = json.loads((DATA / "maven.json").read_text())
+    for (component, version), asset in sorted(psl.items()):
+        record = reviewed_maven[f"{component}:{version}"]
+        if len(record) < 3 or sha256(asset).hexdigest() != record[2].get("publicSuffixSha256"):
+            raise ValueError(f"{component}:{version}: review the embedded Public Suffix List")
+        notice = (DATA / "public-suffix-list.txt").read_text()
+        yield entry(PSL_ID, version, ["MPL-2.0"], [notice, mpl], name="Public Suffix List",
+                    source="https://publicsuffix.org/list/")
+
 
 
 def archive_notices(archive):
@@ -128,20 +129,13 @@ def archive_notices(archive):
                 yield from archive_notices(nested)
 
 
-def maven_licenses(artifacts, bridge):
+def maven_licenses(components):
     reviewed = json.loads((DATA / "maven.json").read_text())
-    components = {}
-    for coordinate, filename in artifacts:
-        path = Path(filename)
-        if path == bridge:
-            continue
+    for (component, version), paths in sorted(components.items()):
+        coordinate = f"{component}:{version}"
         if coordinate not in reviewed:
-            raise ValueError(f"{coordinate}: review the license of {path.name} in dev/licenses/maven.json")
-        components.setdefault(coordinate, set()).add(path)
-
-    for coordinate, paths in sorted(components.items()):
-        group, artifact, version = coordinate.split(":")
-        license_id, attribution = reviewed[coordinate]
+            raise ValueError(f"{coordinate}: review the license in dev/licenses/maven.json")
+        license_id, attribution = reviewed[coordinate][:2]
         texts = [attribution]
         for path in sorted(paths, key=lambda p: p.name):
             with ZipFile(path) as archive:
@@ -153,7 +147,7 @@ def maven_licenses(artifacts, bridge):
             texts.append((DATA / "qrcodegen-1.8.0.txt").read_text())
         else:
             raise ValueError(f"{coordinate}: provide the full license text")
-        yield entry(f"{group}:{artifact}", version, [license_id], texts)
+        yield entry(component, version, [license_id], texts)
 
 
 def main():
@@ -163,11 +157,17 @@ def main():
     parser.add_argument("--app-version", required=True)
     parser.add_argument("artifacts", nargs="*")
     args = parser.parse_args()
-    artifacts = [arg.split("=", 1) for arg in args.artifacts]
+    artifacts = artifacts_by_coordinate(args.artifacts, args.bridge)
+    psl, native = packaged_components(artifacts, args.bridge)
+    build = list(go_build(args.bridge))
+    modules = go_modules(build)
+    env = json.loads(go("env", "-json", "GOMODCACHE", "GOROOT"))
+    cache, goroot = Path(env["GOMODCACHE"]), Path(env["GOROOT"])
+    mpl = (module_directory(cache, SYNCTHING, modules[SYNCTHING]) / "LICENSE").read_text()
     entries = [
-        *go_licenses(args.bridge),
-        ndk_license(),
-        *maven_licenses(artifacts, args.bridge),
+        *go_licenses(build, modules, cache, goroot),
+        *embedded_licenses(psl, native, mpl),
+        *maven_licenses(artifacts),
         entry("app.avoska", args.app_version, ["MIT"], [(ROOT / "LICENSE").read_text()], name="Avoska"),
     ]
     if len({item["id"] for item in entries}) != len(entries):

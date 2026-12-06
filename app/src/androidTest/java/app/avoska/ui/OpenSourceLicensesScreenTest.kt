@@ -43,6 +43,7 @@ class OpenSourceLicensesScreenTest {
         val uriHandler = object : UriHandler {
             override fun openUri(uri: String) {
                 openedUri = uri
+                if (dark) throw IllegalArgumentException("No HTTPS handler")
             }
         }
         compose.setContent {
@@ -56,6 +57,7 @@ class OpenSourceLicensesScreenTest {
         compose.onNodeWithText(licensesTitle).performScrollTo().performClick()
         compose.onNodeWithText("Syncthing").assertIsDisplayed()
         compose.onNodeWithText("Mozilla Public License 2.0", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("2.1.7 (d6d0181f7d46)", substring = true).assertIsDisplayed()
         capture("open-source-licenses-$theme")
 
         compose.onNodeWithText("Syncthing").performClick()
@@ -64,6 +66,10 @@ class OpenSourceLicensesScreenTest {
         compose.onNodeWithText(compose.activity.getString(R.string.license_source)).performClick()
         compose.runOnIdle {
             assertTrue(openedUri.matches(Regex("https://github.com/syncthing/syncthing/tree/[a-f0-9]{12}|https://github.com/syncthing/syncthing/tree/v[^/]+")))
+        }
+
+        if (dark) {
+            compose.onNodeWithText(openedUri).assertIsDisplayed()
         }
 
         compose.onNodeWithContentDescription(compose.activity.getString(R.string.back)).performClick()

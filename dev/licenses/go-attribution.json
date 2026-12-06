@@ -1,0 +1,8 @@
+{
+  "cel.dev/cel-go": "ext/regex.go",
+  "cel.dev/expr": "proto/cel/expr/value.proto",
+  "github.com/ccding/go-stun": "stun/client.go",
+  "github.com/tklauser/numcpus": "numcpus.go",
+  "google.golang.org/genproto/googleapis/api": "annotations/http.pb.go",
+  "google.golang.org/genproto/googleapis/rpc": "status/status.pb.go"
+}
