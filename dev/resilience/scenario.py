@@ -139,12 +139,15 @@ class Model:
     suite"; docs/decisions.md, "Renames on the computer"):
     - `selected`: the names the app must keep: it acknowledged a select, or a passed checkpoint
       showed the copy of a renamed name (`settle`);
-    - `settled`: selected names whose copy the last passed checkpoint confirmed and that nothing
-      has touched since: no peer edit, no select or deselect;
-    - `carry`: names a rename produced in the current round. DUE for a plain rename of a settled
-      name whose copy the phone holds: the copy and its selection must follow. OPEN for every
-      race (a rename of a file not yet settled, a chain, a peer edit after the rename): absent and
-      not kept, or present, kept and whole.
+    - `settled`: selected names whose copy the last passed checkpoint confirmed and that no peer
+      edit, deselect or delete has changed since: the phone must hold that copy;
+    - `touched`: names the user selected or deselected, or the peer edited, in this round;
+    - `renamed`: every name a rename produced in this round; the generator selects and deselects
+      none of them until the round's checkpoint;
+    - `carry`: DUE for a plain rename (a settled, untouched name whose copy the phone holds): the
+      copy moves with its selection; OPEN for a race (any other selected or carried name):
+      absent and not kept, or present, kept and whole;
+    - `moves`: {new name: old name} of this round's plain renames, for the reuse check.
     `expected(path)` is True (the copy must be there), False (no copy, not kept) or None (either).
     """
 
@@ -155,7 +158,10 @@ class Model:
         self.deleted = set()
         self.selected = set()
         self.settled = set()
+        self.touched = set()
+        self.renamed = set()
         self.carry = {}
+        self.moves = {}
         self.deselected = []  # for "reselect": names the user deselected, oldest first
 
     def content(self, content, size):
@@ -169,6 +175,8 @@ class Model:
         self.history.setdefault(path, []).append(digest)
         self.deleted.discard(path)
         self.settled.discard(path)
+        self.touched.add(path)
+        self.moves.pop(path, None)
         if path in self.carry:
             self.carry[path] = OPEN  # a peer edit after the rename races with the move
         return data, content_mtime(content)
@@ -195,11 +203,12 @@ class Model:
         self.selected.discard(path)
         self.settled.discard(path)
         self.carry.pop(path, None)
+        self.moves.pop(path, None)
 
     def rename(self, old, new, held):
         """The peer renames `old` to `new`; `held`: the phone has a copy of `old`'s current
         content, read just before the rename. Returns the carry of `new`."""
-        if old in self.settled and held:
+        if old in self.settled and old not in self.touched and held:
             value = DUE
         elif old in self.selected or old in self.carry:
             value = OPEN
@@ -210,43 +219,53 @@ class Model:
         self.history.setdefault(new, []).append(entry["sha256"])
         self.deleted.add(old)
         self.deleted.discard(new)
-        self.selected.discard(old)
-        self.settled.discard(old)
+        for names in (self.selected, self.settled, self.touched):
+            names.discard(old)
         self.carry.pop(old, None)
+        self.moves.pop(old, None)
+        self.renamed.add(new)
         if value:
             self.carry[new] = value
+        if value == DUE:
+            self.moves[new] = old
         if old in self.deselected:
             self.deselected.remove(old)
         return value
 
     def select(self, path):
         self.selected.add(path)
-        self.settled.discard(path)
+        self.touched.add(path)
         if path in self.deselected:
             self.deselected.remove(path)
 
     def deselect(self, path):
         self.selected.discard(path)
         self.settled.discard(path)
-        self.carry.pop(path, None)  # an explicit choice is exact
+        self.touched.add(path)
+        self.carry.pop(path, None)
+        self.moves.pop(path, None)
         if path not in self.deselected:
             self.deselected.append(path)
 
-    def deselectable(self, path):
-        """A name a rename produced in this round is never deselected: the app's followMove keeps
-        a moved name over an earlier deselect (docs/tasks/todo/resilience-renames.md)."""
-        return path not in self.carry
+    def choosable(self, path):
+        """A name a rename produced in this round is neither selected nor deselected before the
+        round's checkpoint: the app's followMove keeps a moved name over an earlier deselect, and
+        a select races the move (docs/tasks/todo/resilience-renames.md)."""
+        return path not in self.renamed
 
     def settle(self, present):
         """After a passed checkpoint: each carried name not selected becomes selected when its copy
-        is on the phone (`present`, the library's paths), and every selected name is settled.
-        Returns {carried name: selected}."""
+        is on the phone (`present`, the library's paths), and every selected name on the phone is
+        settled. Returns {carried name: selected}."""
         decided = {}
         for path in sorted(set(self.carry) - self.selected):
             decided[path] = path in present
             if decided[path]:
                 self.selected.add(path)
         self.carry.clear()
+        self.moves.clear()
+        self.renamed.clear()
+        self.touched.clear()
         self.settled = {p for p in self.selected if p in present}
         return decided
 
@@ -271,12 +290,12 @@ class Model:
     def resolve(self, step, active=()):
         """The live path a step hits, or None when there is no candidate."""
         if step["op"] == "reselect":
-            found = [p for p in self.deselected if p in self.files]
+            found = [p for p in self.deselected if p in self.files and self.choosable(p)]
             if found:
                 return found[min(int(step["pick"] * len(found)), len(found) - 1)]
         found = self.candidates(step.get("target", "any"), active)
-        if step["op"] == "deselect":
-            found = [p for p in found if self.deselectable(p)]
+        if step["op"] in ("select", "reselect", "deselect"):
+            found = [p for p in found if self.choosable(p)]
         if not found:
             return None
         return found[min(int(step["pick"] * len(found)), len(found) - 1)]

@@ -280,6 +280,14 @@ def app_left():
     return (None if on_top is None else not on_top), focus
 
 
+PUBLISHED = re.compile(r" [VDIWEF] AvoskaTransfers *: Download published: (.*)$")
+
+
+def published_names(text):
+    """The names in the debug probe's "Download published:" lines of a logcat text."""
+    return {m.group(1) for m in (PUBLISHED.search(line.rstrip("\r")) for line in text.split("\n")) if m}
+
+
 class Logcat:
     """One logcat stream (main, system and crash buffers) for the whole run; crash lines of the
     app are read from it."""
@@ -302,10 +310,17 @@ class Logcat:
         return self.process is not None and self.process.poll() is None
 
     def mark(self, w, text):
-        """Writes a marker to the device log and waits until the stream has it."""
+        """Writes a marker to the device log, waits until the stream has it and returns it."""
         token = f"resilience mark {time.time_ns()} {re.sub(r'[^A-Za-z0-9 ]', '', text)}"
         shell(f"log -t AvoskaResilience {shlex.quote(token)}")
         w.wait(20, f"the logcat stream has '{token}'", lambda: token.encode() in open(self.path, "rb").read())
+        return token
+
+    def published_after(self, token):
+        """The names the debug probe logged as published after the marker `token`."""
+        with open(self.path, "rb") as f:
+            text = f.read().decode("utf-8", "replace")
+        return published_names(text[text.find(token):] if token in text else "")
 
     def crashes(self):
         lines, crash = [], False

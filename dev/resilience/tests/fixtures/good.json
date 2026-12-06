@@ -52,6 +52,9 @@
    "Notes [4] #4 !.txt": false,
    "Series/Clip 003.mkv": true,
    "Café 009.txt": true
+  },
+  "moves": {
+   "Café 009.txt": "Café 005.txt"
   }
  },
  "peer_index": {
@@ -182,5 +185,6 @@
   }
  },
  "active_jobs": [],
- "crashes": []
+ "crashes": [],
+ "republished": []
 }

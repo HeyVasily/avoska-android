@@ -34,6 +34,7 @@ class ReferenceApp:
         self.library = {}  # path -> (sha256, size)
         self.fetching = {}  # path -> (sha256, size), published by `complete`
         self.moved_in = set()
+        self.published = []  # every name `complete` published, as the debug probe logs it
 
     def select(self, path):
         self.rules[path] = True
@@ -72,6 +73,7 @@ class ReferenceApp:
         for path, entry in sorted(self.fetching.items()):
             if is_kept(self.rules, path):
                 self.library[path] = entry
+                self.published.append(path)
         self.fetching.clear()
 
     def end_session(self):
@@ -96,6 +98,18 @@ class DoesNotMove(ReferenceApp):
         return False
 
 
+class DownloadsTheRenameAgain(ReferenceApp):
+    """Drops the old copy, keeps the new name and downloads the same bytes again."""
+
+    def reconcile(self):
+        for old in sorted(p for p in self.library if p not in self.known):
+            new = next((q for q, entry in sorted(self.known.items()) if entry == self.library[old]), None)
+            if new is not None and is_kept(self.rules, old):
+                del self.library[old]
+                self.follow_move(old, new)
+        super().reconcile()
+
+
 class DropsAMovedSelectionAfterAnEdit(ReferenceApp):
     def reconcile(self):
         for path in sorted(self.moved_in & set(self.library)):
@@ -116,6 +130,7 @@ class Harness:
     def __init__(self, seed, app):
         self.model = scenario.Model(seed)
         self.app = app
+        self.marks = {}  # a rename's new name -> the app's publications before it, as run.py's logcat mark
 
     def index(self):
         return {p: (e["sha256"], e["size"]) for p, e in self.model.files.items()}
@@ -140,6 +155,7 @@ class Harness:
         held = self.model.holds(old, copy[0] if copy else "")
         if self.model.must_hold(old) and not held:
             raise Lost(old)
+        self.marks[new] = len(self.app.published)
         return self.model.rename(old, new, held)
 
     def delete(self, path):
@@ -157,7 +173,9 @@ class Harness:
         m, app = self.model, self.app
         return {
             "model": {"files": {p: {k: e[k] for k in ("size", "sha256", "mtime")} for p, e in m.files.items()},
-                      "deleted": sorted(m.deleted), "history": m.history, "expected": m.expected_map()},
+                      "deleted": sorted(m.deleted), "history": m.history, "expected": m.expected_map(),
+                      "moves": dict(m.moves)},
+            "republished": sorted(new for new in m.moves if new in app.published[self.marks[new]:]),
             "peer_index": {p: {"size": e["size"], "mtime": e["mtime"]} for p, e in m.files.items()},
             "library": {"files": {p: {"size": size, "sha256": sha} for p, (sha, size) in app.library.items()},
                         "staging": [], "other": []},
@@ -264,12 +282,14 @@ class ReferenceAppTest(unittest.TestCase):
         return h
 
     def test_a_plain_rename_moves_the_copy_and_its_selection(self):
-        for app, want in ((ReferenceApp(), set()), (DoesNotMove(), {"selection", "complete"})):
+        for app, want in ((ReferenceApp(), set()), (DoesNotMove(), {"selection", "complete", "reuse"}),
+                          (DownloadsTheRenameAgain(), {"reuse"})):
             with self.subTest(app=type(app).__name__):
                 h = self.settled_a(app)
                 self.assertEqual(scenario.DUE, h.rename("A", "B"))
                 self.assertEqual(want, invariants(h.checkpoint()))
         self.assertTrue([seed for seed in range(100) if play(seed, DoesNotMove())], "random plain renames")
+        self.assertTrue([seed for seed in range(100) if play(seed, DownloadsTheRenameAgain())], "random plain renames")
 
     def test_races_with_a_rename_may_lose_the_new_name(self):
         def race(steps):
@@ -297,6 +317,11 @@ class ReferenceAppTest(unittest.TestCase):
     def test_a_settled_copy_lost_before_a_rename_fails(self):
         h = self.settled_a()
         h.app.library.pop("A")  # no deselect, no peer delete, no peer edit
+        with self.assertRaises(Lost):
+            h.rename("A", "B")
+        h = self.settled_a()
+        h.select("A")  # a repeated select makes the rename a race, and A must still be there
+        h.app.library.pop("A")
         with self.assertRaises(Lost):
             h.rename("A", "B")
         h = self.settled_a()
@@ -350,7 +375,7 @@ class ReferenceAppTest(unittest.TestCase):
         h.app.rules.pop("A")
         self.assertEqual({"selection"}, invariants(h.checkpoint()))
 
-    def test_a_move_over_a_deselect_fails_without_the_restriction(self):
+    def test_a_choice_racing_a_move_fails_without_the_restriction(self):
         h = self.harness()
         h.create("A", select=True)
         h.learn()
@@ -358,12 +383,12 @@ class ReferenceAppTest(unittest.TestCase):
         h.app.receive(h.index())
         h.deselect("B")  # what the generator never does in the round of the rename
         self.assertEqual({"selection"}, invariants(h.checkpoint()), "followMove keeps B over the deselect")
-        deselectable = scenario.Model.deselectable
-        scenario.Model.deselectable = lambda self, path: True
+        choosable = scenario.Model.choosable
+        scenario.Model.choosable = lambda self, path: True
         try:
             failed = [seed for seed in range(300) if play(seed, ReferenceApp())]
         finally:
-            scenario.Model.deselectable = deselectable
+            scenario.Model.choosable = choosable
         self.assertTrue(failed, "without the restriction, random scenarios deselect a pending move")
 
 

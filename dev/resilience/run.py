@@ -57,6 +57,7 @@ class Run:
         self.disrupted = 0
         self.wifi_off = False
         self.api = None
+        self.rename_marks = {}  # a rename's new name -> the logcat marker written just before it
 
     # ------------------------------------------------------------------ output
     def log(self, text):
@@ -81,6 +82,12 @@ class Run:
         except waits.Timeout as e:
             raise Failure(kind, None, str(e)) from None
 
+    # ------------------------------------------------------------------ observations
+    @staticmethod
+    def equals(value, want):
+        """An observer's answer: unknown (None) when the read failed, else whether it matches."""
+        return None if value is None else value == want
+
     # ------------------------------------------------------------------ peer
     def scan(self):
         if not self.peer.scan(FOLDER):
@@ -101,7 +108,7 @@ class Run:
             "id": FOLDER, "label": scenario.FOLDER_LABEL, "path": self.peer.folder, "type": "sendreceive",
             "fsWatcherEnabled": False, "rescanIntervalS": 0,
         })
-        self.wait(60, "the peer indexed the initial folder", lambda: self.peer.index(FOLDER) == self.expected_index(), "HARNESS")
+        self.wait(60, "the peer indexed the initial folder", lambda: self.equals(self.peer.index(FOLDER), self.expected_index()), "HARNESS")
         self.log(f"peer: device {self.peer.device_id}, {self.peer.address}, {len(self.model.files)} files")
 
     # ------------------------------------------------------------------ device
@@ -112,7 +119,10 @@ class Run:
             raise Failure("HARNESS", None, f"device setting {namespace} {key} reads {got!r} after setting {value!r}")
 
     def setup_device(self):
-        self.wait(600, "the emulator has booted", lambda: (shell("getprop sys.boot_completed") or "").strip() == "1", "HARNESS")
+        def booted():
+            out = shell("getprop sys.boot_completed")
+            return self.equals(None if out is None else out.strip(), "1")
+        self.wait(600, "the emulator has booted", booted, "HARNESS")
         for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
             self.setting("global", key, "0")
         self.setting("global", "stay_on_while_plugged_in", "7")
@@ -188,6 +198,11 @@ class Run:
         self.wait(90, "the peer is connected to the phone", connected)
 
         def accepted():
+            # After an unknown answer the accept may have happened: the folder's config says so,
+            # and a second accept would find no offer.
+            cfg, detail = device.phone_json(f"/rest/config/folders/{FOLDER}")
+            if isinstance(cfg, dict) and cfg.get("id") == FOLDER:
+                return True, "the phone has the folder"
             ok, detail = device.command("acceptFolder", folder=FOLDER, device=p.device_id)
             return ok, detail
         self.wait(60, "the folder offer is accepted", accepted)
@@ -265,6 +280,8 @@ class Run:
             if self.model.must_hold(path) and not held:
                 raise Failure("INVARIANT", "complete", f"{path!r}, settled at the last checkpoint and untouched since, "
                               "lost its copy before the peer renamed it")
+            # A download of the new name after this marker shows that a plain rename did not reuse the copy.
+            self.rename_marks[new] = self.logcat.mark(self.w, f"rename in round {self.round}")
             self.peer.rename(path, new)
             record.update(to=new, held=held, carry=self.model.rename(path, new, held))
             self.scan()
@@ -282,7 +299,7 @@ class Run:
             record.update(self.kill())
         elif op == "wifi_off":
             shell("svc wifi disable")
-            self.wait(20, "Wi-Fi is off", lambda: device.wifi_on() is False, "HARNESS")
+            self.wait(20, "Wi-Fi is off", lambda: self.equals(device.wifi_on(), False), "HARNESS")
             self.wifi_off = True
         elif op == "wifi_on":
             self.wifi_on()
@@ -343,7 +360,7 @@ class Run:
         # No new connection is due: where cellular is the default network, the link to the peer
         # stays up while Wi-Fi is off.
         shell("svc wifi enable")
-        self.wait(20, "Wi-Fi is on", lambda: device.wifi_on() is True, "HARNESS")
+        self.wait(20, "Wi-Fi is on", lambda: self.equals(device.wifi_on(), True), "HARNESS")
         self.wifi_off = False
 
     # ------------------------------------------------------------------ round
@@ -367,6 +384,8 @@ class Run:
         if snapshot is None:
             return None, "no probe"
         parts = device.staged_parts()
+        if parts is None:
+            return None, "staging could not be read"
         return snapshot["transfer"]["phase"] == "RUNNING" and bool(parts), f"{snapshot['transfer']}, parts {parts}"
 
     def heal(self):
@@ -397,6 +416,10 @@ class Run:
                 return attempt
         raise Failure("STUCK", "idle", f"{CONVERGE_SYNCS} Syncs did not converge; the last ended with {result}")
 
+    def republished(self):
+        """This round's plain-rename destinations that the app published after the rename."""
+        return sorted(new for new in self.model.moves if new in self.logcat.published_after(self.rename_marks[new]))
+
     def snapshot(self, ended=False):
         before = device.shell(f"content read --uri '{device.PROBE}/state'")
         files = device.inventory(FOLDER)
@@ -416,7 +439,9 @@ class Run:
         m = self.model
         return {
             "model": {"files": {p: {"size": e["size"], "sha256": e["sha256"], "mtime": e["mtime"]} for p, e in m.files.items()},
-                      "deleted": sorted(m.deleted), "history": m.history, "expected": m.expected_map()},
+                      "deleted": sorted(m.deleted), "history": m.history, "expected": m.expected_map(),
+                      "moves": dict(m.moves)},
+            "republished": self.republished(),
             "peer_index": index,
             "library": {k: files[k] for k in ("files", "staging", "other")},
             "app_files": files["app_files"],
@@ -439,6 +464,11 @@ class Run:
             return not busy, "; ".join(busy)[:600]
         when = "after the session" if ended else "during the session"
         ok, last = self.w.until(90, f"round {self.round}: the phone is quiet {when}", quiet)
+        if ok and "snap" in state:
+            # After this mark the stream holds every publication before the quiet snapshot.
+            self.logcat.mark(self.w, f"checkpoint {self.round}")
+            state["snap"]["republished"] = self.republished()
+            state["violations"] = oracle.check(state["snap"])
         if "snap" in state:
             name = f"checkpoint-round{self.round}{'-ended' if ended else ''}.json"
             with open(os.path.join(self.out, name), "w", encoding="utf-8") as f:

@@ -2,9 +2,11 @@
 
 A snapshot (JSON) holds:
 - `model`: the harness's peer folder: `files` {path: {size, sha256, mtime}}, `deleted` [paths],
-  `history` {path: [sha256 of every content installed there]}, and `expected` {path: true, false
+  `history` {path: [sha256 of every content installed there]}, `expected` {path: true, false
   or null}: the selection the app must hold, kept by the harness apart from the app's own
-  (scenario.Model); a path missing there is not selected;
+  (scenario.Model); a path missing there is not selected; and `moves` {new: old}: this round's
+  plain renames;
+- `republished`: the plain-rename destinations the app published (downloaded) after the rename;
 - `peer_index`: {path: {size, mtime}} of the peer's indexed files (REST `/rest/db/browse`); the
   mtime, unique per content, binds the index to the content the harness wrote;
 - `library`: `files` {path: {size, sha256}} under files/library/<folder>/, `staging` [files under
@@ -33,6 +35,7 @@ INVARIANTS = {
     "peer-index": "the peer has indexed exactly the folder the harness wrote",
     "copies": "every file on the phone is the peer's indexed version, or, while the session runs, one whole version of a file deleted on the peer",
     "complete": "every selected, indexed file is on the phone",
+    "reuse": "a plain rename moves the local copy: no download of the new name, no copy left at the old one",
     "selection": "the app's selection and its copies are the expected selection",
     "catalogue": "catalogue rows are loadable and match the files one to one",
     "staging": "staging is empty, but for parts of files deleted on the peer while the session runs",
@@ -150,6 +153,14 @@ def check(s):
             v.append(("selection", f"{path!r} is on the phone, but the app does not keep it"))
         elif kept and not present:
             v.append(("complete", f"{path!r} is kept, but not on the phone"))
+
+    # A plain rename reuses the local copy.
+    republished = set(s.get("republished", []))
+    for new, old in sorted(model.get("moves", {}).items()):
+        if new in republished:
+            v.append(("reuse", f"{new!r}, a plain rename of {old!r}, was downloaded again instead of moved"))
+        if old in library:
+            v.append(("reuse", f"{old!r} is still on the phone after its plain rename to {new!r}"))
 
     # Copies on the phone.
     for path, copy in sorted(library.items()):

@@ -78,12 +78,13 @@ class ModelTest(unittest.TestCase):
             m.install(m.new_path(f), f["content"], f["size"])
         resolved = []
         for rnd in s["plan"]:
+            destinations = set()  # every name a rename produced in this round, as recorded here
             for step in rnd["kickoff"] + rnd["burst"]:
                 op = step["op"]
                 active = m.live()[:1] if active_first else []
                 path = m.resolve(step, active) if op in ("modify", "rename", "delete", "select", "reselect", "deselect") else None
-                if op == "deselect" and path is not None:
-                    self.assertTrue(m.deselectable(path), f"seed {seed}: a deselect of a name renamed in this round")
+                if op in ("select", "reselect", "deselect") and path is not None:
+                    self.assertNotIn(path, destinations, f"seed {seed}: a {op} of a name renamed in this round")
                 if op == "create":
                     path = m.new_path(step)
                     self.assertNotIn(path, m.files)
@@ -100,6 +101,7 @@ class ModelTest(unittest.TestCase):
                     self.assertNotIn(new, m.files)
                     self.assertNotIn(new, m.deleted, "a name is never reused")
                     m.rename(path, new, held=m.must_hold(path) or len(resolved) % 2 == 0)
+                    destinations.add(new)
                 elif op == "delete":
                     m.delete(path)
                 elif op in ("select", "reselect"):
@@ -130,19 +132,24 @@ class ModelTest(unittest.TestCase):
             self.assertTrue(all(v in (True, False) for v in m.expected_map().values()), f"seed {seed}")
             self.assertTrue(m.selected <= set(m.files), f"seed {seed}: a selected name that is not live")
 
-    def test_a_deselect_never_aims_at_a_name_renamed_in_the_round(self):
-        # play() asserts it on every deselect; here the restriction is shown to matter.
-        m = self.model("A", "C")
+    def test_no_choice_aims_at_a_name_renamed_in_the_round(self):
+        # play() checks every select and deselect of 40 seeds against the recorded renames.
+        m = self.model("A", "C", "U")
         m.select("A")
         m.select("C")
         m.rename("A", "B", held=False)
-        m.select("B")
+        m.rename("U", "V", held=False)  # an unselected file renamed: also a destination
         step = {"op": "deselect", "target": "selected", "pick": 0.0}
-        self.assertEqual("C", m.resolve(step), "B is skipped, even once selected")
-        m.deselect("C")
+        self.assertEqual("C", m.resolve(step))
         self.assertIsNone(m.resolve({"op": "deselect", "target": "active", "pick": 0.0}, ["B"]))
+        self.assertEqual({"C"}, {m.resolve({"op": "deselect", "target": "any", "pick": p}) for p in (0.0, 0.99)})
+        self.assertNotIn(m.resolve({"op": "select", "target": "unselected", "pick": 0.99}), ("B", "V"))
         m.settle({"B"})
         self.assertEqual("B", m.resolve(step), "from the next round on")
+
+    def test_seeds_rename_files_and_choose_none_of_them_in_the_round(self):
+        renames = sum(1 for seed in range(40) for op, p in self.play(seed)[1] if op == "rename" and p)
+        self.assertGreater(renames, 0)
 
     def test_selections_name_live_files_and_no_name_is_reused(self):
         # play() asserts both on every step of 40 seeds, with and without the file being downloaded.
@@ -177,6 +184,7 @@ class ModelTest(unittest.TestCase):
         self.assertTrue(m.must_hold("A"))
         self.assertEqual(scenario.DUE, m.rename("A", "B", held=True))
         self.assertEqual({"B": True, "other": False}, m.expected_map())
+        self.assertEqual({"B": "A"}, m.moves, "the reuse check: no download of B, no copy left at A")
         self.assertFalse(m.must_hold("B"), "a carried name is not settled before the next checkpoint")
         m.settle({"B"})
         self.assertTrue(m.must_hold("B"))
@@ -189,9 +197,10 @@ class ModelTest(unittest.TestCase):
         m = self.model("A")
         m.select("A")
         self.assertIsNone(renamed(m, held=False))
-        # A user action on the name before the rename.
+        # A user action on the name before the rename: a repeated select keeps the copy required.
         m = self.settled("A")
         m.select("A")
+        self.assertTrue(m.must_hold("A"), "the phone must still hold A")
         self.assertIsNone(renamed(m))
         # A peer edit before the rename.
         m = self.settled("A")
@@ -215,20 +224,15 @@ class ModelTest(unittest.TestCase):
         for touch in (lambda: m.install("A", 9, 90), lambda: m.deselect("A")):
             m = self.settled("A")
             touch()
-            self.assertFalse(m.must_hold("A"), "a peer edit or a user action is a reason")
+            self.assertFalse(m.must_hold("A"), "a peer edit or a deselect is a reason")
+        m = self.settled("A")
+        m.select("A")
+        self.assertTrue(m.must_hold("A"), "a repeated select is no reason")
 
     def test_an_unselected_rename_stays_unselected(self):
         m = self.model("A")
         self.assertIsNone(m.rename("A", "B", held=False))
         self.assertEqual({"B": False}, m.expected_map())
-
-    def test_an_explicit_select_of_a_renamed_name_is_exact(self):
-        m = self.model("A")
-        m.select("A")
-        m.rename("A", "B", held=False)
-        m.select("B")
-        m.install("B", 2, 20)
-        self.assertEqual({"B": True}, m.expected_map())
 
     def test_a_copy_of_an_older_content_is_not_held(self):
         m = self.model("A")

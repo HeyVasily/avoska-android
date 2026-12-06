@@ -46,6 +46,22 @@ class InventoryTest(unittest.TestCase):
         self.assertIsNone(device.parse_inventory(GOOD.replace(f"{'1' * 64}  library/{LIB}/a.mkv\n", ""), LIB))
 
 
+class PublishedTest(unittest.TestCase):
+    def test_publications_after_a_mark(self):
+        lines = [
+            "  1700000000.100  4242  4300 D AvoskaTransfers: Download published: Series/Clip 001.mkv",
+            "  1700000000.200  4242  4242 I AvoskaResilience: resilience mark 1 rename 3",
+            "  1700000000.300  4242  4300 D AvoskaTransfers: Download published: Series/Clip 011.mkv\r",
+            "  1700000000.400  4242  4300 D AvoskaTransfers: Sync job transfer checks: 5",
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            log = device.Logcat(os.path.join(d, "logcat.txt"))
+            with open(log.path, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+            self.assertEqual({"Series/Clip 011.mkv"}, log.published_after("resilience mark 1 rename 3"))
+            self.assertEqual(set(), log.published_after("resilience mark 9 missing"))
+
+
 class WaitsTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
