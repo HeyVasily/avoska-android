@@ -49,8 +49,9 @@ runtime coordinates in `dev/licenses/`. For a dependency update, check the exact
 and notices before updating those records. `dev/check.sh` uses Gradle's resolved coordinates and
 the linked Go module versions to validate the debug APK and release App Bundle inventories. It
 also checks the packaged native library metadata, Public Suffix List and Unicode tables, along
-with license IDs and byte equality of each packaged and generated inventory. The reviewed notice
-records pin the exact text hashes and license IDs for the Go standard library, Public Suffix
+with license IDs and byte equality of each packaged and generated inventory. The checker
+rebuilds every Go license entry from the pinned linked sources and compares its license IDs and
+full notice hash with the packaged entry. The reviewed notice records pin the exact text hashes and license IDs for the Go standard library, Public Suffix
 List, Unicode-bearing components, and Bionic. Tests cover upstream file credits and reject
 missing components, wrong versions, disallowed licenses, and damaged notices even when both
 JSON copies match.

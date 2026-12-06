@@ -9,7 +9,7 @@
   },
   "go": {
     "license": "BSD-1-Clause / BSD-3-Clause / MIT / Public Domain / SunPro / Unicode-3.0",
-    "sha256": "e4c6037084b41350ea52f62c3843384638e2fe0416e43c48556910479f7cb0f7"
+    "sha256": "c0fe50158dad9594edd0b948700b2a2ff5261dcb7a6ee3a3e9b7c8ebbc28e93a"
   },
   "golang.org/x/net": {
     "license": "BSD-3-Clause / Unicode-3.0",

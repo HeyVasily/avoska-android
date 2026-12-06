@@ -9,7 +9,10 @@ import struct
 from license_inventory import DATA, ENGINE, ROOT, elf_section, go, module_directory
 
 COMMENT = re.compile(r"(?m)^(?:[ \t]*//[^\n]*\n)+|^[ \t]*/\*.*?\*/", re.S)
-ATTRIBUTION = re.compile(r"(?im)^[ \t]*(?:(?:portions? |revisions? )?copyright\b|©)")
+ATTRIBUTION = re.compile(
+    r"(?im)^[ \t]*(?:(?:portions? |revisions? )?copyright\b|©|author:|originally written (?:by|in)\b|modified in\b)"
+)
+GO_BSD_HEADER = re.compile(r"(?is)copyright[^\n]*The Go Authors\b.*?governed by a BSD-style\s+license")
 TERMS = re.compile(
     r"(?im)^[ \t]*(?:redistribution and use|permission (?:is hereby granted|to use)|"
     r"licensed under|license:|licence:|spdx-license-identifier:|"
@@ -143,7 +146,7 @@ def source_notices(build, cache, goroot):
     return notices, seen
 
 
-def supplemental_notices(notices, top_level):
+def supplemental_notices(notices, top_level, go_license):
     reviewed = json.loads((DATA / "go-source-licenses.json").read_text())
     whitespace = lambda text: " ".join(text.split())
     known = [whitespace(text) for text in top_level]
@@ -166,6 +169,12 @@ def supplemental_notices(notices, top_level):
                 raise ValueError(f"{min(paths)}: review Go source notice (SHA-256 {digest})")
             licenses.add(reviewed[digest])
         texts.append(notice)
+    # A copied Go header refers to the Go license, even when the module's own
+    # LICENSE file contains different terms or a different copyright notice.
+    if any(GO_BSD_HEADER.search(notice) for notice in notices):
+        licenses.add("BSD-3-Clause")
+        if not any(whitespace(go_license) in text for text in known):
+            texts.append(go_license)
     return licenses, texts
 
 

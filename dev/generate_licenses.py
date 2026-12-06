@@ -36,7 +36,15 @@ def with_unicode(licenses, texts, versions):
     return sorted(licenses), texts
 
 
-def go_licenses(modules, cache, goroot, notices, unicode):
+def bridge_licenses(build, modules, cache, goroot, app_version):
+    """Assemble authoritative Go notices from the pinned sources for generation and verification."""
+    notices, linked = source_notices(build, cache, goroot)
+    unicode = unicode_versions(linked)
+    go_license = (goroot / "LICENSE").read_text()
+    app_texts = [(ROOT / "LICENSE").read_text()]
+    app_licenses, app_credits = supplemental_notices(notices.get(ENGINE, {}), app_texts, go_license)
+    yield entry("app.avoska", app_version, sorted({"MIT"} | app_licenses),
+                app_texts + app_credits, name="Avoska")
     reviewed = json.loads((DATA / "go.json").read_text())
     attribution_sources = json.loads((DATA / "go-attribution.json").read_text())
 
@@ -68,7 +76,7 @@ def go_licenses(modules, cache, goroot, notices, unicode):
         return set(licenses), texts
 
     licenses, texts = license_parts("Go", goroot)
-    supplemental, credits = supplemental_notices(notices.get("go", {}), texts)
+    supplemental, credits = supplemental_notices(notices.get("go", {}), texts, go_license)
     yield entry("go", GO_VERSION,
                 *with_unicode(licenses | supplemental, texts + credits, unicode.get("go")),
                 name="Go standard library")
@@ -88,7 +96,7 @@ def go_licenses(modules, cache, goroot, notices, unicode):
             name = "Syncthing"
             notice = (directory / "lib/syncthing/syncthing.go").read_text().splitlines()[0]
             texts.insert(0, notice.removeprefix("// "))
-        supplemental, credits = supplemental_notices(notices.get(path, {}), texts)
+        supplemental, credits = supplemental_notices(notices.get(path, {}), texts, go_license)
         result = entry(path, version,
                        *with_unicode(licenses | supplemental, texts + credits, unicode.get(path)),
                        name, source)
@@ -180,15 +188,10 @@ def main():
     env = json.loads(go("env", "-json", "GOMODCACHE", "GOROOT"))
     cache, goroot = Path(env["GOMODCACHE"]), Path(env["GOROOT"])
     mpl = (module_directory(cache, SYNCTHING, modules[SYNCTHING]) / "LICENSE").read_text()
-    notices, linked = source_notices(build, cache, goroot)
-    app_texts = [(ROOT / "LICENSE").read_text()]
-    app_licenses, app_credits = supplemental_notices(notices.get(ENGINE, {}), app_texts)
     entries = [
-        *go_licenses(modules, cache, goroot, notices, unicode_versions(linked)),
+        *bridge_licenses(build, modules, cache, goroot, args.app_version),
         *embedded_licenses(psl, native, mpl),
         *maven_licenses(artifacts, maven_unicode_tables(artifacts)),
-        entry("app.avoska", args.app_version, sorted({"MIT"} | app_licenses),
-              app_texts + app_credits, name="Avoska"),
     ]
     if len({item["id"] for item in entries}) != len(entries):
         raise ValueError("Duplicate component IDs in the license inventory")

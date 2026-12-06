@@ -161,7 +161,7 @@ androidComponents.onVariants { variant ->
     val variantTitle = variant.name.replaceFirstChar(Char::uppercaseChar)
     val generateLicenses = tasks.register<GenerateOpenSourceLicenses>("generate${variantTitle}OpenSourceLicenses") {
         dependsOn(buildBridge)
-        generator.set(root.file("dev/generate-licenses.py"))
+        generator.set(root.file("dev/generate_licenses.py"))
         bridge.set(bridgeAar)
         licenseInputs.from(
             artifacts.artifactFiles,
