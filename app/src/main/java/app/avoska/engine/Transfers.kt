@@ -10,6 +10,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -109,6 +110,10 @@ internal class Transfers(
     private val lock = Any()
     private val mutable = MutableStateFlow(TransferState())
     val state: StateFlow<TransferState> = mutable.asStateFlow()
+    private val checkCount = MutableStateFlow(0L)
+
+    /** How many times the running transfer has checked its device and instructions; grows about once a second. */
+    val checks: StateFlow<Long> = checkCount.asStateFlow()
 
     private var running: Run? = null
     private var scheduled: TransferRequest? = null
@@ -555,6 +560,7 @@ internal class Transfers(
         synchronized(lock) { priorities != run.priorities } || files.any { !backend.isKept(it.ref) }
 
     private fun interruption(run: Run, starting: Boolean = false): TransferResult? {
+        checkCount.update { it + 1 }
         instruction(run)?.let { return it }
         backend.gate(run.request)?.let { return TransferResult.Paused(it) }
         if (!starting && !backend.alive()) return TransferResult.Failed(SyncFailure.OTHER)
