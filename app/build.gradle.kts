@@ -1,3 +1,7 @@
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.process.ExecOperations
+import javax.inject.Inject
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -84,4 +88,65 @@ dependencies {
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
+}
+
+abstract class GenerateOpenSourceLicenses @Inject constructor(
+    private val processes: ExecOperations,
+) : DefaultTask() {
+    @get:InputFile abstract val generator: RegularFileProperty
+    @get:InputFile abstract val bridge: RegularFileProperty
+    @get:InputFiles abstract val licenseInputs: ConfigurableFileCollection
+    @get:Input abstract val runtimeArtifacts: ListProperty<String>
+    @get:Input abstract val appVersion: Property<String>
+    @get:OutputDirectory abstract val assets: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        processes.exec {
+            commandLine(
+                "python3", generator.get().asFile,
+                "--bridge", bridge.get().asFile,
+                "--output", assets.file("open-source-licenses.json").get().asFile,
+                "--app-version", appVersion.get(),
+            )
+            args(runtimeArtifacts.get())
+        }
+    }
+}
+
+androidComponents.onVariants { variant ->
+    val root = rootProject.layout.projectDirectory
+    val buildDirectory = layout.buildDirectory
+    val artifacts = variant.runtimeConfiguration.incoming.artifacts
+    val versionName = variant.outputs.single().versionName
+    val generateLicenses = tasks.register<GenerateOpenSourceLicenses>(
+        "generate${variant.name.replaceFirstChar(Char::uppercaseChar)}OpenSourceLicenses",
+    ) {
+        dependsOn(buildBridge)
+        generator.set(root.file("dev/generate-licenses.py"))
+        bridge.set(bridgeAar)
+        licenseInputs.from(
+            artifacts.artifactFiles,
+            root.dir("dev/licenses"),
+            root.file("LICENSE"),
+            root.file("engine/go.mod"),
+            root.file("dev/build-bridge.sh"),
+        )
+        runtimeArtifacts.set(artifacts.resolvedArtifacts.map { resolved ->
+            resolved.map { artifact ->
+                val id = artifact.id.componentIdentifier
+                val coordinate = if (id is ModuleComponentIdentifier) {
+                    "${id.group}:${id.module}:${id.version}"
+                } else {
+                    id.displayName
+                }
+                "$coordinate=${artifact.file.absolutePath}"
+            }.sorted()
+        })
+        appVersion.set(versionName)
+        assets.set(buildDirectory.dir("generated/open-source-licenses/${variant.name}"))
+        // The Go toolchain and module cache supply license texts outside the Gradle inputs.
+        outputs.upToDateWhen { false }
+    }
+    variant.sources.assets!!.addGeneratedSourceDirectory(generateLicenses, GenerateOpenSourceLicenses::assets)
 }

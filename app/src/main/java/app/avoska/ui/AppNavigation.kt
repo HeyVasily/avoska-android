@@ -25,6 +25,8 @@ import app.avoska.ui.settings.DeviceIdScreen
 import app.avoska.ui.settings.DeviceIdViewModel
 import app.avoska.ui.settings.FolderPasswordScreen
 import app.avoska.ui.settings.FolderPasswordViewModel
+import app.avoska.ui.settings.LicenseDetailScreen
+import app.avoska.ui.settings.OpenSourceLicensesScreen
 import app.avoska.ui.settings.NetworkServersScreen
 import app.avoska.ui.settings.NetworkServersViewModel
 import app.avoska.ui.settings.SettingsScreen
@@ -42,6 +44,12 @@ sealed interface Screen {
     }
 
     data object Settings : Screen { override val route = "settings" }
+    data object OpenSourceLicenses : Screen { override val route = "open-source-licenses" }
+
+    data class LicenseDetail(val componentId: String) : Screen {
+        override val route get() = listOf("license-detail", componentId).joinToString(SEPARATOR)
+    }
+
     data object SyncNetwork : Screen { override val route = "sync-network" }
     data object NetworkServers : Screen { override val route = "network-servers" }
     data object DeviceId : Screen { override val route = "device-id" }
@@ -76,6 +84,8 @@ sealed interface Screen {
                 "files" -> Files(parts[1], parts[2])
                 "add-device" -> AddDevice(parts[1].toBoolean())
                 "connect-folder" -> ConnectFolder(parts[1], parts[2].toBoolean())
+                OpenSourceLicenses.route -> OpenSourceLicenses
+                "license-detail" -> LicenseDetail(parts[1])
                 Settings.route -> Settings
                 SyncNetwork.route -> SyncNetwork
                 NetworkServers.route -> NetworkServers
@@ -138,8 +148,14 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
                         onSyncNetwork = { push(Screen.SyncNetwork) },
                         onNetworkServers = { push(Screen.NetworkServers) },
                         onShowDeviceId = { push(Screen.DeviceId) },
+                        onOpenSourceLicenses = { push(Screen.OpenSourceLicenses) },
                         onFolderPassword = { deviceId -> push(Screen.FolderPassword("", deviceId, forOffer = false)) },
                     )
+                    Screen.OpenSourceLicenses -> OpenSourceLicensesScreen(
+                        onBack = { pop() },
+                        onOpenLicense = { push(Screen.LicenseDetail(it)) },
+                    )
+                    is Screen.LicenseDetail -> LicenseDetailScreen(key.componentId, onBack = { pop() })
                     is Screen.FolderPassword -> FolderPasswordScreen(
                         viewModel = viewModel { FolderPasswordViewModel(engine, key.folderId, key.deviceId, key.forOffer) },
                         onBack = { pop() },

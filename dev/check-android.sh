@@ -22,4 +22,5 @@ bash dev/check-16kb.sh app/build/outputs/apk/debug/app-debug.apk \
 # The end-to-end test's state probe is in the debug APK and nowhere in the release bundle.
 bash dev/check-debug-probe.sh app/build/outputs/apk/debug/app-debug.apk \
   app/build/outputs/bundle/release/app-release.aab || status=1
+python3 dev/check-licenses.py || status=1
 exit "$status"

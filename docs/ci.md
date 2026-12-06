@@ -7,7 +7,7 @@ The repository is public. `.github/workflows/ci.yml` runs on every pull request 
 | Secrets | `dev/check-secrets.sh` | gitleaks over the full git history and the uncommitted working tree |
 | Repository rules | `dev/check-repo.sh` | signing keys, `local.properties` and similar files, APK/AAB files, files over 1 MiB (except `gradle/verification-metadata.xml`), Cyrillic text, development machine paths, missing dependency protections (below) |
 | Workflows | `dev/lint-workflows.sh` | actionlint, zizmor and ShellCheck; secrets outside an environment or in a pull request workflow (below) |
-| Android | `dev/check-android.sh` | Android Lint, unit tests, a debug build, the release App Bundle, the instrumented test APK (compiled only), then `dev/check-16kb.sh` and `dev/check-debug-probe.sh` (the end-to-end state probe is in the debug build only) |
+| Android | `dev/check-android.sh` | Android Lint, unit tests, a debug build, the release App Bundle, the instrumented test APK (compiled only), then `dev/check-16kb.sh` `dev/check-debug-probe.sh` (the end-to-end state probe is in the debug build only) and `dev/check-licenses.py` |
 | CodeQL | `.github/workflows/codeql.yml` | code scanning of Kotlin, Go and the workflows; not part of `dev/check.sh` |
 | Emulator | `.github/workflows/emulator.yml` | instrumented tests, cold starts, the database after kills, a Go panic's trace, a Sync job under device conditions, and the release bundle on API 34 (4 KB pages) and API 36 (16 KB pages); not part of `dev/check.sh` |
 | End-to-end Syncthing | `.github/workflows/emulator.yml` | real peer pairing, selective download, background completion, stop and network resume, deselect, and opening a video in VLC on API 36 (16 KB pages) without page size compatibility mode, twice a day when `master` has changed, weekly and on demand |
@@ -22,6 +22,29 @@ Tools (actionlint, zizmor, gitleaks, OSV-Scanner, yq, bundletool) are official r
 `dev/check-android.sh` does nothing until `gradlew` exists. From then on it runs `lint`, `testDebugUnitTest`, `assembleDebug`, `bundleRelease` and `assembleDebugAndroidTest` for all modules, and needs a JDK and `ANDROID_HOME`. CI also validates the Gradle wrapper and keeps the reports of a failed build for 7 days.
 
 The app build compiles the Syncthing bridge from `engine/` (`dev/build-bridge.sh`), so it also needs Go and NDK 30.0.16248370 in `ANDROID_NDK_HOME`. GitHub runners ship an older NDK; in CI `dev/install-ndk.sh` installs the expected one with `sdkmanager`.
+
+### Open source licenses
+
+Every app build generates `assets/open-source-licenses.json` for its variant. The generator reads
+the Go build metadata from both bridge libraries and copies the linked modules' license files and
+notices from the module cache, including those for replacement modules. A Go pseudo-version links
+to its commit on GitHub. The inventory also carries the notices for the Bionic startup objects
+linked by the pinned Android NDK. Gradle supplies the AARs and JARs selected for the variant's runtime
+classpath, including release. The build runs the generator with Python 3. It preserves license
+and notice files inside those
+archives, including inside nested JARs. It uses reviewed upstream texts for licenses absent
+from an artifact. Generation works offline with the same Go and Gradle caches used by the build.
+
+The allow list is Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, MIT, MPL-2.0, and
+Public Domain (the SQLite amalgamation). A new Go license digest or Maven runtime coordinate
+requires review in `dev/licenses/`. For a dependency update, check the exact upstream license
+and notices before updating these records. `dev/check.sh` runs the generation through
+`dev/check-android.sh`, then verifies the debug APK and release App Bundle contain their
+generated inventories.
+
+The Compose tests open the list from Settings, open Syncthing's detail, and check the source link
+and Back in both themes. The Emulator workflow's instrumented artifacts include
+`open-source-licenses-{light,dark}.png` and `syncthing-license-{light,dark}.png`.
 
 ### Gradle dependency cache
 
