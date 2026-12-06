@@ -197,6 +197,19 @@ def staged_parts():
     return [os.path.basename(line) for line in out.split("\n") if line.endswith(".part")]
 
 
+def copy_sha(folder_id, path):
+    """The digest of the folder's copy of `path`, "" when there is none, or None when it could not
+    be read."""
+    q = shlex.quote(f"files/library/{folder_dir_name(folder_id)}/{path}")
+    out = run_as(f"if [ -f {q} ]; then sha256sum {q} && echo '== rc 0'; elif [ -e {q} ]; then echo odd; else echo '== none'; fi")
+    lines = (out or "").strip().split("\n")
+    if lines == ["== none"]:
+        return ""
+    if len(lines) == 2 and lines[1] == "== rc 0" and re.match(r"[0-9a-f]{64} ", lines[0]):
+        return lines[0][:64]
+    return None
+
+
 def part_name(folder_id, path):
     """The bridge's staging name of a file (engine/bridge/partial.go, stagingNames)."""
     return hashlib.sha256(f"{folder_id}\0{path}".encode()).hexdigest() + ".part"

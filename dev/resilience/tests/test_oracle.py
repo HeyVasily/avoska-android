@@ -114,7 +114,7 @@ class OracleTest(unittest.TestCase):
         m = scenario.Model(1)
         m.files = {p: dict(e) for p, e in s["model"]["files"].items()}
         m.select("Clip 001.mkv")
-        m.renamed |= {"Series/Clip 003.mkv", "Café 009.txt"}  # renamed in this round
+        m.carry.update({"Series/Clip 003.mkv": scenario.OPEN, "Café 009.txt": scenario.OPEN})  # renamed in a race
         s["model"]["expected"] = m.expected_map()
         self.assertEqual([], oracle.check(s))
         self.assertEqual({"Series/Clip 003.mkv": True, "Café 009.txt": True}, m.settle(set(s["library"]["files"])))

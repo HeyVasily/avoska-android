@@ -19,6 +19,8 @@ APP_STEPS = {"select": 6, "deselect": 6, "reselect": 3, "sync": 6, "stop": 4, "r
 FAULT_STEPS = {"kill": 3, "wifi_off": 3}
 TARGETS = {"active": 50, "selected": 25, "unselected": 15, "any": 10}
 
+DUE, OPEN = "due", "open"
+
 LARGE = (24_000_000, 48_000_000)
 SMALL = (1_000, 600_000)
 MTIME_BASE = 1_780_000_000
@@ -137,9 +139,12 @@ class Model:
     suite"; docs/decisions.md, "Renames on the computer"):
     - `selected`: the names the app must keep: it acknowledged a select, or a passed checkpoint
       showed the copy of a renamed name (`settle`);
-    - `renamed`: names a rename produced in the current round. Unless selected afterwards, such a
-      name is optional: absent and not kept, or present, kept and whole. `settle` fixes what the
-      next passed checkpoint shows.
+    - `settled`: selected names whose copy the last passed checkpoint confirmed and that nothing
+      has touched since: no peer edit, no select or deselect;
+    - `carry`: names a rename produced in the current round. DUE for a plain rename of a settled
+      name whose copy the phone holds: the copy and its selection must follow. OPEN for every
+      race (a rename of a file not yet settled, a chain, a peer edit after the rename): absent and
+      not kept, or present, kept and whole.
     `expected(path)` is True (the copy must be there), False (no copy, not kept) or None (either).
     """
 
@@ -149,7 +154,8 @@ class Model:
         self.history = {}
         self.deleted = set()
         self.selected = set()
-        self.renamed = set()
+        self.settled = set()
+        self.carry = {}
         self.deselected = []  # for "reselect": names the user deselected, oldest first
 
     def content(self, content, size):
@@ -162,12 +168,23 @@ class Model:
         self.files[path] = {"content": content, "size": size, "sha256": digest, "mtime": content_mtime(content)}
         self.history.setdefault(path, []).append(digest)
         self.deleted.discard(path)
+        self.settled.discard(path)
+        if path in self.carry:
+            self.carry[path] = OPEN  # a peer edit after the rename races with the move
         return data, content_mtime(content)
 
+    def holds(self, path, sha256):
+        """Whether a phone copy with this digest is the current content of `path`."""
+        return path in self.files and sha256 == self.files[path]["sha256"]
+
+    def must_hold(self, path):
+        """Whether the phone must hold the current copy of `path` now: it is settled."""
+        return path in self.settled
+
     def expected(self, path):
-        if path in self.selected:
+        if path in self.selected or self.carry.get(path) == DUE:
             return True
-        return None if path in self.renamed else False
+        return None if path in self.carry else False
 
     def expected_map(self):
         return {p: self.expected(p) for p in sorted(self.files)}
@@ -176,45 +193,61 @@ class Model:
         self.files.pop(path)
         self.deleted.add(path)
         self.selected.discard(path)
-        self.renamed.discard(path)
+        self.settled.discard(path)
+        self.carry.pop(path, None)
 
-    def rename(self, old, new):
+    def rename(self, old, new, held):
+        """The peer renames `old` to `new`; `held`: the phone has a copy of `old`'s current
+        content, read just before the rename. Returns the carry of `new`."""
+        if old in self.settled and held:
+            value = DUE
+        elif old in self.selected or old in self.carry:
+            value = OPEN
+        else:
+            value = None
         entry = self.files.pop(old)
         self.files[new] = entry
         self.history.setdefault(new, []).append(entry["sha256"])
         self.deleted.add(old)
         self.deleted.discard(new)
         self.selected.discard(old)
-        self.renamed.discard(old)
-        self.renamed.add(new)
+        self.settled.discard(old)
+        self.carry.pop(old, None)
+        if value:
+            self.carry[new] = value
         if old in self.deselected:
             self.deselected.remove(old)
+        return value
 
     def select(self, path):
         self.selected.add(path)
+        self.settled.discard(path)
         if path in self.deselected:
             self.deselected.remove(path)
 
     def deselect(self, path):
         self.selected.discard(path)
-        self.renamed.discard(path)  # an explicit choice is exact
+        self.settled.discard(path)
+        self.carry.pop(path, None)  # an explicit choice is exact
         if path not in self.deselected:
             self.deselected.append(path)
 
     def deselectable(self, path):
         """A name a rename produced in this round is never deselected: the app's followMove keeps
         a moved name over an earlier deselect (docs/tasks/todo/resilience-renames.md)."""
-        return path not in self.renamed
+        return path not in self.carry
 
     def settle(self, present):
-        """After a passed checkpoint: each renamed name not selected becomes selected when its copy
-        is on the phone (`present`, the library's paths). Returns {name: selected}."""
+        """After a passed checkpoint: each carried name not selected becomes selected when its copy
+        is on the phone (`present`, the library's paths), and every selected name is settled.
+        Returns {carried name: selected}."""
         decided = {}
-        for path in sorted(self.renamed - self.selected):
+        for path in sorted(set(self.carry) - self.selected):
             decided[path] = path in present
             if decided[path]:
                 self.selected.add(path)
-        self.renamed.clear()
+        self.carry.clear()
+        self.settled = {p for p in self.selected if p in present}
         return decided
 
     def selected_paths(self):

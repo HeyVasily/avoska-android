@@ -8,9 +8,10 @@ The reference app has the three clocks of the real one, each running late at ran
 - `complete`: fetched copies are published, also after the peer renamed them.
 The session's end removes the tombstoned copies.
 
-A renamed file may arrive selected or not (docs/decisions.md, "Renames on the computer"): an app
-that moves copies and one that never does both pass. An app that breaks a rule that stays exact,
-or leaves a copy without its selection, fails."""
+A plain rename of a settled copy must move the copy and its selection; in a race the new name may
+arrive selected or not (docs/decisions.md, "Renames on the computer"). A correct app passes every
+random scenario; an app that breaks one rule, leaves a copy without its selection, or loses a
+settled copy fails."""
 
 import os
 import random
@@ -105,6 +106,10 @@ class DropsAMovedSelectionAfterAnEdit(ReferenceApp):
         super().reconcile()
 
 
+class Lost(Exception):
+    """A settled copy was missing at a rename."""
+
+
 class Harness:
     """The run's steps on the model, the peer's index and the reference app, without a device."""
 
@@ -130,7 +135,12 @@ class Harness:
         self.model.install(path, content, size)
 
     def rename(self, old, new):
-        self.model.rename(old, new)
+        """As run.py: a settled copy must be there just before the rename."""
+        copy = self.app.library.get(old)
+        held = self.model.holds(old, copy[0] if copy else "")
+        if self.model.must_hold(old) and not held:
+            raise Lost(old)
+        return self.model.rename(old, new, held)
 
     def delete(self, path):
         self.model.delete(path)
@@ -180,9 +190,32 @@ class Harness:
         return violations
 
 
+def play_steps(h, steps, lag):
+    for step in steps:
+        op = step["op"]
+        path = h.model.resolve(step) if op in PATH_STEPS else None
+        if op == "create":
+            h.create(h.model.new_path(step), step["content"], step["size"], step.get("select", False))
+        elif path is None:
+            pass
+        elif op == "modify":
+            h.modify(path, step["content"], step["size"])
+        elif op == "rename":
+            h.rename(path, h.model.new_path(step, path))
+        elif op == "delete":
+            h.delete(path)
+        elif op in ("select", "reselect"):
+            h.select(path)
+        elif op == "deselect":
+            h.deselect(path)
+        for clock in (lambda: h.app.receive(h.index()), h.app.reconcile, h.app.complete):
+            if lag.random() < 0.4:
+                clock()
+
+
 def play(seed, app, rounds=3):
     """A generated scenario on the reference app, with each clock running late at random; (round,
-    violations) of the first failed checkpoint, or None."""
+    violations) of the first failure, or None."""
     s = scenario.generate(seed, rounds)
     h = Harness(seed, app)
     lag = random.Random(f"lag:{seed}")
@@ -190,26 +223,10 @@ def play(seed, app, rounds=3):
         h.model.install(h.model.new_path(f), f["content"], f["size"])
     h.learn()
     for number, rnd in enumerate(s["plan"], 1):
-        for step in rnd["kickoff"] + rnd["burst"]:
-            op = step["op"]
-            path = h.model.resolve(step) if op in PATH_STEPS else None
-            if op == "create":
-                h.create(h.model.new_path(step), step["content"], step["size"], step.get("select", False))
-            elif path is None:
-                pass
-            elif op == "modify":
-                h.modify(path, step["content"], step["size"])
-            elif op == "rename":
-                h.rename(path, h.model.new_path(step, path))
-            elif op == "delete":
-                h.delete(path)
-            elif op in ("select", "reselect"):
-                h.select(path)
-            elif op == "deselect":
-                h.deselect(path)
-            for clock in (lambda: h.app.receive(h.index()), h.app.reconcile, h.app.complete):
-                if lag.random() < 0.4:
-                    clock()
+        try:
+            play_steps(h, rnd["kickoff"] + rnd["burst"], lag)
+        except Lost as e:
+            return number, [("complete", f"{e} lost its settled copy before a rename")]
         for ended in (False, True):
             violations = h.checkpoint(ended)
             if violations:
@@ -237,9 +254,55 @@ class ReferenceAppTest(unittest.TestCase):
         for seed in range(300):
             self.assertIsNone(play(seed, ReferenceApp()), f"seed {seed}")
 
-    def test_an_app_that_never_moves_a_renamed_copy_passes(self):
-        for seed in range(100):
-            self.assertIsNone(play(seed, DoesNotMove()), f"seed {seed}")
+    def settled_a(self, app=None):
+        """A harness where A is selected, on the phone and confirmed by a passed checkpoint."""
+        h = self.harness(app)
+        h.create("A", select=True)
+        h.create("other")
+        self.assertEqual([], h.checkpoint())
+        self.assertTrue(h.model.must_hold("A"))
+        return h
+
+    def test_a_plain_rename_moves_the_copy_and_its_selection(self):
+        for app, want in ((ReferenceApp(), set()), (DoesNotMove(), {"selection", "complete"})):
+            with self.subTest(app=type(app).__name__):
+                h = self.settled_a(app)
+                self.assertEqual(scenario.DUE, h.rename("A", "B"))
+                self.assertEqual(want, invariants(h.checkpoint()))
+        self.assertTrue([seed for seed in range(100) if play(seed, DoesNotMove())], "random plain renames")
+
+    def test_races_with_a_rename_may_lose_the_new_name(self):
+        def race(steps):
+            for app in (ReferenceApp(), DoesNotMove()):
+                h = self.harness(app)
+                h.create("A", select=True)
+                steps(h)
+                self.assertEqual([], h.checkpoint(), type(app).__name__)
+                self.assertEqual({}, h.model.carry)
+        # The rename while the copy is still downloading.
+        race(lambda h: (h.app.receive(h.index()), h.app.reconcile(), h.rename("A", "B"), h.app.complete()))
+        # A chain, and a peer edit after a plain rename.
+        def chain(h):
+            self.assertEqual([], h.checkpoint())
+            h.rename("A", "B")
+            h.rename("B", "C")
+        race(chain)
+        def edit(h):
+            self.assertEqual([], h.checkpoint())
+            h.rename("A", "B")
+            h.learn()
+            h.modify("B", 5)
+        race(edit)
+
+    def test_a_settled_copy_lost_before_a_rename_fails(self):
+        h = self.settled_a()
+        h.app.library.pop("A")  # no deselect, no peer delete, no peer edit
+        with self.assertRaises(Lost):
+            h.rename("A", "B")
+        h = self.settled_a()
+        h.app.library.pop("A")
+        h.modify("A", 9)  # a peer edit is a reason
+        self.assertEqual(scenario.OPEN, h.rename("A", "B"))
 
     def test_an_app_that_loses_a_settled_copy_fails(self):
         h = self.harness()

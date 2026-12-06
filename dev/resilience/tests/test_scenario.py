@@ -69,8 +69,9 @@ class ModelTest(unittest.TestCase):
         scenario.content_bytes = self.content_bytes
 
     def play(self, seed, active_first=False):
-        """Plays a scenario on the model alone; returns the model and the resolved steps. A
-        checkpoint finds the copy of every other renamed name."""
+        """Plays a scenario on the model alone; returns the model and the resolved steps. A rename
+        sees a held copy for every settled name and for every other name, and a checkpoint finds
+        the copy of every due, selected and every other carried name."""
         s = scenario.generate(seed, 3)
         m = scenario.Model(seed)
         for f in s["initial"]:
@@ -98,7 +99,7 @@ class ModelTest(unittest.TestCase):
                     new = m.new_path(step, path)
                     self.assertNotIn(new, m.files)
                     self.assertNotIn(new, m.deleted, "a name is never reused")
-                    m.rename(path, new)
+                    m.rename(path, new, held=m.must_hold(path) or len(resolved) % 2 == 0)
                 elif op == "delete":
                     m.delete(path)
                 elif op in ("select", "reselect"):
@@ -109,7 +110,8 @@ class ModelTest(unittest.TestCase):
                     self.assertIn(path, m.files, "selections name live files")
                     self.assertFalse(path.endswith("/") or path in ("", "Series"), "selections name files")
                 resolved.append((op, path))
-            m.settle({p for i, p in enumerate(sorted(m.renamed)) if i % 2 == 0})
+            due = {p for p, v in m.carry.items() if v == scenario.DUE}
+            m.settle(due | set(m.selected) | {p for i, p in enumerate(sorted(m.carry)) if i % 2 == 0})
         return m, resolved
 
     def test_scenarios_play_on_the_model(self):
@@ -124,7 +126,7 @@ class ModelTest(unittest.TestCase):
     def test_after_settle_every_name_is_selected_or_not(self):
         for seed in range(40):
             m, _ = self.play(seed)
-            self.assertEqual(set(), m.renamed)
+            self.assertEqual({}, m.carry)
             self.assertTrue(all(v in (True, False) for v in m.expected_map().values()), f"seed {seed}")
             self.assertTrue(m.selected <= set(m.files), f"seed {seed}: a selected name that is not live")
 
@@ -133,7 +135,7 @@ class ModelTest(unittest.TestCase):
         m = self.model("A", "C")
         m.select("A")
         m.select("C")
-        m.rename("A", "B")
+        m.rename("A", "B", held=False)
         m.select("B")
         step = {"op": "deselect", "target": "selected", "pick": 0.0}
         self.assertEqual("C", m.resolve(step), "B is skipped, even once selected")
@@ -162,28 +164,79 @@ class ModelTest(unittest.TestCase):
             m.install(name, i, 10)
         return m
 
-    def test_a_renamed_name_is_optional_until_settled(self):
-        m = self.model("sel", "unsel")
-        m.select("sel")
-        m.rename("sel", "sel2")
-        m.rename("unsel", "unsel2")
-        self.assertEqual({"sel2": None, "unsel2": None}, m.expected_map())
-        self.assertEqual(set(), m.selected)
+    def settled(self, *names):
+        """A model where `names` are selected and confirmed by a passed checkpoint."""
+        m = self.model(*names, "other")
+        for name in names:
+            m.select(name)
+        m.settle(set(names))
+        return m
 
-    def test_a_chain_of_renames_stays_optional(self):
+    def test_a_plain_rename_of_a_settled_copy_must_follow(self):
+        m = self.settled("A")
+        self.assertTrue(m.must_hold("A"))
+        self.assertEqual(scenario.DUE, m.rename("A", "B", held=True))
+        self.assertEqual({"B": True, "other": False}, m.expected_map())
+        self.assertFalse(m.must_hold("B"), "a carried name is not settled before the next checkpoint")
+        m.settle({"B"})
+        self.assertTrue(m.must_hold("B"))
+
+    def test_races_with_a_rename_are_optional(self):
+        def renamed(m, held=True):
+            m.rename("A", "B", held)
+            return m.expected_map()["B"]
+        # A file not yet settled: selected in this round, or still downloading.
         m = self.model("A")
         m.select("A")
-        m.rename("A", "B")
-        m.rename("B", "C")
-        m.install("C", 2, 20)
-        self.assertEqual({"C": None}, m.expected_map())
+        self.assertIsNone(renamed(m, held=False))
+        # A user action on the name before the rename.
+        m = self.settled("A")
+        m.select("A")
+        self.assertIsNone(renamed(m))
+        # A peer edit before the rename.
+        m = self.settled("A")
+        m.install("A", 7, 70)
+        self.assertIsNone(renamed(m, held=False))
+        # A peer edit after the rename.
+        m = self.settled("A")
+        renamed(m)
+        m.install("B", 7, 70)
+        self.assertEqual({"B": None, "other": False}, m.expected_map())
+        # A chain of renames.
+        m = self.settled("A")
+        renamed(m)
+        self.assertEqual(scenario.OPEN, m.rename("B", "C", held=True))
+        self.assertEqual({"C": None, "other": False}, m.expected_map())
+
+    def test_a_settled_copy_lost_before_a_rename_is_a_violation(self):
+        m = self.settled("A")
+        self.assertTrue(m.must_hold("A"), "run.py fails the rename when the phone does not hold A")
+        self.assertFalse(m.holds("A", ""))
+        for touch in (lambda: m.install("A", 9, 90), lambda: m.deselect("A")):
+            m = self.settled("A")
+            touch()
+            self.assertFalse(m.must_hold("A"), "a peer edit or a user action is a reason")
+
+    def test_an_unselected_rename_stays_unselected(self):
+        m = self.model("A")
+        self.assertIsNone(m.rename("A", "B", held=False))
+        self.assertEqual({"B": False}, m.expected_map())
 
     def test_an_explicit_select_of_a_renamed_name_is_exact(self):
         m = self.model("A")
-        m.rename("A", "B")
+        m.select("A")
+        m.rename("A", "B", held=False)
         m.select("B")
         m.install("B", 2, 20)
         self.assertEqual({"B": True}, m.expected_map())
+
+    def test_a_copy_of_an_older_content_is_not_held(self):
+        m = self.model("A")
+        old = m.files["A"]["sha256"]
+        self.assertTrue(m.holds("A", old))
+        m.install("A", 2, 20)
+        self.assertFalse(m.holds("A", old))
+        self.assertFalse(m.holds("B", old), "not a live name")
 
     def test_names_never_renamed_stay_exact(self):
         m = self.model("kept", "dropped", "other")
@@ -197,21 +250,24 @@ class ModelTest(unittest.TestCase):
 
     def test_settle_fixes_what_the_checkpoint_showed(self):
         m = self.model("A", "B", "C")
-        m.select("C")
-        m.rename("A", "A2")
-        m.rename("B", "B2")
-        m.rename("C", "C2")
+        for name in ("A", "B", "C"):
+            m.select(name)
+        m.rename("A", "A2", held=False)
+        m.rename("B", "B2", held=False)
+        m.rename("C", "C2", held=False)
         m.select("C2")
         self.assertEqual({"A2": True, "B2": False}, m.settle({"A2", "C2"}))
-        self.assertEqual(set(), m.renamed)
+        self.assertEqual({}, m.carry)
         self.assertEqual({"A2": True, "B2": False, "C2": True}, m.expected_map())
+        self.assertEqual({"A2", "C2"}, m.settled)
 
-    def test_settle_changes_no_name_outside_the_round_s_renames(self):
+    def test_settle_changes_no_name_outside_the_carry(self):
         m = self.model("kept", "dropped", "other", "A")
         m.select("kept")
-        m.rename("A", "B")
+        m.select("A")
+        m.rename("A", "B", held=False)
         before = {p: m.expected(p) for p in ("kept", "dropped", "other")}
-        self.assertEqual({"B": False}, m.settle({"other"}))
+        self.assertEqual({"B": False}, m.settle({"kept", "other"}))
         self.assertEqual(before, {p: m.expected(p) for p in ("kept", "dropped", "other")})
         self.assertEqual({"kept"}, m.selected)
 

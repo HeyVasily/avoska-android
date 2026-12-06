@@ -259,10 +259,15 @@ class Run:
             record["size"] = step["size"]
         elif op == "rename":
             new = self.model.new_path(step, path)
+            # Read just before the rename and not stored: a settled copy must be there, and a held
+            # copy of a plain rename must follow it.
+            held = self.model.holds(path, self.copy_sha(path))
+            if self.model.must_hold(path) and not held:
+                raise Failure("INVARIANT", "complete", f"{path!r}, settled at the last checkpoint and untouched since, "
+                              "lost its copy before the peer renamed it")
             self.peer.rename(path, new)
-            self.model.rename(path, new)
+            record.update(to=new, held=held, carry=self.model.rename(path, new, held))
             self.scan()
-            record["to"] = new
         elif op == "delete":
             self.peer.delete(path)
             self.model.delete(path)
@@ -293,6 +298,16 @@ class Run:
         else:
             self.model.deselect(path)
         return True
+
+    def copy_sha(self, path):
+        """The digest of the phone's copy of `path` now ("" when there is none)."""
+        seen = {}
+
+        def read():
+            seen["v"] = device.copy_sha(FOLDER, path)
+            return (None if seen["v"] is None else True), ""
+        self.wait(30, f"the phone's copy of {path!r} can be read", read, "HARNESS")
+        return seen["v"]
 
     def app_pid(self):
         """The app's process IDs, once they can be read ("" when it has none)."""
@@ -435,7 +450,7 @@ class Run:
             raise Failure("INVARIANT", first, "\n".join(f"  {i}: {m}" for i, m in state["violations"]))
         if not ok:
             raise Failure("STUCK", None, f"the phone was not quiet within the checkpoint's time: {last}")
-        # Every invariant held: each name renamed in the round becomes what the phone shows.
+        # Every invariant held: each carried name becomes what the phone shows, and selected names are settled.
         decided = self.model.settle(set(state["snap"]["library"]["files"]))
         if decided:
             self.trace(op="settle", ended=ended, selected=decided)
