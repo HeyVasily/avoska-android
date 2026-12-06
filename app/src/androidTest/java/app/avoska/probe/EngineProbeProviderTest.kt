@@ -19,8 +19,9 @@ class EngineProbeProviderTest {
     private val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
     private val base = "content://${context.packageName}.e2e"
 
+    /** executeShellCommand splits on spaces and runs no shell, so the URI goes unquoted, `&` included. */
     private fun shellRead(uri: String): JSONObject {
-        val output = automation.executeShellCommand("content read --uri '$uri'")
+        val output = automation.executeShellCommand("content read --uri $uri")
         val text = ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes().decodeToString() }
         return JSONObject(text)
     }
