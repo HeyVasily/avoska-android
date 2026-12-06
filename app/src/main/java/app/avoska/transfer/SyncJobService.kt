@@ -48,7 +48,7 @@ class SyncJobService : JobService() {
             }
             try {
                 val result = transfers.run(request)
-                DebugHooks.engineTrace.jobEnded(result, transfers.state.value)
+                DebugHooks.engineTrace.jobEnded(result)
                 if (active === job) {
                     val status = transfers.state.value.takeIf { it.request == request }?.status
                     if (result !is TransferResult.Paused || status != null) {

@@ -168,7 +168,7 @@ internal class RestSyncEngine(
             }
             folders.value = cached?.folders.orEmpty().associate { folder -> folder.id to catalogueData(folder.id) }
             // A change of network servers restarts the session, keyed on the applied options.
-            combine(visible, offline, holds, appliedNetwork, ::sessionOptions)
+            combine(visible, offline, holds, appliedNetwork) { v, o, h, a -> trace.decideSession(v, o, h, a) }
                 .distinctUntilChanged().collectLatest { options ->
                     if (options != null) runSession(options)
                 }
@@ -181,7 +181,6 @@ internal class RestSyncEngine(
     override fun setAppVisible(visible: Boolean) {
         val opened = visible && !this.visible.value
         this.visible.value = visible
-        trace.visibility(visible)
         if (opened) {
             transfers.appOpened()
             offerUpdates()
@@ -190,7 +189,6 @@ internal class RestSyncEngine(
 
     override fun setOffline(offline: Boolean) {
         this.offline.value = offline
-        trace.offline(offline)
         transfers.wake()
         if (!offline) offerUpdates()
     }

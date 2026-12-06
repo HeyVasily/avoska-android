@@ -24,8 +24,10 @@ internal class EngineProbe(
 
     private var visible = false
     private var offline = false
+    private var holds = 0
+    private var decisions = 0
+    private var startDecisions = 0
     private var running = false
-    private var onlineOpens = 0
     private var starts = 0
     private var stops = 0
 
@@ -39,7 +41,6 @@ internal class EngineProbe(
     private var jobStopReason: Int? = null
     private var jobEnds = 0
     private var jobResult: String? = null
-    private var jobFailure: String? = null
 
     private var published = 0
     private var removed = 0
@@ -57,15 +58,12 @@ internal class EngineProbe(
         lock.notifyAll()
     }
 
-    // A session runs only while the app is visible and not offline: count each time both hold.
-    override fun visibility(visible: Boolean) = record {
-        if (visible && !this.visible && !offline) onlineOpens++
+    override fun session(visible: Boolean, offline: Boolean, holds: Int, start: Boolean) = record {
         this.visible = visible
-    }
-
-    override fun offline(offline: Boolean) = record {
-        if (!offline && this.offline && visible) onlineOpens++
         this.offline = offline
+        this.holds = holds
+        decisions++
+        if (start) startDecisions++
     }
 
     override fun started() = record { running = true; starts++ }
@@ -94,11 +92,7 @@ internal class EngineProbe(
     override fun removedAfterDeselect(name: String) = record { removed++ }
     override fun jobStarted() = record { jobStarts++ }
     override fun jobStopped(reason: Int) = record { jobStops++; jobStopReason = reason }
-    override fun jobEnded(result: TransferResult, state: TransferState) = record {
-        jobEnds++
-        jobResult = result.toString()
-        jobFailure = state.failure?.name
-    }
+    override fun jobEnded(result: TransferResult) = record { jobEnds++; jobResult = result.toString() }
 
     fun snapshot(): JsonObject = synchronized(lock) { snapshotLocked() }
 
@@ -119,11 +113,15 @@ internal class EngineProbe(
     private fun snapshotLocked() = buildJsonObject {
         put("boot", boot)
         put("seq", seq)
-        putJsonObject("engine") {
+        putJsonObject("session") {
             put("visible", visible)
             put("offline", offline)
+            put("holds", holds)
+            put("decisions", decisions)
+            put("startDecisions", startDecisions)
+        }
+        putJsonObject("engine") {
             put("running", running)
-            put("onlineOpens", onlineOpens)
             put("starts", starts)
             put("stops", stops)
         }
@@ -139,7 +137,6 @@ internal class EngineProbe(
             put("stopReason", jobStopReason)
             put("ends", jobEnds)
             put("result", jobResult)
-            put("failure", jobFailure)
         }
         putJsonObject("downloads") {
             put("published", published)

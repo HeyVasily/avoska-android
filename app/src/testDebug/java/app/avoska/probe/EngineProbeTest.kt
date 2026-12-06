@@ -26,7 +26,7 @@ class EngineProbeTest {
     fun everyEventAdvancesSeqAndCountsExactly() {
         val probe = EngineProbe(boot = "b1")
         assertEquals(0L, probe.snapshot().seq())
-        probe.visibility(true)
+        probe.session(visible = true, offline = false, holds = 0, start = true)
         probe.started()
         probe.published("a.mkv", reused = 3, fetched = 5)
         probe.published("b.mkv", reused = 0, fetched = 1)
@@ -36,13 +36,14 @@ class EngineProbeTest {
         probe.reconciled("f", moves = 0, auto = 0)
         probe.jobStarted()
         probe.jobStopped(reason = 10)
-        probe.jobEnded(TransferResult.Failed(SyncFailure.OTHER), TransferState(failure = SyncFailure.OTHER))
+        probe.jobEnded(TransferResult.Failed(SyncFailure.OTHER))
         probe.transfer(TransferState(phase = TransferPhase.RUNNING, request = TransferRequest(SyncKind.SYNC)))
 
         val s = probe.snapshot()
         assertEquals(12L, s.seq())
         assertEquals(JsonPrimitive("b1"), s.getValue("boot"))
-        assertEquals(JsonPrimitive(true), s.at("engine", "visible"))
+        assertEquals(JsonPrimitive(true), s.at("session", "visible"))
+        assertEquals(JsonPrimitive(1), s.at("session", "startDecisions"))
         assertEquals(JsonPrimitive(true), s.at("engine", "running"))
         assertEquals(JsonPrimitive(2), s.at("engine", "starts"))
         assertEquals(JsonPrimitive(1), s.at("engine", "stops"))
@@ -54,7 +55,6 @@ class EngineProbeTest {
         assertEquals(JsonPrimitive(0), s.getValue("reconcile").jsonObject.getValue("auto").jsonObject.getValue("f"))
         assertEquals(JsonPrimitive(10), s.at("job", "stopReason"))
         assertEquals(JsonPrimitive("Failed(reason=OTHER)"), s.at("job", "result"))
-        assertEquals(JsonPrimitive("OTHER"), s.at("job", "failure"))
         assertEquals(JsonPrimitive("RUNNING"), s.at("transfer", "phase"))
         assertEquals(JsonPrimitive("SYNC"), s.at("transfer", "kind"))
     }
@@ -77,27 +77,24 @@ class EngineProbeTest {
     }
 
     @Test
-    fun onlineOpensCountsEachTimeTheAppIsVisibleAndNotOffline() {
-        // The stored offline mode comes first, as in AppContainer: a cold start in offline mode.
-        val offlineStart = EngineProbe(boot = "b1")
-        offlineStart.offline(true)
-        offlineStart.visibility(true)
-        offlineStart.visibility(false)
-        offlineStart.visibility(true)
-        assertEquals(JsonPrimitive(0), offlineStart.snapshot().at("engine", "onlineOpens"))
+    fun sessionKeepsTheLastInputsAndCountsEveryDecisionToStart() {
+        val probe = EngineProbe(boot = "b1")
+        probe.session(visible = false, offline = true, holds = 0, start = false)
+        probe.session(visible = true, offline = true, holds = 0, start = false)
+        var s = probe.snapshot()
+        assertEquals(JsonPrimitive(true), s.at("session", "visible"))
+        assertEquals(JsonPrimitive(true), s.at("session", "offline"))
+        assertEquals(JsonPrimitive(2), s.at("session", "decisions"))
+        assertEquals(JsonPrimitive(0), s.at("session", "startDecisions"))
 
-        // Offline mode applied after the app became visible: one moment online.
-        val late = EngineProbe(boot = "b2")
-        late.visibility(true)
-        late.offline(true)
-        assertEquals(JsonPrimitive(1), late.snapshot().at("engine", "onlineOpens"))
-
-        // Turning offline mode off while visible, and opening again while online.
-        late.offline(false)
-        late.offline(false)
-        late.visibility(false)
-        late.visibility(true)
-        assertEquals(JsonPrimitive(3), late.snapshot().at("engine", "onlineOpens"))
+        probe.session(visible = true, offline = false, holds = 0, start = true)
+        probe.session(visible = false, offline = false, holds = 1, start = true)
+        probe.session(visible = false, offline = true, holds = 1, start = false)
+        s = probe.snapshot()
+        assertEquals(JsonPrimitive(5), s.at("session", "decisions"))
+        assertEquals(JsonPrimitive(2), s.at("session", "startDecisions"))
+        assertEquals(JsonPrimitive(1), s.at("session", "holds"))
+        assertEquals(JsonPrimitive(true), s.at("session", "offline"))
     }
 
     @Test

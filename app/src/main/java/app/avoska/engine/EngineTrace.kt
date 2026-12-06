@@ -5,8 +5,11 @@ package app.avoska.engine
  * end-to-end test's state probe (`DebugHooks.engineTrace`); the release build passes [NONE].
  */
 internal interface EngineTrace {
-    fun visibility(visible: Boolean) = Unit
-    fun offline(offline: Boolean) = Unit
+    /**
+     * The engine evaluated its session inputs; [start] when they ask for a running session. Reported
+     * before the engine acts on it, so a session's start always follows a report with [start].
+     */
+    fun session(visible: Boolean, offline: Boolean, holds: Int, start: Boolean) = Unit
     fun started() = Unit
     fun stopped() = Unit
     fun transfer(state: TransferState) = Unit
@@ -17,10 +20,13 @@ internal interface EngineTrace {
     fun removedAfterDeselect(name: String) = Unit
     fun jobStarted() = Unit
     fun jobStopped(reason: Int) = Unit
-    /** The job's run returned [result]; [state] is the transfer state it left, as the UI shows it. */
-    fun jobEnded(result: TransferResult, state: TransferState) = Unit
+    fun jobEnded(result: TransferResult) = Unit
 
     companion object {
         val NONE = object : EngineTrace {}
     }
 }
+
+/** [sessionOptions] for these inputs, reported to the trace before the caller acts on it. */
+internal fun EngineTrace.decideSession(visible: Boolean, offline: Boolean, holds: Int, applied: String): String? =
+    sessionOptions(visible, offline, holds, applied).also { session(visible, offline, holds, start = it != null) }

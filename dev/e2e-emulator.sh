@@ -893,9 +893,7 @@ deselect_cases() {
   fi
   wait_for 30 "the Sync job ends after the deselect" not uidt_running
   wait_for 20 "the app reports the end of the Series job" probe_holds "d['job']['ends'] > $ends"
-  # The transfer state the job left is what the Sync bar shows.
-  probe_expect "deselecting during a Sync reported a failure" \
-    "not d['job']['result'].startswith('Failed') and d['job']['failure'] is None"
+  probe_expect "deselecting during a Sync ended the job with a failure" "not d['job']['result'].startswith('Failed')"
   # The idle bar shows the free space where it would show a failure.
   wait_for 20 "the Sync bar shows the free space, not a failure" sync_bar_shows_free_space
   wait_for 20 "the part of the deselected folder is gone" not has_part
@@ -1364,10 +1362,11 @@ PY
   adb shell am force-stop "$PKG"
   open_app
   wait_for 20 "Files screen after a cold start" ui_has "Offline mode"
-  # A session runs only while the app is visible and not offline (onlineOpens counts each such
-  # moment): a process that is visible and offline with no such moment never starts Syncthing.
-  wait_for 20 "the new process is visible in offline mode, was never online, and has not started Syncthing" \
-    probe_holds "d['boot'] != '$boot' and d['engine']['visible'] and d['engine']['offline'] and d['engine']['onlineOpens'] == 0 and d['engine']['starts'] == 0"
+  # The engine reports each evaluation of its session inputs before it acts on it. Once it has
+  # evaluated visible and offline with no decision to start in this process, Syncthing has not
+  # started and does not start while offline mode stays on.
+  wait_for 20 "the new process's engine sees the app visible in offline mode and never decided to start Syncthing" \
+    probe_holds "d['boot'] != '$boot' and d['session']['visible'] and d['session']['offline'] and d['session']['startDecisions'] == 0 and d['engine']['starts'] == 0"
   check "offline mode survives a process restart: Syncthing not started, Files says Offline mode"
 
   log_mark "crash check" >/dev/null
