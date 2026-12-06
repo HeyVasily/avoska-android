@@ -38,9 +38,11 @@ class EngineProbeTest {
         probe.jobStopped(reason = 10)
         probe.jobEnded(TransferResult.Failed(SyncFailure.OTHER))
         probe.transfer(TransferState(phase = TransferPhase.RUNNING, request = TransferRequest(SyncKind.SYNC)))
+        probe.transferChecked()
+        probe.transferChecked()
 
         val s = probe.snapshot()
-        assertEquals(12L, s.seq())
+        assertEquals(14L, s.seq())
         assertEquals(JsonPrimitive("b1"), s.getValue("boot"))
         assertEquals(JsonPrimitive(true), s.at("session", "visible"))
         assertEquals(JsonPrimitive(1), s.at("session", "startDecisions"))
@@ -57,6 +59,15 @@ class EngineProbeTest {
         assertEquals(JsonPrimitive("Failed(reason=OTHER)"), s.at("job", "result"))
         assertEquals(JsonPrimitive("RUNNING"), s.at("transfer", "phase"))
         assertEquals(JsonPrimitive("SYNC"), s.at("transfer", "kind"))
+        assertEquals(JsonPrimitive(2), s.at("transfer", "checks"))
+    }
+
+    @Test
+    fun `every fifth transfer check goes to the log`() {
+        val lines = mutableListOf<String>()
+        val probe = EngineProbe(boot = "b1", log = { lines += it })
+        repeat(11) { probe.transferChecked() }
+        assertEquals(listOf("Sync job transfer checks: 5", "Sync job transfer checks: 10"), lines)
     }
 
     @Test

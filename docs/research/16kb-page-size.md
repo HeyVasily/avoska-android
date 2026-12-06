@@ -520,19 +520,20 @@ adb shell monkey -p your.application.id \
 
 **Recommended acceptance tests:**
 
-| Area | Required test |
-|---|---|
-| Runtime | Repeated cold starts; embedded Go's `os.Getpagesize()` reports 16384 |
-| Database | Fresh database, existing-data migration, WAL checkpointing, restart/recovery, integrity checks on test data |
-| Watcher | Create, modify, rename, and delete files through the real app context; no SIGSYS |
-| File I/O | Sync boundary sizes around 4096 and 16384, plus large files; compare hashes |
-| JNI/networking | Repeated callbacks, interface changes, IPv4/IPv6, discovery and reconnects |
-| Packaging | Install standalone and bundle-generated APKs; test upgrades and subprocess extraction |
-| Regression | Run the same release on a normal 4 KB system, including API 34 |
+| Area | Required test | Result on the prototype |
+|---|---|---|
+| Runtime | Repeated cold starts; embedded Go's `os.Getpagesize()` reports 16384 | Instrumented job: five cold starts; `AppStartTest` compares the Go runtime's page size with the device's |
+| Database | Fresh database, existing-data migration, WAL checkpointing, restart/recovery, integrity checks on test data | Instrumented job: first launch, `EngineDatabaseTest` after kills and after a clean stop. Migration: Resilience suite (`docs/tasks/todo/resilience-tests.md`) |
+| Watcher | Create, modify, rename, and delete files through the real app context; no SIGSYS | Instrumented `WatcherTest`; the end-to-end job runs the watcher with no crash |
+| File I/O | Sync boundary sizes around 4096 and 16384, plus large files; compare hashes | End-to-end job: SHA-256 of 64 MiB files and of files around 4096 and 16384 bytes |
+| JNI/networking | Repeated callbacks, interface changes, IPv4/IPv6, discovery and reconnects | End-to-end job: progress calls, Wi-Fi off and on, restarts and reconnects over IPv4. IPv6 and discovery on real networks: Resilience suite (`docs/tasks/todo/resilience-tests.md`) |
+| Packaging | Install standalone and bundle-generated APKs; test upgrades and subprocess extraction | Debug APK in every emulator job; `dev/bundle-smoke.sh` installs the release bundle's APKs, then again over the app's data. No subprocess: Syncthing runs in the app process from the unextracted library |
+| Regression | Run the same release on a normal 4 KB system, including API 34 | The instrumented job and the bundle smoke test run on API 34 with 4 KB pages |
+
+The emulator jobs run on x86_64 images ([CI](../ci.md#emulator), [verification](../verification.md)). ARM64 is not covered yet ([decisions](../decisions.md)).
 
 Capture logcat, tombstones, build fingerprint, ABI, page size, APK hash, and test results.
 
-**Not executed:** Android runtime testing. The research environment had no connected device or installed/running emulator, and `/dev/kvm` was absent.
 
 ## 6. Risks and unknowns
 

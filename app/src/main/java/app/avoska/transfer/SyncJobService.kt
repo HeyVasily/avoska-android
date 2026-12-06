@@ -38,11 +38,20 @@ class SyncJobService : JobService() {
         Log.i(TRANSFER_LOG_TAG, "UIDT notification attached")
         scope.launch {
             val reporter = launch {
+                var running = false
                 transfers.state.collect { state ->
                     if (active === job && !job.stopped &&
                         state.phase == TransferPhase.RUNNING && state.request == request
                     ) {
-                        notifications.show(TransferNotifications.JOB_RUNNING_ID, notifications.running(request, state.status))
+                        if (!running) {
+                            running = true
+                            Log.i(TRANSFER_LOG_TAG, "$RUNNING_LINE ${request.kind}")
+                        }
+                        // Through the job like the first post, so updates reach the system in order.
+                        setNotification(
+                            params, TransferNotifications.JOB_RUNNING_ID, notifications.running(request, state.status),
+                            JOB_END_NOTIFICATION_POLICY_REMOVE,
+                        )
                     }
                 }
             }
@@ -71,6 +80,7 @@ class SyncJobService : JobService() {
         val job = active ?: return false
         if (TransferIntents.decode(params.extras) != job.request) return false
         job.stopped = true
+        Log.i(TRANSFER_LOG_TAG, "$STOPPED_LINE ${params.stopReason}")
         job.transfers.systemStopped(
             job.request,
             connectivity = params.stopReason == JobParameters.STOP_REASON_CONSTRAINT_CONNECTIVITY,
@@ -86,5 +96,7 @@ class SyncJobService : JobService() {
 
     companion object {
         const val JOB_ID = 71
+        const val RUNNING_LINE = "Sync job transfer running:"
+        const val STOPPED_LINE = "Sync job stopped by the system, reason"
     }
 }

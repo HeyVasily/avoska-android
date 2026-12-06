@@ -1,8 +1,10 @@
 package app.avoska.probe
 
+import android.util.Log
 import app.avoska.engine.EngineTrace
 import app.avoska.engine.TransferResult
 import app.avoska.engine.TransferState
+import app.avoska.transfer.TRANSFER_LOG_TAG
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -18,6 +20,7 @@ import java.security.SecureRandom
 internal class EngineProbe(
     val boot: String = newBoot(),
     private val nowNanos: () -> Long = System::nanoTime,
+    private val log: (String) -> Unit = { Log.d(TRANSFER_LOG_TAG, it) },
 ) : EngineTrace {
     private val lock = Object()
     private var seq = 0L
@@ -35,6 +38,7 @@ internal class EngineProbe(
     private var kind: String? = null
     private var pause: String? = null
     private var failure: String? = null
+    private var transferChecks = 0L
 
     private var jobStarts = 0
     private var jobStops = 0
@@ -74,6 +78,13 @@ internal class EngineProbe(
         kind = state.request?.kind?.name
         pause = state.status?.pauseReason?.name
         failure = state.failure?.name
+    }
+
+    /** Every [CHECKS_LOGGED]th check also goes to the log, where dev/instrumented-tests.sh reads it per process. */
+    override fun transferChecked() {
+        var n = 0L
+        record { n = ++transferChecks }
+        if (n % CHECKS_LOGGED == 0L) log("$CHECKS_LINE $n")
     }
 
     override fun reconciled(folderId: String, moves: Int, auto: Int) = record {
@@ -130,6 +141,7 @@ internal class EngineProbe(
             put("kind", kind)
             put("pause", pause)
             put("failure", failure)
+            put("checks", transferChecks)
         }
         putJsonObject("job") {
             put("starts", jobStarts)
@@ -153,6 +165,9 @@ internal class EngineProbe(
     }
 
     companion object {
+        const val CHECKS_LINE = "Sync job transfer checks:"
+        private const val CHECKS_LOGGED = 5L
+
         /** The probe of this process, which the engine reports to and the provider reads. */
         val process = EngineProbe()
 

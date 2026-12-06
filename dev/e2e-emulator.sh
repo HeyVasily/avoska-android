@@ -39,6 +39,9 @@ PEER_FILES=(
   "Series/Episode 01.mkv:2000000"
   "Series/Episode 02.mkv:16000000"
 )
+# Sizes around the 4 KB and 16 KB page sizes, and one past a 128 KiB block.
+SIZES=(4095 4096 4097 16383 16384 16385 131073)
+for size in "${SIZES[@]}"; do PEER_FILES+=("Sizes/$size.bin:$size"); done
 
 # Messages go to result.txt and to the job log (fd 3), also from observers whose output a wait
 # redirects.
@@ -510,12 +513,13 @@ library_has() { #@observer
   [ -n "$path" ]
 }
 
+# matches_peer_file <path in the folder>: the app's copy has the peer file's SHA-256.
 matches_peer_file() { #@observer
   local name=$1 path hash expected
-  path="$(library_file "$name")" || return
+  path="$(library_file "${name##*/}")" || return
   [ -n "$path" ] || return 1
   hash="$(adb shell -T "run-as $PKG cat '$path'" | sha256sum)" || return 2
-  expected="$(sha256sum "$PEER_DIR/$name")"
+  expected="$(sha256sum "$PEER_DIR/$name")" || return 2
   [ "${hash%% *}" = "${expected%% *}" ]
 }
 
@@ -916,6 +920,31 @@ deselect_cases() {
   check "deselecting on-device files asks first and leaves no file under files/library, an empty catalogue and journal"
 }
 
+# Files at page-size boundaries arrive byte for byte; deselecting the folder removes them again.
+sizes_case() {
+  local starts ends size
+  wait_for 25 "the previous transfer has left the Sync bar" ui_has "Sync"
+  tap_switch "Sizes"
+  wait_for 25 "Sync enabled for Sizes" ui_enabled "Sync"
+  # Seven small files can finish between two looks at the job, so the probe's counters, taken
+  # before the tap, show that this Sync job started and ended.
+  probe_cursor
+  starts=$(probe_value "d['job']['starts']")
+  ends=$(probe_value "d['job']['ends']")
+  tap "Sync"
+  wait_for 30 "the Sync job for Sizes starts" probe_holds "d['job']['starts'] > $starts"
+  for size in "${SIZES[@]}"; do
+    wait_for 60 "Sizes/$size.bin matches the peer" matches_peer_file "Sizes/$size.bin"
+  done
+  wait_for 30 "the Sync job for Sizes ends" probe_holds "d['job']['ends'] > $ends"
+  probe_expect "the Sync of Sizes finished with every file" "d['job']['result'] == 'Finished(files=${#SIZES[@]})'"
+  check "files of ${SIZES[*]} bytes arrive with the peer's SHA-256"
+  deselect_with_dialog "Sizes"
+  tap "Remove"
+  wait_for 20 "no file under files/library, an empty catalogue and removal journal after Sizes" removal_settled
+  check "deselecting Sizes removes its files"
+}
+
 # ---------------------------------------------------------------- VLC stage (E2E_VLC_APK)
 VLC=org.videolan.vlc
 CLIP="Colour clip.avi"
@@ -1311,6 +1340,7 @@ PY
 
   transfer_cases
   deselect_cases
+  sizes_case
 
   # 6. Leaving the screen stops Syncthing; coming back starts it again.
   local xy restart

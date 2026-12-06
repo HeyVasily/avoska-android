@@ -279,6 +279,34 @@ func TestBridgeStagingNames(t *testing.T) {
 	}
 }
 
+// TestBridgeUnusualNames: names that are valid on the phone's filesystem but
+// easy to mangle are published byte-for-byte under their indexed names.
+func TestBridgeUnusualNames(t *testing.T) {
+	files := map[string][]byte{
+		"trailing space ":        []byte("trailing space"),
+		" leading space":         []byte("leading space"),
+		"new\nline":              []byte("newline"),
+		"tab\there":              []byte("tab"),
+		"Case.txt":               []byte("upper case"),
+		"case.txt":               []byte("lower case"),
+		"dir with space /f.txt":  []byte("directory with a trailing space"),
+		"pattern [x] {y} *?.txt": []byte("pattern characters"),
+	}
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	p := newPair(t, pairOpts{files: files, phoneBridge: true})
+	root := filepath.Join(p.phone.downloadTempDir(), "unusual")
+	pd := finishedDownload(t, startDownload(t, root, names...))
+	if len(pd.Files) != len(files) {
+		t.Fatalf("downloaded %d files, want %d: %+v", len(pd.Files), len(files), pd.Files)
+	}
+	for name, content := range files {
+		assertFile(t, root, name, content)
+	}
+}
+
 func TestBridgeDeduplicatesIndexedNames(t *testing.T) {
 	const nfc, nfd = "Caf\u00e9.txt", "Cafe\u0301.txt"
 	data := []byte("one indexed file")

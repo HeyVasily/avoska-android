@@ -104,6 +104,7 @@ internal interface TransferHost {
 internal class Transfers(
     private val backend: TransferBackend,
     private val host: TransferHost,
+    private val trace: EngineTrace = EngineTrace.NONE,
     private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private val lock = Any()
@@ -555,6 +556,7 @@ internal class Transfers(
         synchronized(lock) { priorities != run.priorities } || files.any { !backend.isKept(it.ref) }
 
     private fun interruption(run: Run, starting: Boolean = false): TransferResult? {
+        trace.transferChecked()
         instruction(run)?.let { return it }
         backend.gate(run.request)?.let { return TransferResult.Paused(it) }
         if (!starting && !backend.alive()) return TransferResult.Failed(SyncFailure.OTHER)
