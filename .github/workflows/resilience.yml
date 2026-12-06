@@ -110,7 +110,9 @@ jobs:
     needs: plan
     if: needs.plan.outputs.runs != '[]'
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    # Nightly: at most 60 minutes per job. Each run step stops 10 minutes earlier than the job
+    # would, so the report and the artifacts are kept. On demand: up to 30 rounds.
+    timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 180 }}
     strategy:
       fail-fast: false
       matrix:
@@ -152,6 +154,7 @@ jobs:
       - name: Run the resilience rounds
         id: first
         continue-on-error: true
+        timeout-minutes: ${{ github.event_name == 'schedule' && 40 || 150 }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           E2E_CONNECTED: '1'
@@ -174,6 +177,7 @@ jobs:
         id: second
         if: steps.boot.outputs.booted == 'false'
         continue-on-error: true
+        timeout-minutes: ${{ github.event_name == 'schedule' && 30 || 120 }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           E2E_CONNECTED: '1'
