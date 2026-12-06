@@ -91,13 +91,15 @@ jobs:
           runs="$(python3 -I - "$seeds" "$api" "$seed" "$RUN_ID" <<'PY'
           import json, sys
           seeds, api, seed, run_id = int(sys.argv[1]), sys.argv[2], sys.argv[3], int(sys.argv[4])
-          images = {"34": ("google_apis", 4096), "36": ("google_apis_ps16k", 16384)}
+          # The images, RAM and memory options of the instrumented jobs in emulator.yml.
+          images = {"34": ("aosp_atd", 4096, "2048M", "-lowram"), "36": ("google_apis_ps16k", 16384, "4096M", "")}
           levels = ["34", "36"] if api == "both" else [api]
           count = 1 if seed else seeds
           runs = []
           for level in levels:
               for n in range(1, count + 1):
-                  runs.append({"api": int(level), "target": images[level][0], "page-size": images[level][1],
+                  target, page, ram, memory = images[level]
+                  runs.append({"api": int(level), "target": target, "page-size": page, "ram": ram, "memory-option": memory,
                                "run": n, "seed": int(seed) if seed else run_id * 100 + len(runs) + 1})
           print(json.dumps(runs))
           PY
@@ -112,10 +114,11 @@ jobs:
     runs-on: ubuntu-24.04
     # Nightly: at most 60 minutes per job (docs/ci.md, "Resilience"). Setup and the build take up
     # to 6 minutes and the system image at most 6. Each run step starts the emulator, which boots
-    # within 5 minutes, and runs the suite: 6 rounds at the slowest measured 183 s plus 2 minutes
-    # of setup take about 21, within the step's 28. A failed first boot costs at most 7 minutes,
-    # so a job with a retry ends within about 48 minutes, and at least 12 stay for the
-    # diagnostics, the report and the artifact. On demand: up to 30 rounds, 150 minutes per step.
+    # within 5 minutes, waits for the 16 KB readiness gate of dev/emulator-attempts.sh (at most
+    # about 4) and runs the suite: 6 rounds at the slowest measured 183 s plus 2 minutes of setup
+    # take about 21, within the step's 30. A failed first boot costs at most 7 minutes, so a job
+    # with a retry ends within about 50 minutes; the 10 left for the diagnostics, the report and
+    # the artifact are an estimate. On demand: up to 30 rounds, 150 minutes per step.
     timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 180 }}
     strategy:
       fail-fast: false
@@ -167,21 +170,23 @@ jobs:
       - name: Run the resilience rounds
         id: first
         continue-on-error: true
-        timeout-minutes: ${{ github.event_name == 'schedule' && 28 || 150 }}
+        timeout-minutes: ${{ github.event_name == 'schedule' && 30 || 150 }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           E2E_CONNECTED: '1'
+          EXPECT_PAGE_SIZE: ${{ matrix.page-size }}
           SEED: ${{ matrix.seed }}
           ROUNDS: ${{ needs.plan.outputs.rounds }}
         with:
           api-level: ${{ matrix.api }}
           target: ${{ matrix.target }}
           arch: x86_64
-          ram-size: 4096M
+          ram-size: ${{ matrix.ram }}
           emulator-boot-timeout: 300
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-1/emulator.log -logcat-output ${{ runner.temp }}/emulator-1/boot-logcat.txt
+          emulator-options: ${{ matrix.memory-option }} -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-1/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-1/boot-logcat.txt
           script: |
             touch "$RUNNER_TEMP/emulator-1/booted"
+            if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-1"; else adb shell cmd deviceidle enable deep; fi
             bash dev/resilience.sh --seed "$SEED" --rounds "$ROUNDS"
       - name: Check that the emulator booted
         id: boot
@@ -191,21 +196,23 @@ jobs:
         id: second
         if: steps.boot.outputs.booted == 'false'
         continue-on-error: true
-        timeout-minutes: ${{ github.event_name == 'schedule' && 28 || 150 }}
+        timeout-minutes: ${{ github.event_name == 'schedule' && 30 || 150 }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           E2E_CONNECTED: '1'
+          EXPECT_PAGE_SIZE: ${{ matrix.page-size }}
           SEED: ${{ matrix.seed }}
           ROUNDS: ${{ needs.plan.outputs.rounds }}
         with:
           api-level: ${{ matrix.api }}
           target: ${{ matrix.target }}
           arch: x86_64
-          ram-size: 4096M
+          ram-size: ${{ matrix.ram }}
           emulator-boot-timeout: 300
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-2/emulator.log -logcat-output ${{ runner.temp }}/emulator-2/boot-logcat.txt
+          emulator-options: ${{ matrix.memory-option }} -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-2/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-2/boot-logcat.txt
           script: |
             touch "$RUNNER_TEMP/emulator-2/booted"
+            if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-2"; else adb shell cmd deviceidle enable deep; fi
             bash dev/resilience.sh --seed "$SEED" --rounds "$ROUNDS"
       - name: Check that the emulator booted on the second attempt
         id: boot2

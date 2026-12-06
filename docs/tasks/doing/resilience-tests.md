@@ -41,7 +41,7 @@ First version, the merge gate:
 - Invariants after each round, during the browsing session and again after it ends: peer index, copies, complete, reuse, selection, catalogue, staging, idle, crash. The expected selection is the harness's own; the app's `selection.json` is checked against it.
 - Debug engine commands (`EngineCommandProvider`, DUMP-checked) for select, deselect, sync, stop, resume, the sync network setting, add device and accept folder; a JVM test, an instrumented test, and `dev/check-debug-probe.sh` keeps them out of release.
 - Host tests in `dev/check.sh` and CI: determinism by seed, a golden step list, scenarios on the model, the model against a reference app with correct and broken rules, the suite's synchronisation rules, the peer's REST deadline, and a failing fixture per invariant.
-- Workflow `Resilience`: nightly when `master` has changed (3 seeds of 6 rounds on API 34 and on API 36, a 6-minute system-image step, a 5-minute boot bound and 28 minutes per run step), on demand with seeds, rounds, API and a replay seed; artifacts with the seed, trace, waits, logcat and peer log. Described in [ci.md](../../ci.md#resilience).
+- Workflow `Resilience`: nightly when `master` has changed (3 seeds of 6 rounds on API 34 and on API 36, a 6-minute system-image step, a 5-minute boot bound, the emulator images, RAM and readiness gate of the instrumented jobs, and 30 minutes per run step), on demand with seeds, rounds, API and a replay seed; artifacts with the seed, trace, waits, logcat and peer log. Described in [ci.md](../../ci.md#resilience).
 - Renames on the computer follow the rule in [decisions.md](../../decisions.md): a single, untouched rename of a settled file reuses its local copy and carries its selection, a chain of renames or any concurrent change is a race that may drop the new name's selection, and the phone stays clean. No select or deselect aims at a name renamed in the same round.
 
 ## Next
@@ -54,5 +54,5 @@ Follow-ups after the merge, not merge gates; each its own small change, green on
 6. Shrinking a failing seed to a minimal trace, kept in a corpus that is replayed every night.
 7. An issue opened or commented per failure signature from a failed nightly run.
 8. An API 37 lane once the SDK has the image: a long sync and the local network permission flow.
-9. Raise the nightly rounds from 6 once nightly job times are measured, keeping the run step within 28 minutes.
+9. Raise the nightly rounds from 6 once nightly job times are measured, keeping the run step within 30 minutes.
 10. Renames with the selection following the content: [resilience-renames](../todo/resilience-renames.md).
