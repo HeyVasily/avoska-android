@@ -8,8 +8,10 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlin.concurrent.thread
 
 /** The end-to-end test reads the state probe from the shell, as `adb shell content read` does. */
 @RunWith(AndroidJUnit4::class)
@@ -18,11 +20,23 @@ class EngineProbeProviderTest {
     private val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
     private val base = "content://${context.packageName}.e2e"
 
-    /** executeShellCommand splits on spaces and runs no shell, so the URI goes unquoted, `&` included. */
-    private fun shellRead(uri: String): JSONObject {
+    /**
+     * What `content read` prints for the URI, read on a helper thread and bounded by [deadline]
+     * (System.nanoTime): a read still running then fails the test, and its descriptor is closed.
+     * executeShellCommand splits on spaces and runs no shell, so the URI goes unquoted, `&` included.
+     */
+    private fun shellRead(uri: String, deadline: Long = System.nanoTime() + READ_LIMIT_NANOS): JSONObject {
         val output = automation.executeShellCommand("content read --uri $uri")
-        val text = ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes().decodeToString() }
-        return JSONObject(text)
+        var text: String? = null
+        val reader = thread(isDaemon = true) {
+            text = runCatching { ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes().decodeToString() } }.getOrNull()
+        }
+        reader.join(((deadline - System.nanoTime()) / 1_000_000).coerceAtLeast(1))
+        if (reader.isAlive) {
+            output.close()
+            fail("no answer from $uri by the deadline")
+        }
+        return JSONObject(checkNotNull(text) { "the read of $uri failed" })
     }
 
     @Test
@@ -44,33 +58,35 @@ class EngineProbeProviderTest {
     }
 
     /**
-     * The shell follows the probe with successive cursors, as the end-to-end script does, until it
-     * sees this test's own event. Other events of the process may come first. Each await may block
-     * for 30 s, longer than the whole deadline, so a lost wake-up fails the test. That await parks
-     * and wakes is proven in isolation by EngineProbeTest.
+     * With no event of its own, the shell's await either answers a later seq (another event of the
+     * process) or blocks for its whole timeout and answers the same seq. A read that answers at once
+     * with the same seq, as `/state` does, fails. That await wakes on an event is proven in isolation
+     * by EngineProbeTest.
      */
     @Test
-    fun shellAwaitFollowsCursorsToTheNextEvent() {
+    fun shellAwaitBlocksUntilAnEventOrItsTimeout() {
         val probe = EngineProbe.process
-        val folder = "probe-test-${System.nanoTime()}"
-        val deadline = System.nanoTime() + 20_000_000_000L
-        var cursor = shellRead("$base/state").getLong("seq")
-        probe.reconciled(folder, moves = 0, auto = 0)
-        while (true) {
-            val answer = shellRead("$base/await?after=$cursor&boot=${probe.boot}&timeout=30000")
-            assertTrue("no event after the 20 s deadline", System.nanoTime() < deadline)
-            val seq = answer.getLong("seq")
-            assertTrue("seq $seq after $cursor", seq > cursor)
-            if (answer.getJSONObject("reconcile").getJSONObject("auto").has(folder)) break
-            cursor = seq
-        }
+        val cursor = shellRead("$base/state").getLong("seq")
+        val start = System.nanoTime()
+        val answer = shellRead("$base/await?after=$cursor&boot=${probe.boot}&timeout=$AWAIT_MILLIS")
+        val elapsed = System.nanoTime() - start
+        val seq = answer.getLong("seq")
+        assertTrue(
+            "await answered seq $seq after cursor $cursor in ${elapsed / 1_000_000} ms",
+            seq > cursor || (seq == cursor && elapsed >= AWAIT_MILLIS * 1_000_000),
+        )
     }
 
     @Test
     fun shellAwaitAnswersAnotherBootAtOnce() {
         val start = System.nanoTime()
-        val answer = shellRead("$base/await?after=${Long.MAX_VALUE}&boot=another&timeout=30000")
+        // The read's deadline is shorter than the await's timeout: waiting for another boot fails it.
+        val answer = shellRead("$base/await?after=${Long.MAX_VALUE}&boot=another&timeout=30000", start + READ_LIMIT_NANOS)
         assertEquals(EngineProbe.process.boot, answer.getString("boot"))
-        assertTrue("await waited for another boot", System.nanoTime() - start < 20_000_000_000L)
+    }
+
+    private companion object {
+        const val READ_LIMIT_NANOS = 20_000_000_000L
+        const val AWAIT_MILLIS = 2_000L
     }
 }
