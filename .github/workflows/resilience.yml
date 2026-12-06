@@ -2,7 +2,7 @@ name: Resilience
 
 # Seeded rounds of peer changes, app actions and faults during sync on emulators, each round
 # checked against the invariants (docs/verification.md, "Resilience suite"). Nightly when master
-# has changed since the last scheduled run: 3 seeds of 8 rounds on API 34 and on API 36. On demand:
+# has changed since the last scheduled run: 3 seeds of 6 rounds on API 34 and on API 36. On demand:
 # any number of seeds and rounds, or one seed to replay. A failure prints its seed and replay command.
 # An emulator that does not boot gets its diagnostics kept and one more attempt (docs/ci.md).
 on:
@@ -63,7 +63,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           SHA: ${{ github.sha }}
         run: |
-          seeds=3 rounds=8 api=both seed=
+          seeds=3 rounds=6 api=both seed=
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             if ! [[ "$SEEDS" =~ ^[0-9]+$ ]] || [ "$SEEDS" -lt 1 ] || [ "$SEEDS" -gt 20 ]; then
               echo "::error::seeds must be a number from 1 to 20, not '$SEEDS'"
@@ -110,9 +110,12 @@ jobs:
     needs: plan
     if: needs.plan.outputs.runs != '[]'
     runs-on: ubuntu-24.04
-    # Nightly: at most 60 minutes per job. Setup and the build take about 6 minutes, and both run
-    # steps together at most 45 (30 and 15 for a boot retry), so at least 9 minutes stay for the
-    # diagnostics, the report and the artifact. On demand: up to 30 rounds.
+    # Nightly: at most 60 minutes per job (docs/ci.md, "Resilience"). Setup and the build take about
+    # 5 minutes. Each run step installs the system image (up to 2 minutes), boots within 5 and
+    # runs the suite: 6 rounds took at most 6 x 152 s plus 2 minutes of setup, about 17 minutes, so
+    # a 30-minute step leaves the suite at least 23. A failed boot costs at most 8 minutes before
+    # the retry, which gets the same 30: about 45 minutes in all, and the rest stays for the
+    # diagnostics, the report and the artifact. On demand: up to 30 rounds, 150 minutes per step.
     timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 180 }}
     strategy:
       fail-fast: false
@@ -166,6 +169,7 @@ jobs:
           target: ${{ matrix.target }}
           arch: x86_64
           ram-size: 4096M
+          emulator-boot-timeout: 300
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-1/emulator.log -logcat-output ${{ runner.temp }}/emulator-1/boot-logcat.txt
           script: |
             touch "$RUNNER_TEMP/emulator-1/booted"
@@ -178,7 +182,7 @@ jobs:
         id: second
         if: steps.boot.outputs.booted == 'false'
         continue-on-error: true
-        timeout-minutes: ${{ github.event_name == 'schedule' && 15 || 120 }}
+        timeout-minutes: ${{ github.event_name == 'schedule' && 30 || 150 }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           E2E_CONNECTED: '1'
@@ -189,6 +193,7 @@ jobs:
           target: ${{ matrix.target }}
           arch: x86_64
           ram-size: 4096M
+          emulator-boot-timeout: 300
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-2/emulator.log -logcat-output ${{ runner.temp }}/emulator-2/boot-logcat.txt
           script: |
             touch "$RUNNER_TEMP/emulator-2/booted"
