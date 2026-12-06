@@ -4,6 +4,7 @@ import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -36,6 +37,13 @@ class NetworkServersScreenTest {
 
     private fun text(id: Int) = compose.activity.getString(id)
 
+    /**
+     * Waits until the text is shown, or gone. The discard dialog is its own window, which joins the
+     * hierarchy some frames after the state that opens it, and leaves it some frames after it closes.
+     */
+    private fun waitForText(id: Int, shown: Boolean = true) =
+        compose.waitUntil(UI_TIMEOUT_MILLIS) { compose.onAllNodesWithText(text(id)).fetchSemanticsNodes().isNotEmpty() == shown }
+
     @Before
     fun openScreen() {
         container = (compose.activity.application as AvoskaApp).container()
@@ -62,21 +70,26 @@ class NetworkServersScreenTest {
         val other = if (saved.mode == NetworkMode.OFF) NetworkMode.PUBLIC else NetworkMode.OFF
         compose.onNodeWithText(text(networkServersTitle(other))).performClick()
 
-        // System Back.
+        // System Back: the dialog asks, and the screen stays open under it.
         compose.waitForIdle()
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        // The dialog is its own window: it exists before that window reports being displayed.
-        compose.onNodeWithText(text(R.string.network_servers_discard_title)).assertExists()
+        waitForText(R.string.network_servers_discard_title)
+        compose.onNodeWithText(text(R.string.network_servers_intro)).assertExists()
         compose.onNodeWithText(text(R.string.keep_editing)).performClick()
-        compose.onNodeWithText(text(R.string.network_servers_discard_title)).assertDoesNotExist()
+        waitForText(R.string.network_servers_discard_title, shown = false)
         compose.onNodeWithText(text(R.string.network_servers_intro)).assertIsDisplayed()
 
         // The top bar's arrow.
         compose.onNodeWithContentDescription(text(R.string.back)).performClick()
-        compose.onNodeWithText(text(R.string.network_servers_discard_title)).assertExists()
+        waitForText(R.string.network_servers_discard_title)
+        compose.onNodeWithText(text(R.string.network_servers_intro)).assertExists()
         compose.onNodeWithText(text(R.string.discard)).performClick()
-        compose.onNodeWithText(text(R.string.network_servers_intro)).assertDoesNotExist()
+        waitForText(R.string.network_servers_intro, shown = false)
         compose.onNodeWithText(text(R.string.settings)).assertIsDisplayed()
         assertEquals(saved, container.settings.preferences.value.networkServers)
+    }
+
+    private companion object {
+        const val UI_TIMEOUT_MILLIS = 10_000L
     }
 }
