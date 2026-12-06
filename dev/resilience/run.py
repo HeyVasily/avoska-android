@@ -110,10 +110,6 @@ class Run:
         for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
             self.setting("global", key, "0")
         self.setting("global", "stay_on_while_plugged_in", "7")
-        # Wi-Fi is the only network, so it is the default one even where the emulator cannot
-        # validate it (the API 34 image then prefers cellular, which the Wi-Fi setting blocks).
-        shell("svc data disable")
-        self.wait(20, "mobile data is off", lambda: (shell("settings get global mobile_data") or "").strip() == "0", "HARNESS")
         shell("input keyevent KEYCODE_WAKEUP")
         shell("wm dismiss-keyguard")
         self.log(f"device: {(shell('getprop ro.build.fingerprint') or '').strip()}, "
@@ -134,6 +130,11 @@ class Run:
             return bool(line)
         self.wait(90, "Syncthing started in the app (logcat)", started)
         self.log(f"phone: device {self.phone_id}")
+        # Sync on any network: the API 34 image keeps cellular as its default network, since it
+        # cannot validate its Wi-Fi, and the default Wi-Fi setting would block every Sync there.
+        ok, detail = self.command("syncNetwork", network="ANY")
+        if not ok:
+            raise Failure("HARNESS", None, f"syncNetwork: {detail}")
 
     def open_app(self):
         """Starts the activity until it has focus. A start right after a kill can reach the dead
@@ -289,7 +290,8 @@ class Run:
         return {"pid": before}
 
     def wifi_on(self):
-        self.disrupted = int(time.time()) + 1
+        # No new connection is due: where cellular is the default network, the link to the peer
+        # stays up while Wi-Fi is off.
         shell("svc wifi enable")
         self.wait(20, "Wi-Fi is on", lambda: device.wifi_on() is True, "HARNESS")
         self.wifi_off = False
@@ -322,9 +324,9 @@ class Run:
             self.wifi_on()
         if device.app_on_top()[0] is not True:
             self.open_app()
-        if self.disrupted:
-            self.wait(120, "the peer has a new connection to the phone",
-                      lambda: self.peer.connected_since(self.phone_id, self.disrupted))
+        # Connected again, by a connection set up after the last kill or reopen.
+        self.wait(120, "the peer is connected to the phone",
+                  lambda: self.peer.connected_since(self.phone_id, self.disrupted))
         self.trace(op="heal")
 
     def converge(self):

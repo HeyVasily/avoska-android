@@ -30,6 +30,11 @@ internal class EngineCommands(private val engine: SyncEngine, private val settin
             }
             "stop" -> Result(true).also { engine.stopSync() }
             "resume" -> if (engine.resumeSync()) Result(true) else Result(false, "nothing to resume, or it cannot download")
+            // The sync network choice of the settings screen (SettingsViewModels.kt).
+            "syncNetwork" -> when (val network = SyncNetwork.entries.firstOrNull { it.name == arg("network") }) {
+                null -> Result(false, "not one of ${SyncNetwork.entries.joinToString()}")
+                else -> Result(true).also { settings.setSyncNetwork(network) }
+            }
             // AddDeviceViewModel and ConnectFolderViewModel (PairingViewModels.kt).
             "addDevice" -> when (val id = DeviceIds.normalize(arg("device"))) {
                 null -> Result(false, "not a device ID")
