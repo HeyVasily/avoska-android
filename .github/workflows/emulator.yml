@@ -25,6 +25,7 @@ on:
     paths:
       - '.github/actions/gradle-dependencies/**'
       - '.github/workflows/emulator.yml'
+      - 'dev/emulator-attempts.sh'
       - 'dev/instrumented-tests.sh'
       - 'dev/bundle-smoke.sh'
       - 'dev/page-size-compat.sh'
@@ -64,12 +65,15 @@ jobs:
         include:
           # minSdk, standard 4 KB pages.
           - api: 34
-            target: google_apis
+            target: aosp_atd
             page-size: 4096
+            ram: 2048M
+            memory-option: -lowram
           # targetSdk with 16 KB pages: the bridge must load without page size compatibility mode.
           - api: 36
             target: google_apis_ps16k
             page-size: 16384
+            ram: 4096M
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -114,10 +118,11 @@ jobs:
           api-level: ${{ matrix.api }}
           target: ${{ matrix.target }}
           arch: x86_64
-          ram-size: 4096M
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-1/emulator.log -logcat-output ${{ runner.temp }}/emulator-1/boot-logcat.txt
+          ram-size: ${{ matrix.ram }}
+          emulator-options: ${{ matrix.memory-option }} -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-1/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-1/boot-logcat.txt
           script: |
             touch "$RUNNER_TEMP/emulator-1/booted"
+            if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-1"; else adb shell cmd deviceidle enable deep; fi
             status=0; bash dev/instrumented-tests.sh --device || status=1; bash dev/bundle-smoke.sh --device || status=1; exit "$status"
       - name: Check that the emulator booted
         id: boot
@@ -134,10 +139,11 @@ jobs:
           api-level: ${{ matrix.api }}
           target: ${{ matrix.target }}
           arch: x86_64
-          ram-size: 4096M
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-2/emulator.log -logcat-output ${{ runner.temp }}/emulator-2/boot-logcat.txt
+          ram-size: ${{ matrix.ram }}
+          emulator-options: ${{ matrix.memory-option }} -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-2/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-2/boot-logcat.txt
           script: |
             touch "$RUNNER_TEMP/emulator-2/booted"
+            if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-2"; else adb shell cmd deviceidle enable deep; fi
             status=0; bash dev/instrumented-tests.sh --device || status=1; bash dev/bundle-smoke.sh --device || status=1; exit "$status"
       - name: Check that the emulator booted on the second attempt
         id: boot2
@@ -255,9 +261,10 @@ jobs:
           target: google_apis_ps16k
           arch: x86_64
           ram-size: 4096M
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-1/emulator.log -logcat-output ${{ runner.temp }}/emulator-1/boot-logcat.txt
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-1/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-1/boot-logcat.txt
           script: |
             touch "$RUNNER_TEMP/emulator-1/booted"
+            bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-1"
             adb shell wm size 1080x1920
             adb shell wm density 360
             bash dev/e2e-emulator.sh
@@ -279,9 +286,10 @@ jobs:
           target: google_apis_ps16k
           arch: x86_64
           ram-size: 4096M
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-2/emulator.log -logcat-output ${{ runner.temp }}/emulator-2/boot-logcat.txt
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-2/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-2/boot-logcat.txt
           script: |
             touch "$RUNNER_TEMP/emulator-2/booted"
+            bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-2"
             adb shell wm size 1080x1920
             adb shell wm density 360
             bash dev/e2e-emulator.sh

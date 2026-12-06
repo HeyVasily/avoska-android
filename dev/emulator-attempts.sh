@@ -4,24 +4,123 @@
 # directory; the job's script writes "booted" there first, so a missing marker means the emulator
 # did not boot.
 #
-# Usage: bash dev/emulator-attempts.sh diagnose ATTEMPT_DIR OUT_DIR
-#          writes booted=true or booted=false to GITHUB_OUTPUT; when the emulator did not boot,
-#          saves its logs and the runner's KVM, memory, disk and process state in OUT_DIR, then
-#          stops what is left of the emulator so the next attempt starts clean
+# Usage: bash dev/emulator-attempts.sh ready-16kb ATTEMPT_DIR
+#          waits for the boot broadcasts and guest memory pressure to settle
+#        bash dev/emulator-attempts.sh diagnose ATTEMPT_DIR OUT_DIR
+#          writes booted=true or booted=false to GITHUB_OUTPUT and saves the attempt logs in
+#          OUT_DIR. For a boot failure, also saves runner diagnostics and stops the emulator.
 #        bash dev/emulator-attempts.sh verdict NAME
 #          fails unless the first attempt passed, or the first did not boot and the second passed;
 #          reads FIRST, FIRST_BOOTED, SECOND and SECOND_BOOTED (step outcomes and outputs)
 set -uo pipefail
 
-diagnose() {
-  local attempt=$1 out=$2
-  if [ -e "$attempt/booted" ]; then
-    printf 'booted=true\n' >>"${GITHUB_OUTPUT:-/dev/null}"
-    return 0
+available_memory() {
+  timeout 10 adb shell cat /proc/meminfo | awk '
+    { sub(/\r$/, "") }
+    $1 == "MemAvailable:" {
+      fields++
+      if (NF == 3 && $2 ~ /^[0-9]+$/ && length($2) <= 9 && $3 == "kB") available = $2
+    }
+    END { if (fields != 1 || available == "") exit 1; print available }
+  '
+}
+
+# Read the append-only emulator capture through a fresh guest log message. Seeing the message
+# verifies that the capture is live and gives pending kill lines time to reach the host.
+captured_kills() {
+  local capture=$1 marker="readiness-$$-$2" count i
+  timeout 5 adb shell log -t AvoskaReady "$marker" || return 1
+  for ((i = 0; i < 10; i++)); do
+    if count="$(awk -v marker="$marker" '
+      { sub(/\r$/, "") }
+      /(lowmemorykiller|lmkd)[^:]*:[[:space:]]+Kill / { kills++ }
+      /AvoskaReady/ && $NF == marker { seen = 1 }
+      END { if (!seen) exit 1; print kills + 0 }
+    ' "$capture" 2>/dev/null)"; then
+      printf '%s\n' "$count"
+      return 0
+    fi
+    sleep 0.2
+  done
+  return 1
+}
+
+readiness_seconds() { printf '%s\n' "$SECONDS"; }
+
+ready_16kb() {
+  local capture=$1/boot-logcat.txt page='' deadline=$(( $(readiness_seconds) + 120 ))
+  # sys.boot_completed can precede delivery of BOOT_COMPLETED to user 0.
+  until grep -Eq 'ActivityManager.*Finished processing BOOT_COMPLETED for u0[[:space:]]*$' "$capture" 2>/dev/null; do
+    if [ "$(readiness_seconds)" -ge "$deadline" ]; then
+      printf '::error::Boot log capture did not show delivery of BOOT_COMPLETED to user 0\n' >&2
+      return 1
+    fi
+    sleep 1
+  done
+  until page="$(timeout 10 adb shell getconf PAGE_SIZE | tr -d '\r')" && [[ "$page" =~ ^[0-9]+$ ]]; do
+    if [ "$(readiness_seconds)" -ge "$deadline" ]; then
+      printf '::error::Could not read the guest page size\n' >&2
+      return 1
+    fi
+    sleep 1
+  done
+  if [ "$page" != 16384 ]; then
+    printf '::error::Expected 16384-byte pages, found %s\n' "$page" >&2
+    return 1
   fi
-  printf 'booted=false\n' >>"${GITHUB_OUTPUT:-/dev/null}"
+  until timeout 60 adb shell am wait-for-broadcast-idle; do
+    if [ "$(readiness_seconds)" -ge "$deadline" ]; then
+      printf '::error::Could not confirm that the broadcast queues are idle\n' >&2
+      return 1
+    fi
+    sleep 1
+  done
+
+  local stable_since=0 samples=0 previous='' kills='' available='' sequence=0 sampled_at
+  deadline=$(( $(readiness_seconds) + 120 ))
+  while [ "$(readiness_seconds)" -lt "$deadline" ]; do
+    sequence=$((sequence + 1))
+    if available="$(available_memory)" && [ "$available" -ge 524288 ] &&
+       kills="$(captured_kills "$capture" "$sequence")"; then
+      sampled_at="$(readiness_seconds)"
+      if [ "$samples" -eq 0 ] || [ "$kills" != "$previous" ]; then
+        stable_since=$sampled_at
+        samples=1
+      else
+        samples=$((samples + 1))
+      fi
+      previous=$kills
+      if [ "$samples" -ge 3 ] && [ "$((sampled_at - stable_since))" -ge 10 ]; then
+        # Verify the capture again immediately before accepting the quiet window.
+        sequence=$((sequence + 1))
+        if kills="$(captured_kills "$capture" "$sequence")" &&
+           [ "$kills" = "$previous" ] && [ "$(readiness_seconds)" -lt "$deadline" ]; then
+          printf '16 KB emulator ready: %s KiB available, no lmkd kills for 10s\n' "$available"
+          return 0
+        fi
+        samples=0
+      fi
+    else
+      samples=0
+    fi
+    sleep 1
+  done
+  printf '::error::Guest memory or boot log capture did not settle. Available KiB: %s. Captured lmkd kills: %s\n' \
+    "${available:-unknown}" "${kills:-unknown}" >&2
+  return 1
+}
+
+diagnose() {
+  local attempt=$1 out=$2 booted=false
+  if [ -e "$attempt/booted" ]; then
+    booted=true
+  fi
+  printf 'booted=%s\n' "$booted" >>"${GITHUB_OUTPUT:-/dev/null}"
   mkdir -p "$out"
   cp -- "$attempt"/emulator.log "$attempt"/boot-logcat.txt "$out/" 2>/dev/null
+  if [ "$booted" = true ]; then
+    return 0
+  fi
   {
     echo "== date"; date -u
     echo "== uptime"; uptime
@@ -80,8 +179,13 @@ verdict() {
   return 1
 }
 
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  return
+fi
+
 case "${1:-}" in
+  ready-16kb) ready_16kb "${2:?attempt directory}" ;;
   diagnose) diagnose "${2:?attempt directory}" "${3:?output directory}" ;;
   verdict) verdict "${2:?job name}" ;;
-  *) printf 'usage: emulator-attempts.sh diagnose ATTEMPT_DIR OUT_DIR | verdict NAME\n' >&2; exit 2 ;;
+  *) printf 'usage: emulator-attempts.sh ready-16kb ATTEMPT_DIR | diagnose ATTEMPT_DIR OUT_DIR | verdict NAME\n' >&2; exit 2 ;;
 esac
