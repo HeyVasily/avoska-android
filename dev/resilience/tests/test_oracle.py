@@ -53,19 +53,9 @@ class OracleTest(unittest.TestCase):
         s["library"]["staging"] = []
         self.assertEqual([], oracle.check(s))
 
-    def test_a_published_copy_renamed_on_the_peer_must_move(self):
-        found = {i for i, _ in oracle.check(load("case-rename-published-lost.json"))}
-        self.assertEqual({"complete", "selection"}, found)
-        s = load("case-rename-published-lost.json")
-        s["session_ended"] = True
-        s["probe"]["engine"]["running"] = False
-        s["library"]["files"].pop("Clip 002.mkv")
-        s["catalogue"]["folders"]["resilience"] = [r for r in s["catalogue"]["folders"]["resilience"] if r["name"] != "Clip 002.mkv"]
-        self.assertEqual({"complete", "selection"}, {i for i, _ in oracle.check(s)}, "after the session too")
-
-    def test_a_file_renamed_before_its_first_copy_may_be_absent(self):
-        self.assertEqual([], oracle.check(load("case-rename-unpublished-absent.json")))
-        s = load("case-rename-unpublished-absent.json")
+    def test_a_file_renamed_in_the_round_may_be_absent(self):
+        self.assertEqual([], oracle.check(load("case-renamed-absent.json")))
+        s = load("case-renamed-absent.json")
         s["library"]["files"]["Café 009.txt"] = dict(s["model"]["files"]["Café 009.txt"])
         del s["library"]["files"]["Café 009.txt"]["mtime"]
         s["catalogue"]["folders"]["resilience"].append({"name": "Café 009.txt", "size": 1500, "modTime": "t", "version": "v", "blocksHash": "b"})
@@ -111,10 +101,7 @@ class OracleTest(unittest.TestCase):
             ({"version": 3, "folders": {"resilience": rules}, "manual": {"other": [["a"]]}}, {}, True),
             ({"version": 3, "folders": {"resilience": rules}, "removing": {"other": [{"a": 1}]}}, {}, True),
             ({"version": 3, "folders": {"resilience": rules}, "removing": []}, {}, True),
-            ({"version": 3, "folders": {"resilience": rules}, "declined": {"resilience": {"c": "10:h"}}}, rules, False),
-            ({"version": 3, "folders": {"resilience": rules}, "declined": {"resilience": ["c"]}}, {}, True),
-            ({"version": 3, "folders": {"resilience": rules}, "declined": {"resilience": {"c": {"size": 1}}}}, {}, True),
-            ({"version": 3, "folders": {"resilience": rules}, "declined": None}, {}, True),
+            ({"version": 3, "folders": {"resilience": rules}, "unknown": None}, rules, False),
         ]
         for selection, want, reported in cases:
             with self.subTest(selection=selection):
@@ -127,8 +114,7 @@ class OracleTest(unittest.TestCase):
         m = scenario.Model(1)
         m.files = {p: dict(e) for p, e in s["model"]["files"].items()}
         m.select("Clip 001.mkv")
-        m.carry["Series/Clip 003.mkv"] = scenario.OPEN  # renamed before its first copy
-        m.carry["Café 009.txt"] = scenario.OPEN
+        m.renamed |= {"Series/Clip 003.mkv", "Café 009.txt"}  # renamed in this round
         s["model"]["expected"] = m.expected_map()
         self.assertEqual([], oracle.check(s))
         self.assertEqual({"Series/Clip 003.mkv": True, "Café 009.txt": True}, m.settle(set(s["library"]["files"])))

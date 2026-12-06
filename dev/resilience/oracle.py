@@ -93,10 +93,6 @@ def load_selection(selection):
         if not isinstance(value, dict) or not all(isinstance(paths, list) and all(map(is_primitive, paths)) for paths in value.values()):
             return fail(f"has a {key!r} that is not an object of lists of paths")
         lists[key] = {folder: paths for folder, paths in value.items() if paths}
-    declined = selection.get("declined", {})
-    if not isinstance(declined, dict) or not all(isinstance(names, dict) and all(map(is_primitive, names.values()))
-                                                 for names in declined.values()):
-        return fail("has a 'declined' that is not an object of names and contents")
     raw = folders.get(FOLDER_ID, {})
     rules = {p: as_bool(k) for p, k in raw.items()}
     rules = {p: k for p, k in rules.items() if k is not None}

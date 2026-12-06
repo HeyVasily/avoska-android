@@ -57,7 +57,6 @@ class Run:
         self.disrupted = 0
         self.wifi_off = False
         self.api = None
-        self.renamed_at = {}  # a rename's new name -> the peer's sequence after that rename's scan
 
     # ------------------------------------------------------------------ output
     def log(self, text):
@@ -224,21 +223,6 @@ class Run:
             return got >= sequence, f"phone has sequence {got} of {sequence}"
         self.wait(180, f"the phone has the peer's index up to sequence {sequence}", known)
 
-    def listed(self, path):
-        """Whether the phone's index has the rename that made `path`, waiting a little for it."""
-        sequence = self.renamed_at.get(path)
-        if not isinstance(sequence, int):
-            return False
-
-        def known():
-            s, detail = device.phone_json(f"/rest/db/status?folder={FOLDER}")
-            if s is None:
-                return None, detail
-            got = s.get("remoteSequence", {}).get(self.peer.device_id, -1)
-            return got >= sequence, f"phone has sequence {got} of {sequence}"
-        ok, _ = self.w.until(15, f"the phone lists {path!r}", known)
-        return ok
-
     def active_paths(self):
         seen = {}
 
@@ -262,11 +246,6 @@ class Run:
                 record["skipped"] = "no candidate"
                 self.trace(**record)
                 return
-            if op == "deselect" and path in self.model.carry and not self.listed(path):
-                # docs/decisions.md, "A deselect wins over a move": for a name the phone lists.
-                record["skipped"] = "the phone does not list this renamed name yet"
-                self.trace(**record)
-                return
         if op == "create":
             path = self.model.new_path(step)
             self.peer.write(path, *self.model.install(path, step["content"], step["size"]))
@@ -280,13 +259,10 @@ class Run:
             record["size"] = step["size"]
         elif op == "rename":
             new = self.model.new_path(step, path)
-            # Read just before the rename and not stored: a copy of the current content can move.
-            held = self.model.holds(path, self.copy_sha(path))
             self.peer.rename(path, new)
-            record.update(to=new, held=held, carry=self.model.rename(path, new, held))
+            self.model.rename(path, new)
             self.scan()
-            status = self.peer.status(FOLDER)
-            self.renamed_at[new] = status.get("sequence") if isinstance(status, dict) else None
+            record["to"] = new
         elif op == "delete":
             self.peer.delete(path)
             self.model.delete(path)
@@ -317,16 +293,6 @@ class Run:
         else:
             self.model.deselect(path)
         return True
-
-    def copy_sha(self, path):
-        """The digest of the phone's copy of `path` now ("" when there is none)."""
-        seen = {}
-
-        def read():
-            seen["v"] = device.copy_sha(FOLDER, path)
-            return (None if seen["v"] is None else True), ""
-        self.wait(30, f"the phone's copy of {path!r} can be read", read, "HARNESS")
-        return seen["v"]
 
     def app_pid(self):
         """The app's process IDs, once they can be read ("" when it has none)."""
@@ -469,7 +435,7 @@ class Run:
             raise Failure("INVARIANT", first, "\n".join(f"  {i}: {m}" for i, m in state["violations"]))
         if not ok:
             raise Failure("STUCK", None, f"the phone was not quiet within the checkpoint's time: {last}")
-        # Every invariant held: each carried name becomes what the phone shows.
+        # Every invariant held: each name renamed in the round becomes what the phone shows.
         decided = self.model.settle(set(state["snap"]["library"]["files"]))
         if decided:
             self.trace(op="settle", ended=ended, selected=decided)
