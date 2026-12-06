@@ -62,7 +62,7 @@ jobs:
       - name: List x86_64 system images
         id: catalog
         run: |
-          sdkmanager --list > "$RUNNER_TEMP/sdk-list.txt"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list > "$RUNNER_TEMP/sdk-list.txt"
           python3 - "$RUNNER_TEMP/sdk-list.txt" >> "$GITHUB_OUTPUT" <<'PYTHON'
           import json, re, sys
           images = sorted(set(re.findall(
