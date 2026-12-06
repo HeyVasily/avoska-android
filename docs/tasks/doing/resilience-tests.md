@@ -29,7 +29,7 @@ A failing run prints its seed and replays from it.
 ## Done
 - `dev/resilience.sh` and `dev/resilience/` (Python 3, standard library): a seeded generator, rounds of kick-off, burst, heal, converge and checkpoint, the invariant oracle, and replay by `--seed`. Described in [verification.md](../../verification.md#resilience-suite).
 - Steps: peer modify, rename or move, delete and create, aimed at the file being downloaded half of the time; app select, deselect, reselect, Sync, Stop and Resume; faults: process kill and a Wi-Fi off/on flap.
-- Invariants after each round: peer index, copies, complete, selection, catalogue, staging, idle, crash.
+- Invariants after each round, during the browsing session and again after it ends: peer index, copies, complete, selection, catalogue, staging, idle, crash.
 - Debug engine commands (`EngineCommandProvider`, DUMP-checked) for select, deselect, sync, stop, resume, add device and accept folder; a JVM test, an instrumented test, and `dev/check-debug-probe.sh` keeps them out of release.
 - Host tests in `dev/check.sh` and CI: determinism by seed, a golden step list, scenarios on the model, the suite's synchronisation rules, and a failing fixture per invariant.
 - Workflow `Resilience`: nightly when `master` has changed (3 seeds on API 34 and 3 on API 36), on demand with seeds, rounds, API and a replay seed; artifacts with the seed, trace, waits, logcat and peer log. Described in [ci.md](../../ci.md#resilience).

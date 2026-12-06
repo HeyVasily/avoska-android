@@ -136,8 +136,14 @@ class Run:
         self.log(f"phone: device {self.phone_id}")
 
     def open_app(self):
-        shell(f"am start -W -n {PKG}/.MainActivity", timeout=60)
-        self.wait(30, "Avoska has focus", device.app_on_top)
+        """Starts the activity until it has focus. A start right after a kill can reach the dead
+        task, which Android then removes, so a start that does not bring the app up is repeated."""
+        for attempt in range(1, 4):
+            shell(f"am start -W -n {PKG}/.MainActivity", timeout=60)
+            ok, last = self.w.until(15, f"Avoska has focus (start {attempt})", device.app_on_top)
+            if ok:
+                return
+        raise Failure("STUCK", None, f"Avoska did not get focus after 3 starts; last observation: {last}")
 
     def command(self, method, **extras):
         """Runs an engine command once it answers; returns its (ok, detail)."""
