@@ -1,5 +1,5 @@
 # Build backend for the source archives and Babel for fdroidserver's translations.
 babel==2.19.0 \
     --hash=sha256:6d49734aed1d595b2c065d012174df8c83964692f26fc461702281634dd7555b
-setuptools==82.0.1 \
-    --hash=sha256:a59e362652f08dcd477c78bb6e7bd9d80a7995bc73ce773050228a348ce2e5bb
+setuptools==84.1.0 \
+    --hash=sha256:5231689c6ac8156cd155cfb98c3fd6fb252c3e7e9bd3d78b64d3c55f132624c9
