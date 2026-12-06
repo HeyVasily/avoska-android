@@ -56,4 +56,4 @@ The emulator end-to-end test is race-free by construction: it waits on exact app
 - `hide_error_dialogs` reads back 1 on the API 36 image, yet a System UI "isn't responding" dialog still takes focus after boot; `focused_window` and `ui_dump` answer it with Wait.
 
 ## Next
-Review and a green `repeat=10` run of `e2e-state-probe`, then gates on the peer. The two remaining baseline entries are the crash checks, one-shot reads of the logcat stream after a mark. The download waits that use half of their timeout depend on the peer throttle; gates remove that dependence.
+Review of `e2e-state-probe`, then gates on the peer. The two remaining baseline entries are the crash checks, one-shot reads of the logcat stream after a mark. The download waits that use half of their timeout depend on the peer throttle; gates remove that dependence.
