@@ -14,6 +14,9 @@ internal interface EngineTrace {
     fun stopped() = Unit
     fun transfer(state: TransferState) = Unit
 
+    /** The running transfer checked its device connection and instructions, about once a second. */
+    fun transferChecked() = Unit
+
     /** One folder read: [moves] local copies moved by this read, [auto] files the next update fetches. */
     fun reconciled(folderId: String, moves: Int, auto: Int) = Unit
     fun published(name: String, reused: Int, fetched: Int) = Unit

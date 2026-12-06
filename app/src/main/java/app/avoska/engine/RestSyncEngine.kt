@@ -130,7 +130,7 @@ internal class RestSyncEngine(
     private val api = MutableStateFlow<RestApi?>(null)
     @Volatile private var refreshRequests: Channel<Set<String>?>? = null
 
-    val transfers = Transfers(transferBackend(), transferHost)
+    val transfers = Transfers(transferBackend(), transferHost, trace = trace)
 
     private val availability = combine(offline, networkBlock, removalFailed, network, appliedNetwork) { o, b, r, wanted, applied ->
         Availability(o, b, r, wanted != applied)
