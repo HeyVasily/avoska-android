@@ -167,7 +167,17 @@ class Run:
                   lambda: device.phone_rest("GET", f"/rest/config/devices/{p.device_id}")[0])
         if device.phone_rest("PATCH", f"/rest/config/devices/{p.device_id}", json.dumps({"addresses": [p.address]}))[0] is not True:
             raise Failure("HARNESS", None, "could not set the peer's address on the phone")
-        self.wait(90, "the peer is connected to the phone", lambda: p.connected_since(self.phone_id, 0))
+        def connected():
+            ok, detail = p.connected_since(self.phone_id, 0)
+            if ok:
+                return ok, detail
+            # The phone's side, for a failure: its last dial of the peer and its view of the link.
+            status, _ = device.phone_json("/rest/system/status")
+            dial = (status or {}).get("lastDialStatus", {}).get(p.address)
+            links, _ = device.phone_json("/rest/system/connections")
+            link = (links or {}).get("connections", {}).get(p.device_id)
+            return ok, f"{detail}; the phone's last dial of {p.address}: {dial}; the phone's link: {link}"
+        self.wait(90, "the peer is connected to the phone", connected)
 
         def accepted():
             ok, detail = device.command("acceptFolder", folder=FOLDER, device=p.device_id)
