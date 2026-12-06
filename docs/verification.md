@@ -9,6 +9,7 @@ How the app is checked, from host-only tests to the installed app on an emulator
 | Emulator, instrumented tests | `bash dev/instrumented-tests.sh` | The installed app starts Syncthing through the bridge, the library runs from the APK; cold starts, the database after kills, Go crash traces, the watcher and a Sync job under device conditions; also in CI on 4 KB and 16 KB pages |
 | Emulator, release bundle | `bash dev/bundle-smoke.sh` | The minified release bundle's APKs install, start Syncthing and keep its identity when installed again; in CI next to the instrumented tests |
 | Emulator, real engine | `bash dev/e2e-emulator.sh [--screenshots]` | Installed app with Syncthing in-process, paired with a peer on the host, also in CI twice a day when `master` has changed, weekly and on demand |
+| Emulator, resilience | `bash dev/resilience.sh [--seed N] [--rounds R]` | Seeded rounds of peer changes, app actions and faults during sync, each round checked against the invariants; in CI nightly when `master` has changed and on demand ([below](#resilience-suite)) |
 | Emulator, demo screens | `bash dev/screenshots.sh` | Debug scenes on the demo engine ([screenshots](design/screenshots/README.md)) |
 
 ## Toolchain
@@ -155,3 +156,37 @@ Every wait appends its description, timeout, elapsed time, polls and unknown ans
 Results go to `.build/e2e/result.txt`, one `CHECK ok:` line per check. The logcat stream, the waits, the peer log and raw screenshots stay in `.build/e2e/` until the next run. The script removes the peer's temporary data on exit. The transfer captures are written to `.build/screenshots/`. `--screenshots` also saves the `real-*` screenshots in [design/screenshots](design/screenshots/README.md).
 
 The broker's API 36 image has 4 KB pages (`getconf PAGE_SIZE` is 4096). CI runs the instrumented and end-to-end tests on the API 36 `google_apis_ps16k` image, and after the end-to-end test `dev/page-size-compat.sh check` confirms the app ran without page size compatibility mode. [CI emulator jobs](ci.md#emulator)
+
+## Resilience suite
+
+`dev/resilience.sh` builds the debug APK and the peer binary of the end-to-end test, starts the same peer (one throttled folder, discovery, relays and NAT off) and runs `dev/resilience/run.py`, Python 3 with the standard library only. Like the end-to-end script it leases an emulator from `android-broker` (`E2E_API`, default 36) or, with `E2E_CONNECTED=1`, uses the connected one. [CI](ci.md#resilience)
+
+A run is one seed: `--seed N` fixes every choice, and the run prints its replay command, `dev/resilience.sh --seed N --rounds R`. After pairing, it plays R rounds (default 3). Each round:
+
+1. **Kick-off:** the peer creates a large file, the app selects it and one other unselected file, and Sync starts. The burst begins once the probe shows the transfer `RUNNING` and staging holds a part with bytes.
+2. **Burst:** 6 to 9 seeded steps:
+   - **peer changes:** modify, rename or move, delete and create, half of them aimed at the file being downloaded (its part name in staging);
+   - **app actions:** select, deselect, reselect, Sync, Stop and Resume;
+   - **faults:** a process kill (`kill -9`, then the app is opened again), and Wi-Fi off, back on one to three steps later or at the heal.
+3. **Heal:** Wi-Fi on, the app in front, and a new peer connection after a kill or a flap.
+4. **Converge:** once the phone has the peer's index up to its sequence (`remoteSequence` in the phone's `/rest/db/status`), Sync runs until a Sync job ends with `Finished(files=0)`; a paused transfer is stopped first.
+5. **Checkpoint:** every invariant below holds on one consistent snapshot (the probe's `seq` is the same before and after it is read).
+
+The harness is the peer folder's only writer: the watcher and periodic rescans are off; each content is written outside the folder with unique bytes and mtime, renamed in, and followed by a scan. Its model of the folder lists every content ever installed at a path.
+
+Invariants (`dev/resilience/oracle.py`), read from the files (`adb shell run-as`), the peer's REST API and the probe:
+
+- **peer-index:** the peer has indexed exactly the folder the harness wrote.
+- **copies:** every file in `files/library/<folder>/` is byte for byte the peer's indexed version; a file deleted on the peer may keep a copy until the browsing session ends, and that copy is one whole version.
+- **complete:** every selected, indexed file is on the phone.
+- **selection:** no unselected file is on the phone; `selection.json` has no pending removal; the last explicit select or deselect of a path holds unless the path was renamed or deleted on the peer since. A selected file renamed before its first copy is published may stay unselected under its new name ([decision](decisions.md)).
+- **catalogue:** catalogue rows and files match one to one with equal sizes, no row is a pending move, and no `.tmp` file is left.
+- **staging:** no file under `files/library/.avoska-parts-*`.
+- **idle:** the transfer is `IDLE` without a failure, no engine hold, nothing left for the next update, and no app job executing in JobScheduler.
+- **crash:** no crash-buffer line of the app.
+
+The suite follows the [rules for the script](#rules-for-the-script): it waits on observed state with the same true, false or unknown answers, wall-clock timeouts and `E2E_TIMEOUT_SCALE`, and writes `waits.jsonl` and `waits-summary.txt`. The host tests in `dev/resilience/tests/`, run by `dev/check.sh`, check that only `waits.py` sleeps and starts processes, that every blocking call there has a timeout and that adb is called only through `device.py`. They also check that a seed gives the same scenario, that scenarios play on the model alone, and that each invariant fails on a broken fixture (`dev/resilience/tests/fixtures/bad-*.json`). `python3 dev/resilience/run.py --check SNAPSHOT` checks a saved snapshot.
+
+App actions go through the debug build's engine commands, `app.avoska.probe.EngineCommandProvider` (authority `app.avoska.e2e.command`): `adb shell content call --uri content://app.avoska.e2e.command --method <command> [--extra folder:s:<id> --extra path:s:<path>]`. The commands are `select`, `deselect`, `sync`, `stop`, `resume`, `addDevice` and `acceptFolder`; each calls the engine or settings method the screens call, on the main thread, and answers `ok` and `detail`. A provider's permission does not cover `call`, so the provider checks that the caller holds `android.permission.DUMP`. `dev/check-debug-probe.sh` checks that the release App Bundle has no trace of it.
+
+A run leaves in `.build/resilience/`: `result.txt` with a line per round and its times, `verdict.json`, `scenario.json`, `trace.jsonl` (each step with its resolved file and result), `waits.jsonl`, `waits-summary.txt`, `logcat-stream.txt`, `logcat.txt`, `peer.log` and `checkpoint-round<N>.json` snapshots. A failure names the seed, the round, the invariant and the replay command.

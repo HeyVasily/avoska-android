@@ -7,10 +7,11 @@ The repository is public. `.github/workflows/ci.yml` runs on every pull request 
 | Secrets | `dev/check-secrets.sh` | gitleaks over the full git history and the uncommitted working tree |
 | Repository rules | `dev/check-repo.sh` | signing keys, `local.properties` and similar files, APK/AAB files, files over 1 MiB (except `gradle/verification-metadata.xml`), Cyrillic text, development machine paths, missing dependency protections (below) |
 | Workflows | `dev/lint-workflows.sh` | actionlint, zizmor and ShellCheck; secrets outside an environment or in a pull request workflow (below) |
-| Android | `dev/check-android.sh` | Android Lint, unit tests, a debug build, the release App Bundle, the instrumented test APK (compiled only), then `dev/check-16kb.sh` and `dev/check-debug-probe.sh` (the end-to-end state probe is in the debug build only) |
+| Android | `dev/check-android.sh` | Android Lint, unit tests, a debug build, the release App Bundle, the instrumented test APK (compiled only), then `dev/check-16kb.sh` and `dev/check-debug-probe.sh` (the end-to-end state probe and the engine commands are in the debug build only) |
 | CodeQL | `.github/workflows/codeql.yml` | code scanning of Kotlin, Go and the workflows; not part of `dev/check.sh` |
 | Emulator | `.github/workflows/emulator.yml` | instrumented tests, cold starts, the database after kills, a Go panic's trace, a Sync job under device conditions, and the release bundle on API 34 (4 KB pages) and API 36 (16 KB pages); not part of `dev/check.sh` |
 | End-to-end Syncthing | `.github/workflows/emulator.yml` | real peer pairing, selective download, background completion, stop and network resume, deselect, and opening a video in VLC on API 36 (16 KB pages) without page size compatibility mode, twice a day when `master` has changed, weekly and on demand |
+| Resilience | `.github/workflows/resilience.yml` | seeded peer changes, app actions and faults during sync, checked against invariants each round, on API 34 and 36, nightly when `master` has changed and on demand ([below](#resilience)); its host tests are part of `dev/check.sh` |
 | End-to-end lint | `dev/lint-e2e.sh` | synchronisation rules of `dev/e2e-emulator.sh` ([verification.md](verification.md#rules-for-the-script)), against a baseline that only shrinks; `--self-test` checks the rules on fixtures |
 | F-Droid scanner | `.github/workflows/fdroid-scanner.yml` | suspected non-free dependencies and bundled binaries in tracked source |
 
@@ -66,6 +67,18 @@ The job uses the same API 36 image and toolchain as the 16 KB instrumented job. 
 ### Emulator boot failures
 
 Every emulator job writes the emulator's own output (`-stdouterr-file`, with kernel messages) and its boot logcat (`-logcat-output`) to a directory per attempt, and its script marks the directory once the emulator has booted. When an attempt fails without that mark, `dev/emulator-attempts.sh diagnose` keeps the emulator's logs and the runner's KVM, CPU, memory, disk and process state, and the kernel log, in `.build/emulator-boot/attempt-N/`, then stops what is left of the emulator. The job then runs once more and reports the first boot failure as a warning on the run. The artifact of the job holds the diagnostics: find the cause of every boot failure.
+
+## Resilience
+
+`.github/workflows/resilience.yml` runs `dev/resilience.sh` ([verification.md](verification.md#resilience-suite)) on GitHub's hosted runners, one seed per job, on API 34 (`google_apis`, 4 KB pages) and API 36 (`google_apis_ps16k`, 16 KB pages), with `fail-fast` off.
+
+- **Nightly** at 01:43 UTC when `master` has changed since the last completed, not cancelled, scheduled run of this workflow: 3 seeds of 3 rounds on each API, six jobs of at most 60 minutes, about 6 runner-hours.
+- **On demand,** **Actions → Resilience → Run workflow:** `seeds` parallel runs per API (1 to 20), `rounds` per run (1 to 30), `api` (`both`, `34` or `36`), and `seed` to replay one seed on each chosen API. Large runs, many seeds and rounds, go through this input.
+- **Seeds:** a new run's seed is the workflow run ID times 100 plus the job's number, shown in the job's name.
+- **Results:** each job's summary shows its rounds with their times, the verdict, the replay command and the waits summary. Its artifact, kept 14 days, holds `.build/resilience/` (the seed, `scenario.json`, `trace.jsonl`, `waits.jsonl`, logcat, peer log, checkpoint snapshots and `verdict.json`) and any emulator boot diagnostics.
+- **Boot failures:** the rule of the emulator jobs applies: diagnostics are kept, the run gets one more attempt, and the boot failure is reported as a warning.
+
+The workflow is optional for merging. A red run is a defect to fix at its root cause, as `AGENTS.md` requires: replay its seed on demand.
 
 ## Secrets and release signing
 
