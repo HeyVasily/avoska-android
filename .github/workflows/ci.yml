@@ -53,6 +53,9 @@ jobs:
       - name: Self-test the end-to-end lint
         if: ${{ !cancelled() }}
         run: bash dev/lint-e2e.sh --self-test
+      - name: Test emulator readiness
+        if: ${{ !cancelled() }}
+        run: python3 dev/test-emulator-attempts.py
 
   # Every step after the checkout is skipped until the Gradle project exists.
   android:

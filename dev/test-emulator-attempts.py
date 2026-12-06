@@ -13,7 +13,6 @@ FAKE_ADB = r"""#!/usr/bin/env python3
 import os
 from pathlib import Path
 import sys
-import time
 
 attempt = Path(os.environ["ATTEMPT"])
 scenario = os.environ["SCENARIO"]
@@ -32,8 +31,6 @@ match sys.argv[1:]:
         pass
     case ["shell", "cat", "/proc/meminfo"]:
         record("memory")
-        if scenario == "delayed" and samples == 0:
-            time.sleep(7)
         if scenario == "unknown":
             invalid = {
                 2: ("MemAvailable: unreadable kB", 0),
@@ -48,11 +45,14 @@ match sys.argv[1:]:
                 sys.exit(status)
         print("MemAvailable: 600000 kB")
     case ["shell", "log", "-t", "AvoskaReady", marker]:
-        if scenario == "stale":
+        if scenario == "stale" and "heartbeat" in history:
             sys.exit(0)
         with (attempt / "boot-logcat.txt").open("a") as out:
-            if scenario == "delayed" and samples == 1:
-                time.sleep(3.5)
+            if scenario == "delayed":
+                clock = attempt / "time"
+                if samples == 1:
+                    clock.write_text("11\n")
+                record(f"heartbeat-at {clock.read_text().strip()}")
             if scenario == "kill" and history[-1] == "heartbeat" and "kill" not in history:
                 print("I/lowmemorykiller( 123): Kill 'test' (456)", file=out)
                 record("kill")
@@ -60,6 +60,16 @@ match sys.argv[1:]:
         record("heartbeat")
     case _:
         sys.exit(f"Unexpected adb call: {sys.argv[1:]}")
+"""
+RUN_GATE = """
+source "$1"
+readiness_seconds() { cat "$ATTEMPT/time"; }
+sleep() {
+    if [ "$1" = 1 ]; then
+        printf '%s\n' "$(($(readiness_seconds) + 4))" > "$ATTEMPT/time"
+    fi
+}
+ready_16kb "$ATTEMPT"
 """
 
 
@@ -73,14 +83,12 @@ class EmulatorAttemptsTest(unittest.TestCase):
             (attempt / "boot-logcat.txt").write_text(
                 "I/ActivityManager( 1): Finished processing BOOT_COMPLETED for u0\n"
             )
-            clock = attempt / "clock.sh"
-            clock.write_text('sleep() { if [ "$1" = 1 ]; then SECONDS=$((SECONDS + 4)); fi; }\n')
+            (attempt / "time").write_text("0\n")
             result = subprocess.run(
-                ["bash", SCRIPT, "ready-16kb", attempt],
+                ["bash", "-c", RUN_GATE, "test-emulator-attempts", SCRIPT],
                 env={
                     **os.environ,
                     "PATH": f"{attempt}:{os.environ['PATH']}",
-                    "BASH_ENV": str(clock),
                     "ATTEMPT": str(attempt),
                     "SCENARIO": scenario,
                 },
@@ -100,6 +108,11 @@ class EmulatorAttemptsTest(unittest.TestCase):
         result, events = self.run_gate("delayed")
         self.assert_ready(result)
         self.assertGreaterEqual(events.count("memory"), 3)
+        heartbeats = [
+            int(event.split()[1]) for event in events if event.startswith("heartbeat-at ")
+        ]
+        self.assertEqual(heartbeats[0], 11)
+        self.assertGreaterEqual(heartbeats[-1] - heartbeats[0], 10)
 
     def test_invalid_or_failed_reads_and_pressure_reset_the_window(self):
         result, events = self.run_gate("unknown")
@@ -113,9 +126,10 @@ class EmulatorAttemptsTest(unittest.TestCase):
         self.assertGreaterEqual(events[events.index("kill") + 1:].count("memory"), 3)
 
     def test_stalled_capture_cannot_satisfy_readiness(self):
-        result, _ = self.run_gate("stale")
+        result, events = self.run_gate("stale")
         self.assertEqual(result.returncode, 1)
         self.assertIn("boot log capture did not settle", result.stderr)
+        self.assertEqual(events.count("heartbeat"), 1)
 
     def test_post_boot_failure_keeps_logs_without_a_boot_retry(self):
         with tempfile.TemporaryDirectory() as directory:

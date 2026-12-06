@@ -45,18 +45,20 @@ captured_kills() {
   return 1
 }
 
+readiness_seconds() { printf '%s\n' "$SECONDS"; }
+
 ready_16kb() {
-  local capture=$1/boot-logcat.txt page='' deadline=$((SECONDS + 120))
+  local capture=$1/boot-logcat.txt page='' deadline=$(( $(readiness_seconds) + 120 ))
   # sys.boot_completed can precede delivery of BOOT_COMPLETED to user 0.
   until grep -Eq 'ActivityManager.*Finished processing BOOT_COMPLETED for u0[[:space:]]*$' "$capture" 2>/dev/null; do
-    if [ "$SECONDS" -ge "$deadline" ]; then
+    if [ "$(readiness_seconds)" -ge "$deadline" ]; then
       printf '::error::Boot log capture did not show delivery of BOOT_COMPLETED to user 0\n' >&2
       return 1
     fi
     sleep 1
   done
   until page="$(timeout 10 adb shell getconf PAGE_SIZE | tr -d '\r')" && [[ "$page" =~ ^[0-9]+$ ]]; do
-    if [ "$SECONDS" -ge "$deadline" ]; then
+    if [ "$(readiness_seconds)" -ge "$deadline" ]; then
       printf '::error::Could not read the guest page size\n' >&2
       return 1
     fi
@@ -67,29 +69,32 @@ ready_16kb() {
     return 1
   fi
   until timeout 60 adb shell am wait-for-broadcast-idle; do
-    if [ "$SECONDS" -ge "$deadline" ]; then
+    if [ "$(readiness_seconds)" -ge "$deadline" ]; then
       printf '::error::Could not confirm that the broadcast queues are idle\n' >&2
       return 1
     fi
     sleep 1
   done
 
-  local stable_since=0 samples=0 previous='' kills='' available='' sequence=0
-  deadline=$((SECONDS + 120))
-  while [ "$SECONDS" -lt "$deadline" ]; do
+  local stable_since=0 samples=0 previous='' kills='' available='' sequence=0 sampled_at
+  deadline=$(( $(readiness_seconds) + 120 ))
+  while [ "$(readiness_seconds)" -lt "$deadline" ]; do
+    sequence=$((sequence + 1))
     if available="$(available_memory)" && [ "$available" -ge 524288 ] &&
-       kills="$(captured_kills "$capture" "$((++sequence))")"; then
+       kills="$(captured_kills "$capture" "$sequence")"; then
+      sampled_at="$(readiness_seconds)"
       if [ "$samples" -eq 0 ] || [ "$kills" != "$previous" ]; then
-        stable_since=$SECONDS
+        stable_since=$sampled_at
         samples=1
       else
         samples=$((samples + 1))
       fi
       previous=$kills
-      if [ "$samples" -ge 3 ] && [ "$((SECONDS - stable_since))" -ge 10 ]; then
+      if [ "$samples" -ge 3 ] && [ "$((sampled_at - stable_since))" -ge 10 ]; then
         # Verify the capture again immediately before accepting the quiet window.
-        if kills="$(captured_kills "$capture" "$((++sequence))")" &&
-           [ "$kills" = "$previous" ] && [ "$SECONDS" -lt "$deadline" ]; then
+        sequence=$((sequence + 1))
+        if kills="$(captured_kills "$capture" "$sequence")" &&
+           [ "$kills" = "$previous" ] && [ "$(readiness_seconds)" -lt "$deadline" ]; then
           printf '16 KB emulator ready: %s KiB available, no lmkd kills for 10s\n' "$available"
           return 0
         fi
@@ -173,6 +178,10 @@ verdict() {
   fi
   return 1
 }
+
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  return
+fi
 
 case "${1:-}" in
   ready-16kb) ready_16kb "${2:?attempt directory}" ;;
