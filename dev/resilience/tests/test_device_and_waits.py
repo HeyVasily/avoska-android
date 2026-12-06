@@ -38,6 +38,9 @@ class InventoryTest(unittest.TestCase):
         self.assertIsNone(device.parse_inventory(GOOD.replace("== rc 0", "== rc 1", 1), LIB))
         self.assertIsNone(device.parse_inventory(GOOD.rsplit("== end", 1)[0], LIB))
         self.assertIsNone(device.parse_inventory(None, LIB))
+        self.assertIsNone(device.parse_inventory("== end\n", LIB), "no listing is no inventory")
+        without_sha = GOOD.replace(f"== sha\n{'1' * 64}  library/{LIB}/a.mkv\n== rc 0\n", "")
+        self.assertIsNone(device.parse_inventory(without_sha, LIB))
 
     def test_a_file_that_was_not_hashed_is_unknown(self):
         self.assertIsNone(device.parse_inventory(GOOD.replace(f"{'1' * 64}  library/{LIB}/a.mkv\n", ""), LIB))
@@ -60,6 +63,19 @@ class WaitsTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("after the deadline", last)
         self.assertLess(time.monotonic() - start, 2.9, "the subprocess was cut to the wait's remaining time")
+
+    def test_no_call_starts_after_the_deadline(self):
+        calls = []
+
+        def two_calls():
+            for _ in range(2):
+                calls.append(waits.run([sys.executable, "-c", "import time; time.sleep(3)"], timeout=60))
+            return True
+        start = time.monotonic()
+        self.assertFalse(self.w.until(0.5, "two slow calls", two_calls)[0])
+        self.assertLess(time.monotonic() - start, 1.5, "the second call did not start")
+        self.assertEqual((None, ""), calls[1])
+        self.assertEqual(7, waits.budget(7), "outside a wait, a call keeps its own limit")
 
     def test_unknown_is_retried_until_it_holds(self):
         answers = iter([None, None, True])

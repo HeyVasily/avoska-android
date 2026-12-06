@@ -152,16 +152,20 @@ def inventory(folder_id):
 def parse_inventory(out, lib):
     if out is None or not out.rstrip().endswith("== end"):
         return None
-    sections, current = {}, None
+    sections, ok, current = {}, set(), None
     for line in out.split("\n"):
         if line.startswith("== rc "):
-            if line != "== rc 0":
+            if line != "== rc 0" or current is None:
                 return None
+            ok.add(current)
+            current = None
         elif line.startswith("== "):
             current = line[3:]
             sections[current] = []
         elif current and line:
             sections[current].append(line)
+    if ok != {"list", "sha", "files"}:
+        return None  # every listing must be there and must have succeeded
     prefix = f"library/{lib}/"
     sizes, staging, other = {}, [], []
     for line in sections.get("list", []):
@@ -193,12 +197,17 @@ def staged_parts():
     return [os.path.basename(line) for line in out.split("\n") if line.endswith(".part")]
 
 
-def published(folder_id, path):
-    """Whether the phone has the folder's copy of `path`, or None when it could not be read."""
-    target = f"files/library/{folder_dir_name(folder_id)}/{path}"
-    out = run_as(f"if [ -f {shlex.quote(target)} ]; then echo yes; elif [ -e {shlex.quote(target)} ]; then echo odd; else echo no; fi")
-    answer = (out or "").strip()
-    return {"yes": True, "no": False}.get(answer)
+def copy_sha(folder_id, path):
+    """The digest of the folder's copy of `path`, "" when there is none, or None when it could not
+    be read."""
+    q = shlex.quote(f"files/library/{folder_dir_name(folder_id)}/{path}")
+    out = run_as(f"if [ -f {q} ]; then sha256sum {q} && echo '== rc 0'; elif [ -e {q} ]; then echo odd; else echo '== none'; fi")
+    lines = (out or "").strip().split("\n")
+    if lines == ["== none"]:
+        return ""
+    if len(lines) == 2 and lines[1] == "== rc 0" and re.match(r"[0-9a-f]{64} ", lines[0]):
+        return lines[0][:64]
+    return None
 
 
 def part_name(folder_id, path):

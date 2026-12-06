@@ -3,8 +3,8 @@
 An observer answers one question about the system: True when the condition holds, False when it
 does not, None when it could not observe (unknown). A wait asks once a second until the observer
 holds or the scaled timeout has passed; unknown is retried like False. While a wait runs, every
-subprocess call is cut to the wait's remaining time, and an answer that comes after the deadline
-counts as a timeout. This is the only module
+subprocess and peer HTTP call gets at most the wait's remaining time (`budget`), none starts after
+the deadline, and an answer that comes after the deadline counts as a timeout. This is the only module
 that sleeps, and every subprocess call of the suite goes through `run` with a timeout
 (docs/verification.md, "Resilience suite"). Every wait appends a line to waits.jsonl in the format
 of the end-to-end test.
@@ -74,11 +74,21 @@ class Waits:
         return last
 
 
+def budget(limit):
+    """The time a blocking call may take: `limit`, cut to the remaining time of the waits that run
+    now, or None when one of them has run out (the call must not start)."""
+    if not _deadlines:
+        return limit
+    left = min(_deadlines) - time.monotonic()
+    return min(limit, left) if left > 0 else None
+
+
 def run(args, timeout=DEFAULT_TIMEOUT, stdin=None, binary=False):
     """Runs a command with a wall-clock timeout. Returns (returncode, stdout); a timeout or a
     missing program gives returncode None, which observers read as unknown."""
-    if _deadlines:
-        timeout = min(timeout, max(1.0, min(_deadlines) - time.monotonic()))
+    timeout = budget(timeout)
+    if timeout is None:
+        return None, b"" if binary else ""
     try:
         p = subprocess.run(args, input=stdin, capture_output=True, timeout=timeout, check=False)
     except (subprocess.TimeoutExpired, OSError):

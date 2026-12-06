@@ -25,6 +25,7 @@ completeness"). After the session, neither may be left.
 
 import hashlib
 import os
+import re
 
 from scenario import FOLDER_ID, is_kept
 
@@ -38,6 +39,29 @@ INVARIANTS = {
     "idle": "nothing is stuck: transfer idle, no failure, no hold, nothing to fetch, no app job running or pending",
     "crash": "the app did not crash",
 }
+
+
+def as_int(value):
+    """JsonPrimitive.intOrNull: a number or a string of digits, never a boolean."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and re.fullmatch(r"-?\d+", value):
+        return int(value)
+    return None
+
+
+def as_bool(value):
+    """JsonPrimitive.booleanOrNull: true or false, also as a string; anything else is no value."""
+    if isinstance(value, bool):
+        return value
+    return {"true": True, "false": False}.get(value) if isinstance(value, str) else None
+
+
+def is_content(value):
+    """JsonPrimitive.contentOrNull is not null: any JSON primitive but null."""
+    return isinstance(value, (str, int, float, bool))
 
 
 def staged_stem(path):
@@ -64,15 +88,20 @@ def check(s):
     for path in sorted(set(index) - set(live)):
         v.append(("peer-index", f"the peer indexed {path!r}, which the harness did not write"))
 
+    # selection.json as SelectionStore loads it; an absent file is the empty selection.
+    app_files = s.get("app_files", [])
     selection = s.get("selection")
     rules = {}
-    if not isinstance(selection, dict) or selection.get("version") != 3:
-        v.append(("selection", f"selection.json is not a version 3 selection: {str(selection)[:200]}"))
-    else:
-        rules = selection.get("folders", {}).get(FOLDER_ID, {})
-        if selection.get("removing"):
-            v.append(("selection", f"selection.json has pending removals: {selection['removing']}"))
-    app_files = s.get("app_files", [])
+    if "selection.json" in app_files:
+        folders = selection.get("folders", {}) if isinstance(selection, dict) else None
+        if as_int(selection.get("version") if isinstance(selection, dict) else None) != 3 or not isinstance(folders, dict):
+            v.append(("selection", f"selection.json is not a version 3 selection: {str(selection)[:200]}"))
+        else:
+            raw = folders.get(FOLDER_ID, {})
+            rules = {p: as_bool(k) for p, k in raw.items()} if isinstance(raw, dict) else {}
+            rules = {p: k for p, k in rules.items() if k is not None}
+            if selection.get("removing"):
+                v.append(("selection", f"selection.json has pending removals: {selection['removing']}"))
     for name in ("selection.json.tmp", "catalogue.json.tmp"):
         if name in app_files:
             v.append(("selection" if name.startswith("selection") else "catalogue", f"{name} is left in files/"))
@@ -96,6 +125,8 @@ def check(s):
                 v.append(("selection", f"{path!r} is on the phone but not selected"))
         elif present and not kept:
             v.append(("selection", f"{path!r} is on the phone, but the app does not keep it"))
+        elif kept and not present:
+            v.append(("complete", f"{path!r} is kept, but not on the phone"))
 
     # Copies on the phone.
     for path, copy in sorted(library.items()):
@@ -117,9 +148,9 @@ def check(s):
     # The catalogue: rows Catalogue.load accepts, one per copy, in this run's folder only.
     catalogue = s.get("catalogue")
     rows = []
-    if catalogue is None and not library:
+    if "catalogue.json" not in app_files:
         pass
-    elif not isinstance(catalogue, dict) or catalogue.get("version") != 1 or not isinstance(catalogue.get("folders"), dict):
+    elif not isinstance(catalogue, dict) or as_int(catalogue.get("version")) != 1 or not isinstance(catalogue.get("folders"), dict):
         v.append(("catalogue", f"catalogue.json is not a version 1 catalogue: {str(catalogue)[:200]}"))
     else:
         for folder, folder_rows in sorted(catalogue["folders"].items()):
@@ -135,10 +166,9 @@ def check(s):
             v.append(("catalogue", f"a catalogue row is not an object: {str(row)[:100]}"))
             continue
         name = row.get("name")
-        missing = [k for k in ("name", "modTime", "version", "blocksHash")
-                   if not isinstance(row.get(k), (str, int, float)) or isinstance(row.get(k), bool)]
-        size = row.get("size")
-        if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+        missing = [k for k in ("name", "modTime", "version", "blocksHash") if not is_content(row.get(k))]
+        size = as_int(row.get("size"))
+        if size is None or size < 0:
             missing.append("size")
         if missing:
             v.append(("catalogue", f"the row of {name!r} cannot be loaded: no valid {', '.join(missing)}"))
@@ -152,7 +182,7 @@ def check(s):
     for name in sorted(set(library) - set(by_name)):
         v.append(("catalogue", f"{name!r} is on the phone without a catalogue row"))
     for name in sorted(set(library) & set(by_name)):
-        if by_name[name].get("size") != library[name]["size"]:
+        if as_int(by_name[name].get("size")) != library[name]["size"]:
             v.append(("catalogue", f"the row of {name!r} says {by_name[name].get('size')} bytes, the file has {library[name]['size']}"))
 
     deleted_stems = {staged_stem(p) for p in deleted}

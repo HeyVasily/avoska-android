@@ -266,14 +266,15 @@ class Run:
             record["size"] = step["size"]
         elif op == "rename":
             new = self.model.new_path(step, path)
-            published = self.published(path)
+            sha = self.copy_sha(path)
+            self.model.observe(sha)
             self.peer.rename(path, new)
-            self.model.rename(path, new, published)
+            self.model.rename(path, new)
             self.moving.discard(path)
-            if published:
+            if self.model.expected(new) is True:
                 self.moving.add(new)
             self.scan()
-            record.update(to=new, published=published)
+            record.update(to=new, carried=self.model.expected(new))
         elif op == "delete":
             self.peer.delete(path)
             self.model.delete(path)
@@ -302,12 +303,12 @@ class Run:
         (self.model.select if keep else self.model.deselect)(path)
         return True
 
-    def published(self, path):
-        """Whether the phone has its copy of `path` now."""
+    def copy_sha(self, path):
+        """The digest of the phone's copy of `path` now ("" when there is none)."""
         seen = {}
 
         def read():
-            seen["v"] = device.published(FOLDER, path)
+            seen["v"] = device.copy_sha(FOLDER, path)
             return (None if seen["v"] is None else True), ""
         self.wait(30, f"the phone's copy of {path!r} can be read", read, "HARNESS")
         return seen["v"]
@@ -318,11 +319,12 @@ class Run:
         seen = {}
 
         def read():
-            copy = device.published(FOLDER, path)
+            copy = device.copy_sha(FOLDER, path)
             selection, read_ok = device.read_json("files/selection.json")
             if copy is None or not read_ok:
                 return None, "could not read the copy or selection.json"
-            rules = selection.get("folders", {}).get(FOLDER, {}) if isinstance(selection, dict) else {}
+            raw = selection.get("folders", {}).get(FOLDER, {}) if isinstance(selection, dict) else {}
+            rules = {p: k for p, k in ((p, oracle.as_bool(k)) for p, k in raw.items()) if k is not None}
             seen["v"] = bool(copy and scenario.is_kept(rules, path))
             return True, ""
         self.wait(30, f"the app's copy and selection of {path!r} can be read", read, "HARNESS")
@@ -435,9 +437,11 @@ class Run:
         if (probe_before["boot"], probe_before["seq"]) != (probe["boot"], probe["seq"]):
             return None
         m = self.model
+        for copy in files["files"].values():
+            m.observe(copy["sha256"])
         return {
             "model": {"files": {p: {"size": e["size"], "sha256": e["sha256"], "mtime": e["mtime"]} for p, e in m.files.items()},
-                      "deleted": sorted(m.deleted), "history": m.history, "expected": m.expected},
+                      "deleted": sorted(m.deleted), "history": m.history, "expected": m.expected_map()},
             "peer_index": index,
             "library": {k: files[k] for k in ("files", "staging", "other")},
             "app_files": files["app_files"],
@@ -469,6 +473,8 @@ class Run:
         if state["violations"]:
             first = state["violations"][0][0]
             raise Failure("INVARIANT", first, "\n".join(f"  {i}: {m}" for i, m in state["violations"]))
+        if not ok:
+            raise Failure("STUCK", None, f"the phone was not quiet within the checkpoint's time: {last}")
 
     def end_session(self):
         """Home: Syncthing stops and its final reconciliation runs; then the app opens again."""
@@ -578,6 +584,7 @@ def main():
         save_diagnostics(args.out)
         run.logcat.stop()
         run.peer.stop()
+        verdict["replay"] = run.replay()  # with the API the run observed
         with open(os.path.join(args.out, "verdict.json"), "w", encoding="utf-8") as f:
             json.dump(verdict, f, indent=1)
         with open(os.path.join(args.out, "waits-summary.txt"), "w", encoding="utf-8") as f:
