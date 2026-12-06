@@ -225,53 +225,69 @@ job_state() {
 job_active() { [ "$(job_state)" = active ]; }
 # job_gone: JobScheduler reports that it no longer has the Sync job; a failed probe is not an end.
 job_gone() { [ "$(job_state)" = gone ]; }
-# notification <id>: the app shows this notification.
-notification() {
+# notifications: one snapshot of the device's notifications; fails when it cannot be read.
+notifications() {
   local out
   out="$(adb shell dumpsys notification --noredact)" || return 1
-  grep -qE "pkg=$PKG user=[^ ]+ id=$1( |$)" <<<"${out//$'\r'/}"
+  printf '%s\n' "${out//$'\r'/}"
 }
-# notification_text <id> <text>: the notification's record contains the text.
-notification_text() {
-  local out
-  out="$(adb shell dumpsys notification --noredact)" || return 1
-  out="$(awk -v key="pkg=$PKG user=" -v id="id=$1" '
+# app_notification <snapshot> <id>: the record of the app's notification with this id in the
+# snapshot; empty when the app does not show it.
+app_notification() {
+  awk -v key="pkg=$PKG user=" -v id="id=$2" '
     /NotificationRecord\(/ { show = index($0, key) && (index($0, id " ") || substr($0, length($0) - length(id) + 1) == id) }
-    show' <<<"${out//$'\r'/}")"
-  [ -n "$out" ] && output_has_local "$out" "$2"
+    show' <<<"$1"
 }
-# app_log <pid>: the log of the process.
-app_log() { adb logcat -d --pid="$1" | tr -d '\r'; }
+# app_log <pid>: the log of the process; fails when logcat fails.
+app_log() {
+  local out
+  out="$(adb logcat -d --pid="$1")" || return 1
+  printf '%s\n' "${out//$'\r'/}"
+}
 # job_running_in <pid>: the Sync job's transfer reached its running phase in this process.
-job_running_in() { output_has_local "$(app_log "$1")" "$JOB_RUNNING_LINE"; }
-# checks_in <pid>: the latest number of transfer checks the process logged, 0 before the first.
+job_running_in() {
+  local log
+  log="$(app_log "$1")" || return 1
+  output_has_local "$log" "$JOB_RUNNING_LINE"
+}
+# checks_in <pid>: the latest number of transfer checks the process logged (every fifth check,
+# app.avoska.probe.EngineProbe). Fails when the log cannot be read or has no count yet.
 checks_in() {
-  local n
-  n="$(app_log "$1" | sed -n "s/.*$JOB_CHECKS_LINE \([0-9]*\).*/\1/p" | tail -n 1)"
-  printf '%s\n' "${n:-0}"
+  local log n
+  log="$(app_log "$1")" || return 1
+  n="$(sed -n "s/.*$JOB_CHECKS_LINE \([0-9]*\).*/\1/p" <<<"$log" | tail -n 1)"
+  [ -n "$n" ] || return 1
+  printf '%s\n' "$n"
 }
-# job_healthy <pid>: the Sync job runs in this process and shows its running notification.
+checks_logged() { checks_in "$1" >/dev/null; }
+# job_healthy <pid>: the Sync job runs in this process and shows its running notification and no
+# result, both in one notification snapshot.
 job_healthy() {
-  [ "$(app_pid)" = "$1" ] && job_active && notification "$JOB_RUNNING_ID" && ! notification "$RESULT_ID"
+  local snapshot
+  [ "$(app_pid)" = "$1" ] && job_active || return 1
+  snapshot="$(notifications)" || return 1
+  [ -n "$(app_notification "$snapshot" "$JOB_RUNNING_ID")" ] && [ -z "$(app_notification "$snapshot" "$RESULT_ID")" ]
 }
-# keeps_running <what> <pid>: while a condition holds, the job's transfer in the process makes
-# CHECKS_AHEAD more checks; the job must stay healthy at every poll until then.
+# keeps_running <what> <pid> <observer>: the job's transfer in the process makes CHECKS_AHEAD more
+# checks past a count read from its log, and `observer <pid>` (the job's health and the device
+# condition) holds at every poll until then. A poll whose count cannot be read counts nothing.
 CHECKS_AHEAD=10
 keeps_running() {
-  local what=$1 pid=$2 from now deadline=$((SECONDS + 90))
-  from="$(checks_in "$pid")"
+  local what=$1 pid=$2 observer=$3 from now deadline
+  wait_until 30 "$what: the transfer logs its checks" checks_logged "$pid" || return 1
+  from="$(checks_in "$pid")" || return 1
+  deadline=$((SECONDS + 90))
   while :; do
-    job_healthy "$pid" ||
-      { printf '%s: the Sync job stopped (job %s, pid %s)\n' "$what" "$(job_state || true)" "$(app_pid)" >&2; return 1; }
-    now="$(checks_in "$pid")"
-    [ "$now" -lt $((from + CHECKS_AHEAD)) ] || return 0
+    "$observer" "$pid" ||
+      { printf '%s: the Sync job or the condition ended (job %s, pid %s)\n' "$what" "$(job_state || true)" "$(app_pid)" >&2; return 1; }
+    if now="$(checks_in "$pid")" && [ "$now" -ge $((from + CHECKS_AHEAD)) ]; then
+      return 0
+    fi
     [ "$SECONDS" -lt "$deadline" ] ||
-      { printf '%s: the transfer made no progress past %s checks in 90s\n' "$what" "$now" >&2; return 1; }
+      { printf '%s: the transfer made no progress past %s checks from %s in 90s\n' "$what" "${now:-unknown}" "$from" >&2; return 1; }
     sleep 1
   done
 }
-# checks_reached <pid> <n>: the job is active in the process, and its transfer logged n checks.
-checks_reached() { [ "$(app_pid)" = "$1" ] && job_active && [ "$(checks_in "$1")" -ge "$2" ]; }
 restarted_from() {
   local pid
   pid="$(app_pid)"
@@ -311,6 +327,23 @@ jobs_see_doze() {
   out="$(grep -A1 -F 'DeviceIdleJobsController:' <<<"$out")" || return 1
   output_has_local "$out" 'Idle mode: true'
 }
+battery_saver_on() { output_has 'settings get global low_power' 1; }
+notifications_denied() { output_has "dumpsys package $PKG" 'android.permission.POST_NOTIFICATIONS: granted=false'; }
+# Observers for keeps_running: the Sync job's health and the device condition, each <pid>.
+healthy_without_task() { job_healthy "$1" && app_task_gone; }
+healthy_in_doze() { job_healthy "$1" && jobs_see_doze; }
+healthy_in_battery_saver() { job_healthy "$1" && battery_saver_on; }
+# The process may not post notifications, so the job's own state stands for its health.
+active_without_notifications() { [ "$(app_pid)" = "$1" ] && job_active && notifications_denied; }
+# stop_shown: one notification snapshot shows the app's "Sync stopped" result and no running
+# notification.
+stop_shown() {
+  local snapshot result
+  snapshot="$(notifications)" || return 1
+  result="$(app_notification "$snapshot" "$RESULT_ID")"
+  [ -n "$result" ] && output_has_local "$result" 'android.title=String (Sync stopped)' &&
+    [ -z "$(app_notification "$snapshot" "$JOB_RUNNING_ID")" ]
+}
 
 # A Sync job in the background, then a process kill: JobScheduler runs the job again in a new
 # process. Prints that process's pid.
@@ -330,17 +363,16 @@ background_sync() {
   app_pid
 }
 
-# condition <name> <apply> <confirm...>: applies a device condition from a shell command and
-# waits until the device reports it; the Sync job must keep running in the same process while
-# its transfer makes progress.
+# condition <name> <apply> <observer>: applies a device condition from a shell command and waits
+# until `observer <pid>` sees it with a healthy Sync job; the job must keep running in the same
+# process, and the condition must hold, while its transfer makes progress.
 condition() {
-  local name=$1 apply=$2 pid
-  shift 2
+  local name=$1 apply=$2 observer=$3 pid
   pid="$(app_pid)"
   job_healthy "$pid" || { fail "$name: the Sync job was not running before (job $(job_state || true))"; return; }
   adb shell "$apply" >/dev/null || { fail "$name: could not apply"; return; }
-  wait_until 30 "$name applied" "$@" || { fail "$name: not applied"; return; }
-  if keeps_running "$name" "$pid"; then
+  wait_until 30 "$name applied" "$observer" "$pid" || { fail "$name: not applied"; return; }
+  if keeps_running "$name" "$pid" "$observer"; then
     printf '%s: the Sync job keeps running and checking\n' "$name"
   else
     fail "$name: the Sync job did not keep running"
@@ -351,7 +383,7 @@ condition() {
 # (11) or STOP_REASON_APP_STANDBY (12). The process outlives the stop.
 restriction_stop_in() {
   local log
-  log="$(app_log "$1")"
+  log="$(app_log "$1")" || return 1
   grep -qE "$JOB_STOPPED_LINE 1[12]\$" <<<"$log" && [ "$(app_pid)" = "$1" ]
 }
 
@@ -361,7 +393,7 @@ if plain="$(background_sync)"; then
   adb shell am start -W -n "$PKG/.MainActivity" >/dev/null && adb shell input keyevent KEYCODE_HOME
   task="$(adb shell am stack list | tr -d '\r' | sed -n "s/^ *taskId=\([0-9]*\): $PKG\/.*/\1/p" | sed -n 1p)"
   if [ -n "$task" ] && adb shell am stack remove "$task" && wait_until 30 "the app's task is removed" app_task_gone; then
-    if keeps_running "swipe from Recents" "$plain"; then
+    if keeps_running "swipe from Recents" "$plain" healthy_without_task; then
       printf 'swipe from Recents: the Sync job keeps running and checking in process %s\n' "$plain"
     else
       fail "swipe from Recents: the Sync job did not keep running"
@@ -370,19 +402,17 @@ if plain="$(background_sync)"; then
     fail "swipe from Recents: could not remove the app's task"
   fi
   adb shell dumpsys battery unplug >/dev/null || fail "could not unplug the battery"
-  condition Doze 'dumpsys deviceidle force-idle' jobs_see_doze
+  condition Doze 'dumpsys deviceidle force-idle' healthy_in_doze
   adb shell dumpsys deviceidle unforce >/dev/null || fail "could not leave Doze"
-  condition 'Battery Saver' 'cmd power set-mode 1' output_has 'settings get global low_power' 1
+  condition 'Battery Saver' 'cmd power set-mode 1' healthy_in_battery_saver
   adb shell cmd power set-mode 0 >/dev/null || fail "could not turn Battery Saver off"
   # Notifications denied: revoking the permission ends the process, and JobScheduler runs the job
   # again in a process that may not post notifications; its transfer must keep checking.
   pid="$(app_pid)"
   if adb shell pm revoke "$PKG" android.permission.POST_NOTIFICATIONS &&
-    rerun_after_kill "$pid" "notifications denied" &&
-    output_has "dumpsys package $PKG" 'android.permission.POST_NOTIFICATIONS: granted=false'; then
+    rerun_after_kill "$pid" "notifications denied" && notifications_denied; then
     pid="$(app_pid)"
-    if wait_until 60 "notifications denied: the transfer keeps checking" \
-      checks_reached "$pid" $(($(checks_in "$pid") + CHECKS_AHEAD)); then
+    if keeps_running "notifications denied" "$pid" active_without_notifications; then
       printf 'notifications denied: the Sync job runs again and keeps checking in process %s\n' "$pid"
     else
       fail "notifications denied: the Sync job did not keep running (job $(job_state || true), pid $(app_pid))"
@@ -403,10 +433,9 @@ if plain="$(background_sync)"; then
     fail "could not restrict the app"
   elif wait_until 60 "the system stops the Sync job for the restriction" restriction_stop_in "$pid" &&
     wait_until 30 "JobScheduler drops the stopped Sync job" job_gone &&
-    wait_until 30 "the app shows the stop" notification_text "$RESULT_ID" 'android.title=String (Sync stopped)' &&
-    ! notification "$JOB_RUNNING_ID"; then
+    wait_until 30 "the app shows the stop and no running notification" stop_shown; then
     printf 'restricted battery use: the system stopped the Sync job (%s), and the app reported it\n' \
-      "$(app_log "$pid" | grep -F "$JOB_STOPPED_LINE" | tail -n 1 | sed 's/.*reason/reason/')"
+      "$( (app_log "$pid" || true) | grep -F "$JOB_STOPPED_LINE" | tail -n 1 | sed 's/.*reason/reason/')"
   else
     fail "restricted battery use: no restriction stop reported (job $(job_state || true))"
   fi
