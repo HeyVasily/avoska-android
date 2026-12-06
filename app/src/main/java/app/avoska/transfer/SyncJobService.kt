@@ -42,7 +42,11 @@ class SyncJobService : JobService() {
                     if (active === job && !job.stopped &&
                         state.phase == TransferPhase.RUNNING && state.request == request
                     ) {
-                        notifications.show(TransferNotifications.JOB_RUNNING_ID, notifications.running(request, state.status))
+                        // Through the job like the first post, so updates reach the system in order.
+                        setNotification(
+                            params, TransferNotifications.JOB_RUNNING_ID, notifications.running(request, state.status),
+                            JOB_END_NOTIFICATION_POLICY_REMOVE,
+                        )
                     }
                 }
             }
