@@ -1,0 +1,96 @@
+"""The peer's REST calls end within one wall-clock deadline, also when the answer keeps streaming."""
+
+import os
+import socket
+import sys
+import threading
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import peer  # noqa: E402
+
+
+class Server:
+    """A one-connection HTTP server on 127.0.0.1 that sends `parts`, `gap` seconds apart."""
+
+    def __init__(self, parts, gap):
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.address = f"127.0.0.1:{self.listener.getsockname()[1]}"
+        self.stopped = threading.Event()
+        self.thread = threading.Thread(target=self.serve, args=(parts, gap), daemon=True)
+        self.thread.start()
+
+    def serve(self, parts, gap):
+        conn, _ = self.listener.accept()
+        with conn:
+            conn.recv(65536)
+            for part in parts:
+                if self.stopped.wait(gap):
+                    return
+                try:
+                    conn.sendall(part)
+                except OSError:
+                    return
+
+    def close(self):
+        self.stopped.set()
+        self.thread.join(timeout=10)
+        self.listener.close()
+
+
+class HttpRequestTest(unittest.TestCase):
+    def test_a_chunked_answer_is_read_whole(self):
+        server = Server([b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", b"3\r\n{\"a\r\n", b"3\r\n\":1\r\n",
+                         b"1\r\n}\r\n0\r\n\r\n"], 0.01)
+        try:
+            status, body = peer.http_request(server.address, "GET", "/x", {}, None, 10)
+        finally:
+            server.close()
+        self.assertEqual((200, b'{"a":1}'), (status, body))
+
+    def test_a_slow_stream_ends_at_the_deadline(self):
+        # A byte every 0.1 s: a socket inactivity timeout of 1 s would never fire.
+        server = Server([b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n"] + [b"x"] * 1000, 0.1)
+        start = time.monotonic()
+        try:
+            with self.assertRaises(TimeoutError):
+                peer.http_request(server.address, "GET", "/x", {}, None, 1)
+        finally:
+            server.close()
+        self.assertLess(time.monotonic() - start, 3)
+
+    def test_slow_headers_end_at_the_deadline(self):
+        server = Server([bytes([c]) for c in b"HTTP/1.1 200 OK\r\nX-Slow: " + b"y" * 1000], 0.1)
+        start = time.monotonic()
+        try:
+            with self.assertRaises(TimeoutError):
+                peer.http_request(server.address, "GET", "/x", {}, None, 1)
+        finally:
+            server.close()
+        self.assertLess(time.monotonic() - start, 3)
+
+    def test_rest_answers_none_for_a_slow_stream(self):
+        server = Server([b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n"] + [b"x"] * 1000, 0.1)
+        p = peer.Peer("unused", "/nonexistent", "127.0.0.1", "127.0.0.1", "/nonexistent/log")
+        p.gui = server.address
+        start = time.monotonic()
+        try:
+            self.assertIsNone(p.rest("GET", "/rest/system/ping", timeout=1))
+        finally:
+            server.close()
+        self.assertLess(time.monotonic() - start, 3)
+
+    def test_an_error_status_is_no_answer(self):
+        server = Server([b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno"], 0.01)
+        p = peer.Peer("unused", "/nonexistent", "127.0.0.1", "127.0.0.1", "/nonexistent/log")
+        p.gui = server.address
+        try:
+            self.assertIsNone(p.rest("GET", "/rest/x", timeout=10))
+        finally:
+            server.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,14 +4,15 @@ send rate. The harness is the folder's only writer: the watcher and periodic res
 content is written outside the folder and renamed in, and each change is followed by a scan."""
 
 import datetime
+import http.client
+import io
 import json
 import os
 import re
 import secrets
 import socket
-import urllib.error
+import time
 import urllib.parse
-import urllib.request
 
 import waits
 
@@ -32,6 +33,49 @@ def epoch(stamp, whole=True):
     except (TypeError, ValueError):
         return None
     return int(t) if whole else t
+
+
+class _Received:
+    """A finished response's bytes, for http.client to parse (status, headers, chunked body)."""
+
+    def __init__(self, data):
+        self.data = data
+
+    def makefile(self, *args, **kwargs):
+        return io.BytesIO(self.data)
+
+
+def http_request(address, method, path, headers, body, timeout):
+    """One HTTP/1.1 request within `timeout` seconds of wall-clock time for the connect, the
+    request, the headers and the body together. Returns (status, body bytes); raises OSError or
+    TimeoutError, also for a response that is still streaming at the deadline."""
+    deadline = time.monotonic() + timeout
+
+    def left():
+        rest = deadline - time.monotonic()
+        if rest <= 0:
+            raise TimeoutError(f"no whole answer within {timeout} s")
+        return rest
+    host, port = address.rsplit(":", 1)
+    lines = [f"{method} {path} HTTP/1.1", f"Host: {address}", "Connection: close", f"Content-Length: {len(body or b'')}"]
+    lines += [f"{k}: {v}" for k, v in headers.items()]
+    request = ("\r\n".join(lines) + "\r\n\r\n").encode() + (body or b"")
+    received = []
+    with socket.create_connection((host, int(port)), timeout=left()) as sock:
+        sock.settimeout(left())
+        sock.sendall(request)
+        while True:
+            sock.settimeout(left())
+            data = sock.recv(65536)
+            if not data:
+                break
+            received.append(data)
+    answer = http.client.HTTPResponse(_Received(b"".join(received)), method=method)
+    try:
+        answer.begin()
+        return answer.status, answer.read()
+    except http.client.HTTPException as e:
+        raise OSError(f"a malformed HTTP answer: {e}") from None
 
 
 class Peer:
@@ -89,13 +133,14 @@ class Peer:
         if timeout is None:
             return None
         data = json.dumps(body).encode() if body is not None else None
-        request = urllib.request.Request(f"http://{self.gui}{path}", data=data, method=method,
-                                         headers={"X-API-Key": self.key, "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as answer:
-                text = answer.read().decode()
-        except (urllib.error.URLError, OSError, TimeoutError):
+            status, raw = http_request(self.gui, method, path, {"X-API-Key": self.key, "Content-Type": "application/json"},
+                                       data, timeout)
+        except (OSError, TimeoutError):
             return None
+        if not 200 <= status < 300:
+            return None
+        text = raw.decode("utf-8", "replace")
         try:
             return json.loads(text) if text else {}
         except ValueError:
