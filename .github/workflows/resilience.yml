@@ -2,7 +2,7 @@ name: Resilience
 
 # Seeded rounds of peer changes, app actions and faults during sync on emulators, each round
 # checked against the invariants (docs/verification.md, "Resilience suite"). Nightly when master
-# has changed since the last scheduled run: 3 seeds of 10 rounds on API 34 and on API 36. On demand:
+# has changed since the last scheduled run: 3 seeds of 8 rounds on API 34 and on API 36. On demand:
 # any number of seeds and rounds, or one seed to replay. A failure prints its seed and replay command.
 # An emulator that does not boot gets its diagnostics kept and one more attempt (docs/ci.md).
 on:
@@ -63,7 +63,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           SHA: ${{ github.sha }}
         run: |
-          seeds=3 rounds=10 api=both seed=
+          seeds=3 rounds=8 api=both seed=
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             if ! [[ "$SEEDS" =~ ^[0-9]+$ ]] || [ "$SEEDS" -lt 1 ] || [ "$SEEDS" -gt 20 ]; then
               echo "::error::seeds must be a number from 1 to 20, not '$SEEDS'"
@@ -110,8 +110,9 @@ jobs:
     needs: plan
     if: needs.plan.outputs.runs != '[]'
     runs-on: ubuntu-24.04
-    # Nightly: at most 60 minutes per job. Each run step stops 10 minutes earlier than the job
-    # would, so the report and the artifacts are kept. On demand: up to 30 rounds.
+    # Nightly: at most 60 minutes per job. Setup and the build take about 6 minutes, and both run
+    # steps together at most 45 (30 and 15 for a boot retry), so at least 9 minutes stay for the
+    # diagnostics, the report and the artifact. On demand: up to 30 rounds.
     timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 180 }}
     strategy:
       fail-fast: false
@@ -154,7 +155,7 @@ jobs:
       - name: Run the resilience rounds
         id: first
         continue-on-error: true
-        timeout-minutes: ${{ github.event_name == 'schedule' && 40 || 150 }}
+        timeout-minutes: ${{ github.event_name == 'schedule' && 30 || 150 }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           E2E_CONNECTED: '1'
@@ -177,7 +178,7 @@ jobs:
         id: second
         if: steps.boot.outputs.booted == 'false'
         continue-on-error: true
-        timeout-minutes: ${{ github.event_name == 'schedule' && 30 || 120 }}
+        timeout-minutes: ${{ github.event_name == 'schedule' && 15 || 120 }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           E2E_CONNECTED: '1'
