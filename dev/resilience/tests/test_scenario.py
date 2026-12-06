@@ -155,6 +155,15 @@ class ModelTest(unittest.TestCase):
         m.rename("A", "B")
         self.assertEqual({"B": None}, m.expected_map())
 
+    def test_a_newer_content_after_a_rename_is_optional(self):
+        m = scenario.Model(1)
+        m.install("A", 1, 10)
+        m.select("A")
+        m.observe(m.files["A"]["sha256"])
+        m.rename("A", "B")
+        m.install("B", 2, 20)
+        self.assertEqual({"B": None}, m.expected_map())
+
     def test_an_explicit_choice_wins_over_a_carried_one(self):
         m = scenario.Model(1)
         m.install("A", 1, 10)

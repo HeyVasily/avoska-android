@@ -262,6 +262,8 @@ class Run:
                 record["select"] = self.select(path, True)
         elif op == "modify":
             self.peer.write(path, *self.model.install(path, step["content"], step["size"]))
+            if self.model.expected(path) is not True:
+                self.moving.discard(path)  # the app cannot move the old copy to the new content
             self.scan()
             record["size"] = step["size"]
         elif op == "rename":

@@ -139,7 +139,8 @@ class Model:
     - `carried`: what a rename brought to a name: the expectation of the old name, True when that
       content was published (the app moves the copy and its selection), None (either) when it was
       not (docs/decisions.md, "Rename before the first copy"), False when the old name was not
-      selected.
+      selected. A newer content at that name turns True into None: the obligation belongs to the
+      published content.
     `expected(path)` is True (the content's copy must be there), False (no copy, not kept) or None.
     """
 
@@ -165,6 +166,10 @@ class Model:
         self.history.setdefault(path, []).append(digest)
         self.by_sha[digest] = content
         self.deleted.discard(path)
+        if self.carried.get(path) is True:
+            # The obligation went with the published content, which the peer no longer indexes;
+            # the newer version is optional until the user chooses this name.
+            self.carried[path] = None
         return data, content_mtime(content)
 
     def observe(self, sha256):
