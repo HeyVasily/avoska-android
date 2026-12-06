@@ -1,38 +1,47 @@
 ---
 title: Resilience test suite on emulators
 assignee: agent
-depends_on: [end-to-end-prototype, e2e-race-free]
+depends_on: []
 touches:
   - dev/resilience/
+  - dev/resilience.sh
+  - dev/check.sh
+  - dev/check-debug-probe.sh
   - .github/workflows/resilience.yml
+  - .github/workflows/ci.yml
   - app/src/debug/
+  - app/src/testDebug/
+  - app/src/androidTest/java/app/avoska/probe/
   - docs/ci.md
   - docs/verification.md
-  - docs/research/build-strategy.md
-  - docs/research/16kb-page-size.md
+  - docs/decisions.md
 ---
 
 ## Goal
-A heavy emulator suite runs randomized user actions, file changes and faults during sync. After every run it checks that nothing is broken:
-- each selected file on the phone is byte-for-byte the peer's indexed version, or is absent;
+A heavy emulator suite runs randomized user actions, file changes and faults during sync. After every round it checks that nothing is broken:
+- each selected file on the phone is byte-for-byte the peer's indexed version;
 - no transfer or job is stuck;
 - no staged part is left over;
 - the catalogue matches the files.
 
 A failing run prints its seed and replays from it.
 
-## Steps
-- [ ] Runner: a seeded scenario generator, the invariant check and replay by seed, on the host peer and the app's debug state probe.
-- [ ] Changes on the computer during sync: modify, rename, move and delete selected and unselected files, including the file being downloaded.
-- [ ] Actions in the app during sync: deselect, reselect, Stop, Resume, Download now, and opening a file that is still downloading.
-- [ ] Faults: process kill, `adb reboot`, Wi-Fi flaps, mobile data only, Doze, Battery Saver, the restricted standby bucket and a full disk.
-- [ ] Networks: Private DNS; own discovery and relay servers (`stdiscosrv`, `strelaysrv`) on the runner, through which the phone reaches the peer.
-- [ ] Scale: 100k files at the peer (time to a full list, database size), resume of a multi-gigabyte file, and VLC seeking in a video over 4 GB.
-- [ ] Android 17 (API 37) image once the SDK has it: a long sync and the local network permission flow.
-- [ ] Workflow `Resilience`: on demand, and nightly when `master` has changed; artifacts with the seed, logs and the waits log. Document it in `docs/ci.md` and `docs/verification.md`.
-
 ## Done
-- The emulator end-to-end test covers pairing, selective download, background completion, Stop, network resume, deselect and opening in VLC on API 36 with 16 KB pages.
+- `dev/resilience.sh` and `dev/resilience/` (Python 3, standard library): a seeded generator, rounds of kick-off, burst, heal, converge and checkpoint, the invariant oracle, and replay by `--seed`. Described in [verification.md](../../verification.md#resilience-suite).
+- Steps: peer modify, rename or move, delete and create, aimed at the file being downloaded half of the time; app select, deselect, reselect, Sync, Stop and Resume; faults: process kill and a Wi-Fi off/on flap.
+- Invariants after each round: peer index, copies, complete, selection, catalogue, staging, idle, crash.
+- Debug engine commands (`EngineCommandProvider`, DUMP-checked) for select, deselect, sync, stop, resume, add device and accept folder; a JVM test, an instrumented test, and `dev/check-debug-probe.sh` keeps them out of release.
+- Host tests in `dev/check.sh` and CI: determinism by seed, a golden step list, scenarios on the model, the suite's synchronisation rules, and a failing fixture per invariant.
+- Workflow `Resilience`: nightly when `master` has changed (3 seeds on API 34 and 3 on API 36), on demand with seeds, rounds, API and a replay seed; artifacts with the seed, trace, waits, logcat and peer log. Described in [ci.md](../../ci.md#resilience).
+- A rename before the first copy is published is a known limitation in [decisions.md](../../decisions.md).
 
 ## Next
-Start once Stage 6 of `end-to-end-prototype` and the state probe of `e2e-race-free` are merged.
+Small steps, each green on a Resilience dispatch before merge:
+1. Faults: `adb reboot` with a dead-process snapshot of the files, then Doze, Battery Saver and the restricted standby bucket, each read back before the next step.
+2. Faults: a full disk (`fallocate` in `/data/local/tmp`) and the storage-low signal; mobile data only.
+3. App actions: Download now and opening a file that is still downloading, with a test viewer that hashes what it reads.
+4. Own discovery and relay servers (`stdiscosrv`, `strelaysrv`) on the runner, with the peer reachable only through the relay.
+5. Scale runs: 100k files at the peer, resume of a multi-gigabyte file, VLC seeking past 4 GB.
+6. Shrinking a failing seed to a minimal trace, kept in a corpus that is replayed every night.
+7. An issue opened or commented per failure signature from a failed nightly run.
+8. An API 37 lane once the SDK has the image: a long sync and the local network permission flow.
