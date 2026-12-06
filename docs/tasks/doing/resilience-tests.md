@@ -26,17 +26,24 @@ A heavy emulator suite runs randomized user actions, file changes and faults dur
 
 A failing run prints its seed and replays from it.
 
+## Steps
+First version, the merge gate:
+- [x] Suite, oracle and host tests; `bash dev/check.sh` passes.
+- [x] Workflow `Resilience` with the nightly and on-demand runs.
+- [x] Review fixes: the expected selection kept apart from the app's, a published copy carried by a rename, refused selections fail, the peer index bound to content mtimes, reads that fail count as unknown, the checkpoint fails at once on a quiet snapshot, loadable catalogue rows in this run's folder only, kills of an observed process, waits within their deadline, the replay command with its API, the nightly job within 60 minutes.
+- [ ] Resilience run of 6 seeds of 3 rounds on API 34 and API 36, all green on the final head.
+
 ## Done
 - `dev/resilience.sh` and `dev/resilience/` (Python 3, standard library): a seeded generator, rounds of kick-off, burst, heal, converge and checkpoint, the invariant oracle, and replay by `--seed`. Described in [verification.md](../../verification.md#resilience-suite).
 - Steps: peer modify, rename or move, delete and create, aimed at the file being downloaded half of the time; app select, deselect, reselect, Sync, Stop and Resume; faults: process kill and a Wi-Fi off/on flap.
-- Invariants after each round, during the browsing session and again after it ends: peer index, copies, complete, selection, catalogue, staging, idle, crash.
+- Invariants after each round, during the browsing session and again after it ends: peer index, copies, complete, selection, catalogue, staging, idle, crash. The expected selection is the harness's own; the app's `selection.json` is checked against it.
 - Debug engine commands (`EngineCommandProvider`, DUMP-checked) for select, deselect, sync, stop, resume, the sync network setting, add device and accept folder; a JVM test, an instrumented test, and `dev/check-debug-probe.sh` keeps them out of release.
 - Host tests in `dev/check.sh` and CI: determinism by seed, a golden step list, scenarios on the model, the suite's synchronisation rules, and a failing fixture per invariant.
 - Workflow `Resilience`: nightly when `master` has changed (3 seeds of 10 rounds on API 34 and on API 36), on demand with seeds, rounds, API and a replay seed; artifacts with the seed, trace, waits, logcat and peer log. Described in [ci.md](../../ci.md#resilience).
 - A rename before the first copy is published is a known limitation in [decisions.md](../../decisions.md).
 
 ## Next
-Small steps, each green on a Resilience dispatch before merge:
+Follow-ups after the merge, not merge gates; each its own small change, green on a Resilience dispatch:
 1. Faults: `adb reboot` with a dead-process snapshot of the files, then Doze, Battery Saver and the restricted standby bucket, each read back before the next step.
 2. Faults: a full disk (`fallocate` in `/data/local/tmp`) and the storage-low signal; mobile data only.
 3. App actions: Download now and opening a file that is still downloading, with a test viewer that hashes what it reads.

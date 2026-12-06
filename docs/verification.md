@@ -161,32 +161,32 @@ The broker's API 36 image has 4 KB pages (`getconf PAGE_SIZE` is 4096). CI runs 
 
 `dev/resilience.sh` builds the debug APK and the peer binary of the end-to-end test, starts the same peer (one throttled folder, discovery, relays and NAT off) and runs `dev/resilience/run.py`, Python 3 with the standard library only. Like the end-to-end script it leases an emulator from `android-broker` (`E2E_API`, default 36) or, with `E2E_CONNECTED=1`, uses the connected one. Device setup sets the app's sync network to Any, so Sync runs on the network each image makes default. [CI](ci.md#resilience)
 
-A run is one seed: `--seed N` fixes every choice, and the run prints its replay command, `dev/resilience.sh --seed N --rounds R`. After pairing, it plays R rounds (default 3). Each round:
+A run is one seed: `--seed N` fixes the plan of every round and the bytes of every file. Which file a step aimed at the file being downloaded hits depends on the staging the phone shows; `trace.jsonl` records it. The run prints its replay command with the API it ran on, `E2E_API=34 bash dev/resilience.sh --seed N --rounds R`. After pairing, it plays R rounds (default 3, at least 1). Each round:
 
 1. **Kick-off:** the peer creates a large file, the app selects it and one other unselected file, and Sync starts. The burst begins once the probe shows the transfer `RUNNING` and staging holds a part with bytes.
 2. **Burst:** 6 to 9 seeded steps:
    - **peer changes:** modify, rename or move, delete and create, half of them aimed at the file being downloaded (its part name in staging);
-   - **app actions:** select, deselect, reselect, Sync, Stop and Resume;
-   - **faults:** a process kill (`kill -9`, then the app is opened again), and Wi-Fi off, back on one to three steps later or at the heal.
+   - **app actions:** select, deselect, reselect, Sync, Stop and Resume; a refused select or deselect fails the run, a refused Sync or Resume is recorded;
+   - **faults:** a process kill (`kill -9` of an observed process, in a new second, then the app is opened again), and Wi-Fi off, back on one to three steps later or at the heal.
 3. **Heal:** Wi-Fi on, the app in front, and the peer connected, by a connection set up after the last kill or reopen.
 4. **Converge:** once the phone has the peer's index up to its sequence (`remoteSequence` in the phone's `/rest/db/status`), Sync runs until a Sync job ends with `Finished(files=0)`; a paused transfer is stopped first.
-5. **Checkpoint:** every invariant below holds on one consistent snapshot (the probe's `seq` is the same before and after it is read).
+5. **Checkpoint:** once the phone is quiet (the idle invariant holds) on a consistent snapshot (the probe's `seq` is the same before and after it is read), every invariant below holds on that snapshot; a violation fails the run at once.
 6. **Session end:** Home; once the probe shows Syncthing stopped, the invariants hold again with nothing left of deleted files; then the app opens again and the peer gets a new connection.
 
-The harness is the peer folder's only writer: the watcher and periodic rescans are off; each content is written outside the folder with unique bytes and mtime, renamed in, and followed by a scan. Its model of the folder lists every content ever installed at a path.
+The harness is the peer folder's only writer: the watcher and periodic rescans are off; each content is written outside the folder with unique bytes and mtime, renamed in, and followed by a scan. Its model of the folder lists every content ever installed at a path. It also keeps the expected selection apart from the app's: a new file is not selected, a select or deselect sets it, and a rename moves it when the phone had the copy right before the rename. A selected file renamed before its first copy is published may be absent at its new name, or present while the app keeps it ([decision](decisions.md)).
 
 Invariants (`dev/resilience/oracle.py`), read from the files (`adb shell run-as`), the peer's REST API and the probe:
 
-- **peer-index:** the peer has indexed exactly the folder the harness wrote.
+- **peer-index:** the peer has indexed exactly the folder the harness wrote, each file with the size and mtime of its last content.
 - **copies:** every file in `files/library/<folder>/` is byte for byte the peer's indexed version. While the browsing session runs, a file deleted on the peer may keep a copy that is one whole version; after the session it is gone.
-- **complete:** every selected, indexed file is on the phone.
-- **selection:** no unselected file is on the phone; `selection.json` has no pending removal; the last explicit select or deselect of a path holds unless the path was renamed or deleted on the peer since. A selected file renamed before its first copy is published may stay unselected under its new name ([decision](decisions.md)).
-- **catalogue:** catalogue rows and files match one to one with equal sizes, no row is a pending move, and no `.tmp` file is left.
-- **staging:** no file under `files/library/.avoska-parts-*`, but, while the session runs, the part of a file deleted or renamed on the peer, which the session's final reconciliation removes.
-- **idle:** the transfer is `IDLE` without a failure, no engine hold, nothing left for the next update, no app job executing in JobScheduler, and Syncthing runs during the session and is stopped after it.
+- **complete:** every file of the expected selection is on the phone.
+- **selection:** the app keeps exactly the expected selection, no other file is on the phone, and `selection.json` has no pending removal.
+- **catalogue:** every row has the fields `Catalogue` needs to load it, rows exist only for this run's folder and match its files one to one with equal sizes, no row is a pending move, and no `.tmp` file is left.
+- **staging:** no file under `files/library/.avoska-parts-*` (listed by name), but, while the session runs, the part of a file deleted or renamed on the peer, which the session's final reconciliation removes.
+- **idle:** the transfer is `IDLE` without a failure, no engine hold, nothing left for the next update, no app job running or waiting to run in JobScheduler, and Syncthing runs during the session and is stopped after it.
 - **crash:** no crash-buffer line of the app.
 
-The suite follows the [rules for the script](#rules-for-the-script): it waits on observed state with the same true, false or unknown answers, wall-clock timeouts and `E2E_TIMEOUT_SCALE`, and writes `waits.jsonl` and `waits-summary.txt`. The host tests in `dev/resilience/tests/`, run by `dev/check.sh`, check that only `waits.py` sleeps and starts processes, that every blocking call there has a timeout and that adb is called only through `device.py`. They also check that a seed gives the same scenario, that scenarios play on the model alone, and that each invariant fails on a broken fixture (`dev/resilience/tests/fixtures/bad-*.json`). `python3 dev/resilience/run.py --check SNAPSHOT` checks a saved snapshot.
+The suite follows the [rules for the script](#rules-for-the-script): it waits on observed state with the same true, false or unknown answers, wall-clock timeouts and `E2E_TIMEOUT_SCALE`, and writes `waits.jsonl` and `waits-summary.txt`. The host tests in `dev/resilience/tests/`, run by `dev/check.sh`, check that only `waits.py` sleeps and starts processes, that every blocking call there has a timeout and that adb is called only through `device.py`. They also check that a seed gives the same scenario, that scenarios play on the model alone, that each invariant fails on a broken fixture (`dev/resilience/tests/fixtures/bad-*.json`), that a failed read of the phone counts as unknown, and that a wait reports an answer after its deadline as a timeout. `python3 dev/resilience/run.py --check SNAPSHOT` checks a saved snapshot.
 
 App actions go through the debug build's engine commands, `app.avoska.probe.EngineCommandProvider` (authority `app.avoska.e2e.command`): `adb shell content call --uri content://app.avoska.e2e.command --method <command> [--extra folder:s:<id> --extra path:s:<path>]`. The commands are `select`, `deselect`, `sync`, `stop`, `resume`, `syncNetwork` (`--extra network:s:ANY`), `addDevice` and `acceptFolder`; each calls the engine or settings method the screens call, on the main thread, and answers `ok` and `detail`. A provider's permission does not cover `call`, so the provider checks that the caller holds `android.permission.DUMP`. `dev/check-debug-probe.sh` checks that the release App Bundle has no trace of it.
 
