@@ -99,4 +99,4 @@ The task ships as four pull requests: Stage 1 (engine); Stages 2 and 3 (catalogu
 
 ## Next
 
-- Review and merge the Stages 4–5 branch.
+- Review and merge the Stage 6 branch.

@@ -519,7 +519,7 @@ matches_peer_file() { #@observer
   path="$(library_file "${name##*/}")" || return
   [ -n "$path" ] || return 1
   hash="$(adb shell -T "run-as $PKG cat '$path'" | sha256sum)" || return 2
-  expected="$(sha256sum "$PEER_DIR/$name")"
+  expected="$(sha256sum "$PEER_DIR/$name")" || return 2
   [ "${hash%% *}" = "${expected%% *}" ]
 }
 
@@ -922,10 +922,17 @@ deselect_cases() {
 
 # Files at page-size boundaries arrive byte for byte; deselecting the folder removes them again.
 sizes_case() {
-  local ends size
+  local starts ends size
+  wait_for 25 "the previous transfer has left the Sync bar" ui_has "Sync"
+  tap_switch "Sizes"
+  wait_for 25 "Sync enabled for Sizes" ui_enabled "Sync"
+  # Seven small files can finish between two looks at the job, so the probe's counters, taken
+  # before the tap, show that this Sync job started and ended.
   probe_cursor
+  starts=$(probe_value "d['job']['starts']")
   ends=$(probe_value "d['job']['ends']")
-  select_and_sync "Sizes"
+  tap "Sync"
+  wait_for 30 "the Sync job for Sizes starts" probe_holds "d['job']['starts'] > $starts"
   for size in "${SIZES[@]}"; do
     wait_for 60 "Sizes/$size.bin matches the peer" matches_peer_file "Sizes/$size.bin"
   done
