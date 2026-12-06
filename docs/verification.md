@@ -146,7 +146,7 @@ The snapshot:
 - `engine`: `running`, `starts`, `stops` of Syncthing;
 - `transfer`: `phase`, `kind`, `pause` and `failure` of the current transfer, and `checks`, how many times a running transfer checked its device connection (about once a second);
 - `job`: `starts` and `stops` (`stopReason`) of the UIDT job, its `ends` and the last `result`;
-- `downloads`: `published` and `removedAfterDeselect` counts, and the `last` published file with its `reused` and `fetched` blocks;
+- `downloads`: `published` and `removedAfterDeselect` counts, and the `last` published file with its `reused` and `fetched` blocks; each publication also goes to the log as `Download published: <name>`;
 - `reconcile`: folder `reads`, local copies `moves`, and per folder the `auto` files the next update fetches.
 
 Reading the probe starts the app's process when it is not running.
@@ -166,7 +166,7 @@ A run is one seed: `--seed N` fixes the plan of every round and the bytes of eve
 1. **Kick-off:** the peer creates a large file, the app selects it and one other unselected file, and Sync starts. The burst begins once the probe shows the transfer `RUNNING` and staging holds a part with bytes.
 2. **Burst:** 6 to 9 seeded steps:
    - **peer changes:** modify, rename or move, delete and create, half of them aimed at the file being downloaded (its part name in staging);
-   - **app actions:** select, deselect, reselect, Sync, Stop and Resume; a refused select or deselect fails the run, a refused Sync or Resume is recorded. A deselect never aims at a name a rename produced in the current round: the app's `followMove` keeps a moved name over an earlier deselect, which [resilience-renames](tasks/todo/resilience-renames.md) covers;
+   - **app actions:** select, deselect, reselect, Sync, Stop and Resume; a refused select or deselect fails the run, a refused Sync or Resume is recorded. No select or deselect aims at a name a rename produced in the current round: the app's `followMove` keeps a moved name over an earlier deselect, and a select races the move, which [resilience-renames](tasks/todo/resilience-renames.md) covers;
    - **faults:** a process kill (`kill -9` of an observed process, in a new second, then the app is opened again), and Wi-Fi off, back on one to three steps later or at the heal.
 3. **Heal:** Wi-Fi on, the app in front, and the peer connected, by a connection set up after the last kill or reopen.
 4. **Converge:** once the phone has the peer's index up to its sequence (`remoteSequence` in the phone's `/rest/db/status`), Sync runs until a Sync job ends with `Finished(files=0)`; a paused transfer is stopped first.
@@ -176,18 +176,19 @@ A run is one seed: `--seed N` fixes the plan of every round and the bytes of eve
 The harness is the peer folder's only writer: the watcher and periodic rescans are off; each content is written outside the folder with unique bytes and mtime, renamed in, and followed by a scan. Its model of the folder lists every content ever installed at a path. It also keeps the expected selection apart from the app's, and stores no evidence about the phone:
 
 - **Selected names:** the names the app must keep: it acknowledged a select, or a passed checkpoint showed the copy of a renamed name. A new file is not selected; a deselect, a peer delete and a rename remove the name.
-- **Settled names:** selected names whose copy the last passed checkpoint confirmed and that no peer edit, select or deselect has touched since. Just before a rename the phone must hold the copy of a settled name; a missing one fails the run (`complete`).
-- **Plain rename:** a rename of a settled name gives the new name the copy and its selection (due) until the next checkpoint ([decision](decisions.md)).
-- **Races:** a rename of a name not settled, a second rename in the round and a peer edit after the rename make the new name optional: absent and not kept, or present, kept and the right bytes. An unselected file renamed stays unselected.
+- **Settled names:** selected names whose copy the last passed checkpoint confirmed and that no peer edit, deselect or delete has changed since. Just before a rename the phone must hold the copy of a settled name, also after a repeated select; a missing one fails the run (`complete`).
+- **Plain rename:** a single rename of a settled name that nothing touched in the round gives the new name the copy and its selection (due) until the next checkpoint ([decision](decisions.md)). The copy is reused (`reuse`): the debug probe logs no publication of the new name after the rename (`Download published: <name>` in logcat), and no copy is left at the old name at the checkpoint.
+- **Races:** a rename of a name not settled or touched in the round (a select, a peer edit), a second rename in the round and a peer edit after the rename make the new name optional: absent and not kept, or present, kept and the right bytes. An unselected file renamed stays unselected.
 - **Settling:** after a checkpoint where every invariant held, each optional name becomes selected when its copy is on the phone and unselected otherwise, and the selected names are settled.
 
-The expected selection is True for a selected or due name, either for an optional one and False otherwise. Names never renamed, every explicit select and deselect, the bytes, staging, the catalogue, `selection.json`, idle and the session end stay exact. The host tests check this model against a small reference app that follows the app's rules with an index, a folder read and downloads that each run late: the reference app passes every random scenario, an app that never moves a copy passes the races and fails a plain rename, and an app that loses a settled copy, drops a moved selection after a peer edit, selects a name by itself or moves a copy without its selection fails.
+The expected selection is True for a selected or due name, either for an optional one and False otherwise. Names never renamed, every explicit select and deselect, the bytes, staging, the catalogue, `selection.json`, idle and the session end stay exact. The host tests check this model against a small reference app that follows the app's rules with an index, a folder read and downloads that each run late: the reference app passes every random scenario, an app that never moves a copy passes the races and fails a plain rename, an app that downloads the new name again fails it, and an app that loses a settled copy, drops a moved selection after a peer edit, selects a name by itself or moves a copy without its selection fails.
 
 Invariants (`dev/resilience/oracle.py`), read from the files (`adb shell run-as`), the peer's REST API and the probe:
 
 - **peer-index:** the peer has indexed exactly the folder the harness wrote, each file with the size and mtime of its last content.
 - **copies:** every file in `files/library/<folder>/` is byte for byte the peer's indexed version. While the browsing session runs, a file deleted on the peer may keep a copy that is one whole version; after the session it is gone.
 - **complete:** every file of the expected selection, and every optional file the app keeps, is on the phone.
+- **reuse:** each plain rename of the round moved the local copy: no publication of the new name after the rename, and no copy at the old name.
 - **selection:** `selection.json` loads as `SelectionStore.load` reads it (an absent file is the empty selection; a file the app would replace by the empty selection fails: not an object, not version 3, a folder's rules, `manual` or `removing` that are not objects of rules or lists of paths), keeps exactly the expected selection, no other file is on the phone, and `selection.json` has no pending removal.
 - **catalogue:** a present `catalogue.json` is a version 1 catalogue that `Catalogue` can load, every row has the fields it needs, rows exist only for this run's folder and match its files one to one with equal sizes, no row is a pending move, and no `.tmp` file is left.
 - **staging:** no file under `files/library/.avoska-parts-*` (listed by name), but, while the session runs, the part of a file deleted or renamed on the peer, which the session's final reconciliation removes.
