@@ -159,7 +159,7 @@ The broker's API 36 image has 4 KB pages (`getconf PAGE_SIZE` is 4096). CI runs 
 
 ## Resilience suite
 
-`dev/resilience.sh` builds the debug APK and the peer binary of the end-to-end test, starts the same peer (one throttled folder, discovery, relays and NAT off) and runs `dev/resilience/run.py`, Python 3 with the standard library only. Like the end-to-end script it leases an emulator from `android-broker` (`E2E_API`, default 36) or, with `E2E_CONNECTED=1`, uses the connected one. Device setup turns mobile data off, so Wi-Fi is the default network on every image. [CI](ci.md#resilience)
+`dev/resilience.sh` builds the debug APK and the peer binary of the end-to-end test, starts the same peer (one throttled folder, discovery, relays and NAT off) and runs `dev/resilience/run.py`, Python 3 with the standard library only. Like the end-to-end script it leases an emulator from `android-broker` (`E2E_API`, default 36) or, with `E2E_CONNECTED=1`, uses the connected one. Device setup sets the app's sync network to Any, so Sync runs on the network each image makes default. [CI](ci.md#resilience)
 
 A run is one seed: `--seed N` fixes every choice, and the run prints its replay command, `dev/resilience.sh --seed N --rounds R`. After pairing, it plays R rounds (default 3). Each round:
 
@@ -168,7 +168,7 @@ A run is one seed: `--seed N` fixes every choice, and the run prints its replay 
    - **peer changes:** modify, rename or move, delete and create, half of them aimed at the file being downloaded (its part name in staging);
    - **app actions:** select, deselect, reselect, Sync, Stop and Resume;
    - **faults:** a process kill (`kill -9`, then the app is opened again), and Wi-Fi off, back on one to three steps later or at the heal.
-3. **Heal:** Wi-Fi on, the app in front, and a new peer connection after a kill or a flap.
+3. **Heal:** Wi-Fi on, the app in front, and the peer connected, by a connection set up after the last kill or reopen.
 4. **Converge:** once the phone has the peer's index up to its sequence (`remoteSequence` in the phone's `/rest/db/status`), Sync runs until a Sync job ends with `Finished(files=0)`; a paused transfer is stopped first.
 5. **Checkpoint:** every invariant below holds on one consistent snapshot (the probe's `seq` is the same before and after it is read).
 6. **Session end:** Home; once the probe shows Syncthing stopped, the invariants hold again with nothing left of deleted files; then the app opens again and the peer gets a new connection.
@@ -188,6 +188,6 @@ Invariants (`dev/resilience/oracle.py`), read from the files (`adb shell run-as`
 
 The suite follows the [rules for the script](#rules-for-the-script): it waits on observed state with the same true, false or unknown answers, wall-clock timeouts and `E2E_TIMEOUT_SCALE`, and writes `waits.jsonl` and `waits-summary.txt`. The host tests in `dev/resilience/tests/`, run by `dev/check.sh`, check that only `waits.py` sleeps and starts processes, that every blocking call there has a timeout and that adb is called only through `device.py`. They also check that a seed gives the same scenario, that scenarios play on the model alone, and that each invariant fails on a broken fixture (`dev/resilience/tests/fixtures/bad-*.json`). `python3 dev/resilience/run.py --check SNAPSHOT` checks a saved snapshot.
 
-App actions go through the debug build's engine commands, `app.avoska.probe.EngineCommandProvider` (authority `app.avoska.e2e.command`): `adb shell content call --uri content://app.avoska.e2e.command --method <command> [--extra folder:s:<id> --extra path:s:<path>]`. The commands are `select`, `deselect`, `sync`, `stop`, `resume`, `addDevice` and `acceptFolder`; each calls the engine or settings method the screens call, on the main thread, and answers `ok` and `detail`. A provider's permission does not cover `call`, so the provider checks that the caller holds `android.permission.DUMP`. `dev/check-debug-probe.sh` checks that the release App Bundle has no trace of it.
+App actions go through the debug build's engine commands, `app.avoska.probe.EngineCommandProvider` (authority `app.avoska.e2e.command`): `adb shell content call --uri content://app.avoska.e2e.command --method <command> [--extra folder:s:<id> --extra path:s:<path>]`. The commands are `select`, `deselect`, `sync`, `stop`, `resume`, `syncNetwork` (`--extra network:s:ANY`), `addDevice` and `acceptFolder`; each calls the engine or settings method the screens call, on the main thread, and answers `ok` and `detail`. A provider's permission does not cover `call`, so the provider checks that the caller holds `android.permission.DUMP`. `dev/check-debug-probe.sh` checks that the release App Bundle has no trace of it.
 
 A run leaves in `.build/resilience/`: `result.txt` with a line per round and its times, `verdict.json`, `scenario.json`, `trace.jsonl` (each step with its resolved file and result), `waits.jsonl`, `waits-summary.txt`, `logcat-stream.txt`, `logcat.txt`, `peer.log` and `checkpoint-round<N>.json` snapshots. A failure names the seed, the round, the invariant and the replay command.

@@ -62,6 +62,14 @@ class EngineCommandsTest {
     }
 
     @Test
+    fun syncNetworkSetsTheSetting() {
+        assertEquals(EngineCommands.Result(true), commands.run("syncNetwork", mapOf("network" to "ANY")))
+        assertEquals(SyncNetwork.ANY, settings.preferences.value.syncNetwork)
+        assertFalse(commands.run("syncNetwork", mapOf("network" to "CABLE")).ok)
+        assertEquals(SyncNetwork.ANY, settings.preferences.value.syncNetwork)
+    }
+
+    @Test
     fun pairingAddsTheDeviceAndAcceptsOnlyAnOfferedFolder() {
         val device = DemoData.SCANNED_DEVICE_ID
         val accept = mapOf("folder" to DemoData.OFFERED_FOLDER_ID, "device" to device)
