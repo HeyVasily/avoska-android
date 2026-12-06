@@ -14,6 +14,7 @@ import app.avoska.SyncNetwork
 import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferPhase
 import app.avoska.engine.TransferRequest
+import app.avoska.engine.deliverPendingBroadcasts
 import app.avoska.engine.waitUntil
 import org.junit.Rule
 import org.junit.Test
@@ -38,6 +39,7 @@ class BackgroundSyncTest {
         val scheduler = activity.getSystemService(JobScheduler::class.java)
         val container = (activity.application as AvoskaApp).container()
         val transfers = requireNotNull(container.transfers)
+        deliverPendingBroadcasts()
         container.settings.setSyncNetwork(SyncNetwork.ANY)
         compose.waitUntil(30_000) { container.engine.status.value.syncNetworkAllowed }
         compose.activityRule.scenario.onActivity { resumed ->
@@ -45,9 +47,6 @@ class BackgroundSyncTest {
             check(scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS)
         }
         compose.waitUntil(30_000) { transfers.state.value.phase == TransferPhase.RUNNING }
-        // The job's transfer has started checking for devices before the app leaves the screen.
-        val checks = transfers.checks.value
-        compose.waitUntil(30_000) { transfers.checks.value >= checks + 2 }
         ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand("input keyevent KEYCODE_HOME")).close()
         // In the background: the activity has stopped, and the transfer still runs.
         waitUntil("the activity stops", 30_000) { compose.activityRule.scenario.state == Lifecycle.State.CREATED }

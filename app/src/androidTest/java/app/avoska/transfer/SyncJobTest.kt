@@ -31,6 +31,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import app.avoska.engine.deliverPendingBroadcasts
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -40,6 +42,9 @@ import java.util.concurrent.TimeUnit
 class SyncJobTest {
     @get:Rule
     val compose = createAndroidComposeRule<MainActivity>()
+
+    @Before
+    fun noJobCancelInFlight() = deliverPendingBroadcasts()
 
     @Test
     fun workManagerUsesSeparateJobIdsAndNotificationPausesUserJob() {
