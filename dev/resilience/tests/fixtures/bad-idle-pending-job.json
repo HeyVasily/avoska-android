@@ -1,0 +1,188 @@
+{
+ "model": {
+  "files": {
+   "Clip 001.mkv": {
+    "size": 9000000,
+    "sha256": "977091910208b1b075eab62cc87dda7eaf39731ea1c4f674204522ad056cf9f7",
+    "mtime": 1780924660
+   },
+   "Series/Clip 003.mkv": {
+    "size": 12000000,
+    "sha256": "6584ec1e3a21285971dfcd745b7b7a76c6c7b03682f8403f8127af584d1f9c4f",
+    "mtime": 1781234200
+   },
+   "Notes [4] #4 !.txt": {
+    "size": 2000,
+    "sha256": "3b655e6d123aa33168c754b6296cf0a13a22a4146d5beffd93c048c4f7b3d4b6",
+    "mtime": 1782963280
+   },
+   "Café 009.txt": {
+    "size": 1500,
+    "sha256": "df9d5c55ef20e9c93a46d411282619fac32dbdf45ee9939932d1bb9e163679ea",
+    "mtime": 1783079380
+   }
+  },
+  "deleted": [
+   "Clip 002.mkv",
+   "Café 005.txt"
+  ],
+  "history": {
+   "Clip 001.mkv": [
+    "8c38387c49c9d8ac211de72bf254a1f7e184faa13b3c59bce1a3a98dac805352",
+    "977091910208b1b075eab62cc87dda7eaf39731ea1c4f674204522ad056cf9f7"
+   ],
+   "Clip 002.mkv": [
+    "b4ccf1b5fe76e1d1b81e500ca814620ffba7b22ab80c283ca46561ae9434e6c7"
+   ],
+   "Series/Clip 003.mkv": [
+    "6584ec1e3a21285971dfcd745b7b7a76c6c7b03682f8403f8127af584d1f9c4f"
+   ],
+   "Notes [4] #4 !.txt": [
+    "3b655e6d123aa33168c754b6296cf0a13a22a4146d5beffd93c048c4f7b3d4b6"
+   ],
+   "Café 005.txt": [
+    "df9d5c55ef20e9c93a46d411282619fac32dbdf45ee9939932d1bb9e163679ea"
+   ],
+   "Café 009.txt": [
+    "df9d5c55ef20e9c93a46d411282619fac32dbdf45ee9939932d1bb9e163679ea"
+   ]
+  },
+  "expected": {
+   "Clip 001.mkv": true,
+   "Notes [4] #4 !.txt": false,
+   "Series/Clip 003.mkv": true,
+   "Café 009.txt": true
+  }
+ },
+ "peer_index": {
+  "Clip 001.mkv": {
+   "size": 9000000,
+   "mtime": 1780924660
+  },
+  "Series/Clip 003.mkv": {
+   "size": 12000000,
+   "mtime": 1781234200
+  },
+  "Notes [4] #4 !.txt": {
+   "size": 2000,
+   "mtime": 1782963280
+  },
+  "Café 009.txt": {
+   "size": 1500,
+   "mtime": 1783079380
+  }
+ },
+ "library": {
+  "files": {
+   "Clip 001.mkv": {
+    "size": 9000000,
+    "sha256": "977091910208b1b075eab62cc87dda7eaf39731ea1c4f674204522ad056cf9f7"
+   },
+   "Series/Clip 003.mkv": {
+    "size": 12000000,
+    "sha256": "6584ec1e3a21285971dfcd745b7b7a76c6c7b03682f8403f8127af584d1f9c4f"
+   },
+   "Café 009.txt": {
+    "size": 1500,
+    "sha256": "df9d5c55ef20e9c93a46d411282619fac32dbdf45ee9939932d1bb9e163679ea"
+   },
+   "Clip 002.mkv": {
+    "size": 8000000,
+    "sha256": "b4ccf1b5fe76e1d1b81e500ca814620ffba7b22ab80c283ca46561ae9434e6c7"
+   }
+  },
+  "staging": [],
+  "other": []
+ },
+ "app_files": [
+  ".",
+  "..",
+  "catalogue.json",
+  "selection.json",
+  "settings.properties",
+  "syncthing",
+  "library",
+  "folders"
+ ],
+ "catalogue": {
+  "version": 1,
+  "folders": {
+   "resilience": [
+    {
+     "name": "Café 009.txt",
+     "size": 1500,
+     "modTime": "t",
+     "version": "v",
+     "blocksHash": "b"
+    },
+    {
+     "name": "Clip 001.mkv",
+     "size": 9000000,
+     "modTime": "t",
+     "version": "v",
+     "blocksHash": "b"
+    },
+    {
+     "name": "Clip 002.mkv",
+     "size": 8000000,
+     "modTime": "t",
+     "version": "v",
+     "blocksHash": "b"
+    },
+    {
+     "name": "Series/Clip 003.mkv",
+     "size": 12000000,
+     "modTime": "t",
+     "version": "v",
+     "blocksHash": "b"
+    }
+   ]
+  }
+ },
+ "selection": {
+  "version": 3,
+  "folders": {
+   "resilience": {
+    "Clip 001.mkv": true,
+    "Series/Clip 003.mkv": true,
+    "Clip 002.mkv": true,
+    "Café 009.txt": true
+   }
+  },
+  "manual": {},
+  "removing": {}
+ },
+ "probe": {
+  "boot": "b",
+  "seq": 40,
+  "session": {
+   "visible": true,
+   "offline": false,
+   "holds": 0
+  },
+  "engine": {
+   "running": true
+  },
+  "transfer": {
+   "phase": "IDLE",
+   "kind": null,
+   "pause": null,
+   "failure": null
+  },
+  "job": {
+   "ends": 5,
+   "result": "Finished(files=0)"
+  },
+  "reconcile": {
+   "reads": 9,
+   "moves": 1,
+   "auto": {
+    "resilience": 0
+   }
+  }
+ },
+ "active_jobs": [
+  "pending: #u0a190/12 app.avoska/androidx.work.impl.background.systemjob.SystemJobService"
+ ],
+ "crashes": []
+}

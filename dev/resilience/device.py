@@ -136,47 +136,69 @@ def phone_json(path):
 
 
 def inventory(folder_id):
-    """Files under files/library: the folder's copies {path: {size, sha256}}, the staging files,
-    anything that is not a file or directory, and the names directly in files/. None when the
-    phone could not be read."""
+    """Files under files/library: the folder's copies {path: {size, sha256}}, the staging files by
+    name, anything that is not a file or directory, and the names directly in files/. None when the
+    phone could not be read in full."""
     lib = folder_dir_name(folder_id)
+    # Every listing reports its own exit status, so a failed find, stat or hash reads as unknown.
     out = run_as(
-        "cd files || exit 3; echo '== sha'; find library -type f -exec sha256sum {} + 2>/dev/null; "
-        "echo '== size'; find library -type f -exec stat -c '%s %n' {} + 2>/dev/null; "
-        "echo '== other'; find library ! -type d ! -type f 2>/dev/null; echo '== files'; ls -a; echo '== end'")
-    if out is None or "== end" not in out:
+        "cd files || exit 3; "
+        "echo '== list'; if [ -d library ]; then find library ! -type d -exec stat -c '%F|%s|%n' {} +; fi; echo \"== rc $?\"; "
+        f"echo '== sha'; if [ -d library/{lib} ]; then find library/{lib} -type f -exec sha256sum {{}} +; fi; echo \"== rc $?\"; "
+        "echo '== files'; ls -a; echo \"== rc $?\"; echo '== end'")
+    return parse_inventory(out, lib)
+
+
+def parse_inventory(out, lib):
+    if out is None or not out.rstrip().endswith("== end"):
         return None
     sections, current = {}, None
     for line in out.split("\n"):
-        if line.startswith("== "):
+        if line.startswith("== rc "):
+            if line != "== rc 0":
+                return None
+        elif line.startswith("== "):
             current = line[3:]
             sections[current] = []
         elif current and line:
             sections[current].append(line)
-    files, staging = {}, []
     prefix = f"library/{lib}/"
-    sizes = {}
-    for line in sections.get("size", []):
-        size, _, path = line.partition(" ")
-        sizes[path] = int(size)
-    other = list(sections.get("other", []))
-    for line in sections.get("sha", []):
-        digest, _, path = line.partition("  ")
-        if path.startswith(prefix):
-            files[path[len(prefix):]] = {"size": sizes.get(path), "sha256": digest}
+    sizes, staging, other = {}, [], []
+    for line in sections.get("list", []):
+        kind, size, path = line.split("|", 2)
+        if not kind.startswith("regular"):
+            other.append(path)
+        elif path.startswith(prefix):
+            sizes[path[len(prefix):]] = int(size)
         elif path.startswith("library/.avoska-parts-"):
             staging.append(path)
         else:
             other.append(path)
+    digests = {}
+    for line in sections.get("sha", []):
+        digest, _, path = line.partition("  ")
+        digests[path[len(prefix):]] = digest
+    if set(digests) != set(sizes):
+        return None  # a file came or went between the listing and the hashing
+    files = {path: {"size": size, "sha256": digests[path]} for path, size in sizes.items()}
     return {"files": files, "staging": sorted(staging), "other": sorted(other), "app_files": sections.get("files", [])}
 
 
 def staged_parts():
     """Names of non-empty part files in staging (their names are hashes), or None."""
-    out = run_as("find files/library -path 'files/library/.avoska-parts-*' -name '*.part' -size +0c 2>/dev/null; echo '== end'")
-    if out is None or "== end" not in out:
+    out = run_as("if [ -d files/library ]; then find files/library -path 'files/library/.avoska-parts-*' -name '*.part' -size +0c; fi; "
+                 "echo \"== rc $?\"")
+    if out is None or not out.rstrip().endswith("== rc 0"):
         return None
     return [os.path.basename(line) for line in out.split("\n") if line.endswith(".part")]
+
+
+def published(folder_id, path):
+    """Whether the phone has the folder's copy of `path`, or None when it could not be read."""
+    target = f"files/library/{folder_dir_name(folder_id)}/{path}"
+    out = run_as(f"if [ -f {shlex.quote(target)} ]; then echo yes; elif [ -e {shlex.quote(target)} ]; then echo odd; else echo no; fi")
+    answer = (out or "").strip()
+    return {"yes": True, "no": False}.get(answer)
 
 
 def part_name(folder_id, path):
@@ -185,10 +207,13 @@ def part_name(folder_id, path):
 
 
 def read_json(path):
-    out = run_as(f"cat {shlex.quote(path)} 2>/dev/null; echo; echo '== end'")
-    if out is None or "== end" not in out:
+    """(value, True) for a JSON file of the app (None when it is absent, the text when it is not
+    JSON), or (None, False) when it could not be read."""
+    q = shlex.quote(path)
+    out = run_as(f"if [ -e {q} ]; then cat {q} && echo && echo '== end'; else echo '== end'; fi")
+    if out is None or not out.rstrip().endswith("== end"):
         return None, False
-    text = out.rsplit("== end", 1)[0].strip()
+    text = out.rstrip()[: -len("== end")].strip()
     if not text:
         return None, True
     try:
@@ -197,19 +222,18 @@ def read_json(path):
         return text, True
 
 
-def active_jobs():
-    """The app's executing JobScheduler jobs (dumpsys), or None."""
+def app_jobs():
+    """The app's JobScheduler jobs that run (`active: …`) or wait to run (`pending: …`), from
+    dumpsys, or None."""
     out = shell(f"dumpsys jobscheduler {PKG}")
     if out is None or "Active jobs:" not in out:
         return None
-    jobs, active = [], False
+    jobs, section = [], None
     for line in out.split("\n"):
-        if "Active jobs:" in line:
-            active = True
-        elif re.search(r"User-initiated jobs:|Pending jobs:|Recently completed jobs:|Job history:", line):
-            active = False
-        elif active and f"{PKG}/" in line:
-            jobs.append(line.strip())
+        if line and not line[0].isspace():
+            section = {"Active jobs:": "active", "Pending queue:": "pending", "Pending jobs:": "pending"}.get(line.strip())
+        elif section and re.search(r"#u\w+/-?\d+ " + re.escape(PKG) + "/", line):
+            jobs.append(f"{section}: {line.strip()}")
     return jobs
 
 
@@ -222,10 +246,9 @@ def pid():
 
 
 def wifi_on():
+    """Settings.Global.WIFI_ON: 1 and 2 are on, 0 and 3 off; anything else is unknown."""
     out = shell("settings get global wifi_on")
-    if out is None:
-        return None
-    return out.strip() != "0"
+    return {"1": True, "2": True, "0": False, "3": False}.get((out or "").strip())
 
 
 def focused():

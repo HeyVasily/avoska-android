@@ -95,7 +95,7 @@ class ModelTest(unittest.TestCase):
                     new = m.new_path(step, path)
                     self.assertNotIn(new, m.files)
                     self.assertNotIn(new, m.deleted, "a name is never reused")
-                    m.rename(path, new)
+                    m.rename(path, new, published=seed % 3 == 0)
                 elif op == "delete":
                     m.delete(path)
                 elif op in ("select", "reselect"):
@@ -122,6 +122,19 @@ class ModelTest(unittest.TestCase):
         step = {"op": "modify", "target": "active", "pick": 0.0}
         self.assertEqual("f3", m.resolve(step, ["f3"]))
         self.assertEqual("f1", m.resolve(step, []), "without a download, a selected file")
+
+    def test_a_rename_carries_the_selection_of_a_published_copy_only(self):
+        m = scenario.Model(1)
+        for name in ("a", "b", "c"):
+            m.install(name, 1, 10)
+        m.select("a")
+        m.select("b")
+        m.rename("a", "a2", published=True)
+        m.rename("b", "b2", published=False)
+        m.rename("c", "c2", published=False)
+        self.assertEqual({"a2": True, "b2": None, "c2": False}, m.expected)
+        m.rename("b2", "b3", published=True)
+        self.assertTrue(m.expected["b3"], "a copy published at the new name moves on")
 
     def test_kept_follows_the_nearest_rule(self):
         rules = {"Series": True, "Series/Clip 001.mkv": False}

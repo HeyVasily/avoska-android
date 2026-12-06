@@ -25,6 +25,15 @@ def free_port():
         return s.getsockname()[1]
 
 
+def epoch(stamp, whole=True):
+    """Seconds since the epoch of a Syncthing time stamp (RFC 3339, up to nanoseconds), or None."""
+    try:
+        t = datetime.datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", stamp)).timestamp()
+    except (TypeError, ValueError):
+        return None
+    return int(t) if whole else t
+
+
 class Peer:
     def __init__(self, binary, run_dir, bind_ip, host_ip, log_path):
         self.binary = binary
@@ -100,7 +109,8 @@ class Peer:
         return self.rest("POST", f"/rest/db/scan?folder={urllib.parse.quote(folder_id)}", timeout=120) is not None
 
     def index(self, folder_id):
-        """{path: size} of the indexed files, from /rest/db/browse, or None."""
+        """{path: {size, mtime}} of the indexed files, from /rest/db/browse, or None. The mtime
+        is in whole seconds; the harness gives every content its own."""
         tree = self.rest("GET", f"/rest/db/browse?folder={urllib.parse.quote(folder_id)}")
         if not isinstance(tree, list):
             return None
@@ -112,7 +122,7 @@ class Peer:
                 if "DIRECTORY" in str(e.get("type", "")).upper() or e.get("children"):
                     walk(e.get("children") or [], path + "/")
                 else:
-                    files[path] = e.get("size")
+                    files[path] = {"size": e.get("size"), "mtime": epoch(e.get("modTime", ""))}
         walk(tree, "")
         return files
 
@@ -125,10 +135,8 @@ class Peer:
         c = answer.get("connections", {}).get(device_id, {})
         if not c.get("connected"):
             return False, "not connected"
-        started = re.sub(r"(\.\d{6})\d+", r"\1", c.get("startedAt", ""))
-        try:
-            t = datetime.datetime.fromisoformat(started).timestamp()
-        except ValueError:
+        t = epoch(c.get("startedAt", ""), whole=False)
+        if t is None:
             return None, f"startedAt {c.get('startedAt')!r}"
         return t >= second, f"connection started at {c.get('startedAt')}"
 
