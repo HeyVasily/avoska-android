@@ -14,6 +14,9 @@ data class FileIdentity(
 
     internal fun sameContent(other: FileIdentity) =
         blocksHash.isNotEmpty() && blocksHash == other.blocksHash && size == other.size
+
+    /** The content as a declined selection names it; empty without a blocks hash. */
+    val contentKey: String get() = if (blocksHash.isEmpty()) "" else "$size:$blocksHash"
 }
 
 enum class IndexState { FILE, DELETED, ABSENT, OTHER }
@@ -56,6 +59,7 @@ object Reconciler {
         rules: Map<String, Boolean>,
         manualRoots: Set<String>,
         active: Set<String> = emptySet(),
+        declined: Set<String> = emptySet(),
     ): Reconciliation {
         val local = mutableMapOf<String, LocalCopy>()
         val tombstones = mutableSetOf<String>()
@@ -92,7 +96,10 @@ object Reconciler {
             val identity = remote?.identity
             if (identity != null && path !in active) {
                 val matching = sources[identity.blocksHash to identity.size]
-                val source = matching?.firstOrNull { kept || SelectionStore.isKept(rules, it.name) }
+                // A move follows the old name's rule only for a content the user has not declined.
+                val source = matching?.firstOrNull {
+                    kept || (SelectionStore.isKept(rules, it.name) && it.contentKey !in declined)
+                }
                 if (source != null) {
                     matching.remove(source)
                     moves += LocalMove(source.name, identity)

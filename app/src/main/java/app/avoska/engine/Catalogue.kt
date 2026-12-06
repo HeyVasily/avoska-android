@@ -136,6 +136,7 @@ class Catalogue(
                 dirty = true
             }
             flush()
+            selection.clearDeclined(folderId)
         }
     }
 

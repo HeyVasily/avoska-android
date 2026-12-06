@@ -1,10 +1,79 @@
 package app.avoska.engine
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class ReconcilerTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private fun selection() = SelectionStore(File(tmp.root, "selection.json"))
+
+    /** A deselect as the engine does it: the name's indexed content is declined. */
+    private fun SelectionStore.deselect(path: String, indexed: Map<String, IndexedFile>) =
+        assertTrue(beginRemoval("media", path, indexed[path]?.identity?.contentKey))
+
+    private fun SelectionStore.kept(path: String) = SelectionStore.isKept(snapshot("media").rules, path)
+
+    private fun SelectionStore.plan(tree: List<String>, held: Map<String, FileIdentity>, indexed: Map<String, IndexedFile>): Reconciliation {
+        val s = snapshot("media")
+        return Reconciler.plan(tree.map { entry(it) }, held, indexed, s.rules, s.manualRoots, declined = s.declined)
+    }
+
+    @Test
+    fun aDeselectDuringAPendingMoveWins() {
+        val selection = selection()
+        selection.set("media", "A", true)
+        val held = mapOf("A" to identity("A"))
+        val indexed = mapOf("A" to IndexedFile("A", IndexState.DELETED), "B" to indexed(identity("B")))
+        assertEquals(listOf("A" to "B"), selection.plan(listOf("B"), held, indexed).moves.map { it.from to it.to.name })
+
+        selection.deselect("B", indexed)
+
+        assertTrue(selection.plan(listOf("B"), held, indexed).moves.isEmpty())
+        // A move planned before the deselect does not keep the new name.
+        selection.followMove("media", "B", fromPath = "A")
+        assertFalse(selection.kept("B"))
+        // The decline survives a restart.
+        assertTrue(selection().plan(listOf("B"), held, indexed).moves.isEmpty())
+    }
+
+    @Test
+    fun aDeselectedNameRenamedAgainStaysUnselected() {
+        val selection = selection()
+        selection.set("media", "A", true)
+        selection.deselect("B", mapOf("A" to IndexedFile("A", IndexState.DELETED), "B" to indexed(identity("B"))))
+
+        // The copy of A may be published only now, after the deselect, and B is renamed to C.
+        val held = mapOf("A" to identity("A"))
+        val indexed = mapOf("A" to IndexedFile("A", IndexState.DELETED), "B" to IndexedFile("B", IndexState.DELETED), "C" to indexed(identity("C")))
+        val plan = selection.plan(listOf("C"), held, indexed)
+        assertTrue(plan.moves.isEmpty())
+        assertTrue(plan.auto.isEmpty())
+        assertFalse(selection.kept("C"))
+    }
+
+    @Test
+    fun aSelectOrTheSessionCleanupEndsADecline() {
+        val held = mapOf("A" to identity("A"))
+        val listed = mapOf("A" to IndexedFile("A", IndexState.DELETED), "B" to indexed(identity("B")))
+        val selection = selection()
+        selection.set("media", "A", true)
+        selection.deselect("B", listed)
+        selection.set("media", "B", true)
+        assertEquals(emptySet<String>(), selection.snapshot("media").declined)
+        assertEquals(1, selection.plan(listOf("B"), held, listed).moves.size)
+
+        selection.deselect("B", listed)
+        selection.clearDeclined("media")
+        assertEquals(emptySet<String>(), selection().snapshot("media").declined)
+    }
+
     @Test
     fun onlyExplicitTombstonesHideHeldCopies() {
         val held = listOf("current", "old", "gone", "unsent", "directory", "unknown").associateWith { identity(it) }

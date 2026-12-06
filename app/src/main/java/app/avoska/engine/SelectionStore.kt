@@ -18,14 +18,22 @@ import java.io.File
  * What the user chose to keep on the device, per folder. A path gets the choice of its
  * nearest rule, itself or an ancestor. Newly selected roots wait for a user-started transfer.
  * Deselected roots whose local data is still being removed are journalled in the same file.
+ * A deselected file's content is declined until it is selected again or the session's cleanup
+ * runs: a copy of that content then no longer moves by its old name's rule (see [followMove]).
  */
 class SelectionStore(private val file: File) {
-    data class FolderSelection(val rules: Map<String, Boolean>, val manualRoots: Set<String>)
+    data class FolderSelection(
+        val rules: Map<String, Boolean>,
+        val manualRoots: Set<String>,
+        val declined: Set<String> = emptySet(),
+    )
 
     private data class Selection(
         val rules: Map<String, Map<String, Boolean>> = emptyMap(),
         val manual: Map<String, Set<String>> = emptyMap(),
         val removing: Map<String, Set<String>> = emptyMap(),
+        /** Per folder: deselected file names and their contents ([FileIdentity.contentKey]). */
+        val declined: Map<String, Map<String, String>> = emptyMap(),
     )
 
     private val lock = Any()
@@ -44,20 +52,25 @@ class SelectionStore(private val file: File) {
     val manualRoots: StateFlow<Map<String, Set<String>>> = mutableManual.asStateFlow()
 
     fun snapshot(folderId: String): FolderSelection = synchronized(lock) {
-        FolderSelection(current.rules[folderId].orEmpty(), current.manual[folderId].orEmpty())
+        FolderSelection(current.rules[folderId].orEmpty(), current.manual[folderId].orEmpty(),
+            current.declined[folderId].orEmpty().values.toSet())
     }
 
     fun set(folderId: String, path: String, keep: Boolean) = synchronized(lock) {
-        val next = withRule(folderId, path, keep)
+        val next = withRule(current, folderId, path, keep)
         if (next != current) update(next)
     }
 
     /**
-     * Deselects [path] and journals the removal of its local data, in one durable write. Returns
+     * Deselects [path] and journals the removal of its local data, in one durable write. With
+     * [content], the key of the file's indexed content, that content is declined too. Returns
      * false, with nothing changed, when the write fails.
      */
-    fun beginRemoval(folderId: String, path: String): Boolean = synchronized(lock) {
-        val next = withRule(folderId, path, keep = false)
+    fun beginRemoval(folderId: String, path: String, content: String? = null): Boolean = synchronized(lock) {
+        val deselected = withRule(current, folderId, path, keep = false)
+        val next = if (content == null) deselected else deselected.copy(
+            declined = deselected.declined + (folderId to (deselected.declined[folderId].orEmpty() + (path to content))),
+        )
         val roots = next.removing[folderId].orEmpty().filterNot { it.isAtOrUnder(path) }.toSet() + path
         runCatching { update(next.copy(removing = next.removing + (folderId to roots)), strict = true) }.isSuccess
     }
@@ -77,15 +90,18 @@ class SelectionStore(private val file: File) {
     /** Whether the last change reached disk. */
     val saved: Boolean get() = synchronized(lock) { !needsSave }
 
-    private fun withRule(folderId: String, path: String, keep: Boolean): Selection {
-        val folder = current.rules[folderId].orEmpty()
+    private fun withRule(base: Selection, folderId: String, path: String, keep: Boolean): Selection {
+        val folder = base.rules[folderId].orEmpty()
         val outside = folder.filterKeys { !it.isAtOrUnder(path) }
         val next = if (path.isNotEmpty() && isKept(outside, path.parentPath()) == keep) outside else outside + (path to keep)
-        if (next == folder) return current
-        val roots = current.manual[folderId].orEmpty().filterNot { it.isAtOrUnder(path) }.toSet()
-        return current.copy(
-            rules = if (next.isEmpty()) current.rules - folderId else current.rules + (folderId to next),
-            manual = replaceRoots(folderId, if (keep) roots + path else roots),
+        if (next == folder) return base
+        val roots = base.manual[folderId].orEmpty().filterNot { it.isAtOrUnder(path) }.toSet()
+        val manual = if (keep) roots + path else roots
+        val declined = if (keep) base.declined[folderId].orEmpty().filterKeys { !it.isAtOrUnder(path) } else base.declined[folderId].orEmpty()
+        return base.copy(
+            rules = if (next.isEmpty()) base.rules - folderId else base.rules + (folderId to next),
+            manual = if (manual.isEmpty()) base.manual - folderId else base.manual + (folderId to manual),
+            declined = if (declined.isEmpty()) base.declined - folderId else base.declined + (folderId to declined),
         )
     }
 
@@ -94,10 +110,14 @@ class SelectionStore(private val file: File) {
         if (roots.any { it in existing }) update(current.copy(manual = replaceRoots(folderId, existing - roots)))
     }
 
-    /** Persist the new keep rule before the move journal can be removed. */
+    /**
+     * Persist the new keep rule before the move journal can be removed. A name the user
+     * deselected stays deselected: a deselect wins over a move planned before it.
+     */
     fun followMove(folderId: String, newPath: String, fromPath: String? = null) = synchronized(lock) {
         val folder = current.rules[folderId].orEmpty()
         if (fromPath != null && !isKept(folder, fromPath)) return@synchronized
+        if (current.declined[folderId].orEmpty().containsKey(newPath) && !isKept(folder, newPath)) return@synchronized
         if (!isKept(folder, newPath)) {
             update(current.copy(rules = current.rules + (folderId to (folder + (newPath to true)))), strict = true)
         } else if (needsSave) {
@@ -106,9 +126,14 @@ class SelectionStore(private val file: File) {
         }
     }
 
+    /** After the session's cleanup no copy of a deleted file is left to move: declines end. */
+    fun clearDeclined(folderId: String) = synchronized(lock) {
+        if (folderId in current.declined) update(current.copy(declined = current.declined - folderId))
+    }
+
     fun removeFolder(folderId: String) = synchronized(lock) {
-        if (folderId in current.rules || folderId in current.manual) {
-            update(current.copy(rules = current.rules - folderId, manual = current.manual - folderId))
+        if (folderId in current.rules || folderId in current.manual || folderId in current.declined) {
+            update(current.copy(rules = current.rules - folderId, manual = current.manual - folderId, declined = current.declined - folderId))
         }
     }
 
@@ -130,7 +155,10 @@ class SelectionStore(private val file: File) {
         val removing = root["removing"]?.jsonObject.orEmpty().mapValues { (_, paths) ->
             (paths as JsonArray).map { (it as JsonPrimitive).content }.toSet()
         }
-        Selection(rules, manual.filterValues { it.isNotEmpty() }, removing.filterValues { it.isNotEmpty() })
+        val declined = root["declined"]?.jsonObject.orEmpty().mapValues { (_, names) ->
+            names.jsonObject.mapValues { (_, content) -> (content as JsonPrimitive).content }
+        }
+        Selection(rules, manual.filterValues { it.isNotEmpty() }, removing.filterValues { it.isNotEmpty() }, declined.filterValues { it.isNotEmpty() })
             .also { intact = true }
     }.getOrDefault(Selection())
 
@@ -143,6 +171,7 @@ class SelectionStore(private val file: File) {
             put("folders", JsonObject(next.rules.mapValues { (_, rules) -> JsonObject(rules.mapValues { JsonPrimitive(it.value) }) }))
             put("manual", JsonObject(next.manual.mapValues { (_, roots) -> JsonArray(roots.sorted().map(::JsonPrimitive)) }))
             put("removing", JsonObject(next.removing.mapValues { (_, roots) -> JsonArray(roots.sorted().map(::JsonPrimitive)) }))
+            put("declined", JsonObject(next.declined.mapValues { (_, names) -> JsonObject(names.toSortedMap().mapValues { JsonPrimitive(it.value) }) }))
         }
         val result = runCatching { writeAtomicJson(file, json) }
         if (strict) result.getOrThrow()

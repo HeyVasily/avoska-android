@@ -229,7 +229,9 @@ internal class RestSyncEngine(
         }
         // The journal is the commit point; without it the copies are removed all the same, and only a
         // crash before the removal ends could leave them on the device, unselected.
-        val journalled = selection.beginRemoval(ref.folderId, ref.path)
+        // A deselect wins over a move: the indexed content of the name is declined, so no copy of
+        // it moves here, or to a later name, by its old name's rule.
+        val journalled = selection.beginRemoval(ref.folderId, ref.path, indexedContent(ref))
         if (!journalled) selection.set(ref.folderId, ref.path, false)
         val removed = { path: String -> path.isAtOrUnder(ref.path) && !removals.isKept(ref.folderId, path) }
         folders.update { current ->
@@ -260,6 +262,15 @@ internal class RestSyncEngine(
             }
         }
         return journalled || selection.saved
+    }
+
+    /** The content key of [ref] in the index, or null for a name the index does not list as a file. */
+    private fun indexedContent(ref: FileRef): String? = try {
+        if (!process.isRunning()) null
+        else process.globalFiles(ref.folderId, listOf(ref.path)).firstOrNull()?.identity?.contentKey?.ifEmpty { null }
+    } catch (e: Exception) {
+        Log.w(TAG, "deselect: could not read the index entry: $e")
+        null
     }
 
     override fun validateNetwork(networkJson: String): String? = process.validateNetwork(networkJson)
@@ -550,7 +561,7 @@ internal class RestSyncEngine(
         val matches = if (candidates.isEmpty()) emptyMap()
             else process.globalFiles(id, candidates.toList()).associateBy { it.name }
         val selected = selection.snapshot(id)
-        val result = Reconciler.plan(tree, held, indexed + matches, selected.rules, selected.manualRoots, active)
+        val result = Reconciler.plan(tree, held, indexed + matches, selected.rules, selected.manualRoots, active, selected.declined)
         catalogue.apply(id, result, selection, cleanup)
         trace.reconciled(id, result.moves.size, result.auto.size)
         val current = catalogue.entries(id)
