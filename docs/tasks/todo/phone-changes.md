@@ -1,0 +1,39 @@
+---
+title: Add, delete and move files from the phone
+assignee: together
+depends_on: []
+touches:
+  - engine/bridge/
+  - engine/
+  - app/src/main/java/app/avoska/engine/
+  - app/src/main/java/app/avoska/transfer/
+  - app/src/main/java/app/avoska/ui/
+  - app/src/main/AndroidManifest.xml
+  - app/src/main/res/values/strings.xml
+  - dev/resilience/
+  - docs/decisions.md
+  - docs/design/
+  - docs/verification.md
+---
+
+## Goal
+The user shares a file from any app to Avoska, picks a folder of the library and a name, and the file reaches the computers. The user can also delete, rename or move a file that is on the phone. The phone keeps a new file until the chosen devices have it, for at least a chosen time, and then frees the space.
+
+The library folder stays receive-only with the ignore set `*` at all other times. For one change at a time, the app holds every transfer, switches the folder to send-only, lets Syncthing scan exactly the changed paths, waits until the chosen devices have the result, and then restores receive-only and `*`. A change works on files that are on the phone; the app offers it only for them.
+
+## Steps
+- [ ] Prove the mechanism with host tests in `engine/` against real peers (the same harness as the existing host tests):
+  - a new file at a path the computers do not have: send-only with `!/path` unignored, a scan of that path, the peers receive exactly that file, and nothing else in their folders changes;
+  - the restore to receive-only and `*` leaves the phone's index and the peers' folders unchanged, and the next download still works;
+  - a file the phone holds with the global content: the scanned entry keeps the global version, so unignoring it announces no change;
+  - delete and rename of such a file: the peers apply the delete, or detect the rename from the blocks;
+  - a concurrent change on a computer gives Syncthing's conflict copy, and no data is lost;
+  - a kill at every step: the next start restores receive-only and `*` from a journal and finishes or rolls back the change.
+- [ ] Record the design in `docs/decisions.md`: the switch, the journal, which devices must confirm a change, the minimum keep time, and file versioning on the always-online computer as the safety net.
+- [ ] Share target (`ACTION_SEND`, `ACTION_SEND_MULTIPLE`): pick a folder and a name, copy the file into the app, a queue with progress and the same job, network and notification rules as downloads.
+- [ ] Delete, rename and move in the file menu for files on the phone, with confirmation.
+- [ ] Resilience: phone changes in the scenario, with kills and network loss during the switch; the computers' folders never lose a file the user did not delete.
+- [ ] Screenshots, `docs/design/flows.md`, `docs/verification.md`.
+
+## Next
+Start with the host tests of the mechanism; the rest depends on their result.
