@@ -94,7 +94,7 @@ The script checks, in order:
 4. The folder offer appears on the Connect a folder screen and is accepted in the app.
 5. Files lists the peer names, sizes and subdirectory content.
 6. Nothing is downloaded: the folder is receive-only and ignores `*`. The phone's database has 0 local bytes and needs nothing. Only `.stignore` is on disk, and the peer sees the phone at 100%. Selecting a file stores the intent in `files/selection.json`.
-7. Sync publishes the selected file under `files/library`. The app copy and the peer copy have the same SHA-256, and an unselected file remains absent.
+7. Sync publishes the selected file under `files/library`. The app copy and the peer copy have the same SHA-256, and the state probe shows the job finished with exactly that one publication.
 8. Home during a throttled transfer leaves the UIDT job active in JobScheduler. Android's notification service reports the progress notification, and the job publishes the file byte-for-byte in the background; then the background session stops.
 9. After some blocks are staged, the peer is paused to hold the notification steady while the test taps Stop. This ends the background session and leaves a part file. Sync resumes with the durable blocks.
 10. Disabling Wi-Fi pauses the unmetered transfer. The bar shows the current network reason, and the notification records the reason at the pause. Turning Wi-Fi back on gives a new peer connection, one the peer set up after the drop (its `startedAt`), and enables Resume and leaves the transfer paused until it is pressed. The resumed copy matches the peer and the engine reports reused blocks.
@@ -120,7 +120,26 @@ Device setup sets each setting and reads it back: animations off, the screen awa
 - **Reconnect means a new connection.** After a phone restart or a network drop, the trigger starts on a new whole second (`second_mark`) and the wait asks the peer for a connection it set up at or after that second (`peer_connected_since`, by `startedAt`, which Syncthing reports in whole seconds), because the peer keeps a stale connection until it notices the drop.
 - **Read adb and curl output whole** before `grep -q`, `grep -m1` or `head`, so an early exit cannot fail the pipeline with SIGPIPE.
 - **Confirm commands.** Taps wait for their target on screen; the shade, Home, Wi-Fi, night mode and toggles are confirmed by the state they change.
-- **Claim absence at a barrier.** `refute` fails when its observer holds or cannot observe; the lint counts each use until gates and a state probe replace them.
+- **Wait on exact app state.** The state probe below gives counters from the app's own events. A check takes a cursor (`probe_cursor`) before the stimulus and waits for the counters to move past it; `probe_expect` then checks the snapshot that wait returned.
+- **Claim absence at a barrier.** `refute` fails when its observer holds or cannot observe; the lint counts each use. The remaining two are the crash checks, which read the logcat stream after a mark.
+
+### State probe
+
+The debug build has a read-only content provider, `app.avoska.probe.EngineProbeProvider`, guarded by `android.permission.DUMP`, which the shell holds. `dev/check-debug-probe.sh`, run by `dev/check-android.sh`, checks that the debug APK declares it and that the release App Bundle has no trace of it. The engine and the transfer job report events through the `EngineTrace` interface; the release build passes a no-op.
+
+- `adb shell content read --uri content://app.avoska.e2e/state` answers one JSON snapshot.
+- `.../await?after=<seq>&boot=<boot>&timeout=<ms>` blocks until `seq` passes `after` or the process has another `boot`, at most `timeout` ms (default 10 s, at most 60 s). It compares under the lock that advances `seq`, so no change is lost.
+
+The snapshot:
+
+- `boot`, a nonce of the process, and `seq`, advanced by every event;
+- `engine`: `visible`, `offline`, `running`, `starts`, `stops` of Syncthing;
+- `transfer`: `phase`, `kind`, `pause` and `failure` of the current transfer;
+- `job`: `starts` and `stops` (`stopReason`) of the UIDT job, its `ends` and the last `result`;
+- `downloads`: `published` and `removedAfterDeselect` counts, and the `last` published file with its `reused` and `fetched` blocks;
+- `reconcile`: folder `reads`, local copies `moves`, and per folder the `auto` files the next update fetches.
+
+Reading the probe starts the app's process when it is not running.
 
 Every wait appends its description, timeout, elapsed time, polls and unknown answers to `waits.jsonl`. At the end, `waits-summary.txt` lists the waits that used most of their timeout; a wait above half of it is a margin to look at before it fails.
 

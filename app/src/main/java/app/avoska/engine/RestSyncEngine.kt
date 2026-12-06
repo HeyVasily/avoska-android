@@ -58,6 +58,7 @@ internal class RestSyncEngine(
     transferHost: TransferHost,
     /** The bridge's network options as saved; a session starts with them once no transfer holds it. */
     private val network: StateFlow<String> = MutableStateFlow(""),
+    private val trace: EngineTrace = EngineTrace.NONE,
 ) : SyncEngine {
     private data class Live(
         val running: Boolean = false,
@@ -173,12 +174,14 @@ internal class RestSyncEngine(
                 }
         }
         scope.launch { network.collect { applyNetwork() } }
+        if (trace !== EngineTrace.NONE) scope.launch { transfers.state.collect(trace::transfer) }
         scope.launch { networkBlock.collect { transfers.wake(); offerUpdates() } }
     }
 
     override fun setAppVisible(visible: Boolean) {
         val opened = visible && !this.visible.value
         this.visible.value = visible
+        trace.visibility(visible)
         if (opened) {
             transfers.appOpened()
             offerUpdates()
@@ -187,6 +190,7 @@ internal class RestSyncEngine(
 
     override fun setOffline(offline: Boolean) {
         this.offline.value = offline
+        trace.offline(offline)
         transfers.wake()
         if (!offline) offerUpdates()
     }
@@ -414,6 +418,7 @@ internal class RestSyncEngine(
             return
         }
         Log.i(TAG, "Syncthing started: device ${session.deviceId}, REST ${session.apiAddress}, ${millisSince(t0)} ms")
+        trace.started()
         val rest = RestApi(session)
         val requests = Channel<Set<String>?>(Channel.UNLIMITED)
         api.value = rest
@@ -466,6 +471,7 @@ internal class RestSyncEngine(
                 }
                 process.stop()
                 Log.i(TAG, "Syncthing stopped in ${millisSince(t1)} ms")
+                trace.stopped()
                 live.update { it.copy(running = false, connected = emptySet(), offers = emptyList()) }
             }
         }
@@ -548,6 +554,7 @@ internal class RestSyncEngine(
         val selected = selection.snapshot(id)
         val result = Reconciler.plan(tree, held, indexed + matches, selected.rules, selected.manualRoots, active)
         catalogue.apply(id, result, selection, cleanup)
+        trace.reconciled(id, result.moves.size, result.auto.size)
         val current = catalogue.entries(id)
         val visibleTree = tree.filterNot { it.path in result.tombstones }.toMutableList()
         val listed = visibleTree.mapTo(hashSetOf()) { it.path }
@@ -653,6 +660,7 @@ internal class RestSyncEngine(
                     // Deselected while its batch was finishing: the copy goes, as the deselect asked.
                     catalogue.remove(folderId, file.name, selection) { removals.isKept(folderId, it) }
                     Log.i(TAG, "Download published after a deselect and removed")
+                    trace.removedAfterDeselect(file.name)
                     return@withLock false
                 }
                 val identity = FileIdentity(file.name, file.bytesTotal, file.modTime, file.version, file.blocksHash)
@@ -664,6 +672,7 @@ internal class RestSyncEngine(
                     current + (folderId to data.copy(local = data.local + (file.name to LocalCopy.CURRENT), held = data.held + (file.name to identity)))
                 }
                 Log.i(TAG, "Download published, blocks reused=${file.blocksReused}, fetched=${file.blocksFetched}")
+                trace.published(file.name, file.blocksReused, file.blocksFetched)
                 true
             }
         }

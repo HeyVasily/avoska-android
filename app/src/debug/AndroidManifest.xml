@@ -5,5 +5,11 @@
         <activity
             android:name="androidx.activity.ComponentActivity"
             android:exported="false" />
+        <!-- The end-to-end test's read-only state probe; the shell holds DUMP (docs/verification.md). -->
+        <provider
+            android:name="app.avoska.probe.EngineProbeProvider"
+            android:authorities="${applicationId}.e2e"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
     </application>
 </manifest>

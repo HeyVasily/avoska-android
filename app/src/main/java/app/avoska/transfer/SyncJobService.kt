@@ -4,6 +4,7 @@ import android.app.job.JobParameters
 import android.app.job.JobService
 import android.util.Log
 import app.avoska.AvoskaApp
+import app.avoska.DebugHooks
 import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferPhase
 import app.avoska.engine.TransferRequest
@@ -20,6 +21,7 @@ class SyncJobService : JobService() {
     private var active: RunningJob? = null
 
     override fun onStartJob(params: JobParameters): Boolean {
+        DebugHooks.engineTrace.jobStarted()
         val request = TransferIntents.decode(params.extras) ?: return false
         if (request.kind == SyncKind.UPDATE) return false
         val container = (application as AvoskaApp).container()
@@ -46,6 +48,7 @@ class SyncJobService : JobService() {
             }
             try {
                 val result = transfers.run(request)
+                DebugHooks.engineTrace.jobEnded(result)
                 if (active === job) {
                     val status = transfers.state.value.takeIf { it.request == request }?.status
                     if (result !is TransferResult.Paused || status != null) {
@@ -64,6 +67,7 @@ class SyncJobService : JobService() {
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
+        DebugHooks.engineTrace.jobStopped(params.stopReason)
         val job = active ?: return false
         if (TransferIntents.decode(params.extras) != job.request) return false
         job.stopped = true

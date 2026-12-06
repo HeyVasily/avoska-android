@@ -34,7 +34,7 @@ The emulator end-to-end test is race-free by construction: it waits on exact app
   - a job whose emulator does not boot uploads its boot log, the emulator's own log and the runner's KVM and disk state;
   - it is retried once, visibly;
   - every such failure gets its cause found.
-- [ ] Debug-only state probe:
+- [x] Debug-only state probe:
   - an `EngineTrace` interface and a read-only provider in the debug build, guarded by `android.permission.DUMP`, exposing transfer, job and download counters with a monotonic sequence number and a blocking `await`;
   - JVM and instrumented tests for it;
   - a check that the provider exists only in the debug manifest.
@@ -52,7 +52,8 @@ The emulator end-to-end test is race-free by construction: it waits on exact app
 - Three races seen on master runs are fixed by synchronising on conditions: the block reuse log line, VLC's first start, and the job timeout command.
 - Branch `e2e-guard-rails` holds the guard rails, boot diagnostics and schedule: wall-clock waits with `waits.jsonl`, tri-state observers, every adb call bounded by a timeout, the logcat stream with marks, device setup with read-back, `dev/lint-e2e.sh` (48 violations on the master script, 9 accepted on the branch, all one-shot negatives), `dev/emulator-attempts.sh`, the `repeat` input and the twice-daily schedule. `docs/ci.md` and `docs/verification.md` describe them.
 - `repeat=10` Emulator runs on the branch are all green, with 10 of 10 end-to-end jobs and no boot retry. Across 2010 waits none timed out; two waits use about half of their timeout: the resumed and the background 64 MiB downloads over the 1 MiB/s peer throttle.
+- Branch `e2e-state-probe` holds the state probe: `EngineTrace`, the debug provider `content://app.avoska.e2e` (`state` and a blocking `await`), JVM and instrumented tests, and `dev/check-debug-probe.sh` in `dev/check-android.sh`. The script waits on the probe for job ends and results, publications, reused blocks, the network pause, the rename's folder read and the offline cold start. The lint baseline is down from 9 to 2 entries: the two crash checks on the logcat stream.
 - `hide_error_dialogs` reads back 1 on the API 36 image, yet a System UI "isn't responding" dialog still takes focus after boot; `focused_window` and `ui_dump` answer it with Wait.
 
 ## Next
-The branch head's `repeat=10` run and its review close the guard rails steps. The 9 baseline entries are one-shot negatives (`refute`): the state probe and gates replace them. The download waits that use half of their timeout depend on the peer throttle; gates remove that dependence. The scheduled run's change check runs first on `master` after merge. Then the state probe.
+Review and a green `repeat=10` run of `e2e-state-probe`, then gates on the peer. The two remaining baseline entries are the crash checks, one-shot reads of the logcat stream after a mark. The download waits that use half of their timeout depend on the peer throttle; gates remove that dependence.

@@ -1,10 +1,3 @@
 # Accepted violations of dev/lint-e2e.sh: rule<TAB>line. It may only shrink.
-observer-call	refute "Syncthing started after a cold start in offline mode" engine_since "$before" 'Syncthing started'
-observer-call	refute "UIDT resumed automatically" uidt_running
-observer-call	refute "deselecting during a Sync reported a failure" ui_has "Sync failed"
-observer-call	refute "fixture completed before Stop" library_has 'Big resume.mkv'
-observer-call	refute "old published path remains after rename" library_has 'Notes.pdf'
-observer-call	refute "rename triggered a content download" engine_since "$before" 'Download published'
 observer-call	refute "the app crashed (see .build/e2e/logcat-stream.txt)" app_crashed
 observer-call	refute "the app crashed during the VLC stage (see .build/e2e/logcat-stream.txt)" app_crashed
-observer-call	refute "unselected file was downloaded" library_has 'Big video.mkv'
