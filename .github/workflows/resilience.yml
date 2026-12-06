@@ -110,11 +110,11 @@ jobs:
     needs: plan
     if: needs.plan.outputs.runs != '[]'
     runs-on: ubuntu-24.04
-    # Nightly: at most 60 minutes per job (docs/ci.md, "Resilience"). Setup and the build take about
-    # 5 minutes. Each run step installs the system image (up to 2 minutes), boots within 5 and
-    # runs the suite: 6 rounds took at most 6 x 152 s plus 2 minutes of setup, about 17 minutes, so
-    # a 30-minute step leaves the suite at least 23. A failed boot costs at most 8 minutes before
-    # the retry, which gets the same 30: about 45 minutes in all, and the rest stays for the
+    # Nightly: at most 60 minutes per job (docs/ci.md, "Resilience"). Setup and the build take up
+    # to 6 minutes and the system image at most 6. Each run step starts the emulator, which boots
+    # within 5 minutes, and runs the suite: 6 rounds at the slowest measured 183 s plus 2 minutes
+    # of setup take about 21, within the step's 28. A failed first boot costs at most 7 minutes,
+    # so a job with a retry ends within about 48 minutes, and at least 12 stay for the
     # diagnostics, the report and the artifact. On demand: up to 30 rounds, 150 minutes per step.
     timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 180 }}
     strategy:
@@ -150,6 +150,15 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      # Installed with its own bound, so the run steps below only start the emulator.
+      - name: Install the system image
+        timeout-minutes: 6
+        env:
+          API: ${{ matrix.api }}
+          TARGET: ${{ matrix.target }}
+        run: >-
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools
+          "platforms;android-$API" "system-images;android-$API;$TARGET;x86_64" < <(yes) > /dev/null
       # The emulator writes -stdouterr-file only into an existing file.
       - name: Prepare the emulator logs
         run: |
@@ -158,7 +167,7 @@ jobs:
       - name: Run the resilience rounds
         id: first
         continue-on-error: true
-        timeout-minutes: ${{ github.event_name == 'schedule' && 30 || 150 }}
+        timeout-minutes: ${{ github.event_name == 'schedule' && 28 || 150 }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           E2E_CONNECTED: '1'
@@ -182,7 +191,7 @@ jobs:
         id: second
         if: steps.boot.outputs.booted == 'false'
         continue-on-error: true
-        timeout-minutes: ${{ github.event_name == 'schedule' && 30 || 150 }}
+        timeout-minutes: ${{ github.event_name == 'schedule' && 28 || 150 }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           E2E_CONNECTED: '1'
