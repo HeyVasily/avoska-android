@@ -1,0 +1,164 @@
+package app.avoska.probe
+
+import app.avoska.engine.EngineTrace
+import app.avoska.engine.TransferResult
+import app.avoska.engine.TransferState
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import java.security.SecureRandom
+
+/**
+ * Debug-only record of engine events for the end-to-end test. Counters come from the events
+ * themselves, so none is lost to a conflated flow. Every event advances [snapshot]'s `seq` under
+ * one lock, and [await] compares under the same lock, so a waiter never misses a change.
+ * `boot` is a nonce of this instance: a new process shows a new one.
+ */
+internal class EngineProbe(
+    val boot: String = newBoot(),
+    private val nowNanos: () -> Long = System::nanoTime,
+) : EngineTrace {
+    private val lock = Object()
+    private var seq = 0L
+
+    private var visible = false
+    private var offline = false
+    private var holds = 0
+    private var decisions = 0
+    private var startDecisions = 0
+    private var running = false
+    private var starts = 0
+    private var stops = 0
+
+    private var phase = "IDLE"
+    private var kind: String? = null
+    private var pause: String? = null
+    private var failure: String? = null
+
+    private var jobStarts = 0
+    private var jobStops = 0
+    private var jobStopReason: Int? = null
+    private var jobEnds = 0
+    private var jobResult: String? = null
+
+    private var published = 0
+    private var removed = 0
+    private var lastName: String? = null
+    private var lastReused = 0
+    private var lastFetched = 0
+
+    private var reads = 0
+    private var moves = 0
+    private val auto = sortedMapOf<String, Int>()
+
+    private inline fun record(change: () -> Unit) = synchronized(lock) {
+        change()
+        seq++
+        lock.notifyAll()
+    }
+
+    override fun session(visible: Boolean, offline: Boolean, holds: Int, start: Boolean) = record {
+        this.visible = visible
+        this.offline = offline
+        this.holds = holds
+        decisions++
+        if (start) startDecisions++
+    }
+
+    override fun started() = record { running = true; starts++ }
+    override fun stopped() = record { running = false; stops++ }
+
+    override fun transfer(state: TransferState) = record {
+        phase = state.phase.name
+        kind = state.request?.kind?.name
+        pause = state.status?.pauseReason?.name
+        failure = state.failure?.name
+    }
+
+    override fun reconciled(folderId: String, moves: Int, auto: Int) = record {
+        reads++
+        this.moves += moves
+        this.auto[folderId] = auto
+    }
+
+    override fun published(name: String, reused: Int, fetched: Int) = record {
+        published++
+        lastName = name
+        lastReused = reused
+        lastFetched = fetched
+    }
+
+    override fun removedAfterDeselect(name: String) = record { removed++ }
+    override fun jobStarted() = record { jobStarts++ }
+    override fun jobStopped(reason: Int) = record { jobStops++; jobStopReason = reason }
+    override fun jobEnded(result: TransferResult) = record { jobEnds++; jobResult = result.toString() }
+
+    fun snapshot(): JsonObject = synchronized(lock) { snapshotLocked() }
+
+    /**
+     * The first snapshot whose `seq` is above [after], or that comes from another [boot] than
+     * [afterBoot] when one is given; the current snapshot once [timeoutMillis] have passed.
+     */
+    fun await(after: Long, afterBoot: String?, timeoutMillis: Long): JsonObject = synchronized(lock) {
+        val deadline = nowNanos() + timeoutMillis * 1_000_000
+        while (seq <= after && (afterBoot == null || afterBoot == boot)) {
+            val left = deadline - nowNanos()
+            if (left <= 0) break
+            lock.wait(left / 1_000_000, (left % 1_000_000).toInt())
+        }
+        snapshotLocked()
+    }
+
+    private fun snapshotLocked() = buildJsonObject {
+        put("boot", boot)
+        put("seq", seq)
+        putJsonObject("session") {
+            put("visible", visible)
+            put("offline", offline)
+            put("holds", holds)
+            put("decisions", decisions)
+            put("startDecisions", startDecisions)
+        }
+        putJsonObject("engine") {
+            put("running", running)
+            put("starts", starts)
+            put("stops", stops)
+        }
+        putJsonObject("transfer") {
+            put("phase", phase)
+            put("kind", kind)
+            put("pause", pause)
+            put("failure", failure)
+        }
+        putJsonObject("job") {
+            put("starts", jobStarts)
+            put("stops", jobStops)
+            put("stopReason", jobStopReason)
+            put("ends", jobEnds)
+            put("result", jobResult)
+        }
+        putJsonObject("downloads") {
+            put("published", published)
+            put("removedAfterDeselect", removed)
+            put("last", lastName)
+            put("reused", lastReused)
+            put("fetched", lastFetched)
+        }
+        putJsonObject("reconcile") {
+            put("reads", reads)
+            put("moves", moves)
+            putJsonObject("auto") { auto.forEach { (folder, n) -> put(folder, n) } }
+        }
+    }
+
+    companion object {
+        /** The probe of this process, which the engine reports to and the provider reads. */
+        val process = EngineProbe()
+
+        private fun newBoot(): String {
+            val bytes = ByteArray(8).also(SecureRandom()::nextBytes)
+            return bytes.joinToString("") { "%02x".format(it) }
+        }
+    }
+}

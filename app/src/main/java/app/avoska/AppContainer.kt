@@ -104,6 +104,7 @@ class AppContainer(context: Context, demo: Boolean) {
             transferHost = checkNotNull(host),
             network = settings.preferences.map { it.networkJson() }
                 .stateIn(appScope, SharingStarted.Eagerly, settings.preferences.value.networkJson()),
+            trace = DebugHooks.engineTrace,
         )
     }
 }

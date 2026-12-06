@@ -360,6 +360,36 @@ phone_holds() { #@observer
 phone_rest_answers() { phone GET /rest/noauth/health >/dev/null; } #@observer
 phone_has_peer() { phone GET "/rest/config/devices/$PEER_ID" >/dev/null; } #@observer
 
+# ---------------------------------------------------------------- state probe
+# The debug app's state probe (app/src/debug, app.avoska.probe.EngineProbeProvider): engine,
+# transfer, job, download and reconcile counters from the app's own events, with a sequence number
+# `seq` and a process nonce `boot`. probe_holds asks the probe's await for the first snapshot after
+# the last one seen (or the current one after a second), keeps it in PROBE, and evaluates an
+# expression over it, `d` being the snapshot. Reading the probe starts the app's process if it is
+# not running. Snapshot fields: docs/verification.md.
+PROBE="$OUT/probe.json"
+PROBE_SEQ=-1
+PROBE_BOOT=
+probe_holds() { #@observer
+  local out fields
+  out="$(adb shell "content read --uri 'content://$PKG.e2e/await?after=$PROBE_SEQ&boot=$PROBE_BOOT&timeout=1000'")" || return 2
+  fields="$(json "'%s %d' % (d['boot'], d['seq'])" <<<"$out" 2>&1)" || { printf 'probe: %s\n' "$out"; return 2; }
+  PROBE_BOOT=${fields% *}
+  PROBE_SEQ=${fields#* }
+  printf '%s\n' "$out" >"$PROBE"
+  json_holds "$1" "$out"
+}
+# probe_value <expression>: the expression over the snapshot the last probe_holds kept.
+probe_value() { json "$1" <"$PROBE"; }
+# probe_expect <message> <expression>: the snapshot the last wait returned satisfies the expression.
+probe_expect() {
+  json_holds "$2" "$(cat "$PROBE")" >/dev/null || die "$1 (probe: $(cat "$PROBE"))"
+}
+# probe_cursor: a fresh snapshot, taken before a stimulus; counters after it are compared to it.
+probe_cursor() {
+  wait_for 20 "the state probe answers" probe_holds True
+}
+
 # ---------------------------------------------------------------- logcat
 # One logcat stream (main, system and crash buffers, epoch times) runs on the host for the whole
 # device phase into LOGCAT. log_mark writes a marker to the device log and waits until the stream
@@ -561,13 +591,20 @@ select_and_sync() {
 }
 
 transfer_cases() {
-  local before wifi_drop restart
+  local before wifi_drop restart ends published starts moves
   wait_for 25 "Sync available for Notes.pdf" ui_enabled "Sync"
+  probe_cursor
+  ends=$(probe_value "d['job']['ends']")
+  published=$(probe_value "d['downloads']['published']")
   tap "Sync"
   wait_for 45 "Notes.pdf published" matches_peer_file "Notes.pdf"
-  refute "unselected file was downloaded" library_has 'Big video.mkv'
-  check "Sync publishes the selected file byte-for-byte, with the unselected file absent"
+  wait_for 30 "the Sync job for Notes.pdf ends" probe_holds "d['job']['ends'] > $ends"
+  probe_expect "the Sync of Notes.pdf published more than Notes.pdf" \
+    "d['job']['result'] == 'Finished(files=1)' and d['downloads']['published'] == $published + 1 and d['downloads']['last'] == 'Notes.pdf'"
+  check "Sync publishes the selected file byte-for-byte, and only that file"
 
+  probe_cursor
+  ends=$(probe_value "d['job']['ends']")
   select_and_sync "Big video.mkv"
   wait_for 25 "the running job has staged bytes" has_part
   transfer_screenshot sync-running
@@ -583,10 +620,15 @@ transfer_cases() {
   wait_for 130 "background download publishes Big video.mkv" matches_peer_file "Big video.mkv"
   check "UIDT remains active at Home and publishes the file byte-for-byte"
   wait_for 30 "the background session stops after its job" engine_since "$before" 'Syncthing stopped in'
+  wait_for 20 "the background job ends with Big video.mkv published" \
+    probe_holds "d['job']['ends'] > $ends and d['job']['result'] == 'Finished(files=1)' and d['downloads']['last'] == 'Big video.mkv'"
   second_mark restart
   open_app
   wait_for 45 "peer has a new connection after background completion" peer_connected_since "$restart"
 
+  probe_cursor
+  ends=$(probe_value "d['job']['ends']")
+  published=$(probe_value "d['downloads']['published']")
   select_and_sync "Big resume.mkv"
   wait_for 25 "resume fixture stages its first blocks" has_part
   # Hold the job at a stable notification while exercising its Stop button.
@@ -602,18 +644,20 @@ transfer_cases() {
   close_shade
   wait_for 25 "Stop closes Syncthing in the background" engine_since "$before" 'Syncthing stopped in'
   wait_for 10 "the partial download remains after Stop" has_part
-  refute "fixture completed before Stop" library_has 'Big resume.mkv'
+  wait_for 20 "the job ended by Stop with nothing published and Syncthing stopped" \
+    probe_holds "d['job']['ends'] > $ends and d['job']['result'] == 'Stopped' and d['downloads']['published'] == $published and not d['engine']['running']"
   peer PATCH "/rest/config/devices/$PHONE_ID" '{"paused":false}' >/dev/null
   check "Stop ends UIDT and Syncthing and preserves a partial file"
 
-  log_mark "before resume" >/dev/null
-  before=$MARK
   second_mark restart
   open_app
   wait_for 45 "peer has a new connection for resume" peer_connected_since "$restart"
   wait_for 25 "Sync resumes the pending file" ui_enabled "Sync"
+  probe_cursor
+  starts=$(probe_value "d['job']['starts']")
   tap "Sync"
   wait_for 25 "UIDT resumes the pending file" uidt_running
+  wait_for 25 "the resume job has started" probe_holds "d['job']['starts'] == $starts + 1"
   second_mark wifi_drop
   adb shell svc wifi disable
   wait_for 15 "Wi-Fi is off" not wifi_on
@@ -627,13 +671,14 @@ transfer_cases() {
   wait_for 15 "Wi-Fi is on" wifi_on
   wait_for 120 "Wi-Fi returns and the peer has a new connection to the phone" peer_connected_since "$wifi_drop"
   wait_for 45 "the app allows Resume on Wi-Fi" ui_enabled "Resume"
-  refute "UIDT resumed automatically" uidt_running
+  wait_for 10 "the transfer stays paused for the network, with no job started since the resume" \
+    probe_holds "d['transfer']['phase'] == 'PAUSED' and d['transfer']['pause'] == 'NETWORK' and d['job']['starts'] == $starts + 1"
   open_shade
   wait_for 20 "notification Resume action" ui_has "Resume"
   tap "Resume"
   wait_for 130 "resumed download matches the peer" matches_peer_file "Big resume.mkv"
-  wait_for 20 "the engine reports reusing staged blocks for the resumed download" \
-    engine_since "$before" 'Download published, blocks reused=[1-9]'
+  wait_for 20 "the engine published the resumed download reusing staged blocks" \
+    probe_holds "d['downloads']['published'] == $published + 1 and d['downloads']['last'] == 'Big resume.mkv' and d['downloads']['reused'] > 0"
   check "Sync pauses when Wi-Fi is lost, waits for Resume, and completes using staged blocks"
 
   # Exercise the failure surface with a real system stop without waiting for the inactivity timer.
@@ -658,14 +703,15 @@ transfer_cases() {
   wait_for 90 "WorkManager replaces edited Notes.pdf without Sync" matches_peer_file "Notes.pdf"
   wait_for 25 "the automatic update has ended" ui_has "Sync"
   check "a selected file is updated by WorkManager without pressing Sync"
-  log_mark "before rename" >/dev/null
-  before=$MARK
+  probe_cursor
+  moves=$(probe_value "d['reconcile']['moves']")
+  published=$(probe_value "d['downloads']['published']")
   mv -- "$PEER_DIR/Notes.pdf" "$PEER_DIR/Updated notes.pdf"
   peer POST "/rest/db/scan?folder=$FOLDER_ID" >/dev/null
   wait_for 45 "renamed file is moved locally" matches_peer_file "Updated notes.pdf"
-  refute "old published path remains after rename" library_has 'Notes.pdf'
-  log_mark "after the rename" >/dev/null
-  refute "rename triggered a content download" engine_since "$before" 'Download published'
+  wait_for 10 "the old published path is gone" not library_has 'Notes.pdf'
+  wait_for 20 "the folder read that moved the copy leaves nothing to fetch, and nothing was published" \
+    probe_holds "d['reconcile']['moves'] > $moves and d['reconcile']['auto'].get('$FOLDER_ID') == 0 and d['downloads']['published'] == $published and d['transfer']['phase'] == 'IDLE'"
   wait_for 10 "the selection follows the rename" \
     device_json_holds files/selection.json "d['folders']['$FOLDER_ID'].get('Updated notes.pdf', False)"
   check "rename moves the file without fetching and preserves selection"
@@ -762,6 +808,13 @@ series_listed() { #@observer
   grep -q '^2 MB' "$OUT/ui-texts.txt" && grep -q '^16 MB' "$OUT/ui-texts.txt"
 }
 
+# sync_bar_shows_free_space: the idle Sync bar's hint is "<size> free on device", which a failure
+# replaces with its own text.
+sync_bar_shows_free_space() { #@observer
+  ui_dump || return
+  grep -Eq '^[0-9.,]+ [KMGT]?B free on device$' "$OUT/ui-texts.txt"
+}
+
 offer_shown() { ui_dump || return; ui has "Accept" && ui has "$FOLDER_LABEL"; } #@observer
 
 # Discovery and relays set to Off: one restart, Syncthing's options say so, and the peer at its
@@ -823,7 +876,10 @@ removal_settled() { #@observer
 
 deselect_cases() {
   # A partial download mid-Sync: the part goes, the job ends without a failure.
+  local ends
   wait_for 25 "Sync available for Series" ui_enabled "Sync"
+  probe_cursor
+  ends=$(probe_value "d['job']['ends']")
   tap "Sync"
   wait_for 25 "UIDT starts for Series" uidt_running
   wait_for 25 "Series stages a part" has_part
@@ -836,10 +892,13 @@ deselect_cases() {
     wait_for 15 "the confirmation closes" not ui_has "Remove from device?"
   fi
   wait_for 30 "the Sync job ends after the deselect" not uidt_running
+  wait_for 20 "the app reports the end of the Series job" probe_holds "d['job']['ends'] > $ends"
+  probe_expect "deselecting during a Sync ended the job with a failure" "not d['job']['result'].startswith('Failed')"
+  # The idle bar shows the free space where it would show a failure.
+  wait_for 20 "the Sync bar shows the free space, not a failure" sync_bar_shows_free_space
   wait_for 20 "the part of the deselected folder is gone" not has_part
   wait_for 10 "no deselected episode remains" not library_has "Episode 01.mkv"
   wait_for 10 "no deselected episode remains" not library_has "Episode 02.mkv"
-  refute "deselecting during a Sync reported a failure" ui_has "Sync failed"
   check "deselecting a folder mid-Sync removes its parts and copies and ends the job without a failure"
 
   # On-device files ask first; then the copy, its catalogue entry and its space go.
@@ -1297,13 +1356,17 @@ PY
   check "offline mode: Syncthing stopped and stays stopped, Files status says Offline mode"
 
   # 8. Offline mode survives the process: a cold start stays offline.
+  local boot
+  probe_cursor
+  boot=$(probe_value "d['boot']")
   adb shell am force-stop "$PKG"
-  log_mark "before cold start" >/dev/null
-  before=$MARK
   open_app
   wait_for 20 "Files screen after a cold start" ui_has "Offline mode"
-  log_mark "Files shows Offline mode after a cold start" >/dev/null
-  refute "Syncthing started after a cold start in offline mode" engine_since "$before" 'Syncthing started'
+  # The engine reports each evaluation of its session inputs before it acts on it. Once it has
+  # evaluated visible and offline with no decision to start in this process, Syncthing has not
+  # started and does not start while offline mode stays on.
+  wait_for 20 "the new process's engine sees the app visible in offline mode and never decided to start Syncthing" \
+    probe_holds "d['boot'] != '$boot' and d['session']['visible'] and d['session']['offline'] and d['session']['startDecisions'] == 0 and d['engine']['starts'] == 0"
   check "offline mode survives a process restart: Syncthing not started, Files says Offline mode"
 
   log_mark "crash check" >/dev/null

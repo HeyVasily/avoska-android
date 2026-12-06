@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Android build checks: Lint, unit tests, a debug build, the release App Bundle and the instrumented
 # test APK (compiled only; it runs on an emulator in .github/workflows/emulator.yml), then the
-# 16 KB checks on the debug APK and on the APKs generated from the bundle.
+# 16 KB checks on the debug APK and on the APKs generated from the bundle, and that the state probe
+# is in the debug build only.
 # Runs every step and reports each failure. Does nothing until the Gradle project exists.
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
@@ -17,5 +18,8 @@ bash gradlew --no-daemon --continue --stacktrace --dependency-verification stric
   lint testDebugUnitTest assembleDebug bundleRelease assembleDebugAndroidTest || status=1
 # The expected outputs by name, so a missing one fails instead of being skipped.
 bash dev/check-16kb.sh app/build/outputs/apk/debug/app-debug.apk \
+  app/build/outputs/bundle/release/app-release.aab || status=1
+# The end-to-end test's state probe is in the debug APK and nowhere in the release bundle.
+bash dev/check-debug-probe.sh app/build/outputs/apk/debug/app-debug.apk \
   app/build/outputs/bundle/release/app-release.aab || status=1
 exit "$status"

@@ -4,12 +4,14 @@ import android.content.Context
 import android.content.Intent
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
+import app.avoska.engine.EngineTrace
 import app.avoska.engine.FileRef
 import app.avoska.engine.MB
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.NetworkServers
 import app.avoska.engine.PasswordCheck
 import app.avoska.engine.ServerList
+import app.avoska.probe.EngineProbe
 import app.avoska.ui.Screen
 import app.avoska.ui.files.FilesTab
 import app.avoska.ui.files.FilesViewModel
@@ -24,6 +26,9 @@ import java.io.File
  */
 object DebugHooks {
     private const val EXTRA = "scene"
+
+    /** Engine events for the end-to-end test's state probe (app.avoska.probe.EngineProbeProvider). */
+    internal val engineTrace: EngineTrace get() = EngineProbe.process
 
     /** Applied to the next Files screen, then cleared. */
     private var filesAction: ((FilesViewModel) -> Unit)? = null
