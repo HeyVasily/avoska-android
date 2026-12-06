@@ -243,6 +243,11 @@ def app_on_top():
     return f" {PKG}/" in f, f
 
 
+def app_left():
+    on_top, focus = app_on_top()
+    return (None if on_top is None else not on_top), focus
+
+
 class Logcat:
     """One logcat stream (main, system and crash buffers) for the whole run; crash lines of the
     app are read from it."""
