@@ -17,7 +17,8 @@ internal interface EngineTrace {
     fun removedAfterDeselect(name: String) = Unit
     fun jobStarted() = Unit
     fun jobStopped(reason: Int) = Unit
-    fun jobEnded(result: TransferResult) = Unit
+    /** The job's run returned [result]; [state] is the transfer state it left, as the UI shows it. */
+    fun jobEnded(result: TransferResult, state: TransferState) = Unit
 
     companion object {
         val NONE = object : EngineTrace {}

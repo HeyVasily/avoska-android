@@ -808,6 +808,13 @@ series_listed() { #@observer
   grep -q '^2 MB' "$OUT/ui-texts.txt" && grep -q '^16 MB' "$OUT/ui-texts.txt"
 }
 
+# sync_bar_shows_free_space: the idle Sync bar's hint is "<size> free on device", which a failure
+# replaces with its own text.
+sync_bar_shows_free_space() { #@observer
+  ui_dump || return
+  grep -Eq '^[0-9.,]+ [KMGT]?B free on device$' "$OUT/ui-texts.txt"
+}
+
 offer_shown() { ui_dump || return; ui has "Accept" && ui has "$FOLDER_LABEL"; } #@observer
 
 # Discovery and relays set to Off: one restart, Syncthing's options say so, and the peer at its
@@ -886,8 +893,11 @@ deselect_cases() {
   fi
   wait_for 30 "the Sync job ends after the deselect" not uidt_running
   wait_for 20 "the app reports the end of the Series job" probe_holds "d['job']['ends'] > $ends"
+  # The transfer state the job left is what the Sync bar shows.
   probe_expect "deselecting during a Sync reported a failure" \
-    "not d['job']['result'].startswith('Failed') and d['transfer']['failure'] is None"
+    "not d['job']['result'].startswith('Failed') and d['job']['failure'] is None"
+  # The idle bar shows the free space where it would show a failure.
+  wait_for 20 "the Sync bar shows the free space, not a failure" sync_bar_shows_free_space
   wait_for 20 "the part of the deselected folder is gone" not has_part
   wait_for 10 "no deselected episode remains" not library_has "Episode 01.mkv"
   wait_for 10 "no deselected episode remains" not library_has "Episode 02.mkv"
@@ -1354,9 +1364,10 @@ PY
   adb shell am force-stop "$PKG"
   open_app
   wait_for 20 "Files screen after a cold start" ui_has "Offline mode"
-  # Offline mode is applied before the app is visible; visible and offline, the engine starts nothing.
-  wait_for 20 "the new process is visible in offline mode and has not started Syncthing" \
-    probe_holds "d['boot'] != '$boot' and d['engine']['visible'] and d['engine']['offline'] and d['engine']['starts'] == 0"
+  # A session runs only while the app is visible and not offline (onlineOpens counts each such
+  # moment): a process that is visible and offline with no such moment never starts Syncthing.
+  wait_for 20 "the new process is visible in offline mode, was never online, and has not started Syncthing" \
+    probe_holds "d['boot'] != '$boot' and d['engine']['visible'] and d['engine']['offline'] and d['engine']['onlineOpens'] == 0 and d['engine']['starts'] == 0"
   check "offline mode survives a process restart: Syncthing not started, Files says Offline mode"
 
   log_mark "crash check" >/dev/null

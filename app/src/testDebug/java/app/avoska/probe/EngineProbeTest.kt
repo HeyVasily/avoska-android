@@ -15,7 +15,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
@@ -37,7 +36,7 @@ class EngineProbeTest {
         probe.reconciled("f", moves = 0, auto = 0)
         probe.jobStarted()
         probe.jobStopped(reason = 10)
-        probe.jobEnded(TransferResult.Failed(SyncFailure.OTHER))
+        probe.jobEnded(TransferResult.Failed(SyncFailure.OTHER), TransferState(failure = SyncFailure.OTHER))
         probe.transfer(TransferState(phase = TransferPhase.RUNNING, request = TransferRequest(SyncKind.SYNC)))
 
         val s = probe.snapshot()
@@ -55,6 +54,7 @@ class EngineProbeTest {
         assertEquals(JsonPrimitive(0), s.getValue("reconcile").jsonObject.getValue("auto").jsonObject.getValue("f"))
         assertEquals(JsonPrimitive(10), s.at("job", "stopReason"))
         assertEquals(JsonPrimitive("Failed(reason=OTHER)"), s.at("job", "result"))
+        assertEquals(JsonPrimitive("OTHER"), s.at("job", "failure"))
         assertEquals(JsonPrimitive("RUNNING"), s.at("transfer", "phase"))
         assertEquals(JsonPrimitive("SYNC"), s.at("transfer", "kind"))
     }
@@ -77,18 +77,46 @@ class EngineProbeTest {
     }
 
     @Test
+    fun onlineOpensCountsEachTimeTheAppIsVisibleAndNotOffline() {
+        // The stored offline mode comes first, as in AppContainer: a cold start in offline mode.
+        val offlineStart = EngineProbe(boot = "b1")
+        offlineStart.offline(true)
+        offlineStart.visibility(true)
+        offlineStart.visibility(false)
+        offlineStart.visibility(true)
+        assertEquals(JsonPrimitive(0), offlineStart.snapshot().at("engine", "onlineOpens"))
+
+        // Offline mode applied after the app became visible: one moment online.
+        val late = EngineProbe(boot = "b2")
+        late.visibility(true)
+        late.offline(true)
+        assertEquals(JsonPrimitive(1), late.snapshot().at("engine", "onlineOpens"))
+
+        // Turning offline mode off while visible, and opening again while online.
+        late.offline(false)
+        late.offline(false)
+        late.visibility(false)
+        late.visibility(true)
+        assertEquals(JsonPrimitive(3), late.snapshot().at("engine", "onlineOpens"))
+    }
+
+    @Test
     fun awaitWakesOnTheNextEvent() {
         val probe = EngineProbe(boot = "b1")
-        val waiting = CountDownLatch(1)
         var answer: JsonObject? = null
-        val waiter = thread {
-            waiting.countDown()
-            answer = probe.await(after = 0, afterBoot = "b1", timeoutMillis = 30_000)
+        val start = System.nanoTime()
+        val waiter = thread { answer = probe.await(after = 0, afterBoot = "b1", timeoutMillis = 30_000) }
+        // The event comes only once the waiter is parked in await, so only notifyAll can wake it.
+        while (waiter.state != Thread.State.TIMED_WAITING) {
+            assertTrue("the waiter never parked", System.nanoTime() - start < TimeUnit.SECONDS.toNanos(10))
+            Thread.yield()
         }
-        waiting.await()
+        val fired = System.nanoTime()
         probe.jobStarted()
-        waiter.join(TimeUnit.SECONDS.toMillis(20))
-        assertEquals(1L, checkNotNull(answer) { "await did not wake" }.seq())
+        waiter.join(TimeUnit.SECONDS.toMillis(40))
+        // The await's timeout is 30 s; an answer within 15 s of the event is the wake-up.
+        assertTrue("await woke only at its timeout", System.nanoTime() - fired < TimeUnit.SECONDS.toNanos(15))
+        assertEquals(1L, checkNotNull(answer) { "await did not answer" }.seq())
         assertEquals(JsonPrimitive(1), answer!!.at("job", "starts"))
     }
 

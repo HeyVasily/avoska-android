@@ -133,9 +133,9 @@ The debug build has a read-only content provider, `app.avoska.probe.EngineProbeP
 The snapshot:
 
 - `boot`, a nonce of the process, and `seq`, advanced by every event;
-- `engine`: `visible`, `offline`, `running`, `starts`, `stops` of Syncthing;
+- `engine`: `visible`, `offline`, `onlineOpens` (each moment the app became visible while not offline: only then can a session start), `running`, `starts`, `stops` of Syncthing;
 - `transfer`: `phase`, `kind`, `pause` and `failure` of the current transfer;
-- `job`: `starts` and `stops` (`stopReason`) of the UIDT job, its `ends` and the last `result`;
+- `job`: `starts` and `stops` (`stopReason`) of the UIDT job, its `ends`, the last `result` and the `failure` the transfer state shows after it;
 - `downloads`: `published` and `removedAfterDeselect` counts, and the `last` published file with its `reused` and `fetched` blocks;
 - `reconcile`: folder `reads`, local copies `moves`, and per folder the `auto` files the next update fetches.
 

@@ -48,13 +48,26 @@ class EngineProbeProviderTest {
     fun shellAwaitAnswersTheNextEvent() {
         val probe = EngineProbe.process
         val before = shellRead("$base/state").getLong("seq")
-        // The event comes before the shell starts waiting or after; either way await answers it.
-        val writer = thread { probe.reconciled("probe-test", moves = 0, auto = 0) }
         val start = System.nanoTime()
-        val answer = shellRead("$base/await?after=$before&boot=${probe.boot}&timeout=30000")
-        writer.join()
-        assertTrue("seq ${answer.getLong("seq")} after $before", answer.getLong("seq") > before)
-        assertTrue("await took the whole timeout", System.nanoTime() - start < 20_000_000_000L)
+        var answer: JSONObject? = null
+        val reader = thread { answer = shellRead("$base/await?after=$before&boot=${probe.boot}&timeout=30000") }
+        // The event comes only once the provider's answer thread is parked in await, so only the
+        // probe's notifyAll can wake it.
+        while (!answerThreadWaits()) {
+            assertTrue("await never parked", System.nanoTime() - start < 20_000_000_000L)
+            Thread.yield()
+        }
+        val fired = System.nanoTime()
+        probe.reconciled("probe-test", moves = 0, auto = 0)
+        reader.join(40_000)
+        val seq = checkNotNull(answer) { "the shell read did not answer" }.getLong("seq")
+        assertTrue("seq $seq after $before", seq > before)
+        // The await's timeout is 30 s; an answer within 15 s of the event is the wake-up.
+        assertTrue("await woke only at its timeout", System.nanoTime() - fired < 15_000_000_000L)
+    }
+
+    private fun answerThreadWaits() = Thread.getAllStackTraces().keys.any {
+        it.name == "EngineProbe answer" && it.state == Thread.State.TIMED_WAITING
     }
 
     @Test

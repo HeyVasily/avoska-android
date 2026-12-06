@@ -25,6 +25,7 @@ internal class EngineProbe(
     private var visible = false
     private var offline = false
     private var running = false
+    private var onlineOpens = 0
     private var starts = 0
     private var stops = 0
 
@@ -38,6 +39,7 @@ internal class EngineProbe(
     private var jobStopReason: Int? = null
     private var jobEnds = 0
     private var jobResult: String? = null
+    private var jobFailure: String? = null
 
     private var published = 0
     private var removed = 0
@@ -55,8 +57,17 @@ internal class EngineProbe(
         lock.notifyAll()
     }
 
-    override fun visibility(visible: Boolean) = record { this.visible = visible }
-    override fun offline(offline: Boolean) = record { this.offline = offline }
+    // A session runs only while the app is visible and not offline: count each time both hold.
+    override fun visibility(visible: Boolean) = record {
+        if (visible && !this.visible && !offline) onlineOpens++
+        this.visible = visible
+    }
+
+    override fun offline(offline: Boolean) = record {
+        if (!offline && this.offline && visible) onlineOpens++
+        this.offline = offline
+    }
+
     override fun started() = record { running = true; starts++ }
     override fun stopped() = record { running = false; stops++ }
 
@@ -83,7 +94,11 @@ internal class EngineProbe(
     override fun removedAfterDeselect(name: String) = record { removed++ }
     override fun jobStarted() = record { jobStarts++ }
     override fun jobStopped(reason: Int) = record { jobStops++; jobStopReason = reason }
-    override fun jobEnded(result: TransferResult) = record { jobEnds++; jobResult = result.toString() }
+    override fun jobEnded(result: TransferResult, state: TransferState) = record {
+        jobEnds++
+        jobResult = result.toString()
+        jobFailure = state.failure?.name
+    }
 
     fun snapshot(): JsonObject = synchronized(lock) { snapshotLocked() }
 
@@ -108,6 +123,7 @@ internal class EngineProbe(
             put("visible", visible)
             put("offline", offline)
             put("running", running)
+            put("onlineOpens", onlineOpens)
             put("starts", starts)
             put("stops", stops)
         }
@@ -123,6 +139,7 @@ internal class EngineProbe(
             put("stopReason", jobStopReason)
             put("ends", jobEnds)
             put("result", jobResult)
+            put("failure", jobFailure)
         }
         putJsonObject("downloads") {
             put("published", published)
