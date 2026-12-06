@@ -41,7 +41,6 @@ class SyncThenHomeTest {
                 ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                     waitUntil("sync network allowed", 30_000) { container.engine.status.value.syncNetworkAllowed }
                     val stops = probe("job", "stops")
-                    val checks = probe("transfer", "checks")
                     scenario.onActivity { resumed ->
                         val job = buildTransferJob(resumed, TransferRequest(SyncKind.SYNC), 1_024)
                         check(scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS)
@@ -51,7 +50,8 @@ class SyncThenHomeTest {
                         instrumentation.uiAutomation.executeShellCommand("input keyevent KEYCODE_HOME"),
                     ).use { it.readBytes() }
                     waitUntil("the activity stops", 30_000) { scenario.state == Lifecycle.State.CREATED }
-                    // The Sync transfer runs and checks for devices three times, or the system stops the job.
+                    val checks = probe("transfer", "checks")
+                    // In the background, the Sync transfer checks for devices three more times, or the system stops the job.
                     waitUntil("three checks of the Sync transfer or a stop", 30_000) {
                         val sync = transfers.state.value.let { it.phase == TransferPhase.RUNNING && it.request?.kind == SyncKind.SYNC }
                         (sync && probe("transfer", "checks") >= checks + 3) || probe("job", "stops") > stops
