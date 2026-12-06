@@ -129,12 +129,18 @@ def is_kept(rules, path):
 class Model:
     """The peer folder as the harness wrote it, and the selection the app must hold.
 
-    `files` maps each live path to its content and mtime; `history` lists every content ever
-    installed at a path, so a copy can be checked to be one whole version; `deleted` holds
-    tombstoned paths. `expected` is the selection, kept apart from the app's own: True (selected,
-    its copy must be on the phone), False (not selected; a path missing here) or None (either: a
-    selected file renamed on the peer before its first copy was published, docs/decisions.md). It
-    changes only by an explicit select or deselect and by a rename of a published copy.
+    `files` maps each live path to its content (a unique id per write, with its own mtime);
+    `history` lists every content ever installed at a path, so a copy can be checked to be one
+    whole version; `deleted` holds tombstoned paths.
+
+    The expected selection is kept apart from the app's own and follows content, not names:
+    - `explicit`: the user's last select or deselect of a name;
+    - `published`: the contents the phone was seen to hold (`observe`);
+    - `carried`: what a rename brought to a name: the expectation of the old name, True when that
+      content was published (the app moves the copy and its selection), None (either) when it was
+      not (docs/decisions.md, "Rename before the first copy"), False when the old name was not
+      selected.
+    `expected(path)` is True (the content's copy must be there), False (no copy, not kept) or None.
     """
 
     def __init__(self, seed):
@@ -142,7 +148,10 @@ class Model:
         self.files = {}
         self.history = {}
         self.deleted = set()
-        self.expected = {}
+        self.explicit = {}
+        self.carried = {}
+        self.published = set()
+        self.by_sha = {}
         self.deselected = []
 
     def content(self, content, size):
@@ -154,42 +163,57 @@ class Model:
         data, digest = self.content(content, size)
         self.files[path] = {"content": content, "size": size, "sha256": digest, "mtime": content_mtime(content)}
         self.history.setdefault(path, []).append(digest)
+        self.by_sha[digest] = content
         self.deleted.discard(path)
         return data, content_mtime(content)
+
+    def observe(self, sha256):
+        """The phone holds a whole copy with this digest: its content is published."""
+        if sha256 in self.by_sha:
+            self.published.add(self.by_sha[sha256])
+
+    def expected(self, path):
+        if path in self.explicit:
+            return self.explicit[path]
+        return self.carried.get(path, False)
+
+    def expected_map(self):
+        return {p: self.expected(p) for p in sorted(self.files)}
 
     def delete(self, path):
         self.files.pop(path)
         self.deleted.add(path)
-        self.expected.pop(path, None)
+        self.explicit.pop(path, None)
+        self.carried.pop(path, None)
 
-    def rename(self, old, new, published):
-        """`published`: the phone had a copy at `old` right before the rename, so the app keeps
-        it and moves the copy and its selection to `new`."""
+    def rename(self, old, new):
+        was = self.expected(old)
         entry = self.files.pop(old)
         self.files[new] = entry
         self.history.setdefault(new, []).append(entry["sha256"])
         self.deleted.add(old)
         self.deleted.discard(new)
-        was = self.expected.pop(old, False)
+        self.explicit.pop(old, None)
+        self.carried.pop(old, None)
         if was is False:
-            self.expected[new] = False
+            self.carried[new] = False
         else:
-            self.expected[new] = True if published else None
+            self.carried[new] = True if entry["content"] in self.published else None
         if old in self.deselected:
             self.deselected.remove(old)
 
     def select(self, path):
-        self.expected[path] = True
+        self.explicit[path] = True
         if path in self.deselected:
             self.deselected.remove(path)
 
     def deselect(self, path):
-        self.expected[path] = False
+        self.explicit[path] = False
         if path not in self.deselected:
             self.deselected.append(path)
 
     def selected(self):
-        return sorted(p for p in self.files if self.expected.get(p) is True)
+        return sorted(p for p in self.files if self.expected(p) is True)
 
     def live(self):
         return sorted(self.files)
@@ -203,7 +227,7 @@ class Model:
         if target == "selected":
             return self.selected() or self.live()
         if target == "unselected":
-            return [p for p in self.live() if self.expected.get(p) is not True] or self.live()
+            return [p for p in self.live() if self.expected(p) is not True] or self.live()
         return self.live()
 
     def resolve(self, step, active=()):

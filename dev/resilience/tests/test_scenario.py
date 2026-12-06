@@ -95,7 +95,9 @@ class ModelTest(unittest.TestCase):
                     new = m.new_path(step, path)
                     self.assertNotIn(new, m.files)
                     self.assertNotIn(new, m.deleted, "a name is never reused")
-                    m.rename(path, new, published=seed % 3 == 0)
+                    if seed % 3 == 0:
+                        m.observe(m.files[path]["sha256"])
+                    m.rename(path, new)
                 elif op == "delete":
                     m.delete(path)
                 elif op in ("select", "reselect"):
@@ -123,18 +125,44 @@ class ModelTest(unittest.TestCase):
         self.assertEqual("f3", m.resolve(step, ["f3"]))
         self.assertEqual("f1", m.resolve(step, []), "without a download, a selected file")
 
-    def test_a_rename_carries_the_selection_of_a_published_copy_only(self):
+    def test_a_rename_carries_the_selection_of_a_published_content_only(self):
         m = scenario.Model(1)
-        for name in ("a", "b", "c"):
-            m.install(name, 1, 10)
+        for i, name in enumerate(("a", "b", "c"), 1):
+            m.install(name, i, 10)
         m.select("a")
         m.select("b")
-        m.rename("a", "a2", published=True)
-        m.rename("b", "b2", published=False)
-        m.rename("c", "c2", published=False)
-        self.assertEqual({"a2": True, "b2": None, "c2": False}, m.expected)
-        m.rename("b2", "b3", published=True)
-        self.assertTrue(m.expected["b3"], "a copy published at the new name moves on")
+        m.observe(m.files["a"]["sha256"])
+        m.rename("a", "a2")
+        m.rename("b", "b2")
+        m.rename("c", "c2")
+        self.assertEqual({"a2": True, "b2": None, "c2": False}, m.expected_map())
+
+    def test_a_chain_of_renames_keeps_a_published_contents_obligation(self):
+        m = scenario.Model(1)
+        m.install("A", 1, 10)
+        m.select("A")
+        m.observe(m.files["A"]["sha256"])
+        m.rename("A", "B")
+        m.rename("B", "C")
+        self.assertEqual({"C": True}, m.expected_map())
+
+    def test_a_newer_content_renamed_before_it_is_published_is_optional(self):
+        m = scenario.Model(1)
+        m.install("A", 1, 10)
+        m.select("A")
+        m.observe(m.files["A"]["sha256"])
+        m.install("A", 2, 20)
+        m.rename("A", "B")
+        self.assertEqual({"B": None}, m.expected_map())
+
+    def test_an_explicit_choice_wins_over_a_carried_one(self):
+        m = scenario.Model(1)
+        m.install("A", 1, 10)
+        m.select("A")
+        m.observe(m.files["A"]["sha256"])
+        m.rename("A", "B")
+        m.deselect("B")
+        self.assertEqual({"B": False}, m.expected_map())
 
     def test_kept_follows_the_nearest_rule(self):
         rules = {"Series": True, "Series/Clip 001.mkv": False}

@@ -71,6 +71,33 @@ class OracleTest(unittest.TestCase):
         self.assertEqual(["selection"], [i for i, _ in oracle.check(s)], "present only while the app keeps it")
         s["selection"]["folders"]["resilience"]["Café 009.txt"] = True
         self.assertEqual([], oracle.check(s))
+        s["library"]["files"].pop("Café 009.txt")
+        s["catalogue"]["folders"]["resilience"].pop()
+        self.assertEqual(["complete"], [i for i, _ in oracle.check(s)], "kept, so it must be there")
+
+    def test_selection_values_load_as_the_app_loads_them(self):
+        s = load("good.json")
+        s["selection"]["folders"]["resilience"]["Clip 001.mkv"] = "false"
+        self.assertEqual(["selection"], [i for i, _ in oracle.check(s)])
+        s["selection"]["folders"]["resilience"]["Clip 001.mkv"] = "true"
+        self.assertEqual([], oracle.check(s))
+        s["selection"]["version"] = True
+        self.assertIn("selection.json is not a version 3 selection", " ".join(m for _, m in oracle.check(s)))
+
+    def test_a_present_catalogue_must_load_and_an_absent_one_is_empty(self):
+        s = load("good.json")
+        s["catalogue"]["version"] = True
+        self.assertEqual(["catalogue"], sorted({i for i, _ in oracle.check(s)}))
+        empty = load("good.json")
+        empty["library"]["files"] = {}
+        empty["model"]["files"] = {}
+        empty["model"]["expected"] = {}
+        empty["peer_index"] = {}
+        empty["selection"]["folders"] = {}
+        empty["catalogue"] = None
+        self.assertEqual(["catalogue"], [i for i, _ in oracle.check(empty)], "a present catalogue.json that is null")
+        empty["app_files"].remove("catalogue.json")
+        self.assertEqual([], oracle.check(empty))
 
     def test_check_command_exits_nonzero_on_a_broken_fixture(self):
         run = os.path.join(os.path.dirname(HERE), "run.py")

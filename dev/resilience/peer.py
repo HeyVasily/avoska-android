@@ -85,6 +85,9 @@ class Peer:
 
     def rest(self, method, path, body=None, timeout=REST_TIMEOUT):
         """The answer's JSON (or text), or None when the request failed."""
+        timeout = waits.budget(timeout)
+        if timeout is None:
+            return None
         data = json.dumps(body).encode() if body is not None else None
         request = urllib.request.Request(f"http://{self.gui}{path}", data=data, method=method,
                                          headers={"X-API-Key": self.key, "Content-Type": "application/json"})
