@@ -1052,25 +1052,45 @@ open_clip() {
 }
 
 # VLC's font cache lies in its private data, which only root reads (the emulator image is
-# userdebug). vlc_root_access checks that once, before the wait; vlc_font_cache_built then retries
-# only a cache that is not there yet. VLC_FONT_CACHE holds the cache file's listing.
-VLC_DATA_SH="su 0 sh -c"
+# userdebug). vlc_cache_walk enters VLC's data directory as root and walks down to the cache
+# directory, listing each level, and prints one verdict last: AVOSKA-DENIED (a level could not be
+# entered or listed, or there is no root), AVOSKA-ABSENT (a listed level lacks the next one: not
+# created yet) or AVOSKA-LISTED after the cache directory's listing. The device script travels
+# base64-encoded, so no quoting reaches the device's shell.
+vlc_cache_walk() {
+  local script
+  script="$(base64 -w0 <<SH
+exec 2>&1
+[ "\$(id -u)" = 0 ] || { echo "AVOSKA-DENIED no root: \$(id)"; exit 0; }
+cd /data/data/$VLC && ls -a >/dev/null || { echo "AVOSKA-DENIED /data/data/$VLC"; exit 0; }
+for c in app_vlc .cache fontconfig; do
+  names="\$(ls -a)" || { echo "AVOSKA-DENIED \$PWD"; exit 0; }
+  printf '%s\n' "\$names" | grep -qxF "\$c" || { echo "AVOSKA-ABSENT \$PWD/\$c"; exit 0; }
+  cd "\$c" && ls -a >/dev/null || { echo "AVOSKA-DENIED \$PWD/\$c"; exit 0; }
+done
+ls -l && echo AVOSKA-LISTED || echo "AVOSKA-DENIED \$PWD"
+SH
+)"
+  adb shell "echo $script | base64 -d | su 0 sh" 2>&1
+}
+# vlc_root_access: before the wait, root enters and lists VLC's data directory; anything else ends
+# the run with the capability error.
 vlc_root_access() {
   local out
-  out="$(adb shell "$VLC_DATA_SH 'id -u && ls -d /data/data/$VLC && echo AVOSKA-ROOT-OK'" 2>&1)" || true
+  out="$(vlc_cache_walk)" || true
   out=${out//$'\r'/}
-  [[ "$out" == 0$'\n'*AVOSKA-ROOT-OK ]] ||
-    die "the VLC stage needs a root shell that reads VLC's private data (userdebug image): $out"
+  [[ "${out##*$'\n'}" == AVOSKA-ABSENT* || "${out##*$'\n'}" == AVOSKA-LISTED ]] ||
+    die "the VLC stage needs a root shell that enters and lists VLC's private data (userdebug image): $out"
 }
 VLC_FONT_CACHE=
 vlc_font_cache_built() { #@observer
   local out
-  out="$(adb shell "$VLC_DATA_SH 'd=/data/data/$VLC/app_vlc/.cache/fontconfig; if [ ! -e \$d ]; then echo AVOSKA-ABSENT; elif ls -l \$d; then echo AVOSKA-LISTED; else echo AVOSKA-LS-FAILED; fi'" 2>&1)" || return 2
+  out="$(vlc_cache_walk)" || { printf '%s\n' "$out"; return 2; }
   out=${out//$'\r'/}
   case $out in
-    *AVOSKA-ABSENT) return 1 ;;
+    *AVOSKA-ABSENT*) return 1 ;;
     *AVOSKA-LISTED) ;;
-    *AVOSKA-LS-FAILED) die "could not list VLC's font cache directory: $out" ;;
+    *AVOSKA-DENIED*) die "could not read VLC's font cache directory: $out" ;;
     *) printf '%s\n' "$out"; return 2 ;;
   esac
   # fontconfig writes the cache under a temporary name and renames it when it is complete.

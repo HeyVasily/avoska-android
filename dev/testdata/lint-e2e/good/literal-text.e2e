@@ -1,0 +1,17 @@
+# Literal text in strings is neither a call, a log read nor a tag.
+app_crashed() { #@after
+  local out
+  out="$(adb logcat -d -b crash)" || return 2
+  grep -qF app.avoska <<<"$out"
+}
+engine_running() { #@observer
+  printf 'adb logcat is diagnostic; app_crashed is a claim\n' >&2
+  echo "not app_crashed, sleep 5, \$LOGCAT" >&2
+  adb shell pidof app.avoska >/dev/null
+}
+tag_text() { echo '#@after'; } #@observer
+transfer() {
+  wait_for 30 "the engine runs (not app_crashed)" engine_running
+  wait_for 30 "the tag text" tag_text
+  refute "the app crashed" app_crashed
+}

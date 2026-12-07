@@ -35,13 +35,23 @@ mkdir -p "$OUT"
 # The script's own output also goes to the results, next to the logs it explains.
 exec > >(tee "$OUT/output.txt") 2>&1
 status=0
+# WAIT_DEADLINE: the SECONDS value at which the current wait ends; the waits below set it with
+# `local`, so it holds for everything they call. Inside a wait every adb call gets at most the time
+# left, and none starts once it has run out.
+WAIT_DEADLINE=
+adb() {
+  [ -n "$WAIT_DEADLINE" ] || { command adb "$@"; return; }
+  local left=$((WAIT_DEADLINE - SECONDS))
+  [ "$left" -gt 0 ] || { printf 'adb %s: not started, the wait has run out of time\n' "$*" >&2; return 124; }
+  timeout -k 2 "$left" adb "$@"
+}
 fail() { printf '::error::%s\n' "$*"; status=1; }
 die() { fail "$*"; exit 1; }
 # The device log and crash log are kept whatever happens, also when an adb command ends the
 # script early. crash.txt appears only after a complete read, so the trap reads it again
 # unless the crash check below saved it.
 read_crash_log() {
-  adb logcat -d -b crash > "$OUT/crash.txt.part" && mv -f "$OUT/crash.txt.part" "$OUT/crash.txt"
+  adb logcat -d -b crash -v epoch > "$OUT/crash.txt.part" && mv -f "$OUT/crash.txt.part" "$OUT/crash.txt"
 }
 # crash_interval_start: writes a unique marker into the crash buffer itself. A crash check covers the
 # buffer from that marker on (dev/crash-coverage.py); a check that finds the marker gone fails,
@@ -134,23 +144,23 @@ app_pid() { adb shell pidof "$PKG" | tr -d '\r' || true; }
 # which the Python expression over `d` holds, and prints that snapshot. The probe reports the app's
 # own events; logd's live readers can skip log lines, so no wait here reads a log stream.
 probe_until() {
-  local deadline=$((SECONDS + $1)) out
+  local WAIT_DEADLINE=$((SECONDS + $1)) out
   while :; do
-    if out="$(probe_read $((deadline - SECONDS)) await 2>&1)" && probe_eval "$out" "$2"; then
+    if out="$(probe_read await 2>&1)" && probe_eval "$out" "$2"; then
       printf '%s\n' "$out"
       return 0
     fi
-    [ "$SECONDS" -lt "$deadline" ] || { printf 'timed out after %ss: %s; last probe: %s\n' "$1" "$2" "$out" >&2; return 1; }
+    [ "$SECONDS" -lt "$WAIT_DEADLINE" ] || { printf 'timed out after %ss: %s; last probe: %s\n' "$1" "$2" "$out" >&2; return 1; }
     sleep 1
   done
 }
-# probe_read <seconds> <state|await>: one probe answer (await: the next change, at most 1 s), with
-# the answering process's `pid`; the adb call gets at most the given seconds (at least 1). Prints
-# the JSON, or the failing command's output and fails.
+# probe_read <state|await>: one probe answer (await: the next change, at most 1 s), with the
+# answering process's `pid`, within the current wait or else 10 s. Prints the JSON, or the failing
+# command's output and fails.
 probe_read() {
-  local limit=$(($1 < 1 ? 1 : $1)) uri="content://$PKG.e2e/$2" out
-  [ "$2" = await ] && uri="$uri?timeout=1000"
-  out="$(timeout -k 2 "$limit" adb shell "content read --uri '$uri'" 2>&1)" ||
+  local WAIT_DEADLINE=${WAIT_DEADLINE:-$((SECONDS + 10))} uri="content://$PKG.e2e/$1" out
+  [ "$1" = await ] && uri="$uri?timeout=1000"
+  out="$(adb shell "content read --uri '$uri'" 2>&1)" ||
     { printf 'probe read failed: %s\n' "${out//$'\r'/}"; return 2; }
   out=${out//$'\r'/}
   python3 -I -c 'import json, sys; json.loads(sys.argv[1])' "$out" 2>/dev/null ||
@@ -168,15 +178,17 @@ except Exception as e:
     sys.exit(2)' "$1" "$2"
 }
 # probe_in <pid> <expression>: the probe answers from this process and the expression holds.
+# Prints the probe answer, or why there is none.
 probe_in() {
   local out
-  out="$(probe_read 10 state)" || return 2
+  out="$(probe_read state)" || { printf '%s\n' "$out"; return 2; }
+  printf 'probe: %s\n' "$out" >&2
   probe_eval "$out" "d['pid'] == $1 and ($2)"
 }
 # probe_value_in <pid> <expression>: the expression's value from this process's probe.
 probe_value_in() {
   local out
-  out="$(probe_read 10 state)" || return 1
+  out="$(probe_read state)" || { printf '%s\n' "$out" >&2; return 1; }
   python3 -I -c '
 import json, sys
 d = json.loads(sys.argv[1])
@@ -254,12 +266,15 @@ read_crash_log && cp "$OUT/crash.txt" "$OUT/crash-go-panic.txt" || true
 adb logcat -b crash -c || true
 crash_interval_start
 
-# wait_until <seconds> <what> <command...>: runs the command once a second until it succeeds.
+# wait_until <seconds> <what> <command...>: runs the command once a second until it succeeds;
+# every adb call inside gets the time left (WAIT_DEADLINE). On timeout it prints the command's
+# last output, the last failed observation.
 wait_until() {
-  local seconds=$1 what=$2 deadline=$((SECONDS + $1))
+  local seconds=$1 what=$2 WAIT_DEADLINE=$((SECONDS + $1))
   shift 2
-  until "$@"; do
-    [ "$SECONDS" -lt "$deadline" ] || { printf 'timed out after %ss: %s\n' "$seconds" "$what" >&2; return 1; }
+  until "$@" >"$OUT/wait-last.txt" 2>&1; do
+    [ "$SECONDS" -lt "$WAIT_DEADLINE" ] ||
+      { printf 'timed out after %ss: %s; last observation: %s\n' "$seconds" "$what" "$(cat "$OUT/wait-last.txt")" >&2; return 1; }
     sleep 1
   done
 }
@@ -349,23 +364,26 @@ job_healthy() {
 # cannot read the observer or the count is retried until the deadline and counts no progress.
 CHECKS_AHEAD=10
 keeps_running() {
-  local what=$1 pid=$2 observer=$3 from now rc deadline=$((SECONDS + 30))
-  until from="$(checks_in "$pid")"; do
-    [ "$SECONDS" -lt "$deadline" ] || { printf '%s: the probe showed no transfer checks in 30s\n' "$what" >&2; return 1; }
+  local what=$1 pid=$2 observer=$3 from now rc last WAIT_DEADLINE=$((SECONDS + 30))
+  until from="$(checks_in "$pid" 2>&1)"; do
+    [ "$SECONDS" -lt "$WAIT_DEADLINE" ] ||
+      { printf '%s: the probe showed no transfer checks in 30s; last observation: %s\n' "$what" "$from" >&2; return 1; }
     sleep 1
   done
-  deadline=$((SECONDS + 90))
+  WAIT_DEADLINE=$((SECONDS + 90))
   while :; do
     rc=0
-    "$observer" "$pid" || rc=$?
+    "$observer" "$pid" >"$OUT/wait-last.txt" 2>&1 || rc=$?
+    last="$(cat "$OUT/wait-last.txt")"
     case $rc in
-      0) if now="$(checks_in "$pid")" && [ "$now" -ge $((from + CHECKS_AHEAD)) ]; then return 0; fi ;;
-      2) now=unknown ;;
-      *) printf '%s: the Sync job or the condition ended (job %s, pid %s)\n' "$what" "$(job_state || true)" "$(app_pid)" >&2
+      0) if now="$(checks_in "$pid" 2>&1)" && [ "$now" -ge $((from + CHECKS_AHEAD)) ]; then return 0; fi
+        last="checks: $now" ;;
+      2) ;;
+      *) printf '%s: the Sync job or the condition ended (job %s, pid %s): %s\n' "$what" "$(job_state || true)" "$(app_pid)" "$last" >&2
         return 1 ;;
     esac
-    [ "$SECONDS" -lt "$deadline" ] ||
-      { printf '%s: the transfer made no progress past %s checks from %s in 90s\n' "$what" "${now:-unknown}" "$from" >&2; return 1; }
+    [ "$SECONDS" -lt "$WAIT_DEADLINE" ] ||
+      { printf '%s: the transfer made no progress past %s checks in 90s; last observation: %s\n' "$what" "$from" "$last" >&2; return 1; }
     sleep 1
   done
 }

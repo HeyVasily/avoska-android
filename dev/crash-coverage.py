@@ -3,9 +3,11 @@
 
 `mark MARKER` starts an interval: it writes MARKER into the crash buffer itself, as the shell user
 may (toybox `log` writes only to the main buffer, so the entry goes to logd's socket directly),
-and confirms it with a whole read of that buffer. `check DUMP MARKER PACKAGE` reads a whole dump
-of the buffer (`adb logcat -d -b crash`): lines after the marker belong to the interval. Without
-the marker the buffer was cleared or rotated: the check cannot tell a clean run from a lost
+and confirms it with a whole read of that buffer, all within one time budget (CRASH_MARK_SECONDS,
+default 60). `check DUMP MARKER PACKAGE` reads a whole dump of the buffer in epoch format
+(`adb logcat -d -b crash -v epoch`): lines after the marker entry belong to the interval. The
+marker entry is a line whose priority is I, tag exactly AvoskaCrashCheck and message exactly
+MARKER. Without it the buffer was cleared or rotated: the check cannot tell a clean run from a lost
 crash, so it fails.
 
 Usage: crash-coverage.py mark MARKER
@@ -13,6 +15,7 @@ Usage: crash-coverage.py mark MARKER
 Exit status of check: 0 no crash of PACKAGE in the interval, 1 a crash (its lines are printed),
 2 no coverage (the marker is missing). Exit status 3: usage, read or adb error.
 """
+import os
 import re
 import struct
 import subprocess
@@ -23,6 +26,11 @@ TAG = "AvoskaCrashCheck"
 LOG_ID_CRASH = 4
 ANDROID_LOG_INFO = 4
 ATTEMPTS = 5
+# One budget for marking: every adb call gets at most what is left of it.
+MARK_SECONDS = float(os.environ.get("CRASH_MARK_SECONDS", "60"))
+# A line of `logcat -v epoch`: seconds, pid, tid, priority, tag (padded), message.
+EPOCH_LINE = re.compile(r"^\s*\d+\.\d+\s+\d+\s+\d+\s+([VDIWEFS]) (.+?)\s*: (.*)$")
+DUMP = ["adb", "logcat", "-d", "-b", "crash", "-v", "epoch"]
 
 
 def packet(marker, now):
@@ -31,45 +39,56 @@ def packet(marker, now):
             + bytes([ANDROID_LOG_INFO]) + TAG.encode() + b"\0" + marker.encode() + b"\0")
 
 
-def has_marker(lines, marker):
-    return any(f" {TAG}" in l and l.rstrip("\r\n").endswith(f": {marker}") for l in lines)
+def is_marker(line, marker):
+    """The line is the marker entry itself: priority I, tag exactly TAG, message exactly marker."""
+    m = EPOCH_LINE.match(line.rstrip("\r\n"))
+    return bool(m) and m.groups() == ("I", TAG, marker)
 
 
 def mark(marker):
-    """Writes the marker and confirms it in the crash buffer; retries a write that did not land."""
+    """Writes the marker and confirms it in the crash buffer; retries a write that did not land,
+    within MARK_SECONDS in all."""
     if not re.fullmatch(r"[A-Za-z0-9._-]+", marker):
         print(f"crash-coverage: unsafe marker {marker!r}", file=sys.stderr)
         return 3
-    error = ""
-    for _ in range(ATTEMPTS):
+    deadline = time.monotonic() + MARK_SECONDS
+    write = read = "not tried"
+    for attempt in range(ATTEMPTS):
+        if attempt:
+            time.sleep(min(1, max(0, deadline - time.monotonic())))
         escaped = "".join(f"\\{b:03o}" for b in packet(marker, time.time()))
         # toybox nc waits for an answer that a datagram socket never sends: the device's own
-        # timeout ends it once the datagram is out.
+        # timeout ends it once the datagram is out (exit 124).
         try:
-            subprocess.run(["adb", "shell", f"printf '{escaped}' | timeout 2 nc -U -u -w 1 /dev/socket/logdw"],
-                           capture_output=True, timeout=20, check=False)
-            dump = subprocess.run(["adb", "logcat", "-d", "-b", "crash", "-v", "epoch"],
-                                  capture_output=True, text=True, errors="replace", timeout=30, check=False)
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            w = subprocess.run(["adb", "shell", f"printf '{escaped}' | timeout 2 nc -U -u -w 1 /dev/socket/logdw"],
+                               capture_output=True, text=True, errors="replace", timeout=left, check=False)
+            write = f"exit {w.returncode} {(w.stdout + w.stderr).strip()}".strip()
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            dump = subprocess.run(DUMP, capture_output=True, text=True, errors="replace", timeout=left, check=False)
         except subprocess.TimeoutExpired as e:
-            error = f"timed out: {e.cmd}"
-            continue
+            read = f"out of time in {' '.join(e.cmd)}"
+            break
         if dump.returncode != 0:
-            error = f"logcat -d -b crash failed: {dump.stderr.strip()}"
+            read = f"logcat -d -b crash failed: {dump.stderr.strip()}"
             continue
-        if has_marker(dump.stdout.splitlines(), marker):
+        if any(is_marker(l, marker) for l in dump.stdout.splitlines()):
             return 0
-        error = "the marker is not in the crash buffer"
-        time.sleep(1)
-    print(f"crash-coverage: could not mark the crash buffer with {marker}: {error}", file=sys.stderr)
+        read = "the marker is not in the crash buffer"
+    print(f"crash-coverage: could not mark the crash buffer with {marker} within {MARK_SECONDS:g}s: "
+          f"last write: {write}; last read: {read}", file=sys.stderr)
     return 3
 
 
 def check(lines, marker, package):
-    """(status, lines of the package's crashes after the marker)."""
+    """(status, lines of the package's crashes after the last marker entry)."""
     start = None
     for i, line in enumerate(lines):
-        text = line.rstrip("\r\n")
-        if f" {TAG}" in text and text.endswith(f": {marker}"):
+        if is_marker(line, marker):
             start = i
     if start is None:
         return 2, []

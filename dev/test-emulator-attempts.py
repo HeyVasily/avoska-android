@@ -51,12 +51,31 @@ match sys.argv[1:]:
         print("  mStartedUsers:\n    User #0: state=RUNNING_UNLOCKED")
     case ["shell", "dumpsys", "activity", "broadcasts"]:
         record("broadcasts")
-        if not (scenario == "late-boot" and history.count("broadcasts") < 2):
-            print('  Action: "android.intent.action.BOOT_COMPLETED"')
+        # A registered receiver's filter names the action without any delivery.
+        print('    Receiver Resolver Table:\n        android.intent.action.BOOT_COMPLETED:')
+        print('      Action: "android.intent.action.BOOT_COMPLETED"')
+        pending = scenario == "late-boot" and history.count("broadcasts") < 2
+        user = 10 if scenario == "other-user" else 0
+        if scenario == "filter-only":
+            pass
+        elif pending:
+            print("    Pending broadcasts:\n    Broadcast #4:")
+        else:
+            print("    Historical broadcasts:\n    Historical Broadcast #21:")
+        if scenario != "filter-only":
+            print(f"      BroadcastRecord{{9d0c688 android.intent.action.BOOT_COMPLETED/u{user}}} to user {user}")
+            print("      Intent { act=android.intent.action.BOOT_COMPLETED flg=0x89000010 (has extras) }")
     case ["shell", "dumpsys", "activity", "exit-info"]:
         if scenario == "unreadable-kills":
             record("heartbeat")
             sys.exit(1)
+        if scenario == "partial-kills":
+            # dumpsys reports a dump timeout and still exits 0.
+            record("heartbeat")
+            print("ACTIVITY MANAGER PROCESS EXIT INFO (dumpsys activity exit-info)")
+            print("          timestamp=2026-12-07 02:38:45.084 pid=456 realUid=10118 packageUid=10118 user=0")
+            print("*** SERVICE 'activity' DUMP TIMEOUT (10000ms) EXPIRED ***")
+            sys.exit(0)
         if scenario == "delayed":
             clock = attempt / "time"
             if samples == 1:
@@ -141,6 +160,22 @@ class EmulatorAttemptsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("Guest memory did not settle", result.stderr)
         self.assertNotIn("16 KB emulator ready", result.stdout)
+
+    def test_a_partial_kill_record_cannot_satisfy_readiness(self):
+        result, events = self.run_gate("partial-kills")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Guest memory did not settle", result.stderr)
+
+    def test_a_receiver_filter_is_not_a_delivered_boot_broadcast(self):
+        result, events = self.run_gate("filter-only")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("did not report BOOT_COMPLETED", result.stderr)
+        self.assertNotIn("memory", events)
+
+    def test_another_users_boot_broadcast_does_not_count(self):
+        result, events = self.run_gate("other-user")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("did not report BOOT_COMPLETED", result.stderr)
 
     def test_waits_for_the_device_to_report_boot_completed(self):
         result, events = self.run_gate("late-boot")

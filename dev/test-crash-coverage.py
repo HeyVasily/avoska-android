@@ -5,6 +5,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "crash-coverage.py")
@@ -35,6 +36,8 @@ import os, pathlib, sys
 d = pathlib.Path(os.environ["FAKE_DIR"])
 writes = d / "writes"
 args = sys.argv[1:]
+import time
+time.sleep(float(os.environ.get("ADB_DELAY", "0")))
 if args[0] == "shell":
     n = int(writes.read_text()) + 1 if writes.exists() else 1
     writes.write_text(str(n))
@@ -42,7 +45,7 @@ if args[0] == "shell":
     land = int(os.environ["LAND_AT"])
     if land and n >= land:
         with open(d / "buffer", "a") as f:
-            f.write("1765000000.100  2000     1 I AvoskaCrashCheck: " + os.environ["MARKER"] + "\n")
+            f.write(os.environ.get("LANDED", "1765000000.100  2000     1 I AvoskaCrashCheck: ") + os.environ["MARKER"] + "\n")
 elif args[:4] == ["logcat", "-d", "-b", "crash"]:
     print("--------- beginning of crash")
     if (d / "buffer").exists():
@@ -52,14 +55,14 @@ else:
 """
 
 
-def mark(land_at, marker=MARKER):
+def mark(land_at, marker=MARKER, **env_extra):
     with tempfile.TemporaryDirectory() as d:
         adb = os.path.join(d, "adb")
         with open(adb, "w") as f:
             f.write(FAKE_ADB)
         os.chmod(adb, 0o700)
         env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "FAKE_DIR": d, "LAND_AT": str(land_at),
-               "MARKER": marker}
+               "MARKER": marker, **env_extra}
         p = subprocess.run([sys.executable, "-I", SCRIPT, "mark", marker], capture_output=True, text=True,
                            env=env, timeout=60)
         path = pathlib.Path(d)
@@ -87,6 +90,20 @@ class MarkTest(unittest.TestCase):
         status, writes, _, err = mark(0)
         self.assertEqual((status, writes), (3, 5))
         self.assertIn("could not mark the crash buffer", err)
+
+    def test_marking_keeps_one_budget(self):
+        started = time.monotonic()
+        status, writes, _, err = mark(0, ADB_DELAY="1", CRASH_MARK_SECONDS="3")
+        self.assertEqual(status, 3)
+        self.assertLess(time.monotonic() - started, 6)
+        self.assertLessEqual(writes, 2)
+        self.assertIn("within 3s", err)
+        self.assertIn("last write: exit 0", err)
+
+    def test_a_lookalike_entry_does_not_confirm_the_marker(self):
+        status, _, _, err = mark(1, LANDED="1765000000.100  2000     1 I AvoskaCrashCheckOther: ")
+        self.assertEqual(status, 3)
+        self.assertIn("the marker is not in the crash buffer", err)
 
     def test_an_unsafe_marker_is_refused(self):
         status, writes, _, _ = mark(1, marker="x'; reboot")
@@ -125,6 +142,21 @@ class CrashCoverageTest(unittest.TestCase):
 
     def test_marker_text_in_another_tag_is_no_coverage(self):
         self.assertEqual(run(HEADER + f"1765000000.1  1  1 I Other: {MARKER}\n")[0], 2)
+
+    def test_lookalike_tags_are_not_the_marker(self):
+        for line in (f"1765000000.1  1  1 I AvoskaCrashCheckOther: {MARKER}\n",
+                     f"1765000000.1  1  1 I Other: saw AvoskaCrashCheck: {MARKER}\n",
+                     f"1765000000.1  1  1 W AvoskaCrashCheck: {MARKER}\n",
+                     f"1765000000.1  1  1 I AvoskaCrashCheck: {MARKER} later\n"):
+            with self.subTest(line=line):
+                self.assertEqual(run(HEADER + line)[0], 2)
+
+    def test_a_later_lookalike_does_not_move_the_interval(self):
+        lookalike = f"1765000002.1  1  1 I Other: AvoskaCrashCheck: {MARKER}\n"
+        self.assertEqual(run(HEADER + MARK_LINE + CRASH + lookalike)[0], 1)
+
+    def test_another_dump_format_is_no_coverage(self):
+        self.assertEqual(run(HEADER + f"12-07 02:38:45.084  2000  2000 I AvoskaCrashCheck: {MARKER}\n")[0], 2)
 
     def test_crlf_lines(self):
         self.assertEqual(run((HEADER + MARK_LINE + CRASH).replace("\n", "\r\n"))[0], 1)

@@ -27,29 +27,38 @@ available_memory() {
 }
 
 # lmk_kills: the guest's record of low memory kills (`dumpsys activity exit-info`, reason 3), one
-# "timestamp pid" line each; a new kill changes it. Fails when the dump is not complete.
+# "timestamp pid" line each; a new kill changes it. Fails on a dump that is not complete: no
+# header, a dumpsys diagnostic such as a dump timeout (dumpsys may still exit 0), or a record
+# whose timestamp line is not followed by its process line.
 lmk_kills() {
   local out
   out="$(timeout 20 adb shell dumpsys activity exit-info)" || return 1
   awk '
     { sub(/\r$/, "") }
-    /^ACTIVITY MANAGER PROCESS EXIT INFO/ { header = 1 }
-    /timestamp=/ { match($0, /timestamp=[^ ]+ [^ ]+ pid=[0-9]+/); last = substr($0, RSTART, RLENGTH) }
-    /process=.* reason=3 / { print last }
-    END { if (!header) exit 1 }
+    NR == 1 { if ($0 !~ /^ACTIVITY MANAGER PROCESS EXIT INFO/) exit 1; next }
+    /DUMP TIMEOUT|EXPIRED|Error dumping|Can.t find service/ { exit 1 }
+    stamp != "" { if ($0 !~ /^ *process=.* reason=[0-9]+ /) exit 1; if ($0 ~ / reason=3 /) print stamp; stamp = ""; next }
+    /^ *timestamp=/ { match($0, /timestamp=[^ ]+ [^ ]+ pid=[0-9]+/); stamp = substr($0, RSTART, RLENGTH); if (stamp == "") exit 1 }
+    END { if (NR == 0 || stamp != "") exit 1 }
   ' <<<"$out" | sort
 }
 
-# boot_delivered: user 0 is unlocked and the system has queued BOOT_COMPLETED for it.
-# sys.boot_completed can precede the broadcast, so the broadcast dump is read as well; the broadcast
-# queues going idle afterwards (am wait-for-broadcast-idle) means it was delivered.
+# boot_delivered: user 0 is unlocked and the system has finished delivering BOOT_COMPLETED to it:
+# the broadcast history holds the system's BOOT_COMPLETED record for user 0 (no target package).
+# sys.boot_completed can precede that broadcast by a minute on these images.
 boot_delivered() {
   local out
   [ "$(timeout 10 adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] || return 1
   out="$(timeout 20 adb shell dumpsys activity users)" || return 1
   grep -Eq 'User #0: state=RUNNING_UNLOCKED' <<<"$out" || return 1
   out="$(timeout 30 adb shell dumpsys activity broadcasts)" || return 1
-  grep -Fq 'android.intent.action.BOOT_COMPLETED' <<<"$out"
+  awk '
+    { sub(/\r$/, "") }
+    /^ *Historical Broadcast( modern)? #[0-9]+:$/ { history = NR; next }
+    NR == history + 1 && /^ *BroadcastRecord\{[0-9a-f]+ android\.intent\.action\.BOOT_COMPLETED\/u0\} to user 0$/ { record = NR; next }
+    NR == record + 1 && /^ *Intent \{ act=android\.intent\.action\.BOOT_COMPLETED / && !/ (pkg|cmp)=/ { found = 1 }
+    END { exit !found }
+  ' <<<"$out"
 }
 
 readiness_seconds() { printf '%s\n' "$SECONDS"; }
@@ -58,7 +67,7 @@ ready_16kb() {
   local page='' deadline=$(( $(readiness_seconds) + 120 ))
   until boot_delivered; do
     if [ "$(readiness_seconds)" -ge "$deadline" ]; then
-      printf '::error::The device did not report BOOT_COMPLETED queued for unlocked user 0\n' >&2
+      printf '::error::The device did not report BOOT_COMPLETED delivered to unlocked user 0\n' >&2
       return 1
     fi
     sleep 1

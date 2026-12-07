@@ -1,0 +1,7 @@
+capture() { #@diagnostics
+  adb logcat -d >"$OUT/logcat.txt"
+}
+engine_started() { #@observer
+  ADB_TIMEOUT=3 capture
+  grep -F 'Syncthing started' "$OUT/logcat.txt" >/dev/null
+}
