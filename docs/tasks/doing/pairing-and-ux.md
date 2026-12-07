@@ -59,6 +59,22 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
 - Batch 2: tap to open, folder size and Sync finished; network resume alone; offers from Settings, requests to connect and Introducer.
 - Batch 3: Settings order, status and folder password; sort and tab, time remaining and On device groups; long texts and wording.
 
+## Design
+- Start navigation uses cached engine status to restore the awaited device when there is no
+  folder. ConnectFolderViewModel takes identity, connection and offers from SyncEngine status
+  and filters by the awaited ID. The wait screen owns a saveable ten-minute screen-on deadline.
+  Start-stack and view-model tests cover reopening after process death and offers from other
+  devices. The pairing-waiting scene and Compose test exercise the instructions.
+- AppContainer picks Android's device name with a model fallback. RestSyncEngine passes it at
+  session start, and the bridge sets the default name before Syncthing sends its first Hello.
+  SyncEngine status exposes the configured name, with a matching demo identity. A JVM test
+  checks name choice and a host peer checks the advertised name. Restart preserves custom names.
+- RestSyncEngine reports per-folder index receipt and connection timing through SyncEngine
+  status. A session restart resets connection timing and retains index receipt in the app
+  process. FilesViewModel distinguishes an empty folder from a slow first index and changes
+  the empty state after 30 seconds with a connected folder peer. Demo status can supply the
+  same inputs. Virtual-time view-model tests cover unrelated peers, index receipt and timeout.
+
 ## Done
 - Decided for this task: a single plain offer during first-run pairing is accepted automatically; a tap on a file asks first on a metered network; a Sync paused by the network resumes by itself; Introducer is offered with a prompt that explains it; Untrusted device sits under Advanced; folder rows show the full size; "Sync finished" stays while the app is in the background; the first screen says "Needs Syncthing on your computer".
 - `docs/design/flows.md` already specifies the scanner (flow 1), the folder list (flow 3) and removing devices and folders (flow 9). In the app, Scan fills in a demo ID, the start screen is the first folder, and removal exists only in the design.
@@ -69,4 +85,4 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
 - Parameters: the wait screen stays on for up to 10 minutes; automatic accept waits until the offers are unchanged for 1 second; a folder whose list is still empty 30 seconds after connecting shows as empty; Cancel on a tapped download clears the file's selection; a request to connect has Ignore; the Introducer offer is a banner on Files.
 
 ## Next
-Start with the first pull request of batch 1: the wait screen, the device name and the first Files states. Design the folder list, the device and folder sheets and the Introducer banner in the style of `docs/design/ui.md` before building them.
+Implement the wait screen and its tests, then the device name and first Files states.
