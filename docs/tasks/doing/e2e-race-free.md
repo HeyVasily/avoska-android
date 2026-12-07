@@ -16,6 +16,7 @@ touches:
   - dev/check.sh
   - .github/workflows/ci.yml
   - .github/workflows/emulator.yml
+  - .github/workflows/e2e-device.yml
   - app/src/debug/
   - app/src/main/java/app/avoska/engine/RestSyncEngine.kt
   - app/src/main/java/app/avoska/transfer/SyncJobService.kt
@@ -46,7 +47,7 @@ The emulator end-to-end test is race-free by construction: it waits on exact app
 - [x] Complete the remaining device reads through `device_sh`: staged parts, file inventories, and the phone REST command.
 - [x] Gates: pause the phone on the peer around every step that must happen while a transfer is in flight. Each scenario has one outcome. The test passes with the peer throttle removed.
 - [x] Port the device part of the script to Python (standard library only), with unit tests against a fake adb. Bash stays as the launcher.
-- [ ] Scope:
+- [x] Scope:
   - keep only physical contracts in the end-to-end test;
   - drop checks that other regularly run tests cover (size strings, Discovery and relays Off, rename details);
   - run VLC, the newest from F-Droid, as its own job.
@@ -100,8 +101,10 @@ The emulator end-to-end test is race-free by construction: it waits on exact app
   the phone before each action, and transfers at full speed between gates.
 - Python runs the device scenario with completed reads, shared monotonic
   waits and guarded diagnostic logs. The launcher retains host preparation.
+- Emulator CI has Syncthing and VLC playback jobs. Formatting, network
+  settings and rename details have coverage in their dedicated checks.
 
 ## Next
 
-Verify the peer gates and Python runner on Emulator CI, then cut duplicated
-checks and run VLC in its own job.
+Verify the gate, Python runner and scope commits in Emulator CI, then add
+stress lanes and run the ten-job acceptance check.

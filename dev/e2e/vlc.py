@@ -164,13 +164,6 @@ ls -l && echo AVOSKA-LISTED || echo "AVOSKA-DENIED $PWD"
         self.log(f"VLC: font cache {self.font_cache}")
         device.shell("am", "force-stop", VLC)
 
-        ui.tap("Settings")
-        self.wait(20, "Settings screen", ui.has, "Offline mode")
-        restart = self.scenario.second_mark()
-        ui.tap_switch("Offline mode")
-        self.wait(20, "Offline mode is off", negate(ui.checked), "Offline mode")
-        ui.key("BACK")
-        self.wait(90, "a new connection after offline mode", self.scenario.peer_connected, restart)
         self.wait(30, "Clips folder", ui.has, "Clips")
         ui.tap("Clips")
         self.wait(20, "Clips folder content", ui.has, CLIP)

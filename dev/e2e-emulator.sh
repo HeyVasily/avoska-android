@@ -3,7 +3,7 @@
 # pairs with a computer-side peer (Syncthing from the same pin, run on this host), accepts the
 # peer's folder through the app's UI and lists the peer's files, and nothing is downloaded.
 # It also verifies Sync, background completion, Stop and resume, a network pause and deselect,
-# and, with E2E_VLC_APK, opening and seeking a video in VLC. See docs/verification.md.
+# or, with E2E_VLC_APK, opening and seeking a video in VLC. See docs/verification.md.
 #
 # Usage: bash dev/e2e-emulator.sh [--screenshots]
 #   --screenshots  also saves docs/design/screenshots/real-*.png (light and dark)
@@ -12,7 +12,7 @@
 #   E2E_CONNECTED=1 uses a connected x86_64 emulator (select with ANDROID_SERIAL).
 #   E2E_HOST_IP overrides the address the emulator dials (default: 10.0.2.2 when connected,
 #   otherwise this host's source address for its default route).
-#   E2E_VLC_APK=path/to/vlc.apk adds the VLC stage (dev/fetch-vlc.sh downloads the APK).
+#   E2E_VLC_APK=path/to/vlc.apk runs the VLC scenario (dev/fetch-vlc.sh downloads the APK).
 #   E2E_TIMEOUT_SCALE (default 1) multiplies every wait's timeout.
 # Results: .build/e2e/result.txt; waits and their headroom in .build/e2e/waits.jsonl and
 # waits-summary.txt; logs and raw screenshots in .build/e2e/.
@@ -24,7 +24,7 @@ FOLDER_ID=e2e-media
 FOLDER_LABEL="Test media"
 WAITS="$OUT/waits.jsonl"
 
-# Files on the peer: name and size in bytes. Sizes are decimal so the app shows round values.
+# Files on the peer: name and size in bytes.
 PEER_FILES=(
   "Big video.mkv:67108864"
   "Big resume.mkv:67108864"

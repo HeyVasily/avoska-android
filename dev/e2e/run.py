@@ -394,34 +394,20 @@ class Scenario:
         self.wait(90, "WorkManager replaces edited Notes.pdf without Sync", self.matches_peer_file, "Notes.pdf")
         self.wait(25, "the automatic update has ended", ui.has, "Sync")
         self.check("a selected file is updated by WorkManager without pressing Sync")
-        before = self.cursor()
-        (self.peer_dir / "Notes.pdf").rename(self.peer_dir / "Updated notes.pdf")
-        self.peer_command("POST", f"/rest/db/scan?folder={FOLDER}")
-        self.wait(45, "renamed file is moved locally", self.matches_peer_file, "Updated notes.pdf")
-        self.wait(10, "the old published path is gone", negate(device.library_has), "Notes.pdf")
-        self.wait_probe(20, "the folder read moves the copy and leaves nothing to fetch",
-                        lambda d: d["reconcile"]["moves"] > before["reconcile"]["moves"]
-                        and d["reconcile"]["auto"].get(FOLDER) == 0
-                        and d["downloads"]["published"] == before["downloads"]["published"]
-                        and d["transfer"]["phase"] == "IDLE")
-        self.wait(10, "the selection follows the rename", device.device_json_holds, "files/selection.json",
-                  lambda d: d["folders"][FOLDER].get("Updated notes.pdf", False))
-        self.check("rename moves the file without fetching and preserves selection")
-
-        (self.peer_dir / "Updated notes.pdf").rename(self.peer_dir.parent / "deleted-notes.pdf")
+        (self.peer_dir / "Notes.pdf").rename(self.peer_dir.parent / "deleted-notes.pdf")
         self.peer_command("POST", f"/rest/db/scan?folder={FOLDER}")
         self.wait(45, "phone receives an explicit tombstone", device.phone_holds,
-                  f"/rest/db/file?folder={FOLDER}&file=Updated%20notes.pdf", lambda d: d["global"].get("deleted", False))
-        self.wait(45, "tombstoned file disappears from the list", negate(ui.has), "Updated notes.pdf")
-        self.wait(10, "the tombstoned copy stays while the session runs", device.library_has, "Updated notes.pdf")
+                  f"/rest/db/file?folder={FOLDER}&file=Notes.pdf", lambda d: d["global"].get("deleted", False))
+        self.wait(45, "tombstoned file disappears from the list", negate(ui.has), "Notes.pdf")
+        self.wait(10, "the tombstoned copy stays while the session runs", device.library_has, "Notes.pdf")
         stops = self.cursor()["engine"]["stops"]
         ui.go_home()
         self.wait_probe(30, "the browsing session stops after the deletion", lambda d: d["engine"]["stops"] > stops)
-        self.wait(10, "the tombstoned copy is cleaned up", negate(device.library_has), "Updated notes.pdf")
+        self.wait(10, "the tombstoned copy is cleaned up", negate(device.library_has), "Notes.pdf")
         self.check("a tombstoned copy is cleaned up when browsing ends")
         restart = self.second_mark()
         ui.open_app()
-        self.wait(45, "peer has a new connection after rename and delete", self.peer_connected, restart)
+        self.wait(45, "peer has a new connection after the delete", self.peer_connected, restart)
 
     def deselect_cases(self):
         ui, device = self.ui, self.device
@@ -438,8 +424,7 @@ class Scenario:
         self.wait_probe(20, "the app reports the end of the Series job", lambda d: d["job"]["ends"] > ends)
         self.expect("deselecting during Sync ended the job with a failure",
                     lambda d: not d["job"]["result"].startswith("Failed"))
-        self.wait(20, "the Sync bar shows the free space", ui.query,
-                  lambda: any(re.fullmatch(r"[0-9.,]+ [KMGT]?B free on device", text) for text in ui.texts))
+        self.wait(20, "the Sync bar returns to idle", ui.has, "Sync")
         self.wait(20, "the part of the deselected folder is gone", negate(device.has_part))
         for name in ("Episode 01.mkv", "Episode 02.mkv"):
             self.wait(10, f"no copy of {name} remains", negate(device.library_has), name)
@@ -484,15 +469,11 @@ class Scenario:
 
         def listed():
             (self.out / "files-texts.txt").write_text("\n".join(self.ui.texts) + "\n")
-            return names <= set(self.ui.texts) and all(
-                any(text.startswith(size) for text in self.ui.texts) for size in ("67.1 MB", "200 KB", "1 KB", "10 B")
-            )
+            return names <= set(self.ui.texts)
         return self.ui.query(listed)
 
     def series_listed(self):
-        return self.ui.query(lambda: {"Episode 01.mkv", "Episode 02.mkv"} <= set(self.ui.texts) and all(
-            any(text.startswith(size) for text in self.ui.texts) for size in ("16 MB", "32 MB")
-        ))
+        return self.ui.query(lambda: {"Episode 01.mkv", "Episode 02.mkv"} <= set(self.ui.texts))
 
     def verify_engine_mapping(self):
         pid = self.device.snapshot["pid"]
@@ -511,7 +492,7 @@ class Scenario:
                 return
         raise Failure(f"libgojni.so (base.apk bytes {start}:{end}) is not mapped in the app process")
 
-    def pair(self):
+    def pair(self, playback):
         ui, device = self.ui, self.device
         ui.open_app()
         self.wait_probe(60, "Syncthing started in the app", lambda d: d["engine"]["running"] and d["engine"]["deviceId"])
@@ -543,14 +524,17 @@ class Scenario:
         if os.environ["SCREENSHOTS"] == "1":
             self.screenshot("folder-offer")
         ui.tap("Accept")
+        if playback:
+            self.wait(60, "Files screen lists the Clips folder", ui.has, "Clips")
+            return
         self.wait(60, "Files screen lists the peer's files", ui.has, "Big video.mkv")
-        self.wait(20, "Files screen lists peer names and expected sizes", self.file_names)
-        self.check("Files screen shows the peer names and sizes, including special characters")
+        self.wait(20, "Files screen lists peer names", self.file_names)
+        self.check("Files screen shows the peer names, including special characters")
         if os.environ["SCREENSHOTS"] == "1":
             self.screenshot("files")
         ui.tap("Series")
-        self.wait(20, "Series folder lists both episodes with their sizes", self.series_listed)
-        self.check("subdirectory Series lists both episodes and their sizes")
+        self.wait(20, "Series folder lists both episodes", self.series_listed)
+        self.check("subdirectory Series lists both episodes")
         ui.key("BACK")
         self.wait(20, "Files screen after Back", ui.has, "Notes.pdf")
 
@@ -585,29 +569,6 @@ class Scenario:
         self.wait(30, "the peer sees the phone at 100%", peer_sees_complete)
         self.check("peer sees the phone at 100% with nothing needed")
 
-    def network_servers_off(self):
-        ui = self.ui
-        self.wait(20, "Files screen", ui.has, "Settings")
-        ui.tap("Settings")
-        self.wait(20, "Settings screen", ui.has, "Discovery and relays")
-        ui.tap("Discovery and relays")
-        self.wait(20, "Discovery and relays screen", ui.has, "Public servers")
-        ui.tap("Off")
-        starts = self.cursor()["engine"]["starts"]
-        restart = self.second_mark()
-        ui.tap("Save")
-        self.wait_probe(30, "Syncthing restarted with the new servers",
-                        lambda d: d["engine"]["starts"] > starts and d["engine"]["running"])
-        self.wait(30, "global discovery, relays and STUN off", self.device.phone_holds, "/rest/config/options",
-                  lambda d: not d["globalAnnounceEnabled"] and not d["relaysEnabled"] and d["stunServers"] in ([], [""]))
-        self.wait(60, "a new connection at the static address", self.peer_connected, restart)
-        self.cursor()
-        self.expect("Syncthing restarted once for one change", lambda d: d["engine"]["starts"] == starts + 1)
-        ui.key("BACK")
-        self.wait(20, "Settings shows Off", ui.has, "Discovery and relays")
-        ui.key("BACK")
-        self.check("Discovery and relays Off: one restart, discovery, relays and STUN off, the peer reconnects")
-
     def verify_idle_sessions(self):
         ui, device = self.ui, self.device
 
@@ -628,7 +589,6 @@ class Scenario:
         self.wait_probe(30, "Syncthing started again", lambda d: d["engine"]["starts"] > starts and d["engine"]["running"])
         self.wait(60, "a new connection after the return", self.peer_connected, restart)
         self.check("app visible again: Syncthing restarted and reconnected")
-        self.network_servers_off()
 
         self.wait(20, "Files screen", ui.has, "Settings")
         ui.tap("Settings")
@@ -672,18 +632,19 @@ class Scenario:
         device.shell(*demo, "clock", "-e", "hhmm", "1200")
         device.shell(*demo, "notifications", "-e", "visible", "false")
         self.start_log_record()
-        self.pair()
-        self.verify_selective_sync()
-        self.transfer_cases()
-        self.deselect_cases()
-        self.sizes_case()
-        self.verify_idle_sessions()
-        self.verify_crash_buffer()
-        self.check("no crash in the crash buffer")
-        if apk := os.environ.get("E2E_VLC_APK"):
+        apk = os.environ.get("E2E_VLC_APK")
+        self.pair(playback=bool(apk))
+        if apk:
             from dev.e2e.vlc import Playback
             Playback(self).run(apk)
-            self.verify_crash_buffer()
+        else:
+            self.verify_selective_sync()
+            self.transfer_cases()
+            self.deselect_cases()
+            self.sizes_case()
+            self.verify_idle_sessions()
+        self.verify_crash_buffer()
+        self.check("no crash in the crash buffer")
         device.shell(*demo, "exit")
         self.log("E2E PASSED")
 
