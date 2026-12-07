@@ -119,7 +119,7 @@ The jobs use the API 36 images and toolchain of the instrumented jobs and verify
 
 ### Emulator memory diagnostics
 
-Each instrumented, end-to-end and Resilience attempt collects guest `/proc/meminfo` about twice a second while its workload runs. It records app and system `dumpsys meminfo` before the harness and when the emulator boot log shows the app installation, the first Syncthing start or either of the first two download publications. The snapshots are diagnostic and depend on the markers reaching the log. Collection errors produce warnings and the harness determines the test result.
+Each instrumented, end-to-end and Resilience attempt collects guest `/proc/meminfo` about twice a second while its workload runs. It records app and system `dumpsys meminfo` before the harness and when a once-per-second `pm path app.avoska` probe first finds the installed app. The installation snapshot can follow the app's first launch. The first Syncthing start and the first two download publications trigger snapshots when those markers reach the emulator log. Collection errors produce warnings and the harness determines the test result.
 
 The workflow extracts low-memory kills from each attempt's boot log. The `instrumented-memory-*` artifact and the end-to-end and Resilience result artifacts keep the per-attempt memory diagnostics on successful and failed runs.
 

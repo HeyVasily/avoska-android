@@ -173,6 +173,7 @@ jobs:
         with:
           name: instrumented-memory-api${{ matrix.api }}-pages${{ matrix.page-size }}-${{ github.run_attempt }}
           path: .build/emulator-memory/
+          include-hidden-files: true
           retention-days: 7
           if-no-files-found: ignore
       - name: Keep the open source software screenshots
@@ -194,6 +195,7 @@ jobs:
             .build/instrumented/
             .build/bundle-smoke/
             .build/emulator-boot/
+          include-hidden-files: true
           retention-days: 7
           if-no-files-found: ignore
 

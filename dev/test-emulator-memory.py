@@ -21,6 +21,11 @@ import sys
 if sys.argv[2].startswith("while "):
     Path(os.environ["SAMPLER_PID"]).write_text(str(os.getpid()))
     signal.pause()
+if sys.argv[2:] == ["pm", "path", "app.avoska"]:
+    if os.environ["FAKE_INSTALL"] == "1" and Path(os.environ["WORKLOAD_CALLS"]).exists():
+        print("package:/data/app/app.avoska/base.apk")
+        sys.exit(0)
+    sys.exit(1)
 print("MemAvailable: 600000 kB")
 """
 WORKLOAD = """
@@ -55,7 +60,7 @@ class EmulatorMemoryTest(unittest.TestCase):
         adb.write_text(FAKE_ADB)
         adb.chmod(0o700)
 
-    def run_workload(self, result):
+    def run_workload(self, result, install=False):
         run = subprocess.run(
             [sys.executable, "-I", SCRIPT, self.capture, self.out, sys.executable, "-c",
              WORKLOAD, self.calls, self.sampler, str(result)],
@@ -63,6 +68,8 @@ class EmulatorMemoryTest(unittest.TestCase):
                 **os.environ,
                 "PATH": f"{self.root}:{os.environ['PATH']}",
                 "SAMPLER_PID": str(self.sampler),
+                "WORKLOAD_CALLS": str(self.calls),
+                "FAKE_INSTALL": "1" if install else "0",
             },
             capture_output=True, text=True, timeout=10,
         )
@@ -75,6 +82,15 @@ class EmulatorMemoryTest(unittest.TestCase):
         self.assertIn("::warning::Emulator memory diagnostics: open boot log", result.stderr)
         self.assertTrue((self.out / "before-test.txt").is_file())
 
+    def test_installed_snapshot_uses_package_manager_without_a_boot_log(self):
+        result = self.run_workload(0, install=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(
+            (self.out / "installed.txt").read_text().startswith(
+                "pm path app.avoska: package:/data/app/app.avoska/base.apk\n"
+            )
+        )
+
     def test_snapshot_write_failure_preserves_workload_failure(self):
         self.capture.touch()
         (self.out / "before-test.txt").mkdir(parents=True)
@@ -86,21 +102,21 @@ class EmulatorMemoryTest(unittest.TestCase):
         observe = runpy.run_path(str(SCRIPT))["observe"]
         workload = Mock()
         workload.poll.return_value = None
-        chunks = [b"PackageManager: installation completed for package:app.avoska.\n"]
+        chunks = [b"AvoskaEngine: Syncthing started: device\n"]
         events = Mock()
         events.read.side_effect = lambda: chunks.pop(0)
         recorded = []
 
         def snapshot(out, phase, marker):
             recorded.append((phase, marker))
-            if phase == "installed":
+            if phase == "syncthing-start":
                 # The harness writes this while the preceding snapshot is still running.
-                chunks.append(b"AvoskaEngine: Syncthing started: device\n")
+                chunks.append(b"AvoskaEngine: Download published, fixture\n")
                 workload.poll.return_value = 0
 
-        with patch.dict(observe.__globals__, {"snapshot": snapshot}), patch("time.sleep"):
+        with patch.dict(observe.__globals__, {"snapshot": snapshot, "installed_package": Mock(return_value=None)}), patch("time.sleep"):
             observe(events, self.out, workload)
-        self.assertEqual([phase for phase, _ in recorded], ["installed", "syncthing-start"])
+        self.assertEqual([phase for phase, _ in recorded], ["syncthing-start", "download-1"])
 
     def test_records_split_across_reads_are_joined(self):
         observe = runpy.run_path(str(SCRIPT))["observe"]
@@ -112,7 +128,7 @@ class EmulatorMemoryTest(unittest.TestCase):
         workload = Mock()
         workload.poll.side_effect = [None, 0]
         snapshot = Mock()
-        with patch.dict(observe.__globals__, {"snapshot": snapshot}), patch("time.sleep"):
+        with patch.dict(observe.__globals__, {"snapshot": snapshot, "installed_package": Mock(return_value=None)}), patch("time.sleep"):
             observe(events, self.out, workload)
         snapshot.assert_called_once_with(self.out, "syncthing-start", "AvoskaEngine: Syncthing started: device")
 

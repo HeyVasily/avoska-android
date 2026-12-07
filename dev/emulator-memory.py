@@ -11,7 +11,6 @@ from pathlib import Path
 
 GUEST_MEMORY = "date '+%m-%d %H:%M:%S.%N'; cat /proc/meminfo"
 PHASES = {
-    "installed": b"PackageManager: installation completed for package:app.avoska.",
     "syncthing-start": b"AvoskaEngine: Syncthing started:",
     "download-1": b"AvoskaEngine: Download published,",
     "download-2": b"AvoskaEngine: Download published,",
@@ -47,13 +46,35 @@ def snapshot(out, phase, marker=""):
                 )
 
 
+def installed_package():
+    with best_effort("query pm path app.avoska"):
+        result = subprocess.run(
+            ["adb", "shell", "pm", "path", "app.avoska"],
+            capture_output=True, text=True, timeout=2,
+        )
+        # Package Manager returns 1 with no output until the package is present.
+        if result.returncode == 1 and not (result.stdout or result.stderr):
+            return None
+        result.check_returncode()
+        return next((line for line in result.stdout.splitlines() if line.startswith("package:")), None)
+
+
 def observe(events, out, workload):
-    remaining = PHASES.copy()
+    remaining = PHASES.copy() if events is not None else {}
     pending = b""
-    while remaining:
+    next_probe = 0.0
+    while remaining or next_probe is not None:
         exited = workload.poll() is not None
+        if next_probe is not None and (exited or time.monotonic() >= next_probe):
+            package_path = installed_package()
+            if package_path:
+                snapshot(out, "installed", f"pm path app.avoska: {package_path}")
+                next_probe = None
+            else:
+                next_probe = time.monotonic() + 1
         # A log write may end mid-line. Copy only complete records into snapshots.
-        *lines, pending = (pending + events.read()).split(b"\n")
+        chunk = events.read() if remaining else b""
+        *lines, pending = (pending + chunk).split(b"\n")
         for line in lines:
             for phase, marker in remaining.items():
                 if marker in line:
@@ -100,9 +121,8 @@ def run(capture, out, command):
                 cleanup.callback(stop_sampler, sampler)
         snapshot(out, "before-test")
         with subprocess.Popen(command) as workload:
-            if events is not None:
-                with best_effort("read boot log"):
-                    observe(events, out, workload)
+            with best_effort("read boot log"):
+                observe(events, out, workload)
             status = workload.wait()
     return status if status >= 0 else 128 - status
 
