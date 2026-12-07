@@ -66,6 +66,9 @@ internal sealed interface TransferResult {
     data object Busy : TransferResult
 }
 
+/** Files still to fetch, with completeness from the configured folders read for this plan. */
+internal data class TransferPlan(val files: List<TransferFile>, val complete: Boolean)
+
 internal interface TransferBackend {
     fun gate(request: TransferRequest): TransferPause?
     fun freeBytes(): Long
@@ -79,7 +82,7 @@ internal interface TransferBackend {
     /** Acquire a hold that [release] balances even if waiting for startup is cancelled. */
     suspend fun acquire()
     suspend fun release()
-    suspend fun plan(request: TransferRequest): List<TransferFile>
+    suspend fun plan(request: TransferRequest): TransferPlan
     suspend fun stagedBytes(folderId: String): Long
     suspend fun start(folderId: String, names: List<String>): String
     suspend fun progress(id: String): TransferProgress
@@ -126,7 +129,7 @@ internal class Transfers(
         var priorities = request.refs.distinct()
         var holdTaken = false
         var batch: Batch? = null
-        var pendingAfterDeselect: List<FileRef>? = null
+        var closed = false
         var filesDone = 0
         var bytesDone = 0L
         var lastFlush: Long? = null
@@ -152,6 +155,7 @@ internal class Transfers(
         val pending = scheduled
         if (backend.gate(request) != null || (pending != null && pending.kind != SyncKind.UPDATE)) return null
         val active = running
+        if (active?.closed == true) return null
         var replaceSync = false
         if (active != null && active.request.kind != SyncKind.UPDATE) {
             if (active.request.kind != SyncKind.SYNC || request.kind != SyncKind.SINGLE_DOWNLOAD) return null
@@ -443,26 +447,24 @@ internal class Transfers(
         var startFailures = 0
         while (true) {
             interruption(run)?.let { return it }
-            if (!backend.connected()) {
-                if (run.pendingAfterDeselect?.none(backend::isKept) == true) {
-                    backend.finish(run.request)
-                    return TransferResult.Finished(run.filesDone)
-                }
-                waitForChange(run)
-                continue
-            }
-            run.pendingAfterDeselect = null
+            val connected = backend.connected()
             val priorities = synchronized(lock) { run.priorities }
+            val read = backend.plan(run.request)
             // A Download now plans its refs whether selected or not; deselected files are dropped here.
-            val plan = backend.plan(run.request).filter { backend.isKept(it.ref) }.sortedBy { file ->
+            val plan = read.files.filter { backend.isKept(it.ref) }.sortedBy { file ->
                 priorities.indexOfFirst { inside(file.ref, it) }.takeIf { it >= 0 } ?: priorities.size
             }
             interruption(run)?.let { return it }
-            if (plan.isEmpty()) {
+            if (plan.isEmpty() && (connected || read.complete)) {
+                if (!close(run)) continue
                 backend.finish(run.request)
                 return TransferResult.Finished(run.filesDone)
             }
             publish(run, plan)
+            if (!connected) {
+                awaitDevice(run)?.let { return it }
+                continue
+            }
             val bytesRequired = plan.groupBy { it.ref.folderId }.entries.sumOf { (folder, files) ->
                 (files.sumOf { it.size } - backend.stagedBytes(folder)).coerceAtLeast(0)
             }
@@ -500,14 +502,8 @@ internal class Transfers(
         while (true) {
             interruption(run)?.let { return it }
             if (needsReplan(run, priorities, batch.files)) {
-                val deselected = batch.files.any { !backend.isKept(it.ref) }
                 cancelBatch(run)
                 backend.discardUnkept(batch.folder)
-                if (deselected) {
-                    // The discarded batch can leave enough information to finish while disconnected.
-                    run.pendingAfterDeselect = plan.map { it.ref }
-                        .filterNot { it.folderId == batch.folder && it.path in batch.recorded }
-                }
                 return null
             }
 
@@ -594,8 +590,20 @@ internal class Transfers(
 
     private fun instruction(run: Run): TransferResult? = synchronized(lock) { run.instruction }
 
-    private suspend fun waitForChange(run: Run) {
-        withTimeoutOrNull(POLL_MILLIS) { run.wake.receive() }
+    private suspend fun waitForChange(run: Run): Boolean =
+        withTimeoutOrNull(POLL_MILLIS) { run.wake.receive() } != null
+
+    private suspend fun awaitDevice(run: Run): TransferResult? {
+        while (true) {
+            interruption(run)?.let { return it }
+            if (backend.connected() || waitForChange(run)) return null
+        }
+    }
+
+    private fun close(run: Run): Boolean = synchronized(lock) {
+        if (run.wake.tryReceive().isSuccess) return false
+        run.closed = true
+        true
     }
 
     private fun publish(

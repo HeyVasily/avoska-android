@@ -499,8 +499,8 @@ internal class RestSyncEngine(
         }
     }
 
-    /** Reads devices, connections and offers, then the file lists of [changed] folders (null: all). */
-    private suspend fun refresh(rest: RestApi, changed: Set<String>?) = withContext(Dispatchers.IO) {
+    /** Reads devices, connections and offers, then the requested folders. Reports whether all reads succeeded. */
+    private suspend fun refresh(rest: RestApi, changed: Set<String>?): Boolean = withContext(Dispatchers.IO) {
         try {
             val config = parseConfig(rest.get("rest", "config"))
             val connected = parseConnectedDevices(rest.get("rest", "system", "connections"))
@@ -510,18 +510,21 @@ internal class RestSyncEngine(
             // Re-read under the lock: a command may have changed the folders since the read above.
             configLock.withLock { resumeInterruptedAccepts(rest, parseConfig(rest.get("rest", "config"))) }
             val known = config.folders.associateBy { it.id }
-            catalogueLock.withLock {
-                val updates = known.values.filter { changed == null || it.id in changed || it.id !in folders.value }
-                    .mapNotNull { f -> readFolder(rest, f)?.let { f.id to it } }
+            val complete = catalogueLock.withLock {
+                val requested = known.values.filter { changed == null || it.id in changed || it.id !in folders.value }
+                val updates = requested.mapNotNull { f -> readFolder(rest, f)?.let { f.id to it } }
                 folders.update { current -> current.filterKeys { it in known } + updates }
+                updates.size == requested.size
             }
             ready.value = true
             offerUpdates()
+            complete
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             // IO, or a response the parsers did not expect: never crash the app over a refresh.
             Log.w(TAG, "refresh: $e")
+            false
         }
     }
 
@@ -642,10 +645,10 @@ internal class RestSyncEngine(
             }.first { it }
         }
 
-        override suspend fun plan(request: TransferRequest): List<TransferFile> = withContext(Dispatchers.IO) {
+        override suspend fun plan(request: TransferRequest): TransferPlan = withContext(Dispatchers.IO) {
             val rest = checkNotNull(api.value) { "Syncthing stopped" }
-            refresh(rest, null)
-            plannedFiles(request, folders.value)
+            val complete = refresh(rest, null)
+            TransferPlan(plannedFiles(request, folders.value), complete)
         }
 
         override suspend fun stagedBytes(folderId: String): Long = withContext(Dispatchers.IO) {
