@@ -5,10 +5,16 @@ import app.avoska.engine.EngineTrace
 import app.avoska.engine.TransferResult
 import app.avoska.engine.TransferState
 import app.avoska.transfer.TRANSFER_LOG_TAG
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.security.SecureRandom
 
 /**
@@ -54,6 +60,7 @@ internal class EngineProbe(
     private var lastName: String? = null
     private var lastReused = 0
     private var lastFetched = 0
+    private var requestHistory: RequestHistory? = null
 
     private var reads = 0
     private var moves = 0
@@ -96,7 +103,6 @@ internal class EngineProbe(
         this.auto[folderId] = auto
     }
 
-    /** Each publication also goes to the log, where the resilience suite reads it across processes. */
     override fun published(name: String, reused: Int, fetched: Int) {
         record {
             published++
@@ -107,12 +113,36 @@ internal class EngineProbe(
         log("$PUBLISHED_LINE $name")
     }
 
+    override fun requested(names: List<String>) {
+        var failure: IOException? = null
+        record {
+            val history = checkNotNull(requestHistory) { "debug download request journal is unavailable" }
+            try {
+                names.forEach(history::record)
+            } catch (e: IOException) {
+                requestHistory = null
+                failure = e
+            }
+        }
+        failure?.let { throw it }
+    }
+
     override fun removedAfterDeselect(name: String) = record { removed++ }
     override fun jobStarted() = record { jobStarts++ }
     override fun jobStopped(reason: Int) = record { jobStops++; jobStopReason = reason }
     override fun jobEnded(result: TransferResult) = record { jobEnds++; jobResult = result.toString() }
 
     fun snapshot(): JsonObject = synchronized(lock) { snapshotLocked() }
+
+    fun openRequestHistory(file: File) = synchronized(lock) {
+        requestHistory = try {
+            RequestHistory(file)
+        } catch (_: IOException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
 
     /**
      * The first snapshot whose `seq` is above [after], or that comes from another [boot] than
@@ -165,11 +195,50 @@ internal class EngineProbe(
             put("last", lastName)
             put("reused", lastReused)
             put("fetched", lastFetched)
+            requestHistory?.let { history ->
+                putJsonObject("history") {
+                    put("id", history.id)
+                    putJsonArray("names") { history.names.forEach { add(JsonPrimitive(it)) } }
+                }
+            }
         }
         putJsonObject("reconcile") {
             put("reads", reads)
             put("moves", moves)
             putJsonObject("auto") { auto.forEach { (folder, n) -> put(folder, n) } }
+        }
+    }
+
+    /** A synced append per new name. A partial record or replaced journal invalidates coverage. */
+    private class RequestHistory(private val file: File) {
+        val id: String
+        val names = linkedSetOf<String>()
+
+        init {
+            if (!file.exists()) append(newBoot())
+            val text = file.readText()
+            require(text.endsWith('\n'))
+            val lines = text.dropLast(1).split('\n')
+            id = lines.first()
+            require(id.matches(Regex("[0-9a-f]{16}")))
+            for (line in lines.drop(1)) {
+                val value = Json.parseToJsonElement(line)
+                require(value is JsonPrimitive && value.isString)
+                names.add(value.content)
+            }
+        }
+
+        fun record(name: String) {
+            if (name in names) return
+            append(JsonPrimitive(name).toString())
+            names.add(name)
+        }
+
+        private fun append(line: String) {
+            FileOutputStream(file, true).use { out ->
+                out.write((line + "\n").toByteArray())
+                out.fd.sync()
+            }
         }
     }
 

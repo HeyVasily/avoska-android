@@ -2,7 +2,7 @@
 title: Publish the first release
 priority: P0
 assignee: together
-depends_on: [e2e-race-free, resilience-tests, pairing-and-ux]
+depends_on: [e2e-race-free, pairing-and-ux]
 touches:
   - .github/workflows/
   - app/build.gradle.kts

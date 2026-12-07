@@ -1,16 +1,20 @@
 """The peer's REST calls end within one wall-clock deadline, also when the answer keeps streaming."""
 
+import json
 import os
 import socket
 import sys
 import threading
+import tempfile
 import time
 import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import peer  # noqa: E402
+import waits  # noqa: E402
 
 
 class Server:
@@ -108,6 +112,41 @@ class HttpRequestTest(unittest.TestCase):
             self.assertIsNone(p.rest("GET", "/rest/x", timeout=10))
         finally:
             server.close()
+
+    def test_ping_retries_transport_and_truncated_body_as_unknown(self):
+        fragment = "private-response-fragment"
+        server = Server([f"HTTP/1.1 200 OK\r\nContent-Length: 42\r\n\r\n{fragment}".encode()], 0.01)
+        self.addCleanup(server.close)
+        p = peer.Peer("unused", "/nonexistent", "127.0.0.1", "127.0.0.1", "/nonexistent/log")
+        p.gui = server.address
+        p.process = mock.Mock(**{"poll.return_value": None})
+        request = peer.http_request
+        attempts = iter([mock.Mock(side_effect=TimeoutError), request,
+                         mock.Mock(return_value=(200, b"{}")),
+                         mock.Mock(return_value=(200, b'{"ping":"pong"}'))])
+        with tempfile.TemporaryDirectory() as directory:
+            w = waits.Waits(os.path.join(directory, "waits.jsonl"), scale=1)
+            with (mock.patch.object(peer, "http_request", side_effect=lambda *args: next(attempts)(*args)),
+                  mock.patch.object(waits.time, "sleep")):
+                self.assertEqual("true", w.wait(10, "peer responds", p.up))
+            with open(w.log_path, encoding="utf-8") as f:
+                record = json.load(f)
+            self.assertEqual((4, 3), (record["polls"], record["unknown"]))
+            first, second, third = [poll["failures"][0]["reason"] for poll in record["unknown_observations"]]
+            self.assertIn("timed out", first)
+            self.assertEqual("malformed HTTP response (IncompleteRead)", second)
+            self.assertEqual("expected pong in the peer ping response", third)
+            self.assertNotIn(fragment, waits.summary(w.log_path))
+
+    def test_refused_connection_is_observed_only_during_live_peer_startup(self):
+        p = peer.Peer("unused", "/nonexistent", "127.0.0.1", "127.0.0.1", "/nonexistent/log")
+        p.process = mock.Mock(**{"poll.return_value": None})
+        with mock.patch.object(peer, "http_request", side_effect=ConnectionRefusedError):
+            self.assertEqual((False, "peer is not listening yet"), p.up())
+            self.assertIsNone(p.status("folder"))
+            p.process.poll.side_effect = [None, 42]
+            with self.assertRaisesRegex(peer.PeerExited, "exited during startup with code 42"):
+                p.up()
 
 
 if __name__ == "__main__":

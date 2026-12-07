@@ -8,6 +8,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.io.File
 import java.io.FileNotFoundException
 import kotlin.concurrent.thread
 
@@ -24,7 +25,11 @@ import kotlin.concurrent.thread
  * The answer is written to a pipe from its own thread, so a waiting reader holds no binder thread.
  */
 class EngineProbeProvider : ContentProvider() {
-    override fun onCreate() = true
+    override fun onCreate(): Boolean {
+        val files = checkNotNull(context).noBackupFilesDir
+        EngineProbe.process.openRequestHistory(File(files, "engine-probe-download-requests.jsonl"))
+        return true
+    }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         if (mode != "r") throw FileNotFoundException("read-only: $uri")
