@@ -26,8 +26,11 @@ import kotlin.coroutines.resumeWithException
  * per-start API key sent here is the only way in.
  * Calls block, except [events]; run them on an IO thread.
  */
-class RestApi(private val session: SyncthingSession, client: OkHttpClient = sharedClient) {
-    private val client = client.newBuilder().readTimeout(EVENT_TIMEOUT_SECONDS + 30, TimeUnit.SECONDS).build()
+class RestApi(private val session: SyncthingSession, private val client: OkHttpClient = sharedClient) {
+    private val eventClient = client.newBuilder()
+        .callTimeout(EVENT_TIMEOUT_SECONDS + 30, TimeUnit.SECONDS)
+        .readTimeout(EVENT_TIMEOUT_SECONDS + 30, TimeUnit.SECONDS)
+        .build()
 
     fun get(vararg segments: String, query: Map<String, String> = emptyMap()): JsonElement =
         call("GET", url(segments, query), null)
@@ -52,7 +55,7 @@ class RestApi(private val session: SyncthingSession, client: OkHttpClient = shar
                 "timeout" to EVENT_TIMEOUT_SECONDS.toString(),
             ),
         )
-        val call = client.newCall(request("GET", url, null))
+        val call = eventClient.newCall(request("GET", url, null))
         return suspendCancellableCoroutine { cont ->
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(
@@ -95,6 +98,7 @@ class RestApi(private val session: SyncthingSession, client: OkHttpClient = shar
         private val JSON = "application/json".toMediaType()
         private val sharedClient = OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(5, TimeUnit.SECONDS)
             // Syncthing's API server closes idle connections after 15 s (its ReadTimeout, no
             // IdleTimeout); reusing one later fails with "unexpected end of stream".
             .connectionPool(ConnectionPool(4, 10, TimeUnit.SECONDS))

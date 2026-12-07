@@ -12,16 +12,16 @@ import (
 	"github.com/syncthing/syncthing/lib/protocol"
 )
 
-// GlobalTree returns the immediate entries under prefix as a JSON array.
-// Use an empty prefix for the root of the folder.
-func GlobalTree(folder, prefix string) (result string, err error) {
+// GlobalTree returns entries under prefix as a JSON array.
+// Use an empty prefix for the root and a depth of -1 for all descendants.
+func GlobalTree(folder, prefix string, depth int) (result string, err error) {
 	defer recoverTo(&err)
 	mu.Lock()
 	defer mu.Unlock()
 	if instance == nil {
 		return "", errStopped
 	}
-	tree, err := instance.app.Internals.GlobalTree(folder, prefix, 0, false)
+	tree, err := instance.app.Internals.GlobalTree(folder, prefix, depth, false)
 	if err != nil {
 		return "", err
 	}

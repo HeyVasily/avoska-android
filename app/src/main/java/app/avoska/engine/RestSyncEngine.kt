@@ -456,7 +456,7 @@ internal class RestSyncEngine(
                 try {
                     if (process.isRunning()) catalogueLock.withLock {
                         val known = live.value.config?.folders.orEmpty()
-                        val updates = known.mapNotNull { folder -> readFolder(rest, folder, cleanup = true)?.let { folder.id to it } }
+                        val updates = known.mapNotNull { folder -> readFolder(folder, cleanup = true)?.let { folder.id to it } }
                         folders.update { it + updates }
                         for (folder in known) {
                             removals.sweep(folder.id) { names ->
@@ -512,7 +512,7 @@ internal class RestSyncEngine(
             val known = config.folders.associateBy { it.id }
             val complete = catalogueLock.withLock {
                 val requested = known.values.filter { changed == null || it.id in changed || it.id !in folders.value }
-                val updates = requested.mapNotNull { f -> readFolder(rest, f)?.let { f.id to it } }
+                val updates = requested.mapNotNull { f -> readFolder(f)?.let { f.id to it } }
                 folders.update { current -> current.filterKeys { it in known } + updates }
                 updates.size == requested.size
             }
@@ -542,9 +542,10 @@ internal class RestSyncEngine(
     }
 
     /** Called with catalogueLock held. Index errors leave held copies intact. */
-    private fun readFolder(rest: RestApi, folder: ConfigFolder, cleanup: Boolean = false): FolderData? = try {
+    private fun readFolder(folder: ConfigFolder, cleanup: Boolean = false): FolderData? = try {
         val id = folder.id
-        val tree = parseTree(rest.get("rest", "db", "browse", query = mapOf("folder" to id)))
+        // Shutdown can run after Android has restricted the app's network access.
+        val tree = process.globalTree(id)
             .filter { catalogue.localPath(FileRef(id, it.path)) != null }
         val held = catalogue.entries(id)
         val active = transfers.state.value.active.filter { it.folderId == id }.map { it.path }.toSet()

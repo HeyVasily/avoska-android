@@ -1,0 +1,32 @@
+package app.avoska.engine
+
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import java.util.concurrent.TimeUnit.NANOSECONDS
+import java.util.concurrent.TimeUnit.SECONDS
+
+class RestApiTest {
+    @Test
+    fun eventsHaveTheirOwnDeadlineBeyondTheLocalCallTimeout() = runBlocking {
+        val client = OkHttpClient.Builder().callTimeout(5, SECONDS).addInterceptor { chain ->
+            val request = chain.request()
+            val timeout = NANOSECONDS.toSeconds(chain.call().timeout().timeoutNanos())
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(timeout.toString().toResponseBody())
+                .build()
+        }.build()
+        val api = RestApi(SyncthingSession("127.0.0.1:1", "fixture", "fixture"), client)
+
+        assertEquals("5", api.get("rest", "config").toString())
+        assertEquals((RestApi.EVENT_TIMEOUT_SECONDS + 30).toString(), api.events(0).toString())
+    }
+}
