@@ -38,7 +38,7 @@ class WatcherTest {
         }
         // Another test's activity may still hold the app's Syncthing; it stops once none is visible.
         waitUntil("the app's Syncthing stops", 60_000) { !Bridge.running() }
-        Bridge.start(home.absolutePath, NETWORK)
+        Bridge.start(home.absolutePath, NETWORK, "")
         try {
             val api = RestApi(SyncthingSession(Bridge.apiAddress(), Bridge.apiKey(), Bridge.deviceID()))
             val defaults = api.get("rest", "config", "defaults", "folder").jsonObject

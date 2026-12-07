@@ -48,7 +48,7 @@ func TestStartStop(t *testing.T) {
 
 	for cycle := 0; cycle < 2; cycle++ {
 		t0 := time.Now()
-		if err := Start(home, testNetwork); err != nil {
+		if err := Start(home, testNetwork, ""); err != nil {
 			t.Fatalf("cycle %d: start: %v", cycle, err)
 		}
 		if !Running() || DeviceID() != myID.String() || APIKey() == "" {
@@ -79,10 +79,10 @@ func TestStartStop(t *testing.T) {
 func TestRESTNeedsKey(t *testing.T) {
 	home := t.TempDir()
 	t.Cleanup(func() { _ = Stop() })
-	if err := Start(home, testNetwork); err != nil {
+	if err := Start(home, testNetwork, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := Start(home, testNetwork); !errors.Is(err, ErrRunning) {
+	if err := Start(home, testNetwork, ""); !errors.Is(err, ErrRunning) {
 		t.Fatalf("second Start: %v, want ErrRunning", err)
 	}
 	addr, key := APIAddress(), APIKey()
@@ -136,7 +136,7 @@ func TestRESTNeedsKey(t *testing.T) {
 	if err := Stop(); err != nil {
 		t.Fatal(err)
 	}
-	if err := Start(home, testNetwork); err != nil {
+	if err := Start(home, testNetwork, ""); err != nil {
 		t.Fatal(err)
 	}
 	req, _ := http.NewRequest(http.MethodGet, "http://"+APIAddress()+"/rest/config", nil)

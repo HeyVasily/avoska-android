@@ -59,6 +59,7 @@ internal class RestSyncEngine(
     /** The bridge's network options as saved; a session starts with them once no transfer holds it. */
     private val network: StateFlow<String> = MutableStateFlow(""),
     private val trace: EngineTrace = EngineTrace.NONE,
+    private val deviceName: String,
 ) : SyncEngine {
     private data class Live(
         val running: Boolean = false,
@@ -416,7 +417,7 @@ internal class RestSyncEngine(
         sessionNetwork.value = networkJson
         live.update { it.copy(failure = null, encryption = EncryptionWatch()) }
         val session = try {
-            process.start(home, networkJson)
+            process.start(home, networkJson, deviceName)
         } catch (e: Exception) {
             Log.e(TAG, "Syncthing did not start", e)
             live.update { it.copy(running = false, failure = e.message ?: e.toString()) }

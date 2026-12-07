@@ -28,7 +28,7 @@ func (n *node) bridgeNetwork() string {
 
 func (n *node) startBridge() {
 	n.t.Helper()
-	if err := bridge.Start(n.home, n.bridgeNetwork()); err != nil {
+	if err := bridge.Start(n.home, n.bridgeNetwork(), ""); err != nil {
 		n.t.Fatal(err)
 	}
 	n.usingBridge = true
@@ -577,7 +577,7 @@ func TestBridgeDownloadChild(t *testing.T) {
 		t.Skip("subprocess entry point")
 	}
 	job := decodeBridge[downloadChild](t, data, nil)
-	if err := bridge.Start(job.Home, job.Network); err != nil {
+	if err := bridge.Start(job.Home, job.Network, ""); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = bridge.Stop() })
