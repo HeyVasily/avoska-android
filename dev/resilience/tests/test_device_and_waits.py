@@ -1,15 +1,19 @@
 """Reads that must not certify what they could not see, and waits that keep their deadline."""
 
+import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
 import device  # noqa: E402
+import run  # noqa: E402
 import waits  # noqa: E402
 
 LIB = "resilience-0123456789ab"
@@ -70,6 +74,10 @@ class WaitsTest(unittest.TestCase):
     def tearDown(self):
         self.dir.cleanup()
 
+    def wait_record(self):
+        with open(self.w.log_path, encoding="utf-8") as f:
+            return json.loads(f.readline())
+
     def test_an_answer_after_the_deadline_is_a_timeout(self):
         def slow():
             waits.run([sys.executable, "-c", "import time; time.sleep(3)"], timeout=60)
@@ -95,7 +103,78 @@ class WaitsTest(unittest.TestCase):
 
     def test_unknown_is_retried_until_it_holds(self):
         answers = iter([None, None, True])
-        self.assertEqual((True, "true"), self.w.until(5, "answers", lambda: next(answers)))
+        with mock.patch.object(waits.time, "sleep"):
+            self.assertEqual((True, "true"), self.w.until(5, "answers", lambda: next(answers)))
+        self.assertEqual(2, self.wait_record()["unknown"])
+
+    def test_device_read_diagnostics_survive_a_successful_retry(self):
+        args = ["adb", "shell", "dumpsys jobscheduler app.avoska"]
+        attempts = [
+            subprocess.CompletedProcess(args, 1, b"private stdout", b"error: device offline\n"),
+            subprocess.TimeoutExpired(args, 1, stderr=b"partial error\n"),
+            subprocess.CompletedProcess(args, 0, b"", b"dumpsys service error\n"),
+            subprocess.CompletedProcess(args, 0, b"Active jobs:\n", b""),
+        ]
+        with mock.patch.object(waits.subprocess, "run", side_effect=attempts), mock.patch.object(waits.time, "sleep"):
+            self.assertEqual((True, "true"), self.w.until(5, "jobs can be read", lambda: run.Run.equals(device.app_jobs(), [])))
+        record = self.wait_record()
+        self.assertEqual(3, record["unknown"])
+        self.assertEqual([1, 2, 3], [o["poll"] for o in record["unknown_observations"]])
+        errors = [o["failures"][0] for o in record["unknown_observations"]]
+        self.assertTrue(all(error["command"] == "adb shell 'dumpsys jobscheduler app.avoska'" for error in errors))
+        self.assertEqual("exit code 1", errors[0]["reason"])
+        self.assertIn("timed out", errors[1]["reason"])
+        self.assertIn("expected the Active jobs section", errors[2]["reason"])
+        self.assertEqual(["error: device offline", "partial error", "dumpsys service error"],
+                         [error["stderr"] for error in errors])
+        summary = waits.summary(self.w.log_path)
+        for error in errors:
+            for value in error.values():
+                self.assertIn(value, summary)
+        self.assertNotIn("private stdout", str(record) + summary)
+
+    def test_an_unknown_answer_after_the_deadline_is_recorded(self):
+        with mock.patch.object(waits.time, "monotonic", side_effect=(0, 2)):
+            self.assertEqual((False, "unknown"), self.w.until(1, "late read", lambda: None))
+        self.assertEqual(1, self.wait_record()["unknown"])
+
+    def test_adb_failure_cannot_certify_an_absent_process(self):
+        args = ["adb", "shell", "pidof app.avoska || [ $? -eq 1 ]"]
+        attempts = [
+            subprocess.CompletedProcess(args, 1, b"", b"error: device offline"),
+            subprocess.CompletedProcess(args, 0, b"", b""),
+        ]
+        with mock.patch.object(waits.subprocess, "run", side_effect=attempts), mock.patch.object(waits.time, "sleep"):
+            self.w.wait(5, "process is gone", lambda: run.Run.equals(device.pid(), ""))
+        record = self.wait_record()
+        self.assertEqual((2, 1), (record["polls"], record["unknown"]))
+        error, = record["unknown_observations"][0]["failures"]
+        self.assertEqual("exit code 1", error["reason"])
+        self.assertEqual("error: device offline", error["stderr"])
+
+    def test_checkpoint_retries_a_changing_snapshot_as_observed(self):
+        runner = run.Run.__new__(run.Run)
+        runner.w, runner.out, runner.round = self.w, self.dir.name, 4
+        runner.peer = mock.Mock(**{"index.return_value": {}})
+        runner.model = mock.Mock(files={}, deleted=[], history={}, moves={},
+                                 **{"expected_map.return_value": {}, "settle.return_value": []})
+        runner.logcat = mock.Mock(**{"crashes.return_value": []})
+        before, after = {"boot": "first", "seq": 9}, {"boot": "second", "seq": 10}
+        inventory = {"files": {}, "staging": [], "other": [], "app_files": []}
+        with (mock.patch.object(device, "probe_snapshot", side_effect=[before, after, after, after]),
+              mock.patch.object(device, "inventory", return_value=inventory),
+              mock.patch.object(device, "read_json", return_value=(None, True)),
+              mock.patch.object(device, "app_jobs", return_value=[]),
+              mock.patch.object(run.oracle, "check", return_value=[]),
+              mock.patch.object(waits.time, "sleep")):
+            runner.checkpoint()
+        record = self.wait_record()
+        self.assertEqual((2, 0), (record["polls"], record["unknown"]))
+        change, = record["changed_observations"]
+        self.assertEqual(1, change["poll"])
+        for detail in (device.PROBE_STATE, "boot first -> second", "seq 9 -> 10"):
+            self.assertIn(detail, change["detail"])
+            self.assertIn(detail, waits.summary(self.w.log_path))
 
 
 if __name__ == "__main__":

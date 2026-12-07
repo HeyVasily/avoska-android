@@ -423,21 +423,19 @@ class Run:
         return sorted(new for new in self.model.moves if new in self.logcat.published_after(self.rename_marks[new]))
 
     def snapshot(self, ended=False):
-        before = device.shell(f"content read --uri '{device.PROBE}/state'")
+        before = device.probe_snapshot(device.PROBE_STATE)
         files = device.inventory(FOLDER)
         catalogue, read1 = device.read_json("files/catalogue.json")
         selection, read2 = device.read_json("files/selection.json")
         jobs = device.app_jobs()
-        after = device.shell(f"content read --uri '{device.PROBE}/state'")
+        probe = device.probe_snapshot(device.PROBE_STATE)
         index = self.peer.index(FOLDER)
-        if None in (before, files, jobs, index) or not (read1 and read2):
-            return None
-        try:
-            probe_before, probe = json.loads(before), json.loads(after)
-        except (TypeError, ValueError):
-            return None
-        if (probe_before["boot"], probe_before["seq"]) != (probe["boot"], probe["seq"]):
-            return None
+        if None in (before, probe, files, jobs, index) or not (read1 and read2):
+            return None, ""
+        changes = [f"{field} {before[field]} -> {probe[field]}" for field in ("boot", "seq")
+                   if before[field] != probe[field]]
+        if changes:
+            return None, f"adb shell {device.PROBE_STATE}: " + ", ".join(changes)
         m = self.model
         return {
             "model": {"files": {p: {"size": e["size"], "sha256": e["sha256"], "mtime": e["mtime"]} for p, e in m.files.items()},
@@ -449,7 +447,7 @@ class Run:
             "app_files": files["app_files"],
             "catalogue": catalogue, "selection": selection,
             "probe": probe, "active_jobs": jobs, "crashes": self.logcat.crashes(), "session_ended": ended,
-        }
+        }, ""
 
     def checkpoint(self, ended=False):
         """Waits until the phone is quiet (the idle invariant: transfer idle, no hold, nothing to
@@ -458,9 +456,11 @@ class Run:
         state = {}
 
         def quiet():
-            snap = self.snapshot(ended)
+            snap, change = self.snapshot(ended)
+            if change:
+                return waits.CHANGED, change
             if snap is None:
-                return None, "could not collect a consistent snapshot"
+                return None, "could not read the checkpoint snapshot"
             state["snap"], state["violations"] = snap, oracle.check(snap)
             busy = [m for i, m in state["violations"] if i == "idle"]
             return not busy, "; ".join(busy)[:600]

@@ -7,16 +7,35 @@ subprocess and peer HTTP call gets at most the wait's remaining time (`budget`),
 the deadline, and an answer that comes after the deadline counts as a timeout. This is the only module
 that sleeps, and every subprocess call of the suite goes through `run` with a timeout
 (docs/verification.md, "Resilience suite"). Every wait appends a line to waits.jsonl in the format
-of the end-to-end test.
+of the end-to-end test, with details of failed reads and changing snapshots.
 """
 
 import json
 import os
+import shlex
 import subprocess
 import time
 
 DEFAULT_TIMEOUT = 60
+CHANGED = object()  # a successful set of reads that observed a changing snapshot
 _deadlines = []  # the deadlines (monotonic) of the waits that run now
+_polls = []  # each active poll's failures and subprocess stderr
+
+
+def failure(command, reason, operation=""):
+    """Record why a command or a check on its result could not answer this poll."""
+    if _polls:
+        failures, stderr = _polls[-1]
+        error = {"command": shlex.join(command), "reason": f"{operation}: {reason}" if operation else reason}
+        if excerpt := stderr.get(tuple(command)):
+            error["stderr"] = excerpt
+        failures.append(error)
+
+
+def _remember_stderr(args, stderr):
+    if _polls:
+        excerpt = (stderr or b"")[:300].decode("utf-8", "replace")
+        _polls[-1][1][tuple(args)] = " ".join(excerpt.split())
 
 
 class Timeout(Exception):
@@ -31,28 +50,39 @@ class Waits:
             raise ValueError("E2E_TIMEOUT_SCALE must be a positive number")
 
     def until(self, limit, what, observer):
-        """Polls `observer` (returning a bool or None, optionally with a detail: (answer, detail))
+        """Polls `observer` (returning a bool, None or CHANGED, optionally as (answer, detail))
         until it holds. Returns (True, detail) or (False, last observation) on timeout."""
         start = time.monotonic()
         deadline = start + limit * self.scale
-        polls = unknown = 0
+        polls, unknown, changed = 0, [], []
         _deadlines.append(deadline)
         try:
             while True:
                 polls += 1
-                answer = observer()
+                started_at = time.time()
+                failures = []
+                _polls.append((failures, {}))
+                try:
+                    answer = observer()
+                finally:
+                    _polls.pop()
                 detail = ""
                 if isinstance(answer, tuple):
                     answer, detail = answer
                 now = time.monotonic()
+                observation = {"poll": polls, "started_at_epoch_s": round(started_at, 3)}
+                if answer is None:
+                    unknown.append({**observation, "failures": failures,
+                                    "detail": "" if failures else detail or "observer returned no answer"})
+                elif answer is CHANGED:
+                    changed.append({**observation, "detail": detail})
+                    answer = False
                 if now > deadline:
                     if answer is True:
                         answer, detail = False, f"held only after the deadline: {detail}"
                     break
                 if answer is True:
                     break
-                if answer is None:
-                    unknown += 1
                 time.sleep(min(1.0, max(0.0, deadline - now)))
         finally:
             _deadlines.pop()
@@ -60,7 +90,9 @@ class Waits:
         with open(self.log_path, "a", encoding="utf-8") as f:
             f.write(json.dumps({
                 "what": what, "limit_s": limit, "scaled_limit_s": round(limit * self.scale, 3),
-                "elapsed_s": round(now - start, 3), "polls": polls, "unknown": unknown,
+                "elapsed_s": round(now - start, 3), "polls": polls, "unknown": len(unknown),
+                "unknown_observations": unknown,
+                "changed_observations": changed,
                 "result": "ok" if ok else "timeout",
             }) + "\n")
         state = "true" if ok else ("unknown" if answer is None else "false")
@@ -83,16 +115,25 @@ def budget(limit):
     return min(limit, left) if left > 0 else None
 
 
-def run(args, timeout=DEFAULT_TIMEOUT, stdin=None, binary=False):
+def run(args, timeout=DEFAULT_TIMEOUT, stdin=None, binary=False, operation=""):
     """Runs a command with a wall-clock timeout. Returns (returncode, stdout); a timeout or a
     missing program gives returncode None, which observers read as unknown."""
     timeout = budget(timeout)
     if timeout is None:
+        failure(args, "wait deadline reached before command start", operation)
         return None, b"" if binary else ""
     try:
         p = subprocess.run(args, input=stdin, capture_output=True, timeout=timeout, check=False)
-    except (subprocess.TimeoutExpired, OSError):
+    except subprocess.TimeoutExpired as e:
+        _remember_stderr(args, e.stderr)
+        failure(args, f"timed out after {timeout:g} s", operation)
         return None, b"" if binary else ""
+    except OSError as e:
+        failure(args, f"could not start ({e.strerror or type(e).__name__})", operation)
+        return None, b"" if binary else ""
+    _remember_stderr(args, p.stderr)
+    if p.returncode != 0:
+        failure(args, f"exit code {p.returncode}", operation)
     out = p.stdout if binary else p.stdout.decode("utf-8", "replace")
     return p.returncode, out
 
@@ -115,10 +156,11 @@ def stop(process, timeout=15):
 
 
 def summary(log_path):
-    """The waits that used most of their timeout, as the end-to-end test's waits-summary.txt."""
+    """The waits that used most of their timeout and details of every unknown poll."""
     if not os.path.exists(log_path):
         return "no waits\n"
-    waits = [json.loads(line) for line in open(log_path, encoding="utf-8") if line.strip()]
+    with open(log_path, encoding="utf-8") as f:
+        waits = [json.loads(line) for line in f if line.strip()]
     for w in waits:
         w["used"] = w["elapsed_s"] / w["scaled_limit_s"] if w["scaled_limit_s"] else 1
     done = [w for w in waits if w["result"] == "ok"]
@@ -130,4 +172,17 @@ def summary(log_path):
     ]
     for w in sorted(waits, key=lambda w: -w["used"])[:10]:
         lines.append(f"  {w['used']:6.0%}  {w['elapsed_s']:7.1f} s / {w['scaled_limit_s']:5.0f} s  {w['result']:7}  {w['what']}")
+    for key, title in (("unknown_observations", "Unknown observations:"), ("changed_observations", "Changing snapshots:")):
+        if not any(w.get(key) for w in waits):
+            continue
+        lines.append(title)
+        for w in waits:
+            for observation in w.get(key, []):
+                lines.append(f"  {w['what']} (poll {observation['poll']}, epoch {observation['started_at_epoch_s']:.3f})")
+                if observation["detail"]:
+                    lines.append(f"    {observation['detail']}")
+                for error in observation.get("failures", []):
+                    lines.append(f"    {error['command']}: {error['reason']}")
+                    if "stderr" in error:
+                        lines.append(f"      stderr: {error['stderr']}")
     return "\n".join(lines) + "\n"

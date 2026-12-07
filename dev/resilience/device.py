@@ -13,6 +13,7 @@ import waits
 
 PKG = "app.avoska"
 PROBE = f"content://{PKG}.e2e"
+PROBE_STATE = f"content read --uri '{PROBE}/state'"
 COMMANDS = f"content://{PKG}.e2e.command"
 ADB_TIMEOUT = int(os.environ.get("ADB_TIMEOUT", "60"))
 
@@ -28,9 +29,28 @@ def shell(command, timeout=ADB_TIMEOUT):
     return out.replace("\r", "") if rc == 0 else None
 
 
-def run_as(command, timeout=ADB_TIMEOUT):
-    """A shell command line as the app (run-as does not start the app's process)."""
-    return shell(f"run-as {PKG} sh -c {shlex.quote(command)}", timeout=timeout)
+def app_shell(command):
+    """Build a shell command line as the app (run-as leaves its process alone)."""
+    return f"run-as {PKG} sh -c {shlex.quote(command)}"
+
+
+def unread(command, reason):
+    waits.failure(["adb", "shell", command], reason)
+    return None
+
+
+def probe_snapshot(command):
+    out = shell(command)
+    if out is None:
+        return None
+    try:
+        snapshot = json.loads(out)
+    except ValueError:
+        return unread(command, "expected a JSON probe snapshot")
+    if (not isinstance(snapshot, dict) or type(snapshot.get("seq")) is not int
+            or not isinstance(snapshot.get("boot"), str)):
+        return unread(command, "expected integer seq and string boot in probe snapshot")
+    return snapshot
 
 
 def folder_dir_name(folder_id):
@@ -45,31 +65,33 @@ class Probe:
     def __init__(self):
         self.last = None
 
-    def read(self, timeout_ms=1000):
-        """The first snapshot after the last one seen (or the current one after timeout_ms), or None."""
+    def _command(self, timeout_ms):
         after = self.last["seq"] if self.last else -1
         boot = self.last["boot"] if self.last else ""
-        out = shell(f"content read --uri '{PROBE}/await?after={after}&boot={boot}&timeout={timeout_ms}'")
-        if out is None:
-            return None
-        try:
-            snapshot = json.loads(out)
-            snapshot["seq"], snapshot["boot"]
-        except (ValueError, KeyError, TypeError):
-            return None
-        self.last = snapshot
+        return f"content read --uri '{PROBE}/await?after={after}&boot={boot}&timeout={timeout_ms}'"
+
+    def _read(self, command):
+        snapshot = probe_snapshot(command)
+        if snapshot is not None:
+            self.last = snapshot
         return snapshot
+
+    def read(self, timeout_ms=1000):
+        """The first snapshot after the last one seen (or the current one after timeout_ms), or None."""
+        return self._read(self._command(timeout_ms))
 
     def holds(self, predicate):
         """An observer: the next snapshot satisfies predicate(snapshot)."""
         def observe():
-            snapshot = self.read()
+            command = self._command(1000)
+            snapshot = self._read(command)
             if snapshot is None:
                 return None, "the probe did not answer"
             try:
                 return bool(predicate(snapshot)), json.dumps(snapshot)[:600]
             except (KeyError, TypeError) as e:
-                return None, f"{type(e).__name__}: {e}"
+                reason = f"probe snapshot fields: {type(e).__name__}: {e}"
+                return unread(command, reason), reason
         return observe
 
 
@@ -79,12 +101,14 @@ def command(method, **extras):
     args = ["content", "call", "--uri", COMMANDS, "--method", method]
     for key, value in extras.items():
         args += ["--extra", f"{key}:s:{value}"]
-    out = shell(" ".join(shlex.quote(a) for a in args))
+    command = shlex.join(args)
+    out = shell(command)
     if out is None:
         return None, "adb failed"
     m = re.search(r"\bok=(true|false)", out)
     if not m:
-        return None, out.strip()[:300]
+        reason = "expected an ok field in the engine command response"
+        return unread(command, reason), reason
     detail = re.search(r"detail=([^,}]*)", out)
     return m.group(1) == "true", (detail.group(1).strip() if detail else "")
 
@@ -93,34 +117,39 @@ def phone_rest(method, path, body=""):
     """The phone's Syncthing REST API from adb shell (it listens on the device's loopback), with
     the address and key from the debug app's config. (status, text): status None when the request
     could not be made, False when it did not answer 200."""
-    cfg = run_as("cat files/syncthing/config.xml")
+    command = app_shell("cat files/syncthing/config.xml")
+    cfg = shell(command)
     if cfg is None:
         return None, "no config"
     gui = re.search(r"<gui [^>]*>(.*?)</gui>", cfg, re.S)
     addr = re.search(r"<address>(.*?)</address>", gui.group(1)) if gui else None
     key = re.search(r"<apikey>(.*?)</apikey>", gui.group(1)) if gui else None
     if not addr or not key:
-        return None, "no REST address or key"
+        reason = "expected a REST address and key in config.xml"
+        return unread(command, reason), reason
     host, port = addr.group(1).rsplit(":", 1)
     data = body.encode()
     request = (f"{method} {path} HTTP/1.0\r\nHost: {addr.group(1)}\r\nX-API-Key: {key.group(1)}\r\n"
                f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n").encode() + data
     # The request goes in on stdin, so the key is never part of a command line. nc fails when
     # nothing listens: an answer that is not 200. Without the trailer the request did not run.
-    rc, out = waits.run(
-        ["adb", "shell", "-T", "cat > /data/local/tmp/avoska-request.http && "
-         f"nc -w 10 {host} {port} < /data/local/tmp/avoska-request.http; echo; echo AVOSKA-NC-DONE"],
-        timeout=ADB_TIMEOUT, stdin=request)
-    return _phone_answer(rc, out)
-
-
-def _phone_answer(rc, out):
-    if rc != 0 or not out.rstrip().endswith("AVOSKA-NC-DONE"):
+    args = ["adb", "shell", "-T", "cat > /data/local/tmp/avoska-request.http && "
+            f"nc -w 10 {host} {port} < /data/local/tmp/avoska-request.http; echo; echo AVOSKA-NC-DONE"]
+    operation = f"{method} {path}"
+    rc, out = waits.run(args, timeout=ADB_TIMEOUT, stdin=request, operation=operation)
+    if rc != 0:
         return None, "the request did not run"
+    if not out.rstrip().endswith("AVOSKA-NC-DONE"):
+        reason = "expected the REST command completion marker"
+        waits.failure(args, reason, operation)
+        return None, reason
     text = out.rstrip()[: -len("AVOSKA-NC-DONE")]
     head, _, body = text.replace("\r\n", "\n").partition("\n\n")
     if not re.match(r"HTTP/1\.\d 200 ", head):
-        return False, head.split("\n", 1)[0]
+        status = re.match(r"HTTP/1\.\d (\d{3})\b", head)
+        reason = f"HTTP {status[1]}" if status else "expected an HTTP status line"
+        waits.failure(args, reason, operation)
+        return False, reason
     return True, body
 
 
@@ -130,9 +159,14 @@ def phone_json(path):
     if ok is not True:
         return None, text
     try:
-        return json.loads(text), ""
+        value = json.loads(text)
     except ValueError:
-        return None, text[:200]
+        value = None
+    if not isinstance(value, dict):
+        reason = "expected a JSON object in the phone's REST response"
+        waits.failure(["GET", path], reason)
+        return None, reason
+    return value, ""
 
 
 def inventory(folder_id):
@@ -141,22 +175,32 @@ def inventory(folder_id):
     phone could not be read in full."""
     lib = folder_dir_name(folder_id)
     # Every listing reports its own exit status, so a failed find, stat or hash reads as unknown.
-    out = run_as(
+    command = app_shell(
         "cd files || exit 3; "
         "echo '== list'; if [ -d library ]; then find library ! -type d -exec stat -c '%F|%s|%n' {} +; fi; echo \"== rc $?\"; "
         f"echo '== sha'; if [ -d library/{lib} ]; then find library/{lib} -type f -exec sha256sum {{}} +; fi; echo \"== rc $?\"; "
         "echo '== files'; ls -a; echo \"== rc $?\"; echo '== end'")
-    return parse_inventory(out, lib)
+    return parse_inventory(shell(command), lib, command)
 
 
-def parse_inventory(out, lib):
-    if out is None or not out.rstrip().endswith("== end"):
+def parse_inventory(out, lib, command=None):
+    def invalid(reason):
+        if command is not None:
+            unread(command, reason)
         return None
+
+    if out is None:
+        return None
+    if not out.rstrip().endswith("== end"):
+        return invalid("expected the inventory completion marker")
     sections, ok, current = {}, set(), None
     for line in out.split("\n"):
         if line.startswith("== rc "):
             if line != "== rc 0" or current is None:
-                return None
+                status = line.removeprefix("== rc ")
+                if current in ("list", "sha", "files") and status.isdecimal():
+                    return invalid(f"inventory section {current} exited with code {status}")
+                return invalid("expected an inventory section exit status")
             ok.add(current)
             current = None
         elif line.startswith("== "):
@@ -165,11 +209,14 @@ def parse_inventory(out, lib):
         elif current and line:
             sections[current].append(line)
     if ok != {"list", "sha", "files"}:
-        return None  # every listing must be there and must have succeeded
+        return invalid("expected list, sha and files inventory sections")
     prefix = f"library/{lib}/"
     sizes, staging, other = {}, [], []
     for line in sections.get("list", []):
-        kind, size, path = line.split("|", 2)
+        fields = line.split("|", 2)
+        if len(fields) != 3 or not fields[1].isdecimal():
+            return invalid("expected type, size and path in the inventory listing")
+        kind, size, path = fields
         if not kind.startswith("regular"):
             other.append(path)
         elif path.startswith(prefix):
@@ -181,19 +228,25 @@ def parse_inventory(out, lib):
     digests = {}
     for line in sections.get("sha", []):
         digest, _, path = line.partition("  ")
+        if not re.fullmatch(r"[a-f0-9]{64}", digest) or not path.startswith(prefix):
+            return invalid("expected a SHA-256 digest and library path in the inventory")
         digests[path[len(prefix):]] = digest
     if set(digests) != set(sizes):
-        return None  # a file came or went between the listing and the hashing
+        return invalid("file names differed between the inventory listing and hashing")
     files = {path: {"size": size, "sha256": digests[path]} for path, size in sizes.items()}
     return {"files": files, "staging": sorted(staging), "other": sorted(other), "app_files": sections.get("files", [])}
 
 
 def staged_parts():
     """Names of non-empty part files in staging (their names are hashes), or None."""
-    out = run_as("if [ -d files/library ]; then find files/library -path 'files/library/.avoska-parts-*' -name '*.part' -size +0c; fi; "
-                 "echo \"== rc $?\"")
-    if out is None or not out.rstrip().endswith("== rc 0"):
+    command = app_shell("if [ -d files/library ]; then find files/library -path 'files/library/.avoska-parts-*' "
+                        "-name '*.part' -size +0c; fi; echo \"== rc $?\"")
+    out = shell(command)
+    if out is None:
         return None
+    if not out.rstrip().endswith("== rc 0"):
+        status = re.search(r"(?m)^== rc (\d+)\s*\Z", out)
+        return unread(command, f"staging find exited with code {status[1]}" if status else "expected the staging exit status")
     return [os.path.basename(line) for line in out.split("\n") if line.endswith(".part")]
 
 
@@ -201,13 +254,16 @@ def copy_sha(folder_id, path):
     """The digest of the folder's copy of `path`, "" when there is none, or None when it could not
     be read."""
     q = shlex.quote(f"files/library/{folder_dir_name(folder_id)}/{path}")
-    out = run_as(f"if [ -f {q} ]; then sha256sum {q} && echo '== rc 0'; elif [ -e {q} ]; then echo odd; else echo '== none'; fi")
-    lines = (out or "").strip().split("\n")
+    command = app_shell(f"if [ -f {q} ]; then sha256sum {q} && echo '== rc 0'; elif [ -e {q} ]; then echo odd; else echo '== none'; fi")
+    out = shell(command)
+    if out is None:
+        return None
+    lines = out.strip().split("\n")
     if lines == ["== none"]:
         return ""
     if len(lines) == 2 and lines[1] == "== rc 0" and re.match(r"[0-9a-f]{64} ", lines[0]):
         return lines[0][:64]
-    return None
+    return unread(command, "expected a copy digest or an absent copy")
 
 
 def part_name(folder_id, path):
@@ -219,9 +275,12 @@ def read_json(path):
     """(value, True) for a JSON file of the app (None when it is absent, the text when it is not
     JSON), or (None, False) when it could not be read."""
     q = shlex.quote(path)
-    out = run_as(f"if [ -e {q} ]; then cat {q} && echo && echo '== end'; else echo '== end'; fi")
-    if out is None or not out.rstrip().endswith("== end"):
+    command = app_shell(f"if [ -e {q} ]; then cat {q} && echo && echo '== end'; else echo '== end'; fi")
+    out = shell(command)
+    if out is None:
         return None, False
+    if not out.rstrip().endswith("== end"):
+        return unread(command, f"expected the completion marker for {path}"), False
     text = out.rstrip()[: -len("== end")].strip()
     if not text:
         return None, True
@@ -234,9 +293,12 @@ def read_json(path):
 def app_jobs():
     """The app's JobScheduler jobs that run (`active: …`) or wait to run (`pending: …`), from
     dumpsys, or None."""
-    out = shell(f"dumpsys jobscheduler {PKG}")
-    if out is None or "Active jobs:" not in out:
+    command = f"dumpsys jobscheduler {PKG}"
+    out = shell(command)
+    if out is None:
         return None
+    if "Active jobs:" not in out:
+        return unread(command, "expected the Active jobs section in dumpsys output")
     jobs, section = [], None
     for line in out.split("\n"):
         if line and not line[0].isspace():
@@ -248,24 +310,28 @@ def app_jobs():
 
 def pid():
     """The app's process IDs ("" when it has none), or None when adb failed."""
-    rc, out = adb("shell", f"pidof {PKG}")
-    if rc == 0:
-        return out.strip()
-    return "" if rc == 1 and not out.strip() else None
+    # Normalize pidof's absent-process status on the phone, where adb errors cannot reach it.
+    out = shell(f"pidof {PKG} || [ $? -eq 1 ]")
+    return out.strip() if out is not None else None
 
 
 def wifi_on():
     """Settings.Global.WIFI_ON: 1 and 2 are on, 0 and 3 off; anything else is unknown."""
-    out = shell("settings get global wifi_on")
-    return {"1": True, "2": True, "0": False, "3": False}.get((out or "").strip())
+    command = "settings get global wifi_on"
+    out = shell(command)
+    if out is None:
+        return None
+    state = {"1": True, "2": True, "0": False, "3": False}.get(out.strip())
+    return unread(command, "expected a Wi-Fi setting from 0 to 3") if state is None else state
 
 
 def focused():
-    out = shell("dumpsys window")
+    command = "dumpsys window"
+    out = shell(command)
     if out is None:
         return None
     m = re.search(r"mCurrentFocus=.*", out)
-    return m.group(0) if m else None
+    return m.group(0) if m else unread(command, "expected the mCurrentFocus field")
 
 
 def app_on_top():
