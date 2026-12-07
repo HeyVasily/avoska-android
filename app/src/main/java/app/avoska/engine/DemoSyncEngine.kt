@@ -346,6 +346,8 @@ private fun DemoState.toStatus(): EngineStatus {
         thisDeviceId = thisDeviceId,
         thisDeviceName = "Pixel 8",
         awaitedDeviceId = awaitedDeviceId,
+        indexedFolders = folders.mapTo(mutableSetOf()) { it.id },
+        hasSelectionOrCopies = files.values.any { it.keep || it.local != LocalCopy.NONE },
         connection = when {
             offline -> Connection.Disabled
             connecting -> Connection.Connecting

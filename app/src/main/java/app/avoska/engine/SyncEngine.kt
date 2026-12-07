@@ -2,6 +2,7 @@ package app.avoska.engine
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlin.time.TimeMark
 
 /**
  * Everything the screens need from Syncthing. [RestSyncEngine] is the real one (gomobile bridge
@@ -210,6 +211,10 @@ data class EngineStatus(
     val networkPending: Boolean = false,
     val thisDeviceName: String = "",
     val awaitedDeviceId: String? = null,
+    val indexedFolders: Set<String> = emptySet(),
+    /** Start of the current uninterrupted connection to at least one peer of each folder. */
+    val folderConnections: Map<String, TimeMark> = emptyMap(),
+    val hasSelectionOrCopies: Boolean = hasPendingFiles || onDeviceBytes > 0,
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
 }

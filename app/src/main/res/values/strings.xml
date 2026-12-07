@@ -31,7 +31,10 @@
     <string name="turn_off">Turn off</string>
     <string name="offer_banner">%1$s wants to share the folder %2$s</string>
     <string name="empty_on_device">Nothing is kept on this device yet. Turn on the switch next to a file to keep it.</string>
-    <string name="empty_folder">This folder is empty.</string>
+    <string name="getting_file_list">Getting the file list…</string>
+    <string name="getting_file_list_from">Getting the file list from %1$s…</string>
+    <string name="select_before_sync">Turn on what you want on this phone, then press Sync</string>
+    <string name="empty_folder">This folder is empty</string>
 
     <!-- Files: rows -->
     <string name="state_on_device">On device</string>

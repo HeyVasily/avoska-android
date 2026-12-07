@@ -18,6 +18,9 @@ class StatusCacheTest {
         assertNull(cache.load())
         val status = CachedStatus(
             thisDeviceId = DemoData.THIS_DEVICE_ID,
+            thisDeviceName = "Test phone",
+            awaitedDeviceId = DemoData.SCANNED_DEVICE_ID,
+            indexedFolders = setOf("e2e-media"),
             devices = listOf(Device(DemoData.SCANNED_DEVICE_ID, "Test computer", connected = false), Device("X", null, connected = false)),
             folders = listOf(SharedFolder("e2e-media", "Test media", deviceCount = 1)),
         )

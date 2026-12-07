@@ -37,6 +37,8 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.time.Instant
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /**
  * The real engine: Syncthing in this process (through [process]), driven over its REST API.
@@ -69,6 +71,8 @@ internal class RestSyncEngine(
         val deviceId: String,
         val config: ConfigSnapshot? = null,
         val awaitedDeviceId: String? = null,
+        val indexedFolders: Set<String> = emptySet(),
+        val folderConnections: Map<String, TimeMark> = emptyMap(),
         val connected: Set<String> = emptySet(),
         val offers: List<FolderOffer> = emptyList(),
         /** Folder password results of this session. */
@@ -83,6 +87,7 @@ internal class RestSyncEngine(
         val manual: List<RemoteEntry>,
         val auto: List<RemoteEntry>,
         val staged: Long,
+        val indexReceived: Boolean = false,
         /** Read from the catalogue alone, without a session: the tree lists only local copies. */
         val fromCatalogue: Boolean = false,
     )
@@ -94,6 +99,7 @@ internal class RestSyncEngine(
     private val live = MutableStateFlow(Live(
         deviceId = cached?.thisDeviceId.orEmpty(),
         awaitedDeviceId = cached?.awaitedDeviceId,
+        indexedFolders = cached?.indexedFolders.orEmpty(),
     ))
     private val folders = MutableStateFlow<Map<String, FolderData>>(emptyMap())
     private val holds = MutableStateFlow(0)
@@ -478,7 +484,7 @@ internal class RestSyncEngine(
                 process.stop()
                 Log.i(TAG, "Syncthing stopped in ${millisSince(t1)} ms")
                 trace.stopped()
-                live.update { it.copy(running = false, connected = emptySet(), offers = emptyList()) }
+                live.update { it.copy(running = false, connected = emptySet(), offers = emptyList(), folderConnections = emptyMap()) }
             }
         }
     }
@@ -489,7 +495,19 @@ internal class RestSyncEngine(
             try {
                 val batch = withContext(Dispatchers.IO) { parseEvents(rest.events(since), since) }
                 since = batch.lastId
-                if (batch.encryption.isNotEmpty()) live.update { it.copy(encryption = it.encryption.reduce(batch.encryption)) }
+                if (batch.encryption.isNotEmpty() || batch.remoteIndexes.isNotEmpty()) {
+                    val disconnected = batch.encryption.filter { it.type == "DeviceDisconnected" }.mapNotNull { it.device }.toSet()
+                    live.update { current ->
+                        val remaining = current.connected - disconnected
+                        val interrupted = current.config?.folders.orEmpty()
+                            .filter { folder -> folder.deviceIds.none(remaining::contains) }.map { it.id }
+                        current.copy(
+                            encryption = current.encryption.reduce(batch.encryption),
+                            indexedFolders = current.indexedFolders + batch.remoteIndexes,
+                            folderConnections = current.folderConnections - interrupted,
+                        )
+                    }
+                }
                 if (batch.count > 0) requests.send(if (batch.configChanged) null else batch.changedFolders)
             } catch (e: CancellationException) {
                 throw e
@@ -514,7 +532,12 @@ internal class RestSyncEngine(
                 val config = parseConfig(rest.get("rest", "config"))
                 val connected = parseConnectedDevices(rest.get("rest", "system", "connections"))
                 val offers = parsePendingFolders(rest.get("rest", "cluster", "pending", "folders"))
-                live.update { it.copy(config = config, connected = connected, offers = offers) }
+                val now = TimeSource.Monotonic.markNow()
+                live.update { current ->
+                    val folderConnections = config.folders.filter { folder -> folder.deviceIds.any(connected::contains) }
+                        .associate { it.id to (current.folderConnections[it.id] ?: now) }
+                    current.copy(config = config, connected = connected, offers = offers, folderConnections = folderConnections)
+                }
                 saveCache()
                 resumeInterruptedAccepts(rest, config)
                 config
@@ -551,6 +574,7 @@ internal class RestSyncEngine(
     /** Called with catalogueLock held. Index errors leave held copies intact. */
     private fun readFolder(rest: RestApi, folder: ConfigFolder, cleanup: Boolean = false): FolderData? = try {
         val id = folder.id
+        val indexReceived = id in live.value.indexedFolders
         val tree = parseTree(rest.get("rest", "db", "browse", query = mapOf("folder" to id)))
             .filter { catalogue.localPath(FileRef(id, it.path)) != null }
         val held = catalogue.entries(id)
@@ -570,7 +594,7 @@ internal class RestSyncEngine(
             visibleTree.add(RemoteEntry(entry.name, false, entry.size, entry.modifiedMillis))
         }
         FolderData(visibleTree, result.local.filterKeys { it in current }, current, result.manual, result.auto,
-            process.stagedBytes(catalogue.targetDirectory(id)))
+            process.stagedBytes(catalogue.targetDirectory(id)), indexReceived = indexReceived)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -714,6 +738,7 @@ internal class RestSyncEngine(
             buildFolders(l),
             ownName(l),
             l.awaitedDeviceId,
+            l.indexedFolders,
         )
         if (next != lastCached) {
             runCatching { cache.save(next) }.onFailure { Log.w(TAG, "status cache", it) }
@@ -759,6 +784,9 @@ internal class RestSyncEngine(
             thisDeviceId = l.deviceId,
             thisDeviceName = ownName(l),
             awaitedDeviceId = l.awaitedDeviceId,
+            indexedFolders = data.filterValues { it.indexReceived }.keys,
+            folderConnections = l.folderConnections,
+            hasSelectionOrCopies = rules.values.any { true in it.values } || data.values.any { it.local.isNotEmpty() },
             connection = when {
                 offline -> Connection.Disabled
                 l.failure != null -> Connection.Failed(l.failure)

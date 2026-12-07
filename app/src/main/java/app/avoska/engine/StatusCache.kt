@@ -22,6 +22,7 @@ data class CachedStatus(
     val folders: List<SharedFolder>,
     val thisDeviceName: String = "",
     val awaitedDeviceId: String? = null,
+    val indexedFolders: Set<String> = emptySet(),
 )
 
 class StatusCache(private val file: File) {
@@ -42,6 +43,7 @@ internal fun encodeStatus(s: CachedStatus): String = buildJsonObject {
     put("thisDeviceId", s.thisDeviceId)
     put("thisDeviceName", s.thisDeviceName)
     put("awaitedDeviceId", s.awaitedDeviceId)
+    put("indexedFolders", JsonArray(s.indexedFolders.map(::JsonPrimitive)))
     put("devices", JsonArray(s.devices.map { d -> buildJsonObject { put("id", d.id); put("name", d.name) } }))
     put(
         "folders",
@@ -56,6 +58,9 @@ internal fun decodeStatus(text: String): CachedStatus {
         thisDeviceId = root.s("thisDeviceId").orEmpty(),
         thisDeviceName = root.s("thisDeviceName").orEmpty(),
         awaitedDeviceId = root.s("awaitedDeviceId"),
+        indexedFolders = (root["indexedFolders"] as? JsonArray).orEmpty().mapNotNull {
+            (it as? JsonPrimitive)?.contentOrNull
+        }.toSet(),
         devices = (root["devices"] as? JsonArray).orEmpty().map {
             val o = it.jsonObject
             Device(o.s("id").orEmpty(), o.s("name"), connected = false)

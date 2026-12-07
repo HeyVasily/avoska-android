@@ -130,6 +130,7 @@ data class EventBatch(
     val changedFolders: Set<String>,
     val configChanged: Boolean,
     val encryption: List<SyncthingEvent> = emptyList(),
+    val remoteIndexes: Set<String> = emptySet(),
 )
 
 private val INDEX_EVENTS = setOf("LocalIndexUpdated", "RemoteIndexUpdated", "FolderSummary")
@@ -139,6 +140,7 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
     var last = since
     var count = 0
     val folders = mutableSetOf<String>()
+    val remoteIndexes = mutableSetOf<String>()
     var config = false
     val encryption = mutableListOf<SyncthingEvent>()
     for (e in events) {
@@ -146,7 +148,12 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
         last = maxOf(last, o.long("id"))
         val type = o.str("type")
         if (type in WATCHED_EVENTS) count++
-        if (type in INDEX_EVENTS) o.obj("data")?.str("folder")?.takeIf { it.isNotEmpty() }?.let(folders::add)
+        if (type in INDEX_EVENTS) {
+            o.obj("data")?.str("folder")?.takeIf { it.isNotEmpty() }?.let { folder ->
+                folders.add(folder)
+                if (type == "RemoteIndexUpdated") remoteIndexes.add(folder)
+            }
+        }
         if (type == "ConfigSaved") config = true
         if (type in EncryptionWatch.TYPES) {
             val data = o["data"]
@@ -157,7 +164,7 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
             )
         }
     }
-    return EventBatch(last, count, folders, config, encryption)
+    return EventBatch(last, count, folders, config, encryption, remoteIndexes)
 }
 
 /**

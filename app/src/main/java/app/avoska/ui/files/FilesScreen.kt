@@ -12,12 +12,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -215,9 +217,24 @@ fun FilesScreen(
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         val rows = state.rows
-        if (rows == null) {
-            Spacer(Modifier.padding(padding))
-        } else if (rows.isEmpty()) {
+        val firstIndex = state.firstIndex
+        if (state.tab == FilesTab.ALL && rows.isNullOrEmpty() &&
+            (rows == null || firstIndex is FirstIndex.Waiting)
+        ) {
+            Row(
+                Modifier.padding(padding).padding(24.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
+                val device = (firstIndex as? FirstIndex.Waiting)?.deviceName
+                Text(
+                    if (device == null) stringResource(R.string.getting_file_list)
+                    else stringResource(R.string.getting_file_list_from, device),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else if (rows.isNullOrEmpty()) {
             Text(
                 text = stringResource(if (state.tab == FilesTab.ON_DEVICE) R.string.empty_on_device else R.string.empty_folder),
                 modifier = Modifier.padding(padding).padding(24.dp),
@@ -483,10 +500,10 @@ private fun IdleBar(bar: SyncBar.Idle, onSync: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(
-                if (bar.pendingBytes > 0) {
-                    stringResource(R.string.to_download, formatSize(bar.pendingBytes))
-                } else {
-                    stringResource(R.string.nothing_to_download)
+                when {
+                    bar.pendingBytes > 0 -> stringResource(R.string.to_download, formatSize(bar.pendingBytes))
+                    bar.showSelectionHint -> stringResource(R.string.select_before_sync)
+                    else -> stringResource(R.string.nothing_to_download)
                 },
                 fontSize = 16.sp,
             )
