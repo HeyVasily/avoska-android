@@ -597,6 +597,13 @@ internal class RestSyncEngine(
 
     private fun freeSpace(): Long = dataRoot.parentFile?.usableSpace ?: 0L
 
+    internal suspend fun startDownload(folderId: String, names: List<String>): String = withContext(Dispatchers.IO) {
+        catalogueLock.withLock {
+            trace.requested(names)
+            process.startDownload(folderId, names, catalogue.targetDirectory(folderId))
+        }
+    }
+
     private fun transferBackend() = object : TransferBackend {
         override fun gate(request: TransferRequest): TransferPause? = when {
             offline.value -> TransferPause.OFFLINE
@@ -645,9 +652,7 @@ internal class RestSyncEngine(
             process.stagedBytes(catalogue.targetDirectory(folderId))
         }
 
-        override suspend fun start(folderId: String, names: List<String>): String = withContext(Dispatchers.IO) {
-            catalogueLock.withLock { process.startDownload(folderId, names, catalogue.targetDirectory(folderId)) }
-        }
+        override suspend fun start(folderId: String, names: List<String>): String = startDownload(folderId, names)
 
         override suspend fun progress(id: String): TransferProgress = withContext(Dispatchers.IO) { process.downloadProgress(id) }
         override suspend fun cancel(id: String) = withContext(Dispatchers.IO) { process.cancelDownload(id) }

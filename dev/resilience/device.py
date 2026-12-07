@@ -7,30 +7,50 @@ import json
 import os
 import re
 import shlex
-import time
+from typing import NamedTuple
 
 import waits
 
 PKG = "app.avoska"
 PROBE = f"content://{PKG}.e2e"
+PROBE_STATE = f"content read --uri '{PROBE}/state'"
 COMMANDS = f"content://{PKG}.e2e.command"
 ADB_TIMEOUT = int(os.environ.get("ADB_TIMEOUT", "60"))
 
 
-def adb(*args, timeout=ADB_TIMEOUT, binary=False):
+def adb(*args, timeout=ADB_TIMEOUT, binary=False, sensitive=False):
     """(returncode, output) of an adb command; None as returncode when it could not run."""
-    return waits.run(["adb", *args], timeout=timeout, binary=binary)
+    return waits.run(["adb", *args], timeout=timeout, binary=binary, sensitive=sensitive)
 
 
-def shell(command, timeout=ADB_TIMEOUT):
+def shell(command, timeout=ADB_TIMEOUT, sensitive=False):
     """Output of a device shell command line, or None when adb failed."""
-    rc, out = adb("shell", command, timeout=timeout)
+    rc, out = adb("shell", command, timeout=timeout, sensitive=sensitive)
     return out.replace("\r", "") if rc == 0 else None
 
 
-def run_as(command, timeout=ADB_TIMEOUT):
-    """A shell command line as the app (run-as does not start the app's process)."""
-    return shell(f"run-as {PKG} sh -c {shlex.quote(command)}", timeout=timeout)
+def app_shell(command):
+    """Build a shell command line as the app (run-as leaves its process alone)."""
+    return f"run-as {PKG} sh -c {shlex.quote(command)}"
+
+
+def unread(command, reason):
+    waits.failure(["adb", "shell", command], reason)
+    return None
+
+
+def probe_snapshot(command):
+    out = shell(command)
+    if out is None:
+        return None
+    try:
+        snapshot = json.loads(out)
+    except ValueError:
+        return unread(command, "expected a JSON probe snapshot")
+    if (not isinstance(snapshot, dict) or type(snapshot.get("seq")) is not int
+            or not isinstance(snapshot.get("boot"), str)):
+        return unread(command, "expected integer seq and string boot in probe snapshot")
+    return snapshot
 
 
 def folder_dir_name(folder_id):
@@ -45,31 +65,33 @@ class Probe:
     def __init__(self):
         self.last = None
 
-    def read(self, timeout_ms=1000):
-        """The first snapshot after the last one seen (or the current one after timeout_ms), or None."""
+    def _command(self, timeout_ms):
         after = self.last["seq"] if self.last else -1
         boot = self.last["boot"] if self.last else ""
-        out = shell(f"content read --uri '{PROBE}/await?after={after}&boot={boot}&timeout={timeout_ms}'")
-        if out is None:
-            return None
-        try:
-            snapshot = json.loads(out)
-            snapshot["seq"], snapshot["boot"]
-        except (ValueError, KeyError, TypeError):
-            return None
-        self.last = snapshot
+        return f"content read --uri '{PROBE}/await?after={after}&boot={boot}&timeout={timeout_ms}'"
+
+    def _read(self, command):
+        snapshot = probe_snapshot(command)
+        if snapshot is not None:
+            self.last = snapshot
         return snapshot
+
+    def read(self, timeout_ms=1000):
+        """The first snapshot after the last one seen (or the current one after timeout_ms), or None."""
+        return self._read(self._command(timeout_ms))
 
     def holds(self, predicate):
         """An observer: the next snapshot satisfies predicate(snapshot)."""
         def observe():
-            snapshot = self.read()
+            command = self._command(1000)
+            snapshot = self._read(command)
             if snapshot is None:
                 return None, "the probe did not answer"
             try:
                 return bool(predicate(snapshot)), json.dumps(snapshot)[:600]
             except (KeyError, TypeError) as e:
-                return None, f"{type(e).__name__}: {e}"
+                reason = f"probe snapshot fields: {type(e).__name__}: {e}"
+                return unread(command, reason), reason
         return observe
 
 
@@ -79,49 +101,101 @@ def command(method, **extras):
     args = ["content", "call", "--uri", COMMANDS, "--method", method]
     for key, value in extras.items():
         args += ["--extra", f"{key}:s:{value}"]
-    out = shell(" ".join(shlex.quote(a) for a in args))
+    command = shlex.join(args)
+    out = shell(command)
     if out is None:
         return None, "adb failed"
     m = re.search(r"\bok=(true|false)", out)
     if not m:
-        return None, out.strip()[:300]
+        reason = "expected an ok field in the engine command response"
+        return unread(command, reason), reason
     detail = re.search(r"detail=([^,}]*)", out)
     return m.group(1) == "true", (detail.group(1).strip() if detail else "")
 
 
 def phone_rest(method, path, body=""):
     """The phone's Syncthing REST API from adb shell (it listens on the device's loopback), with
-    the address and key from the debug app's config. (status, text): status None when the request
-    could not be made, False when it did not answer 200."""
-    cfg = run_as("cat files/syncthing/config.xml")
+    the address and key from the debug app's config. (status, text): True for HTTP 200, False for a
+    valid HTTP 404, and None when the observation failed."""
+    command = app_shell("cat files/syncthing/config.xml")
+    cfg = shell(command, sensitive=True)
     if cfg is None:
         return None, "no config"
     gui = re.search(r"<gui [^>]*>(.*?)</gui>", cfg, re.S)
     addr = re.search(r"<address>(.*?)</address>", gui.group(1)) if gui else None
     key = re.search(r"<apikey>(.*?)</apikey>", gui.group(1)) if gui else None
     if not addr or not key:
-        return None, "no REST address or key"
-    host, port = addr.group(1).rsplit(":", 1)
+        reason = "expected a REST address and key in config.xml"
+        return unread(command, reason), reason
+    endpoint = re.fullmatch(r"127\.0\.0\.1:(\d{1,5})", addr.group(1))
+    if not endpoint or not 1 <= int(endpoint[1]) <= 65535:
+        reason = "expected a loopback REST address with a TCP port in config.xml"
+        return unread(command, reason), reason
     data = body.encode()
     request = (f"{method} {path} HTTP/1.0\r\nHost: {addr.group(1)}\r\nX-API-Key: {key.group(1)}\r\n"
                f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n").encode() + data
-    # The request goes in on stdin, so the key is never part of a command line. nc fails when
-    # nothing listens: an answer that is not 200. Without the trailer the request did not run.
-    rc, out = waits.run(
-        ["adb", "shell", "-T", "cat > /data/local/tmp/avoska-request.http && "
-         f"nc -w 10 {host} {port} < /data/local/tmp/avoska-request.http; echo; echo AVOSKA-NC-DONE"],
-        timeout=ADB_TIMEOUT, stdin=request)
-    return _phone_answer(rc, out)
-
-
-def _phone_answer(rc, out):
-    if rc != 0 or not out.rstrip().endswith("AVOSKA-NC-DONE"):
+    # Keep the key on stdin and retain only safe diagnostics. The trailer follows a successful nc
+    # exit, so the shell preserves a transport error's exit code.
+    trailer = b"\nAVOSKA-NC-DONE\n"
+    args = ["adb", "shell", "-T", "cat > /data/local/tmp/avoska-request.http && "
+            f"nc -w 10 127.0.0.1 {endpoint[1]} < /data/local/tmp/avoska-request.http && printf '\\nAVOSKA-NC-DONE\\n'"]
+    operation = f"{method} {path}"
+    rc, out = waits.run(args, timeout=ADB_TIMEOUT, stdin=request, binary=True, operation=operation, sensitive=True)
+    if rc != 0:
         return None, "the request did not run"
-    text = out.rstrip()[: -len("AVOSKA-NC-DONE")]
-    head, _, body = text.replace("\r\n", "\n").partition("\n\n")
-    if not re.match(r"HTTP/1\.\d 200 ", head):
-        return False, head.split("\n", 1)[0]
-    return True, body
+    if not out.endswith(trailer):
+        reason = "expected the REST command completion marker"
+        waits.failure(args, reason, operation)
+        return None, reason
+    try:
+        status, body, has_length = phone_http_response(out.removesuffix(trailer))
+        if not has_length:
+            if status != 200:
+                raise ValueError("expected one numeric HTTP Content-Length")
+            try:
+                value = json.loads(body.decode("utf-8"), parse_constant=invalid_json_constant)
+            except (ValueError, RecursionError):
+                value = None
+            if not isinstance(value, dict):
+                raise ValueError("expected a complete JSON object in HTTP 200 without Content-Length")
+    except ValueError as e:
+        reason = str(e)
+        waits.failure(args, reason, operation)
+        return None, reason
+    if status == 200:
+        return True, body.decode("utf-8", "replace")
+    reason = f"HTTP {status}"
+    waits.failure(args, reason, operation)
+    return (False if status == 404 else None), reason
+
+
+def invalid_json_constant(_):
+    raise ValueError("invalid JSON numeric constant")
+
+
+def phone_http_response(raw):
+    """Parse status and headers, and verify any Content-Length against the original bytes."""
+    head, separator, body = raw.partition(b"\r\n\r\n")
+    line, *headers = head.split(b"\r\n")
+    status = re.fullmatch(rb"HTTP/1\.[01] ([1-5][0-9]{2}) [\x09\x20-\x7e\x80-\xff]*", line)
+    if not separator or not status:
+        raise ValueError("expected a complete HTTP status and header section")
+    lengths = []
+    for header in headers:
+        field = re.fullmatch(rb"([!#$%&'*+.^_`|~0-9a-zA-Z-]+):([\x09\x20-\x7e\x80-\xff]*)", header)
+        if not field:
+            raise ValueError("malformed HTTP header")
+        name, value = field[1].lower(), field[2].strip(b" \t")
+        if name == b"transfer-encoding":
+            raise ValueError("expected an HTTP/1.0 response without Transfer-Encoding")
+        if name == b"content-length":
+            lengths.append(value)
+    if lengths:
+        if len(lengths) != 1 or not lengths[0].isdigit():
+            raise ValueError("expected one numeric HTTP Content-Length")
+        if (lengths[0].lstrip(b"0") or b"0") != str(len(body)).encode():
+            raise ValueError("HTTP body length differs from Content-Length")
+    return int(status[1]), body, bool(lengths)
 
 
 def phone_json(path):
@@ -130,9 +204,27 @@ def phone_json(path):
     if ok is not True:
         return None, text
     try:
-        return json.loads(text), ""
+        value = json.loads(text)
     except ValueError:
-        return None, text[:200]
+        value = None
+    if not isinstance(value, dict):
+        reason = "expected a JSON object in the phone's REST response"
+        waits.failure(["GET", path], reason)
+        return None, reason
+    return value, ""
+
+
+def phone_id():
+    path = "/rest/system/status"
+    status, detail = phone_json(path)
+    if status is None:
+        return None, detail
+    value = status.get("myID")
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Z0-9-]+", value):
+        reason = "expected a Syncthing device ID in myID"
+        waits.failure(["GET", path], reason)
+        return None, reason
+    return value, ""
 
 
 def inventory(folder_id):
@@ -141,22 +233,32 @@ def inventory(folder_id):
     phone could not be read in full."""
     lib = folder_dir_name(folder_id)
     # Every listing reports its own exit status, so a failed find, stat or hash reads as unknown.
-    out = run_as(
+    command = app_shell(
         "cd files || exit 3; "
         "echo '== list'; if [ -d library ]; then find library ! -type d -exec stat -c '%F|%s|%n' {} +; fi; echo \"== rc $?\"; "
         f"echo '== sha'; if [ -d library/{lib} ]; then find library/{lib} -type f -exec sha256sum {{}} +; fi; echo \"== rc $?\"; "
         "echo '== files'; ls -a; echo \"== rc $?\"; echo '== end'")
-    return parse_inventory(out, lib)
+    return parse_inventory(shell(command), lib, command)
 
 
-def parse_inventory(out, lib):
-    if out is None or not out.rstrip().endswith("== end"):
+def parse_inventory(out, lib, command=None):
+    def invalid(reason):
+        if command is not None:
+            unread(command, reason)
         return None
+
+    if out is None:
+        return None
+    if not out.rstrip().endswith("== end"):
+        return invalid("expected the inventory completion marker")
     sections, ok, current = {}, set(), None
     for line in out.split("\n"):
         if line.startswith("== rc "):
             if line != "== rc 0" or current is None:
-                return None
+                status = line.removeprefix("== rc ")
+                if current in ("list", "sha", "files") and status.isdecimal():
+                    return invalid(f"inventory section {current} exited with code {status}")
+                return invalid("expected an inventory section exit status")
             ok.add(current)
             current = None
         elif line.startswith("== "):
@@ -165,11 +267,14 @@ def parse_inventory(out, lib):
         elif current and line:
             sections[current].append(line)
     if ok != {"list", "sha", "files"}:
-        return None  # every listing must be there and must have succeeded
+        return invalid("expected list, sha and files inventory sections")
     prefix = f"library/{lib}/"
     sizes, staging, other = {}, [], []
     for line in sections.get("list", []):
-        kind, size, path = line.split("|", 2)
+        fields = line.split("|", 2)
+        if len(fields) != 3 or not fields[1].isdecimal():
+            return invalid("expected type, size and path in the inventory listing")
+        kind, size, path = fields
         if not kind.startswith("regular"):
             other.append(path)
         elif path.startswith(prefix):
@@ -181,19 +286,25 @@ def parse_inventory(out, lib):
     digests = {}
     for line in sections.get("sha", []):
         digest, _, path = line.partition("  ")
+        if not re.fullmatch(r"[a-f0-9]{64}", digest) or not path.startswith(prefix):
+            return invalid("expected a SHA-256 digest and library path in the inventory")
         digests[path[len(prefix):]] = digest
     if set(digests) != set(sizes):
-        return None  # a file came or went between the listing and the hashing
+        return invalid("file names differed between the inventory listing and hashing")
     files = {path: {"size": size, "sha256": digests[path]} for path, size in sizes.items()}
     return {"files": files, "staging": sorted(staging), "other": sorted(other), "app_files": sections.get("files", [])}
 
 
 def staged_parts():
     """Names of non-empty part files in staging (their names are hashes), or None."""
-    out = run_as("if [ -d files/library ]; then find files/library -path 'files/library/.avoska-parts-*' -name '*.part' -size +0c; fi; "
-                 "echo \"== rc $?\"")
-    if out is None or not out.rstrip().endswith("== rc 0"):
+    command = app_shell("if [ -d files/library ]; then find files/library -path 'files/library/.avoska-parts-*' "
+                        "-name '*.part' -size +0c; fi; echo \"== rc $?\"")
+    out = shell(command)
+    if out is None:
         return None
+    if not out.rstrip().endswith("== rc 0"):
+        status = re.search(r"(?m)^== rc (\d+)\s*\Z", out)
+        return unread(command, f"staging find exited with code {status[1]}" if status else "expected the staging exit status")
     return [os.path.basename(line) for line in out.split("\n") if line.endswith(".part")]
 
 
@@ -201,13 +312,16 @@ def copy_sha(folder_id, path):
     """The digest of the folder's copy of `path`, "" when there is none, or None when it could not
     be read."""
     q = shlex.quote(f"files/library/{folder_dir_name(folder_id)}/{path}")
-    out = run_as(f"if [ -f {q} ]; then sha256sum {q} && echo '== rc 0'; elif [ -e {q} ]; then echo odd; else echo '== none'; fi")
-    lines = (out or "").strip().split("\n")
+    command = app_shell(f"if [ -f {q} ]; then sha256sum {q} && echo '== rc 0'; elif [ -e {q} ]; then echo odd; else echo '== none'; fi")
+    out = shell(command)
+    if out is None:
+        return None
+    lines = out.strip().split("\n")
     if lines == ["== none"]:
         return ""
     if len(lines) == 2 and lines[1] == "== rc 0" and re.match(r"[0-9a-f]{64} ", lines[0]):
         return lines[0][:64]
-    return None
+    return unread(command, "expected a copy digest or an absent copy")
 
 
 def part_name(folder_id, path):
@@ -219,9 +333,12 @@ def read_json(path):
     """(value, True) for a JSON file of the app (None when it is absent, the text when it is not
     JSON), or (None, False) when it could not be read."""
     q = shlex.quote(path)
-    out = run_as(f"if [ -e {q} ]; then cat {q} && echo && echo '== end'; else echo '== end'; fi")
-    if out is None or not out.rstrip().endswith("== end"):
+    command = app_shell(f"if [ -e {q} ]; then cat {q} && echo && echo '== end'; else echo '== end'; fi")
+    out = shell(command)
+    if out is None:
         return None, False
+    if not out.rstrip().endswith("== end"):
+        return unread(command, f"expected the completion marker for {path}"), False
     text = out.rstrip()[: -len("== end")].strip()
     if not text:
         return None, True
@@ -234,9 +351,12 @@ def read_json(path):
 def app_jobs():
     """The app's JobScheduler jobs that run (`active: …`) or wait to run (`pending: …`), from
     dumpsys, or None."""
-    out = shell(f"dumpsys jobscheduler {PKG}")
-    if out is None or "Active jobs:" not in out:
+    command = f"dumpsys jobscheduler {PKG}"
+    out = shell(command)
+    if out is None:
         return None
+    if "Active jobs:" not in out:
+        return unread(command, "expected the Active jobs section in dumpsys output")
     jobs, section = [], None
     for line in out.split("\n"):
         if line and not line[0].isspace():
@@ -248,24 +368,28 @@ def app_jobs():
 
 def pid():
     """The app's process IDs ("" when it has none), or None when adb failed."""
-    rc, out = adb("shell", f"pidof {PKG}")
-    if rc == 0:
-        return out.strip()
-    return "" if rc == 1 and not out.strip() else None
+    # Normalize pidof's absent-process status on the phone, where adb errors cannot reach it.
+    out = shell(f"pidof {PKG} || [ $? -eq 1 ]")
+    return out.strip() if out is not None else None
 
 
 def wifi_on():
     """Settings.Global.WIFI_ON: 1 and 2 are on, 0 and 3 off; anything else is unknown."""
-    out = shell("settings get global wifi_on")
-    return {"1": True, "2": True, "0": False, "3": False}.get((out or "").strip())
+    command = "settings get global wifi_on"
+    out = shell(command)
+    if out is None:
+        return None
+    state = {"1": True, "2": True, "0": False, "3": False}.get(out.strip())
+    return unread(command, "expected a Wi-Fi setting from 0 to 3") if state is None else state
 
 
 def focused():
-    out = shell("dumpsys window")
+    command = "dumpsys window"
+    out = shell(command)
     if out is None:
         return None
     m = re.search(r"mCurrentFocus=.*", out)
-    return m.group(0) if m else None
+    return m.group(0) if m else unread(command, "expected the mCurrentFocus field")
 
 
 def app_on_top():
@@ -280,62 +404,42 @@ def app_left():
     return (None if on_top is None else not on_top), focus
 
 
-PUBLISHED = re.compile(r" [VDIWEF] AvoskaTransfers *: Download published: (.*)$")
+def crashes():
+    """The app's crash-buffer lines from a full read, or None on a failed read."""
+    rc, text = adb("logcat", "-d", "-b", "crash")
+    return [line.strip() for line in text.splitlines() if PKG in line] if rc == 0 else None
 
 
-def published_names(text):
-    """The names in the debug probe's "Download published:" lines of a logcat text."""
-    return {m.group(1) for m in (PUBLISHED.search(line.rstrip("\r")) for line in text.split("\n")) if m}
+class CrashLogCursor(NamedTuple):
+    pid: int
+    written: int
+    discarded: int
+
+
+def crash_log_cursor():
+    """The logd PID, written entries and discarded entries, or None on a failed read."""
+    command = "pidof logd && logcat -b crash -S"
+    out = shell(command)
+    if out is None:
+        return None
+    pid, _, stats = out.partition("\n")
+    total = re.search(r"^Total[ \t]+[^\n]*/(\d+)[ \t]*$", stats, re.M)
+    retained = re.search(r"^Now[ \t]+[^\n]*/(\d+)[ \t]*$", stats, re.M)
+    if not pid.strip().isdecimal() or not total or not retained or int(retained[1]) > int(total[1]):
+        return unread(command, "expected the logd PID and crash buffer Total and Now counters")
+    return CrashLogCursor(int(pid), int(total[1]), int(total[1]) - int(retained[1]))
 
 
 class Logcat:
-    """One logcat stream (main, system and crash buffers) for the whole run; crash lines of the
-    app are read from it."""
+    """Capture a live logcat stream as a diagnostic artifact."""
 
     def __init__(self, path):
         self.path = path
         self.process = None
 
     def start(self):
-        adb("logcat", "-c")
-        self.file = open(self.path, "wb")
-        self.process = waits.start(["adb", "logcat", "-b", "main,system,crash", "-D", "-v", "epoch"], self.file)
+        with open(self.path, "wb") as stream:
+            self.process = waits.start(["adb", "logcat", "-b", "main,system,crash", "-D", "-v", "epoch"], stream)
 
     def stop(self):
         waits.stop(self.process)
-        if self.process is not None:
-            self.file.close()
-
-    def running(self):
-        return self.process is not None and self.process.poll() is None
-
-    def mark(self, w, text):
-        """Writes a marker to the device log, waits until the stream has it and returns it."""
-        token = f"resilience mark {time.time_ns()} {re.sub(r'[^A-Za-z0-9 ]', '', text)}"
-        shell(f"log -t AvoskaResilience {shlex.quote(token)}")
-        w.wait(20, f"the logcat stream has '{token}'", lambda: token.encode() in open(self.path, "rb").read())
-        return token
-
-    def published_after(self, token):
-        """The names the debug probe logged as published after the marker `token`."""
-        with open(self.path, "rb") as f:
-            text = f.read().decode("utf-8", "replace")
-        return published_names(text[text.find(token):] if token in text else "")
-
-    def crashes(self):
-        lines, crash = [], False
-        with open(self.path, "rb") as f:
-            for raw in f.read().decode("utf-8", "replace").split("\n"):
-                if raw.startswith("--------- "):
-                    crash = raw.split()[-1] == "crash"
-                    continue
-                if crash and PKG in raw:
-                    lines.append(raw.strip())
-        return lines
-
-    def engine_line(self, pattern):
-        with open(self.path, "rb") as f:
-            for raw in f.read().decode("utf-8", "replace").split("\n"):
-                if re.search(r" [IWEF] AvoskaEngine *: " + pattern, raw):
-                    return raw
-        return None
