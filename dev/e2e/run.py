@@ -87,15 +87,19 @@ class Scenario:
         self.peer_command("PATCH", f"/rest/config/devices/{self.phone_id}", {"paused": True})
         self.wait(20, "the phone is marked paused on the peer", self.peer_paused)
         self.wait(20, "the peer has disconnected the phone", negate(self.peer_connected))
+        self.set_peer_gate("disconnect")
+
+    def set_peer_gate(self, command):
+        status, _ = waits.run(["python3", "-I", str(DEV / "e2e/peer_gate.py"), "set",
+                               os.environ["GATE_PORT"], str(command)], timeout=5)
+        if status != 0:
+            raise Failure(f"peer gate command failed: {command}")
 
     def hold_transfer(self, allowance=4194304):
-        status, _ = waits.run(["python3", "-I", str(DEV / "e2e/peer_gate.py"), "set",
-                               os.environ["GATE_PORT"], str(allowance)], timeout=5)
-        if status != 0:
-            raise Failure(f"could not set the peer gate to {allowance}")
+        self.set_peer_gate(allowance)
 
     def open_peer_gate(self):
-        self.hold_transfer("open")
+        self.set_peer_gate("open")
         self.peer_command("PATCH", f"/rest/config/devices/{self.phone_id}", {"paused": False})
         self.wait(20, "the phone is marked unpaused on the peer", negate(self.peer_paused))
 

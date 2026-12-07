@@ -98,7 +98,8 @@ The emulator end-to-end test is race-free by construction: it waits on exact app
 - Staged parts, file inventories, and the phone REST command use the shared
   completion trailer. Host tests exercise incomplete reads and HTTP framing.
 - In-flight fixtures have a byte allowance on the peer relay. The peer pauses
-  the phone before each action, and transfers at full speed between gates.
+  the phone before each action. The relay closes the phone-side stream on
+  pause so the phone observes the disconnect while the allowance is held.
 - Python runs the device scenario with completed reads, shared monotonic
   waits and guarded diagnostic logs. The launcher retains host preparation.
 - Emulator CI has Syncthing and VLC playback jobs. Formatting, network

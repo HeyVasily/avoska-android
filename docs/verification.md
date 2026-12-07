@@ -123,6 +123,7 @@ The peer relay gives in-flight stages a finite allowance of peer-to-phone bytes.
 The initial allowance is 4 MiB, enough to stage a durable batch and smaller than
 any gated fixture. The Wi-Fi step starts its new job with the allowance closed.
 The peer pauses the phone before the device action and confirms disconnection.
+The relay then closes the phone-side stream with its allowance still held.
 After the action reaches its state barrier, the relay and peer open again.
 Outside those stages the peer transfers at full speed.
 

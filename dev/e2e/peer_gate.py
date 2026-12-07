@@ -12,6 +12,7 @@ class Relay:
         self.peer_port = peer_port
         self.remaining = None
         self.can_send = asyncio.Event()
+        self.connections = set()
         self.set_allowance(None)
 
     def set_allowance(self, allowance):
@@ -35,6 +36,8 @@ class Relay:
                 await writer.drain()
 
     async def forward(self, phone_reader, phone_writer):
+        connection = asyncio.current_task()
+        self.connections.add(connection)
         peer_writer = None
         tasks = []
         try:
@@ -51,12 +54,20 @@ class Relay:
             if peer_writer is not None:
                 peer_writer.close()
             await asyncio.gather(*tasks, return_exceptions=True)
+            self.connections.discard(connection)
 
     async def control(self, reader, writer):
         try:
             line = await asyncio.wait_for(reader.readline(), timeout=3)
             if line == b"open\n":
                 self.set_allowance(None)
+            elif line == b"disconnect\n":
+                # A blocked pump can have peer data buffered ahead of EOF. Propagate
+                # the peer pause to the phone without releasing those bytes.
+                connections = tuple(self.connections)
+                for connection in connections:
+                    connection.cancel()
+                await asyncio.gather(*connections, return_exceptions=True)
             elif line.rstrip(b"\n").isdigit():
                 self.set_allowance(int(line))
             else:
