@@ -1,5 +1,6 @@
 ---
 title: Renames with the selection following the content
+priority: P2
 assignee: agent
 depends_on: [resilience-tests]
 touches:

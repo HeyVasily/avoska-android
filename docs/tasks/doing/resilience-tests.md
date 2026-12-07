@@ -1,5 +1,6 @@
 ---
 title: Resilience test suite on emulators
+priority: P0
 assignee: agent
 depends_on: []
 touches:
