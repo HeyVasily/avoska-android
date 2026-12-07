@@ -22,7 +22,7 @@ A user pairs the phone with a computer in two taps on the phone and one pass on 
 Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` version for tests and screenshot scenes. Syncthing behaviour that a step relies on gets a host test (`bash dev/test-engine.sh`).
 
 ### Batch 1, first-run pairing
-- [x] **Wait screen.** Title "Confirm on your computer", then numbered steps in Syncthing's own labels, with this phone's name and short ID as the computer shows them: the box `Device "<name>" (<short ID>) wants to connect`, click Add Device; open the Sharing tab and tick the folder; click Save. A line says to keep the screen open and that connecting can take half a minute. The screen stays on while it waits, for up to 10 minutes. The awaited device is remembered, so a start with a device and an empty folder list opens this screen. "No offer yet?" shows only while the offer list is empty. Translator comments point to Syncthing's translations of the labels. Check: tests of the start stack and the view model; the `pairing-waiting` scene.
+- [x] **Wait screen.** Title "Confirm on your computer", then numbered steps in Syncthing's own labels, with this phone's name and full device ID as the computer shows them. In the New Device notice, match the name and compare the ID, starting with its first seven characters, then click Add Device; open the Sharing tab and tick the folder; click Save. A line says to keep the screen open and that connecting can take half a minute. The screen stays on while it waits, for up to 10 minutes. The awaited device is remembered, so a start with a device and an empty folder list opens this screen. "No offer yet?" shows only while the offer list is empty. Translator comments point to Syncthing's translations of the labels. Check: tests of the start stack and the view model; the `pairing-waiting` scene.
 - [x] **Device name.** When Syncthing starts with its own device name empty or equal to the hostname default, the app sets it to Android's device name (`Settings.Global.DEVICE_NAME`), or to the model. Check: a unit test of the choice; a host test that a peer's pending device shows the name.
 - [x] **First Files states.** With nothing selected and nothing on the device, the bar reads "Turn on what you want on this phone, then press Sync". A folder with an empty list shows a spinner and "Getting the file list from <device>…" until its first `RemoteIndexUpdated` event, which the app remembers per folder. An empty folder sends an empty index and so raises that event at no time: after about 30 seconds of connection the text becomes "This folder is empty". Check: view model tests.
 - [ ] **Folder list.** With several folders the app opens on the list from flow 3, and the back arrow at a folder root leads to it. With one folder the app opens straight into it and the root shows the title alone. A folder accepted from a banner opens. Check: tests of the start stack and the back stack; a `folders` scene.
@@ -60,22 +60,26 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
 - Batch 3: Settings order, status and folder password; sort and tab, time remaining and On device groups; long texts and wording.
 
 ## Design
-- Start navigation uses cached engine status to restore the awaited device when there is no
-  folder. ConnectFolderViewModel takes identity, connection and offers from SyncEngine status
-  and filters by the awaited ID. The wait screen owns a saveable ten-minute screen-on deadline.
-  Start-stack and view-model tests cover reopening after process death and offers from other
-  devices. The pairing-waiting scene and Compose test exercise the instructions.
+- Pairing saves the awaited device before navigation. On cold start the saved intent takes
+  precedence over the status cache and reconciles with the Syncthing config. The wait screen
+  filters offers by the awaited ID and enforces a saveable ten-minute deadline when visible.
+  Real-engine, start-stack and Compose tests cover interrupted pairing, the full device ID,
+  an offer from a disconnected computer and resume after the deadline.
 - AppContainer picks Android's device name with a model fallback. RestSyncEngine passes it at
   session start, and the bridge sets the default name before Syncthing sends its first Hello.
   SyncEngine status exposes the configured name, with a matching demo identity. A JVM test
   checks name choice and a host peer checks the advertised name. Restart preserves custom names.
 - RestSyncEngine reports per-folder index receipt and connection timing through SyncEngine
   status. A session restart resets connection timing. The status cache retains index receipt
-  across app starts. FilesViewModel distinguishes an empty folder from a slow first index and changes
-  the empty state after 30 seconds with a connected folder peer. Demo status can supply the
-  same inputs. Virtual-time view-model tests cover unrelated peers, index receipt and timeout.
+  across app starts and clears it when the config drops a folder. Files distinguishes offline
+  or removed folders from a first index wait. Ordered connection events preserve 30 seconds
+  of uninterrupted folder connectivity through peer handoffs. Real-engine, virtual-time and
+  demo tests cover the cache, removal and reuse, index receipt, handoffs and timeout.
 
 ## Done
+- Wait-screen copy matches the pinned Syncthing New Device notice, with the full device ID.
+  The first review repairs cover pairing recovery, the screen-on lifecycle, Settings
+  connection status, index receipt and connection timing, and Files folder removal.
 - Files guides users with no selections or local copies and shows first-index progress for
   empty listings. Index receipt is saved per folder. A connected folder with no index event
   shows empty after 30 seconds. View-model, REST parser and host tests cover these states.

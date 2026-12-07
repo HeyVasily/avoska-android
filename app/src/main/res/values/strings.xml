@@ -34,6 +34,8 @@
     <string name="getting_file_list">Getting the file list…</string>
     <string name="getting_file_list_from">Getting the file list from %1$s…</string>
     <string name="select_before_sync">Turn on what you want on this phone, then press Sync</string>
+    <string name="file_list_offline">Go online to see the file list</string>
+    <string name="folder_removed">This folder was removed</string>
     <string name="empty_folder">This folder is empty</string>
 
     <!-- Files: rows -->
@@ -127,13 +129,14 @@
     <string name="device_id">Device ID</string>
     <string name="device_id_placeholder">XXXXXXX-XXXXXXX-…</string>
     <string name="paste">Paste</string>
+    <string name="pairing_save_failed">Could not save this device. Try again.</string>
     <string name="invalid_device_id">This is not a valid device ID</string>
     <string name="scan_demo">Demo: the camera is not used, an example ID was filled in</string>
     <string name="connect_a_folder">Connect a folder</string>
     <string name="waiting_for_device">Waiting for the device</string>
     <string name="confirm_on_computer">Confirm on your computer</string>
-    <!-- Match the device prompt and Add Device button in Syncthing: https://github.com/syncthing/syncthing/tree/d6d0181f7d46/gui/default/assets/lang -->
-    <string name="pairing_confirm_step">1. In Syncthing, find the box “Device \"%1$s\" (%2$s) wants to connect” and click Add Device.</string>
+    <!-- Match the New Device notice and Add Device button in Syncthing: https://github.com/syncthing/syncthing/tree/d6d0181f7d46/gui/default/assets/lang -->
+    <string name="pairing_confirm_step">1. In Syncthing, find the New Device notice for \"%1$s\". Match the device ID below, starting with its first seven characters, and click Add Device.</string>
     <!-- Use Syncthing’s translation of Sharing from the same language files. -->
     <string name="pairing_share_step">2. Open the Sharing tab and tick the folder.</string>
     <!-- Use Syncthing’s translation of Save from the same language files. -->

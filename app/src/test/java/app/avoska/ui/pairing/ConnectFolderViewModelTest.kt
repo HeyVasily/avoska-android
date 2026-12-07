@@ -34,7 +34,7 @@ class ConnectFolderViewModelTest {
             assertTrue(engine.status.value.pendingOffers.isNotEmpty())
             assertTrue(restored.uiState.value.offers.isEmpty())
             assertEquals("Pixel 8", restored.uiState.value.phoneName)
-            assertEquals(engine.status.value.thisDeviceId.substringBefore('-'), restored.uiState.value.phoneShortId)
+            assertEquals(engine.status.value.thisDeviceId, restored.uiState.value.phoneId)
 
             engine.connectPendingDevices()
             val connected = restored.uiState.first { it.offers.isNotEmpty() }

@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /** The local copy of a remote file. */
 enum class LocalCopy { NONE, CURRENT, OUTDATED }
@@ -48,6 +50,8 @@ data class DemoState(
     val partial: Map<FileRef, Long>,
     val failure: SyncFailure?,
     val freeBytes: Long,
+    val indexedFolders: Set<String> = folders.mapTo(mutableSetOf()) { it.id },
+    val folderConnections: Map<String, TimeMark> = emptyMap(),
 )
 
 /**
@@ -62,6 +66,7 @@ class DemoSyncEngine(
     autoAdvance: Boolean = true,
     private val tickMillis: Long = 200L,
     private val bytesPerTick: Long = 120L * MB,
+    private val clock: TimeSource = TimeSource.Monotonic,
 ) : SyncEngine {
     private val lock = Any()
     private val state = MutableStateFlow(initial)
@@ -202,7 +207,7 @@ class DemoSyncEngine(
     /** The demo has no Syncthing to start or stop. */
     override fun setAppVisible(visible: Boolean) = Unit
 
-    override fun addDevice(deviceId: String, untrusted: Boolean) {
+    override fun addDevice(deviceId: String, untrusted: Boolean): Boolean {
         mutate { s ->
             if (s.devices.any { it.id == deviceId }) {
                 s.copy(awaitedDeviceId = deviceId)
@@ -214,6 +219,7 @@ class DemoSyncEngine(
             }
         }
         scheduleConnect(PAIRING_DELAY_MILLIS)
+        return true
     }
 
     override fun acceptFolder(offer: FolderOffer, password: String?) = mutate { s ->
@@ -257,6 +263,27 @@ class DemoSyncEngine(
         )
     }
 
+    /** Simulation: changes a connection while leaving pending offers available. */
+    fun setDeviceConnected(deviceId: String, connected: Boolean) = mutate { s ->
+        s.copy(devices = s.devices.map { if (it.id == deviceId) it.copy(connected = connected) else it })
+    }
+
+    /** Simulation: an index arrives, with any entries supplied by the peer. */
+    fun receiveIndex(folderId: String, files: List<DemoFile> = emptyList()) = mutate { s ->
+        check(s.folders.any { it.id == folderId })
+        check(files.all { it.ref.folderId == folderId })
+        s.copy(indexedFolders = s.indexedFolders + folderId, files = s.files + files.associateBy { it.ref })
+    }
+
+    /** Simulation: the configured folder disappears while its Files screen is open. */
+    fun dropFolder(folderId: String) = mutate { s ->
+        s.copy(
+            folders = s.folders.filterNot { it.id == folderId },
+            indexedFolders = s.indexedFolders - folderId,
+            files = s.files.filterKeys { it.folderId != folderId },
+        )
+    }
+
     /** Simulation: the running download receives [bytes]. */
     fun advance(bytes: Long) = mutate { s ->
         val run = s.active?.takeUnless { it.paused } ?: return@mutate s
@@ -278,8 +305,14 @@ class DemoSyncEngine(
 
     private fun mutate(transform: (DemoState) -> DemoState) {
         synchronized(lock) {
-            val next = transform(state.value)
-            if (next != state.value) {
+            val current = state.value
+            val updated = transform(current)
+            val connected = if (updated.offline) emptySet()
+                else updated.devices.filter { it.connected }.mapTo(mutableSetOf()) { it.id }
+            val next = updated.copy(folderConnections = connectedFolderTimes(
+                updated.folders.associate { it.id to it.deviceIds }, connected, current.folderConnections, clock.markNow(),
+            ))
+            if (next != current) {
                 state.value = next
                 mutableStatus.value = next.toStatus()
             }
@@ -346,7 +379,9 @@ private fun DemoState.toStatus(): EngineStatus {
         thisDeviceId = thisDeviceId,
         thisDeviceName = "Pixel 8",
         awaitedDeviceId = awaitedDeviceId,
-        indexedFolders = folders.mapTo(mutableSetOf()) { it.id },
+        indexedFolders = indexedFolders,
+        browsedFolders = folders.mapTo(mutableSetOf()) { it.id },
+        folderConnections = folderConnections,
         hasSelectionOrCopies = files.values.any { it.keep || it.local != LocalCopy.NONE },
         connection = when {
             offline -> Connection.Disabled

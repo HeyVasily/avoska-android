@@ -100,8 +100,8 @@ sealed interface Screen {
 fun startStack(status: EngineStatus): List<Screen> {
     status.folders.firstOrNull()?.let { return listOf(Screen.Files(it.id)) }
     val add = Screen.AddDevice(firstLaunch = true)
-    val awaited = status.devices.firstOrNull { it.id == status.awaitedDeviceId } ?: status.devices.firstOrNull()
-    return if (awaited == null) listOf(add) else listOf(add, Screen.ConnectFolder(awaited.id, firstLaunch = true))
+    val awaited = status.awaitedDeviceId ?: status.devices.firstOrNull()?.id
+    return if (awaited == null) listOf(add) else listOf(add, Screen.ConnectFolder(awaited, firstLaunch = true))
 }
 
 private val BackStackSaver: Saver<SnapshotStateList<Screen>, Any> = listSaver(

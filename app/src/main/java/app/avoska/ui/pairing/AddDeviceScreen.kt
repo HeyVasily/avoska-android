@@ -132,9 +132,9 @@ fun AddDeviceScreen(
                         },
                     ) { Text(stringResource(R.string.paste), fontSize = 16.sp) }
                 }
-                if (state.invalid) {
+                if (state.invalid || state.saveFailed) {
                     Text(
-                        stringResource(R.string.invalid_device_id),
+                        stringResource(if (state.invalid) R.string.invalid_device_id else R.string.pairing_save_failed),
                         color = MaterialTheme.colorScheme.error,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(top = 4.dp),

@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -121,6 +122,8 @@ data class FilesUiState(
 sealed interface FirstIndex {
     data class Waiting(val deviceName: String? = null) : FirstIndex
     data object Ready : FirstIndex
+    data object Offline : FirstIndex
+    data object Removed : FirstIndex
 }
 
 /** A file to open and what the engine found for it: null when no copy is on the device. */
@@ -179,15 +182,23 @@ class FilesViewModel(
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, folderId in engine.status.value.indexedFolders)
 
+    private val initiallyPresent = engine.status.value.folders.any { it.id == folderId }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val folderSeen = engine.status
+        .map { status -> status.folders.any { it.id == folderId } }
+        .runningFold(initiallyPresent) { seen, present -> seen || present }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, initiallyPresent)
+
     val uiState: StateFlow<FilesUiState> =
         combine(
             engine.status,
             settings.preferences,
             engine.entries(folderId, dir).map<List<Entry>, List<Entry>?> { it }.onStart { emit(null) },
             onDeviceHere.onStart { emit(emptyList()) },
-            combine(local, firstIndex, ::Pair),
-        ) { status, prefs, entries, onDevice, (ui, indexReady) ->
-            build(status, prefs, entries, onDevice, ui, indexReady)
+            combine(local, firstIndex, folderSeen, ::Triple),
+        ) { status, prefs, entries, onDevice, (ui, indexReady, seen) ->
+            build(status, prefs, entries, onDevice, ui, indexReady, seen)
         }
             .flowOn(Dispatchers.Default)
             .stateIn(
@@ -360,18 +371,23 @@ class FilesViewModel(
         onDevice: List<Entry>,
         ui: LocalUi,
         indexReady: Boolean,
+        folderSeen: Boolean,
     ): FilesUiState {
         val folder = status.folders.firstOrNull { it.id == folderId }
         val label = folder?.label ?: folderId
         val peers = status.devices.filter { it.id in folder?.deviceIds.orEmpty() }
         val source = peers.firstOrNull { it.connected } ?: peers.firstOrNull()
-        val firstIndex = if (indexReady || folderId in status.indexedFolders) FirstIndex.Ready
-            else FirstIndex.Waiting(source?.let { it.name ?: it.id.substringBefore('-') })
+        val firstIndex = when {
+            folder == null && folderSeen -> FirstIndex.Removed
+            status.connection == Connection.Disabled && folderId !in status.browsedFolders -> FirstIndex.Offline
+            indexReady || folderId in status.indexedFolders -> FirstIndex.Ready
+            else -> FirstIndex.Waiting(source?.let { it.name ?: it.id.substringBefore('-') })
+        }
         // Rows only for the visible tab; menus and dialogs open from it.
-        val shown = if (ui.tab == FilesTab.ALL) {
-            entries?.map { FileRow(it, location = null) }
-        } else {
-            onDevice.map { FileRow(it, location = locationOf(it, label)) }
+        val shown = when {
+            firstIndex == FirstIndex.Removed -> emptyList()
+            ui.tab == FilesTab.ALL -> entries?.map { FileRow(it, location = null) }
+            else -> onDevice.map { FileRow(it, location = locationOf(it, label)) }
         }
         val byRef = shown.orEmpty().associateBy { it.entry.ref }
         return FilesUiState(

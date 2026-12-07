@@ -74,8 +74,9 @@ interface SyncEngine {
     /**
      * Flow 1: adds a device by a validated ID and waits for it to connect. An [untrusted] device
      * gets only encrypted data, and folders shared with it take a folder password.
+     * Returns false if the pairing intent could not be saved.
      */
-    fun addDevice(deviceId: String, untrusted: Boolean = false)
+    fun addDevice(deviceId: String, untrusted: Boolean = false): Boolean
 
     /** Accepts [offer]; [password] is the folder password, for an untrusted or encrypting device. */
     fun acceptFolder(offer: FolderOffer, password: String? = null)
@@ -212,6 +213,8 @@ data class EngineStatus(
     val thisDeviceName: String = "",
     val awaitedDeviceId: String? = null,
     val indexedFolders: Set<String> = emptySet(),
+    /** Folders with a locally available remote listing. Catalogue-only rows can exist without it. */
+    val browsedFolders: Set<String> = emptySet(),
     /** Start of the current uninterrupted connection to at least one peer of each folder. */
     val folderConnections: Map<String, TimeMark> = emptyMap(),
     val hasSelectionOrCopies: Boolean = hasPendingFiles || onDeviceBytes > 0,

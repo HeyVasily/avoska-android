@@ -218,9 +218,14 @@ fun FilesScreen(
     ) { padding ->
         val rows = state.rows
         val firstIndex = state.firstIndex
-        if (state.tab == FilesTab.ALL && rows.isNullOrEmpty() &&
-            (rows == null || firstIndex is FirstIndex.Waiting)
-        ) {
+        val emptyMessage = when {
+            firstIndex == FirstIndex.Removed -> R.string.folder_removed
+            state.tab == FilesTab.ON_DEVICE -> R.string.empty_on_device
+            firstIndex == FirstIndex.Offline -> R.string.file_list_offline
+            firstIndex == FirstIndex.Ready && rows != null -> R.string.empty_folder
+            else -> null
+        }
+        if (rows.isNullOrEmpty() && emptyMessage == null) {
             Row(
                 Modifier.padding(padding).padding(24.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -236,7 +241,7 @@ fun FilesScreen(
             }
         } else if (rows.isNullOrEmpty()) {
             Text(
-                text = stringResource(if (state.tab == FilesTab.ON_DEVICE) R.string.empty_on_device else R.string.empty_folder),
+                text = stringResource(checkNotNull(emptyMessage)),
                 modifier = Modifier.padding(padding).padding(24.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

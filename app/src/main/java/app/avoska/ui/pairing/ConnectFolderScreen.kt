@@ -33,7 +33,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import app.avoska.R
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AppTopBar
@@ -57,7 +60,8 @@ fun ConnectFolderScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val device = state.device
     val connected = device?.connected == true
-    KeepScreenOnWhileWaiting(if (firstLaunch) state.offers.isEmpty() else !connected)
+    val waiting = if (firstLaunch) state.offers.isEmpty() else !connected
+    KeepScreenOnWhileWaiting(waiting)
     Scaffold(
         topBar = {
             AppTopBar(
@@ -77,9 +81,9 @@ fun ConnectFolderScreen(
                     )
                 }
                 when {
-                    state.offers.isEmpty() && (firstLaunch || !connected) -> {
-                        if (state.phoneShortId.isNotEmpty()) {
-                            PairingInstructions(state.phoneName, state.phoneShortId)
+                    waiting -> {
+                        if (state.phoneId.isNotEmpty()) {
+                            PairingInstructions(state.phoneName, state.phoneId)
                         }
                         if (firstLaunch) Hint(stringResource(R.string.no_offer_hint))
                     }
@@ -125,28 +129,32 @@ fun ConnectFolderScreen(
 }
 
 @Composable
-private fun KeepScreenOnWhileWaiting(waiting: Boolean) {
+internal fun KeepScreenOnWhileWaiting(waiting: Boolean, elapsedRealtime: () -> Long = SystemClock::elapsedRealtime) {
     val view = LocalView.current
-    var started by rememberSaveable { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(view, waiting) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var started by rememberSaveable { mutableLongStateOf(elapsedRealtime()) }
+    LaunchedEffect(view, lifecycle, waiting) {
         if (!waiting) return@LaunchedEffect
-        val now = SystemClock.elapsedRealtime()
-        if (now < started) started = now
-        val remaining = 600_000L - (now - started)
-        if (remaining <= 0) return@LaunchedEffect
-        view.keepScreenOn = true
-        try {
-            delay(remaining)
-        } finally {
-            view.keepScreenOn = false
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val now = elapsedRealtime()
+            if (now < started) started = now
+            val remaining = 600_000L - (now - started)
+            if (remaining <= 0) return@repeatOnLifecycle
+            view.keepScreenOn = true
+            try {
+                delay(remaining)
+            } finally {
+                view.keepScreenOn = false
+            }
         }
     }
 }
 
 @Composable
-private fun PairingInstructions(phoneName: String, shortId: String) {
+private fun PairingInstructions(phoneName: String, phoneId: String) {
     Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(stringResource(R.string.pairing_confirm_step, phoneName, shortId))
+        Text(stringResource(R.string.pairing_confirm_step, phoneName))
+        Text(phoneId, style = MaterialTheme.typography.bodyMedium)
         Text(stringResource(R.string.pairing_share_step))
         Text(stringResource(R.string.pairing_save_step))
     }
