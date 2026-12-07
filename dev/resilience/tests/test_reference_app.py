@@ -130,7 +130,7 @@ class Harness:
     def __init__(self, seed, app):
         self.model = scenario.Model(seed)
         self.app = app
-        self.marks = {}  # a rename's new name -> the app's publications before it, as run.py's logcat mark
+        self.marks = {}  # a rename's new name -> the app's publications before it
         self.reused = 0  # plain renames that a passed checkpoint during the session checked
         self.anchored = 0  # of those, the anchor's
 

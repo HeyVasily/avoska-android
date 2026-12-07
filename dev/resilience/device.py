@@ -7,7 +7,7 @@ import json
 import os
 import re
 import shlex
-import time
+from typing import NamedTuple
 
 import waits
 
@@ -136,24 +136,47 @@ def phone_rest(method, path, body=""):
                f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n").encode() + data
     # Keep the key on stdin and retain only safe diagnostics. The trailer follows a successful nc
     # exit, so the shell preserves a transport error's exit code.
-    trailer = "\nAVOSKA-NC-DONE\n"
+    trailer = b"\nAVOSKA-NC-DONE\n"
     args = ["adb", "shell", "-T", "cat > /data/local/tmp/avoska-request.http && "
             f"nc -w 10 127.0.0.1 {endpoint[1]} < /data/local/tmp/avoska-request.http && printf '\\nAVOSKA-NC-DONE\\n'"]
     operation = f"{method} {path}"
-    rc, out = waits.run(args, timeout=ADB_TIMEOUT, stdin=request, operation=operation, sensitive=True)
+    rc, out = waits.run(args, timeout=ADB_TIMEOUT, stdin=request, binary=True, operation=operation, sensitive=True)
     if rc != 0:
         return None, "the request did not run"
     if not out.endswith(trailer):
         reason = "expected the REST command completion marker"
         waits.failure(args, reason, operation)
         return None, reason
-    head, complete, body = out.removesuffix(trailer).replace("\r\n", "\n").partition("\n\n")
-    status = re.fullmatch(r"HTTP/1\.[01] ([1-5]\d\d)(?: .*)?", head.split("\n", 1)[0])
-    if status and complete and status[1] == "200":
-        return True, body
-    reason = f"HTTP {status[1]}" if status and complete else "expected a complete HTTP status and header section"
+    status, body, problem = phone_http_response(out.removesuffix(trailer))
+    if status == 200:
+        return True, body.decode("utf-8", "replace")
+    reason = problem or f"HTTP {status}"
     waits.failure(args, reason, operation)
-    return (False if status and complete and status[1] == "404" else None), reason
+    return (False if status == 404 else None), reason
+
+
+def phone_http_response(raw):
+    """Validate the phone's content-length-framed HTTP response on its original bytes."""
+    head, separator, body = raw.partition(b"\r\n\r\n")
+    line, *headers = head.split(b"\r\n")
+    status = re.fullmatch(rb"HTTP/1\.[01] ([1-5][0-9]{2}) [\x09\x20-\x7e\x80-\xff]*", line)
+    if not separator or not status:
+        return None, b"", "expected a complete HTTP status and header section"
+    lengths = []
+    for header in headers:
+        field = re.fullmatch(rb"([!#$%&'*+.^_`|~0-9a-zA-Z-]+):([\x09\x20-\x7e\x80-\xff]*)", header)
+        if not field:
+            return None, b"", "malformed HTTP header"
+        name, value = field[1].lower(), field[2].strip(b" \t")
+        if name == b"transfer-encoding":
+            return None, b"", "expected Content-Length framing from the phone's HTTP/1.0 API"
+        if name == b"content-length":
+            lengths.append(value)
+    if len(lengths) != 1 or not lengths[0].isdigit():
+        return None, b"", "expected one numeric HTTP Content-Length"
+    if (lengths[0].lstrip(b"0") or b"0") != str(len(body)).encode():
+        return None, b"", "HTTP body length differs from Content-Length"
+    return int(status[1]), body, ""
 
 
 def phone_json(path):
@@ -362,31 +385,20 @@ def app_left():
     return (None if on_top is None else not on_top), focus
 
 
-PUBLISHED = re.compile(r" [VDIWEF] AvoskaTransfers *: Download published: (.*)$")
-
-
-def rename_mark(round_number):
-    """Write a marker before the rename so a later dump can verify its coverage."""
-    token = f"resilience mark {time.time_ns()} rename in round {round_number}"
-    return token if shell(f"log -t AvoskaResilience {shlex.quote(token)}") is not None else None
-
-
-def published_after(text, token):
-    """Names published after the marker in a retained log dump, or None without the marker."""
-    _, marker, after = text.partition(token)
-    if not marker:
-        return None
-    return {m.group(1) for line in after.splitlines() if (m := PUBLISHED.search(line))}
-
-
 def crashes():
     """The app's crash-buffer lines from a full read, or None on a failed read."""
     rc, text = adb("logcat", "-d", "-b", "crash")
     return [line.strip() for line in text.splitlines() if PKG in line] if rc == 0 else None
 
 
+class CrashLogCursor(NamedTuple):
+    pid: int
+    written: int
+    discarded: int
+
+
 def crash_log_cursor():
-    """The logd PID and count of crash entries no longer retained, or None on a failed read."""
+    """The logd PID, written entries and discarded entries, or None on a failed read."""
     command = "pidof logd && logcat -b crash -S"
     out = shell(command)
     if out is None:
@@ -396,7 +408,7 @@ def crash_log_cursor():
     retained = re.search(r"^Now[ \t]+[^\n]*/(\d+)[ \t]*$", stats, re.M)
     if not pid.strip().isdecimal() or not total or not retained or int(retained[1]) > int(total[1]):
         return unread(command, "expected the logd PID and crash buffer Total and Now counters")
-    return int(pid), int(total[1]) - int(retained[1])
+    return CrashLogCursor(int(pid), int(total[1]), int(total[1]) - int(retained[1]))
 
 
 class Logcat:

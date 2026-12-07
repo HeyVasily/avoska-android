@@ -50,63 +50,45 @@ class InventoryTest(unittest.TestCase):
         self.assertIsNone(device.parse_inventory(GOOD.replace(f"{'1' * 64}  library/{LIB}/a.mkv\n", ""), LIB))
 
 
-class LogcatTest(unittest.TestCase):
-    def test_checkpoint_uses_the_retained_publications_after_the_rename(self):
-        lines = [
-            "  1700000000.100  4242  4300 D AvoskaTransfers: Download published: Series/Clip 001.mkv",
-            "  1700000000.200  4242  4242 I AvoskaResilience: resilience mark 1 rename 3",
-            "  1700000000.300  4242  4300 D AvoskaTransfers: Download published: Series/Clip 011.mkv\r",
-            "  1700000000.400  4242  4300 D AvoskaTransfers: Sync job transfer checks: 5",
-        ]
+class EvidenceTest(unittest.TestCase):
+    def test_rename_uses_probe_history_across_a_boot_change(self):
         runner = run.Run.__new__(run.Run)
-        runner.model = mock.Mock(moves={"Series/Clip 001.mkv": "before1", "Series/Clip 011.mkv": "before2"})
-        runner.rename_marks = dict.fromkeys(runner.model.moves, "resilience mark 1 rename 3")
-        with mock.patch.object(run, "adb", return_value=(0, "\n".join(lines))) as adb:
-            self.assertEqual(["Series/Clip 011.mkv"], runner.republished())
-        adb.assert_called_once_with("logcat", "-d", "-b", "main", "-v", "epoch", "-s", "AvoskaResilience:I", "AvoskaTransfers:D")
-        with mock.patch.object(run, "adb", return_value=(0, lines[-1])):
-            with self.assertRaisesRegex(run.Failure, "rename marker") as error:
-                runner.republished()
+        old, new = "Series/Clip 001.mkv", "Series/Clip 011.mkv"
+        runner.model = mock.Mock(moves={new: old})
+        runner.publication_history_id = "same journal"
+        history = {"id": "same journal", "names": [old]}
+        probe = {"boot": "restarted", "downloads": {"history": history}}
+        self.assertEqual([], runner.republished(probe))
+        history["names"].append(new)
+        self.assertEqual([new], runner.republished(probe))
+        history["id"] = "replaced journal"
+        with self.assertRaisesRegex(run.Failure, "lost publication journal coverage") as error:
+            runner.republished(probe)
         self.assertEqual("HARNESS", error.exception.kind)
 
-    def test_a_correct_rename_remains_verifiable_after_old_entries_roll_out(self):
-        runner = run.Run.__new__(run.Run)
-        name, mark = "Series/Clip 011.mkv", "resilience mark 1 rename 3"
-        runner.model = mock.Mock(moves={name: "before"})
-        runner.rename_marks = {name: mark}
-        entries = [
-            "an older publication",
-            f"1700000000.200 D AvoskaResilience: {mark}",
-            "1700000000.300 D AvoskaTransfers: Sync job transfer checks: 5",
-        ]
-        with mock.patch.object(run, "adb", return_value=(0, "\n".join(entries[-2:]))):
-            self.assertEqual([], runner.republished())
-        with mock.patch.object(run, "adb", return_value=(0, entries[-1])):
-            with self.assertRaisesRegex(run.Failure, "rename marker") as error:
-                runner.republished()
-        self.assertEqual("HARNESS", error.exception.kind)
-
-    def test_crash_check_requires_coverage_even_after_a_successful_empty_dump(self):
-        crash = "12-07 01:02:03.456 E AndroidRuntime: Process: app.avoska, PID: 123"
+    def test_crash_check_accepts_rotation_of_reviewed_records_and_rejects_a_gap(self):
         other = "12-07 01:02:03.457 E AndroidRuntime: Process: other.app, PID: 234"
-        stats = "13\nsize/num        crash      Total\nTotal     2048/8     2048/8\n"
         runner = run.Run.__new__(run.Run)
-        runner.crash_cursor = (13, 0)
-        attempts = [
-            (0, f"{crash}\n{other}"),
-            (0, other), (0, stats + "Now        2048/8    2048/8\n"),
-            (0, other), (0, stats + "Now        512/2     512/2\n"),
-            (1, ""),
-        ]
-        with mock.patch.object(device, "adb", side_effect=attempts) as adb:
-            self.assertEqual([crash], runner.read_crashes())
+        cursor = device.CrashLogCursor
+        runner.crash_cursor = cursor(13, 0, 0)
+        samples = [cursor(13, 8, 0), cursor(13, 9, 0),
+                   cursor(13, 10, 4), cursor(13, 11, 5),
+                   cursor(13, 13, 10), cursor(13, 13, 11)]
+        with (mock.patch.object(device, "adb", return_value=(0, other)) as adb,
+              mock.patch.object(device, "crash_log_cursor", side_effect=samples)):
             self.assertEqual([], runner.read_crashes())
+            self.assertEqual(cursor(13, 8, 0), runner.crash_cursor)
+            self.assertEqual([], runner.read_crashes())
+            self.assertEqual(cursor(13, 10, 4), runner.crash_cursor)
             with self.assertRaisesRegex(run.Failure, "lost coverage") as error:
                 runner.read_crashes()
-            self.assertIsNone(runner.read_crashes())
         self.assertEqual("HARNESS", error.exception.kind)
-        dumps = [call for call in adb.call_args_list if call.args[0] == "logcat"]
-        self.assertEqual([mock.call("logcat", "-d", "-b", "crash")] * 4, dumps)
+        self.assertEqual([mock.call("logcat", "-d", "-b", "crash")] * 3, adb.call_args_list)
+
+    def test_crash_cursor_parses_logd_totals(self):
+        stats = "13\nsize/num   crash   Total\nTotal     2048/8 2048/8\nNow        512/2  512/2\n"
+        with mock.patch.object(device, "shell", return_value=stats):
+            self.assertEqual(device.CrashLogCursor(13, 8, 6), device.crash_log_cursor())
 
 
 class WaitsTest(unittest.TestCase):
@@ -191,8 +173,8 @@ class WaitsTest(unittest.TestCase):
             (1, b"", config_error),
             (0, config, config_error), (7, b"", header_error),
             (0, config, config_error), (0, b"not HTTP" + trailer, header_error),
-            (0, config, config_error), (0, b"HTTP/1.1 404 Not Found\r\n\r\n" + trailer, header_error),
-            (0, config, config_error), (0, b"HTTP/1.1 200 OK\r\n\r\n{}" + trailer, header_error),
+            (0, config, config_error), (0, b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n" + trailer, header_error),
+            (0, config, config_error), (0, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}" + trailer, header_error),
         ]
         completed = [subprocess.CompletedProcess([], *attempt) for attempt in attempts]
         with mock.patch.object(waits.subprocess, "run", side_effect=completed) as process, mock.patch.object(waits.time, "sleep"):
@@ -214,6 +196,32 @@ class WaitsTest(unittest.TestCase):
             self.assertNotIn("X-API-Key", text)
             self.assertNotIn("<apikey>", text)
             self.assertIn("exit code 7", text)
+
+    def test_phone_accepts_only_complete_framed_success_and_not_found(self):
+        key = "synthetic-test-api-key"
+        config = f'<gui enabled="true"><address>127.0.0.1:1234</address><apikey>{key}</apikey></gui>'
+        trailer = b"\nAVOSKA-NC-DONE\n"
+        malformed = [
+            (b"Content-Length: 4", b"{}", "body length"),
+            (b"Content-Length: 1", b"{}", "body length"),
+            (b"Content-Length: 2\r\nprivate-malformed-header", b"{}", "malformed HTTP header"),
+            (b"Content-Length: 2\r\nContent-Length: 2", b"{}", "expected one"),
+            (b"Content-Type: application/json", b"{}", "expected one"),
+        ]
+        for line in (b"HTTP/1.0 200 OK", b"HTTP/1.0 404 Not Found"):
+            for headers, body, problem in malformed:
+                with self.subTest(line=line, headers=headers):
+                    response = line + b"\r\n" + headers + b"\r\n\r\n" + body + trailer
+                    with (mock.patch.object(device, "shell", return_value=config),
+                          mock.patch.object(waits, "run", return_value=(0, response))):
+                        status, detail = device.phone_rest("GET", "/rest/config/devices/TEST")
+                    self.assertIsNone(status)
+                    self.assertIn(problem, detail)
+                    self.assertNotIn("private-malformed-header", detail)
+        body = "é".encode()
+        with (mock.patch.object(device, "shell", return_value=config),
+              mock.patch.object(waits, "run", return_value=(0, b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\n" + body + trailer))):
+            self.assertEqual((True, "é"), device.phone_rest("GET", "/rest/config/devices/TEST"))
 
     def test_adb_failure_cannot_certify_an_absent_process(self):
         args = ["adb", "shell", "pidof app.avoska || [ $? -eq 1 ]"]
@@ -281,21 +289,19 @@ class WaitsTest(unittest.TestCase):
             self.assertIn(detail, change["detail"])
             self.assertIn(detail, waits.summary(self.w.log_path))
 
-    def test_checkpoint_log_dumps_share_the_scaled_deadline(self):
+    def test_checkpoint_crash_evidence_shares_the_scaled_deadline(self):
         self.w.scale = 0.1
         runner = run.Run.__new__(run.Run)
         runner.w, runner.out, runner.round = self.w, self.dir.name, 4
-        path, marker = "after", "resilience mark 1 rename 4"
-        runner.model = mock.Mock(moves={path: "before"})
-        runner.rename_marks = {path: marker}
-        runner.snapshot = mock.Mock(return_value=({"library": {"files": {}}}, ""))
+        runner.model = mock.Mock(moves={})
+        runner.snapshot = mock.Mock(return_value=({"library": {"files": {}}, "probe": {}}, ""))
         clock, calls = [0.0], []
 
         def dump(args, *, timeout, **kwargs):
-            calls.append((args[4], timeout))
-            if args[4] == "main":
+            calls.append((args[1], timeout))
+            if args[1] == "shell":
                 clock[0] += 5
-                return subprocess.CompletedProcess(args, 0, marker.encode(), b"")
+                return subprocess.CompletedProcess(args, 0, b"13\nTotal 0/0 0/0\nNow 0/0\n", b"")
             clock[0] += timeout + 0.1
             raise subprocess.TimeoutExpired(args, timeout)
 
@@ -304,9 +310,48 @@ class WaitsTest(unittest.TestCase):
               mock.patch.object(waits.subprocess, "run", side_effect=dump)):
             with self.assertRaisesRegex(run.Failure, "could not verify the checkpoint"):
                 runner.checkpoint()
-        self.assertEqual([("main", 9.0), ("crash", 4.0)], calls)
+        self.assertEqual([("shell", 9.0), ("logcat", 4.0)], calls)
         self.assertEqual("timeout", self.wait_record()["result"])
         runner.model.settle.assert_not_called()
+
+    def fixture(self, name):
+        with open(os.path.join(HERE, "fixtures", name + ".json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def checkpoint_with_fixtures(self, *names):
+        runner = run.Run.__new__(run.Run)
+        runner.w, runner.out, runner.round = self.w, self.dir.name, 4
+        runner.model = mock.Mock(moves={}, **{"settle.return_value": []})
+        runner.snapshot = mock.Mock(side_effect=[(self.fixture(name), "") for name in names])
+        return runner
+
+    def test_checkpoint_rejects_known_bad_copies_before_retrying_missing_evidence(self):
+        runner = self.checkpoint_with_fixtures("bad-copies-never-indexed", "good")
+        runner.read_crashes = mock.Mock(side_effect=[None, []])
+        with self.assertRaises(run.Failure) as error:
+            runner.checkpoint()
+        self.assertEqual(("INVARIANT", "copies"), (error.exception.kind, error.exception.invariant))
+        runner.snapshot.assert_called_once()
+        runner.read_crashes.assert_not_called()
+        runner.model.settle.assert_not_called()
+        saved_path = os.path.join(self.dir.name, "checkpoint-round4.json")
+        with open(saved_path, encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertIsNone(saved["crashes"])
+        self.assertIn(("evidence", "crash buffer evidence is incomplete"), run.oracle.check(saved))
+        with mock.patch.object(sys, "argv", ["run.py", "--check", saved_path]), mock.patch("builtins.print") as output:
+            self.assertEqual(1, run.main())
+        output.assert_any_call("INVARIANT evidence: crash buffer evidence is incomplete")
+
+    def test_checkpoint_retries_only_missing_evidence_on_the_quiet_snapshot(self):
+        runner = self.checkpoint_with_fixtures("good")
+        runner.read_crashes = mock.Mock(side_effect=[None, []])
+        with mock.patch.object(waits.time, "sleep"):
+            runner.checkpoint()
+        runner.snapshot.assert_called_once()
+        self.assertEqual(2, runner.read_crashes.call_count)
+        self.assertEqual(1, self.wait_record()["unknown"])
+        runner.model.settle.assert_called_once()
 
     def test_device_setup_uses_probe_and_rest_while_the_stream_is_empty(self):
         runner = run.Run.__new__(run.Run)
@@ -317,7 +362,8 @@ class WaitsTest(unittest.TestCase):
         runner.open_app, runner.setting, runner.log = mock.Mock(), mock.Mock(), mock.Mock()
         runner.command = mock.Mock(return_value=(True, ""))
         stopped = {"boot": "first", "seq": 0, "engine": {"running": False, "starts": 0}}
-        started = {"boot": "first", "seq": 1, "engine": {"running": True, "starts": 1}}
+        started = {"boot": "first", "seq": 1, "engine": {"running": True, "starts": 1},
+                   "downloads": {"history": {"id": "journal", "names": []}}}
         with (mock.patch.object(run, "shell", return_value="1"),
               mock.patch.object(run, "adb", return_value=(0, "")) as adb,
               mock.patch.object(device, "crash_log_cursor", return_value=(13, 0)),
@@ -326,7 +372,6 @@ class WaitsTest(unittest.TestCase):
               mock.patch.object(waits.time, "sleep")):
             runner.setup_device()
         runner.logcat.start.assert_called_once_with()
-        adb.assert_any_call("logcat", "-b", "main", "-G", "16M")
         adb.assert_any_call("logcat", "-b", "crash", "-G", "1M")
         rest.assert_called_once_with("/rest/system/status")
         self.assertEqual("ABCD-EFGH", runner.phone_id)

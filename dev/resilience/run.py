@@ -24,7 +24,7 @@ import oracle  # noqa: E402
 import scenario  # noqa: E402
 import waits  # noqa: E402
 from device import PKG, adb, shell  # noqa: E402
-from peer import Peer  # noqa: E402
+from peer import Peer, PeerExited  # noqa: E402
 
 FOLDER = scenario.FOLDER_ID
 CONVERGE_SYNCS = 8
@@ -57,7 +57,7 @@ class Run:
         self.disrupted = 0
         self.wifi_off = False
         self.api = None
-        self.rename_marks = {}  # a rename's new name -> the logcat marker written just before it
+        self.publication_history_id = None
 
     # ------------------------------------------------------------------ output
     def log(self, text):
@@ -98,7 +98,10 @@ class Run:
 
     def setup_peer(self):
         self.peer.start()
-        self.wait(60, "the peer's REST API", lambda: self.peer.up(), "HARNESS")
+        try:
+            self.wait(60, "the peer's REST API", self.peer.up, "HARNESS")
+        except PeerExited as e:
+            raise Failure("HARNESS", None, str(e)) from None
         self.peer.device_id = self.peer.rest("GET", "/rest/system/status")["myID"]
         self.peer.rest("PATCH", f"/rest/config/devices/{self.peer.device_id}", {"name": "Resilience computer"})
         for f in self.scenario["initial"]:
@@ -141,6 +144,10 @@ class Run:
         self.open_app()
         self.wait(90, "the state probe shows Syncthing running",
                   self.probe.holds(lambda d: d["engine"]["running"] and d["engine"]["starts"] > 0))
+        history = publication_history(self.probe.last)
+        if history is None:
+            raise Failure("HARNESS", None, "the debug probe has no publication journal at launch")
+        self.publication_history_id = history["id"]
 
         def identified():
             self.phone_id, detail = device.phone_id()
@@ -154,10 +161,8 @@ class Run:
             raise Failure("HARNESS", None, f"syncNetwork: {detail}")
 
     def prepare_logs(self):
-        # Retain the publication history over long rounds and crash records over the whole run.
-        for buffer, size in (("main", "16M"), ("crash", "1M")):
-            if adb("logcat", "-b", buffer, "-G", size)[0] != 0:
-                raise Failure("HARNESS", None, f"could not size the {buffer} log buffer to {size}")
+        if adb("logcat", "-b", "crash", "-G", "1M")[0] != 0:
+            raise Failure("HARNESS", None, "could not size the crash log buffer to 1M")
         if adb("logcat", "-b", "main,system,crash", "-c")[0] != 0:
             raise Failure("HARNESS", None, "could not clear the device log buffers before starting the app")
         self.crash_cursor = device.crash_log_cursor()
@@ -293,11 +298,6 @@ class Run:
             if self.model.must_hold(path) and not held:
                 raise Failure("INVARIANT", "complete", f"{path!r}, settled at the last checkpoint and untouched since, "
                               "lost its copy before the peer renamed it")
-            # A download of the new name after this marker shows that a plain rename did not reuse the copy.
-            marker = device.rename_mark(self.round)
-            if marker is None:
-                raise Failure("HARNESS", None, "could not write the rename marker to the device log")
-            self.rename_marks[new] = marker
             self.peer.rename(path, new)
             record.update(to=new, held=held, carry=self.model.rename(path, new, held))
             self.scan()
@@ -432,32 +432,32 @@ class Run:
                 return attempt
         raise Failure("STUCK", "idle", f"{CONVERGE_SYNCS} Syncs did not converge; the last ended with {result}")
 
-    def republished(self):
-        """This round's plain-rename destinations that the app published after the rename."""
+    def republished(self, probe):
+        """Plain-rename destinations published as downloads. The scenario gives each a fresh name."""
         if not self.model.moves:
             return []
-        rc, text = adb("logcat", "-d", "-b", "main", "-v", "epoch", "-s", "AvoskaResilience:I", "AvoskaTransfers:D")
-        if rc != 0:
-            return None
-        republished = []
-        for new in sorted(self.model.moves):
-            names = device.published_after(text, self.rename_marks[new])
-            if names is None:
-                raise Failure("HARNESS", None, f"the retained device log did not contain the rename marker for {new!r}")
-            if new in names:
-                republished.append(new)
-        return republished
+        history = publication_history(probe)
+        if history is None or history["id"] != self.publication_history_id:
+            raise Failure("HARNESS", None, "the debug probe lost publication journal coverage")
+        return sorted(set(history["names"]) & self.model.moves.keys())
 
     def read_crashes(self):
-        crashes = device.crashes()
-        if crashes != []:
-            return crashes
-        # Validate coverage after the dump. A logd restart or newly discarded entries can hide a crash.
-        cursor = device.crash_log_cursor()
-        if cursor is None:
+        before = device.crash_log_cursor()
+        if before is None:
             return None
-        if cursor != self.crash_cursor:
-            raise Failure("HARNESS", None, "the crash buffer lost coverage since app launch")
+        crashes = device.crashes()
+        if crashes is None or crashes:
+            return crashes
+        after = device.crash_log_cursor()
+        if after is None:
+            return None
+        previous = self.crash_cursor
+        if (previous.pid != before.pid or before.pid != after.pid
+                or not previous.written <= before.written <= after.written
+                or not previous.discarded <= before.discarded <= after.discarded <= previous.written):
+            raise Failure("HARNESS", None, "the crash buffer lost coverage since the last verified read")
+        # The dump covers through the earlier count. Later records can be read by the next dump.
+        self.crash_cursor = before
         return crashes
 
     def snapshot(self, ended=False):
@@ -490,42 +490,46 @@ class Run:
         """Waits until the phone is quiet (the idle invariant: transfer idle, no hold, nothing to
         fetch, no app job running or pending) on a consistent snapshot, then checks every invariant
         on that one snapshot. A violation fails at once: a later update must not erase it."""
-        state = {}
+        observed = snap = None
 
         def quiet():
-            snap, change = self.snapshot(ended)
-            if change:
-                return waits.CHANGED, change
+            nonlocal observed, snap
             if snap is None:
-                return None, "could not read the checkpoint snapshot"
-            state["snap"] = snap
-            busy = [m for i, m in oracle.check(snap) if i == "idle"]
-            if busy:
-                return False, "; ".join(busy)[:600]
-            # Collect evidence after observed quiescence within the quiet wait's deadline.
-            republished = self.republished()
-            if republished is None:
-                return None, "could not read rename evidence from the device log"
+                candidate, change = self.snapshot(ended)
+                if change:
+                    return waits.CHANGED, change
+                if candidate is None:
+                    return None, "could not read the checkpoint snapshot"
+                observed = candidate
+                observed.update(republished=None if self.model.moves else [], crashes=None)
+                violations = oracle.check(observed, require_evidence=False)
+                busy = [message for invariant, message in violations if invariant == "idle"]
+                if busy:
+                    return False, "; ".join(busy)[:600]
+                snap = observed
+                reject_violations(violations)
+                snap["republished"] = self.republished(snap["probe"])
+                reject_violations(oracle.check(snap, require_evidence=False))
+            # Retry a missing crash read against the pinned quiet snapshot within its deadline.
             crashes = self.read_crashes()
             if crashes is None:
                 return None, "could not verify the device crash buffer"
-            snap.update(republished=republished, crashes=crashes)
+            snap["crashes"] = crashes
+            reject_violations(oracle.check(snap))
             return True, ""
         when = "after the session" if ended else "during the session"
-        ok, last = self.w.until(90, f"round {self.round}: the phone is quiet {when}", quiet)
-        if "snap" in state:
-            name = f"checkpoint-round{self.round}{'-ended' if ended else ''}.json"
-            with open(os.path.join(self.out, name), "w", encoding="utf-8") as f:
-                json.dump(state["snap"], f, indent=1, ensure_ascii=False)
+        try:
+            ok, last = self.w.until(90, f"round {self.round}: the phone is quiet {when}", quiet)
+        finally:
+            if observed is not None:
+                name = f"checkpoint-round{self.round}{'-ended' if ended else ''}.json"
+                with open(os.path.join(self.out, name), "w", encoding="utf-8") as f:
+                    json.dump(observed, f, indent=1, ensure_ascii=False)
         if not ok:
-            kind = "HARNESS" if last.startswith("unknown") or "snap" not in state else "STUCK"
+            kind = "HARNESS" if last.startswith("unknown") or observed is None else "STUCK"
             raise Failure(kind, None, f"could not verify the checkpoint within the wait's time: {last}")
-        violations = oracle.check(state["snap"])
-        if violations:
-            first = violations[0][0]
-            raise Failure("INVARIANT", first, "\n".join(f"  {i}: {m}" for i, m in violations))
         # Every invariant held: each carried name becomes what the phone shows, and selected names are settled.
-        decided = self.model.settle(set(state["snap"]["library"]["files"]))
+        decided = self.model.settle(set(snap["library"]["files"]))
         if decided:
             self.trace(op="settle", ended=ended, selected=decided)
 
@@ -572,6 +576,21 @@ class Run:
                      f"session end, checkpoint and reopen {done - t_check:.0f} s); "
                      f"{len(self.model.files)} files, {len(self.model.selected_paths())} selected")
         return timings
+
+
+def publication_history(probe):
+    downloads = probe.get("downloads")
+    history = downloads.get("history") if isinstance(downloads, dict) else None
+    if isinstance(history, dict) and isinstance(history.get("id"), str) and history["id"]:
+        names = history.get("names")
+        if isinstance(names, list) and all(isinstance(name, str) for name in names):
+            return history
+    return None
+
+
+def reject_violations(violations):
+    if violations:
+        raise Failure("INVARIANT", violations[0][0], "\n".join(f"  {i}: {m}" for i, m in violations))
 
 
 def save_diagnostics(out):

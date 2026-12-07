@@ -13,12 +13,18 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 class EngineProbeTest {
+    @get:Rule val folder = TemporaryFolder()
+
     private fun JsonObject.seq() = getValue("seq").jsonPrimitive.long
     private fun JsonObject.at(group: String, key: String) = getValue(group).jsonObject.getValue(key).jsonPrimitive
 
@@ -76,6 +82,33 @@ class EngineProbeTest {
         val probe = EngineProbe(boot = "b1", log = { lines += it })
         probe.published("Series/Clip 001.mkv", reused = 1, fetched = 2)
         assertEquals(listOf("Download published: Series/Clip 001.mkv"), lines)
+    }
+
+    @Test
+    fun `publication history survives a process restart and keeps its identity`() {
+        val journal = File(folder.root, "publications.jsonl")
+        val first = EngineProbe(boot = "first", log = {})
+        first.openPublicationHistory(journal)
+        first.published("Series/Café 001.mkv", reused = 1, fetched = 2)
+        val history = first.snapshot().getValue("downloads").jsonObject.getValue("history")
+
+        val restarted = EngineProbe(boot = "restarted", log = {})
+        restarted.openPublicationHistory(journal)
+        assertEquals(history, restarted.snapshot().getValue("downloads").jsonObject.getValue("history"))
+        restarted.published("Series/Clip 002.mkv", reused = 0, fetched = 2)
+        first.openPublicationHistory(journal)
+        val after = first.snapshot().getValue("downloads").jsonObject.getValue("history").jsonObject
+        assertEquals(history.jsonObject.getValue("id"), after.getValue("id"))
+        assertEquals("[\"Series/Café 001.mkv\",\"Series/Clip 002.mkv\"]", after.getValue("names").toString())
+    }
+
+    @Test
+    fun `a partial journal cannot certify publication coverage`() {
+        val journal = folder.newFile()
+        journal.writeText("aabbccddeeff1234\n\"unfinished")
+        val probe = EngineProbe(boot = "restarted", log = {})
+        probe.openPublicationHistory(journal)
+        assertNull(probe.snapshot().getValue("downloads").jsonObject["history"])
     }
 
     @Test

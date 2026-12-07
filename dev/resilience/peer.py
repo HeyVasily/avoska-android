@@ -20,6 +20,10 @@ REST_TIMEOUT = 30
 SEND_KBPS = 1024
 
 
+class PeerExited(RuntimeError):
+    """The peer process ended during startup."""
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -126,7 +130,7 @@ class Peer:
         if self.log:
             self.log.close()
 
-    def rest(self, method, path, body=None, timeout=REST_TIMEOUT, expected=None):
+    def rest(self, method, path, body=None, timeout=REST_TIMEOUT, expected=None, starting=False):
         """The answer's JSON (or text), or None when the request failed."""
         command = [method, f"http://{self.gui}{path}"]
         timeout = waits.budget(timeout)
@@ -144,6 +148,8 @@ class Peer:
             waits.failure(command, f"malformed HTTP response ({type(e).__name__})")
             return None
         except OSError as e:
+            if starting and isinstance(e, ConnectionRefusedError):
+                return False
             waits.failure(command, f"HTTP request failed ({type(e).__name__})")
             return None
         if not 200 <= status < 300:
@@ -160,8 +166,25 @@ class Peer:
         return answer
 
     def up(self):
-        answer = self.rest("GET", "/rest/system/ping", expected=dict)
-        return None if answer is None else answer.get("ping") == "pong"
+        """Wait for a live peer to answer the startup ping with pong."""
+        self.check_started_process()
+        path = "/rest/system/ping"
+        answer = self.rest("GET", path, expected=dict, starting=True)
+        self.check_started_process()
+        if answer is False:
+            return False, "peer is not listening yet"
+        if answer is None:
+            return None, "peer ping failed"
+        if answer.get("ping") != "pong":
+            reason = "expected pong in the peer ping response"
+            waits.failure(["GET", f"http://{self.gui}{path}"], reason)
+            return None, reason
+        return True
+
+    def check_started_process(self):
+        status = self.process.poll()
+        if status is not None:
+            raise PeerExited(f"the peer exited during startup with code {status}")
 
     def status(self, folder_id):
         return self.rest("GET", f"/rest/db/status?folder={urllib.parse.quote(folder_id)}", expected=dict)
