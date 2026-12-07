@@ -43,7 +43,7 @@ The emulator end-to-end test is race-free by construction: it waits on exact app
   - JVM and instrumented tests for it;
   - a check that the provider exists only in the debug manifest.
 - [x] Complete the remaining device reads through `device_sh`: staged parts, file inventories, and the phone REST command.
-- [ ] Gates: pause the phone on the peer around every step that must happen while a transfer is in flight. Each scenario has one outcome. The test passes with the peer throttle removed.
+- [x] Gates: pause the phone on the peer around every step that must happen while a transfer is in flight. Each scenario has one outcome. The test passes with the peer throttle removed.
 - [ ] Port the device part of the script to Python (standard library only), with unit tests against a fake adb. Bash stays as the launcher.
 - [ ] Scope:
   - keep only physical contracts in the end-to-end test;
@@ -95,7 +95,9 @@ The emulator end-to-end test is race-free by construction: it waits on exact app
   diagnostic stream.
 - Staged parts, file inventories, and the phone REST command use the shared
   completion trailer. Host tests exercise incomplete reads and HTTP framing.
+- In-flight fixtures have a byte allowance on the peer relay. The peer pauses
+  the phone before each action, and transfers at full speed between gates.
 
 ## Next
 
-Verify completed reads on Emulator CI, then add peer gates.
+Verify the peer gates on Emulator CI, then port the device runner.

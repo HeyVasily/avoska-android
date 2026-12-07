@@ -35,8 +35,8 @@ PEER_FILES=(
   "Notes.pdf:200000"
   "a [b] {c} #d !e.txt:1000"
   "Caf$(printf '\xc3\xa9') menu.txt:10"
-  "Series/Episode 01.mkv:2000000"
-  "Series/Episode 02.mkv:16000000"
+  "Series/Episode 01.mkv:16000000"
+  "Series/Episode 02.mkv:32000000"
 )
 # Sizes around the 4 KB and 16 KB page sizes, and one past a 128 KiB block.
 SIZES=(4095 4096 4097 16383 16384 16385 131073)
@@ -551,6 +551,26 @@ select_and_sync() {
   wait_for 30 "UIDT starts for $1" uidt_running
 }
 
+# A finite allowance keeps the in-flight job below publication even at full peer speed.
+# One 4 MiB allowance covers a durable batch, and neither Series episode fits in it.
+hold_transfer() {
+  python3 -I "$ROOT/dev/e2e/peer_gate.py" set "$GATE_PORT" "${1:-4194304}"
+}
+
+peer_paused() { peer_holds "/rest/config/devices/$PHONE_ID" "d['paused']"; } #@observer
+
+pause_peer() {
+  peer PATCH "/rest/config/devices/$PHONE_ID" '{"paused":true}' >/dev/null
+  wait_for 20 "the phone is marked paused on the peer" peer_paused
+  wait_for 20 "the peer has disconnected the phone" not peer_connected
+}
+
+open_peer_gate() {
+  python3 -I "$ROOT/dev/e2e/peer_gate.py" set "$GATE_PORT" open
+  peer PATCH "/rest/config/devices/$PHONE_ID" '{"paused":false}' >/dev/null
+  wait_for 20 "the phone is marked unpaused on the peer" not peer_paused
+}
+
 transfer_cases() {
   local stops wifi_drop restart ends published starts moves
   wait_for 25 "Sync available for Notes.pdf" ui_enabled "Sync"
@@ -567,9 +587,11 @@ transfer_cases() {
   probe_cursor
   ends=$(probe_value "d['job']['ends']")
   stops=$(probe_value "d['engine']['stops']")
+  hold_transfer
   select_and_sync "Big video.mkv"
   wait_for 25 "the running job has staged bytes" has_part
   transfer_screenshot sync-running
+  pause_peer
   go_home
   wait_for 10 "UIDT job stays running at Home" uidt_running
   open_shade
@@ -577,6 +599,7 @@ transfer_cases() {
   wait_for 20 "running notification" running_notification_matches 'android\.title=.*Syncing · [0-9]+%'
   transfer_screenshot notification
   close_shade
+  open_peer_gate
   wait_for 130 "background download publishes Big video.mkv" matches_peer_file "Big video.mkv"
   check "UIDT remains active at Home and publishes the file byte-for-byte"
   wait_for 30 "the background session stops after its job" probe_holds "d['engine']['stops'] > $stops"
@@ -589,10 +612,10 @@ transfer_cases() {
   probe_cursor
   ends=$(probe_value "d['job']['ends']")
   published=$(probe_value "d['downloads']['published']")
+  hold_transfer
   select_and_sync "Big resume.mkv"
   wait_for 25 "resume fixture stages its first blocks" has_part
-  # Hold the job at a stable notification while exercising its Stop button.
-  peer PATCH "/rest/config/devices/$PHONE_ID" '{"paused":true}' >/dev/null
+  pause_peer
   wait_for 15 "waiting notification after pausing the peer" \
     running_notification_matches 'android\.text=.*Waiting for a device'
   go_home
@@ -606,7 +629,7 @@ transfer_cases() {
   wait_for 10 "the partial download remains after Stop" has_part
   wait_for 20 "the job ended by Stop with nothing published and Syncthing stopped" \
     probe_holds "d['job']['ends'] > $ends and d['job']['result'] == 'Stopped' and d['downloads']['published'] == $published and not d['engine']['running']"
-  peer PATCH "/rest/config/devices/$PHONE_ID" '{"paused":false}' >/dev/null
+  open_peer_gate
   check "Stop ends UIDT and Syncthing and preserves a partial file"
 
   second_mark restart
@@ -615,9 +638,11 @@ transfer_cases() {
   wait_for 25 "Sync resumes the pending file" ui_enabled "Sync"
   probe_cursor
   starts=$(probe_value "d['job']['starts']")
+  hold_transfer 0
   tap "Sync"
   wait_for 25 "UIDT resumes the pending file" uidt_running
   wait_for 25 "the resume job has started" probe_holds "d['job']['starts'] == $starts + 1"
+  pause_peer
   second_mark wifi_drop
   adb shell svc wifi disable
   wait_for 15 "Wi-Fi is off" not wifi_on
@@ -629,6 +654,7 @@ transfer_cases() {
   close_shade
   adb shell svc wifi enable
   wait_for 15 "Wi-Fi is on" wifi_on
+  open_peer_gate
   wait_for 120 "Wi-Fi returns and the peer has a new connection to the phone" peer_connected_since "$wifi_drop"
   wait_for 45 "the app allows Resume on Wi-Fi" ui_enabled "Resume"
   wait_for 10 "the transfer stays paused for the network, with no job started since the resume" \
@@ -646,8 +672,11 @@ transfer_cases() {
   wait_for 25 "the resumed transfer has ended" ui_has "Sync"
   tap_switch "Series"
   wait_for 20 "Sync available for the failure fixture" ui_enabled "Sync"
+  hold_transfer
   tap "Sync"
   wait_for 20 "UIDT starts for failure fixture" uidt_running
+  wait_for 25 "the failure fixture stages its first blocks" has_part
+  pause_peer
   wait_for 20 "the system times out the executing transfer job" time_out_transfer_job
   wait_for 30 "failure in Sync bar" ui_has "Sync failed"
   transfer_screenshot sync-failed
@@ -656,6 +685,8 @@ transfer_cases() {
   transfer_screenshot notification-failed
   close_shade
   check "system stop reports a failure in the bar and notification"
+  open_peer_gate
+  wait_for 45 "the peer reconnects after the system stop" peer_connected
 
   # A completed selection receives updated bytes via WorkManager, then follows a rename.
   head -c 230000 /dev/urandom >"$PEER_DIR/Notes.pdf"
@@ -765,7 +796,7 @@ files_listed() { #@observer
 series_listed() { #@observer
   ui_dump || return
   ui has "Episode 01.mkv" && ui has "Episode 02.mkv" || return
-  grep -q '^2 MB' "$OUT/ui-texts.txt" && grep -q '^16 MB' "$OUT/ui-texts.txt"
+  grep -q '^16 MB' "$OUT/ui-texts.txt" && grep -q '^32 MB' "$OUT/ui-texts.txt"
 }
 
 # sync_bar_shows_free_space: the idle Sync bar's hint is "<size> free on device", which a failure
@@ -803,20 +834,6 @@ network_servers_off() {
   check "Discovery and relays Off: one restart, discovery, relays and STUN off, the peer reconnects"
 }
 
-SERIES_ANSWER=
-series_deselect_answered() { #@observer
-  ui_dump || return
-  if ui has "Remove from device?"; then
-    SERIES_ANSWER=dialog
-  elif ui has "Series" && ui checked "Series"; then
-    return 1
-  elif ui has "Series"; then
-    SERIES_ANSWER=off
-  else
-    return 1
-  fi
-}
-
 # deselect_with_dialog <row>: an on-device entry asks before its local copy goes.
 deselect_with_dialog() {
   tap_switch "$1"
@@ -838,17 +855,13 @@ deselect_cases() {
   wait_for 25 "Sync available for Series" ui_enabled "Sync"
   probe_cursor
   ends=$(probe_value "d['job']['ends']")
+  hold_transfer
   tap "Sync"
   wait_for 25 "UIDT starts for Series" uidt_running
   wait_for 25 "Series stages a part" has_part
+  pause_peer
   tap_switch "Series"
-  # Two exclusive outcomes: the confirmation (an episode was already published), or the switch off.
-  wait_for 15 "the Series deselect asks or takes effect" series_deselect_answered
-  if [ "$SERIES_ANSWER" = dialog ]; then
-    log "Series had a published episode, so its deselect asked first"
-    tap "Remove"
-    wait_for 15 "the confirmation closes" not ui_has "Remove from device?"
-  fi
+  wait_for 15 "the Series switch turns off" not ui_checked "Series"
   wait_for 30 "the Sync job ends after the deselect" not uidt_running
   wait_for 20 "the app reports the end of the Series job" probe_holds "d['job']['ends'] > $ends"
   probe_expect "deselecting during a Sync ended the job with a failure" "not d['job']['result'].startswith('Failed')"
@@ -857,6 +870,8 @@ deselect_cases() {
   wait_for 20 "the part of the deselected folder is gone" not has_part
   wait_for 10 "no deselected episode remains" not library_has "Episode 01.mkv"
   wait_for 10 "no deselected episode remains" not library_has "Episode 02.mkv"
+  open_peer_gate
+  wait_for 45 "the peer reconnects after deselect" peer_connected
   check "deselecting a folder mid-Sync removes its parts and copies and ends the job without a failure"
 
   # On-device files ask first; then the copy, its catalogue entry and its space go.
@@ -1506,10 +1521,22 @@ PY
 
 # The peer: the harness test binary in helper mode, i.e. stock Syncthing from the pinned module,
 # with discovery, relays, NAT, usage and crash reporting off.
-free_port() { python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+free_ports() {
+  python3 -I -c '
+import socket
+with socket.socket() as gui, socket.socket() as bep:
+    gui.bind(("127.0.0.1", 0))
+    bep.bind(("127.0.0.1", 0))
+    print(gui.getsockname()[1], bep.getsockname()[1])
+'
+}
 PEER_RUN="$(mktemp -d "$OUT/peer/run.XXXXXX")"
 peer_pid=
 cleanup_peer() {
+  if [ -n "${gate_pid:-}" ]; then
+    kill "$gate_pid" 2>/dev/null || true
+    wait "$gate_pid" 2>/dev/null || true
+  fi
   if [ -n "$peer_pid" ]; then
     kill "$peer_pid" 2>/dev/null || true
     wait "$peer_pid" 2>/dev/null || true
@@ -1521,8 +1548,10 @@ cleanup_peer() {
 trap cleanup_peer EXIT
 PEER_HOME="$PEER_RUN/home"
 PEER_DIR="$PEER_RUN/folder"
-PEER_GUI="127.0.0.1:$(free_port)"
-PEER_BEP="$HOST_IP:$(free_port)"
+ports="$(free_ports)"
+read -r gui_port bep_port <<<"$ports"
+PEER_GUI="127.0.0.1:$gui_port"
+PEER_LISTEN="127.0.0.1:$bep_port"
 PEER_KEY="$(python3 -I -c 'import secrets; print(secrets.token_hex(16))')"
 mkdir -p "$PEER_HOME" "$PEER_DIR/.stfolder"
 for entry in "${PEER_FILES[@]}"; do
@@ -1544,13 +1573,11 @@ cat >"$PEER_HOME/config.xml" <<EOF
         <apikey>$PEER_KEY</apikey>
     </gui>
     <options>
-        <listenAddress>tcp://$BIND_IP:${PEER_BEP##*:}</listenAddress>
+        <listenAddress>tcp://$PEER_LISTEN</listenAddress>
         <globalAnnounceEnabled>false</globalAnnounceEnabled>
         <localAnnounceEnabled>false</localAnnounceEnabled>
         <relaysEnabled>false</relaysEnabled>
         <natEnabled>false</natEnabled>
-        <maxSendKbps>1024</maxSendKbps>
-        <limitBandwidthInLan>true</limitBandwidthInLan>
         <urAccepted>-1</urAccepted>
         <crashReportingEnabled>false</crashReportingEnabled>
         <autoUpgradeIntervalH>0</autoUpgradeIntervalH>
@@ -1565,10 +1592,18 @@ PEER_ID="$(peer GET /rest/system/status | json "d['myID']")"
 peer PATCH "/rest/config/devices/$PEER_ID" '{"name":"Test computer"}' >/dev/null
 peer PUT "/rest/config/folders/$FOLDER_ID" "{\"id\":\"$FOLDER_ID\",\"label\":\"$FOLDER_LABEL\",\"path\":\"$PEER_DIR\",\"type\":\"sendreceive\",\"fsWatcherEnabled\":false}" >/dev/null
 wait_for 60 "peer scanned its folder" peer_scanned
+gate_ready() { #@observer
+  [ -s "$PEER_RUN/gate" ] || return 2
+  read -r relay_port GATE_PORT <"$PEER_RUN/gate" || return 2
+}
+python3 -I "$ROOT/dev/e2e/peer_gate.py" serve "$BIND_IP" "${PEER_LISTEN##*:}" "$PEER_RUN/gate" >"$OUT/peer-gate.log" 2>&1 &
+gate_pid=$!
+wait_for 15 "peer gate listens" gate_ready
+PEER_BEP="$HOST_IP:$relay_port"
 log "peer: device $PEER_ID, listening on tcp://$PEER_BEP, folder '$FOLDER_LABEL' with ${#PEER_FILES[@]} files"
 
 export E2E_TIMEOUT_SCALE="${E2E_TIMEOUT_SCALE:-1}"
-export APK GOJNI_RANGE PEER_ID PEER_KEY PEER_GUI PEER_BEP PEER_DIR OUT SCREENSHOTS PEER_FILE_COUNT
+export APK GOJNI_RANGE GATE_PORT PEER_ID PEER_KEY PEER_GUI PEER_BEP PEER_DIR OUT SCREENSHOTS PEER_FILE_COUNT
 if [ "$DEVICE_TOOL" = adb ]; then
   bash "$ROOT/dev/e2e-emulator.sh" --device
 else
