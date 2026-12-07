@@ -223,6 +223,25 @@ echo "second=$rc"
                     result = run_observer("instrumented-tests.sh", observer, observer, {command: [output, 0, stderr]})
                     self.assertIn(f"direct={status}", result.stdout, result.stdout + result.stderr)
 
+    def test_restriction_requires_the_same_process_to_finish_and_report_the_stop(self):
+        helpers = "probe_eval probe_in notifications app_notification output_has_local stop_shown restriction_reported"
+        header = "Current Notification Manager state:\n  Notification List:\n"
+        note = ("    NotificationRecord(pkg=app.avoska user=0 id=712 tag=null)\n"
+                "       android.title=String (Sync stopped)\n")
+        tail = "    mArchive=Archive (0 notifications)\n"
+        for pid, ends, notification, status in (
+            (123, 0, note, 1),
+            (456, 1, note, 1),
+            (123, 1, "", 1),
+            (123, 1, note, 0),
+        ):
+            with self.subTest(pid=pid, ends=ends, notification=bool(notification)):
+                snapshot = shlex.quote(json.dumps({"pid": pid, "job": {"ends": ends}}))
+                result = run_observer("instrumented-tests.sh", helpers, "restriction_reported 123",
+                                      {"dumpsys notification": [header + notification + tail, 0]},
+                                      f"probe_read() {{ printf '%s\\n' {snapshot}; }}")
+                self.assertIn(f"direct={status}", result.stdout, result.stdout + result.stderr)
+
     def test_truncated_or_failed_health_response_cannot_save_a_listener(self):
         request = "printf 'GET /rest/noauth/health"
         body = '{"status":"OK"}\n'
