@@ -34,7 +34,8 @@ class ReferenceApp:
         self.library = {}  # path -> (sha256, size)
         self.fetching = {}  # path -> (sha256, size), published by `complete`
         self.moved_in = set()
-        self.published = []  # every name `complete` published, as the debug probe logs it
+        self.requested = set()  # every name passed to the native download bridge
+        self.published = set()
 
     def select(self, path):
         self.rules[path] = True
@@ -62,7 +63,14 @@ class ReferenceApp:
                 self.follow_move(old, new)
         for path, entry in sorted(self.known.items()):
             if is_kept(self.rules, path) and self.library.get(path) != entry:
-                self.fetching[path] = entry
+                self.request(path, entry)
+
+    def request(self, path, entry):
+        self.requested.add(path)
+        self.fetching[path] = entry
+
+    def die(self):
+        self.fetching.clear()
 
     def follow_move(self, old, new):
         # SelectionStore.followMove: the old name is kept, so the new name is kept too.
@@ -73,7 +81,7 @@ class ReferenceApp:
         for path, entry in sorted(self.fetching.items()):
             if is_kept(self.rules, path):
                 self.library[path] = entry
-                self.published.append(path)
+                self.published.add(path)
         self.fetching.clear()
 
     def end_session(self):
@@ -130,7 +138,6 @@ class Harness:
     def __init__(self, seed, app):
         self.model = scenario.Model(seed)
         self.app = app
-        self.marks = {}  # a rename's new name -> the app's publications before it
         self.reused = 0  # plain renames that a passed checkpoint during the session checked
         self.anchored = 0  # of those, the anchor's
 
@@ -157,7 +164,6 @@ class Harness:
         held = self.model.holds(old, copy[0] if copy else "")
         if self.model.must_hold(old) and not held:
             raise Lost(old)
-        self.marks[new] = len(self.app.published)
         return self.model.rename(old, new, held)
 
     def delete(self, path):
@@ -177,7 +183,7 @@ class Harness:
             "model": {"files": {p: {k: e[k] for k in ("size", "sha256", "mtime")} for p, e in m.files.items()},
                       "deleted": sorted(m.deleted), "history": m.history, "expected": m.expected_map(),
                       "moves": dict(m.moves)},
-            "republished": sorted(new for new in m.moves if new in app.published[self.marks[new]:]),
+            "requested_renames": sorted(m.moves.keys() & app.requested),
             "peer_index": {p: {"size": e["size"], "mtime": e["mtime"]} for p, e in m.files.items()},
             "library": {"files": {p: {"size": size, "sha256": sha} for p, (sha, size) in app.library.items()},
                         "staging": [], "other": []},
@@ -346,6 +352,15 @@ class ReferenceAppTest(unittest.TestCase):
             h.learn()
             h.modify("B", 5)
         race(edit)
+
+    def test_requesting_a_rename_destination_fails_reuse_even_if_the_app_dies_before_publication(self):
+        h = self.settled_a()
+        self.assertEqual(scenario.DUE, h.rename("A", "B"))
+        h.app.request("B", h.index()["B"])
+        h.app.die()
+        self.assertEqual({"reuse"}, invariants(h.checkpoint()))
+        self.assertIn("B", h.app.library)
+        self.assertNotIn("B", h.app.published)
 
     def test_a_settled_copy_lost_before_a_rename_fails(self):
         h = self.settled_a()

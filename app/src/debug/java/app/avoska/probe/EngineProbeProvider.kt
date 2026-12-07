@@ -23,7 +23,7 @@ import kotlin.concurrent.thread
 class EngineProbeProvider : ContentProvider() {
     override fun onCreate(): Boolean {
         val files = checkNotNull(context).noBackupFilesDir
-        EngineProbe.process.openPublicationHistory(File(files, "engine-probe-publications.jsonl"))
+        EngineProbe.process.openRequestHistory(File(files, "engine-probe-download-requests.jsonl"))
         return true
     }
 

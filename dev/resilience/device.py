@@ -147,36 +147,55 @@ def phone_rest(method, path, body=""):
         reason = "expected the REST command completion marker"
         waits.failure(args, reason, operation)
         return None, reason
-    status, body, problem = phone_http_response(out.removesuffix(trailer))
+    try:
+        status, body, has_length = phone_http_response(out.removesuffix(trailer))
+        if not has_length:
+            if status != 200:
+                raise ValueError("expected one numeric HTTP Content-Length")
+            try:
+                value = json.loads(body.decode("utf-8"), parse_constant=invalid_json_constant)
+            except (ValueError, RecursionError):
+                value = None
+            if not isinstance(value, dict):
+                raise ValueError("expected a complete JSON object in HTTP 200 without Content-Length")
+    except ValueError as e:
+        reason = str(e)
+        waits.failure(args, reason, operation)
+        return None, reason
     if status == 200:
         return True, body.decode("utf-8", "replace")
-    reason = problem or f"HTTP {status}"
+    reason = f"HTTP {status}"
     waits.failure(args, reason, operation)
     return (False if status == 404 else None), reason
 
 
+def invalid_json_constant(_):
+    raise ValueError("invalid JSON numeric constant")
+
+
 def phone_http_response(raw):
-    """Validate the phone's content-length-framed HTTP response on its original bytes."""
+    """Parse status and headers, and verify any Content-Length against the original bytes."""
     head, separator, body = raw.partition(b"\r\n\r\n")
     line, *headers = head.split(b"\r\n")
     status = re.fullmatch(rb"HTTP/1\.[01] ([1-5][0-9]{2}) [\x09\x20-\x7e\x80-\xff]*", line)
     if not separator or not status:
-        return None, b"", "expected a complete HTTP status and header section"
+        raise ValueError("expected a complete HTTP status and header section")
     lengths = []
     for header in headers:
         field = re.fullmatch(rb"([!#$%&'*+.^_`|~0-9a-zA-Z-]+):([\x09\x20-\x7e\x80-\xff]*)", header)
         if not field:
-            return None, b"", "malformed HTTP header"
+            raise ValueError("malformed HTTP header")
         name, value = field[1].lower(), field[2].strip(b" \t")
         if name == b"transfer-encoding":
-            return None, b"", "expected Content-Length framing from the phone's HTTP/1.0 API"
+            raise ValueError("expected an HTTP/1.0 response without Transfer-Encoding")
         if name == b"content-length":
             lengths.append(value)
-    if len(lengths) != 1 or not lengths[0].isdigit():
-        return None, b"", "expected one numeric HTTP Content-Length"
-    if (lengths[0].lstrip(b"0") or b"0") != str(len(body)).encode():
-        return None, b"", "HTTP body length differs from Content-Length"
-    return int(status[1]), body, ""
+    if lengths:
+        if len(lengths) != 1 or not lengths[0].isdigit():
+            raise ValueError("expected one numeric HTTP Content-Length")
+        if (lengths[0].lstrip(b"0") or b"0") != str(len(body)).encode():
+            raise ValueError("HTTP body length differs from Content-Length")
+    return int(status[1]), body, bool(lengths)
 
 
 def phone_json(path):

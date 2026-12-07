@@ -57,7 +57,7 @@ internal class EngineProbe(
     private var lastName: String? = null
     private var lastReused = 0
     private var lastFetched = 0
-    private var publicationHistory: PublicationHistory? = null
+    private var requestHistory: RequestHistory? = null
 
     private var reads = 0
     private var moves = 0
@@ -106,13 +106,22 @@ internal class EngineProbe(
             lastName = name
             lastReused = reused
             lastFetched = fetched
-            try {
-                publicationHistory?.record(name)
-            } catch (_: IOException) {
-                publicationHistory = null
-            }
         }
         log("$PUBLISHED_LINE $name")
+    }
+
+    override fun requested(names: List<String>) {
+        var failure: IOException? = null
+        record {
+            val history = checkNotNull(requestHistory) { "debug download request journal is unavailable" }
+            try {
+                names.forEach(history::record)
+            } catch (e: IOException) {
+                requestHistory = null
+                failure = e
+            }
+        }
+        failure?.let { throw it }
     }
 
     override fun removedAfterDeselect(name: String) = record { removed++ }
@@ -122,9 +131,9 @@ internal class EngineProbe(
 
     fun snapshot(): JsonObject = synchronized(lock) { snapshotLocked() }
 
-    fun openPublicationHistory(file: File) = synchronized(lock) {
-        publicationHistory = try {
-            PublicationHistory(file)
+    fun openRequestHistory(file: File) = synchronized(lock) {
+        requestHistory = try {
+            RequestHistory(file)
         } catch (_: IOException) {
             null
         } catch (_: IllegalArgumentException) {
@@ -181,7 +190,7 @@ internal class EngineProbe(
             put("last", lastName)
             put("reused", lastReused)
             put("fetched", lastFetched)
-            publicationHistory?.let { history ->
+            requestHistory?.let { history ->
                 putJsonObject("history") {
                     put("id", history.id)
                     putJsonArray("names") { history.names.forEach { add(JsonPrimitive(it)) } }
@@ -196,7 +205,7 @@ internal class EngineProbe(
     }
 
     /** A synced append per new name. A partial record or replaced journal invalidates coverage. */
-    private class PublicationHistory(private val file: File) {
+    private class RequestHistory(private val file: File) {
         val id: String
         val names = linkedSetOf<String>()
 

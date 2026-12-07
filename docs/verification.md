@@ -146,7 +146,7 @@ The snapshot:
 - `engine`: `running`, `starts`, `stops` of Syncthing;
 - `transfer`: `phase`, `kind`, `pause` and `failure` of the current transfer, and `checks`, how many times a running transfer checked its device connection (about once a second);
 - `job`: `starts` and `stops` (`stopReason`) of the UIDT job, its `ends` and the last `result`;
-- `downloads`: `published` and `removedAfterDeselect` counts, and the `last` published file with its `reused` and `fetched` blocks. The debug probe also reports the persisted publication history's ID and names across app process restarts. Each publication goes to the diagnostic log as `Download published: <name>`;
+- `downloads`: `published` and `removedAfterDeselect` counts, and the `last` published file with its `reused` and `fetched` blocks. The debug probe also reports its persisted download request journal's ID and names across app process restarts. Each publication goes to the diagnostic log as `Download published: <name>`;
 - `reconcile`: folder `reads`, local copies `moves`, and per folder the `auto` files the next update fetches.
 
 Reading the probe starts the app's process when it is not running.
@@ -177,7 +177,7 @@ The harness is the peer folder's only writer: the watcher and periodic rescans a
 
 - **Selected names:** the names the app must keep: it acknowledged a select, or a passed checkpoint showed the copy of a renamed name. A new file is not selected; a deselect, a peer delete and a rename remove the name.
 - **Settled names:** selected names whose copy the last passed checkpoint confirmed and that no peer edit, deselect or delete has changed since. Just before a rename the phone must hold the copy of a settled name, also after a repeated select; a missing one fails the run (`complete`).
-- **Plain rename:** a single rename of a settled name that nothing touched in the round gives the new name the copy and its selection (due) until the next checkpoint ([decision](decisions.md)). The copy is reused (`reuse`): the debug probe's publication history contains no download of the fresh destination name. No copy is left at the old name at the checkpoint.
+- **Plain rename:** a single rename of a settled name that nothing touched in the round gives the new name the copy and its selection (due) until the next checkpoint ([decision](decisions.md)). The copy is reused (`reuse`): the debug probe's journal, written before the native download call, contains no request for the fresh destination name. No copy is left at the old name at the checkpoint.
 - **Races:** a rename of a name not settled or touched in the round (a select, a peer edit), a second rename in the round and a peer edit after the rename make the new name optional: absent and not kept, or present, kept and the right bytes. An unselected file renamed stays unselected.
 - **Settling:** after a checkpoint where every invariant held, each optional name becomes selected when its copy is on the phone and unselected otherwise, and the selected names are settled.
 
@@ -188,7 +188,7 @@ Invariants (`dev/resilience/oracle.py`), read from the files (`adb shell run-as`
 - **peer-index:** the peer has indexed exactly the folder the harness wrote, each file with the size and mtime of its last content.
 - **copies:** every file in `files/library/<folder>/` is byte for byte the peer's indexed version. While the browsing session runs, a file deleted on the peer may keep a copy that is one whole version; after the session it is gone.
 - **complete:** every file of the expected selection, and every optional file the app keeps, is on the phone.
-- **reuse:** each plain rename of the round moved the local copy: no publication of the new name after the rename, and no copy at the old name.
+- **reuse:** each plain rename of the round moved the local copy: no download request for the new name, and no copy at the old name.
 - **selection:** `selection.json` loads as `SelectionStore.load` reads it (an absent file is the empty selection; a file the app would replace by the empty selection fails: not an object, not version 3, a folder's rules, `manual` or `removing` that are not objects of rules or lists of paths), keeps exactly the expected selection, no other file is on the phone, and `selection.json` has no pending removal.
 - **catalogue:** a present `catalogue.json` is a version 1 catalogue that `Catalogue` can load, every row has the fields it needs, rows exist only for this run's folder and match its files one to one with equal sizes, no row is a pending move, and no `.tmp` file is left.
 - **staging:** no file under `files/library/.avoska-parts-*` (listed by name), but, while the session runs, the part of a file deleted or renamed on the peer, which the session's final reconciliation removes.

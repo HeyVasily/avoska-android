@@ -57,7 +57,7 @@ class Run:
         self.disrupted = 0
         self.wifi_off = False
         self.api = None
-        self.publication_history_id = None
+        self.request_history_id = None
 
     # ------------------------------------------------------------------ output
     def log(self, text):
@@ -144,10 +144,10 @@ class Run:
         self.open_app()
         self.wait(90, "the state probe shows Syncthing running",
                   self.probe.holds(lambda d: d["engine"]["running"] and d["engine"]["starts"] > 0))
-        history = publication_history(self.probe.last)
+        history = download_request_history(self.probe.last)
         if history is None:
-            raise Failure("HARNESS", None, "the debug probe has no publication journal at launch")
-        self.publication_history_id = history["id"]
+            raise Failure("HARNESS", None, "the debug probe has no download request journal at launch")
+        self.request_history_id = history["id"]
 
         def identified():
             self.phone_id, detail = device.phone_id()
@@ -367,9 +367,15 @@ class Run:
             now = device.pid()
             return (None if now is None else not set(before.split()) & set(now.split())), f"pids {now!r}"
         self.wait(20, f"process {before} is gone", gone, "HARNESS")
-        self.open_app()
-        self.wait(30, "the new process's engine sees the app visible",
-                  self.probe.holds(lambda d: d["boot"] != boot and d["session"]["visible"]))
+        visible = self.probe.holds(lambda d: d["boot"] != boot and d["session"]["visible"])
+
+        def relaunch():
+            answer, detail = visible()
+            if answer is not True and shell(f"am start -W -n {PKG}/.MainActivity") is None:
+                return None, "the activity launch command did not answer"
+            return answer, detail
+
+        self.wait(30, "the new process's engine sees the app visible", relaunch)
         return {"pid": before}
 
     def wifi_on(self):
@@ -432,13 +438,13 @@ class Run:
                 return attempt
         raise Failure("STUCK", "idle", f"{CONVERGE_SYNCS} Syncs did not converge; the last ended with {result}")
 
-    def republished(self, probe):
-        """Plain-rename destinations published as downloads. The scenario gives each a fresh name."""
+    def requested_renames(self, probe):
+        """Plain-rename destinations requested for download. The scenario gives each a fresh name."""
         if not self.model.moves:
             return []
-        history = publication_history(probe)
-        if history is None or history["id"] != self.publication_history_id:
-            raise Failure("HARNESS", None, "the debug probe lost publication journal coverage")
+        history = download_request_history(probe)
+        if history is None or history["id"] != self.request_history_id:
+            raise Failure("HARNESS", None, "the debug probe lost download request journal coverage")
         return sorted(set(history["names"]) & self.model.moves.keys())
 
     def read_crashes(self):
@@ -501,14 +507,14 @@ class Run:
                 if candidate is None:
                     return None, "could not read the checkpoint snapshot"
                 observed = candidate
-                observed.update(republished=None if self.model.moves else [], crashes=None)
+                observed.update(requested_renames=None if self.model.moves else [], crashes=None)
                 violations = oracle.check(observed, require_evidence=False)
                 busy = [message for invariant, message in violations if invariant == "idle"]
                 if busy:
                     return False, "; ".join(busy)[:600]
                 snap = observed
                 reject_violations(violations)
-                snap["republished"] = self.republished(snap["probe"])
+                snap["requested_renames"] = self.requested_renames(snap["probe"])
                 reject_violations(oracle.check(snap, require_evidence=False))
             # Retry a missing crash read against the pinned quiet snapshot within its deadline.
             crashes = self.read_crashes()
@@ -578,7 +584,7 @@ class Run:
         return timings
 
 
-def publication_history(probe):
+def download_request_history(probe):
     downloads = probe.get("downloads")
     history = downloads.get("history") if isinstance(downloads, dict) else None
     if isinstance(history, dict) and isinstance(history.get("id"), str) and history["id"]:

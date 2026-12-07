@@ -85,29 +85,31 @@ class EngineProbeTest {
     }
 
     @Test
-    fun `publication history survives a process restart and keeps its identity`() {
-        val journal = File(folder.root, "publications.jsonl")
+    fun `request history survives a process restart before publication`() {
+        val journal = File(folder.root, "download-requests.jsonl")
         val first = EngineProbe(boot = "first", log = {})
-        first.openPublicationHistory(journal)
-        first.published("Series/Café 001.mkv", reused = 1, fetched = 2)
-        val history = first.snapshot().getValue("downloads").jsonObject.getValue("history")
+        first.openRequestHistory(journal)
+        first.requested(listOf("Series/Café 001.mkv"))
+        val initial = first.snapshot()
+        assertEquals(JsonPrimitive(0), initial.at("downloads", "published"))
+        val history = initial.getValue("downloads").jsonObject.getValue("history")
 
         val restarted = EngineProbe(boot = "restarted", log = {})
-        restarted.openPublicationHistory(journal)
+        restarted.openRequestHistory(journal)
         assertEquals(history, restarted.snapshot().getValue("downloads").jsonObject.getValue("history"))
-        restarted.published("Series/Clip 002.mkv", reused = 0, fetched = 2)
-        first.openPublicationHistory(journal)
+        restarted.requested(listOf("Series/Clip 002.mkv"))
+        first.openRequestHistory(journal)
         val after = first.snapshot().getValue("downloads").jsonObject.getValue("history").jsonObject
         assertEquals(history.jsonObject.getValue("id"), after.getValue("id"))
         assertEquals("[\"Series/Café 001.mkv\",\"Series/Clip 002.mkv\"]", after.getValue("names").toString())
     }
 
     @Test
-    fun `a partial journal cannot certify publication coverage`() {
+    fun `a partial journal cannot certify download request coverage`() {
         val journal = folder.newFile()
         journal.writeText("aabbccddeeff1234\n\"unfinished")
         val probe = EngineProbe(boot = "restarted", log = {})
-        probe.openPublicationHistory(journal)
+        probe.openRequestHistory(journal)
         assertNull(probe.snapshot().getValue("downloads").jsonObject["history"])
     }
 

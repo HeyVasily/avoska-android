@@ -55,15 +55,15 @@ class EvidenceTest(unittest.TestCase):
         runner = run.Run.__new__(run.Run)
         old, new = "Series/Clip 001.mkv", "Series/Clip 011.mkv"
         runner.model = mock.Mock(moves={new: old})
-        runner.publication_history_id = "same journal"
+        runner.request_history_id = "same journal"
         history = {"id": "same journal", "names": [old]}
         probe = {"boot": "restarted", "downloads": {"history": history}}
-        self.assertEqual([], runner.republished(probe))
+        self.assertEqual([], runner.requested_renames(probe))
         history["names"].append(new)
-        self.assertEqual([new], runner.republished(probe))
+        self.assertEqual([new], runner.requested_renames(probe))
         history["id"] = "replaced journal"
-        with self.assertRaisesRegex(run.Failure, "lost publication journal coverage") as error:
-            runner.republished(probe)
+        with self.assertRaisesRegex(run.Failure, "lost download request journal coverage") as error:
+            runner.requested_renames(probe)
         self.assertEqual("HARNESS", error.exception.kind)
 
     def test_crash_check_accepts_rotation_of_reviewed_records_and_rejects_a_gap(self):
@@ -206,7 +206,6 @@ class WaitsTest(unittest.TestCase):
             (b"Content-Length: 1", b"{}", "body length"),
             (b"Content-Length: 2\r\nprivate-malformed-header", b"{}", "malformed HTTP header"),
             (b"Content-Length: 2\r\nContent-Length: 2", b"{}", "expected one"),
-            (b"Content-Type: application/json", b"{}", "expected one"),
         ]
         for line in (b"HTTP/1.0 200 OK", b"HTTP/1.0 404 Not Found"):
             for headers, body, problem in malformed:
@@ -222,6 +221,32 @@ class WaitsTest(unittest.TestCase):
         with (mock.patch.object(device, "shell", return_value=config),
               mock.patch.object(waits, "run", return_value=(0, b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\n" + body + trailer))):
             self.assertEqual((True, "é"), device.phone_rest("GET", "/rest/config/devices/TEST"))
+
+    def test_phone_accepts_only_complete_objects_without_content_length(self):
+        config = '<gui enabled="true"><address>127.0.0.1:1234</address><apikey>synthetic-key</apikey></gui>'
+        trailer = b"\nAVOSKA-NC-DONE\n"
+        head = b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n"
+        body = b'{"value":"' + b"x" * (2833 - len(b'{"value":""}\n')) + b'"}\n'
+        expected = json.loads(body)
+        self.assertEqual(2833, len(body))
+
+        def rest(response):
+            with mock.patch.object(waits, "run", return_value=(0, response + trailer)):
+                return device.phone_rest("GET", "/rest/system/status")
+
+        with mock.patch.object(device, "shell", return_value=config):
+            answer, text = rest(head + body)
+            self.assertTrue(answer)
+            self.assertEqual(expected, json.loads(text))
+            for length in range(len(body)):
+                sliced = body[:length]
+                answer, text = rest(head + sliced)
+                if answer is not None:
+                    self.assertTrue(answer, length)
+                    self.assertEqual(expected, json.loads(text), length)
+            for invalid in (b"27", b"[]", b"not JSON", b'{"value":NaN}'):
+                self.assertIsNone(rest(head + invalid)[0])
+            self.assertIsNone(rest(b"HTTP/1.0 404 Not Found\r\n\r\n{}")[0])
 
     def test_adb_failure_cannot_certify_an_absent_process(self):
         args = ["adb", "shell", "pidof app.avoska || [ $? -eq 1 ]"]
@@ -377,6 +402,35 @@ class WaitsTest(unittest.TestCase):
         self.assertEqual("ABCD-EFGH", runner.phone_id)
         self.assertEqual(2, probe.call_count)
         self.assertIn("/await?", probe.call_args.args[0])
+
+    def test_kill_retries_a_lost_start_inside_one_visibility_wait(self):
+        runner = run.Run.__new__(run.Run)
+        runner.w = self.w
+        runner.app_pid = mock.Mock(return_value="1879")
+        runner.probe = device.Probe()
+        runner.probe.last = {"boot": "killed", "seq": 10}
+        starts = []
+
+        def shell(command):
+            if command.startswith("am start"):
+                starts.append(command)
+            return ""
+
+        def state(_):
+            return {"boot": "restarted", "seq": len(starts), "session": {"visible": len(starts) == 2}}
+
+        with (mock.patch.object(run, "time", mock.Mock(**{"time.side_effect": [10, 11]})),
+              mock.patch.object(run, "shell", side_effect=shell),
+              mock.patch.object(device, "pid", return_value=""),
+              mock.patch.object(device, "probe_snapshot", side_effect=state),
+              mock.patch.object(waits.time, "sleep")):
+            self.assertEqual({"pid": "1879"}, runner.kill())
+        self.assertEqual(["am start -W -n app.avoska/.MainActivity"] * 2, starts)
+        with open(self.w.log_path, encoding="utf-8") as f:
+            records = [json.loads(line) for line in f]
+        self.assertEqual(3, len(records))
+        self.assertTrue(all(record["result"] == "ok" for record in records))
+        self.assertEqual(3, records[-1]["polls"])
 
 
 if __name__ == "__main__":
