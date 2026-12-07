@@ -32,7 +32,10 @@ class WatcherTest {
         root.deleteRecursively()
         val home = File(root, "home")
         val folder = File(root, "folder").apply { File(this, ".stfolder").mkdirs() }
-        File(folder, "initial.txt").writeText("initial scan fixture")
+        val initial = File(folder, "initial").apply {
+            check(mkdir())
+            File(this, "fixture.txt").writeText("initial scan fixture")
+        }
         // Another test's activity may still hold the app's Syncthing; it stops once none is visible.
         waitUntil("the app's Syncthing stops", 60_000) { !Bridge.running() }
         Bridge.start(home.absolutePath, NETWORK)
@@ -58,7 +61,8 @@ class WatcherTest {
                 summary["localFiles"]?.jsonPrimitive?.intOrNull == 1 &&
                     summary["state"]?.jsonPrimitive?.content == "idle"
             }
-            waitForWatch(folder)
+            // Notify adds the root's userspace routing entry before registering any child watch.
+            waitForWatch(initial)
             assertEquals("watch error", "", status(api)["watchError"]?.jsonPrimitive?.content.orEmpty())
 
             val changes = mutableListOf<Change>()
