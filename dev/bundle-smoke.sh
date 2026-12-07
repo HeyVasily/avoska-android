@@ -31,7 +31,7 @@ die() { fail "$*"; exit 1; }
 # device_sh, log_source and wait_until (dev/device-wait.sh); wait_until sets WAIT_DEADLINE.
 # shellcheck source=dev/device-wait.sh
 source "$ROOT/dev/device-wait.sh"
-save_logs() {
+save_logs() { #@diagnostics
   log_source
   adb logcat -d > "$OUT/logcat.txt" 2>/dev/null || true
   adb logcat -d -b crash -v epoch > "$OUT/crash.txt" 2>/dev/null || true
@@ -40,8 +40,10 @@ trap save_logs EXIT
 
 bundletool="$(bash "$ROOT/dev/pinned-tool.sh" bundletool)" || die "bundletool is not available"
 adb wait-for-device
-printf 'device: %s, page size %s\n' "$(adb shell getprop ro.build.fingerprint | tr -d '\r')" \
-  "$(adb shell getconf PAGE_SIZE | tr -d '\r')"
+fingerprint="$(device_read 'getprop ro.build.fingerprint')" || die "could not read the device fingerprint"
+page="$(device_read 'getconf PAGE_SIZE')" || die "could not read the page size"
+[[ "$page" =~ ^[1-9][0-9]*$ ]] || die "invalid page size: $page"
+printf 'device: %s, page size %s\n' "$fingerprint" "$page"
 
 # A throwaway key outside the repository, as for any locally signed release build.
 key="$(mktemp -d)"
@@ -52,15 +54,6 @@ keytool -genkeypair -noprompt -keystore "$key/smoke.p12" -storetype PKCS12 -stor
   { rm -rf -- "$key"; die "bundletool could not build the APK set"; }
 rm -rf -- "$key"
 
-app_pid() { adb shell pidof "$PKG" | tr -d '\r' || true; }
-
-# adb_left <args...>: adb, bounded by the time left in the current wait; not started once it has
-# run out.
-adb_left() {
-  local left=$((${WAIT_DEADLINE:-0} - SECONDS))
-  [ "$left" -gt 0 ] || { printf 'adb %s: not started, the wait has run out of time\n' "$*"; return 124; }
-  timeout -k 2 "$left" adb "$@"
-}
 # loopback_listeners <uid>: the LISTEN entries ("0100007F:PORT", hex) of the uid on 127.0.0.1, from
 # a complete read of /proc/net/tcp; fails, printing why, when the table cannot be read or parsed.
 loopback_listeners() {
@@ -68,7 +61,8 @@ loopback_listeners() {
   [ "$DEVICE_RC" = 0 ] || { printf 'reading /proc/net/tcp exited %s: %s\n' "$DEVICE_RC" "$DEVICE_OUT"; return 2; }
   awk -v uid="$1" '
     NR == 1 { if ($1 != "sl" || $2 != "local_address") exit 3; next }
-    NF < 10 || $2 !~ /^[0-9A-F]+:[0-9A-F]+$/ { exit 3 }
+    NF < 10 || $2 !~ /^[0-9A-F]{8}:[0-9A-F]{4}$/ || $3 !~ /^[0-9A-F]{8}:[0-9A-F]{4}$/ ||
+        $4 !~ /^[0-9A-F]{2}$/ || $8 !~ /^[0-9]+$/ { exit 3 }
     $4 == "0A" && $8 == uid && $2 ~ /^0100007F:/ { print $2 }
     END { if (NR == 0) exit 3 }
   ' <<<"$DEVICE_OUT" || { printf 'unexpected /proc/net/tcp: %s\n' "${DEVICE_OUT:0:300}"; return 2; }
@@ -76,25 +70,57 @@ loopback_listeners() {
 # rest_health <port>: Syncthing's REST API on the device's loopback port answers its health check
 # within 5 s (the device's timeout bounds the whole request; nc -w bounds only the connection).
 rest_health() {
-  local out
-  out="$(adb_left shell "printf 'GET /rest/noauth/health HTTP/1.0\r\nHost: 127.0.0.1:$1\r\n\r\n' | timeout 5 nc -w 3 127.0.0.1 $1" 2>&1)"
-  out=${out//$'\r'/}
-  [[ "$out" == "HTTP/1."?" 200 "* && "$out" =~ \"status\":\ *\"OK\" ]] || { printf 'port %s: %s\n' "$1" "${out:0:200}"; return 1; }
+  if ! device_sh "printf 'GET /rest/noauth/health HTTP/1.0\r\nHost: 127.0.0.1:$1\r\n\r\n' | timeout 5 nc -w 3 127.0.0.1 $1" ||
+    [ "$DEVICE_RC" != 0 ]; then
+    printf 'port %s, status %s: %s\n' "$1" "${DEVICE_RC:-unknown}" "${DEVICE_OUT:0:300}"
+    return 2
+  fi
+  printf '%s' "$DEVICE_RAW" | python3 -I -c '
+import json, re, sys
+
+try:
+    headers, body = sys.stdin.buffer.read().split(b"\r\n\r\n", 1)
+    status, *fields = headers.split(b"\r\n")
+    match = re.fullmatch(rb"HTTP/1\.[01] ([1-5][0-9]{2}) .+", status)
+    if not match:
+        raise ValueError("invalid HTTP status line")
+    lengths = []
+    for field in fields:
+        name, value = field.split(b":", 1)
+        if name.lower() == b"content-length":
+            lengths.append(value.strip())
+        if name.lower() == b"transfer-encoding":
+            raise ValueError("unexpected HTTP transfer encoding")
+    if lengths and (len(lengths) != 1 or not lengths[0].isdigit() or int(lengths[0]) != len(body)):
+        raise ValueError("HTTP body does not match Content-Length")
+    if match[1] != b"200":
+        sys.exit(1)
+    health = json.loads(body)
+    if not isinstance(health, dict) or not isinstance(health.get("status"), str):
+        raise ValueError("invalid health response")
+    sys.exit(0 if health["status"] == "OK" else 1)
+except ValueError as e:
+    print(f"incomplete or invalid health response: {e}")
+    sys.exit(2)
+'
 }
 # syncthing_ready <uid>: a loopback listener of the app's uid answers Syncthing's REST health check;
 # REST_LISTENER holds its entry. Startup briefly binds other loopback sockets, which do not answer.
 REST_LISTENER=
 syncthing_ready() {
-  local listeners entry
+  local listeners entry rc unknown=0
   listeners="$(loopback_listeners "$1")" || { printf '%s\n' "$listeners"; return 2; }
   for entry in $listeners; do
-    if rest_health $((16#${entry#*:})); then
+    rc=0
+    rest_health "$((16#${entry#*:}))" || rc=$?
+    if [ "$rc" = 0 ]; then
       REST_LISTENER=$entry
       return 0
     fi
+    if [ "$rc" != 1 ]; then unknown=1; fi
   done
   printf 'no REST health answer from the loopback listeners of uid %s: %s\n' "$1" "${listeners:-none}"
-  return 1
+  return "$((1 + unknown))"
 }
 # syncthing_closed <uid>: the listener found by syncthing_ready is gone from a complete socket table.
 # A table that cannot be read is unknown, never closed.
@@ -107,25 +133,32 @@ syncthing_closed() {
   fi
 }
 
+read_device_id() { #@after
+  log_source
+  local log
+  log="$(adb logcat -d --pid="$1" -v brief)" || return 1
+  sed -n 's/.*Syncthing started: device \([A-Z0-9-]*\).*/\1/p' <<<"${log//$'\r'/}" | tail -n 1 | grep . ||
+    { printf 'no "Syncthing started" in the log of pid %s\n' "$1" >&2; return 1; }
+}
+
 # start_app: starts the app from scratch, waits until Syncthing's REST API answers and, after Home,
 # its listener is gone, and prints the device ID that process logged. The release build has no
 # state probe, and logd's live readers can skip log lines, so the waits ask the REST API and the
 # socket table, and the log is read whole after the fact.
 start_app() {
-  local pid uid log
-  uid="$(adb shell pm list packages -U "$PKG" | tr -d '\r' | sed -n "s/^package:$PKG uid:\([0-9]*\)$/\1/p")"
-  [ -n "$uid" ] || { printf 'no uid for %s\n' "$PKG" >&2; return 1; }
+  local pid uid packages prefix="package:$PKG uid:"
+  packages="$(device_read "pm list packages -U $PKG")" || return 1
+  uid=${packages#"$prefix"}
+  [[ "$packages" == "$prefix"* && "$uid" =~ ^[0-9]+$ ]] ||
+    { printf 'no uid for %s\n' "$PKG" >&2; return 1; }
   adb shell am force-stop "$PKG" || return 1
   adb shell am start -W -n "$PKG/.MainActivity" >/dev/null || return 1
-  pid="$(app_pid)"
-  [ -n "$pid" ] || { printf 'the app did not start\n' >&2; return 1; }
+  pid="$(app_pid)" || { printf 'could not observe the app process\n' >&2; return 1; }
   wait_until 180 "Syncthing's REST API answers in pid $pid" syncthing_ready "$uid" || return 1
   adb shell input keyevent KEYCODE_HOME || return 1
   wait_until 60 "Home closes Syncthing's REST listener ($REST_LISTENER) in pid $pid" syncthing_closed "$uid" || return 1
   [ "$(app_pid)" = "$pid" ] || { printf 'the app process changed from pid %s\n' "$pid" >&2; return 1; }
-  log="$(adb logcat -d --pid="$pid" -v brief)" || return 1
-  sed -n 's/.*Syncthing started: device \([A-Z0-9-]*\).*/\1/p' <<<"${log//$'\r'/}" | tail -n 1 | grep . ||
-    { printf 'no "Syncthing started" in the log of pid %s\n' "$pid" >&2; return 1; }
+  read_device_id "$pid"
 }
 
 adb uninstall "$PKG" >/dev/null 2>&1 || true
@@ -136,7 +169,8 @@ crash_marker="crash-interval-$(date +%s)-$$-$RANDOM"
 python3 -I "$ROOT/dev/crash-coverage.py" mark "$crash_marker" || die "could not mark the crash buffer"
 java -Djava.io.tmpdir="$OUT/tmp" -jar "$bundletool" install-apks --apks="$OUT/app.apks" --adb="$(command -v adb)" ||
   die "bundletool could not install the APK set"
-printf 'installed: %s\n' "$(adb shell pm path "$PKG" | tr -d '\r' | tr '\n' ' ')"
+paths="$(device_read "pm path $PKG")" || die "could not read the installed APK paths"
+printf 'installed: %s\n' "${paths//$'\n'/ }"
 first="$(start_app)" || die "the release app did not start Syncthing"
 printf 'release app: Syncthing started as %s\n' "$first"
 bash "$ROOT/dev/page-size-compat.sh" check "$PKG" || fail "the release app runs in page size compatibility mode"
@@ -149,7 +183,11 @@ printf 'after reinstalling: Syncthing started as %s\n' "$second"
 [ "$second" = "$first" ] || fail "reinstalling changed the device ID from $first to $second"
 adb shell am force-stop "$PKG" || true
 
-adb logcat -d -b crash -v epoch >"$OUT/crash.txt" || die "could not read the crash log"
+read_crash_log() { #@after
+  log_source
+  adb logcat -d -b crash -v epoch >"$OUT/crash.txt"
+}
+read_crash_log || die "could not read the crash log"
 rc=0
 python3 -I "$ROOT/dev/crash-coverage.py" check "$OUT/crash.txt" "$crash_marker" "$PKG" || rc=$?
 case $rc in

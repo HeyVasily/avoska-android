@@ -46,7 +46,7 @@ lmk_kills() {
 # root_shell: 0 when `su 0` gives a root shell, 1 when a completed read shows it does not, 2 when
 # the read did not complete.
 root_shell() {
-  device_sh "su 0 id -u" || return 2
+  device_sh "su 0 id -u 2>&1" || return 2
   [ "$DEVICE_RC" = 0 ] && [ "$DEVICE_OUT" = 0 ]
 }
 

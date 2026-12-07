@@ -54,11 +54,13 @@ def make(directory):
 def load(path):
     with open(path, "rb") as f:
         data = f.read()
-    width, height = struct.unpack("<II", data[:8])
-    # screencap's raw header is 12 or 16 bytes; anything else is a cut or foreign capture.
-    if len(data) - width * height * 4 not in (12, 16):
+    header_size = 16  # The supported Android devices write width, height, format and dataspace.
+    if len(data) < header_size:
+        sys.exit(f"{path}: incomplete screencap header")
+    width, height, pixel_format, _ = struct.unpack_from("<4I", data)
+    if not width or not height or pixel_format not in (1, 2) or len(data) != header_size + width * height * 4:
         sys.exit(f"{path}: {len(data)} bytes is not a {width}x{height} screencap")
-    return width, height, data[len(data) - width * height * 4:]
+    return width, height, data[header_size:]
 
 
 def pixel(frame, x, y):

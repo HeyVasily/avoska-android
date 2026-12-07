@@ -100,7 +100,7 @@ peer() { # peer <method> <path> [json body]
 # adb: every call has a wall-clock timeout (ADB_TIMEOUT seconds, default 60), so a stalled device
 # cannot hang an observation; a timed-out call fails like any other adb failure, and an observer
 # reads that as unknown.
-adb() { timeout --foreground -k 5 "${ADB_TIMEOUT:-60}" adb "$@"; }
+adb() { device_adb "${ADB_TIMEOUT:-60}" "$@"; }
 
 json() { python3 -I -c "import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1], {'d': d}))" "$1"; }
 # json_holds <expression> <json>: 0 if the expression holds for the JSON, 1 if not, 2 if the JSON
@@ -431,9 +431,20 @@ transfer_screenshot() {
 # library_file <name>: the path of a published file under files/library, empty if none; 2 if the
 # device could not be asked. files/ exists from the app's first start; files/library may not.
 library_file() {
-  local out
-  out="$(adb shell run-as "$PKG" find files -path "'files/library/*'" -type f -name "'$1'")" || return 2
-  out=${out//$'\r'/}
+  local out path pattern=$1
+  # Escape find's pattern metacharacters, then quote for the remote shell.
+  pattern=${pattern//\\/\\\\}
+  pattern=${pattern//\*/\\*}
+  pattern=${pattern//\?/\\?}
+  pattern=${pattern//\[/\\[}
+  out="$(device_read "run-as $PKG find files -path 'files/library/*' -type f -name $(device_quote "$pattern")")" || return 2
+  [ -n "$out" ] || return 0
+  while IFS= read -r path; do
+    if [[ "$path" != files/library/* || "${path##*/}" != "$1" ]]; then
+      printf 'unexpected published path: %s\n' "$path" >&2
+      return 2
+    fi
+  done <<<"$out"
   printf '%s' "${out%%$'\n'*}"
 }
 library_has() { #@observer
@@ -448,7 +459,7 @@ matches_peer_file() { #@observer
   local name=$1 path digest expected
   path="$(library_file "${name##*/}")" || return
   [ -n "$path" ] || return 1
-  device_sh "run-as $PKG sha256sum '$path'" || { printf '%s\n' "$DEVICE_OUT"; return 2; }
+  device_sh "run-as $PKG sha256sum $(device_quote "$path")" || { printf '%s\n' "$DEVICE_OUT"; return 2; }
   digest=${DEVICE_OUT%% *}
   if [ "$DEVICE_RC" != 0 ] || [[ ! "$digest" =~ ^[0-9a-f]{64}$ ]]; then
     printf 'sha256sum on the device (status %s): %s\n' "$DEVICE_RC" "${DEVICE_OUT:0:300}"
@@ -886,12 +897,13 @@ RAW="$OUT/frame.raw"
 # fails the pipeline with SIGPIPE on dumpsys, whatever matched.
 # top_activity: the resumed activity, from a complete dump; false when that dump shows none.
 top_activity() { #@observer
-  device_sh "dumpsys activity activities" || { printf '%s\n' "$DEVICE_OUT"; return 2; }
-  if [ "$DEVICE_RC" != 0 ] || [[ "$DEVICE_OUT" != "ACTIVITY MANAGER ACTIVITIES"* ]]; then
-    printf 'unexpected activity dump (status %s): %s\n' "$DEVICE_RC" "${DEVICE_OUT:0:300}"
+  local dump
+  dump="$(device_dump 'dumpsys activity activities')" || return 2
+  if [[ "$dump" != "ACTIVITY MANAGER ACTIVITIES"* ]]; then
+    printf 'unexpected activity dump: %s\n' "${dump:0:300}"
     return 2
   fi
-  grep -m1 -E 'topResumedActivity|mResumedActivity' <<<"$DEVICE_OUT" || return 1
+  grep -m1 -E '(topResumedActivity|mResumedActivity)[=:][[:blank:]]*ActivityRecord\{' <<<"$dump" || return 1
 }
 # focused_window: FOCUS is the focused window. It runs in this shell, not in $(...), so its die
 # ends the run. A system "isn't responding" dialog in focus is answered with Wait (in ui_dump) and
@@ -1004,10 +1016,9 @@ SUBTITLE_BEST=0
 SUBTITLE_SAMPLES=0
 subtitle_sample() { #@observer
   local n
+  adb exec-out screencap >"$RAW" && n="$(python3 -I "$ROOT/dev/e2e-clip.py" subtitle "$RAW")" || return 2
   SUBTITLE_SAMPLES=$((SUBTITLE_SAMPLES + 1))
-  if adb exec-out screencap >"$RAW" && n="$(python3 -I "$ROOT/dev/e2e-clip.py" subtitle "$RAW")"; then
-    ((n > SUBTITLE_BEST)) && SUBTITLE_BEST=$n
-  fi
+  if ((n > SUBTITLE_BEST)); then SUBTITLE_BEST=$n; fi
   ((SUBTITLE_SAMPLES >= 8))
 }
 subtitle_pixels() {

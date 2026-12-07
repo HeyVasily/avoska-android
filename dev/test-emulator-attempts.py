@@ -12,6 +12,7 @@ SCRIPT = Path(__file__).with_name("emulator-attempts.sh")
 FAKE_ADB = r"""#!/usr/bin/env python3
 import os
 from pathlib import Path
+import re
 import sys
 
 attempt = Path(os.environ["ATTEMPT"])
@@ -30,7 +31,7 @@ def lmk(kills):
 
 def device(command):
     # A dev/device-wait.sh read: (output, remote status), or None for a read without the sentinel.
-    if command == "su 0 id -u":
+    if command == "su 0 id -u 2>&1":
         return ("/system/bin/sh: su: inaccessible or not found", 127) if scenario == "no-root" else ("0", 0)
     if command == "su 0 getprop ro.runtime.firstboot":
         record("boot-property")
@@ -60,7 +61,7 @@ def device(command):
     sys.exit(f"Unexpected device command: {command}")
 
 args = sys.argv[1:]
-if len(args) == 2 and args[0] == "shell" and "AVOSKA-RC=" in args[1]:
+if len(args) == 2 and args[0] == "shell" and "AVOSKA-RC-" in args[1]:
     answer = device(args[1].split("; avoska_rc=")[0])
     if answer is None:
         print("ACTIVITY MANAGER LMK KILLS (dumpsys activity lmk)")
@@ -68,7 +69,9 @@ if len(args) == 2 and args[0] == "shell" and "AVOSKA-RC=" in args[1]:
         out, rc = answer
         print(out)
         print()
-        print(f"AVOSKA-RC={rc}")
+        trailer = re.search(r"echo (AVOSKA-RC-[0-9a-f]{32}=)\$avoska_rc$", args[1])
+        assert trailer, args
+        print(f"{trailer[1]}{rc}")
     sys.exit(0)
 match args:
     case ["shell", "getconf", "PAGE_SIZE"]:

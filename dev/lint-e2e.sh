@@ -49,20 +49,24 @@ TAGS = ("observer", "wait", "diagnostics", "after")
 WAITS = ("wait_for", "wait_until")
 
 
-def strip_comment(line):
-    """The line without its comment, quote-aware enough for this script."""
-    quote = None
+def strip_comment(line, quote):
+    """Return code and carry open quotes across physical lines."""
     prev = " "
+    escaped = False
     for i, c in enumerate(line):
-        if quote:
-            if c == quote and (quote == "'" or prev != "\\"):
+        if escaped:
+            escaped = False
+        elif c == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            if c == quote:
                 quote = None
         elif c in "'\"":
             quote = c
         elif c == "#" and (prev.isspace() or prev in ";&|(") and not line[:i].endswith("$"):
-            return line[:i].rstrip()
+            return line[:i].rstrip(), quote
         prev = c
-    return line.rstrip()
+    return line.rstrip(), quote
 
 
 def parse(path):
@@ -75,6 +79,8 @@ def parse(path):
     stack = []  # (name, indent)
     heredoc = None
     pending = None
+    quote = None
+    previous_comment = ""
     for no, text in enumerate(raw, 1):
         if heredoc:
             if text.strip() == heredoc:
@@ -82,16 +88,14 @@ def parse(path):
             else:
                 bodies.append((no, text, [n for n, _ in stack]))
             continue
-        m = re.match(r"^(\s*)([A-Za-z_]\w*)\(\)\s*\{", text)
+        m = re.match(r"^(\s*)([A-Za-z_]\w*)\(\)\s*\{", text) if not quote else None
+        code, quote = strip_comment(text, quote)
+        comment = text[len(code):].lstrip()
         if m:
             name = m.group(2)
-            here = set(re.findall(r"#@(\w+)", text[len(strip_comment(text)):]))
-            if no >= 2:
-                above = raw[no - 2].strip()
-                if above.startswith("#"):
-                    here |= set(re.findall(r"#@(\w+)", above))
+            here = set(re.findall(r"#@(\w+)", comment + " " + previous_comment))
             tags[name] |= here
-        code = strip_comment(text)
+        previous_comment = comment if not code and comment.startswith("#") else ""
         h = re.search(r"<<-?\s*['\"]?(\w+)['\"]?", code)
         if h and not re.search(r"<<<", code):
             heredoc = h.group(1)
@@ -198,7 +202,7 @@ def check(path):
 
     for name in sorted(log_functions):
         no, text = first.get(name, (0, ""))
-        if not re.match(r"log_source\b", text):
+        if not re.match(r"log_source\s*(?:$|;)", text):
             found.append(("log-source", no, f"{name} starts with: {text}"))
     return found
 
