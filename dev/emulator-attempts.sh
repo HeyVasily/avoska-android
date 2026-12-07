@@ -6,6 +6,8 @@
 #
 # Usage: bash dev/emulator-attempts.sh ready-16kb ATTEMPT_DIR
 #          waits for the boot broadcasts and guest memory pressure to settle
+#        bash dev/emulator-attempts.sh capture-adb-transport OUT_DIR
+#          records a read-only host and guest ADB snapshot
 #        bash dev/emulator-attempts.sh diagnose ATTEMPT_DIR OUT_DIR
 #          writes booted=true or booted=false to GITHUB_OUTPUT and saves the attempt logs in
 #          OUT_DIR. For a boot failure, also saves runner diagnostics and stops the emulator.
@@ -119,6 +121,36 @@ expect_page_size() {
   fi
 }
 
+capture_adb_transport() {
+  local out=$1
+  if ! mkdir -p "$out"; then
+    printf '::warning::Could not create the ADB transport diagnostics directory\n' >&2
+    return 0
+  fi
+  {
+    echo '== Host ADB device and path'
+    timeout 5 adb devices -l
+    timeout 5 adb get-devpath
+    echo '== Host TCP sockets on emulator ADB port'
+    ss -tnp 'sport = :5555 or dport = :5555'
+    echo '== Guest ADB properties and sockets'
+    timeout 15 adb shell '
+      for prop in ro.build.fingerprint ro.kernel.qemu ro.boot.qemu ro.boot.qemu.virtiowifi \
+          ro.adb.secure service.adb.listen_addrs service.adb.tcp.port persist.adb.tcp.port \
+          persist.adb.tls_server.enable ro.adb.qemud service.adb.transport init.svc.adbd \
+          sys.usb.config sys.usb.state; do
+        printf "%s=%s\n" "$prop" "$(getprop "$prop")"
+      done
+      echo "== Guest TCP port 5555 (15B3) and state"
+      toybox grep -E "local_address|:15B3[[:space:]]" /proc/net/tcp /proc/net/tcp6
+      echo "== Guest vsock (ss)"
+      ss -a -n -f vsock
+      echo "== Guest vsock (/proc)"
+      cat /proc/net/vsock
+    '
+  } >"$out/adb-transport.txt" 2>&1 || true
+}
+
 diagnose() {
   local attempt=$1 out=$2 booted=false
   if [ -e "$attempt/booted" ]; then
@@ -195,7 +227,8 @@ fi
 case "${1:-}" in
   ready-16kb) ready_16kb "${2:?attempt directory}" ;;
   expect-page-size) expect_page_size "${2:?expected page size in bytes}" ;;
+  capture-adb-transport) capture_adb_transport "${2:?output directory}" ;;
   diagnose) diagnose "${2:?attempt directory}" "${3:?output directory}" ;;
   verdict) verdict "${2:?job name}" ;;
-  *) printf 'usage: emulator-attempts.sh ready-16kb ATTEMPT_DIR | expect-page-size BYTES | diagnose ATTEMPT_DIR OUT_DIR | verdict NAME\n' >&2; exit 2 ;;
+  *) printf 'usage: emulator-attempts.sh ready-16kb ATTEMPT_DIR | expect-page-size BYTES | capture-adb-transport OUT_DIR | diagnose ATTEMPT_DIR OUT_DIR | verdict NAME\n' >&2; exit 2 ;;
 esac
