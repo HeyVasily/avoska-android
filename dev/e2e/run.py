@@ -152,8 +152,13 @@ class Scenario:
         return bool(re.search(pattern, note))
 
     def paused_for_network(self, message):
-        return self.ui.query(lambda: self.ui.named("Sync paused") is not None
-                             and any(text in self.ui.texts for text in ("Sync is set to Wi-Fi only", message)))
+        def paused():
+            reasons = {"Sync is set to Wi-Fi only", message}
+            return self.ui.named("Sync paused") is not None and any(
+                reasons.intersection(text.splitlines()) for text in self.ui.texts
+            )
+
+        return self.ui.query(paused)
 
     def wifi_on(self):
         out = self.device.read("settings get global wifi_on")

@@ -153,6 +153,21 @@ class FakeDeviceTest(unittest.TestCase):
         with self.assertRaisesRegex(Failure, "reached a diagnostic log"):
             scenario.wait(3, "log access", lambda: scenario.verify_crash_buffer())
 
+    def test_network_pause_matches_a_line_in_notification_accessibility_text(self):
+        with patch.dict(os.environ, {"PEER_DIR": str(self.out), "PEER_ID": "peer"}):
+            scenario = Scenario(self.out)
+        for reason, expected in (("Sync is set to Wi-Fi only", True),
+                                 ("The network connection was lost", True), ("Device paused", False)):
+            xml = f"""<hierarchy>
+              <node text="Sync paused" bounds="[10,10][50,30]" />
+              <node text="{reason}&#10;Tap Resume to continue in the app." bounds="[10,40][100,70]" />
+            </hierarchy>"""
+            with self.subTest(reason=reason), self.fake({
+                "uiautomator dump /sdcard/ui.xml": ["UI hierarchy dumped to: /sdcard/ui.xml", 0, ""],
+                "cat /sdcard/ui.xml": [xml, 0, ""],
+            }):
+                self.assertIs(scenario.paused_for_network("The network connection was lost"), expected)
+
     def test_seed_replays_pacing_at_outer_wait_boundaries(self):
         schedules = []
         for iteration in range(2):
