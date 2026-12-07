@@ -8,6 +8,7 @@ from dev.e2e.device import DEV, PKG, Failure, negate, waits
 
 VLC = "org.videolan.vlc"
 CLIP = "Colour clip.avi"
+CLIP_PATH = f"Clips/{CLIP}"
 
 
 class Playback:
@@ -67,7 +68,7 @@ class Playback:
         self.wait(20, "the video is absent before the first tap", negate(self.device.library_has), CLIP)
         self.open_clip()
         self.scenario.wait_probe(30, "the clip tap publishes the AVI",
-                                 lambda d: d["downloads"]["published"] == before + 1 and d["downloads"]["last"] == CLIP)
+                                 lambda d: d["downloads"]["published"] == before + 1 and d["downloads"]["last"] == CLIP_PATH)
 
     def open_clip(self):
         self.ui.tap(CLIP)

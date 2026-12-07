@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 from dev.e2e.device import Device, Failure, REFUSED, negate, waits
 from dev.e2e.run import FOLDER, SERIES_FILES, Scenario
 from dev.e2e.ui import UI
-from dev.e2e.vlc import CLIP, Playback
+from dev.e2e.vlc import CLIP, CLIP_PATH, Playback
 
 FAKE_ADB = r"""#!/usr/bin/env python3
 import json, os, re, shlex, sys, time
@@ -295,9 +295,10 @@ class FakeDeviceTest(unittest.TestCase):
             player.download_clip()
         player.open_clip.assert_called_once()
         predicate = probe.call_args.args[2]
-        self.assertFalse(predicate({"downloads": {"published": 1, "last": CLIP}}))
-        self.assertFalse(predicate({"downloads": {"published": 2, "last": "Colour clip.srt"}}))
-        self.assertTrue(predicate({"downloads": {"published": 2, "last": CLIP}}))
+        self.assertFalse(predicate({"downloads": {"published": 1, "last": CLIP_PATH}}))
+        self.assertFalse(predicate({"downloads": {"published": 2, "last": "Clips/Colour clip.srt"}}))
+        self.assertFalse(predicate({"downloads": {"published": 2, "last": CLIP}}))
+        self.assertTrue(predicate({"downloads": {"published": 2, "last": CLIP_PATH}}))
 
     def test_seed_replays_pacing_at_outer_wait_boundaries(self):
         schedules = []
