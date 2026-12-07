@@ -22,7 +22,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -33,15 +32,12 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import app.avoska.R
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AppTopBar
 import app.avoska.ui.theme.LocalStatusColors
-import kotlinx.coroutines.delay
 
 /**
  * Flow 1, steps 2 and 3. On first launch it waits for the device and then shows its folder offers;
@@ -131,21 +127,21 @@ fun ConnectFolderScreen(
 @Composable
 internal fun KeepScreenOnWhileWaiting(waiting: Boolean, elapsedRealtime: () -> Long = SystemClock::elapsedRealtime) {
     val view = LocalView.current
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var started by rememberSaveable { mutableLongStateOf(elapsedRealtime()) }
-    LaunchedEffect(view, lifecycle, waiting) {
-        if (!waiting) return@LaunchedEffect
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+    LifecycleStartEffect(view, waiting) {
+        val clear = Runnable { view.keepScreenOn = false }
+        if (waiting) {
             val now = elapsedRealtime()
             if (now < started) started = now
             val remaining = 600_000L - (now - started)
-            if (remaining <= 0) return@repeatOnLifecycle
-            view.keepScreenOn = true
-            try {
-                delay(remaining)
-            } finally {
-                view.keepScreenOn = false
+            if (remaining > 0) {
+                view.keepScreenOn = true
+                view.postDelayed(clear, remaining)
             }
+        }
+        onStopOrDispose {
+            view.removeCallbacks(clear)
+            clear.run()
         }
     }
 }
