@@ -50,16 +50,48 @@ rm -rf -- "$key"
 
 app_pid() { adb shell pidof "$PKG" | tr -d '\r' || true; }
 
-# start_app: starts the app from scratch and prints the device ID Syncthing started with.
+# wait_state <seconds> <what> <command...>: runs the command once a second until it succeeds.
+wait_state() {
+  local seconds=$1 what=$2 deadline=$((SECONDS + $1))
+  shift 2
+  until "$@"; do
+    [ "$SECONDS" -lt "$deadline" ] || { printf 'timed out after %ss: %s\n' "$seconds" "$what" >&2; return 1; }
+    sleep 1
+  done
+}
+# app_listens <uid>: a listening TCP socket of the app's uid, that is, Syncthing's listeners or its
+# REST API run in the app. /proc/net is read whole.
+app_listens() {
+  local net
+  net="$(adb shell cat /proc/net/tcp /proc/net/tcp6)" || return 2
+  awk -v uid="$1" '$4 == "0A" && $8 == uid {found = 1} END {exit !found}' <<<"${net//$'\r'/}"
+}
+# app_quiet <uid>: the app has no listening TCP socket; unknown when /proc/net cannot be read.
+app_quiet() {
+  local rc=0
+  app_listens "$1" || rc=$?
+  [ "$rc" = 1 ]
+}
+
+# start_app: starts the app from scratch, waits until Syncthing listens and, after Home, has closed
+# its sockets, and prints the device ID that process logged. The release build has no state probe,
+# and logd's live readers can skip log lines, so the waits watch the sockets and the log is read
+# whole after the fact.
 start_app() {
-  local pid line
+  local pid uid log
+  uid="$(adb shell pm list packages -U "$PKG" | tr -d '\r' | sed -n "s/^package:$PKG uid:\([0-9]*\)$/\1/p")"
+  [ -n "$uid" ] || { printf 'no uid for %s\n' "$PKG" >&2; return 1; }
   adb shell am force-stop "$PKG" || return 1
   adb shell am start -W -n "$PKG/.MainActivity" >/dev/null || return 1
   pid="$(app_pid)"
   [ -n "$pid" ] || { printf 'the app did not start\n' >&2; return 1; }
-  line="$(timeout 180 adb logcat --pid="$pid" -v brief -e 'Syncthing started: device ' -m 1 2>/dev/null | tr -d '\r')" || true
-  sed -n 's/.*Syncthing started: device \([A-Z0-9-]*\).*/\1/p' <<<"$line" | grep . ||
-    { printf 'no "Syncthing started" from pid %s\n' "$pid" >&2; return 1; }
+  wait_state 180 "Syncthing listens in pid $pid" app_listens "$uid" || return 1
+  adb shell input keyevent KEYCODE_HOME || return 1
+  wait_state 60 "Home stops Syncthing in pid $pid" app_quiet "$uid" || return 1
+  [ "$(app_pid)" = "$pid" ] || { printf 'the app process changed from pid %s\n' "$pid" >&2; return 1; }
+  log="$(adb logcat -d --pid="$pid" -v brief)" || return 1
+  sed -n 's/.*Syncthing started: device \([A-Z0-9-]*\).*/\1/p' <<<"${log//$'\r'/}" | tail -n 1 | grep . ||
+    { printf 'no "Syncthing started" in the log of pid %s\n' "$pid" >&2; return 1; }
 }
 
 adb uninstall "$PKG" >/dev/null 2>&1 || true

@@ -1,0 +1,8 @@
+app_crashed() { #@after
+  local out
+  out="$(adb logcat -d -b crash)" || return 2
+  grep -qF app.avoska <<<"$out"
+}
+transfer() {
+  wait_for 30 "the app crashed" app_crashed
+}

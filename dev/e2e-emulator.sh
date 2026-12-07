@@ -395,67 +395,24 @@ probe_cursor() {
 
 # ---------------------------------------------------------------- logcat
 # One logcat stream (main, system and crash buffers, epoch times) runs on the host for the whole
-# device phase into LOGCAT. log_mark writes a marker to the device log and waits until the stream
-# has it: lines after the marker were logged after the mark, whatever the stream's delay.
+# device phase into LOGCAT, as a diagnostic record only: logd's live readers can skip entries
+# that its buffer keeps, so no check reads the stream. Checks wait on state (the state probe,
+# dumpsys, files); a claim about the log reads the buffer whole after the fact (`logcat -d`).
 LOGCAT_PID=
-MARK_N=0
-start_logcat_stream() {
+start_logcat_stream() { #@diagnostics
   adb logcat -c
   # The stream runs for the whole phase, so it bypasses the adb wrapper's timeout.
   command adb logcat -b main,system,crash -D -v epoch >"$LOGCAT" 2>"$OUT/logcat-stream-error.txt" &
   LOGCAT_PID=$!
-  log_mark "stream started" >/dev/null
 }
 
-# log_has_line <ERE>: the stream has a line matching ERE; sets MARK to the byte offset after it.
-MARK=0
-log_has_line() { #@observer
-  local off
-  kill -0 "$LOGCAT_PID" 2>/dev/null || die "the logcat stream stopped (see .build/e2e/logcat-stream-error.txt)"
-  off="$(python3 -I - "$LOGCAT" "$1" <<'PY'
-import re, sys
-data = open(sys.argv[1], "rb").read()
-pat = re.compile(sys.argv[2].encode())
-pos = 0
-for line in data.split(b"\n")[:-1]:
-    pos += len(line) + 1
-    if pat.search(line):
-        print(pos)
-        sys.exit(0)
-sys.exit(1)
-PY
-)" || return
-  MARK=$off
-}
-
-# log_mark <name>: writes a unique marker and waits for it; MARK is the stream offset after it.
-log_mark() {
-  MARK_N=$((MARK_N + 1))
-  local text="mark $MARK_N ${1//[!A-Za-z0-9 ]/}"
-  adb shell log -t AvoskaE2E "'$text'"
-  wait_for 20 "the logcat stream has '$text'" log_has_line " AvoskaE2E *: $text\$"
-}
-
-# log_since <offset> <ERE>: a line after the offset matches ERE; LOG_LINE holds the first one.
-LOG_LINE=
-log_since() { #@observer
-  local text
-  kill -0 "$LOGCAT_PID" 2>/dev/null || die "the logcat stream stopped (see .build/e2e/logcat-stream-error.txt)"
-  text="$(tail -c "+$(($1 + 1))" "$LOGCAT")" || return 2
-  LOG_LINE="$(grep -E -- "$2" <<<"$text")" || return 1
-  LOG_LINE=${LOG_LINE%%$'\n'*}
-  LOG_LINE=${LOG_LINE%$'\r'}
-}
-
-# app_crashes: crash-buffer lines of this app in the stream, up to now.
-app_crashes() {
-  [ -r "$LOGCAT" ] || return 2
-  awk -v pkg="$PKG" '/^--------- (beginning of|switch to) /{crash = ($NF == "crash"); next} crash && index($0, pkg)' "$LOGCAT"
-}
-app_crashed() { #@observer
+# app_crashed: the crash buffer, read whole now, has an entry of this app since the buffers were
+# cleared at the start of the device phase. An after-the-fact claim, never a wait.
+app_crashed() { #@after
   local out
-  out="$(app_crashes)" || return 2
-  [ -n "$out" ]
+  out="$(adb logcat -d -b crash -v epoch)" || return 2
+  printf '%s\n' "$out" >"$OUT/crash.txt"
+  grep -qF "$PKG" <<<"$out"
 }
 
 # device_millis VAR: the device's wall clock in ms, read just before a trigger, for stop_within.
@@ -1082,6 +1039,16 @@ open_clip() {
   wait_for 120 "VLC opens the clip from a content URI" vlc_playing
 }
 
+# vlc_font_cache_built: VLC's fontconfig cache file is on disk, in VLC's private files, read as
+# root (the emulator image is userdebug). VLC_FONT_CACHE holds its listing.
+VLC_FONT_CACHE=
+vlc_font_cache_built() { #@observer
+  local out
+  out="$(adb shell "su 0 ls -l /data/data/$VLC/app_vlc/.cache/fontconfig")" || return 2
+  out="$(grep -F .cache- <<<"${out//$'\r'/}")" || return 1
+  VLC_FONT_CACHE=$out
+}
+
 vlc_stage() {
   [ -n "${E2E_VLC_APK:-}" ] || return 0
   ADB_TIMEOUT=300 adb install -r "$E2E_VLC_APK" >/dev/null
@@ -1092,11 +1059,9 @@ vlc_stage() {
   log "VLC: ${version// /}"
   # On its first start VLC builds a font cache before it opens any media; on a slow runner that
   # took 49 s. A launcher start builds it and keeps it on disk, outside the playback waits.
-  log_mark "before the first VLC start" >/dev/null
-  local before=$MARK
   adb shell am start -W -n "$VLC/.StartActivity" >/dev/null
-  wait_for 120 "VLC builds its font cache on its first start" log_since "$before" ' VLC/FontCache *: Font cache built'
-  log "VLC: ${LOG_LINE##*VLC/FontCache: }"
+  wait_for 120 "VLC builds its font cache on its first start" vlc_font_cache_built
+  log "VLC: font cache $VLC_FONT_CACHE"
   adb shell am force-stop "$VLC"
   # Offline mode was left on: turn it off and reconnect.
   tap "Settings"
@@ -1216,15 +1181,7 @@ device_setup() {
   wait_for 10 "night mode is off" night_mode_is no
 }
 
-# phone_id_known: the phone's REST API answers its device ID; PHONE_ID holds it.
 PHONE_ID=
-phone_id_known() { #@observer
-  local out rc=0
-  out="$(phone GET /rest/system/status)" || rc=$?
-  [ "$rc" = 0 ] || return "$rc"
-  PHONE_ID="$(json "d['myID']" <<<"$out")" || return 2
-  [[ "$PHONE_ID" =~ ^[A-Z0-9]{7}(-[A-Z0-9]{7}){7}$ ]] || return 2
-}
 
 selection_has() { device_json_holds files/selection.json "'''$1''' in str(d)"; } #@observer
 
@@ -1259,8 +1216,8 @@ device_main() {
 
   # 1. Syncthing starts inside the installed app.
   open_app
-  wait_for 60 "Syncthing started in the app" probe_holds "d['engine']['running']"
-  wait_for 30 "the phone's REST API answers its device ID" phone_id_known
+  wait_for 60 "Syncthing started in the app" probe_holds "d['engine']['running'] and d['engine']['deviceId']"
+  PHONE_ID=$(probe_value "d['engine']['deviceId']")
   check "Syncthing started in-process, phone device ID $PHONE_ID"
   # libgojni.so is stored uncompressed and mapped straight from base.apk, so its name is not in
   # /proc/pid/maps: look for a base.apk mapping whose file offset lies inside the library's bytes
@@ -1398,12 +1355,10 @@ PY
     probe_holds "d['boot'] != '$boot' and d['session']['visible'] and d['session']['offline'] and d['session']['startDecisions'] == 0 and d['engine']['starts'] == 0"
   check "offline mode survives a process restart: Syncthing not started, Files says Offline mode"
 
-  log_mark "crash check" >/dev/null
-  refute "the app crashed (see .build/e2e/logcat-stream.txt)" app_crashed
+  refute "the app crashed (see .build/e2e/crash.txt)" app_crashed
   check "no crash in logcat"
   vlc_stage
-  log_mark "crash check after VLC" >/dev/null
-  refute "the app crashed during the VLC stage (see .build/e2e/logcat-stream.txt)" app_crashed
+  refute "the app crashed during the VLC stage (see .build/e2e/crash.txt)" app_crashed
   adb shell "${demo[@]}" exit >/dev/null
   log "E2E PASSED"
 }

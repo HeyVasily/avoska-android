@@ -35,6 +35,7 @@ internal class EngineProbe(
     private var starts = 0
     private var stops = 0
     private var stoppedAt: Long? = null
+    private var deviceId: String? = null
 
     private var phase = "IDLE"
     private var kind: String? = null
@@ -72,7 +73,7 @@ internal class EngineProbe(
         if (start) startDecisions++
     }
 
-    override fun started() = record { running = true; starts++ }
+    override fun started(deviceId: String) = record { running = true; starts++; this.deviceId = deviceId }
     override fun stopped() = record { running = false; stops++; stoppedAt = wallMillis() }
 
     override fun transfer(state: TransferState) = record {
@@ -142,6 +143,7 @@ internal class EngineProbe(
             put("starts", starts)
             put("stops", stops)
             put("stoppedAt", stoppedAt)
+            put("deviceId", deviceId)
         }
         putJsonObject("transfer") {
             put("phase", phase)

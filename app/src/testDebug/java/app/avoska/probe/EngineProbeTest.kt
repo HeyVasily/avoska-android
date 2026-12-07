@@ -28,11 +28,11 @@ class EngineProbeTest {
         val probe = EngineProbe(boot = "b1", log = {})
         assertEquals(0L, probe.snapshot().seq())
         probe.session(visible = true, offline = false, holds = 0, start = true)
-        probe.started()
+        probe.started("DEVICE")
         probe.published("a.mkv", reused = 3, fetched = 5)
         probe.published("b.mkv", reused = 0, fetched = 1)
         probe.stopped()
-        probe.started()
+        probe.started("DEVICE")
         probe.reconciled("f", moves = 1, auto = 2)
         probe.reconciled("f", moves = 0, auto = 0)
         probe.jobStarted()
@@ -50,6 +50,7 @@ class EngineProbeTest {
         assertEquals(JsonPrimitive(true), s.at("engine", "running"))
         assertEquals(JsonPrimitive(2), s.at("engine", "starts"))
         assertEquals(JsonPrimitive(1), s.at("engine", "stops"))
+        assertEquals(JsonPrimitive("DEVICE"), s.at("engine", "deviceId"))
         assertEquals(JsonPrimitive(2), s.at("downloads", "published"))
         assertEquals(JsonPrimitive("b.mkv"), s.at("downloads", "last"))
         assertEquals(JsonPrimitive(0), s.at("downloads", "reused"))
@@ -68,11 +69,11 @@ class EngineProbeTest {
         var wall = 1_000L
         val probe = EngineProbe(boot = "b1", wallMillis = { wall })
         assertEquals(JsonNull, probe.snapshot().getValue("engine").jsonObject.getValue("stoppedAt"))
-        probe.started()
+        probe.started("DEVICE")
         probe.stopped()
         assertEquals(JsonPrimitive(1_000L), probe.snapshot().at("engine", "stoppedAt"))
         wall = 2_500L
-        probe.started()
+        probe.started("DEVICE")
         assertEquals(JsonPrimitive(1_000L), probe.snapshot().at("engine", "stoppedAt"))
         probe.stopped()
         assertEquals(JsonPrimitive(2_500L), probe.snapshot().at("engine", "stoppedAt"))
@@ -97,7 +98,7 @@ class EngineProbeTest {
     @Test
     fun awaitAnswersAtOnceWhenSeqIsAlreadyPast() {
         val probe = EngineProbe(boot = "b1")
-        probe.started()
+        probe.started("DEVICE")
         val start = System.nanoTime()
         assertEquals(1L, probe.await(after = 0, afterBoot = "b1", timeoutMillis = 10_000).seq())
         assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(5))
@@ -170,7 +171,7 @@ class EngineProbeTest {
     fun awaitTimesOutWithTheCurrentSnapshot() {
         var now = 0L
         val probe = EngineProbe(boot = "b1", nowNanos = { now.also { now += 400_000_000 } })
-        probe.started()
+        probe.started("DEVICE")
         val s = probe.await(after = 1, afterBoot = "b1", timeoutMillis = 1_000)
         assertEquals(1L, s.seq())
         assertEquals(JsonPrimitive(1), s.at("engine", "starts"))

@@ -27,3 +27,18 @@ PY
 save_logs() { #@diagnostics
   adb logcat -d >"$OUT/logcat.txt"
 }
+start_stream() { #@diagnostics
+  adb logcat -c
+  command adb logcat -b main,system,crash -v epoch >"$LOGCAT" &
+  LOGCAT_PID=$!
+}
+# app_crashed: an after-the-fact claim at a barrier.
+app_crashed() { #@after
+  local out
+  out="$(adb logcat -d -b crash)" || return 2
+  grep -qF app.avoska <<<"$out"
+}
+finish() {
+  refute "the app crashed" app_crashed
+  kill "$LOGCAT_PID"
+}

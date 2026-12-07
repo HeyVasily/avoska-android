@@ -115,32 +115,44 @@ check_crashes "in the instrumented tests" tests
 # app_pid: the pid of the app's main process, empty when it is not running.
 app_pid() { adb shell pidof "$PKG" | tr -d '\r' || true; }
 
-# wait_log <pid> <seconds> <regex>: prints the first log line of the process whose message
-# matches, from the start of its log; fails when none appears in time.
-wait_log() {
-  local line
-  line="$(timeout "$2" adb logcat --pid="$1" -v brief -e "$3" -m 1 2>/dev/null | tr -d '\r')" || true
-  grep -E -m1 -e "$3" <<<"$line"
+# probe_until <seconds> <expression>: waits until the debug app's state probe
+# (app.avoska.probe.EngineProbeProvider, docs/verification.md#state-probe) answers a snapshot for
+# which the Python expression over `d` holds, and prints that snapshot. The probe reports the app's
+# own events; logd's live readers can skip log lines, so no wait here reads a log stream.
+probe_until() {
+  local deadline=$((SECONDS + $1)) out
+  while :; do
+    out="$(adb shell "content read --uri 'content://$PKG.e2e/await?timeout=1000'" 2>/dev/null | tr -d '\r')" || out=
+    if python3 -I -c 'import json, sys; sys.exit(0 if eval(sys.argv[1], {"d": json.loads(sys.argv[2])}) else 1)' \
+      "$2" "$out" 2>/dev/null; then
+      printf '%s\n' "$out"
+      return 0
+    fi
+    [ "$SECONDS" -lt "$deadline" ] || { printf 'timed out after %ss: %s; last probe: %s\n' "$1" "$2" "$out" >&2; return 1; }
+    sleep 1
+  done
 }
 
 # cold_start <kill|stop>: starts the app from scratch and waits until Syncthing has started in it.
 # kill: force-stops the app with Syncthing running. stop: Home first, which stops Syncthing
 # cleanly, then force-stop. Prints the device ID Syncthing started with.
 cold_start() {
-  local pid line
+  local pid snapshot
   adb shell am force-stop "$PKG" || return 1
   adb shell am start -W -n "$PKG/.MainActivity" >/dev/null || return 1
   pid="$(app_pid)"
   [ -n "$pid" ] || { printf 'the app did not start\n' >&2; return 1; }
-  line="$(wait_log "$pid" 180 'Syncthing started: device ')" ||
-    { printf 'no "Syncthing started" from pid %s\n' "$pid" >&2; return 1; }
+  # A force-stopped process is gone, so the probe answers from the new one.
+  snapshot="$(probe_until 180 "d['engine']['running'] and d['engine']['deviceId']")" ||
+    { printf 'Syncthing did not start in pid %s\n' "$pid" >&2; return 1; }
   if [ "$1" = stop ]; then
     adb shell input keyevent KEYCODE_HOME || return 1
-    wait_log "$pid" 60 'Syncthing stopped in ' >/dev/null ||
+    probe_until 60 "not d['engine']['running'] and d['engine']['stops'] > 0" >/dev/null ||
       { printf 'Home did not stop Syncthing in pid %s\n' "$pid" >&2; return 1; }
   fi
+  [ "$(app_pid)" = "$pid" ] || { printf 'the app process changed from pid %s\n' "$pid" >&2; return 1; }
   adb shell am force-stop "$PKG" || return 1
-  sed -n 's/.*Syncthing started: device \([A-Z0-9-]*\).*/\1/p' <<<"$line"
+  python3 -I -c 'import json, sys; print(json.loads(sys.argv[1])["engine"]["deviceId"])' "$snapshot"
 }
 
 # Cold starts, alternating kills and clean stops, the last one a kill; the same identity each time.
@@ -173,8 +185,11 @@ if grep -qxF 'OK (1 test)' "$OUT/instrument-go-crash.txt"; then
 else
   adb shell am start -W -n "$PKG/.MainActivity" >/dev/null || fail "could not start the app after the Go panic"
   pid="$(app_pid)"
-  if [ -n "$pid" ] && line="$(wait_log "$pid" 60 'panic: PanicForTest: instrumented crash marker')" &&
-    grep -qF AvoskaGoCrash <<<"$line"; then
+  # The trace goes to the log before Syncthing starts, so once the probe shows Syncthing running
+  # in the new process, the log buffer, read whole, has it.
+  if [ -n "$pid" ] && probe_until 60 "d['engine']['running']" >/dev/null &&
+    panic_log="$(adb logcat -d --pid="$pid" | tr -d '\r')" &&
+    line="$(grep -F AvoskaGoCrash <<<"$panic_log" | grep -F 'panic: PanicForTest: instrumented crash marker')"; then
     printf '%s\n' "$line"
     printf 'the next start wrote the Go panic to logcat\n'
   else
@@ -396,7 +411,9 @@ background_sync() {
   instrument=$!
   wait_until 60 "the app process starts" app_running || return 1
   pid="$(app_pid)"
-  wait_log "$pid" 120 'Sync job running in the background' >&2 || { printf 'the Sync job did not start\n' >&2; return 1; }
+  # BackgroundSyncTest's own condition: the transfer runs and the app is in the background.
+  probe_until 120 "d['job']['starts'] > 0 and d['transfer']['phase'] == 'RUNNING' and not d['session']['visible']" >/dev/null ||
+    { printf 'the Sync job did not start\n' >&2; return 1; }
   adb shell run-as "$PKG" kill -9 "$pid" || return 1
   wait "$instrument" || true
   rerun_after_kill "$pid" "process kill" || return 1

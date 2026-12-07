@@ -1,0 +1,5 @@
+engine_started() { #@observer
+  local line
+  line="$(timeout 60 adb logcat -v brief -e 'Syncthing started' -m 1)" || return 2
+  [ -n "$line" ]
+}

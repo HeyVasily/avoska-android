@@ -10,7 +10,8 @@ internal interface EngineTrace {
      * before the engine acts on it, so a session's start always follows a report with [start].
      */
     fun session(visible: Boolean, offline: Boolean, holds: Int, start: Boolean) = Unit
-    fun started() = Unit
+    /** Syncthing started as [deviceId]. */
+    fun started(deviceId: String) = Unit
     fun stopped() = Unit
     fun transfer(state: TransferState) = Unit
 

@@ -10,11 +10,15 @@
 # Functions are tagged on their definition line or the comment line above it:
 #   #@observer     returns 0 (true), 1 (false) or 2 or more (unknown); may be negated only with `not`
 #   #@wait         the wait primitive, the only place that sleeps
-#   #@diagnostics  collects diagnostics, the only place that reads `logcat -d`
+#   #@diagnostics  collects diagnostics; may read `logcat -d` and run the live logcat stream
+#   #@after        an after-the-fact claim for `refute`; may read `logcat -d`, never a wait
 #
 # Rules:
 #   sleep           sleep only inside the wait primitive
-#   logcat-d        read `logcat -d` only inside diagnostics
+#   logcat-d        read `logcat -d` only inside diagnostics or an after-the-fact claim
+#   live-logcat     run a live `adb logcat` or read the stream file only inside diagnostics: logd's
+#                   live readers can skip entries, so no check reads them
+#   after-wait      never wait on an after-the-fact claim, and never tag one as an observer
 #   pipe-early-exit read adb or curl output whole before grep -q, grep -m or head
 #   observer-call   call an observer only as the predicate of wait_for or wait_until, or inside
 #                   another observer; a one-shot `refute` at a barrier counts as a call
@@ -34,7 +38,8 @@ mode = sys.argv[1]
 SCRIPT = "dev/e2e-emulator.sh"
 BASELINE = "dev/lint-e2e-baseline.txt"
 FIXTURES = "dev/testdata/lint-e2e"
-RULES = ("sleep", "logcat-d", "pipe-early-exit", "observer-call", "observer-not", "untagged-wait")
+RULES = ("sleep", "logcat-d", "live-logcat", "after-wait", "pipe-early-exit", "observer-call", "observer-not",
+         "untagged-wait")
 WAITS = ("wait_for", "wait_until")
 
 
@@ -110,7 +115,9 @@ CMD_START = r"(?:^|[;&|({!]|\$\(|\bthen\b|\belse\b|\bdo\b|\bif\b|\bwhile\b|\bunt
 def check(path):
     lines, tags = parse(path)
     observers = {n for n, t in tags.items() if "observer" in t}
-    found = []
+    afters = {n for n, t in tags.items() if "after" in t}
+    found = [("after-wait", 0, f"{name} is tagged both #@observer and #@after")
+             for name in sorted(observers & afters)]
     for no, code, funcs in lines:
         def tagged(tag):
             return any(tag in tags.get(f, ()) for f in funcs)
@@ -122,8 +129,12 @@ def check(path):
             continue
         if re.search(CMD_START + r"sleep\b", code) and not tagged("wait"):
             add("sleep")
-        if re.search(r"\blogcat\b[^|;&]*\s-d\b", code) and not tagged("diagnostics"):
+        if re.search(r"\blogcat\b[^|;&]*\s-d\b", code) and not (tagged("diagnostics") or tagged("after")):
             add("logcat-d")
+        live = [m for m in re.finditer(r"\badb\s+logcat\b([^|;&]*)", code)
+                if not re.search(r"\s-[dc]\b", m.group(1))]
+        if (live or re.search(r"\$\{?LOGCAT\b(?!_)", code)) and not tagged("diagnostics"):
+            add("live-logcat")
         segments = re.split(r"(?<!\|)\|(?!\|)", code)
         for i, seg in enumerate(segments[:-1]):
             if re.search(r"(?:^|[\s($`{])(adb|curl)\s", seg.split("&&")[-1].split(";")[-1]):
@@ -156,11 +167,15 @@ def check(path):
         for m in re.finditer(r"\b(?:" + "|".join(WAITS) + r")\s+\S+\s+", code):
             rest = code[m.end():]
             q = re.match(r"\"(?:[^\"\\]|\\.)*\"\s+|'[^']*'\s+|\S+\s+", rest)
-            preds.append(predicate(rest[q.end():] if q else ""))
+            preds.append((predicate(rest[q.end():] if q else ""), True))
         for m in re.finditer(REFUTE, code):
-            preds.append(predicate(code[m.end():]))
-        for pred in preds:
-            if pred is not None and pred not in observers and not tagged("wait"):
+            preds.append((predicate(code[m.end():]), False))
+        for pred, waits in preds:
+            if pred is None or tagged("wait"):
+                continue
+            if waits and pred in afters:
+                add("after-wait")
+            elif pred not in observers and (waits or pred not in afters):
                 add("untagged-wait")
     return found
 
