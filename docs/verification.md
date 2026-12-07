@@ -127,18 +127,21 @@ Device setup sets each setting and reads it back: animations off, the screen awa
 
 ### Rules for the script
 
-`dev/lint-e2e.sh` enforces these rules in `dev/e2e-emulator.sh`; `dev/lint-e2e-baseline.txt` lists the remaining exceptions, and the list only shrinks.
+`dev/e2e-emulator.sh` prepares the APK, the fixtures, the peer and the device
+lease. The Python device phase in `dev/e2e/` uses the standard library.
+`dev/lint-e2e.sh` checks the launcher and the device phase. Host tests use a
+fake executable adb and a loopback peer relay.
 
-- **Synchronise on conditions.** `wait_for` and `wait_until` ask an observer once a second until it holds, with a wall-clock timeout. `E2E_TIMEOUT_SCALE` multiplies every timeout. The wait primitive is the only place that sleeps.
-- **Observers answer true, false or unknown.** An observer (tagged `#@observer`) returns 0, 1, or 2 and more when it could not observe, for example when adb failed. A wait retries unknown like false, and `not` negates true and false and keeps unknown. Each predicate of a wait or `refute` is a tagged observer, also after `not`.
-- **Bound every call.** Each adb call has a wall-clock timeout (`ADB_TIMEOUT`, default 60 s) and each peer request one of 30 s; a call that times out reads as unknown, and a wait that times out reports its last observation.
-- **Never wait on a log line.** logd's live readers can skip entries that its buffer keeps: one run on API 36 lost the app's startup line in the live stream while `logcat -d` still had it. Waits ask for state instead: the state probe, dumpsys, files (VLC's font cache is a file in its private data, read as root on the userdebug image). One host-side `adb logcat` stream of the main, system and crash buffers runs for the whole device phase into `logcat-stream.txt` as a diagnostic record only (`#@diagnostics`). A claim about the log reads the buffer whole after the fact (`#@after`, for `refute`, never a wait predicate), as the crash checks read `logcat -d -b crash` from a marker the script wrote into that buffer (`dev/crash-coverage.py`), so a cleared or rotated buffer fails instead of passing. Logs are named only in comments and in these two kinds of functions (lint rule `log-text`), and each of them starts with `log_source`: `wait_until` fails the run when a poll reached one, however the observer called it.
-- **Conclude an absence only from a completed read.** `device_sh` (`dev/device-wait.sh`) runs a device command with a sentinel that carries its exit status; without the sentinel the read is unknown. An observer answers "gone" or "none" (a process, a task, a listener, a resumed activity) only from such a read, and compares a file by the digest the device computes, never by a stream over adb. `dev/test-device-wait.py` checks these observers against a stalled adb, `device offline`, exit 255, a missing sentinel and empty output.
+- **Synchronise on conditions.** The wait primitive polls on a monotonic deadline. `E2E_TIMEOUT_SCALE` scales the budget, including nested waits. The wait primitive is the only place that sleeps.
+- **Observers answer true, false or unknown.** Python observers return `True`, `False` or `None`. A wait retries an unknown answer. `negate` preserves unknown.
+- **Bound every call.** A device read or peer request gets at most the time left in its wait. Transport failures and timeouts answer unknown. Each wait records its last observation and headroom.
+- **Observe state during waits.** Host logcat is a continuous diagnostic stream. Crash checks dump the crash buffer after the scenario and require the interval marker to still be present. The device runner rejects attempts to read logs from a wait, including nested waits.
+- **Conclude an absence from a completed read.** A fresh sentinel carries the device command's exit status. A cut transport, missing sentinel or unexpected service output answers unknown. A completed file inventory can be empty, and a digest is computed on the device. Host fixtures cover interrupted and malformed reads, a stopped REST listener, bad HTTP framing, UI dumps and probe snapshots.
 - **Reconnect means a new connection.** After a phone restart or a network drop, the trigger starts on a new whole second (`second_mark`) and the wait asks the peer for a connection it set up at or after that second (`peer_connected_since`, by `startedAt`, which Syncthing reports in whole seconds), because the peer keeps a stale connection until it notices the drop.
 - **Read adb and curl output whole** before `grep -q`, `grep -m1` or `head`, so an early exit cannot fail the pipeline with SIGPIPE.
 - **Confirm commands.** Taps wait for their target on screen; the shade, Home, Wi-Fi, night mode and toggles are confirmed by the state they change.
-- **Wait on exact app state.** The state probe below gives counters from the app's own events. A check takes a cursor (`probe_cursor`) before the stimulus and waits for the counters to move past it; `probe_expect` then checks the snapshot that wait returned.
-- **Claim absence at a barrier.** `refute` fails when its observer or after-the-fact claim holds or cannot observe. A one-shot `refute` on an observer counts as a lint exception; the baseline is empty.
+- **Wait on exact app state.** The state probe below gives counters from the app's own events. A check takes a cursor (the runner's `cursor`) before the stimulus and waits for the counters to move past it; The assertion then checks the snapshot that wait returned.
+- **Claim absence at a barrier.** A state predicate observes the expected condition after the action has reached its barrier.
 
 ### State probe
 

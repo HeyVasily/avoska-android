@@ -53,7 +53,7 @@ class Waits:
         """Polls `observer` (returning a bool, None or CHANGED, optionally as (answer, detail))
         until it holds. Returns (True, detail) or (False, last observation) on timeout."""
         start = time.monotonic()
-        deadline = start + limit * self.scale
+        deadline = min([start + limit * self.scale, *_deadlines])
         polls, unknown, changed, errors = 0, [], [], []
         result = "error"
         now = start
@@ -89,6 +89,9 @@ class Waits:
                 if answer is True:
                     break
                 time.sleep(min(1.0, max(0.0, deadline - now)))
+                now = time.monotonic()
+                if now >= deadline:
+                    break
             result = "ok" if answer is True else "timeout"
         finally:
             _deadlines.pop()
@@ -120,7 +123,13 @@ def budget(limit):
     return min(limit, left) if left > 0 else None
 
 
-def run(args, timeout=DEFAULT_TIMEOUT, stdin=None, binary=False, operation="", sensitive=False):
+def observing():
+    """Whether an observer is running, including through a nested wait."""
+    return bool(_polls)
+
+
+def run(args, timeout=DEFAULT_TIMEOUT, stdin=None, binary=False, operation="", sensitive=False,
+        clean_stderr=False):
     """Runs a command with a wall-clock timeout. Returns (returncode, stdout); a timeout or a
     missing program gives returncode None, which observers read as unknown. Sensitive commands
     keep their error category and exit status as diagnostics."""
@@ -143,6 +152,9 @@ def run(args, timeout=DEFAULT_TIMEOUT, stdin=None, binary=False, operation="", s
         return None, b"" if binary else ""
     if not sensitive:
         _remember_stderr(args, p.stderr)
+    if clean_stderr and p.stderr:
+        failure(args, "command wrote to stderr", operation)
+        return None, b"" if binary else ""
     if p.returncode != 0:
         failure(args, f"exit code {p.returncode}", operation)
     out = p.stdout if binary else p.stdout.decode("utf-8", "replace")

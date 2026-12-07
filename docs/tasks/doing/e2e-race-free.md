@@ -8,6 +8,7 @@ touches:
   - dev/e2e/
   - dev/device-wait.sh
   - dev/test-device-wait.py
+  - dev/resilience/waits.py
   - dev/lint-e2e.sh
   - dev/lint-e2e-baseline.txt
   - dev/testdata/lint-e2e/
@@ -44,7 +45,7 @@ The emulator end-to-end test is race-free by construction: it waits on exact app
   - a check that the provider exists only in the debug manifest.
 - [x] Complete the remaining device reads through `device_sh`: staged parts, file inventories, and the phone REST command.
 - [x] Gates: pause the phone on the peer around every step that must happen while a transfer is in flight. Each scenario has one outcome. The test passes with the peer throttle removed.
-- [ ] Port the device part of the script to Python (standard library only), with unit tests against a fake adb. Bash stays as the launcher.
+- [x] Port the device part of the script to Python (standard library only), with unit tests against a fake adb. Bash stays as the launcher.
 - [ ] Scope:
   - keep only physical contracts in the end-to-end test;
   - drop checks that other regularly run tests cover (size strings, Discovery and relays Off, rename details);
@@ -97,7 +98,10 @@ The emulator end-to-end test is race-free by construction: it waits on exact app
   completion trailer. Host tests exercise incomplete reads and HTTP framing.
 - In-flight fixtures have a byte allowance on the peer relay. The peer pauses
   the phone before each action, and transfers at full speed between gates.
+- Python runs the device scenario with completed reads, shared monotonic
+  waits and guarded diagnostic logs. The launcher retains host preparation.
 
 ## Next
 
-Verify the peer gates on Emulator CI, then port the device runner.
+Verify the peer gates and Python runner on Emulator CI, then cut duplicated
+checks and run VLC in its own job.

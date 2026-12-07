@@ -17,8 +17,8 @@ printf '== crash coverage\n'
 python3 dev/test-crash-coverage.py || failed+=("crash coverage")
 printf '== emulator readiness\n'
 python3 dev/test-emulator-attempts.py || failed+=("emulator readiness")
-printf '== end-to-end peer gate\n'
-python3 -B dev/e2e/test_peer_gate.py || failed+=("end-to-end peer gate")
+printf '== end-to-end host tests\n'
+python3 -B -m unittest discover -s dev/e2e || failed+=("end-to-end host tests")
 printf '== resilience host tests\n'
 python3 -B -m unittest discover -s dev/resilience/tests -t dev/resilience/tests || failed+=("resilience host tests")
 [ "${#failed[@]}" -eq 0 ] || { printf 'failed: %s\n' "${failed[*]}" >&2; exit 1; }

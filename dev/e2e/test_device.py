@@ -1,0 +1,158 @@
+"""Device observers against a fake executable adb."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from dev.e2e.device import Device, Failure, negate, waits
+from dev.e2e.run import Scenario
+from dev.e2e.ui import UI
+
+FAKE_ADB = r"""#!/usr/bin/env python3
+import json, os, re, shlex, sys, time
+args = sys.argv[1:]
+command = args[-1].split("; avoska_rc=")[0]
+if mode := os.environ.get("FAKE_ADB_MODE"):
+    if mode == "stall":
+        time.sleep(30)
+    elif mode == "offline":
+        print("error: device offline", file=sys.stderr)
+        sys.exit(1)
+    elif mode == "exit255":
+        sys.exit(255)
+    elif mode == "lookalike":
+        print("partial\nAVOSKA-RC=0")
+    sys.exit(0)
+answer = json.loads(os.environ["FAKE_ADB_ANSWERS"]).get(command)
+if not answer:
+    sys.exit(f"unexpected fake adb command: {shlex.split(command)}")
+payload, remote, behavior = answer
+if command.startswith("timeout 15 nc "):
+    req = sys.stdin.buffer.read()
+    assert req.startswith(b"GET /rest/noauth/health HTTP/1.0\r\n")
+    assert b"X-API-Key: fake-key\r\n" in req and "fake-key" not in command
+print(payload, end="")
+if behavior == "stderr":
+    print("truncated read", file=sys.stderr)
+if behavior != "cut":
+    marker = re.search(r"(AVOSKA-RC-[0-9a-f]{32}=)%s", args[-1])
+    assert marker and args[:2] == ["shell", "-T"]
+    print(f"\n{marker[1]}{remote}")
+if behavior == "transport":
+    sys.exit(255)
+"""
+
+ACTIVITY = "dumpsys activity activities"
+EMPTY_ACTIVITIES = "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\n"
+LIBRARY = "run-as app.avoska find files -path 'files/library/*' -type f"
+PARTS = LIBRARY + " -name '*.part' -size +0c"
+
+
+class FakeDeviceTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.out = Path(directory.name)
+        adb = self.out / "adb"
+        adb.write_text(FAKE_ADB)
+        adb.chmod(0o700)
+        self.device = Device(self.out)
+        path = patch.dict(os.environ, {"PATH": f"{self.out}:{os.environ['PATH']}"})
+        path.start()
+        self.addCleanup(path.stop)
+
+    def fake(self, answers, mode=""):
+        return patch.dict(os.environ, {"FAKE_ADB_ANSWERS": json.dumps(answers), "FAKE_ADB_MODE": mode})
+
+    def test_incomplete_activity_observations_cannot_prove_absence(self):
+        for mode in ("stall", "offline", "exit255", "lookalike", "empty"):
+            with self.subTest(mode=mode), self.fake({}, mode):
+                trace = self.out / "waits.jsonl"
+                wait = waits.Waits(trace, scale=0.15)
+                ok, _ = wait.until(2, "activity is gone", negate(self.device.top_activity))
+                self.assertFalse(ok)
+                receipt = json.loads(trace.read_text().splitlines()[-1])
+                self.assertGreater(receipt["unknown"], 0)
+                self.assertEqual(receipt["unknown"], receipt["polls"])
+        for payload, expected in ((EMPTY_ACTIVITIES, ""), (EMPTY_ACTIVITIES + "Error dumping service", None)):
+            with self.fake({ACTIVITY: [payload, 0, ""]}):
+                self.assertEqual(self.device.top_activity(), expected)
+
+    def test_find_requires_a_successful_completed_read(self):
+        path = "files/library/.avoska-parts-media/a.part\n"
+        for payload, code, behavior, expected in (
+            ("", 0, "", False), (path, 0, "", True), (path, 0, "cut", None),
+            ("", 0, "cut", None), ("", 0, "stderr", None), ("", 1, "", None),
+        ):
+            item = [payload, code, behavior]
+            with self.subTest(behavior=behavior, code=code), self.fake({PARTS: item, LIBRARY: item}):
+                self.assertIs(self.device.has_part(), expected)
+                self.assertEqual(self.device.library_files(), None if expected is None else payload.rstrip("\n"))
+
+    def test_digest_shell_escapes_an_apostrophe_and_find_pattern(self):
+        name = "Owner's notes [copy].pdf"
+        path = f"files/library/{name}"
+        (self.out / name).write_bytes(b"hello")
+        digest = hashlib.sha256(b"hello").hexdigest()
+        with self.fake({
+            LIBRARY + r""" -name 'Owner'"'"'s notes \[copy].pdf'""": [path + "\n", 0, ""],
+            r"""run-as app.avoska sha256sum 'files/library/Owner'"'"'s notes [copy].pdf'""": [
+                f"{digest}  {path}\n", 0, "",
+            ],
+        }):
+            self.assertTrue(self.device.matches_peer_file(self.out, name))
+
+    def test_phone_response_needs_a_completed_command_and_http_body(self):
+        config = ("<configuration><gui><address>127.0.0.1:8384</address>"
+                  "<apikey>fake-key</apikey></gui></configuration>")
+        response = "HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\n{}"
+        refused = "nc: connect: Connection refused\n"
+        for payload, code, behavior, expected in (
+            (response, 0, "", True), (response[:-1], 0, "", None),
+            (response, 0, "transport", None), (response, 0, "stderr", None), (response, 0, "cut", None),
+            (refused, 1, "", False), (refused, 1, "cut", None), ("nc: Timeout\n", 1, "", None),
+        ):
+            with self.fake({"run-as app.avoska cat files/syncthing/config.xml": [config, 0, ""],
+                            "timeout 15 nc -w 10 127.0.0.1 8384 2>&1": [payload, code, behavior]}):
+                self.assertIs(self.device.phone("GET", "/rest/noauth/health")[0], expected)
+
+    def test_ui_rejects_a_truncated_fresh_dump(self):
+        ui = UI(self.device, None, None)
+        dump = """<hierarchy>
+          <node text="Notes.pdf" bounds="[10,10][50,30]" />
+          <node checkable="true" checked="false" bounds="[80,10][110,30]" />
+        </hierarchy>"""
+        commands = {"uiautomator dump /sdcard/ui.xml": ["UI hierarchy dumped to: /sdcard/ui.xml\n", 0, ""]}
+        with self.fake({**commands, "cat /sdcard/ui.xml": [dump, 0, ""]}):
+            self.assertTrue(ui.has("Notes.pdf"))
+            self.assertFalse(ui.checked("Notes.pdf"))
+            self.assertIsNone(ui.checked("Missing row"))
+        with self.fake({**commands, "cat /sdcard/ui.xml": [dump, 0, "cut"]}):
+            self.assertIsNone(ui.has("Notes.pdf"))
+        with self.fake({**commands, "cat /sdcard/ui.xml": [dump[:-6], 0, ""]}):
+            self.assertIsNone(ui.has("Notes.pdf"))
+
+    def test_probe_advances_only_on_complete_snapshots(self):
+        uri = "content read --uri 'content://app.avoska.e2e/await?"
+        first = uri + "after=-1&boot=&timeout=1000'"
+        next_read = uri + "after=4&boot=boot-1&timeout=1000'"
+        snapshot = {"seq": 4, "boot": "boot-1"}
+        with self.fake({first: [json.dumps(snapshot), 0, ""]}):
+            self.assertTrue(self.device.probe_holds(lambda d: d["seq"] == 4))
+        with self.fake({next_read: ['{"seq":5,"boot":"boot-1"}', 0, "cut"]}):
+            self.assertIsNone(self.device.probe_holds(lambda d: True))
+            self.assertEqual(self.device.snapshot, snapshot)
+
+    def test_wait_cannot_reach_a_log_read(self):
+        with patch.dict(os.environ, {"PEER_DIR": str(self.out), "PEER_ID": "peer"}):
+            scenario = Scenario(self.out)
+        with self.assertRaisesRegex(Failure, "reached a diagnostic log"):
+            scenario.wait(3, "log access", lambda: scenario.verify_crash_buffer())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3,7 +3,7 @@
 import asyncio
 import unittest
 
-from peer_gate import Relay
+from dev.e2e.peer_gate import Relay
 
 
 class RelayTest(unittest.IsolatedAsyncioTestCase):

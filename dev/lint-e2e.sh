@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Synchronisation rules for the end-to-end script (docs/verification.md, "Rules for the script").
+# Synchronisation rules for the end-to-end launcher and device runner (docs/verification.md, "Rules for the script").
 #
 # Usage: bash dev/lint-e2e.sh [--self-test | --write-baseline]
 #   (no option)       checks dev/e2e-emulator.sh against dev/lint-e2e-baseline.txt
@@ -36,7 +36,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 python3 -I - "${1:-}" <<'PY'
-import collections, os, re, sys
+import ast, collections, os, re, sys
+from pathlib import Path
 
 mode = sys.argv[1]
 SCRIPT = "dev/e2e-emulator.sh"
@@ -207,9 +208,55 @@ def check(path):
     return found
 
 
-def report(found):
-    for rule, no, text in found:
-        print(f"{SCRIPT if not mode == '--self-test' else ''}:{no}: {rule}: {text}")
+PY_RULES = ("py-sleep", "py-command", "py-log")
+DIAGNOSTICS = {"start_log_record", "verify_crash_buffer", "collect_diagnostics"}
+
+
+def check_python(path):
+    results = []
+
+    class Lint(ast.NodeVisitor):
+        function = ""
+
+        def add(self, rule, node, message):
+            results.append((rule, node.lineno, message))
+
+        def visit_FunctionDef(self, node):
+            previous = self.function
+            self.function = node.name
+            if node.name in DIAGNOSTICS:
+                first = node.body[0]
+                if not isinstance(first, ast.Expr) or ast.unparse(first.value) != "self.log_access()":
+                    self.add("py-log", node, "diagnostics must start with the runtime log guard")
+            self.generic_visit(node)
+            self.function = previous
+
+        def visit_Import(self, node):
+            if any(name.name == "subprocess" for name in node.names):
+                self.add("py-command", node, "use the bounded waits command wrapper")
+
+        def visit_ImportFrom(self, node):
+            if node.module == "subprocess":
+                self.add("py-command", node, "use the bounded waits command wrapper")
+            if node.module == "time" and any(name.name == "sleep" for name in node.names):
+                self.add("py-sleep", node, "sleep only in the wait primitive")
+
+        def visit_Call(self, node):
+            name = ast.unparse(node.func)
+            if name in {"time.sleep", "sleep", "asyncio.sleep"}:
+                self.add("py-sleep", node, "sleep only in the wait primitive")
+            if name == "waits.run" and not any(arg.arg == "timeout" for arg in node.keywords):
+                self.add("py-command", node, "set a timeout for each command")
+            if name == "waits.start" and self.function != "start_log_record":
+                self.add("py-command", node, "long-lived processes run in the launcher or diagnostics")
+            self.generic_visit(node)
+
+        def visit_Constant(self, node):
+            if isinstance(node.value, str) and LOG_TEXT.search(node.value) and self.function not in DIAGNOSTICS:
+                self.add("py-log", node, "log reads belong in guarded diagnostics")
+
+    Lint().visit(ast.parse(Path(path).read_text(), filename=str(path)))
+    return results
 
 
 status = 0
@@ -220,19 +267,27 @@ if mode == "--self-test":
             print(f"no {kind} fixtures"); status = 1
         for f in files:
             path = os.path.join(FIXTURES, kind, f)
-            rules = {r for r, _, _ in check(path)}
+            issues = check_python(path) if path.endswith(".py") else check(path)
+            rules = {r for r, _, _ in issues}
             if kind == "bad":
                 rule = os.path.splitext(f)[0].split("--")[0]
-                if rule not in RULES:
+                if rule not in (*RULES, *PY_RULES):
                     print(f"{path}: not named after a rule"); status = 1
                 elif rule not in rules:
                     print(f"{path}: expected a {rule} violation, found {sorted(rules) or 'none'}"); status = 1
             elif rules:
-                for rule, no, text in check(path):
+                for rule, no, text in issues:
                     print(f"{path}:{no}: unexpected {rule}: {text}")
                 status = 1
     print("lint-e2e self-test " + ("failed" if status else "passed"))
     sys.exit(status)
+
+for path in sorted(Path("dev/e2e").glob("*.py")):
+    if path.name.startswith("test_"):
+        continue
+    for rule, no, text in check_python(path):
+        print(f"{path}:{no}: {rule}: {text}")
+        status = 1
 
 found = check(SCRIPT)
 current = collections.Counter(f"{r}\t{t}" for r, _, t in found)
@@ -242,7 +297,7 @@ if mode == "--write-baseline":
         for key in sorted(current.elements()):
             out.write(key + "\n")
     print(f"{sum(current.values())} violations written to {BASELINE}")
-    sys.exit(0)
+    sys.exit(status)
 baseline = collections.Counter(
     l.rstrip("\n") for l in open(BASELINE, encoding="utf-8") if l.strip() and not l.startswith("#"))
 new = current - baseline
