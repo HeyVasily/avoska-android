@@ -136,9 +136,7 @@ class Run:
         if rc != 0:
             raise Failure("HARNESS", None, f"the debug APK did not install: {out.strip()[-300:]}")
         shell(f"pm grant {PKG} android.permission.POST_NOTIFICATIONS")
-        rc, _ = adb("logcat", "-b", "main,system,crash", "-c")
-        if rc != 0:
-            raise Failure("HARNESS", None, "could not clear the device log buffers before starting the app")
+        self.prepare_logs()
         self.logcat.start()
         self.open_app()
         self.wait(90, "the state probe shows Syncthing running",
@@ -154,6 +152,17 @@ class Run:
         ok, detail = self.command("syncNetwork", network="ANY")
         if not ok:
             raise Failure("HARNESS", None, f"syncNetwork: {detail}")
+
+    def prepare_logs(self):
+        # Retain the publication history over long rounds and crash records over the whole run.
+        for buffer, size in (("main", "16M"), ("crash", "1M")):
+            if adb("logcat", "-b", buffer, "-G", size)[0] != 0:
+                raise Failure("HARNESS", None, f"could not size the {buffer} log buffer to {size}")
+        if adb("logcat", "-b", "main,system,crash", "-c")[0] != 0:
+            raise Failure("HARNESS", None, "could not clear the device log buffers before starting the app")
+        self.crash_cursor = device.crash_log_cursor()
+        if self.crash_cursor is None:
+            raise Failure("HARNESS", None, "could not establish crash log coverage before starting the app")
 
     def open_app(self):
         """Starts the activity until it has focus. A start right after a kill can reach the dead
@@ -429,7 +438,7 @@ class Run:
             return []
         rc, text = adb("logcat", "-d", "-b", "main", "-v", "epoch", "-s", "AvoskaResilience:I", "AvoskaTransfers:D")
         if rc != 0:
-            raise Failure("HARNESS", None, "could not read rename evidence from the device log")
+            return None
         republished = []
         for new in sorted(self.model.moves):
             names = device.published_after(text, self.rename_marks[new])
@@ -439,11 +448,16 @@ class Run:
                 republished.append(new)
         return republished
 
-    @staticmethod
-    def read_crashes():
+    def read_crashes(self):
         crashes = device.crashes()
-        if crashes is None:
-            raise Failure("HARNESS", None, "could not read the device crash buffer")
+        if crashes != []:
+            return crashes
+        # Validate coverage after the dump. A logd restart or newly discarded entries can hide a crash.
+        cursor = device.crash_log_cursor()
+        if cursor is None:
+            return None
+        if cursor != self.crash_cursor:
+            raise Failure("HARNESS", None, "the crash buffer lost coverage since app launch")
         return crashes
 
     def snapshot(self, ended=False):
@@ -484,27 +498,32 @@ class Run:
                 return waits.CHANGED, change
             if snap is None:
                 return None, "could not read the checkpoint snapshot"
-            state["snap"], state["violations"] = snap, oracle.check(snap)
-            busy = [m for i, m in state["violations"] if i == "idle"]
-            return not busy, "; ".join(busy)[:600]
+            state["snap"] = snap
+            busy = [m for i, m in oracle.check(snap) if i == "idle"]
+            if busy:
+                return False, "; ".join(busy)[:600]
+            # Collect evidence after observed quiescence within the quiet wait's deadline.
+            republished = self.republished()
+            if republished is None:
+                return None, "could not read rename evidence from the device log"
+            crashes = self.read_crashes()
+            if crashes is None:
+                return None, "could not verify the device crash buffer"
+            snap.update(republished=republished, crashes=crashes)
+            return True, ""
         when = "after the session" if ended else "during the session"
         ok, last = self.w.until(90, f"round {self.round}: the phone is quiet {when}", quiet)
-        if ok and "snap" in state:
-            # Dump the retained buffers after the state probe has certified quiescence.
-            state["snap"]["republished"] = self.republished()
-            state["snap"]["crashes"] = self.read_crashes()
-            state["violations"] = oracle.check(state["snap"])
         if "snap" in state:
             name = f"checkpoint-round{self.round}{'-ended' if ended else ''}.json"
             with open(os.path.join(self.out, name), "w", encoding="utf-8") as f:
                 json.dump(state["snap"], f, indent=1, ensure_ascii=False)
-        if "violations" not in state:
-            raise Failure("HARNESS", None, f"could not collect a consistent snapshot of the phone: {last}")
-        if state["violations"]:
-            first = state["violations"][0][0]
-            raise Failure("INVARIANT", first, "\n".join(f"  {i}: {m}" for i, m in state["violations"]))
         if not ok:
-            raise Failure("STUCK", None, f"the phone was not quiet within the checkpoint's time: {last}")
+            kind = "HARNESS" if last.startswith("unknown") or "snap" not in state else "STUCK"
+            raise Failure(kind, None, f"could not verify the checkpoint within the wait's time: {last}")
+        violations = oracle.check(state["snap"])
+        if violations:
+            first = violations[0][0]
+            raise Failure("INVARIANT", first, "\n".join(f"  {i}: {m}" for i, m in violations))
         # Every invariant held: each carried name becomes what the phone shows, and selected names are settled.
         decided = self.model.settle(set(state["snap"]["library"]["files"]))
         if decided:
@@ -600,6 +619,8 @@ def main():
     try:
         verdict["round_seconds"] = run.play()
         crashes = run.read_crashes()
+        if crashes is None:
+            raise Failure("HARNESS", None, "could not verify the device crash buffer at the end of the run")
         if crashes:
             raise Failure("INVARIANT", "crash", "\n".join(crashes))
         verdict["result"] = "pass"

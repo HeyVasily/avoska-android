@@ -47,8 +47,8 @@ class _Received:
 
 def http_request(address, method, path, headers, body, timeout):
     """One HTTP/1.1 request within `timeout` seconds of wall-clock time for the connect, the
-    request, the headers and the body together. Returns (status, body bytes); raises OSError or
-    TimeoutError, also for a response that is still streaming at the deadline."""
+    request, the headers and the body together. Returns (status, body bytes); raises
+    OSError, TimeoutError, or HTTPException."""
     deadline = time.monotonic() + timeout
 
     def left():
@@ -71,11 +71,8 @@ def http_request(address, method, path, headers, body, timeout):
                 break
             received.append(data)
     answer = http.client.HTTPResponse(_Received(b"".join(received)), method=method)
-    try:
-        answer.begin()
-        status, data = answer.status, answer.read()
-    except http.client.HTTPException as e:
-        raise OSError(f"a malformed HTTP answer: {e}") from None
+    answer.begin()
+    status, data = answer.status, answer.read()
     left()  # a whole answer, read and parsed within the deadline
     return status, data
 
@@ -143,8 +140,11 @@ class Peer:
         except TimeoutError:
             waits.failure(command, f"timed out after {timeout:g} s")
             return None
+        except http.client.HTTPException as e:
+            waits.failure(command, f"malformed HTTP response ({type(e).__name__})")
+            return None
         except OSError as e:
-            waits.failure(command, f"HTTP request failed ({e.strerror or type(e).__name__})")
+            waits.failure(command, f"HTTP request failed ({type(e).__name__})")
             return None
         if not 200 <= status < 300:
             waits.failure(command, f"HTTP {status}")
@@ -160,7 +160,8 @@ class Peer:
         return answer
 
     def up(self):
-        return self.rest("GET", "/rest/system/ping") is not None
+        answer = self.rest("GET", "/rest/system/ping", expected=dict)
+        return None if answer is None else answer.get("ping") == "pong"
 
     def status(self, folder_id):
         return self.rest("GET", f"/rest/db/status?folder={urllib.parse.quote(folder_id)}", expected=dict)

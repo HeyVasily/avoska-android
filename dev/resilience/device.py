@@ -18,14 +18,14 @@ COMMANDS = f"content://{PKG}.e2e.command"
 ADB_TIMEOUT = int(os.environ.get("ADB_TIMEOUT", "60"))
 
 
-def adb(*args, timeout=ADB_TIMEOUT, binary=False):
+def adb(*args, timeout=ADB_TIMEOUT, binary=False, sensitive=False):
     """(returncode, output) of an adb command; None as returncode when it could not run."""
-    return waits.run(["adb", *args], timeout=timeout, binary=binary)
+    return waits.run(["adb", *args], timeout=timeout, binary=binary, sensitive=sensitive)
 
 
-def shell(command, timeout=ADB_TIMEOUT):
+def shell(command, timeout=ADB_TIMEOUT, sensitive=False):
     """Output of a device shell command line, or None when adb failed."""
-    rc, out = adb("shell", command, timeout=timeout)
+    rc, out = adb("shell", command, timeout=timeout, sensitive=sensitive)
     return out.replace("\r", "") if rc == 0 else None
 
 
@@ -115,10 +115,10 @@ def command(method, **extras):
 
 def phone_rest(method, path, body=""):
     """The phone's Syncthing REST API from adb shell (it listens on the device's loopback), with
-    the address and key from the debug app's config. (status, text): status None when the request
-    could not be made, False when it did not answer 200."""
+    the address and key from the debug app's config. (status, text): True for HTTP 200, False for a
+    valid HTTP 404, and None when the observation failed."""
     command = app_shell("cat files/syncthing/config.xml")
-    cfg = shell(command)
+    cfg = shell(command, sensitive=True)
     if cfg is None:
         return None, "no config"
     gui = re.search(r"<gui [^>]*>(.*?)</gui>", cfg, re.S)
@@ -127,30 +127,33 @@ def phone_rest(method, path, body=""):
     if not addr or not key:
         reason = "expected a REST address and key in config.xml"
         return unread(command, reason), reason
-    host, port = addr.group(1).rsplit(":", 1)
+    endpoint = re.fullmatch(r"127\.0\.0\.1:(\d{1,5})", addr.group(1))
+    if not endpoint or not 1 <= int(endpoint[1]) <= 65535:
+        reason = "expected a loopback REST address with a TCP port in config.xml"
+        return unread(command, reason), reason
     data = body.encode()
     request = (f"{method} {path} HTTP/1.0\r\nHost: {addr.group(1)}\r\nX-API-Key: {key.group(1)}\r\n"
                f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n").encode() + data
-    # The request goes in on stdin, so the key is never part of a command line. nc fails when
-    # nothing listens: an answer that is not 200. Without the trailer the request did not run.
+    # Keep the key on stdin and retain only safe diagnostics. The trailer follows a successful nc
+    # exit, so the shell preserves a transport error's exit code.
+    trailer = "\nAVOSKA-NC-DONE\n"
     args = ["adb", "shell", "-T", "cat > /data/local/tmp/avoska-request.http && "
-            f"nc -w 10 {host} {port} < /data/local/tmp/avoska-request.http; echo; echo AVOSKA-NC-DONE"]
+            f"nc -w 10 127.0.0.1 {endpoint[1]} < /data/local/tmp/avoska-request.http && printf '\\nAVOSKA-NC-DONE\\n'"]
     operation = f"{method} {path}"
-    rc, out = waits.run(args, timeout=ADB_TIMEOUT, stdin=request, operation=operation)
+    rc, out = waits.run(args, timeout=ADB_TIMEOUT, stdin=request, operation=operation, sensitive=True)
     if rc != 0:
         return None, "the request did not run"
-    if not out.rstrip().endswith("AVOSKA-NC-DONE"):
+    if not out.endswith(trailer):
         reason = "expected the REST command completion marker"
         waits.failure(args, reason, operation)
         return None, reason
-    text = out.rstrip()[: -len("AVOSKA-NC-DONE")]
-    head, _, body = text.replace("\r\n", "\n").partition("\n\n")
-    if not re.match(r"HTTP/1\.\d 200 ", head):
-        status = re.match(r"HTTP/1\.\d (\d{3})\b", head)
-        reason = f"HTTP {status[1]}" if status else "expected an HTTP status line"
-        waits.failure(args, reason, operation)
-        return False, reason
-    return True, body
+    head, complete, body = out.removesuffix(trailer).replace("\r\n", "\n").partition("\n\n")
+    status = re.fullmatch(r"HTTP/1\.[01] ([1-5]\d\d)(?: .*)?", head.split("\n", 1)[0])
+    if status and complete and status[1] == "200":
+        return True, body
+    reason = f"HTTP {status[1]}" if status and complete else "expected a complete HTTP status and header section"
+    waits.failure(args, reason, operation)
+    return (False if status and complete and status[1] == "404" else None), reason
 
 
 def phone_json(path):
@@ -380,6 +383,20 @@ def crashes():
     """The app's crash-buffer lines from a full read, or None on a failed read."""
     rc, text = adb("logcat", "-d", "-b", "crash")
     return [line.strip() for line in text.splitlines() if PKG in line] if rc == 0 else None
+
+
+def crash_log_cursor():
+    """The logd PID and count of crash entries no longer retained, or None on a failed read."""
+    command = "pidof logd && logcat -b crash -S"
+    out = shell(command)
+    if out is None:
+        return None
+    pid, _, stats = out.partition("\n")
+    total = re.search(r"^Total[ \t]+[^\n]*/(\d+)[ \t]*$", stats, re.M)
+    retained = re.search(r"^Now[ \t]+[^\n]*/(\d+)[ \t]*$", stats, re.M)
+    if not pid.strip().isdecimal() or not total or not retained or int(retained[1]) > int(total[1]):
+        return unread(command, "expected the logd PID and crash buffer Total and Now counters")
+    return int(pid), int(total[1]) - int(retained[1])
 
 
 class Logcat:

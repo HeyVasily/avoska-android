@@ -120,9 +120,12 @@ def budget(limit):
     return min(limit, left) if left > 0 else None
 
 
-def run(args, timeout=DEFAULT_TIMEOUT, stdin=None, binary=False, operation=""):
+def run(args, timeout=DEFAULT_TIMEOUT, stdin=None, binary=False, operation="", sensitive=False):
     """Runs a command with a wall-clock timeout. Returns (returncode, stdout); a timeout or a
-    missing program gives returncode None, which observers read as unknown."""
+    missing program gives returncode None, which observers read as unknown. Sensitive commands
+    keep their error category and exit status as diagnostics."""
+    if sensitive:
+        _remember_stderr(args, None)
     timeout = budget(timeout)
     if timeout is None:
         failure(args, "wait deadline reached before command start", operation)
@@ -130,13 +133,16 @@ def run(args, timeout=DEFAULT_TIMEOUT, stdin=None, binary=False, operation=""):
     try:
         p = subprocess.run(args, input=stdin, capture_output=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired as e:
-        _remember_stderr(args, e.stderr)
+        if not sensitive:
+            _remember_stderr(args, e.stderr)
         failure(args, f"timed out after {timeout:g} s", operation)
         return None, b"" if binary else ""
     except OSError as e:
-        failure(args, f"could not start ({e.strerror or type(e).__name__})", operation)
+        reason = type(e).__name__ if sensitive else e.strerror or type(e).__name__
+        failure(args, f"could not start ({reason})", operation)
         return None, b"" if binary else ""
-    _remember_stderr(args, p.stderr)
+    if not sensitive:
+        _remember_stderr(args, p.stderr)
     if p.returncode != 0:
         failure(args, f"exit code {p.returncode}", operation)
     out = p.stdout if binary else p.stdout.decode("utf-8", "replace")

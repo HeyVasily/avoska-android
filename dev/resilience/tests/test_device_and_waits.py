@@ -69,16 +69,44 @@ class LogcatTest(unittest.TestCase):
                 runner.republished()
         self.assertEqual("HARNESS", error.exception.kind)
 
-    def test_crash_check_reads_the_crash_buffer_and_requires_a_complete_dump(self):
+    def test_a_correct_rename_remains_verifiable_after_old_entries_roll_out(self):
+        runner = run.Run.__new__(run.Run)
+        name, mark = "Series/Clip 011.mkv", "resilience mark 1 rename 3"
+        runner.model = mock.Mock(moves={name: "before"})
+        runner.rename_marks = {name: mark}
+        entries = [
+            "an older publication",
+            f"1700000000.200 D AvoskaResilience: {mark}",
+            "1700000000.300 D AvoskaTransfers: Sync job transfer checks: 5",
+        ]
+        with mock.patch.object(run, "adb", return_value=(0, "\n".join(entries[-2:]))):
+            self.assertEqual([], runner.republished())
+        with mock.patch.object(run, "adb", return_value=(0, entries[-1])):
+            with self.assertRaisesRegex(run.Failure, "rename marker") as error:
+                runner.republished()
+        self.assertEqual("HARNESS", error.exception.kind)
+
+    def test_crash_check_requires_coverage_even_after_a_successful_empty_dump(self):
         crash = "12-07 01:02:03.456 E AndroidRuntime: Process: app.avoska, PID: 123"
         other = "12-07 01:02:03.457 E AndroidRuntime: Process: other.app, PID: 234"
-        with mock.patch.object(device, "adb", side_effect=[(0, f"{crash}\n{other}"), (0, ""), (1, "")]) as adb:
-            self.assertEqual([crash], run.Run.read_crashes())
-            self.assertEqual([], run.Run.read_crashes())
-            with self.assertRaisesRegex(run.Failure, "crash buffer") as error:
-                run.Run.read_crashes()
+        stats = "13\nsize/num        crash      Total\nTotal     2048/8     2048/8\n"
+        runner = run.Run.__new__(run.Run)
+        runner.crash_cursor = (13, 0)
+        attempts = [
+            (0, f"{crash}\n{other}"),
+            (0, other), (0, stats + "Now        2048/8    2048/8\n"),
+            (0, other), (0, stats + "Now        512/2     512/2\n"),
+            (1, ""),
+        ]
+        with mock.patch.object(device, "adb", side_effect=attempts) as adb:
+            self.assertEqual([crash], runner.read_crashes())
+            self.assertEqual([], runner.read_crashes())
+            with self.assertRaisesRegex(run.Failure, "lost coverage") as error:
+                runner.read_crashes()
+            self.assertIsNone(runner.read_crashes())
         self.assertEqual("HARNESS", error.exception.kind)
-        self.assertEqual([mock.call("logcat", "-d", "-b", "crash")] * 3, adb.call_args_list)
+        dumps = [call for call in adb.call_args_list if call.args[0] == "logcat"]
+        self.assertEqual([mock.call("logcat", "-d", "-b", "crash")] * 4, dumps)
 
 
 class WaitsTest(unittest.TestCase):
@@ -153,6 +181,40 @@ class WaitsTest(unittest.TestCase):
             self.assertEqual((False, "unknown"), self.w.until(1, "late read", lambda: None))
         self.assertEqual(1, self.wait_record()["unknown"])
 
+    def test_phone_rest_logs_safe_transport_and_protocol_failures_as_unknown(self):
+        key = "synthetic-test-api-key"
+        config = f'<gui enabled="true"><address>127.0.0.1:1234</address><apikey>{key}</apikey></gui>'.encode()
+        config_error = f"<apikey>{key}</apikey>".encode()
+        header_error = f"X-API-Key: {key}".encode()
+        trailer = b"\nAVOSKA-NC-DONE\n"
+        attempts = [
+            (1, b"", config_error),
+            (0, config, config_error), (7, b"", header_error),
+            (0, config, config_error), (0, b"not HTTP" + trailer, header_error),
+            (0, config, config_error), (0, b"HTTP/1.1 404 Not Found\r\n\r\n" + trailer, header_error),
+            (0, config, config_error), (0, b"HTTP/1.1 200 OK\r\n\r\n{}" + trailer, header_error),
+        ]
+        completed = [subprocess.CompletedProcess([], *attempt) for attempt in attempts]
+        with mock.patch.object(waits.subprocess, "run", side_effect=completed) as process, mock.patch.object(waits.time, "sleep"):
+            self.w.wait(10, "device is configured", lambda: device.phone_rest("GET", "/rest/config/devices/TEST"))
+        record = self.wait_record()
+        self.assertEqual((5, 3), (record["polls"], record["unknown"]))
+        self.assertEqual([1, 2, 3], [poll["poll"] for poll in record["unknown_observations"]])
+        errors = [poll["failures"][0]["reason"] for poll in record["unknown_observations"]]
+        self.assertIn("exit code 1", errors[0])
+        self.assertIn("exit code 7", errors[1])
+        self.assertIn("HTTP status", errors[2])
+        transport = process.call_args_list[2]
+        self.assertIn("&& printf", transport.args[0][-1])
+        self.assertIn(header_error, transport.kwargs["input"])
+        with open(self.w.log_path, encoding="utf-8") as f:
+            outputs = (f.read(), waits.summary(self.w.log_path))
+        for text in outputs:
+            self.assertNotIn(key, text)
+            self.assertNotIn("X-API-Key", text)
+            self.assertNotIn("<apikey>", text)
+            self.assertIn("exit code 7", text)
+
     def test_adb_failure_cannot_certify_an_absent_process(self):
         args = ["adb", "shell", "pidof app.avoska || [ $? -eq 1 ]"]
         attempts = [
@@ -206,7 +268,7 @@ class WaitsTest(unittest.TestCase):
               mock.patch.object(device, "inventory", return_value=inventory),
               mock.patch.object(device, "read_json", return_value=(None, True)),
               mock.patch.object(device, "app_jobs", return_value=[]),
-              mock.patch.object(device, "crashes", return_value=[]) as crashes,
+              mock.patch.object(runner, "read_crashes", return_value=[]) as crashes,
               mock.patch.object(run.oracle, "check", return_value=[]),
               mock.patch.object(waits.time, "sleep")):
             runner.checkpoint()
@@ -219,6 +281,33 @@ class WaitsTest(unittest.TestCase):
             self.assertIn(detail, change["detail"])
             self.assertIn(detail, waits.summary(self.w.log_path))
 
+    def test_checkpoint_log_dumps_share_the_scaled_deadline(self):
+        self.w.scale = 0.1
+        runner = run.Run.__new__(run.Run)
+        runner.w, runner.out, runner.round = self.w, self.dir.name, 4
+        path, marker = "after", "resilience mark 1 rename 4"
+        runner.model = mock.Mock(moves={path: "before"})
+        runner.rename_marks = {path: marker}
+        runner.snapshot = mock.Mock(return_value=({"library": {"files": {}}}, ""))
+        clock, calls = [0.0], []
+
+        def dump(args, *, timeout, **kwargs):
+            calls.append((args[4], timeout))
+            if args[4] == "main":
+                clock[0] += 5
+                return subprocess.CompletedProcess(args, 0, marker.encode(), b"")
+            clock[0] += timeout + 0.1
+            raise subprocess.TimeoutExpired(args, timeout)
+
+        with (mock.patch.object(run.oracle, "check", return_value=[]),
+              mock.patch.object(waits.time, "monotonic", side_effect=lambda: clock[0]),
+              mock.patch.object(waits.subprocess, "run", side_effect=dump)):
+            with self.assertRaisesRegex(run.Failure, "could not verify the checkpoint"):
+                runner.checkpoint()
+        self.assertEqual([("main", 9.0), ("crash", 4.0)], calls)
+        self.assertEqual("timeout", self.wait_record()["result"])
+        runner.model.settle.assert_not_called()
+
     def test_device_setup_uses_probe_and_rest_while_the_stream_is_empty(self):
         runner = run.Run.__new__(run.Run)
         runner.w, runner.seed = self.w, 1
@@ -230,12 +319,15 @@ class WaitsTest(unittest.TestCase):
         stopped = {"boot": "first", "seq": 0, "engine": {"running": False, "starts": 0}}
         started = {"boot": "first", "seq": 1, "engine": {"running": True, "starts": 1}}
         with (mock.patch.object(run, "shell", return_value="1"),
-              mock.patch.object(run, "adb", return_value=(0, "")),
+              mock.patch.object(run, "adb", return_value=(0, "")) as adb,
+              mock.patch.object(device, "crash_log_cursor", return_value=(13, 0)),
               mock.patch.object(device, "probe_snapshot", side_effect=[stopped, started]) as probe,
               mock.patch.object(device, "phone_json", return_value=({"myID": "ABCD-EFGH"}, "")) as rest,
               mock.patch.object(waits.time, "sleep")):
             runner.setup_device()
         runner.logcat.start.assert_called_once_with()
+        adb.assert_any_call("logcat", "-b", "main", "-G", "16M")
+        adb.assert_any_call("logcat", "-b", "crash", "-G", "1M")
         rest.assert_called_once_with("/rest/system/status")
         self.assertEqual("ABCD-EFGH", runner.phone_id)
         self.assertEqual(2, probe.call_count)
