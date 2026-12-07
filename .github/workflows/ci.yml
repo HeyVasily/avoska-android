@@ -67,6 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
           persist-credentials: false
       - name: Set up JDK
         if: hashFiles('gradlew') != ''
@@ -90,6 +91,26 @@ jobs:
         uses: ./.github/actions/gradle-dependencies # zizmor: ignore[self-repository] actionlint lacks support for self-repository syntax
       - name: Lint, unit tests, debug build and 16 KB checks
         run: bash dev/check-android.sh
+      - name: Check for app changes in the pull request
+        id: app-changes
+        if: github.event_name == 'pull_request' && hashFiles('gradlew') != ''
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          changed=$(git diff --name-only --no-renames "$PR_BASE_SHA...$PR_HEAD_SHA" -- \
+            app/ engine/ gradle/ '*.gradle' '*.gradle.kts' gradle.properties gradlew gradlew.bat)
+          if [ -n "$changed" ]; then
+            printf 'changed=true\n' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Upload the debug APK
+        if: steps.app-changes.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: avoska-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7
+          if-no-files-found: error
       # This job builds every variant used by CodeQL and the emulator jobs.
       - name: Save Gradle dependencies after a successful build
         if: steps.gradle-dependencies.outputs.cache-key != '' && steps.gradle-dependencies.outputs.cache-hit != 'true'
