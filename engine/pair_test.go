@@ -33,7 +33,7 @@ func TestPairIndexesWithoutDownloading(t *testing.T) {
 // An empty share has no remote index event to tell the app when to stop
 // waiting. The first file demonstrates that the event reader sees the index.
 func TestFirstRemoteIndexEvent(t *testing.T) {
-	p := newPair(t, pairOpts{phoneBridge: true})
+	p := newBridgeIndexPair(t, nil)
 	waitFor(t, waitTimeout, "empty folder is shared with the phone", func() bool {
 		return p.peer.completionOf(p.phone).RemoteState == "valid"
 	})
@@ -76,8 +76,10 @@ func TestFirstRemoteIndexEvent(t *testing.T) {
 		}
 		return false
 	})
-	p.phone.get("/rest/db/browse?folder="+folderID, &browse)
-	if len(browse) != 1 || browse[0]["name"] != "first.bin" {
-		t.Fatalf("browse should contain only the peer's indexed file, got %v", browse)
-	}
+	// A notification identifies the index update. The browse itself is the
+	// observable result, and can become visible on the next read.
+	waitFor(t, waitTimeout, "browse contains only the peer's indexed file", func() bool {
+		p.phone.get("/rest/db/browse?folder="+folderID, &browse)
+		return len(browse) == 1 && browse[0]["name"] == "first.bin"
+	})
 }
