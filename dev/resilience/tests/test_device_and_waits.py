@@ -50,20 +50,35 @@ class InventoryTest(unittest.TestCase):
         self.assertIsNone(device.parse_inventory(GOOD.replace(f"{'1' * 64}  library/{LIB}/a.mkv\n", ""), LIB))
 
 
-class PublishedTest(unittest.TestCase):
-    def test_publications_after_a_mark(self):
+class LogcatTest(unittest.TestCase):
+    def test_checkpoint_uses_the_retained_publications_after_the_rename(self):
         lines = [
             "  1700000000.100  4242  4300 D AvoskaTransfers: Download published: Series/Clip 001.mkv",
             "  1700000000.200  4242  4242 I AvoskaResilience: resilience mark 1 rename 3",
             "  1700000000.300  4242  4300 D AvoskaTransfers: Download published: Series/Clip 011.mkv\r",
             "  1700000000.400  4242  4300 D AvoskaTransfers: Sync job transfer checks: 5",
         ]
-        with tempfile.TemporaryDirectory() as d:
-            log = device.Logcat(os.path.join(d, "logcat.txt"))
-            with open(log.path, "w", encoding="utf-8") as f:
-                f.write("\n".join(lines) + "\n")
-            self.assertEqual({"Series/Clip 011.mkv"}, log.published_after("resilience mark 1 rename 3"))
-            self.assertEqual(set(), log.published_after("resilience mark 9 missing"))
+        runner = run.Run.__new__(run.Run)
+        runner.model = mock.Mock(moves={"Series/Clip 001.mkv": "before1", "Series/Clip 011.mkv": "before2"})
+        runner.rename_marks = dict.fromkeys(runner.model.moves, "resilience mark 1 rename 3")
+        with mock.patch.object(run, "adb", return_value=(0, "\n".join(lines))) as adb:
+            self.assertEqual(["Series/Clip 011.mkv"], runner.republished())
+        adb.assert_called_once_with("logcat", "-d", "-b", "main", "-v", "epoch", "-s", "AvoskaResilience:I", "AvoskaTransfers:D")
+        with mock.patch.object(run, "adb", return_value=(0, lines[-1])):
+            with self.assertRaisesRegex(run.Failure, "rename marker") as error:
+                runner.republished()
+        self.assertEqual("HARNESS", error.exception.kind)
+
+    def test_crash_check_reads_the_crash_buffer_and_requires_a_complete_dump(self):
+        crash = "12-07 01:02:03.456 E AndroidRuntime: Process: app.avoska, PID: 123"
+        other = "12-07 01:02:03.457 E AndroidRuntime: Process: other.app, PID: 234"
+        with mock.patch.object(device, "adb", side_effect=[(0, f"{crash}\n{other}"), (0, ""), (1, "")]) as adb:
+            self.assertEqual([crash], run.Run.read_crashes())
+            self.assertEqual([], run.Run.read_crashes())
+            with self.assertRaisesRegex(run.Failure, "crash buffer") as error:
+                run.Run.read_crashes()
+        self.assertEqual("HARNESS", error.exception.kind)
+        self.assertEqual([mock.call("logcat", "-d", "-b", "crash")] * 3, adb.call_args_list)
 
 
 class WaitsTest(unittest.TestCase):
@@ -185,16 +200,17 @@ class WaitsTest(unittest.TestCase):
         runner.peer = mock.Mock(**{"index.return_value": {}})
         runner.model = mock.Mock(files={}, deleted=[], history={}, moves={},
                                  **{"expected_map.return_value": {}, "settle.return_value": []})
-        runner.logcat = mock.Mock(**{"crashes.return_value": []})
         before, after = {"boot": "first", "seq": 9}, {"boot": "second", "seq": 10}
         inventory = {"files": {}, "staging": [], "other": [], "app_files": []}
         with (mock.patch.object(device, "probe_snapshot", side_effect=[before, after, after, after]),
               mock.patch.object(device, "inventory", return_value=inventory),
               mock.patch.object(device, "read_json", return_value=(None, True)),
               mock.patch.object(device, "app_jobs", return_value=[]),
+              mock.patch.object(device, "crashes", return_value=[]) as crashes,
               mock.patch.object(run.oracle, "check", return_value=[]),
               mock.patch.object(waits.time, "sleep")):
             runner.checkpoint()
+        crashes.assert_called_once_with()
         record = self.wait_record()
         self.assertEqual((2, 0), (record["polls"], record["unknown"]))
         change, = record["changed_observations"]
@@ -202,6 +218,28 @@ class WaitsTest(unittest.TestCase):
         for detail in (device.PROBE_STATE, "boot first -> second", "seq 9 -> 10"):
             self.assertIn(detail, change["detail"])
             self.assertIn(detail, waits.summary(self.w.log_path))
+
+    def test_device_setup_uses_probe_and_rest_while_the_stream_is_empty(self):
+        runner = run.Run.__new__(run.Run)
+        runner.w, runner.seed = self.w, 1
+        runner.args = mock.Mock(apk="debug.apk", rounds=1)
+        runner.probe = device.Probe()
+        runner.logcat = mock.Mock(spec=["start"])
+        runner.open_app, runner.setting, runner.log = mock.Mock(), mock.Mock(), mock.Mock()
+        runner.command = mock.Mock(return_value=(True, ""))
+        stopped = {"boot": "first", "seq": 0, "engine": {"running": False, "starts": 0}}
+        started = {"boot": "first", "seq": 1, "engine": {"running": True, "starts": 1}}
+        with (mock.patch.object(run, "shell", return_value="1"),
+              mock.patch.object(run, "adb", return_value=(0, "")),
+              mock.patch.object(device, "probe_snapshot", side_effect=[stopped, started]) as probe,
+              mock.patch.object(device, "phone_json", return_value=({"myID": "ABCD-EFGH"}, "")) as rest,
+              mock.patch.object(waits.time, "sleep")):
+            runner.setup_device()
+        runner.logcat.start.assert_called_once_with()
+        rest.assert_called_once_with("/rest/system/status")
+        self.assertEqual("ABCD-EFGH", runner.phone_id)
+        self.assertEqual(2, probe.call_count)
+        self.assertIn("/await?", probe.call_args.args[0])
 
 
 if __name__ == "__main__":

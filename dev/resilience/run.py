@@ -136,16 +136,18 @@ class Run:
         if rc != 0:
             raise Failure("HARNESS", None, f"the debug APK did not install: {out.strip()[-300:]}")
         shell(f"pm grant {PKG} android.permission.POST_NOTIFICATIONS")
+        rc, _ = adb("logcat", "-b", "main,system,crash", "-c")
+        if rc != 0:
+            raise Failure("HARNESS", None, "could not clear the device log buffers before starting the app")
         self.logcat.start()
-        self.logcat.mark(self.w, "stream started")
         self.open_app()
+        self.wait(90, "the state probe shows Syncthing running",
+                  self.probe.holds(lambda d: d["engine"]["running"] and d["engine"]["starts"] > 0))
 
-        def started():
-            line = self.logcat.engine_line(r"Syncthing started: device [A-Z0-9-]+,")
-            if line:
-                self.phone_id = line.split("Syncthing started: device ", 1)[1].split(",", 1)[0]
-            return bool(line)
-        self.wait(90, "Syncthing started in the app (logcat)", started)
+        def identified():
+            self.phone_id, detail = device.phone_id()
+            return (True if self.phone_id is not None else None), detail
+        self.wait(30, "the phone's Syncthing REST API reports its device ID", identified, "HARNESS")
         self.log(f"phone: device {self.phone_id}")
         # Sync on any network: the API 34 image keeps cellular as its default network, since it
         # cannot validate its Wi-Fi, and the default Wi-Fi setting would block every Sync there.
@@ -283,7 +285,10 @@ class Run:
                 raise Failure("INVARIANT", "complete", f"{path!r}, settled at the last checkpoint and untouched since, "
                               "lost its copy before the peer renamed it")
             # A download of the new name after this marker shows that a plain rename did not reuse the copy.
-            self.rename_marks[new] = self.logcat.mark(self.w, f"rename in round {self.round}")
+            marker = device.rename_mark(self.round)
+            if marker is None:
+                raise Failure("HARNESS", None, "could not write the rename marker to the device log")
+            self.rename_marks[new] = marker
             self.peer.rename(path, new)
             record.update(to=new, held=held, carry=self.model.rename(path, new, held))
             self.scan()
@@ -420,7 +425,26 @@ class Run:
 
     def republished(self):
         """This round's plain-rename destinations that the app published after the rename."""
-        return sorted(new for new in self.model.moves if new in self.logcat.published_after(self.rename_marks[new]))
+        if not self.model.moves:
+            return []
+        rc, text = adb("logcat", "-d", "-b", "main", "-v", "epoch", "-s", "AvoskaResilience:I", "AvoskaTransfers:D")
+        if rc != 0:
+            raise Failure("HARNESS", None, "could not read rename evidence from the device log")
+        republished = []
+        for new in sorted(self.model.moves):
+            names = device.published_after(text, self.rename_marks[new])
+            if names is None:
+                raise Failure("HARNESS", None, f"the retained device log did not contain the rename marker for {new!r}")
+            if new in names:
+                republished.append(new)
+        return republished
+
+    @staticmethod
+    def read_crashes():
+        crashes = device.crashes()
+        if crashes is None:
+            raise Failure("HARNESS", None, "could not read the device crash buffer")
+        return crashes
 
     def snapshot(self, ended=False):
         before = device.probe_snapshot(device.PROBE_STATE)
@@ -441,12 +465,11 @@ class Run:
             "model": {"files": {p: {"size": e["size"], "sha256": e["sha256"], "mtime": e["mtime"]} for p, e in m.files.items()},
                       "deleted": sorted(m.deleted), "history": m.history, "expected": m.expected_map(),
                       "moves": dict(m.moves)},
-            "republished": self.republished(),
             "peer_index": index,
             "library": {k: files[k] for k in ("files", "staging", "other")},
             "app_files": files["app_files"],
             "catalogue": catalogue, "selection": selection,
-            "probe": probe, "active_jobs": jobs, "crashes": self.logcat.crashes(), "session_ended": ended,
+            "probe": probe, "active_jobs": jobs, "session_ended": ended,
         }, ""
 
     def checkpoint(self, ended=False):
@@ -467,9 +490,9 @@ class Run:
         when = "after the session" if ended else "during the session"
         ok, last = self.w.until(90, f"round {self.round}: the phone is quiet {when}", quiet)
         if ok and "snap" in state:
-            # After this mark the stream holds every publication before the quiet snapshot.
-            self.logcat.mark(self.w, f"checkpoint {self.round}")
+            # Dump the retained buffers after the state probe has certified quiescence.
             state["snap"]["republished"] = self.republished()
+            state["snap"]["crashes"] = self.read_crashes()
             state["violations"] = oracle.check(state["snap"])
         if "snap" in state:
             name = f"checkpoint-round{self.round}{'-ended' if ended else ''}.json"
@@ -533,7 +556,8 @@ class Run:
 
 
 def save_diagnostics(out):
-    for name, args in (("logcat.txt", ["logcat", "-d"]), ("jobscheduler.txt", ["shell", "dumpsys", "jobscheduler", PKG]),
+    for name, args in (("logcat.txt", ["logcat", "-d"]), ("crash.txt", ["logcat", "-d", "-b", "crash"]),
+                       ("jobscheduler.txt", ["shell", "dumpsys", "jobscheduler", PKG]),
                        ("activities.txt", ["shell", "dumpsys", "activity", "activities"])):
         rc, text = adb(*args, timeout=60)
         if rc == 0:
@@ -575,8 +599,7 @@ def main():
     code = 0
     try:
         verdict["round_seconds"] = run.play()
-        run.logcat.mark(run.w, "crash check")
-        crashes = run.logcat.crashes()
+        crashes = run.read_crashes()
         if crashes:
             raise Failure("INVARIANT", "crash", "\n".join(crashes))
         verdict["result"] = "pass"

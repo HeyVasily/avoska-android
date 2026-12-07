@@ -169,6 +169,19 @@ def phone_json(path):
     return value, ""
 
 
+def phone_id():
+    path = "/rest/system/status"
+    status, detail = phone_json(path)
+    if status is None:
+        return None, detail
+    value = status.get("myID")
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Z0-9-]+", value):
+        reason = "expected a Syncthing device ID in myID"
+        waits.failure(["GET", path], reason)
+        return None, reason
+    return value, ""
+
+
 def inventory(folder_id):
     """Files under files/library: the folder's copies {path: {size, sha256}}, the staging files by
     name, anything that is not a file or directory, and the names directly in files/. None when the
@@ -349,59 +362,36 @@ def app_left():
 PUBLISHED = re.compile(r" [VDIWEF] AvoskaTransfers *: Download published: (.*)$")
 
 
-def published_names(text):
-    """The names in the debug probe's "Download published:" lines of a logcat text."""
-    return {m.group(1) for m in (PUBLISHED.search(line.rstrip("\r")) for line in text.split("\n")) if m}
+def rename_mark(round_number):
+    """Write a marker before the rename so a later dump can verify its coverage."""
+    token = f"resilience mark {time.time_ns()} rename in round {round_number}"
+    return token if shell(f"log -t AvoskaResilience {shlex.quote(token)}") is not None else None
+
+
+def published_after(text, token):
+    """Names published after the marker in a retained log dump, or None without the marker."""
+    _, marker, after = text.partition(token)
+    if not marker:
+        return None
+    return {m.group(1) for line in after.splitlines() if (m := PUBLISHED.search(line))}
+
+
+def crashes():
+    """The app's crash-buffer lines from a full read, or None on a failed read."""
+    rc, text = adb("logcat", "-d", "-b", "crash")
+    return [line.strip() for line in text.splitlines() if PKG in line] if rc == 0 else None
 
 
 class Logcat:
-    """One logcat stream (main, system and crash buffers) for the whole run; crash lines of the
-    app are read from it."""
+    """Capture a live logcat stream as a diagnostic artifact."""
 
     def __init__(self, path):
         self.path = path
         self.process = None
 
     def start(self):
-        adb("logcat", "-c")
-        self.file = open(self.path, "wb")
-        self.process = waits.start(["adb", "logcat", "-b", "main,system,crash", "-D", "-v", "epoch"], self.file)
+        with open(self.path, "wb") as stream:
+            self.process = waits.start(["adb", "logcat", "-b", "main,system,crash", "-D", "-v", "epoch"], stream)
 
     def stop(self):
         waits.stop(self.process)
-        if self.process is not None:
-            self.file.close()
-
-    def running(self):
-        return self.process is not None and self.process.poll() is None
-
-    def mark(self, w, text):
-        """Writes a marker to the device log, waits until the stream has it and returns it."""
-        token = f"resilience mark {time.time_ns()} {re.sub(r'[^A-Za-z0-9 ]', '', text)}"
-        shell(f"log -t AvoskaResilience {shlex.quote(token)}")
-        w.wait(20, f"the logcat stream has '{token}'", lambda: token.encode() in open(self.path, "rb").read())
-        return token
-
-    def published_after(self, token):
-        """The names the debug probe logged as published after the marker `token`."""
-        with open(self.path, "rb") as f:
-            text = f.read().decode("utf-8", "replace")
-        return published_names(text[text.find(token):] if token in text else "")
-
-    def crashes(self):
-        lines, crash = [], False
-        with open(self.path, "rb") as f:
-            for raw in f.read().decode("utf-8", "replace").split("\n"):
-                if raw.startswith("--------- "):
-                    crash = raw.split()[-1] == "crash"
-                    continue
-                if crash and PKG in raw:
-                    lines.append(raw.strip())
-        return lines
-
-    def engine_line(self, pattern):
-        with open(self.path, "rb") as f:
-            for raw in f.read().decode("utf-8", "replace").split("\n"):
-                if re.search(r" [IWEF] AvoskaEngine *: " + pattern, raw):
-                    return raw
-        return None
