@@ -6,6 +6,9 @@ on:
       playback:
         type: boolean
         default: false
+      lane:
+        type: string
+        default: normal
       artifact:
         type: string
         required: true
@@ -18,6 +21,10 @@ jobs:
     name: Device scenario
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      E2E_LANE: ${{ inputs.lane }}
+      E2E_TIMEOUT_SCALE: ${{ inputs.lane == 'slow' && '1.5' || (inputs.lane == 'scaled' && '0.8' || '1') }}
+      E2E_DELAY_SEED: ${{ inputs.lane == 'jitter' && github.run_id || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,6 +67,7 @@ jobs:
           api-level: 36
           target: google_apis_ps16k
           arch: x86_64
+          cores: ${{ inputs.lane == 'slow' && 1 || 2 }}
           ram-size: 4096M
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-1/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-1/boot-logcat.txt
           script: |
@@ -85,6 +93,7 @@ jobs:
           api-level: 36
           target: google_apis_ps16k
           arch: x86_64
+          cores: ${{ inputs.lane == 'slow' && 1 || 2 }}
           ram-size: 4096M
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-2/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-2/boot-logcat.txt
           script: |

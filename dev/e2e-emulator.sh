@@ -14,6 +14,7 @@
 #   otherwise this host's source address for its default route).
 #   E2E_VLC_APK=path/to/vlc.apk runs the VLC scenario (dev/fetch-vlc.sh downloads the APK).
 #   E2E_TIMEOUT_SCALE (default 1) multiplies every wait's timeout.
+#   E2E_DELAY_SEED replays seeded delays between device actions. E2E_LANE labels the result.
 # Results: .build/e2e/result.txt; waits and their headroom in .build/e2e/waits.jsonl and
 # waits-summary.txt; logs and raw screenshots in .build/e2e/.
 # dev/lint-e2e.sh checks the synchronisation rules in docs/verification.md.

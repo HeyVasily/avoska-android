@@ -128,6 +128,13 @@ def observing():
     return bool(_polls)
 
 
+def delay_between_actions(seconds):
+    """Inject pacing outside the wait budget."""
+    if _deadlines:
+        raise RuntimeError("action pacing reached an active wait")
+    time.sleep(seconds)
+
+
 def run(args, timeout=DEFAULT_TIMEOUT, stdin=None, binary=False, operation="", sensitive=False,
         clean_stderr=False):
     """Runs a command with a wall-clock timeout. Returns (returncode, stdout); a timeout or a

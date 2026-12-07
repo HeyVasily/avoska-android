@@ -113,6 +113,21 @@ The Syncthing and VLC jobs use the same API 36 image and toolchain as the 16 KB 
 
 Both jobs check for page size compatibility mode with `dev/page-size-compat.sh` and keep receipts from `.build/e2e/` and playback or transfer captures from `.build/screenshots/` for 7 days. The result includes the waits summary, the diagnostic logcat stream, the peer log and the scenario's screenshots. The artifact excludes the peer's working directory and binary.
 
+### End-to-end stress
+
+Manual runs assign the eighth, ninth and tenth job of each group of ten to
+stress lanes. The slow lane uses one emulator core and a 1.5× wait budget.
+The jitter lane inserts seeded delays of 1–250 ms at action boundaries.
+The scaled lane uses a 0.8× wait budget. A run with `repeat=10` covers the
+three stress lanes and seven normal jobs. The result names the lane,
+timeout scale and delay seed. `pacing.jsonl` records each injected delay.
+
+Treat every failure as a defect even if a later commit passes. Keep and
+inspect the first run's artifacts, identify the root cause in the app, the
+harness or the runner, and dispatch a fresh run on the fix. A failure on
+master or in a scheduled run takes priority over feature work. The
+automatic boot retry below keeps evidence from both attempts.
+
 ### Emulator boot failures
 
 Every emulator job writes the emulator's own output (`-stdouterr-file`, with kernel messages) and its boot logcat (`-logcat-output`) to a directory per attempt, and its script marks the directory once the emulator has booted. When an attempt fails, `dev/emulator-attempts.sh diagnose` keeps the emulator output and boot logcat in `.build/emulator-boot/attempt-N/`. When the boot mark is absent, it also keeps runner diagnostics and stops what is left of the emulator. The job then runs once more and reports the first boot failure as a warning on the run. The artifact of the job holds the diagnostics: find the cause of every boot failure.

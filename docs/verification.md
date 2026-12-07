@@ -147,6 +147,13 @@ fake executable adb and a loopback peer relay.
 - **Wait on exact app state.** The state probe below gives counters from the app's own events. A check takes a cursor (the runner's `cursor`) before the stimulus and waits for the counters to move past it; The assertion then checks the snapshot that wait returned.
 - **Claim absence at a barrier.** A state predicate observes the expected condition after the action has reached its barrier.
 
+The stress lanes use the same observations and gates. A seeded pacing delay
+runs after a successful outer wait and outside its deadline. Set
+`E2E_DELAY_SEED` to the recorded seed to repeat the sequence of delays,
+and set `E2E_TIMEOUT_SCALE` to the recorded scale. Reproduce the lane with
+the same emulator core count. Diagnose failures from the original wait
+trace and device artifacts, then verify the fix on a new commit.
+
 ### State probe
 
 The debug build has a read-only content provider, `app.avoska.probe.EngineProbeProvider`, guarded by `android.permission.DUMP`, which the shell holds. `dev/check-debug-probe.sh`, run by `dev/check-android.sh`, checks that the debug APK declares it and that the release App Bundle has no trace of it. The engine and the transfer job report events through the `EngineTrace` interface; the release build passes a no-op.

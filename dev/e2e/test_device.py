@@ -153,6 +153,29 @@ class FakeDeviceTest(unittest.TestCase):
         with self.assertRaisesRegex(Failure, "reached a diagnostic log"):
             scenario.wait(3, "log access", lambda: scenario.verify_crash_buffer())
 
+    def test_seed_replays_pacing_at_outer_wait_boundaries(self):
+        schedules = []
+        for iteration in range(2):
+            out = self.out / str(iteration)
+            out.mkdir()
+            env = {"PEER_DIR": str(out), "PEER_ID": "peer", "E2E_DELAY_SEED": "42", "E2E_LANE": "jitter"}
+            with patch.dict(os.environ, env), patch.object(waits, "delay_between_actions") as delay:
+                scenario = Scenario(out)
+
+                def nested():
+                    scenario.wait(3, "inner", lambda: True)
+                    return True
+
+                scenario.wait(3, "outer", nested)
+                scenario.wait(3, "next", lambda: True)
+            delays = [json.loads(line) for line in (out / "pacing.jsonl").read_text().splitlines()]
+            self.assertEqual(["outer", "next"], [entry["after"] for entry in delays])
+            self.assertTrue(all(1 <= entry["delay_ms"] <= 250 for entry in delays))
+            self.assertEqual([entry["delay_ms"] / 1000 for entry in delays],
+                             [call.args[0] for call in delay.call_args_list])
+            schedules.append(delays)
+        self.assertEqual(*schedules)
+
 
 if __name__ == "__main__":
     unittest.main()

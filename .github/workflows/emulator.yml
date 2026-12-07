@@ -218,18 +218,25 @@ jobs:
               echo "master is at $SHA; the last scheduled run was at ${last:-no commit}"
             fi
           fi
-          printf 'runs=[%s]\n' "$(seq -s , 1 "$runs")" >>"$GITHUB_OUTPUT"
+          matrix="$(jq -nc --arg count "$runs" '
+            [range(1; ($count | tonumber) + 1) | {run: ., lane:
+              (if . % 10 == 8 then "slow"
+               elif . % 10 == 9 then "jitter"
+               elif . % 10 == 0 then "scaled"
+               else "normal" end)}]')"
+          printf 'runs=%s\n' "$matrix" >>"$GITHUB_OUTPUT"
 
   e2e:
-    name: End-to-end Syncthing test (run ${{ matrix.run }})
+    name: End-to-end Syncthing test (run ${{ matrix.run }}, ${{ matrix.lane }})
     needs: plan
     if: needs.plan.outputs.runs != '[]'
     strategy:
       fail-fast: false
       matrix:
-        run: ${{ fromJSON(needs.plan.outputs.runs) }}
+        include: ${{ fromJSON(needs.plan.outputs.runs) }}
     uses: ./.github/workflows/e2e-device.yml # zizmor: ignore[self-repository] actionlint lacks support for self-repository syntax
     with:
+      lane: ${{ matrix.lane }}
       artifact: e2e-api36-run${{ matrix.run }}
 
   vlc:

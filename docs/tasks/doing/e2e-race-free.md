@@ -52,7 +52,7 @@ The emulator end-to-end test is race-free by construction: it waits on exact app
   - drop checks that other regularly run tests cover (size strings, Discovery and relays Off, rename details);
   - run VLC, the newest from F-Droid, as its own job.
 - [x] Schedule: run the full end-to-end job twice a day when master has changed since the last scheduled run.
-- [ ] Stress lanes (slow emulator, random harness delay, scaled timeouts), and the flake policy in `docs/ci.md` and `docs/verification.md`.
+- [x] Stress lanes (slow emulator, random harness delay, scaled timeouts), and the flake policy in `docs/ci.md` and `docs/verification.md`.
 
 ## Design
 
@@ -104,8 +104,10 @@ The emulator end-to-end test is race-free by construction: it waits on exact app
   waits and guarded diagnostic logs. The launcher retains host preparation.
 - Emulator CI has Syncthing and VLC playback jobs. Formatting, network
   settings and rename details have coverage in their dedicated checks.
+- Manual ten-job runs exercise a one-core emulator, seeded action delays
+  and a tighter wait budget. The lane, scale and seed are recorded.
 
 ## Next
 
-Verify the gate, Python runner and scope commits in Emulator CI, then add
-stress lanes and run the ten-job acceptance check.
+Verify the gate, Python runner and scope commits in Emulator CI, then run
+the ten-job acceptance check on the final head.

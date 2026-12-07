@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import random
 import re
 import secrets
 import shlex
@@ -28,6 +29,10 @@ class Scenario:
         self.phone_id = ""
         self.log_process = None
         self.log_output = None
+        self.lane = os.environ.get("E2E_LANE", "normal")
+        seed = os.environ.get("E2E_DELAY_SEED")
+        self.delay_seed = int(seed) if seed else None
+        self.random = random.Random(self.delay_seed) if self.delay_seed is not None else None
 
     def log(self, message):
         print(message, flush=True)
@@ -38,7 +43,13 @@ class Scenario:
         self.log(f"CHECK ok: {message}")
 
     def wait(self, seconds, description, observer, *args):
-        return self.waits.wait(seconds, description, lambda: observer(*args))
+        last = self.waits.wait(seconds, description, lambda: observer(*args))
+        if self.random is not None and not waits.observing():
+            milliseconds = self.random.randrange(1, 251)
+            with (self.out / "pacing.jsonl").open("a") as out:
+                print(json.dumps({"after": description, "delay_ms": milliseconds}), file=out)
+            waits.delay_between_actions(milliseconds / 1000)
+        return last
 
     def cursor(self):
         self.wait(20, "the state probe answers", self.device.probe_holds, lambda snapshot: True)
@@ -621,6 +632,7 @@ class Scenario:
 
     def run(self):
         device = self.device
+        self.log(f"lane={self.lane} timeout_scale={self.waits.scale:g} delay_seed={self.delay_seed}")
         self.device_setup()
         self.log(f"device: {device.shell('getprop', 'ro.build.fingerprint').strip()}")
         abi = device.shell("getprop", "ro.product.cpu.abi").strip()
