@@ -437,6 +437,8 @@ class Scenario:
 
     def deselect_in_flight(self):
         ui, device = self.ui, self.device
+        ui.tap_switch("Series")
+        self.wait(15, "the fresh Series fixture is selected", ui.checked, "Series")
         self.wait(25, "Sync available for Series", ui.enabled, "Sync")
         before = self.cursor()
         self.wait(15, "the Series fixture has no previous parts", negate(lambda: self.series_has_part(with_bytes=False)))

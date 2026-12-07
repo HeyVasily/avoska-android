@@ -193,6 +193,18 @@ class FakeDeviceTest(unittest.TestCase):
         self.assertIsNone(ui.dump())
         device.shell.assert_called_once_with("input", "tap", "30", "50")
 
+    def test_enabled_checks_the_button_instead_of_its_text_label(self):
+        for enabled, expected in (("false", False), ("true", True)):
+            device = Mock()
+            device.out = self.out
+            device.read.side_effect = [
+                "UI hierarchy dumped to: /sdcard/ui.xml",
+                f"""<hierarchy><node clickable="true" enabled="{enabled}" bounds="[0,0][100,60]">
+                <node text="Sync" clickable="false" enabled="true" bounds="[10,10][50,30]" />
+                </node></hierarchy>""",
+            ]
+            self.assertIs(UI(device, None, None).enabled("Sync"), expected)
+
     def test_capture_requires_complete_png_chunks(self):
         def chunk(kind, data):
             return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
@@ -229,17 +241,24 @@ class FakeDeviceTest(unittest.TestCase):
         scenario.device.probe_holds.side_effect = lambda predicate: predicate(scenario.device.snapshot)
         scenario.device.library_has.return_value = False
         scenario.ui.enabled.return_value = scenario.ui.has.return_value = True
-        scenario.ui.checked.return_value = True
+        scenario.ui.checked.return_value = False
         scenario.series_has_part = Mock(return_value=False)
         scenario.uidt_running = Mock(return_value=True)
         scenario.peer_connected = Mock(return_value=False)
         scenario.peer_paused = Mock(return_value=True)
-        scenario.ui.tap.side_effect = lambda _: setattr(scenario.series_has_part, "return_value", True)
+        def sync(_):
+            self.assertTrue(scenario.ui.checked("Series"))
+            scenario.series_has_part.return_value = True
 
-        def deselect(_):
-            scenario.ui.checked.return_value = False
-            scenario.series_has_part.return_value = False
-            scenario.uidt_running.return_value = False
+        def toggle(_):
+            if scenario.ui.checked("Series"):
+                scenario.ui.checked.return_value = False
+                scenario.series_has_part.return_value = False
+                scenario.uidt_running.return_value = False
+            else:
+                scenario.ui.checked.return_value = True
+
+        scenario.ui.tap.side_effect = sync
 
         def reconnect():
             self.assertFalse(scenario.series_has_part())
@@ -247,7 +266,7 @@ class FakeDeviceTest(unittest.TestCase):
             scenario.peer_paused.return_value = False
             scenario.peer_connected.return_value = True
 
-        scenario.ui.tap_switch.side_effect = deselect
+        scenario.ui.tap_switch.side_effect = toggle
         scenario.open_peer_gate = reconnect
         scenario.deselect_in_flight()
 

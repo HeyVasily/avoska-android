@@ -17,6 +17,7 @@ class UI:
         self.wait = wait
         self.log = log
         self.nodes = []
+        self.parents = {}
         self.texts = []
 
     def dump(self):
@@ -36,6 +37,7 @@ class UI:
         except (ET.ParseError, KeyError, TypeError, ValueError):
             return None
         self.nodes = nodes
+        self.parents = {child: parent for parent in root.iter() for child in parent}
         self.texts = [node.get(k) for node in nodes for k in ("text", "content-desc") if node.get(k)]
         (self.device.out / "ui.xml").write_text(raw)
         (self.device.out / "ui-texts.txt").write_text("\n".join(self.texts) + "\n")
@@ -73,8 +75,17 @@ class UI:
         return self.query(lambda: self.named(text) is not None)
 
     def enabled(self, text):
-        return self.query(lambda: any(n.get("enabled") == "true" for n in self.nodes
-                                      if text in (n.get("text"), n.get("content-desc"))))
+        def enabled():
+            node = self.named(text)
+            while node is not None:
+                if node.get("enabled") == "false":
+                    return False
+                if node.get("clickable") == "true":
+                    return node.get("enabled") == "true"
+                node = self.parents.get(node)
+            return False
+
+        return self.query(enabled)
 
     def checked(self, text):
         def checked():
