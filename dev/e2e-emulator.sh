@@ -446,8 +446,6 @@ log_since() { #@observer
   LOG_LINE=${LOG_LINE%%$'\n'*}
   LOG_LINE=${LOG_LINE%$'\r'}
 }
-# engine_since <offset> <ERE>: as log_since, for the app's AvoskaEngine lines.
-engine_since() { log_since "$1" " [IWEF] AvoskaEngine *: $2"; } #@observer
 
 # app_crashes: crash-buffer lines of this app in the stream, up to now.
 app_crashes() {
@@ -460,20 +458,22 @@ app_crashed() { #@observer
   [ -n "$out" ]
 }
 
-# mark_trigger <what>: logs a marker on the device just before a trigger, for stop_within.
-mark_trigger() { adb shell log -t AvoskaE2E "'trigger ${1//[!A-Za-z0-9 ]/}'"; }
-# stop_within <offset> <what>: Syncthing must stop within STOP_LIMIT_MS of the trigger marker
-# after offset (the process lifecycle waits 700 ms before ON_STOP; Stop itself takes about 1 s).
-# Both times come from the device log, so the harness's polling does not count.
+# device_millis VAR: the device's wall clock in ms, read just before a trigger, for stop_within.
+device_millis() {
+  local ns
+  ns="$(adb shell date +%s%N | tr -d '\r')"
+  [[ "$ns" =~ ^[0-9]{19}$ ]] || die "the device clock reads '$ns'"
+  printf -v "$1" '%s' "${ns:0:13}"
+}
+# stop_within <device_millis> <what>: Syncthing must stop within STOP_LIMIT_MS of the trigger (the
+# process lifecycle waits 700 ms before ON_STOP; Stop itself takes about 1 s). The stop time is the
+# probe's `stoppedAt` in the snapshot of the wait that saw the stop; both times come from the
+# device clock, so the harness's polling does not count.
 STOP_LIMIT_MS=5000
 stop_within() {
   local ms
-  ms="$(tail -c "+$(($1 + 1))" "$LOGCAT" | awk -v m="AvoskaE2E: trigger $2" '
-    t0 == "" && index($0, m) {t0 = $1; next}
-    t0 != "" && !found && / AvoskaEngine *: Syncthing stopped in/ {printf "%d\n", ($1 - t0) * 1000; found = 1}
-    END {exit !found}')" ||
-    die "no stop after the $2 trigger in the logcat stream"
-  log "Syncthing stopped ${ms} ms after $2 (limit ${STOP_LIMIT_MS} ms, logcat times)"
+  ms=$(( $(probe_value "d['engine']['stoppedAt']") - $1 ))
+  log "Syncthing stopped ${ms} ms after $2 (limit ${STOP_LIMIT_MS} ms, device clock)"
   ((ms <= STOP_LIMIT_MS)) || die "Syncthing took ${ms} ms to stop after $2"
 }
 
@@ -595,7 +595,7 @@ select_and_sync() {
 }
 
 transfer_cases() {
-  local before wifi_drop restart ends published starts moves
+  local stops wifi_drop restart ends published starts moves
   wait_for 25 "Sync available for Notes.pdf" ui_enabled "Sync"
   probe_cursor
   ends=$(probe_value "d['job']['ends']")
@@ -619,11 +619,11 @@ transfer_cases() {
   wait_for 20 "running notification" running_notification_matches 'android\.title=.*Syncing · [0-9]+%'
   transfer_screenshot notification
   close_shade
-  log_mark "before the background completion" >/dev/null
-  before=$MARK
+  probe_cursor
+  stops=$(probe_value "d['engine']['stops']")
   wait_for 130 "background download publishes Big video.mkv" matches_peer_file "Big video.mkv"
   check "UIDT remains active at Home and publishes the file byte-for-byte"
-  wait_for 30 "the background session stops after its job" engine_since "$before" 'Syncthing stopped in'
+  wait_for 30 "the background session stops after its job" probe_holds "d['engine']['stops'] > $stops"
   wait_for 20 "the background job ends with Big video.mkv published" \
     probe_holds "d['job']['ends'] > $ends and d['job']['result'] == 'Finished(files=1)' and d['downloads']['last'] == 'Big video.mkv'"
   second_mark restart
@@ -642,11 +642,11 @@ transfer_cases() {
   go_home
   open_shade
   wait_for 15 "notification Stop action" ui_has "Stop"
-  log_mark "before Stop" >/dev/null
-  before=$MARK
+  probe_cursor
+  stops=$(probe_value "d['engine']['stops']")
   tap "Stop"
   close_shade
-  wait_for 25 "Stop closes Syncthing in the background" engine_since "$before" 'Syncthing stopped in'
+  wait_for 25 "Stop closes Syncthing in the background" probe_holds "d['engine']['stops'] > $stops"
   wait_for 10 "the partial download remains after Stop" has_part
   wait_for 20 "the job ended by Stop with nothing published and Syncthing stopped" \
     probe_holds "d['job']['ends'] > $ends and d['job']['result'] == 'Stopped' and d['downloads']['published'] == $published and not d['engine']['running']"
@@ -726,10 +726,10 @@ transfer_cases() {
     phone_holds "/rest/db/file?folder=$FOLDER_ID&file=Updated%20notes.pdf" "d['global'].get('deleted', False)"
   wait_for 45 "tombstoned file disappears from the list" not ui_has "Updated notes.pdf"
   wait_for 10 "the tombstoned copy stays while the session runs" library_has 'Updated notes.pdf'
-  log_mark "before Home after the deletion" >/dev/null
-  before=$MARK
+  probe_cursor
+  stops=$(probe_value "d['engine']['stops']")
   go_home
-  wait_for 30 "the browsing session stops after the deletion" engine_since "$before" 'Syncthing stopped in'
+  wait_for 30 "the browsing session stops after the deletion" probe_holds "d['engine']['stops'] > $stops"
   wait_for 10 "the tombstoned copy is cleaned up" not library_has 'Updated notes.pdf'
   check "a tombstoned copy is cleaned up when browsing ends"
   second_mark restart
@@ -830,19 +830,17 @@ network_servers_off() {
   tap "Discovery and relays"
   wait_for 20 "Discovery and relays screen" ui_has "Public servers"
   tap "Off"
-  local before restart
-  log_mark "before Discovery and relays Off" >/dev/null
-  before=$MARK
+  local starts restart
+  probe_cursor
+  starts=$(probe_value "d['engine']['starts']")
   second_mark restart
   tap "Save"
-  wait_for 30 "Syncthing restarted with the new servers" engine_since "$before" 'Syncthing started'
+  wait_for 30 "Syncthing restarted with the new servers" probe_holds "d['engine']['starts'] > $starts and d['engine']['running']"
   wait_for 30 "global discovery, relays and STUN off" phone_holds /rest/config/options \
     "not d['globalAnnounceEnabled'] and not d['relaysEnabled'] and d['stunServers'] in ([], [''])"
   wait_for 60 "a new connection at the static address" peer_connected_since "$restart"
-  local starts
-  log_mark "after the reconnect" >/dev/null
-  starts="$(tail -c "+$((before + 1))" "$LOGCAT" | grep -c ' AvoskaEngine *: Syncthing started')" || true
-  [ "$starts" -eq 1 ] || die "Syncthing restarted $starts times for one change"
+  probe_cursor
+  probe_expect "Syncthing restarted once for one change" "d['engine']['starts'] == $starts + 1"
   adb shell input keyevent KEYCODE_BACK
   wait_for 20 "Settings shows Off" ui_has "Discovery and relays"
   adb shell input keyevent KEYCODE_BACK
@@ -1218,11 +1216,14 @@ device_setup() {
   wait_for 10 "night mode is off" night_mode_is no
 }
 
-# engine_started <offset>: Syncthing started after the offset; PHONE_ID is the device ID it logged.
+# phone_id_known: the phone's REST API answers its device ID; PHONE_ID holds it.
 PHONE_ID=
-engine_started() { #@observer
-  engine_since "$1" 'Syncthing started: device [A-Z0-9-]+,' || return
-  PHONE_ID="$(sed -n 's/.*Syncthing started: device \([A-Z0-9-]*\),.*/\1/p' <<<"$LOG_LINE")"
+phone_id_known() { #@observer
+  local out rc=0
+  out="$(phone GET /rest/system/status)" || rc=$?
+  [ "$rc" = 0 ] || return "$rc"
+  PHONE_ID="$(json "d['myID']" <<<"$out")" || return 2
+  [[ "$PHONE_ID" =~ ^[A-Z0-9]{7}(-[A-Z0-9]{7}){7}$ ]] || return 2
 }
 
 selection_has() { device_json_holds files/selection.json "'''$1''' in str(d)"; } #@observer
@@ -1257,10 +1258,9 @@ device_main() {
   start_logcat_stream
 
   # 1. Syncthing starts inside the installed app.
-  local before=$MARK
   open_app
-  wait_for 60 "Syncthing started in the app (logcat)" engine_started "$before"
-  log "logcat: ${LOG_LINE##*AvoskaEngine: }"
+  wait_for 60 "Syncthing started in the app" probe_holds "d['engine']['running']"
+  wait_for 30 "the phone's REST API answers its device ID" phone_id_known
   check "Syncthing started in-process, phone device ID $PHONE_ID"
   # libgojni.so is stored uncompressed and mapped straight from base.apk, so its name is not in
   # /proc/pid/maps: look for a base.apk mapping whose file offset lies inside the library's bytes
@@ -1343,24 +1343,23 @@ PY
   sizes_case
 
   # 6. Leaving the screen stops Syncthing; coming back starts it again.
-  local xy restart
-  log_mark "before HOME" >/dev/null
-  before=$MARK
-  mark_trigger HOME
+  local xy restart starts stops t0
+  probe_cursor
+  stops=$(probe_value "d['engine']['stops']")
+  device_millis t0
   go_home
-  wait_for 20 "Syncthing stopped after HOME" engine_since "$before" 'Syncthing stopped in'
-  stop_within "$before" HOME
-  log "logcat: ${LOG_LINE##*AvoskaEngine: }"
+  wait_for 20 "Syncthing stopped after HOME" probe_holds "d['engine']['stops'] > $stops"
+  stop_within "$t0" HOME
   wait_for 30 "REST closed in the background" not phone_rest_answers
   wait_for 30 "peer sees the phone disconnected" not peer_connected
   pid="$(adb shell pidof "$PKG" | tr -d '\r')" || pid=
   [ -z "$pid" ] || log "app process still alive in the background (pid $pid), Syncthing stopped"
   check "app in background: Syncthing stopped, REST API closed, peer sees the phone disconnected"
-  log_mark "before return" >/dev/null
-  before=$MARK
+  probe_cursor
+  starts=$(probe_value "d['engine']['starts']")
   second_mark restart
   open_app
-  wait_for 30 "Syncthing started again" engine_since "$before" 'Syncthing started'
+  wait_for 30 "Syncthing started again" probe_holds "d['engine']['starts'] > $starts and d['engine']['running']"
   wait_for 60 "a new connection after the return" peer_connected_since "$restart"
   check "app visible again: Syncthing restarted and reconnected"
   network_servers_off
@@ -1371,13 +1370,13 @@ PY
   wait_for 20 "Settings screen" ui_has "Offline mode"
   wait_for 15 "the Offline mode switch" located switch "Offline mode"
   xy=$XY
-  log_mark "before offline mode" >/dev/null
-  before=$MARK
-  mark_trigger "offline mode"
+  probe_cursor
+  stops=$(probe_value "d['engine']['stops']")
+  device_millis t0
   # shellcheck disable=SC2086 # two numbers
   adb shell input tap $xy
-  wait_for 20 "Syncthing stopped in offline mode" engine_since "$before" 'Syncthing stopped in'
-  stop_within "$before" "offline mode"
+  wait_for 20 "Syncthing stopped in offline mode" probe_holds "d['engine']['stops'] > $stops"
+  stop_within "$t0" "offline mode"
   wait_for 30 "REST closed in offline mode" not phone_rest_answers
   # The peer notices the closed connection on its own schedule.
   wait_for 30 "peer sees the phone disconnected in offline mode" not peer_connected

@@ -96,8 +96,8 @@ By default the script leases an emulator from `android-broker`. CI uses `E2E_CON
 
 The script checks, in order:
 
-1. The installed app starts Syncthing in its own process (`AvoskaEngine` line in the logcat stream; a `base.apk` mapping in `/proc/<pid>/maps` whose offset lies inside `libgojni.so`'s bytes in the APK, since the library is mapped from the APK without extraction).
-2. The peer adds the phone's device ID (from the logcat stream) and shares the folder with it. The phone adds the peer through the app's Add a device screen: the ID is typed in chunks of 8 characters and each chunk checked in the field (the emulator's `input text` drops characters under load), and Enter, the field's Done action, adds it.
+1. The installed app starts Syncthing in its own process (the state probe shows it running; a `base.apk` mapping in `/proc/<pid>/maps` whose offset lies inside `libgojni.so`'s bytes in the APK, since the library is mapped from the APK without extraction).
+2. The peer adds the phone's device ID (from the phone's REST API) and shares the folder with it. The phone adds the peer through the app's Add a device screen: the ID is typed in chunks of 8 characters and each chunk checked in the field (the emulator's `input text` drops characters under load), and Enter, the field's Done action, adds it.
 3. The phone gets a static address for the peer through its REST API, called with `adb shell` and the key from the debug app's config (`run-as`). In broker mode the peer listens on the host's IP address because the broker's adb server runs in another network namespace.
 4. The folder offer appears on the Connect a folder screen and is accepted in the app.
 5. Files lists the peer names, sizes and subdirectory content.
@@ -110,7 +110,7 @@ The script checks, in order:
 12. Editing a selected file on the peer triggers WorkManager. Renaming it moves the local copy without a transfer and preserves selection. Deleting it from the peer keeps the local copy until the browsing session ends.
 13. Deselect: a folder deselected while its Sync stages a part loses the part and its copies, and the job ends without "Sync failed". On-device files ask first; afterwards no regular file is left under `files/library`, the catalogue is empty and `selection.json` has no pending removal. Screenshots `deselect-confirm` and `deselect-done`.
 14. Files of 4095, 4096, 4097, 16383, 16384, 16385 and 131073 bytes in `Sizes/` (around 4 KiB pages, 16 KiB pages and the 128 KiB block) arrive in one Sync with the peer's SHA-256; the state probe shows that Sync job start, end and finish with every file. Deselecting `Sizes/` removes them.
-15. Home without a transfer: Syncthing stops within 5 s (device log times from the mark before Home to the stop line; the open `/rest/events` long-poll is cancelled, not waited out), its REST API closes, the peer sees the phone disconnect. Opening the app starts it again and reconnects.
+15. Home without a transfer: Syncthing stops within 5 s (device clock, read just before Home, to the probe's stop time; the open `/rest/events` long-poll is cancelled, not waited out), its REST API closes, the peer sees the phone disconnect. Opening the app starts it again and reconnects.
 16. Discovery and relays set to Off: Syncthing restarts once, its options have global discovery, relays and STUN off, and the peer at its static address connects again.
 17. Offline mode in Settings: Syncthing stops within 5 s and stays stopped; Files says "Offline mode". After `am force-stop` and a cold start, the stored setting keeps Syncthing stopped.
 18. No crash in logcat.
@@ -125,7 +125,7 @@ Device setup sets each setting and reads it back: animations off, the screen awa
 - **Synchronise on conditions.** `wait_for` and `wait_until` ask an observer once a second until it holds, with a wall-clock timeout. `E2E_TIMEOUT_SCALE` multiplies every timeout. The wait primitive is the only place that sleeps.
 - **Observers answer true, false or unknown.** An observer (tagged `#@observer`) returns 0, 1, or 2 and more when it could not observe, for example when adb failed. A wait retries unknown like false, and `not` negates true and false and keeps unknown. Each predicate of a wait or `refute` is a tagged observer, also after `not`.
 - **Bound every call.** Each adb call has a wall-clock timeout (`ADB_TIMEOUT`, default 60 s) and each peer request one of 30 s; a call that times out reads as unknown, and a wait that times out reports its last observation.
-- **Read app events from the logcat stream.** One host-side `adb logcat` stream of the main, system and crash buffers runs for the whole device phase into `logcat-stream.txt`. `log_mark` writes a marker to the device log and waits until the stream has it; a check for an event after a stimulus reads the stream after the mark taken before the stimulus. `logcat -d` serves diagnostics only.
+- **Read app events from the logcat stream.** One host-side `adb logcat` stream of the main, system and crash buffers runs for the whole device phase into `logcat-stream.txt`. Engine starts and stops come from the state probe instead: logd's live readers can skip entries that it keeps in its buffer, as one run on API 36 skipped the startup line while `logcat -d` still had it. `log_mark` writes a marker to the device log and waits until the stream has it; a check for an event after a stimulus reads the stream after the mark taken before the stimulus. `logcat -d` serves diagnostics only.
 - **Reconnect means a new connection.** After a phone restart or a network drop, the trigger starts on a new whole second (`second_mark`) and the wait asks the peer for a connection it set up at or after that second (`peer_connected_since`, by `startedAt`, which Syncthing reports in whole seconds), because the peer keeps a stale connection until it notices the drop.
 - **Read adb and curl output whole** before `grep -q`, `grep -m1` or `head`, so an early exit cannot fail the pipeline with SIGPIPE.
 - **Confirm commands.** Taps wait for their target on screen; the shade, Home, Wi-Fi, night mode and toggles are confirmed by the state they change.
@@ -143,7 +143,7 @@ The snapshot:
 
 - `boot`, a nonce of the process, and `seq`, advanced by every event;
 - `session`: the inputs the engine last evaluated for its Syncthing session (`visible`, `offline`, `holds`), its `decisions`, and `startDecisions`, those that asked for a running session; each is reported before the engine acts on it;
-- `engine`: `running`, `starts`, `stops` of Syncthing;
+- `engine`: `running`, `starts`, `stops` of Syncthing, and `stoppedAt`, the device's wall clock in ms at the last stop;
 - `transfer`: `phase`, `kind`, `pause` and `failure` of the current transfer, and `checks`, how many times a running transfer checked its device connection (about once a second);
 - `job`: `starts` and `stops` (`stopReason`) of the UIDT job, its `ends` and the last `result`;
 - `downloads`: `published` and `removedAfterDeselect` counts, and the `last` published file with its `reused` and `fetched` blocks; each publication also goes to the log as `Download published: <name>`;

@@ -6,6 +6,7 @@ import app.avoska.engine.TransferPhase
 import app.avoska.engine.TransferRequest
 import app.avoska.engine.TransferResult
 import app.avoska.engine.TransferState
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -60,6 +61,21 @@ class EngineProbeTest {
         assertEquals(JsonPrimitive("RUNNING"), s.at("transfer", "phase"))
         assertEquals(JsonPrimitive("SYNC"), s.at("transfer", "kind"))
         assertEquals(JsonPrimitive(2), s.at("transfer", "checks"))
+    }
+
+    @Test
+    fun `each stop records the wall clock time of the last stop`() {
+        var wall = 1_000L
+        val probe = EngineProbe(boot = "b1", wallMillis = { wall })
+        assertEquals(JsonNull, probe.snapshot().getValue("engine").jsonObject.getValue("stoppedAt"))
+        probe.started()
+        probe.stopped()
+        assertEquals(JsonPrimitive(1_000L), probe.snapshot().at("engine", "stoppedAt"))
+        wall = 2_500L
+        probe.started()
+        assertEquals(JsonPrimitive(1_000L), probe.snapshot().at("engine", "stoppedAt"))
+        probe.stopped()
+        assertEquals(JsonPrimitive(2_500L), probe.snapshot().at("engine", "stoppedAt"))
     }
 
     @Test
