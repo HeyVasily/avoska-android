@@ -663,27 +663,33 @@ class TransfersTest {
 
     @Test
     fun offlineDeselectFinishesAfterAJoinedDownloadChangesPriorities() = runTest {
-        val first = FileRef("media", "a")
-        val second = FileRef("media", "b")
-        val f = fixture(first, second)
-        f.backend.allowCompletion = false
-        val sync = async { f.transfers.run(SYNC) }
-        runCurrent()
+        for (deselectAtMillis in listOf(0L, 1_000L)) {
+            val first = FileRef("media", "a")
+            val second = FileRef("media", "b")
+            val f = fixture(first, second)
+            f.backend.allowCompletion = false
+            val sync = async { f.transfers.run(SYNC) }
+            runCurrent()
 
-        f.backend.online = false
-        assertTrue(f.transfers.request(TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(second))))
-        runCurrent()
-        assertFalse(sync.isCompleted)
-        assertEquals(listOf("cancel"), f.backend.cleanup)
+            f.backend.online = false
+            assertTrue(f.transfers.request(TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(second))))
+            runCurrent()
+            assertFalse(sync.isCompleted)
+            assertEquals(listOf("cancel"), f.backend.cleanup)
 
-        f.backend.kept.clear()
-        f.transfers.wake()
-        runCurrent()
-        assertTrue(sync.isCompleted)
-        assertEquals(TransferResult.Finished(0), sync.await())
-        assertEquals(0, f.backend.holds)
-        assertEquals(listOf(SYNC), f.backend.finished)
-        assertEquals(listOf(listOf(first, second)), f.backend.starts)
+            val plans = f.backend.plans
+            // At one second the poll is due, but advanceTimeBy leaves its callback queued.
+            advanceTimeBy(deselectAtMillis)
+            f.backend.kept.clear()
+            f.transfers.wake()
+            runCurrent()
+            assertEquals("plan reads after a deselect at ${deselectAtMillis}ms", plans + 1, f.backend.plans)
+            assertTrue(sync.isCompleted)
+            assertEquals(TransferResult.Finished(0), sync.await())
+            assertEquals(0, f.backend.holds)
+            assertEquals(listOf(SYNC), f.backend.finished)
+            assertEquals(listOf(listOf(first, second)), f.backend.starts)
+        }
     }
 
     @Test
@@ -778,6 +784,33 @@ class TransfersTest {
         assertEquals(TransferResult.Finished(0), f.transfers.run(SYNC))
         assertEquals(listOf(SYNC), f.backend.finished)
         assertTrue(f.backend.kept.isEmpty())
+        assertEquals(0, f.backend.holds)
+    }
+
+    @Test
+    fun aDownloadCanBeScheduledWhileAClosedUpdateReleasesItsHold() = runTest {
+        val f = fixture(ONE, TWO)
+        f.backend.automatic += ONE
+        f.backend.kept -= TWO
+        val release = CompletableDeferred<Unit>()
+        f.backend.releaseGate = release
+        val update = async { f.transfers.run(UPDATE) }
+        runCurrent()
+
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO))
+        val id = try {
+            assertEquals(listOf(UPDATE), f.backend.finished)
+            assertEquals(1, f.backend.holds)
+            assertFalse(update.isCompleted)
+            f.transfers.submit(download)
+        } finally {
+            release.complete(Unit)
+        }
+        assertEquals(TransferResult.Finished(1), update.await())
+        assertEquals(listOf(download), f.host.scheduled)
+        assertTrue(id != null && f.transfers.state.value.has(id))
+        assertEquals(TransferResult.Finished(1), f.transfers.run(download))
+        assertEquals(listOf(ONE, TWO), f.backend.fetched)
         assertEquals(0, f.backend.holds)
     }
 

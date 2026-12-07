@@ -3,6 +3,7 @@ package app.avoska.engine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
@@ -10,6 +11,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -155,14 +157,13 @@ internal class Transfers(
         val pending = scheduled
         if (backend.gate(request) != null || (pending != null && pending.kind != SyncKind.UPDATE)) return null
         val active = running
-        if (active?.closed == true) return null
         var replaceSync = false
         if (active != null && active.request.kind != SyncKind.UPDATE) {
             if (active.request.kind != SyncKind.SYNC || request.kind != SyncKind.SINGLE_DOWNLOAD) return null
             replaceSync = active.instruction == NETWORK_PAUSE ||
                 (active.instruction == null && backend.gate(active.request) == TransferPause.NETWORK)
             if (!replaceSync) {
-                if (active.instruction != null) return null
+                if (active.instruction != null || active.closed) return null
                 request.refs.forEach(backend::select)
                 active.priorities = (request.refs + active.priorities).distinct()
                 active.wake.trySend(Unit)
@@ -590,8 +591,11 @@ internal class Transfers(
 
     private fun instruction(run: Run): TransferResult? = synchronized(lock) { run.instruction }
 
-    private suspend fun waitForChange(run: Run): Boolean =
-        withTimeoutOrNull(POLL_MILLIS) { run.wake.receive() } != null
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun waitForChange(run: Run): Boolean = select {
+        run.wake.onReceive { true }
+        onTimeout(POLL_MILLIS) { false }
+    }
 
     private suspend fun awaitDevice(run: Run): TransferResult? {
         while (true) {
