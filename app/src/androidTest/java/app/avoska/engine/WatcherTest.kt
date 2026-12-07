@@ -1,10 +1,12 @@
 package app.avoska.engine
 
+import android.system.Os
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.avoska.syncthing.bridge.Bridge
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -13,6 +15,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.io.IOException
 
 /**
  * Syncthing's filesystem watcher in the app process: inotify and epoll under the app's seccomp
@@ -29,6 +32,7 @@ class WatcherTest {
         root.deleteRecursively()
         val home = File(root, "home")
         val folder = File(root, "folder").apply { File(this, ".stfolder").mkdirs() }
+        File(folder, "initial.txt").writeText("initial scan fixture")
         // Another test's activity may still hold the app's Syncthing; it stops once none is visible.
         waitUntil("the app's Syncthing stops", 60_000) { !Bridge.running() }
         Bridge.start(home.absolutePath, NETWORK)
@@ -44,11 +48,17 @@ class WatcherTest {
                         "type" to JsonPrimitive("sendonly"),
                         "fsWatcherEnabled" to JsonPrimitive(true),
                         "fsWatcherDelayS" to JsonPrimitive(1),
-                        "rescanIntervalS" to JsonPrimitive(3600),
+                        "rescanIntervalS" to JsonPrimitive(0),
                     ),
                 ),
             )
-            waitUntil("folder scanned and idle", 60_000) { status(api)["state"]?.jsonPrimitive?.content == "idle" }
+            // Idle can precede both the initial scan and asynchronous watch registration.
+            waitUntil("initial scan indexes the fixture and the folder is idle", 60_000) {
+                val summary = status(api)
+                summary["localFiles"]?.jsonPrimitive?.intOrNull == 1 &&
+                    summary["state"]?.jsonPrimitive?.content == "idle"
+            }
+            waitForWatch(folder)
             assertEquals("watch error", "", status(api)["watchError"]?.jsonPrimitive?.content.orEmpty())
 
             val changes = mutableListOf<Change>()
@@ -90,6 +100,25 @@ class WatcherTest {
     }
 
     private fun status(api: RestApi) = api.get("rest", "db", "status", query = mapOf("folder" to FOLDER)).jsonObject
+
+    private fun waitForWatch(folder: File) {
+        val stat = Os.stat(folder.absolutePath)
+        // fdinfo prints the kernel dev_t (20 minor bits), while stat uses Linux's user-space encoding.
+        val major = ((stat.st_dev ushr 8) and 0xfff) or ((stat.st_dev ushr 32) and 0xfffff000)
+        val minor = (stat.st_dev and 0xff) or ((stat.st_dev ushr 12) and 0xfff00)
+        val device = (major shl 20) or minor
+        val watch = " ino:${stat.st_ino.toULong().toString(16)} sdev:${device.toString(16)} "
+        waitUntil("inotify watch is registered for ${folder.name}", 60_000) {
+            checkNotNull(File("/proc/self/fdinfo").listFiles()).any { fd ->
+                try {
+                    fd.useLines { lines -> lines.any { it.startsWith("inotify wd:") && watch in it } }
+                } catch (_: IOException) {
+                    // A descriptor can close between listing and reading fdinfo.
+                    false
+                }
+            }
+        }
+    }
 
     private companion object {
         const val FOLDER = "watcher-test"
