@@ -172,6 +172,7 @@ jobs:
         timeout-minutes: ${{ github.event_name == 'schedule' && 30 || 150 }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
+          ANDROID_ADB_LOG_PATH: ${{ runner.temp }}/emulator-1/adb-server.log
           E2E_CONNECTED: '1'
           EXPECT_PAGE_SIZE: ${{ matrix.page-size }}
           SEED: ${{ matrix.seed }}
@@ -199,6 +200,7 @@ jobs:
         timeout-minutes: ${{ github.event_name == 'schedule' && 30 || 150 }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
+          ANDROID_ADB_LOG_PATH: ${{ runner.temp }}/emulator-2/adb-server.log
           E2E_CONNECTED: '1'
           EXPECT_PAGE_SIZE: ${{ matrix.page-size }}
           SEED: ${{ matrix.seed }}
@@ -248,10 +250,10 @@ jobs:
               echo '```'
             fi
           } >>"$GITHUB_STEP_SUMMARY"
-      - name: Record low-memory kills from boot through the test
+      - name: Collect emulator diagnostics
         if: always()
         continue-on-error: true
-        run: python3 -I dev/emulator-memory.py --record-kills "$RUNNER_TEMP" .build/emulator-memory
+        run: python3 -I dev/emulator-memory.py --collect-attempt-logs "$RUNNER_TEMP" .build/emulator-memory
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

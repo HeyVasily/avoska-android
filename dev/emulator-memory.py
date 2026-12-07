@@ -3,6 +3,7 @@
 
 from contextlib import ExitStack, contextmanager
 import re
+from shutil import copyfile
 import subprocess
 import sys
 import time
@@ -127,21 +128,30 @@ def run(capture, out, command):
     return status if status >= 0 else 128 - status
 
 
-def record_kills(attempt_root, output_root):
+def collect_attempt_logs(attempt_root, output_root):
     for number in (1, 2):
-        capture = attempt_root / f"emulator-{number}" / "boot-logcat.txt"
+        attempt = attempt_root / f"emulator-{number}"
+        out = output_root / f"attempt-{number}"
+        for name in ("adb-server.log", "emulator.log"):
+            source = attempt / name
+            with best_effort(f"copy {name} from attempt {number}"):
+                # The workflows pre-create the emulator log even if the attempt is skipped.
+                if source.is_file() and source.stat().st_size:
+                    out.mkdir(parents=True, exist_ok=True)
+                    copyfile(source, out / name)
+
+        capture = attempt / "boot-logcat.txt"
         with best_effort(f"extract kills from attempt {number}"):
             if not capture.is_file():
                 continue
-            out = output_root / f"attempt-{number}"
             out.mkdir(parents=True, exist_ok=True)
             with capture.open(errors="replace") as events, (out / "lmkd-kills.txt").open("w") as log:
                 log.writelines(line for line in events if KILL.search(line))
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "--record-kills":
-        record_kills(Path(sys.argv[2]), Path(sys.argv[3]))
+    if sys.argv[1] == "--collect-attempt-logs":
+        collect_attempt_logs(Path(sys.argv[2]), Path(sys.argv[3]))
     else:
         capture_path, output_path, *workload_command = sys.argv[1:]
         sys.exit(run(Path(capture_path), Path(output_path), workload_command))

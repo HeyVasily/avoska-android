@@ -139,14 +139,16 @@ class EmulatorMemoryTest(unittest.TestCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(int(self.sampler.read_text()), 0)
 
-    def test_kill_extraction_warns_and_continues_to_next_attempt(self):
+    def test_host_logs_survive_a_kill_extraction_error(self):
         for number in (1, 2):
             capture = self.root / f"emulator-{number}" / "boot-logcat.txt"
             capture.parent.mkdir()
             capture.write_text("00:00 I lowmemorykiller: Kill 'test'\n00:00 I system: unrelated\n")
+            for name in ("adb-server.log", "emulator.log"):
+                (capture.parent / name).write_text(f"{name} for attempt {number}\n")
         (self.out / "attempt-1" / "lmkd-kills.txt").mkdir(parents=True)
         result = subprocess.run(
-            [sys.executable, "-I", SCRIPT, "--record-kills", self.root, self.out],
+            [sys.executable, "-I", SCRIPT, "--collect-attempt-logs", self.root, self.out],
             capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -155,6 +157,12 @@ class EmulatorMemoryTest(unittest.TestCase):
             (self.out / "attempt-2" / "lmkd-kills.txt").read_text(),
             "00:00 I lowmemorykiller: Kill 'test'\n",
         )
+        for number in (1, 2):
+            for name in ("adb-server.log", "emulator.log"):
+                self.assertEqual(
+                    (self.out / f"attempt-{number}" / name).read_text(),
+                    f"{name} for attempt {number}\n",
+                )
 
 
 if __name__ == "__main__":
