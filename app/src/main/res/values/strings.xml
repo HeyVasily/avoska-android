@@ -128,12 +128,19 @@
     <string name="scan_demo">Demo: the camera is not used, an example ID was filled in</string>
     <string name="connect_a_folder">Connect a folder</string>
     <string name="waiting_for_device">Waiting for the device</string>
-    <string name="waiting_hint">In Syncthing on the computer, confirm this phone as a new device. Both devices must be online and must have added each other.</string>
+    <string name="confirm_on_computer">Confirm on your computer</string>
+    <!-- Match the device prompt and Add Device button in Syncthing: https://github.com/syncthing/syncthing/tree/d6d0181f7d46/gui/default/assets/lang -->
+    <string name="pairing_confirm_step">1. In Syncthing, find the box “Device \"%1$s\" (%2$s) wants to connect” and click Add Device.</string>
+    <!-- Use Syncthing’s translation of Sharing from the same language files. -->
+    <string name="pairing_share_step">2. Open the Sharing tab and tick the folder.</string>
+    <!-- Use Syncthing’s translation of Save from the same language files. -->
+    <string name="pairing_save_step">3. Click Save.</string>
+    <string name="pairing_keep_open">Keep this screen open. Connecting can take half a minute.</string>
     <string name="folder_offer">%1$s wants to share this folder</string>
     <string name="folder_offer_hint">Nothing is downloaded until you select files and press Sync.</string>
     <string name="ignore">Ignore</string>
     <string name="accept">Accept</string>
-    <string name="no_offer_hint">No offer yet? In Syncthing on the computer, confirm this phone as a new device and share a folder with it. Both devices must be online.</string>
+    <string name="no_offer_hint">No offer yet? Check that both devices are online and that you shared the folder with this phone.</string>
     <string name="add_another_device">Add another device</string>
     <string name="done">Done</string>
     <string name="device_connected_hint">The device is connected. Folders it shares are offered on the Files screen.</string>

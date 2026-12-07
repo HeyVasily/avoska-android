@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import app.avoska.engine.DemoData
 import app.avoska.engine.Device
 import app.avoska.engine.DeviceIds
+import app.avoska.engine.EngineStatus
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.SyncEngine
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,18 +50,25 @@ class AddDeviceViewModel(private val engine: SyncEngine) : ViewModel() {
     }
 }
 
-data class ConnectFolderUiState(val device: Device?, val offers: List<FolderOffer>)
+data class ConnectFolderUiState(
+    val device: Device?,
+    val offers: List<FolderOffer>,
+    val phoneName: String,
+    val phoneShortId: String,
+)
 
 /** Flow 1, steps 2 and 3: wait for the device [deviceId], then accept a folder it offers. */
 class ConnectFolderViewModel(private val engine: SyncEngine, private val deviceId: String) : ViewModel() {
     val uiState: StateFlow<ConnectFolderUiState> = engine.status
-        .map { status ->
-            ConnectFolderUiState(
-                device = status.devices.firstOrNull { it.id == deviceId },
-                offers = status.pendingOffers.filter { it.deviceId == deviceId },
-            )
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), ConnectFolderUiState(null, emptyList()))
+        .map(::stateFor)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), stateFor(engine.status.value))
+
+    private fun stateFor(status: EngineStatus) = ConnectFolderUiState(
+        device = status.devices.firstOrNull { it.id == deviceId },
+        offers = status.pendingOffers.filter { it.deviceId == deviceId },
+        phoneName = status.thisDeviceName,
+        phoneShortId = status.thisDeviceId.substringBefore('-'),
+    )
 
     fun accept(offer: FolderOffer) = engine.acceptFolder(offer)
     fun ignore(offer: FolderOffer) = engine.ignoreFolder(offer)

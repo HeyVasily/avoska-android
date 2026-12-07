@@ -1,5 +1,6 @@
 package app.avoska.ui.pairing
 
+import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,9 +22,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -32,6 +38,7 @@ import app.avoska.R
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AppTopBar
 import app.avoska.ui.theme.LocalStatusColors
+import kotlinx.coroutines.delay
 
 /**
  * Flow 1, steps 2 and 3. On first launch it waits for the device and then shows its folder offers;
@@ -50,10 +57,11 @@ fun ConnectFolderScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val device = state.device
     val connected = device?.connected == true
+    KeepScreenOnWhileWaiting(if (firstLaunch) state.offers.isEmpty() else !connected)
     Scaffold(
         topBar = {
             AppTopBar(
-                stringResource(if (firstLaunch) R.string.connect_a_folder else R.string.add_a_device),
+                stringResource(R.string.confirm_on_computer),
                 onBack = onBack,
             )
         },
@@ -69,7 +77,12 @@ fun ConnectFolderScreen(
                     )
                 }
                 when {
-                    !connected -> Hint(stringResource(R.string.waiting_hint))
+                    state.offers.isEmpty() && (firstLaunch || !connected) -> {
+                        if (state.phoneShortId.isNotEmpty()) {
+                            PairingInstructions(state.phoneName, state.phoneShortId)
+                        }
+                        if (firstLaunch) Hint(stringResource(R.string.no_offer_hint))
+                    }
                     firstLaunch -> {
                         state.offers.forEach { offer ->
                             OfferCard(
@@ -91,7 +104,6 @@ fun ConnectFolderScreen(
                                 onIgnore = { viewModel.ignore(offer) },
                             )
                         }
-                        Hint(stringResource(R.string.no_offer_hint))
                     }
                     else -> Hint(stringResource(R.string.device_connected_hint))
                 }
@@ -110,6 +122,35 @@ fun ConnectFolderScreen(
             }
         }
     }
+}
+
+@Composable
+private fun KeepScreenOnWhileWaiting(waiting: Boolean) {
+    val view = LocalView.current
+    var started by rememberSaveable { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(view, waiting) {
+        if (!waiting) return@LaunchedEffect
+        val now = SystemClock.elapsedRealtime()
+        if (now < started) started = now
+        val remaining = 600_000L - (now - started)
+        if (remaining <= 0) return@LaunchedEffect
+        view.keepScreenOn = true
+        try {
+            delay(remaining)
+        } finally {
+            view.keepScreenOn = false
+        }
+    }
+}
+
+@Composable
+private fun PairingInstructions(phoneName: String, shortId: String) {
+    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(stringResource(R.string.pairing_confirm_step, phoneName, shortId))
+        Text(stringResource(R.string.pairing_share_step))
+        Text(stringResource(R.string.pairing_save_step))
+    }
+    Hint(stringResource(R.string.pairing_keep_open))
 }
 
 @Composable

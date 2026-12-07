@@ -16,7 +16,13 @@ import java.io.File
  * pairing) before Syncthing has started, and in offline mode. The file list itself is not cached
  * yet: that is a follow-up.
  */
-data class CachedStatus(val thisDeviceId: String, val devices: List<Device>, val folders: List<SharedFolder>)
+data class CachedStatus(
+    val thisDeviceId: String,
+    val devices: List<Device>,
+    val folders: List<SharedFolder>,
+    val thisDeviceName: String = "",
+    val awaitedDeviceId: String? = null,
+)
 
 class StatusCache(private val file: File) {
     fun load(): CachedStatus? = runCatching {
@@ -34,6 +40,8 @@ class StatusCache(private val file: File) {
 
 internal fun encodeStatus(s: CachedStatus): String = buildJsonObject {
     put("thisDeviceId", s.thisDeviceId)
+    put("thisDeviceName", s.thisDeviceName)
+    put("awaitedDeviceId", s.awaitedDeviceId)
     put("devices", JsonArray(s.devices.map { d -> buildJsonObject { put("id", d.id); put("name", d.name) } }))
     put(
         "folders",
@@ -46,6 +54,8 @@ internal fun decodeStatus(text: String): CachedStatus {
     fun JsonObject.s(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull
     return CachedStatus(
         thisDeviceId = root.s("thisDeviceId").orEmpty(),
+        thisDeviceName = root.s("thisDeviceName").orEmpty(),
+        awaitedDeviceId = root.s("awaitedDeviceId"),
         devices = (root["devices"] as? JsonArray).orEmpty().map {
             val o = it.jsonObject
             Device(o.s("id").orEmpty(), o.s("name"), connected = false)

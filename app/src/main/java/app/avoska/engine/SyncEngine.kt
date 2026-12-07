@@ -208,6 +208,8 @@ data class EngineStatus(
     val removalFailed: Boolean = false,
     /** Saved network servers wait for the running transfer to end before Syncthing restarts with them. */
     val networkPending: Boolean = false,
+    val thisDeviceName: String = "",
+    val awaitedDeviceId: String? = null,
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
 }

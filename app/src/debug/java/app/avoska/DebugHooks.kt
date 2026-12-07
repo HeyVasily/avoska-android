@@ -13,6 +13,7 @@ import app.avoska.engine.PasswordCheck
 import app.avoska.engine.ServerList
 import app.avoska.probe.EngineProbe
 import app.avoska.ui.Screen
+import app.avoska.ui.startStack
 import app.avoska.ui.files.FilesTab
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.settings.NetworkServersViewModel
@@ -99,7 +100,7 @@ object DebugHooks {
             "pairing-waiting", "folder-offer" -> {
                 engine.addDevice(DemoData.SCANNED_DEVICE_ID)
                 if (name == "folder-offer") engine.connectPendingDevices()
-                listOf(Screen.AddDevice(firstLaunch = true), Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID, firstLaunch = true))
+                startStack(engine.status.value.copy(folders = emptyList()))
             }
             else -> files
         }

@@ -32,6 +32,7 @@ data class DemoFile(
 data class DemoRun(val kind: SyncKind, val queue: List<FileRef>, val paused: Boolean, val id: Long)
 
 data class DemoState(
+    val awaitedDeviceId: String? = null,
     val thisDeviceId: String,
     val files: Map<FileRef, DemoFile>,
     val devices: List<Device>,
@@ -204,9 +205,12 @@ class DemoSyncEngine(
     override fun addDevice(deviceId: String, untrusted: Boolean) {
         mutate { s ->
             if (s.devices.any { it.id == deviceId }) {
-                s
+                s.copy(awaitedDeviceId = deviceId)
             } else {
-                s.copy(devices = s.devices + Device(deviceId, null, connected = false, untrusted = untrusted))
+                s.copy(
+                    awaitedDeviceId = deviceId,
+                    devices = s.devices + Device(deviceId, null, connected = false, untrusted = untrusted),
+                )
             }
         }
         scheduleConnect(PAIRING_DELAY_MILLIS)
@@ -340,6 +344,8 @@ private fun DemoState.toStatus(): EngineStatus {
     val connected = if (offline) 0 else devices.count { it.connected }
     return EngineStatus(
         thisDeviceId = thisDeviceId,
+        thisDeviceName = "Pixel 8",
+        awaitedDeviceId = awaitedDeviceId,
         connection = when {
             offline -> Connection.Disabled
             connecting -> Connection.Connecting

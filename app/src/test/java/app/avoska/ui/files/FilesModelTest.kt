@@ -104,7 +104,12 @@ class FilesModelTest {
     fun firstLaunchStartsAtPairingWhenNoFolderIsShared() {
         val status = engine.status.value
         assertEquals(listOf(Screen.Files(DemoData.FOLDER_ID)), startStack(status))
-        assertEquals(listOf(Screen.AddDevice(firstLaunch = true)), startStack(status.copy(folders = emptyList())))
+        assertEquals(listOf(Screen.AddDevice(firstLaunch = true)), startStack(status.copy(folders = emptyList(), devices = emptyList())))
+        val awaited = status.devices.last().id
+        val pairing = status.copy(folders = emptyList(), awaitedDeviceId = awaited)
+        val waiting = Screen.ConnectFolder(awaited, firstLaunch = true)
+        assertEquals(listOf(Screen.AddDevice(firstLaunch = true), waiting), startStack(pairing))
+        assertEquals(waiting, Screen.fromRoute(waiting.route))
         assertFalse(startStack(status).isEmpty())
     }
 

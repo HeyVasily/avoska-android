@@ -22,7 +22,7 @@ A user pairs the phone with a computer in two taps on the phone and one pass on 
 Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` version for tests and screenshot scenes. Syncthing behaviour that a step relies on gets a host test (`bash dev/test-engine.sh`).
 
 ### Batch 1, first-run pairing
-- [ ] **Wait screen.** Title "Confirm on your computer", then numbered steps in Syncthing's own labels, with this phone's name and short ID as the computer shows them: the box `Device "<name>" (<short ID>) wants to connect`, click Add Device; open the Sharing tab and tick the folder; click Save. A line says to keep the screen open and that connecting can take half a minute. The screen stays on while it waits, for up to 10 minutes. The awaited device is remembered, so a start with a device and an empty folder list opens this screen. "No offer yet?" shows only while the offer list is empty. Translator comments point to Syncthing's translations of the labels. Check: tests of the start stack and the view model; the `pairing-waiting` scene.
+- [x] **Wait screen.** Title "Confirm on your computer", then numbered steps in Syncthing's own labels, with this phone's name and short ID as the computer shows them: the box `Device "<name>" (<short ID>) wants to connect`, click Add Device; open the Sharing tab and tick the folder; click Save. A line says to keep the screen open and that connecting can take half a minute. The screen stays on while it waits, for up to 10 minutes. The awaited device is remembered, so a start with a device and an empty folder list opens this screen. "No offer yet?" shows only while the offer list is empty. Translator comments point to Syncthing's translations of the labels. Check: tests of the start stack and the view model; the `pairing-waiting` scene.
 - [ ] **Device name.** When Syncthing starts with its own device name empty or equal to the hostname default, the app sets it to Android's device name (`Settings.Global.DEVICE_NAME`), or to the model. Check: a unit test of the choice; a host test that a peer's pending device shows the name.
 - [ ] **First Files states.** With nothing selected and nothing on the device, the bar reads "Turn on what you want on this phone, then press Sync". A folder with an empty list shows a spinner and "Getting the file list from <device>…" until its first `RemoteIndexUpdated` event, which the app remembers per folder. An empty folder sends an empty index and so raises that event at no time: after about 30 seconds of connection the text becomes "This folder is empty". Check: view model tests.
 - [ ] **Folder list.** With several folders the app opens on the list from flow 3, and the back arrow at a folder root leads to it. With one folder the app opens straight into it and the root shows the title alone. A folder accepted from a banner opens. Check: tests of the start stack and the back stack; a `folders` scene.
@@ -76,6 +76,9 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
   same inputs. Virtual-time view-model tests cover unrelated peers, index receipt and timeout.
 
 ## Done
+- The wait screen restores the configured computer, shows its instructions and bounds screen-on
+  time. Start-stack, view-model and Compose checks cover the flow. The pairing-waiting scene uses
+  the start stack. Its PNGs await ImageMagick (`convert` is missing in the yard).
 - Decided for this task: a single plain offer during first-run pairing is accepted automatically; a tap on a file asks first on a metered network; a Sync paused by the network resumes by itself; Introducer is offered with a prompt that explains it; Untrusted device sits under Advanced; folder rows show the full size; "Sync finished" stays while the app is in the background; the first screen says "Needs Syncthing on your computer".
 - `docs/design/flows.md` already specifies the scanner (flow 1), the folder list (flow 3) and removing devices and folders (flow 9). In the app, Scan fills in a demo ID, the start screen is the first folder, and removal exists only in the design.
 - Discovery and relays already collapses its addresses below Save, confirms with "Saved" and asks before discarding changes.
@@ -85,4 +88,4 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
 - Parameters: the wait screen stays on for up to 10 minutes; automatic accept waits until the offers are unchanged for 1 second; a folder whose list is still empty 30 seconds after connecting shows as empty; Cancel on a tapped download clears the file's selection; a request to connect has Ignore; the Introducer offer is a banner on Files.
 
 ## Next
-Implement the wait screen and its tests, then the device name and first Files states.
+Implement the device name and its tests, then the first Files states.

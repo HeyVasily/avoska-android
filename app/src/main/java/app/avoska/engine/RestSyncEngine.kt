@@ -67,6 +67,7 @@ internal class RestSyncEngine(
         val failure: String? = null,
         val deviceId: String,
         val config: ConfigSnapshot? = null,
+        val awaitedDeviceId: String? = null,
         val connected: Set<String> = emptySet(),
         val offers: List<FolderOffer> = emptyList(),
         /** Folder password results of this session. */
@@ -89,7 +90,10 @@ internal class RestSyncEngine(
     private var lastCached = cached
     private val visible = MutableStateFlow(false)
     private val offline = MutableStateFlow(false)
-    private val live = MutableStateFlow(Live(deviceId = cached?.thisDeviceId.orEmpty()))
+    private val live = MutableStateFlow(Live(
+        deviceId = cached?.thisDeviceId.orEmpty(),
+        awaitedDeviceId = cached?.awaitedDeviceId,
+    ))
     private val folders = MutableStateFlow<Map<String, FolderData>>(emptyMap())
     private val holds = MutableStateFlow(0)
     private val ready = MutableStateFlow(false)
@@ -287,6 +291,9 @@ internal class RestSyncEngine(
         val device = newDeviceConfig(api.get("rest", "config", "defaults", "device"), deviceId)
         // A new device shares no folder yet, so it can be untrusted from the first write.
         api.put("rest", "config", "devices", deviceId, body = if (untrusted) JsonObject(device + untrustedDevicePatch()) else device)
+        val config = parseConfig(api.get("rest", "config"))
+        live.update { it.copy(config = config, awaitedDeviceId = deviceId) }
+        saveCache()
     }
 
     /**
@@ -502,13 +509,15 @@ internal class RestSyncEngine(
     /** Reads devices, connections and offers, then the file lists of [changed] folders (null: all). */
     private suspend fun refresh(rest: RestApi, changed: Set<String>?) = withContext(Dispatchers.IO) {
         try {
-            val config = parseConfig(rest.get("rest", "config"))
-            val connected = parseConnectedDevices(rest.get("rest", "system", "connections"))
-            val offers = parsePendingFolders(rest.get("rest", "cluster", "pending", "folders"))
-            live.update { it.copy(config = config, connected = connected, offers = offers) }
-            saveCache()
-            // Re-read under the lock: a command may have changed the folders since the read above.
-            configLock.withLock { resumeInterruptedAccepts(rest, parseConfig(rest.get("rest", "config"))) }
+            val config = configLock.withLock {
+                val config = parseConfig(rest.get("rest", "config"))
+                val connected = parseConnectedDevices(rest.get("rest", "system", "connections"))
+                val offers = parsePendingFolders(rest.get("rest", "cluster", "pending", "folders"))
+                live.update { it.copy(config = config, connected = connected, offers = offers) }
+                saveCache()
+                resumeInterruptedAccepts(rest, config)
+                config
+            }
             val known = config.folders.associateBy { it.id }
             catalogueLock.withLock {
                 val updates = known.values.filter { changed == null || it.id in changed || it.id !in folders.value }
@@ -698,12 +707,21 @@ internal class RestSyncEngine(
 
     private fun saveCache() {
         val l = live.value
-        val next = CachedStatus(l.deviceId, buildDevices(l).map { it.copy(connected = false) }, buildFolders(l))
+        val next = CachedStatus(
+            l.deviceId,
+            buildDevices(l).map { it.copy(connected = false) },
+            buildFolders(l),
+            ownName(l),
+            l.awaitedDeviceId,
+        )
         if (next != lastCached) {
             runCatching { cache.save(next) }.onFailure { Log.w(TAG, "status cache", it) }
             lastCached = next
         }
     }
+
+    private fun ownName(l: Live): String =
+        l.config?.devices?.firstOrNull { it.id == l.deviceId }?.name ?: cached?.thisDeviceName.orEmpty()
 
     private fun buildDevices(l: Live): List<Device> = l.config?.let { config ->
         val withPassword = config.folders.flatMap { it.passwordDevices }.toSet()
@@ -738,6 +756,8 @@ internal class RestSyncEngine(
         val pending = plannedFiles(TransferRequest(SyncKind.SYNC), data)
         return EngineStatus(
             thisDeviceId = l.deviceId,
+            thisDeviceName = ownName(l),
+            awaitedDeviceId = l.awaitedDeviceId,
             connection = when {
                 offline -> Connection.Disabled
                 l.failure != null -> Connection.Failed(l.failure)
