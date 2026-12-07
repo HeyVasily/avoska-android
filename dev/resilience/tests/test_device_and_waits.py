@@ -403,12 +403,20 @@ class WaitsTest(unittest.TestCase):
         self.assertEqual(2, probe.call_count)
         self.assertIn("/await?", probe.call_args.args[0])
 
-    def test_kill_retries_a_lost_start_inside_one_visibility_wait(self):
+    def kill_with_probe(self, state, shell):
         runner = run.Run.__new__(run.Run)
         runner.w = self.w
         runner.app_pid = mock.Mock(return_value="1879")
         runner.probe = device.Probe()
         runner.probe.last = {"boot": "killed", "seq": 10}
+        with (mock.patch.object(run, "time", mock.Mock(**{"time.side_effect": [10, 11]})),
+              mock.patch.object(run, "shell", side_effect=shell),
+              mock.patch.object(device, "pid", return_value=""),
+              mock.patch.object(device, "probe_snapshot", side_effect=state),
+              mock.patch.object(waits.time, "sleep")):
+            return runner.kill()
+
+    def test_kill_retries_a_lost_start_inside_one_visibility_wait(self):
         starts = []
 
         def shell(command):
@@ -419,18 +427,31 @@ class WaitsTest(unittest.TestCase):
         def state(_):
             return {"boot": "restarted", "seq": len(starts), "session": {"visible": len(starts) == 2}}
 
-        with (mock.patch.object(run, "time", mock.Mock(**{"time.side_effect": [10, 11]})),
-              mock.patch.object(run, "shell", side_effect=shell),
-              mock.patch.object(device, "pid", return_value=""),
-              mock.patch.object(device, "probe_snapshot", side_effect=state),
-              mock.patch.object(waits.time, "sleep")):
-            self.assertEqual({"pid": "1879"}, runner.kill())
+        self.assertEqual({"pid": "1879"}, self.kill_with_probe(state, shell))
         self.assertEqual(["am start -W -n app.avoska/.MainActivity"] * 2, starts)
         with open(self.w.log_path, encoding="utf-8") as f:
             records = [json.loads(line) for line in f]
         self.assertEqual(3, len(records))
         self.assertTrue(all(record["result"] == "ok" for record in records))
         self.assertEqual(3, records[-1]["polls"])
+
+    def test_kill_rejects_a_second_replacement_even_when_it_is_visible(self):
+        state = iter([
+            {"boot": "first-replacement", "seq": 1, "session": {"visible": False}},
+            {"boot": "second-replacement", "seq": 2, "session": {"visible": True}},
+        ])
+        shell = mock.Mock(return_value="")
+        with self.assertRaises(run.Failure) as error:
+            self.kill_with_probe(lambda _: next(state), shell)
+        self.assertEqual("STUCK", error.exception.kind)
+        for boot in ("killed", "first-replacement", "second-replacement"):
+            self.assertIn(repr(boot), str(error.exception))
+        self.assertEqual([mock.call("run-as app.avoska kill -9 1879"),
+                          mock.call("am start -W -n app.avoska/.MainActivity")], shell.call_args_list)
+        with open(self.w.log_path, encoding="utf-8") as f:
+            records = [json.loads(line) for line in f]
+        self.assertEqual(["ok", "ok", "error"], [record["result"] for record in records])
+        self.assertEqual(2, records[-1]["polls"])
 
 
 if __name__ == "__main__":

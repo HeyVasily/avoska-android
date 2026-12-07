@@ -367,7 +367,20 @@ class Run:
             now = device.pid()
             return (None if now is None else not set(before.split()) & set(now.split())), f"pids {now!r}"
         self.wait(20, f"process {before} is gone", gone, "HARNESS")
-        visible = self.probe.holds(lambda d: d["boot"] != boot and d["session"]["visible"])
+        replacement_boot = None
+
+        def replacement_visible(snapshot):
+            nonlocal replacement_boot
+            current = snapshot["boot"]
+            if replacement_boot is not None and current != replacement_boot:
+                raise Failure("STUCK", None, f"replacement boot {replacement_boot!r} changed to {current!r} "
+                              f"before visibility after killing boot {boot!r}")
+            if current == boot:
+                return False
+            replacement_boot = current
+            return snapshot["session"]["visible"]
+
+        visible = self.probe.holds(replacement_visible)
 
         def relaunch():
             answer, detail = visible()
