@@ -7,7 +7,7 @@ import app.avoska.AppSettings
 import app.avoska.Preferences
 import app.avoska.SyncNetwork
 import app.avoska.engine.Connection
-import app.avoska.engine.Entry
+import app.avoska.engine.FileList
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.EntryState
 import app.avoska.engine.FileRef
@@ -21,7 +21,6 @@ import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.TransferPause
 import app.avoska.open.MimeTypes
 import app.avoska.open.OpenResult
-import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -35,7 +34,6 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onStart
-import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -96,10 +94,8 @@ data class FilesUiState(
     val connection: Connection,
     val tab: FilesTab = FilesTab.ALL,
     val sort: SortOrder = SortOrder.NAME,
-    /** Null until the first file list arrives, so "not loaded" never looks like "empty". */
-    val rows: List<FileRow>? = null,
+    val list: FilesList = FilesList.Getting(),
     val onDeviceBytes: Long? = null,
-    val firstIndex: FirstIndex = FirstIndex.Waiting(),
     val bar: SyncBar,
     val canDownload: Boolean,
     /** Flow 2: folders offered later by any device. */
@@ -117,13 +113,8 @@ data class FilesUiState(
     val open: OpenRequest? = null,
     /** Flow 8: no app can play this video; the dialog suggests VLC. */
     val noPlayer: NoPlayer? = null,
-)
-
-sealed interface FirstIndex {
-    data class Waiting(val deviceName: String? = null) : FirstIndex
-    data object Ready : FirstIndex
-    data object Offline : FirstIndex
-    data object Removed : FirstIndex
+) {
+    val rows: List<FileRow>? get() = (list as? FilesList.Rows)?.entries
 }
 
 /** A file to open and what the engine found for it: null when no copy is on the device. */
@@ -162,58 +153,34 @@ class FilesViewModel(
     @VisibleForTesting
     internal val openJob: Job? get() = pendingOpen
 
-    private val onDeviceHere = engine.onDevice(folderId).map { list ->
-        if (dir.isEmpty()) list else list.filter { it.ref.path.startsWith("$dir/") }
-    }
-
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val firstIndex = engine.status
-        .map { status -> (folderId in status.indexedFolders) to status.folderConnections[folderId] }
+    private val indexDeadline = engine.status
+        .map { it.folderConnections[folderId] }
         .distinctUntilChanged()
-        .flatMapLatest { (received, connectedSince) ->
+        .flatMapLatest { since ->
             flow {
-                val remaining = connectedSince?.let { 30.seconds - it.elapsedNow() }
-                if (!received && (remaining == null || remaining.isPositive())) {
-                    emit(false)
-                    if (remaining == null) return@flow
-                    delay(remaining)
+                emit(false)
+                if (since != null) {
+                    val remaining = firstIndexWait - since.elapsedNow()
+                    if (remaining.isPositive()) delay(remaining)
+                    emit(true)
                 }
-                emit(true)
             }
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, folderId in engine.status.value.indexedFolders)
-
-    private val initiallyPresent = engine.status.value.folders.any { it.id == folderId }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private val folderSeen = engine.status
-        .map { status -> status.folders.any { it.id == folderId } }
-        .runningFold(initiallyPresent) { seen, present -> seen || present }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, initiallyPresent)
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     val uiState: StateFlow<FilesUiState> =
         combine(
             engine.status,
             settings.preferences,
-            engine.entries(folderId, dir).map<List<Entry>, List<Entry>?> { it }.onStart { emit(null) },
-            onDeviceHere.onStart { emit(emptyList()) },
-            combine(local, firstIndex, folderSeen, ::Triple),
-        ) { status, prefs, entries, onDevice, (ui, indexReady, seen) ->
-            build(status, prefs, entries, onDevice, ui, indexReady, seen)
-        }
+            engine.fileList(folderId, dir).map<FileList, FileList?> { it }.onStart { emit(null) },
+            local,
+            indexDeadline,
+        ) { status, prefs, listing, ui, _ -> build(status, prefs, listing, ui) }
             .flowOn(Dispatchers.Default)
             .stateIn(
                 viewModelScope,
                 SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                FilesUiState(
-                    title = if (dir.isEmpty()) {
-                        engine.status.value.folders.firstOrNull { it.id == folderId }?.label.orEmpty()
-                    } else {
-                        dir.substringAfterLast('/')
-                    },
-                    connection = engine.status.value.connection,
-                    bar = syncBar(engine.status.value, settings.preferences.value),
-                    canDownload = engine.status.value.canDownload,
-                ),
+                build(engine.status.value, settings.preferences.value, null, local.value),
             )
 
     init {
@@ -265,7 +232,7 @@ class FilesViewModel(
                 // Ends when the file is on the device, or when the transfer that fetches it is gone
                 // (finished, stopped, failed, or replaced). A paused transfer still counts: resuming
                 // it opens the file.
-                val state = engine.entries(folderId, entry.ref.parent).map { list -> list.firstOrNull { it.ref == entry.ref }?.state }
+                val state = engine.fileList(folderId, entry.ref.parent).map { list -> list.entries.firstOrNull { it.ref == entry.ref }?.state }
                 val final = combine(state, engine.transferPresent(transfer), ::Pair).first { (s, present) ->
                     s == null || s == EntryState.OnDevice || !present
                 }.first
@@ -367,37 +334,31 @@ class FilesViewModel(
     private fun build(
         status: EngineStatus,
         prefs: Preferences,
-        entries: List<Entry>?,
-        onDevice: List<Entry>,
+        listing: FileList?,
         ui: LocalUi,
-        indexReady: Boolean,
-        folderSeen: Boolean,
     ): FilesUiState {
         val folder = status.folders.firstOrNull { it.id == folderId }
         val label = folder?.label ?: folderId
         val peers = status.devices.filter { it.id in folder?.deviceIds.orEmpty() }
         val source = peers.firstOrNull { it.connected } ?: peers.firstOrNull()
-        val firstIndex = when {
-            folder == null && folderSeen -> FirstIndex.Removed
-            status.connection == Connection.Disabled && folderId !in status.browsedFolders -> FirstIndex.Offline
-            indexReady || folderId in status.indexedFolders -> FirstIndex.Ready
-            else -> FirstIndex.Waiting(source?.let { it.name ?: it.id.substringBefore('-') })
+        val onDevice = listing?.onDevice?.let { files ->
+            if (dir.isEmpty()) files else files.filter { it.ref.path.startsWith("$dir/") }
         }
-        // Rows only for the visible tab; menus and dialogs open from it.
-        val shown = when {
-            firstIndex == FirstIndex.Removed -> emptyList()
-            ui.tab == FilesTab.ALL -> entries?.map { FileRow(it, location = null) }
-            else -> onDevice.map { FileRow(it, location = locationOf(it, label)) }
-        }
-        val byRef = shown.orEmpty().associateBy { it.entry.ref }
+        val rows = if (ui.tab == FilesTab.ALL) listing?.entries?.map { FileRow(it, location = null) }
+            else onDevice?.map { FileRow(it, location = locationOf(it, label)) }
+        val list = filesList(
+            ui.tab, status.listSource, folder != null, listing?.listing, rows?.let { sortRows(it, ui.sort) },
+            status.folderConnections[folderId]?.elapsedNow(), !status.hasSelectionOrCopies,
+            source?.let { it.name ?: it.id.substringBefore('-') },
+        )
+        val byRef = (list as? FilesList.Rows)?.entries.orEmpty().associateBy { it.entry.ref }
         return FilesUiState(
             title = if (dir.isEmpty()) label else dir.substringAfterLast('/'),
             connection = status.connection,
             tab = ui.tab,
             sort = ui.sort,
-            rows = shown?.let { sortRows(it, ui.sort) },
-            firstIndex = firstIndex,
-            onDeviceBytes = onDevice.sumOf { it.localBytes },
+            list = list,
+            onDeviceBytes = onDevice?.sumOf { it.localBytes },
             bar = syncBar(status, prefs),
             canDownload = status.canDownload,
             offers = status.pendingOffers.map { offer ->

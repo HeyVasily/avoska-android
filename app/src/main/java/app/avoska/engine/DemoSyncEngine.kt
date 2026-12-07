@@ -86,14 +86,18 @@ class DemoSyncEngine(
         if (initial.connecting) scheduleConnect(CONNECT_DELAY_MILLIS)
     }
 
-    override fun entries(folderId: String, dir: String): Flow<List<Entry>> =
-        state.map { it.entriesAt(folderId, dir) }.distinctUntilChanged().flowOn(Dispatchers.Default)
-
-    override fun onDevice(folderId: String): Flow<List<Entry>> =
+    override fun fileList(folderId: String, dir: String): Flow<FileList> =
         state.map { s ->
-            s.files.values
+            val entries = s.entriesAt(folderId, dir)
+            val listing = when {
+                s.folders.none { it.id == folderId } -> null
+                folderId in s.indexedFolders || s.files.keys.any { it.folderId == folderId } -> Listing.INDEXED
+                else -> Listing.UNCONFIRMED
+            }
+            val local = s.files.values
                 .filter { it.ref.folderId == folderId && it.local != LocalCopy.NONE }
                 .map { s.fileEntry(it) }
+            FileList(listing, entries, local)
         }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     override fun setKeep(ref: FileRef, keep: Boolean): Boolean {
@@ -207,19 +211,23 @@ class DemoSyncEngine(
     /** The demo has no Syncthing to start or stop. */
     override fun setAppVisible(visible: Boolean) = Unit
 
-    override fun addDevice(deviceId: String, untrusted: Boolean): Boolean {
-        mutate { s ->
-            if (s.devices.any { it.id == deviceId }) {
-                s.copy(awaitedDeviceId = deviceId)
-            } else {
+    override suspend fun addDevice(deviceId: String, untrusted: Boolean): AddDeviceResult {
+        val result = synchronized(lock) {
+            val current = state.value
+            if (current.offline) return@synchronized AddDeviceResult.Offline
+            val existing = current.devices.firstOrNull { it.id == deviceId }
+            checkNewDevice(deviceId, untrusted, current.thisDeviceId, existing?.untrusted)?.let { return@synchronized it }
+            mutate { s ->
                 s.copy(
                     awaitedDeviceId = deviceId,
-                    devices = s.devices + Device(deviceId, null, connected = false, untrusted = untrusted),
+                    devices = if (existing != null) s.devices
+                        else s.devices + Device(deviceId, null, connected = false, untrusted = untrusted),
                 )
             }
+            AddDeviceResult.Added
         }
-        scheduleConnect(PAIRING_DELAY_MILLIS)
-        return true
+        if (result == AddDeviceResult.Added) scheduleConnect(PAIRING_DELAY_MILLIS)
+        return result
     }
 
     override fun acceptFolder(offer: FolderOffer, password: String?) = mutate { s ->
@@ -379,8 +387,11 @@ private fun DemoState.toStatus(): EngineStatus {
         thisDeviceId = thisDeviceId,
         thisDeviceName = "Pixel 8",
         awaitedDeviceId = awaitedDeviceId,
-        indexedFolders = indexedFolders,
-        browsedFolders = folders.mapTo(mutableSetOf()) { it.id },
+        listSource = when {
+            offline -> ListSource.OFFLINE
+            connecting -> ListSource.STARTING
+            else -> ListSource.LIVE
+        },
         folderConnections = folderConnections,
         hasSelectionOrCopies = files.values.any { it.keep || it.local != LocalCopy.NONE },
         connection = when {

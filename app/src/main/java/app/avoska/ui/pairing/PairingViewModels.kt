@@ -2,6 +2,7 @@ package app.avoska.ui.pairing
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.avoska.engine.AddDeviceResult
 import app.avoska.engine.DemoData
 import app.avoska.engine.Device
 import app.avoska.engine.DeviceIds
@@ -20,7 +21,8 @@ data class AddDeviceUiState(
     val input: String = "",
     val invalid: Boolean = false,
     val scannedDemo: Boolean = false,
-    val saveFailed: Boolean = false,
+    val adding: Boolean = false,
+    val refusal: AddDeviceResult? = null,
     /** Flow 1: the device stores folders encrypted; their folder password is asked when they are accepted. */
     val untrusted: Boolean = false,
 )
@@ -30,27 +32,33 @@ class AddDeviceViewModel(private val engine: SyncEngine) : ViewModel() {
     private val state = MutableStateFlow(AddDeviceUiState())
     val uiState: StateFlow<AddDeviceUiState> = state.asStateFlow()
 
-    fun onInput(text: String) = state.update { it.copy(input = text, invalid = false, saveFailed = false) }
+    fun onInput(text: String) = state.update { it.copy(input = text, invalid = false, refusal = null) }
 
     /** There is no camera scanner yet: the demo fills in an example ID instead. */
-    fun scan() = state.update { it.copy(input = DemoData.SCANNED_DEVICE_ID, invalid = false, scannedDemo = true, saveFailed = false) }
+    fun scan() = state.update { it.copy(input = DemoData.SCANNED_DEVICE_ID, invalid = false, scannedDemo = true, refusal = null) }
 
-    fun setUntrusted(untrusted: Boolean) = state.update { it.copy(untrusted = untrusted) }
+    fun setUntrusted(untrusted: Boolean) = state.update { it.copy(untrusted = untrusted, refusal = null) }
 
     fun scanMessageShown() = state.update { it.copy(scannedDemo = false) }
 
-    /** Adds the device and returns its canonical ID, or null if the input is not a valid ID. */
-    fun add(): String? {
-        val id = DeviceIds.normalize(state.value.input)
+    /** Returns the canonical ID once the engine accepts this add. */
+    suspend fun add(): String? {
+        val submission = state.value
+        if (submission.adding) return null
+        val id = DeviceIds.normalize(submission.input)
         if (id == null) {
             state.update { it.copy(invalid = true) }
             return null
         }
-        if (!engine.addDevice(id, state.value.untrusted)) {
-            state.update { it.copy(saveFailed = true) }
+        state.update { it.copy(adding = true, refusal = null) }
+        try {
+            val result = engine.addDevice(id, submission.untrusted)
+            if (result == AddDeviceResult.Added) return id
+            state.update { it.copy(refusal = result) }
             return null
+        } finally {
+            state.update { it.copy(adding = false) }
         }
-        return id
     }
 }
 

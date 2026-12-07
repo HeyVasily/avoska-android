@@ -21,6 +21,7 @@ import app.avoska.ui.pairing.KeepScreenOnWhileWaiting
 import app.avoska.ui.theme.AvoskaTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -36,7 +37,7 @@ class ConnectFolderScreenTest {
     fun showsInstructionsWhileWaitingAndHidesTheHintWhenAnOfferArrives() {
         val engine = DemoSyncEngine(CoroutineScope(Dispatchers.Main), autoAdvance = false)
         val peer = DemoData.SCANNED_DEVICE_ID
-        engine.addDevice(peer)
+        runBlocking { engine.addDevice(peer) }
         openWaitScreen(engine, firstLaunch = true)
         val phone = engine.status.value
         val confirm = compose.activity.getString(
@@ -57,7 +58,7 @@ class ConnectFolderScreenTest {
     fun settingsShowsWaitingWhenAnOfferOutlastsTheConnection() {
         val engine = DemoSyncEngine(CoroutineScope(Dispatchers.Main), autoAdvance = false)
         val peer = DemoData.SCANNED_DEVICE_ID
-        engine.addDevice(peer)
+        runBlocking { engine.addDevice(peer) }
         engine.connectPendingDevices()
         openWaitScreen(engine, firstLaunch = false)
         compose.onNodeWithText(text(R.string.device_connected_hint)).assertIsDisplayed()

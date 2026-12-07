@@ -37,6 +37,20 @@ func TestFirstRemoteIndexEvent(t *testing.T) {
 	waitFor(t, waitTimeout, "empty folder is shared with the phone", func() bool {
 		return p.peer.completionOf(p.phone).RemoteState == "valid"
 	})
+	// Under receive-only and ignore "*", a local file cannot make the empty
+	// browse nonempty. Only files indexed by the peer can populate the list.
+	p.phone.writeFile("local-only.bin", randomData(2, 1000))
+	p.phone.scan()
+	var ignores struct{ Ignore []string }
+	p.phone.get("/rest/db/ignores?folder="+folderID, &ignores)
+	if len(ignores.Ignore) != 1 || ignores.Ignore[0] != "*" {
+		t.Fatalf("want ignore *, got %v", ignores.Ignore)
+	}
+	var configured struct{ Type string }
+	p.phone.get("/rest/config/folders/"+folderID, &configured)
+	if configured.Type != "receiveonly" {
+		t.Fatalf("want a receive-only folder, got %q", configured.Type)
+	}
 	var browse []map[string]any
 	p.phone.get("/rest/db/browse?folder="+folderID, &browse)
 	if len(browse) != 0 {
@@ -62,4 +76,8 @@ func TestFirstRemoteIndexEvent(t *testing.T) {
 		}
 		return false
 	})
+	p.phone.get("/rest/db/browse?folder="+folderID, &browse)
+	if len(browse) != 1 || browse[0]["name"] != "first.bin" {
+		t.Fatalf("browse should contain only the peer's indexed file, got %v", browse)
+	}
 }

@@ -14,11 +14,8 @@ import kotlin.time.TimeMark
 interface SyncEngine {
     val status: StateFlow<EngineStatus>
 
-    /** Files and subfolders directly in [dir] ("" is the folder root), with state, size and progress. */
-    fun entries(folderId: String, dir: String): Flow<List<Entry>>
-
-    /** Every file with a local copy in the folder, across subfolders. */
-    fun onDevice(folderId: String): Flow<List<Entry>>
+    /** The browse, direct entries in [dir], and local copies across this folder. */
+    fun fileList(folderId: String, dir: String): Flow<FileList>
 
     /**
      * Selects or deselects a file, or everything under a folder. Deselecting also removes everything
@@ -74,9 +71,9 @@ interface SyncEngine {
     /**
      * Flow 1: adds a device by a validated ID and waits for it to connect. An [untrusted] device
      * gets only encrypted data, and folders shared with it take a folder password.
-     * Returns false if the pairing intent could not be saved.
+     * Waits for the session to determine whether the device can be added.
      */
-    fun addDevice(deviceId: String, untrusted: Boolean = false): Boolean
+    suspend fun addDevice(deviceId: String, untrusted: Boolean = false): AddDeviceResult
 
     /** Accepts [offer]; [password] is the folder password, for an untrusted or encrypting device. */
     fun acceptFolder(offer: FolderOffer, password: String? = null)
@@ -212,12 +209,22 @@ data class EngineStatus(
     val networkPending: Boolean = false,
     val thisDeviceName: String = "",
     val awaitedDeviceId: String? = null,
-    val indexedFolders: Set<String> = emptySet(),
-    /** Folders with a locally available remote listing. Catalogue-only rows can exist without it. */
-    val browsedFolders: Set<String> = emptySet(),
+    val listSource: ListSource = ListSource.STARTING,
     /** Start of the current uninterrupted connection to at least one peer of each folder. */
     val folderConnections: Map<String, TimeMark> = emptyMap(),
     val hasSelectionOrCopies: Boolean = hasPendingFiles || onDeviceBytes > 0,
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
+}
+
+
+enum class ListSource { OFFLINE, FAILED, LIVE, STARTING }
+enum class Listing { INDEXED, UNCONFIRMED }
+
+data class FileList(val listing: Listing?, val entries: List<Entry>, val onDevice: List<Entry>)
+
+internal fun listingForBrowse(receipt: Boolean, tree: List<RemoteEntry>?): Listing? = when {
+    tree == null -> null
+    receipt || tree.isNotEmpty() -> Listing.INDEXED
+    else -> Listing.UNCONFIRMED
 }

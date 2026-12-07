@@ -29,6 +29,11 @@ From top to bottom:
 4. File rows: type icon, name, size and state, a "keep on device" switch, a menu button.
 5. Bottom bar: size waiting for download, free space, Sync button. During a sync it shows progress, Pause and Stop.
 
+An empty All files tab shows a spinner while Syncthing starts or while a connected computer's
+first index is due. Without a connected folder peer, it asks the user to connect that computer.
+Offline mode and an unavailable list each have their own message. A successful empty browse
+shows "This folder is empty" after an index arrives or 30 seconds with a connected folder peer.
+
 Row menu: Download now, Open, Remove from device, Details.
 
 Tapping a row opens the file, or downloads and then opens it if it is not on the device.
@@ -42,7 +47,9 @@ Screens without a mockup follow the Sync network screen:
 - Discovery and relays: an intro line, three radio rows (Public servers, Off, Your servers) with a hint each. Your servers shows three multi-line fields (Discovery servers, Relays, STUN servers) with "One per line, up to 8" or the problem under each. Save is a filled button, enabled when something changed; under it "Saved" after a successful save, until the next change, and a waiting change says so. With Public servers, a collapsed "Show addresses" row with a chevron follows Save; it expands Syncthing's public discovery, relay pool and STUN addresses, where long-press selects an address, web addresses open in the browser, and each address has a Copy button. Back, from the arrow or the system, with changes not saved asks "Discard changes?" with Discard and Keep editing.
 - Open source software: a Settings row under This phone with the subtitle “Components Avoska uses and their licenses” opens a scrollable list of components with their version and license. Each row opens the full license and notices, with a View source link for Syncthing. View source opens the link in a browser or displays a selectable URL.
 - Folder password: a line naming the device and folder, a hint, a password field with Show or Hide at its end, the check result under it in the status colours, and a filled Save, or Accept when it accepts an offer.
-- Add a device has an Untrusted device switch with a hint under the device ID field.
+- Add a device has an Untrusted device switch with a hint under the device ID field. Add shows
+  progress while Syncthing starts. The form explains Offline mode, a conflicting trust setting,
+  or the phone's own ID. An accepted folder opens in Files once configured.
 - Files shows a password problem as a banner like the offer banner, with a Fix action.
 - No player for a video: a dialog with Get VLC, and the address with Copy when no app opens it.
 

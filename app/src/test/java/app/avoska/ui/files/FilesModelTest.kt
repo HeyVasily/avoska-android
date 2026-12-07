@@ -24,7 +24,7 @@ class FilesModelTest {
     private val engine = DemoSyncEngine(CoroutineScope(Dispatchers.Unconfined), autoAdvance = false).apply {
         connectPendingDevices()
     }
-    private fun rootRows() = runBlocking { engine.entries(DemoData.FOLDER_ID, "").first() }.map { FileRow(it, null) }
+    private fun rootRows() = runBlocking { engine.fileList(DemoData.FOLDER_ID, "").first().entries }.map { FileRow(it, null) }
 
     @Test
     fun sortKeepsFoldersFirst() {
@@ -74,7 +74,7 @@ class FilesModelTest {
 
     @Test
     fun locationNamesTheFolderAndSubfolders() {
-        val episode = runBlocking { engine.onDevice(DemoData.FOLDER_ID).first() }.first { it.ref.path.startsWith("Series/") }
+        val episode = runBlocking { engine.fileList(DemoData.FOLDER_ID, "").first().onDevice }.first { it.ref.path.startsWith("Series/") }
         assertEquals("Movies / Series", locationOf(episode, "Movies"))
     }
 

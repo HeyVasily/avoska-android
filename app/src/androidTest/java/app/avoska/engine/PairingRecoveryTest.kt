@@ -7,8 +7,7 @@ import app.avoska.AppSettings
 import app.avoska.syncthing.bridge.Bridge
 import app.avoska.ui.Screen
 import app.avoska.ui.files.FilesViewModel
-import app.avoska.ui.files.FirstIndex
-import app.avoska.ui.pairing.AddDeviceViewModel
+import app.avoska.ui.files.FilesList
 import app.avoska.ui.startStack
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,30 +45,27 @@ class PairingRecoveryTest {
         val first = DemoData.HOME_PC_ID
         val second = DemoData.SCANNED_DEVICE_ID
         val phone = prepareSyncthing { configurePeer(it, first) }
-        cache.save(CachedStatus(phone, listOf(Device(first, "First", connected = false)), emptyList(), awaitedDeviceId = first))
+        cache.save(CachedStatus(phone, listOf(Device(first, "First", connected = false)), emptyList()))
+        val awaited = Pairing(File(temporary.root, "awaited-device.json"))
+        awaited.save(Awaited(first, null))
 
         // The user navigated after journalling the intent. Syncthing wrote the second peer, then
         // the app process was interrupted before its status snapshot could replace the old cache.
-        withEngine { engine ->
-            val add = AddDeviceViewModel(engine)
-            add.onInput(second)
-            add.setUntrusted(true)
-            assertEquals(second, add.add())
-        }
+        awaited.save(Awaited(second, true))
         prepareSyncthing { configurePeer(it, second, name = "Already saved", untrusted = true) }
-        assertEquals(first, cache.load()?.awaitedDeviceId)
+        assertEquals(listOf(first), cache.load()?.devices?.map { it.id })
 
         withEngine { restarted ->
             assertEquals(Screen.ConnectFolder(second, firstLaunch = true), startStack(restarted.status.value).last())
             restarted.setAppVisible(true)
             waitUntil("restored pairing is reconciled with the Syncthing configuration", 60_000) {
                 val status = restarted.status.value
-                status.devices.any { it.id == second } && cache.loadPairing() == null
+                status.devices.any { it.id == second } && Pairing(File(temporary.root, "awaited-device.json")).record == Awaited(second, null)
             }
             val device = restarted.status.value.devices.single { it.id == second }
             assertEquals("Already saved", device.name)
             assertTrue(device.untrusted)
-            assertEquals(second, cache.load()?.awaitedDeviceId)
+            assertEquals(second, restarted.status.value.awaitedDeviceId)
         }
     }
 
@@ -84,11 +80,10 @@ class PairingRecoveryTest {
             val model = withContext(Dispatchers.Main) { FilesViewModel(engine, AppSettings(), FOLDER, dir = "") }
             try {
                 val state = withTimeout(10_000) {
-                    model.uiState.first { it.connection == Connection.Disabled && it.rows?.isEmpty() == true }
+                    model.uiState.first { it.connection == Connection.Disabled && it.list == FilesList.Offline }
                 }
-                assertEquals(FirstIndex.Offline, state.firstIndex)
-                assertTrue(FOLDER in engine.status.value.indexedFolders)
-                assertFalse(FOLDER in engine.status.value.browsedFolders)
+                assertEquals(FilesList.Offline, state.list)
+                assertNull(engine.fileList(FOLDER, "").first().listing)
             } finally {
                 withContext(Dispatchers.Main) { model.viewModelScope.cancel() }
             }
@@ -116,8 +111,7 @@ class PairingRecoveryTest {
         withEngine { engine ->
             engine.setAppVisible(true)
             waitUntil("the original folder has a browse and a remembered index", 60_000) {
-                val status = engine.status.value
-                FOLDER in status.browsedFolders && FOLDER in status.indexedFolders
+                runBlocking { engine.fileList(FOLDER, "").first().listing == Listing.INDEXED }
             }
             val request = Request.Builder()
                 .url("http://${Bridge.apiAddress()}/rest/config/folders/$FOLDER")
@@ -127,15 +121,15 @@ class PairingRecoveryTest {
             OkHttpClient().newCall(request).execute().use { assertTrue(it.isSuccessful) }
             waitUntil("the folder and its cached receipt are removed", 60_000) {
                 val status = engine.status.value
-                status.folders.none { it.id == FOLDER } && FOLDER !in status.browsedFolders &&
-                    FOLDER !in cache.load()!!.indexedFolders
+                status.folders.none { it.id == FOLDER } && FOLDER !in cache.load()!!.indexedFolders
             }
 
             engine.acceptFolder(offer)
             waitUntil("Syncthing browses the newly accepted folder", 60_000) {
-                FOLDER in engine.status.value.browsedFolders && engine.status.value.folders.any { it.id == FOLDER }
+                engine.status.value.folders.any { it.id == FOLDER } &&
+                    runBlocking { engine.fileList(FOLDER, "").first().listing == Listing.UNCONFIRMED }
             }
-            assertFalse(FOLDER in engine.status.value.indexedFolders)
+            assertFalse(FOLDER in cache.load()!!.indexedFolders)
             assertNull(engine.status.value.folderConnections[FOLDER])
         }
     }

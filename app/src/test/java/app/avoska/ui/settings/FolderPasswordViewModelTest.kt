@@ -1,10 +1,13 @@
 package app.avoska.ui.settings
 
+import androidx.lifecycle.viewModelScope
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.PasswordCheck
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -23,11 +26,18 @@ import org.junit.Test
 class FolderPasswordViewModelTest {
     private val engine = DemoSyncEngine(CoroutineScope(Dispatchers.Unconfined), autoAdvance = false)
 
+    private val models = mutableListOf<FolderPasswordViewModel>()
+
     @Before
     fun setUp() = Dispatchers.setMain(Dispatchers.Unconfined)
 
     @After
-    fun tearDown() = Dispatchers.resetMain()
+    fun tearDown() {
+        val jobs = models.map { checkNotNull(it.viewModelScope.coroutineContext[Job]) }
+        jobs.forEach { it.cancel() }
+        runBlocking { withTimeout(TIMEOUT) { jobs.joinAll() } }
+        Dispatchers.resetMain()
+    }
 
     @Test
     fun anOfferFromAnUntrustedDeviceIsAcceptedWithThePassword() = runBlocking {
@@ -35,7 +45,7 @@ class FolderPasswordViewModelTest {
         engine.connectPendingDevices()
         val offer = engine.status.value.pendingOffers.single()
         assertTrue("an untrusted device's offer is encrypted in the demo", offer.remoteEncrypted)
-        val viewModel = FolderPasswordViewModel(engine, offer.folderId, offer.deviceId, forOffer = true)
+        val viewModel = FolderPasswordViewModel(engine, offer.folderId, offer.deviceId, forOffer = true).also(models::add)
         assertFalse("no password, nothing saved", viewModel.save())
         viewModel.onPassword("secret")
         assertTrue(viewModel.save())
@@ -51,7 +61,7 @@ class FolderPasswordViewModelTest {
         engine.connectPendingDevices()
         // The Home PC shares Movies and Books. Syncthing's result names no folder, so nothing is preselected.
         engine.showPasswordCheck(DemoData.HOME_PC_ID, PasswordCheck.REQUIRED)
-        val viewModel = FolderPasswordViewModel(engine, folderId = "", DemoData.HOME_PC_ID, forOffer = false)
+        val viewModel = FolderPasswordViewModel(engine, folderId = "", DemoData.HOME_PC_ID, forOffer = false).also(models::add)
         val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
         val picking = withTimeout(TIMEOUT) { viewModel.uiState.first { it.choices.size == 2 } }
         assertEquals(null, picking.folder)
@@ -72,7 +82,7 @@ class FolderPasswordViewModelTest {
     fun changingAPasswordShowsTheCheckAndNeverTheStoredPassword() = runBlocking {
         engine.connectPendingDevices()
         engine.showPasswordCheck(DemoData.NAS_ID, PasswordCheck.WRONG)
-        val viewModel = FolderPasswordViewModel(engine, DemoData.FOLDER_ID, DemoData.NAS_ID, forOffer = false)
+        val viewModel = FolderPasswordViewModel(engine, DemoData.FOLDER_ID, DemoData.NAS_ID, forOffer = false).also(models::add)
         val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
         val wrong = withTimeout(TIMEOUT) { viewModel.uiState.first { it.check == PasswordCheck.WRONG } }
         assertEquals("", wrong.password)

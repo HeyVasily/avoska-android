@@ -1,0 +1,206 @@
+package app.avoska.engine
+
+import app.avoska.AppSettings
+import app.avoska.ui.Screen
+import app.avoska.ui.startStack
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class PairingTest {
+    @get:Rule val dir = TemporaryFolder()
+
+    private val file get() = File(dir.root, "awaited-device.json")
+
+    @Test
+    fun processDeathBeforeOrAfterThePutRestoresBAndNeverRewritesIt() {
+        for (afterPut in listOf(false, true)) {
+            val pairing = Pairing(file)
+            val config = FakeConfig(ConfigDevice(A, "Computer A"))
+            pairing.save(Awaited(A, null))
+            config.onAdd = { id, untrusted ->
+                assertEquals(Awaited(B, true), Pairing(file).record)
+                if (afterPut) config.devices += ConfigDevice(id, "Saved name", untrusted)
+                throw ProcessDeath()
+            }
+            assertThrows(ProcessDeath::class.java) { pairing.add(B, true, OWN, config) }
+
+            val restarted = Pairing(file)
+            assertEquals(Screen.ConnectFolder(B, firstLaunch = true), startStack(status(restarted)).last())
+            config.onAdd = null
+            restarted.settle(OWN, config)
+            assertEquals(Awaited(B, null), Pairing(file).record)
+            assertEquals(if (afterPut) listOf(B) else listOf(B, B), config.attempts)
+            assertEquals(if (afterPut) "Saved name" else "", config.devices.last().name)
+            assertTrue(config.devices.last().untrusted)
+            restarted.settle(OWN, config)
+            assertEquals(1, config.devices.count { it.id == B })
+        }
+    }
+
+    @Test
+    fun restartingAfterAPredecessorSettledKeepsBothAdds() {
+        val pairing = Pairing(file)
+        pairing.save(Awaited(A, false))
+        val config = FakeConfig()
+        config.onAdd = { id, untrusted ->
+            if (id == B) {
+                assertEquals(Awaited(B, true), Pairing(file).record)
+                assertEquals(listOf(A), config.devices.map { it.id })
+                throw ProcessDeath()
+            }
+            assertEquals(Awaited(A, false), Pairing(file).record)
+            config.devices += ConfigDevice(id, "", untrusted)
+        }
+
+        assertThrows(ProcessDeath::class.java) { pairing.add(B, true, OWN, config) }
+        config.onAdd = null
+        Pairing(file).settle(OWN, config)
+        assertEquals(listOf(A, B), config.devices.map { it.id })
+        assertEquals(listOf(A, B, B), config.attempts)
+        assertEquals(Awaited(B, null), Pairing(file).record)
+    }
+
+    @Test
+    fun conflictingDuplicateTrustLeavesTheAwaitedRecordAndConfigAlone() {
+        for (existingTrust in listOf(false, true)) {
+            val pairing = Pairing(file)
+            val existing = ConfigDevice(B, "Keep this name", existingTrust)
+            val config = FakeConfig(ConfigDevice(A, "Computer A"), existing)
+            pairing.save(Awaited(A, null))
+
+            assertEquals(AddDeviceResult.TrustConflict(existingTrust), pairing.add(B, !existingTrust, OWN, config))
+            assertEquals(Awaited(A, null), Pairing(file).record)
+            assertEquals(existing, config.devices.last())
+            assertTrue(config.attempts.isEmpty())
+
+            assertEquals(AddDeviceResult.Added, pairing.add(B, existingTrust, OWN, config))
+            assertEquals(Awaited(B, null), Pairing(file).record)
+            assertTrue(config.attempts.isEmpty())
+        }
+    }
+
+    @Test
+    fun anUnconfirmedPredecessorCannotBeReplacedAfterReadOrWriteFailure() {
+        val pairing = Pairing(file)
+        pairing.save(Awaited(A, false))
+        val config = FakeConfig()
+        config.failRead = true
+        assertEquals(AddDeviceResult.Failed, pairing.add(B, true, OWN, config))
+        assertEquals(Awaited(A, false), Pairing(file).record)
+        config.failRead = false
+        config.onAdd = { _, _ -> throw IOException("session ended") }
+        assertEquals(AddDeviceResult.Failed, pairing.add(B, true, OWN, config))
+        assertEquals(Awaited(A, false), Pairing(file).record)
+        assertEquals(listOf(A), config.attempts)
+
+        config.onAdd = { id, untrusted ->
+            assertEquals(id, Pairing(file).record?.deviceId)
+            if (id == B) assertEquals(listOf(A), config.devices.map { it.id })
+            config.devices += ConfigDevice(id, "", untrusted)
+        }
+        assertEquals(AddDeviceResult.Added, pairing.add(B, true, OWN, config))
+        assertEquals(listOf(A, A, B), config.attempts)
+        assertEquals(Awaited(B, null), Pairing(file).record)
+    }
+
+    @Test
+    fun twoOfflineAddsReachNeitherTheJournalNorSyncthing() = runTest {
+        val engine = RestSyncEngine(
+            backgroundScope, BridgeProcess, File(dir.root, "home"), File(dir.root, "folders"),
+            SelectionStore(File(dir.root, "selection.json")), StatusCache(File(dir.root, "status.json")),
+            Catalogue(File(dir.root, "catalogue.json"), File(dir.root, "library")), MutableStateFlow(null),
+            transferHost = object : TransferHost {
+                override fun schedule(request: TransferRequest, estimatedBytes: Long) = false
+                override fun enqueueUpdate(expediteRetry: Boolean) = Unit
+                override fun resumeUpdate() = false
+            },
+            deviceName = "Test phone",
+        )
+        engine.setOffline(true)
+        assertEquals(AddDeviceResult.Offline, engine.addDevice(A))
+        assertEquals(AddDeviceResult.Offline, engine.addDevice(B))
+        assertFalse(file.exists())
+        assertTrue(engine.status.value.devices.isEmpty())
+    }
+
+    @Test
+    fun ownIdIsRefusedAndAnOwnIdRecordDoesNotCreateAWaitRoute() {
+        val pairing = Pairing(file)
+        val config = FakeConfig(ConfigDevice(OWN, "Phone"))
+        for (trust in listOf(null, false, true)) {
+            pairing.save(Awaited(OWN, trust))
+            assertNull(status(pairing).awaitedDeviceId)
+            assertEquals(listOf(Screen.AddDevice(firstLaunch = true)), startStack(status(pairing)))
+            assertEquals(AddDeviceResult.OwnId, pairing.add(OWN, true, OWN, config))
+            assertNull(Pairing(file).record)
+        }
+        assertTrue(config.attempts.isEmpty())
+    }
+
+    @Test
+    fun aRefusedPutRestoresThePreviousRecordAndARefusedReplayClearsIt() {
+        val pairing = Pairing(file)
+        pairing.save(Awaited(A, null))
+        val config = FakeConfig(ConfigDevice(A, "Computer A"))
+        config.onAdd = { _, _ -> throw RestRefused("refused") }
+        assertEquals(AddDeviceResult.Failed, pairing.add(B, true, OWN, config))
+        assertEquals(Awaited(A, null), Pairing(file).record)
+
+        pairing.save(Awaited(B, true))
+        pairing.settle(OWN, config)
+        assertNull(Pairing(file).record)
+        pairing.save(Awaited(B, null))
+        pairing.settle(OWN, config)
+        assertNull(Pairing(file).record)
+    }
+
+    @Test
+    fun anUnansweredPutReturnsAddedAndLeavesRecoveryInCharge() {
+        val pairing = Pairing(file)
+        val config = FakeConfig().apply { onAdd = { _, _ -> throw IOException("session ended") } }
+        assertEquals(AddDeviceResult.Added, pairing.add(B, true, OWN, config))
+        assertEquals(Awaited(B, true), Pairing(file).record)
+    }
+
+    private fun status(pairing: Pairing): EngineStatus = DemoData.initialState().let {
+        EngineStatus(
+            OWN, Connection.Connecting, emptyList(), emptyList(), emptyList(), null, null,
+            0, 0, it.freeBytes, awaitedDeviceId = pairing.record?.peerId(OWN),
+        )
+    }
+
+    private class ProcessDeath : Error()
+
+    private class FakeConfig(vararg initial: ConfigDevice) : DeviceConfig {
+        val devices = initial.toMutableList()
+        val attempts = mutableListOf<String>()
+        var failRead = false
+        var onAdd: ((String, Boolean) -> Unit)? = null
+
+        override fun read(): ConfigSnapshot {
+            if (failRead) throw IOException("config read failed")
+            return ConfigSnapshot(devices.toList(), emptyList())
+        }
+
+        override fun add(id: String, untrusted: Boolean) {
+            attempts += id
+            onAdd?.invoke(id, untrusted) ?: run { devices += ConfigDevice(id, "", untrusted) }
+        }
+    }
+
+    private companion object {
+        const val A = DemoData.HOME_PC_ID
+        const val B = DemoData.SCANNED_DEVICE_ID
+        const val OWN = DemoData.THIS_DEVICE_ID
+    }
+}

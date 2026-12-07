@@ -206,7 +206,9 @@ fun FilesScreen(
         },
         bottomBar = {
             SyncBottomBar(
-                bar = state.bar,
+                bar = (state.bar as? SyncBar.Idle)?.let { idle ->
+                    idle.copy(showSelectionHint = (state.list as? FilesList.Rows)?.selectHint ?: idle.showSelectionHint)
+                } ?: state.bar,
                 onSync = viewModel::sync,
                 onPause = viewModel::pause,
                 onResume = viewModel::resume,
@@ -216,44 +218,36 @@ fun FilesScreen(
         snackbarHost = { SnackbarHost(snackbar) },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
-        val rows = state.rows
-        val firstIndex = state.firstIndex
-        val emptyMessage = when {
-            firstIndex == FirstIndex.Removed -> R.string.folder_removed
-            state.tab == FilesTab.ON_DEVICE -> R.string.empty_on_device
-            firstIndex == FirstIndex.Offline -> R.string.file_list_offline
-            firstIndex == FirstIndex.Ready && rows != null -> R.string.empty_folder
-            else -> null
-        }
-        if (rows.isNullOrEmpty() && emptyMessage == null) {
-            Row(
-                Modifier.padding(padding).padding(24.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
-                val device = (firstIndex as? FirstIndex.Waiting)?.deviceName
-                Text(
-                    if (device == null) stringResource(R.string.getting_file_list)
-                    else stringResource(R.string.getting_file_list_from, device),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        } else if (rows.isNullOrEmpty()) {
-            Text(
-                text = stringResource(checkNotNull(emptyMessage)),
-                modifier = Modifier.padding(padding).padding(24.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
-                items(rows, key = { it.entry.ref.path }) { row ->
+        when (val list = state.list) {
+            is FilesList.Rows -> LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
+                items(list.entries, key = { it.entry.ref.path }) { row ->
                     FileRowItem(
                         row = row,
                         onClick = { if (row.entry.isFolder) onOpenFolder(row.entry.ref.path) else viewModel.openFile(row) },
                         onToggle = { viewModel.toggleKeep(row, it) },
                         onMenu = { viewModel.showMenu(row.entry.ref) },
                     )
+                }
+            }
+            else -> {
+                val text = when (list) {
+                    FilesList.Removed -> stringResource(R.string.folder_removed)
+                    FilesList.NothingKept -> stringResource(R.string.empty_on_device)
+                    FilesList.Empty -> stringResource(R.string.empty_folder)
+                    FilesList.Offline -> stringResource(R.string.file_list_offline)
+                    FilesList.Unavailable -> stringResource(R.string.file_list_unavailable)
+                    is FilesList.Getting -> list.device?.let { stringResource(R.string.getting_file_list_from, it) }
+                        ?: stringResource(R.string.getting_file_list)
+                    is FilesList.NoPeer -> list.device?.let { stringResource(R.string.file_list_no_named_peer, it) }
+                        ?: stringResource(R.string.file_list_no_peer)
+                }
+                Row(
+                    Modifier.padding(padding).padding(24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (list is FilesList.Getting) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
+                    Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }

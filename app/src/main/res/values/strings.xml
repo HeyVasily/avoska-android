@@ -34,6 +34,9 @@
     <string name="getting_file_list">Getting the file list…</string>
     <string name="getting_file_list_from">Getting the file list from %1$s…</string>
     <string name="select_before_sync">Turn on what you want on this phone, then press Sync</string>
+    <string name="file_list_unavailable">The file list is unavailable</string>
+    <string name="file_list_no_peer">Connect a computer that shares this folder</string>
+    <string name="file_list_no_named_peer">Connect %1$s to get the file list</string>
     <string name="file_list_offline">Go online to see the file list</string>
     <string name="folder_removed">This folder was removed</string>
     <string name="empty_folder">This folder is empty</string>
@@ -129,6 +132,11 @@
     <string name="device_id">Device ID</string>
     <string name="device_id_placeholder">XXXXXXX-XXXXXXX-…</string>
     <string name="paste">Paste</string>
+    <string name="pairing_adding">Adding device…</string>
+    <string name="pairing_own_id">This is this phone’s device ID. Enter the computer’s device ID.</string>
+    <string name="pairing_already_trusted">This computer is already trusted. Turn off Untrusted device to continue.</string>
+    <string name="pairing_already_untrusted">This computer is already untrusted. Turn on Untrusted device to continue.</string>
+    <string name="pairing_offline">Turn off Offline mode in Settings to add a computer.</string>
     <string name="pairing_save_failed">Could not save this device. Try again.</string>
     <string name="invalid_device_id">This is not a valid device ID</string>
     <string name="scan_demo">Demo: the camera is not used, an example ID was filled in</string>

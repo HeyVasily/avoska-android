@@ -2,6 +2,7 @@ package app.avoska.probe
 
 import app.avoska.AppSettings
 import app.avoska.SyncNetwork
+import app.avoska.engine.AddDeviceResult
 import app.avoska.engine.DeviceIds
 import app.avoska.engine.FileRef
 import app.avoska.engine.SyncEngine
@@ -15,7 +16,7 @@ internal class EngineCommands(private val engine: SyncEngine, private val settin
     /** What a command did: [ok] is the engine's own answer, [detail] says why it is false. */
     data class Result(val ok: Boolean, val detail: String = "")
 
-    fun run(method: String, args: Map<String, String>): Result {
+    suspend fun run(method: String, args: Map<String, String>): Result {
         fun arg(name: String) = requireNotNull(args[name]?.takeIf { it.isNotEmpty() }) { "$method needs $name" }
         fun ref() = FileRef(arg("folder"), arg("path"))
         return when (method) {
@@ -38,7 +39,10 @@ internal class EngineCommands(private val engine: SyncEngine, private val settin
             // AddDeviceViewModel and ConnectFolderViewModel (PairingViewModels.kt).
             "addDevice" -> when (val id = DeviceIds.normalize(arg("device"))) {
                 null -> Result(false, "not a device ID")
-                else -> Result(true).also { engine.addDevice(id) }
+                else -> when (val result = engine.addDevice(id)) {
+                    AddDeviceResult.Added -> Result(true)
+                    else -> Result(false, result.toString())
+                }
             }
             "acceptFolder" -> {
                 val folder = arg("folder")

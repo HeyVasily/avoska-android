@@ -53,6 +53,8 @@ All decided on 2026-11-02.
 - **Redirects from your own servers (2026-12-05):** the user's own discovery and relay servers decide their redirects, as in stock Syncthing, and the screen says that they are followed. There is no switch: the public servers are the default, and Off and Your servers stay basic.
 - **Folder password problems (2026-12-05):** Syncthing reports a wrong or missing folder password only as a Failure event without a device name, and the device never confirms the connection with `ClusterConfigReceived`. The app marks every device that is connected without that confirmation when such an event arrives, and clears a device's mark on its confirmation. The app reads Syncthing's default event subscription, which buffers from the start. A new password goes into the same configuration write as the folder's device list and leaves the device's trust as it is, as in stock Syncthing. A device is untrusted when it was added that way, or after an encrypted accept when every folder shared with it has a password, because Syncthing silently unshares a folder an untrusted device has without one. Since the result is per device, the password screen opened from a device lets the user pick the folder. The stored password is never shown again.
 
+- **Adding a computer (2026-12-07):** Add requires an active Syncthing session. In Offline mode, the form asks the user to go online. The phone's own ID and a change to an already configured computer's trust are refused at entry. The app remembers the awaited computer before adding it and opens Files once the accepted folder is in Syncthing's configuration.
+
 ## Proposed, not yet confirmed
 
 - **ABIs:** ship `arm64-v8a`. Use `x86_64` for emulator testing, possibly only in a test variant.

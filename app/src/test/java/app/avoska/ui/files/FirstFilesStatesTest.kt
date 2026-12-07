@@ -4,12 +4,21 @@ import androidx.lifecycle.viewModelScope
 import app.avoska.AppSettings
 import app.avoska.Preferences
 import app.avoska.engine.DemoData
+import app.avoska.engine.DemoFile
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.EngineStatus
+import app.avoska.engine.FileKind
+import app.avoska.engine.FileRef
+import app.avoska.engine.LocalCopy
+import app.avoska.engine.Listing
+import app.avoska.ui.Screen
+import app.avoska.ui.filesWhenConfigured
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -30,64 +39,102 @@ class FirstFilesStatesTest {
     private val demo = DemoSyncEngine(CoroutineScope(Dispatchers.Unconfined), autoAdvance = false, clock = clock.timeSource)
     private val folderId = DemoData.OFFERED_FOLDER_ID
     private val peer = DemoData.SCANNED_DEVICE_ID
-    private lateinit var model: FilesViewModel
+    private val models = mutableListOf<FilesViewModel>()
 
     @Before
     fun setUp() {
         Dispatchers.setMain(UnconfinedTestDispatcher(clock))
-        demo.addDevice(peer)
+        runBlocking { demo.addDevice(peer) }
         demo.connectPendingDevices()
-        model = FilesViewModel(demo, AppSettings(), folderId, dir = "")
     }
 
     @After
     fun tearDown() {
-        model.viewModelScope.cancel()
+        val jobs = models.map { checkNotNull(it.viewModelScope.coroutineContext[Job]) }
+        jobs.forEach { it.cancel() }
         clock.runCurrent()
+        runBlocking { withTimeout(5_000) { jobs.joinAll() } }
         Dispatchers.resetMain()
     }
 
     @Test
-    fun waitsForTheAcceptedFoldersOwnIndex() {
+    fun acceptWaitsForThisFoldersIndexAndShowsItsRows() {
         acceptFolder()
-        val waiting = waitForState { it.title == DemoData.OFFERED_FOLDER_LABEL }.firstIndex as FirstIndex.Waiting
-        assertEquals(DemoData.NEW_DEVICE_NAME, waiting.deviceName)
+        val model = model()
+        model.await(FilesList.Getting(DemoData.NEW_DEVICE_NAME))
         demo.receiveIndex(DemoData.FOLDER_ID)
-        assertFalse(folderId in demo.status.value.indexedFolders)
+        assertEquals(Listing.UNCONFIRMED, runBlocking { demo.fileList(folderId, "").first().listing })
         demo.receiveIndex(folderId)
-        waitForState { it.firstIndex == FirstIndex.Ready && it.rows?.isEmpty() == true }
+        model.await(FilesList.Empty)
+        val ref = FileRef(folderId, "Video.mkv")
+        demo.receiveIndex(folderId, listOf(DemoFile(ref, 60, 0, FileKind.VIDEO, false, LocalCopy.NONE)))
+        val rows = waitForState(model) { it.list is FilesList.Rows }.list as FilesList.Rows
+        assertEquals(listOf(ref), rows.entries.map { it.entry.ref })
     }
 
     @Test
-    fun anEmptyFolderTimesOutFromItsOwnConnectionAndRestartsAfterDisconnect() {
-        demo.setDeviceConnected(peer, false)
+    fun disconnectShowsNoPeerAndReconnectStartsANewDeadline() {
         acceptFolder()
-        clock.advanceTimeBy(40_000)
-        assertTrue(waitForState { it.title == DemoData.OFFERED_FOLDER_LABEL }.firstIndex is FirstIndex.Waiting)
-
-        demo.setDeviceConnected(peer, true)
+        val model = model()
+        model.await(FilesList.Getting(DemoData.NEW_DEVICE_NAME))
         clock.advanceTimeBy(20_000)
         demo.setDeviceConnected(peer, false)
+        model.await(FilesList.NoPeer(DemoData.NEW_DEVICE_NAME))
         demo.setDeviceConnected(peer, true)
-        clock.advanceTimeBy(10_000)
-        clock.runCurrent()
-        // The first deadline has passed. Changing tabs gives the UI an observable synchronization point.
+        model.await(FilesList.Getting(DemoData.NEW_DEVICE_NAME))
+        clock.advanceTimeBy(29_999)
         model.selectTab(FilesTab.ON_DEVICE)
-        assertTrue(waitForState { it.tab == FilesTab.ON_DEVICE }.firstIndex is FirstIndex.Waiting)
-        clock.advanceTimeBy(20_000)
-        clock.runCurrent()
+        model.await(FilesList.NothingKept)
         model.selectTab(FilesTab.ALL)
-        waitForState { it.tab == FilesTab.ALL && it.firstIndex == FirstIndex.Ready && it.rows?.isEmpty() == true }
+        model.await(FilesList.Getting(DemoData.NEW_DEVICE_NAME))
+        clock.advanceTimeBy(1)
+        clock.runCurrent()
+        model.await(FilesList.Empty)
+        demo.setDeviceConnected(peer, false)
+        model.await(FilesList.NoPeer(DemoData.NEW_DEVICE_NAME))
     }
 
     @Test
-    fun anOpenScreenWaitsForAnAcceptThenReportsTheFolderWasRemoved() {
-        waitForState { it.title == folderId && it.firstIndex is FirstIndex.Waiting }
+    fun aWarmUnconfirmedListingShowsOfflineAfterTheEngineStops() {
         acceptFolder()
-        waitForState { it.title == DemoData.OFFERED_FOLDER_LABEL && it.firstIndex is FirstIndex.Waiting }
+        val model = model()
+        model.await(FilesList.Getting(DemoData.NEW_DEVICE_NAME))
+        assertEquals(Listing.UNCONFIRMED, runBlocking { demo.fileList(folderId, "").first().listing })
+        demo.setOffline(true)
+        model.await(FilesList.Offline)
+    }
+
+    @Test
+    fun aReusedFolderStartsWithAnUnconfirmedListing() {
+        val offer = demo.status.value.pendingOffers.single()
+        acceptFolder()
+        val model = model()
+        demo.receiveIndex(folderId)
+        model.await(FilesList.Empty)
         demo.dropFolder(folderId)
-        val removed = waitForState { it.firstIndex == FirstIndex.Removed }
-        assertEquals(emptyList<FileRow>(), removed.rows)
+        model.await(FilesList.Removed)
+        demo.acceptFolder(offer)
+        model.await(FilesList.Getting(DemoData.NEW_DEVICE_NAME))
+    }
+
+    @Test
+    fun anOpenOrRestoredRouteShowsRemovedAfterAnAuthoritativeRefresh() {
+        acceptFolder()
+        val open = model()
+        open.await(FilesList.Getting(DemoData.NEW_DEVICE_NAME))
+        demo.dropFolder(folderId)
+        assertEquals(emptyList<FileRow>(), open.await(FilesList.Removed).rows.orEmpty())
+        model().await(FilesList.Removed)
+        demo.setOffline(true)
+        model().await(FilesList.Offline)
+    }
+
+    @Test
+    fun navigationWaitsUntilTheAcceptedFolderIsInTheConfiguration(): Unit = runBlocking {
+        val opening = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { demo.status.filesWhenConfigured(folderId) }
+        assertFalse(opening.isCompleted)
+        acceptFolder()
+        assertEquals(Screen.Files(folderId), withTimeout(5_000) { opening.await() })
     }
 
     @Test
@@ -100,9 +147,11 @@ class FirstFilesStatesTest {
         assertFalse(hint(noFiles.copy(hasSelectionOrCopies = true)))
     }
 
+    private fun model() = FilesViewModel(demo, AppSettings(), folderId, dir = "").also(models::add)
     private fun acceptFolder() = demo.acceptFolder(demo.status.value.pendingOffers.single())
+    private fun FilesViewModel.await(expected: FilesList) = waitForState(this) { it.list == expected }
 
-    private fun waitForState(predicate: (FilesUiState) -> Boolean) = runBlocking {
+    private fun waitForState(model: FilesViewModel, predicate: (FilesUiState) -> Boolean) = runBlocking {
         withTimeout(5_000) { model.uiState.first { predicate(it) } }
     }
 }

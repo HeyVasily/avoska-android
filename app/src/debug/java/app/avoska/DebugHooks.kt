@@ -18,6 +18,7 @@ import app.avoska.ui.files.FilesTab
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.settings.NetworkServersViewModel
 import java.io.File
+import kotlinx.coroutines.runBlocking
 
 /**
  * Debug-only scenes: fixed demo states for screenshots, opened with
@@ -85,7 +86,7 @@ object DebugHooks {
             "device-id" -> settings + Screen.DeviceId
             "add-device" -> listOf(Screen.AddDevice(firstLaunch = true))
             "folder-password" -> {
-                engine.addDevice(DemoData.SCANNED_DEVICE_ID, untrusted = true)
+                runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID, untrusted = true) }
                 engine.connectPendingDevices()
                 listOf(
                     Screen.AddDevice(firstLaunch = true),
@@ -98,7 +99,7 @@ object DebugHooks {
                 settings + Screen.FolderPassword(DemoData.FOLDER_ID, DemoData.LAPTOP_ID, forOffer = false)
             }
             "pairing-waiting", "folder-offer" -> {
-                engine.addDevice(DemoData.SCANNED_DEVICE_ID)
+                runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID) }
                 if (name == "folder-offer") engine.connectPendingDevices()
                 startStack(engine.status.value.copy(folders = emptyList()))
             }

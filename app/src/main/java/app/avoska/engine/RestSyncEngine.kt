@@ -70,8 +70,8 @@ internal class RestSyncEngine(
         val failure: String? = null,
         val deviceId: String,
         val config: ConfigSnapshot? = null,
-        val awaitedDeviceId: String? = null,
-        val pendingPairing: PairingIntent? = null,
+        val awaited: Awaited? = null,
+        val listed: Boolean? = null,
         val indexedFolders: Set<String> = emptySet(),
         val folderConnections: Map<String, TimeMark> = emptyMap(),
         val connected: Set<String> = emptySet(),
@@ -88,20 +88,18 @@ internal class RestSyncEngine(
         val manual: List<RemoteEntry>,
         val auto: List<RemoteEntry>,
         val staged: Long,
-        val indexReceived: Boolean = false,
-        /** Read from the catalogue alone, without a session: the tree lists only local copies. */
-        val fromCatalogue: Boolean = false,
+        /** Null for data read from the catalogue alone. */
+        val listing: Listing? = null,
     )
 
     private val cached = cache.load()
     private var lastCached = cached
-    private val pairingLock = Any()
+    private val pairing = Pairing(File(home.parentFile, "awaited-device.json"))
     private val visible = MutableStateFlow(false)
     private val offline = MutableStateFlow(false)
     private val live = MutableStateFlow(Live(
         deviceId = cached?.thisDeviceId.orEmpty(),
-        awaitedDeviceId = cached?.awaitedDeviceId,
-        pendingPairing = cache.loadPairing(),
+        awaited = pairing.record,
         indexedFolders = cached?.indexedFolders.orEmpty(),
     ))
     private val folders = MutableStateFlow<Map<String, FolderData>>(emptyMap())
@@ -207,17 +205,11 @@ internal class RestSyncEngine(
         if (!offline) offerUpdates()
     }
 
-    override fun entries(folderId: String, dir: String): Flow<List<Entry>> = folderView(folderId).map { it.entriesAt(dir) }
-        .distinctUntilChanged().flowOn(Dispatchers.Default)
-
-    override fun onDevice(folderId: String): Flow<List<Entry>> = folderView(folderId).map { it.onDevice() }
-        .distinctUntilChanged().flowOn(Dispatchers.Default)
-
-    /** Emits once the folder's list has been read; nothing before, so "loading" never looks empty. */
-    private fun folderView(folderId: String): Flow<FolderView> =
-        combine(folders.map { it[folderId] }.filterNotNull(), selection.rules.map { it[folderId].orEmpty() }, transfers.state) { data, rules, state ->
-            folderView(folderId, data, rules, state)
-        }
+    override fun fileList(folderId: String, dir: String): Flow<FileList> =
+        combine(folders.map { it[folderId] }, selection.rules.map { it[folderId].orEmpty() }, transfers.state) { data, rules, state ->
+            val view = data?.let { folderView(folderId, it, rules, state) }
+            FileList(data?.listing, view?.entriesAt(dir).orEmpty(), view?.onDevice().orEmpty())
+        }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     private fun folderView(id: String, data: FolderData, rules: Map<String, Boolean>, state: TransferState) =
         FolderView(
@@ -230,7 +222,7 @@ internal class RestSyncEngine(
         val held = catalogue.entries(folderId)
         return FolderData(
             held.values.map { RemoteEntry(it.name, false, it.size, it.modifiedMillis) },
-            held.mapValues { LocalCopy.CURRENT }, held, emptyList(), emptyList(), 0L, fromCatalogue = true,
+            held.mapValues { LocalCopy.CURRENT }, held, emptyList(), emptyList(), 0L,
         )
     }
 
@@ -267,7 +259,7 @@ internal class RestSyncEngine(
                     val held = catalogue.entries(ref.folderId)
                     folders.update { current ->
                         val data = current[ref.folderId] ?: return@update current
-                        current + (ref.folderId to if (data.fromCatalogue) catalogueData(ref.folderId)
+                        current + (ref.folderId to if (data.listing == null) catalogueData(ref.folderId)
                             else data.copy(held = held, local = data.local.filterKeys { it in held }))
                     }
                 }
@@ -297,28 +289,49 @@ internal class RestSyncEngine(
     override fun resumeSync(): Boolean = transfers.resume()
     override fun stopSync() { transfers.stop() }
 
-    override fun addDevice(deviceId: String, untrusted: Boolean): Boolean {
-        val intent = PairingIntent(deviceId, untrusted)
-        synchronized(pairingLock) {
-            try {
-                cache.savePairing(intent)
-            } catch (e: IOException) {
-                Log.w(TAG, "save pairing intent", e)
-                return false
-            }
-            live.update { it.copy(pendingPairing = intent) }
-        }
-        refreshRequests?.trySend(null)
-        return true
+    override suspend fun addDevice(deviceId: String, untrusted: Boolean): AddDeviceResult = withContext(Dispatchers.IO) {
+        addWhenReady(deviceId, untrusted)
     }
 
-    /** Runs under configLock. A saved device is already paired locally, even after an interrupted request. */
-    private fun reconcilePairing(rest: RestApi, config: ConfigSnapshot, intent: PairingIntent?): ConfigSnapshot {
-        if (intent == null || config.devices.any { it.id == intent.deviceId }) return config
-        val defaults = newDeviceConfig(rest.get("rest", "config", "defaults", "device"), intent.deviceId)
-        val device = if (intent.untrusted) JsonObject(defaults + untrustedDevicePatch()) else defaults
-        rest.put("rest", "config", "devices", intent.deviceId, body = device)
-        return parseConfig(rest.get("rest", "config"))
+    private suspend fun addWhenReady(deviceId: String, untrusted: Boolean): AddDeviceResult {
+        while (true) {
+            val (rest, disabled, failed) = combine(api, offline, live) { rest, disabled, state ->
+                Triple(rest.takeIf { state.listed != null }, disabled, state.failure != null)
+            }.first { (rest, disabled, failed) -> rest != null || disabled || failed }
+            if (disabled) return AddDeviceResult.Offline
+            if (failed) return AddDeviceResult.Failed
+            val result = configLock.withLock {
+                if (offline.value) return@withLock AddDeviceResult.Offline
+                if (rest !== api.value) return@withLock null
+                val devices = deviceConfig(checkNotNull(rest))
+                try {
+                    val result = pairing.add(deviceId, untrusted, live.value.deviceId, devices)
+                    // The durable intent remains authoritative if the session closes before the read.
+                    val config = if (result == AddDeviceResult.Added) {
+                        try { devices.read() } catch (_: IOException) { null }
+                    } else null
+                    live.update { it.copy(config = config ?: it.config, awaited = pairing.record) }
+                    result
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    Log.w(TAG, "add device", e)
+                    AddDeviceResult.Failed
+                } finally {
+                    refreshRequests?.trySend(null)
+                }
+            }
+            if (result != null) return result
+        }
+    }
+
+    private fun deviceConfig(rest: RestApi): DeviceConfig = object : DeviceConfig {
+        override fun read() = parseConfig(rest.get("rest", "config"))
+
+        override fun add(id: String, untrusted: Boolean) {
+            val defaults = newDeviceConfig(rest.get("rest", "config", "defaults", "device"), id)
+            val device = if (untrusted) JsonObject(defaults + untrustedDevicePatch()) else defaults
+            rest.put("rest", "config", "devices", id, body = device)
+        }
     }
 
     /**
@@ -439,7 +452,7 @@ internal class RestSyncEngine(
         val t0 = System.nanoTime()
         ready.value = false
         sessionNetwork.value = networkJson
-        live.update { it.copy(failure = null, encryption = EncryptionWatch()) }
+        live.update { it.copy(failure = null, listed = null, encryption = EncryptionWatch()) }
         val session = try {
             process.start(home, networkJson, deviceName)
         } catch (e: Exception) {
@@ -451,9 +464,9 @@ internal class RestSyncEngine(
         trace.started(session.deviceId)
         val rest = RestApi(session)
         val requests = Channel<Set<String>?>(Channel.UNLIMITED)
-        api.value = rest
-        refreshRequests = requests
         live.update { it.copy(running = true, settled = false, failure = null, deviceId = session.deviceId) }
+        refreshRequests = requests
+        api.value = rest
         try {
             coroutineScope {
                 launch {
@@ -502,7 +515,7 @@ internal class RestSyncEngine(
                 process.stop()
                 Log.i(TAG, "Syncthing stopped in ${millisSince(t1)} ms")
                 trace.stopped()
-                live.update { it.copy(running = false, connected = emptySet(), offers = emptyList(), folderConnections = emptyMap()) }
+                live.update { it.copy(running = false, listed = null, connected = emptySet(), offers = emptyList(), folderConnections = emptyMap()) }
             }
         }
     }
@@ -549,14 +562,12 @@ internal class RestSyncEngine(
     /** Reads devices, connections and offers, then the file lists of [changed] folders (null: all). */
     private suspend fun refresh(rest: RestApi, changed: Set<String>?) = withContext(Dispatchers.IO) {
         try {
-            val config = configLock.withLock {
-                val intent = live.value.pendingPairing
-                val config = reconcilePairing(rest, parseConfig(rest.get("rest", "config")), intent)
+            configLock.withLock {
+                val config = pairing.settle(live.value.deviceId, deviceConfig(rest))
                 val connected = parseConnectedDevices(rest.get("rest", "system", "connections"))
                 val offers = parsePendingFolders(rest.get("rest", "cluster", "pending", "folders"))
                 val now = TimeSource.Monotonic.markNow()
                 val folderPeers = config.folders.associate { it.id to it.deviceIds }
-                val accepted = intent?.takeIf { pending -> config.devices.any { it.id == pending.deviceId } }
                 live.update { current ->
                     current.copy(
                         config = config,
@@ -564,32 +575,26 @@ internal class RestSyncEngine(
                         offers = offers,
                         folderConnections = connectedFolderTimes(folderPeers, current.encryption.connected, current.folderConnections, now),
                         indexedFolders = current.indexedFolders intersect folderPeers.keys,
-                        awaitedDeviceId = accepted?.deviceId ?: current.awaitedDeviceId?.takeIf { id ->
-                            config.devices.any { it.id == id }
-                        },
+                        awaited = pairing.record,
                     )
                 }
-                if (saveCache() && accepted != null) synchronized(pairingLock) {
-                    if (live.value.pendingPairing === accepted) {
-                        cache.clearPairing()
-                        live.update { it.copy(pendingPairing = null) }
-                    }
-                }
+                saveCache()
                 resumeInterruptedAccepts(rest, config)
-                config
+                val known = config.folders.associateBy { it.id }
+                catalogueLock.withLock {
+                    val updates = known.values.filter { changed == null || it.id in changed || it.id !in folders.value }
+                        .mapNotNull { f -> readFolder(rest, f)?.let { f.id to it } }
+                    folders.update { current -> current.filterKeys { it in known } + updates }
+                }
+                live.update { it.copy(listed = true) }
+                ready.value = true
             }
-            val known = config.folders.associateBy { it.id }
-            catalogueLock.withLock {
-                val updates = known.values.filter { changed == null || it.id in changed || it.id !in folders.value }
-                    .mapNotNull { f -> readFolder(rest, f)?.let { f.id to it } }
-                folders.update { current -> current.filterKeys { it in known } + updates }
-            }
-            ready.value = true
             offerUpdates()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             // IO, or a response the parsers did not expect: never crash the app over a refresh.
+            live.update { current -> if (current.listed == null) current.copy(listed = false) else current }
             Log.w(TAG, "refresh: $e")
         }
     }
@@ -630,7 +635,7 @@ internal class RestSyncEngine(
             visibleTree.add(RemoteEntry(entry.name, false, entry.size, entry.modifiedMillis))
         }
         FolderData(visibleTree, result.local.filterKeys { it in current }, current, result.manual, result.auto,
-            process.stagedBytes(catalogue.targetDirectory(id)), indexReceived = indexReceived)
+            process.stagedBytes(catalogue.targetDirectory(id)), listing = listingForBrowse(indexReceived, tree))
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -766,24 +771,21 @@ internal class RestSyncEngine(
         }
     }
 
-    private fun saveCache(): Boolean {
+    private fun saveCache() {
         val l = live.value
         val next = CachedStatus(
             l.deviceId,
             buildDevices(l).map { it.copy(connected = false) },
             buildFolders(l),
             ownName(l),
-            l.awaitedDeviceId,
             l.indexedFolders,
         )
-        if (next == lastCached) return true
-        return try {
+        if (next == lastCached) return
+        try {
             cache.save(next)
             lastCached = next
-            true
         } catch (e: IOException) {
             Log.w(TAG, "status cache", e)
-            false
         }
     }
 
@@ -824,10 +826,13 @@ internal class RestSyncEngine(
         return EngineStatus(
             thisDeviceId = l.deviceId,
             thisDeviceName = ownName(l),
-            awaitedDeviceId = l.pendingPairing?.deviceId ?: l.awaitedDeviceId,
-            indexedFolders = if (offline || !l.running) l.indexedFolders
-                else data.filter { (id, folder) -> folder.indexReceived && id in l.indexedFolders }.keys,
-            browsedFolders = data.filterValues { !it.fromCatalogue }.keys,
+            awaitedDeviceId = l.awaited?.peerId(l.deviceId),
+            listSource = when {
+                offline -> ListSource.OFFLINE
+                l.failure != null || l.listed == false -> ListSource.FAILED
+                l.listed == true -> ListSource.LIVE
+                else -> ListSource.STARTING
+            },
             folderConnections = l.folderConnections,
             hasSelectionOrCopies = rules.values.any { true in it.values } || data.values.any { it.local.isNotEmpty() },
             connection = when {
