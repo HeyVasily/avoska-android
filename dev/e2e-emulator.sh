@@ -1044,8 +1044,13 @@ open_clip() {
 VLC_FONT_CACHE=
 vlc_font_cache_built() { #@observer
   local out
-  out="$(adb shell "su 0 ls -l /data/data/$VLC/app_vlc/.cache/fontconfig")" || return 2
-  out="$(grep -F .cache- <<<"${out//$'\r'/}")" || return 1
+  # The directory appears only while VLC builds the cache: its absence is "not yet", and the
+  # trailer tells a finished listing from a failed adb call.
+  out="$(adb shell "su 0 sh -c 'ls -l /data/data/$VLC/app_vlc/.cache/fontconfig 2>/dev/null; echo AVOSKA-LS-DONE'")" || return 2
+  out=${out//$'\r'/}
+  [[ "$out" == *AVOSKA-LS-DONE ]] || return 2
+  # fontconfig writes the cache under a temporary name and renames it when it is complete.
+  out="$(grep -E '[.]cache-[0-9]+$' <<<"$out")" || return 1
   VLC_FONT_CACHE=$out
 }
 
