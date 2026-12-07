@@ -2,7 +2,7 @@
 title: Renames with the selection following the content
 priority: P2
 assignee: agent
-depends_on: [resilience-tests]
+depends_on: []
 touches:
   - app/src/main/java/app/avoska/engine/
   - app/src/test/java/app/avoska/engine/
@@ -35,7 +35,7 @@ Suite (`dev/resilience/`):
 - [ ] Resilience run of 6 seeds of 3 rounds on API 34 and API 36 green, with deselects of renamed names in the traces.
 
 ## Done
-- Nothing yet. The first version of the suite ([resilience-tests](../doing/resilience-tests.md)) requires a plain rename of a settled copy to follow, treats a rename in a race as optional for its round, and never deselects a renamed name in that round.
+- Nothing yet. The Resilience suite ([verification.md](../../verification.md#resilience-suite)) requires a plain rename of a settled copy to follow, treats a rename in a race as optional for its round, and never deselects a renamed name in that round.
 
 ## Next
 Start with the JVM outcome tests for the histories in Steps, then the app change, then the suite model.
