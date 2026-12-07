@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -43,8 +44,7 @@ class FilesScreenTest {
         compose.waitUntil(10_000) {
             compose.onAllNodesWithText("Episode 01.mkv").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("Episode 01.mkv").assertIsDisplayed()
-        compose.onNodeWithText("1.8 GB", substring = true).assertIsDisplayed()
+        compose.onNode(hasText("Episode 01.mkv") and hasText("1.8 GB", substring = true)).assertIsDisplayed()
         compose.onNodeWithText(compose.activity.getString(R.string.free_on_device, "41 GB")).assertIsDisplayed()
     }
 }
