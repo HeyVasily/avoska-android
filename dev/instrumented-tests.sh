@@ -106,8 +106,10 @@ adb install -t "$TEST_APK" >/dev/null || die "could not install $TEST_APK"
 adb logcat -c || true
 crash_interval_start
 RUNNER="$PKG.test/androidx.test.runner.AndroidJUnitRunner"
-# Classes that dev/instrumented-tests.sh runs on their own, later.
-SEPARATE=app.avoska.engine.EngineDatabaseTest,app.avoska.engine.GoCrashTest,app.avoska.transfer.BackgroundSyncTest
+# Run the first-launch tests before installing the UIDT fixture.
+UIDT_FIXTURE=app.avoska.transfer.UidtIndexFixture
+UIDT_TESTS=app.avoska.transfer.SyncJobTest,app.avoska.transfer.SyncThenHomeTest
+SEPARATE="app.avoska.engine.EngineDatabaseTest,app.avoska.engine.GoCrashTest,app.avoska.transfer.BackgroundSyncTest,$UIDT_FIXTURE,$UIDT_TESTS"
 start=$(date +%s)
 adb shell am instrument -w -e pageSize "$expected" -e gojniRange "$range" -e notClass "$SEPARATE" \
   "$RUNNER" | tr -d '\r' | tee "$OUT/instrument.txt"
@@ -118,6 +120,13 @@ for screenshot in open-source-software-settings-light open-source-software-setti
   adb exec-out run-as "$PKG" cat "files/$screenshot.png" > "$OUT/$screenshot.png" ||
     fail "could not collect $screenshot.png"
 done
+
+# A complete empty index now finishes a Sync. Give the lifecycle tests one real
+# indexed file that still needs a copy and leave the phone with no connected peer.
+adb shell am instrument -w -e class "$UIDT_FIXTURE" "$RUNNER" | tr -d '\r' | tee "$OUT/instrument-uidt-fixture.txt"
+grep -qxF 'OK (1 test)' "$OUT/instrument-uidt-fixture.txt" || die "could not seed pending UIDT work"
+adb shell am instrument -w -e class "$UIDT_TESTS" "$RUNNER" | tr -d '\r' | tee "$OUT/instrument-uidt.txt"
+grep -qE '^OK \([1-9][0-9]* tests?\)$' "$OUT/instrument-uidt.txt" || fail "UIDT tests failed (see above)"
 
 # check_crashes <when> <name>: fails on an app crash in the crash log since the interval's marker,
 # or when the marker is gone; then clears the log and starts the next interval.
