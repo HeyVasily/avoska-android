@@ -42,7 +42,7 @@ The emulator end-to-end test is race-free by construction: it waits on exact app
   - an `EngineTrace` interface and a read-only provider in the debug build, guarded by `android.permission.DUMP`, exposing transfer, job and download counters with a monotonic sequence number and a blocking `await`;
   - JVM and instrumented tests for it;
   - a check that the provider exists only in the debug manifest.
-- [ ] Complete the remaining device reads through `device_sh`: staged parts, file inventories, and the phone REST command.
+- [x] Complete the remaining device reads through `device_sh`: staged parts, file inventories, and the phone REST command.
 - [ ] Gates: pause the phone on the peer around every step that must happen while a transfer is in flight. Each scenario has one outcome. The test passes with the peer throttle removed.
 - [ ] Port the device part of the script to Python (standard library only), with unit tests against a fake adb. Bash stays as the launcher.
 - [ ] Scope:
@@ -93,8 +93,9 @@ The emulator end-to-end test is race-free by construction: it waits on exact app
 - PR #69 moved log assertions to completed reads of marked crash-buffer
   intervals and emptied the end-to-end lint baseline. Live logcat is a
   diagnostic stream.
+- Staged parts, file inventories, and the phone REST command use the shared
+  completion trailer. Host tests exercise incomplete reads and HTTP framing.
 
 ## Next
 
-Implement completed reads for the remaining device commands identified in
-PR #69, then add peer gates.
+Verify completed reads on Emulator CI, then add peer gates.

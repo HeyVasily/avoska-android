@@ -286,27 +286,40 @@ tap_switch() { # tap_switch <row text>
 # phone <method> <path> [json body]: the phone's own REST API, called from adb shell on the device
 # (the REST API listens on the device's loopback). The address and key are read from the debug
 # app's private config with run-as, the way an advanced user would edit settings in Syncthing.
-# Returns 1 when the API does not answer 200, 2 when the request could not be made.
+# Returns 1 for a refused connection or HTTP 404, 2 for an unknown result.
 phone() {
-  local cfg addr key body=${3:-} req resp
-  cfg="$(adb shell run-as "$PKG" cat files/syncthing/config.xml)" || return 2
+  local LC_ALL=C cfg addr key body=${3:-}
+  device_sh "run-as $PKG cat files/syncthing/config.xml" && [ "$DEVICE_RC" = 0 ] || return 2
+  cfg=$DEVICE_OUT
   addr="$(sed -n '/<gui /,/<\/gui>/s:.*<address>\(.*\)</address>.*:\1:p' <<<"$cfg")"
   key="$(sed -n '/<gui /,/<\/gui>/s:.*<apikey>\(.*\)</apikey>.*:\1:p' <<<"$cfg")"
-  addr=${addr%%$'\n'*}
-  key=${key%%$'\n'*}
-  [ -n "$addr" ] && [ -n "$key" ] || return 2
-  req="$OUT/request.http"
-  printf '%s %s HTTP/1.0\r\nHost: %s\r\nX-API-Key: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s' \
-    "$1" "$2" "$addr" "$key" "${#body}" "$body" >"$req"
-  adb push "$req" /data/local/tmp/avoska-request.http >/dev/null || return 2
-  # nc fails when nothing listens: an answer (not 200). Without the trailer the request did not run.
-  adb shell -T "nc -w 10 ${addr%:*} ${addr#*:} < /data/local/tmp/avoska-request.http; echo; echo AVOSKA-NC-DONE" \
-    >"$OUT/response.http" || true
-  resp="$(cat "$OUT/response.http")"
-  [[ "$resp" == *AVOSKA-NC-DONE ]] || return 2
-  resp=${resp%AVOSKA-NC-DONE}
-  [[ "$resp" == "HTTP/1."?" 200 "* ]] || return 1
-  sed '1,/^\r\{0,1\}$/d' <<<"$resp"
+  [[ "$addr" =~ ^127\.0\.0\.1:([1-9][0-9]{0,4})$ ]] && [ -n "$key" ] || return 2
+  local port=${BASH_REMATCH[1]}
+  ((port <= 65535)) || return 2
+  device_sh "timeout 15 nc -w 10 127.0.0.1 $port 2>&1" < <(
+    printf '%s %s HTTP/1.0\r\nHost: %s\r\nX-API-Key: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s' \
+      "$1" "$2" "$addr" "$key" "${#body}" "$body"
+  ) || return 2
+  if [ "$DEVICE_RC" = 1 ] && [[ "$DEVICE_OUT" =~ ^(nc|netcat):[[:space:]]connect:[[:space:]]Connection[[:space:]]refused$ ]]; then
+    return 1
+  fi
+  [ "$DEVICE_RC" = 0 ] || return 2
+  printf '%s' "$DEVICE_RAW" | python3 -IB -c '
+import json, sys
+
+sys.path.insert(0, sys.argv[1])
+from device import phone_http_response
+
+try:
+    status, body, has_length = phone_http_response(sys.stdin.buffer.read())
+    if not has_length and (status != 200 or not isinstance(json.loads(body), dict)):
+        raise ValueError("unframed response")
+except (ValueError, RecursionError):
+    sys.exit(2)
+if status != 200:
+    sys.exit(1 if status == 404 else 2)
+sys.stdout.buffer.write(body)
+' "$ROOT/dev/resilience"
 }
 
 # phone_holds <path> <expression>: an expression over the phone's REST answer.
@@ -471,14 +484,12 @@ matches_peer_file() { #@observer
 
 has_part() { #@observer
   local out
-  out="$(adb shell run-as "$PKG" find files -path "'files/library/*'" -name "'*.part'" -type f -size +0c)" || return 2
-  [[ "$out" == *.part* ]]
+  out="$(device_read "run-as $PKG find files -path 'files/library/*' -name '*.part' -type f -size +0c")" || return 2
+  [ -n "$out" ]
 }
 
 library_regular_files() {
-  local out
-  out="$(adb shell run-as "$PKG" find files -path "'files/library/*'" -type f)" || return 2
-  printf '%s' "${out//$'\r'/}"
+  device_read "run-as $PKG find files -path 'files/library/*' -type f"
 }
 
 uidt_running() { #@observer
@@ -691,7 +702,7 @@ wifi_on() { #@observer
 # device_json_holds <file under the app's data> <expression>
 device_json_holds() { #@observer
   local out
-  out="$(adb shell run-as "$PKG" cat "$1")" || return 2
+  out="$(device_read "run-as $PKG cat $(device_quote "$1")")" || return 2
   printf '%s\n' "$out" >"$OUT/$(basename "$1")"
   json_holds "$2" "$out"
 }
@@ -814,8 +825,8 @@ deselect_with_dialog() {
 
 removal_settled() { #@observer
   library_regular_files >"$OUT/removal-library.txt" || return 2
-  adb shell run-as "$PKG" cat files/catalogue.json >"$OUT/removal-catalogue.json" || return 2
-  adb shell run-as "$PKG" cat files/selection.json >"$OUT/removal-selection.json" || return 2
+  device_read "run-as $PKG cat files/catalogue.json" >"$OUT/removal-catalogue.json" || return 2
+  device_read "run-as $PKG cat files/selection.json" >"$OUT/removal-selection.json" || return 2
   [ ! -s "$OUT/removal-library.txt" ] || return 1
   json_holds "d['folders'] == {}" "$(cat "$OUT/removal-catalogue.json")" || return
   json_holds "d.get('removing', {}) == {}" "$(cat "$OUT/removal-selection.json")"
@@ -1318,7 +1329,7 @@ PY
   wait_for 20 "the phone's database is idle with every peer file and no local or needed bytes" phone_db_empty
   json "'globalFiles=%s globalBytes=%s localFiles=%s localBytes=%s needFiles=%s needBytes=%s state=%s' % (d['globalFiles'], d['globalBytes'], d['localFiles'], d['localBytes'], d['needFiles'], d['needBytes'], d['state'])" <<<"$PHONE_STATUS" | tee -a "$OUT/result.txt" >/dev/null
   local files
-  files="$(adb shell run-as "$PKG" find files/folders -type f | tr -d '\r')"
+  files="$(device_read "run-as $PKG find files/folders -type f")" || die "could not read the app folder inventory"
   log "files under files/folders: ${files//$'\n'/, }"
   [[ "$files" =~ ^files/folders/$FOLDER_ID-[0-9a-f]{12}/\.stignore$ ]] || die "unexpected files in the app's folder directory"
   check "nothing downloaded: phone has $PEER_FILE_COUNT global files, 0 local bytes, need 0; only .stignore on disk"

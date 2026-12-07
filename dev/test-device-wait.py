@@ -57,6 +57,11 @@ else:
             answers = {cmd: (path + "\n", 0)}
         elif args == ["run-as", "app.avoska", "sha256sum", path]:
             answers = {cmd: ("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  " + path + "\n", 0)}
+    if cmd.startswith("timeout 15 nc"):
+        request = sys.stdin.buffer.read()
+        if (not request.startswith(b"GET /rest/noauth/health HTTP/1.0\r\n")
+                or b"X-API-Key: fake-key\r\n" not in request or "fake-key" in cmd):
+            sys.exit("invalid phone request")
     for key, answer in answers.items():
         if cmd.startswith(key):
             out, rc, err, transport, end = (list(answer) + [None] * 5)[:5]
@@ -257,6 +262,41 @@ echo "second=$rc"
                                       "REST_LISTENER=")
                 self.assertIn(f"direct={status}", result.stdout, result.stdout + result.stderr)
                 self.assertIn("listener=" + ("0100007F:1F90" if status == 0 else "") + "\n", result.stdout)
+
+    def test_staged_parts_and_inventory_require_a_completed_find(self):
+        for payload, rc, trailer, part, inventory in (
+            ("", 0, None, 1, 0),
+            ("files/library/staging/1.part\n", 0, None, 0, 0),
+            ("files/library/staging/1.part\n", 0, "cut", 2, 2),
+            ("", 0, "cut", 2, 2),
+            ("", 1, None, 2, 2),
+        ):
+            for function_name, status in (("has_part", part), ("library_regular_files", inventory)):
+                with self.subTest(payload=payload, rc=rc, trailer=trailer, function=function_name):
+                    result = run_observer("e2e-emulator.sh", function_name, function_name,
+                                          {"run-as app.avoska find": [payload, rc, None, 0, trailer]})
+                    self.assertIn(f"direct={status}\n", result.stdout, result.stdout + result.stderr)
+
+    def test_phone_response_needs_completed_transport_and_valid_http(self):
+        config = ("<gui enabled=\"true\">\n<address>127.0.0.1:8384</address>\n"
+                  "<apikey>fake-key</apikey>\n</gui>\n")
+        response = 'HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\n{}'
+        refusal = "nc: connect: Connection refused\n"
+        for payload, remote, transport, trailer, status in (
+            (response, 0, 0, None, 0),
+            (response[:-1], 0, 0, None, 2),
+            (response, 0, 255, None, 2),
+            (response, 0, 0, "cut", 2),
+            ("", 0, 0, None, 2),
+            (refusal, 1, 0, None, 1),
+            (refusal, 1, 0, "cut", 2),
+            ("nc: Timeout\n", 1, 0, None, 2),
+        ):
+            with self.subTest(payload=payload, remote=remote, transport=transport, trailer=trailer):
+                result = run_observer("e2e-emulator.sh", "phone", "phone GET /rest/noauth/health >/dev/null",
+                                      {"run-as app.avoska cat": [config, 0],
+                                       "timeout 15 nc": [payload, remote, None, transport, trailer]})
+                self.assertIn(f"direct={status}\n", result.stdout, result.stdout + result.stderr)
 
     def test_published_file_absence_requires_a_successful_find(self):
         names = "library_file library_has"
