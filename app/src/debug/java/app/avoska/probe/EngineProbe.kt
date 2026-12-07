@@ -93,11 +93,15 @@ internal class EngineProbe(
         this.auto[folderId] = auto
     }
 
-    override fun published(name: String, reused: Int, fetched: Int) = record {
-        published++
-        lastName = name
-        lastReused = reused
-        lastFetched = fetched
+    /** Each publication also goes to the log, where the resilience suite reads it across processes. */
+    override fun published(name: String, reused: Int, fetched: Int) {
+        record {
+            published++
+            lastName = name
+            lastReused = reused
+            lastFetched = fetched
+        }
+        log("$PUBLISHED_LINE $name")
     }
 
     override fun removedAfterDeselect(name: String) = record { removed++ }
@@ -166,6 +170,7 @@ internal class EngineProbe(
 
     companion object {
         const val CHECKS_LINE = "Sync job transfer checks:"
+        const val PUBLISHED_LINE = "Download published:"
         private const val CHECKS_LOGGED = 5L
 
         /** The probe of this process, which the engine reports to and the provider reads. */

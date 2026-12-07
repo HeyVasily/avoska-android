@@ -1,0 +1,262 @@
+name: Resilience
+
+# Seeded rounds of peer changes, app actions and faults during sync on emulators, each round
+# checked against the invariants (docs/verification.md, "Resilience suite"). Nightly when master
+# has changed since the last scheduled run: 3 seeds of 6 rounds on API 34 and on API 36. On demand:
+# any number of seeds and rounds, or one seed to replay. A failure prints its seed and replay command.
+# An emulator that does not boot gets its diagnostics kept and one more attempt (docs/ci.md).
+on:
+  schedule:
+    - cron: '43 1 * * *'
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: Parallel runs per API level, each with its own seed (1 to 20)
+        type: number
+        default: 3
+      rounds:
+        description: Rounds per run (1 to 30)
+        type: number
+        default: 3
+      api:
+        description: API levels
+        type: choice
+        options:
+          - both
+          - '34'
+          - '36'
+        default: both
+      seed:
+        description: Replay this seed (one run per API level); empty for new seeds
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan the runs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      runs: ${{ steps.plan.outputs.runs }}
+      rounds: ${{ steps.plan.outputs.rounds }}
+    steps:
+      # Nightly: the runs only when master has changed since the last completed scheduled run that
+      # was not cancelled. Seeds are the run ID times 100 plus the run's number, so each is new.
+      - name: Choose the runs
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEEDS: ${{ inputs.seeds }}
+          ROUNDS: ${{ inputs.rounds }}
+          API: ${{ inputs.api }}
+          SEED: ${{ inputs.seed }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          SHA: ${{ github.sha }}
+        run: |
+          seeds=3 rounds=6 api=both seed=
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            if ! [[ "$SEEDS" =~ ^[0-9]+$ ]] || [ "$SEEDS" -lt 1 ] || [ "$SEEDS" -gt 20 ]; then
+              echo "::error::seeds must be a number from 1 to 20, not '$SEEDS'"
+              exit 1
+            fi
+            if ! [[ "$ROUNDS" =~ ^[0-9]+$ ]] || [ "$ROUNDS" -lt 1 ] || [ "$ROUNDS" -gt 30 ]; then
+              echo "::error::rounds must be a number from 1 to 30, not '$ROUNDS'"
+              exit 1
+            fi
+            if [ -n "$SEED" ] && ! [[ "$SEED" =~ ^[0-9]{1,15}$ ]]; then
+              echo "::error::seed must be a number, not '$SEED'"
+              exit 1
+            fi
+            seeds=$SEEDS rounds=$ROUNDS api=$API seed=$SEED
+          else
+            last="$(gh api "repos/$REPO/actions/workflows/resilience.yml/runs?event=schedule&branch=master&per_page=20" \
+              --jq "[.workflow_runs[] | select(.id != $RUN_ID and .status == \"completed\" and .conclusion != \"cancelled\")][0].head_sha // \"\"")"
+            if [ "$last" = "$SHA" ]; then
+              echo "master is at $SHA, as at the last completed scheduled run: no runs"
+              seeds=0
+            else
+              echo "master is at $SHA; the last scheduled run was at ${last:-no commit}"
+            fi
+          fi
+          runs="$(python3 -I - "$seeds" "$api" "$seed" "$RUN_ID" <<'PY'
+          import json, sys
+          seeds, api, seed, run_id = int(sys.argv[1]), sys.argv[2], sys.argv[3], int(sys.argv[4])
+          # The images, RAM and memory options of the instrumented jobs in emulator.yml.
+          images = {"34": ("aosp_atd", 4096, "2048M", "-lowram"), "36": ("google_apis_ps16k", 16384, "4096M", "")}
+          levels = ["34", "36"] if api == "both" else [api]
+          count = 1 if seed else seeds
+          runs = []
+          for level in levels:
+              for n in range(1, count + 1):
+                  target, page, ram, memory = images[level]
+                  runs.append({"api": int(level), "target": target, "page-size": page, "ram": ram, "memory-option": memory,
+                               "run": n, "seed": int(seed) if seed else run_id * 100 + len(runs) + 1})
+          print(json.dumps(runs))
+          PY
+          )"
+          echo "runs: $runs"
+          printf 'runs=%s\nrounds=%s\n' "$runs" "$rounds" >>"$GITHUB_OUTPUT"
+
+  resilience:
+    name: Resilience (API ${{ matrix.api }}, seed ${{ matrix.seed }})
+    needs: plan
+    if: needs.plan.outputs.runs != '[]'
+    runs-on: ubuntu-24.04
+    # Nightly: at most 60 minutes per job (docs/ci.md, "Resilience"). Setup and the build take up
+    # to 6 minutes and the system image at most 6. Each run step starts the emulator, which boots
+    # within 5 minutes, waits for the 16 KB readiness gate of dev/emulator-attempts.sh (at most
+    # about 4) and runs the suite: 6 rounds at the slowest measured 183 s plus 2 minutes of setup
+    # take about 21, within the step's 30. A failed first boot costs at most 7 minutes, so a job
+    # with a retry ends within about 50 minutes; the 10 left for the diagnostics, the report and
+    # the artifact are an estimate. On demand: up to 30 rounds, 150 minutes per step.
+    timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 180 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.runs) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+      - name: Install the NDK
+        run: bash dev/install-ndk.sh
+      - name: Set up Gradle dependencies
+        uses: ./.github/actions/gradle-dependencies # zizmor: ignore[self-repository] actionlint lacks support for self-repository syntax
+      # Built before the emulator starts; dev/resilience.sh then finds the build up to date.
+      - name: Build the app
+        run: >-
+          bash gradlew --no-daemon --dependency-verification strict
+          ${AVOSKA_GRADLE_OFFLINE:+"--offline"} ${AVOSKA_GRADLE_INFO:+"$AVOSKA_GRADLE_INFO"}
+          assembleDebug
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      # Installed with its own bound, so the run steps below only start the emulator.
+      - name: Install the system image
+        timeout-minutes: 6
+        env:
+          API: ${{ matrix.api }}
+          TARGET: ${{ matrix.target }}
+        run: >-
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools
+          "platforms;android-$API" "system-images;android-$API;$TARGET;x86_64" < <(yes) > /dev/null
+      # The emulator writes -stdouterr-file only into an existing file.
+      - name: Prepare the emulator logs
+        run: |
+          mkdir -p "$RUNNER_TEMP/emulator-1" "$RUNNER_TEMP/emulator-2"
+          touch "$RUNNER_TEMP/emulator-1/emulator.log" "$RUNNER_TEMP/emulator-2/emulator.log"
+      - name: Run the resilience rounds
+        id: first
+        continue-on-error: true
+        timeout-minutes: ${{ github.event_name == 'schedule' && 30 || 150 }}
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          E2E_CONNECTED: '1'
+          EXPECT_PAGE_SIZE: ${{ matrix.page-size }}
+          SEED: ${{ matrix.seed }}
+          ROUNDS: ${{ needs.plan.outputs.rounds }}
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          ram-size: ${{ matrix.ram }}
+          emulator-boot-timeout: 300
+          emulator-options: ${{ matrix.memory-option }} -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-1/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-1/boot-logcat.txt
+          script: |
+            touch "$RUNNER_TEMP/emulator-1/booted"
+            if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-1"; else adb shell cmd deviceidle enable deep; fi
+            bash dev/resilience.sh --seed "$SEED" --rounds "$ROUNDS"
+      - name: Check that the emulator booted
+        id: boot
+        if: steps.first.outcome == 'failure'
+        run: bash dev/emulator-attempts.sh diagnose "$RUNNER_TEMP/emulator-1" .build/emulator-boot/attempt-1
+      - name: Run the resilience rounds again after a boot failure
+        id: second
+        if: steps.boot.outputs.booted == 'false'
+        continue-on-error: true
+        timeout-minutes: ${{ github.event_name == 'schedule' && 30 || 150 }}
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          E2E_CONNECTED: '1'
+          EXPECT_PAGE_SIZE: ${{ matrix.page-size }}
+          SEED: ${{ matrix.seed }}
+          ROUNDS: ${{ needs.plan.outputs.rounds }}
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          ram-size: ${{ matrix.ram }}
+          emulator-boot-timeout: 300
+          emulator-options: ${{ matrix.memory-option }} -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-2/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-2/boot-logcat.txt
+          script: |
+            touch "$RUNNER_TEMP/emulator-2/booted"
+            if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-2"; else adb shell cmd deviceidle enable deep; fi
+            bash dev/resilience.sh --seed "$SEED" --rounds "$ROUNDS"
+      - name: Check that the emulator booted on the second attempt
+        id: boot2
+        if: steps.second.outcome == 'failure'
+        run: bash dev/emulator-attempts.sh diagnose "$RUNNER_TEMP/emulator-2" .build/emulator-boot/attempt-2
+      - name: Report the result
+        env:
+          FIRST: ${{ steps.first.outcome }}
+          FIRST_BOOTED: ${{ steps.boot.outputs.booted }}
+          SECOND: ${{ steps.second.outcome }}
+          SECOND_BOOTED: ${{ steps.boot2.outputs.booted }}
+        run: bash dev/emulator-attempts.sh verdict 'The resilience run'
+      - name: Summarise the run
+        if: always()
+        env:
+          SEED: ${{ matrix.seed }}
+          API: ${{ matrix.api }}
+        run: |
+          {
+            echo "### API $API, seed $SEED"
+            echo '```'
+            if [ -f .build/resilience/result.txt ]; then
+              grep -E '^(ROUND|RESILIENCE|replay|  [a-z-]+:)' .build/resilience/result.txt || true
+            else
+              echo 'no result: see the job log'
+            fi
+            echo '```'
+            if [ -f .build/resilience/waits-summary.txt ]; then
+              echo '#### Waits'
+              echo '```'
+              cat .build/resilience/waits-summary.txt
+              echo '```'
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: resilience-api${{ matrix.api }}-seed${{ matrix.seed }}-${{ github.run_attempt }}
+          path: |
+            .build/resilience/
+            .build/emulator-boot/
+            !.build/resilience/peer-run/
+            !.build/resilience/peer.test
+          include-hidden-files: true
+          retention-days: 14
+          if-no-files-found: ignore

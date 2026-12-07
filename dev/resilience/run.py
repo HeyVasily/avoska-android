@@ -1,0 +1,607 @@
+"""Resilience run: one seed on one emulator. Started by dev/resilience.sh, which builds the app and
+the peer; see docs/verification.md, "Resilience suite".
+
+  python3 dev/resilience/run.py --seed N --rounds R --apk APK --peer PEER_BINARY --out DIR
+  python3 dev/resilience/run.py --check SNAPSHOT.json   (the invariants on a saved snapshot)
+
+A run pairs the debug app with a host peer, then plays R rounds: a burst of seeded steps while a
+transfer is in flight, heal, converge with Sync, and a checkpoint of every invariant (oracle.py).
+A failure prints the seed, the round, the invariant and the replay command.
+"""
+
+import argparse
+import json
+import os
+import random
+import sys
+import time
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import device  # noqa: E402
+import oracle  # noqa: E402
+import scenario  # noqa: E402
+import waits  # noqa: E402
+from device import PKG, adb, shell  # noqa: E402
+from peer import Peer  # noqa: E402
+
+FOLDER = scenario.FOLDER_ID
+CONVERGE_SYNCS = 8
+
+
+class Failure(Exception):
+    """A red run: `kind` is INVARIANT, STUCK or HARNESS."""
+
+    def __init__(self, kind, invariant, message):
+        super().__init__(message)
+        self.kind = kind
+        self.invariant = invariant
+
+
+class Run:
+    def __init__(self, args):
+        self.args = args
+        self.out = args.out
+        self.seed = args.seed
+        self.scenario = scenario.generate(self.seed, args.rounds)
+        self.model = scenario.Model(self.seed)
+        self.w = waits.Waits(os.path.join(self.out, "waits.jsonl"))
+        self.probe = device.Probe()
+        self.logcat = device.Logcat(os.path.join(self.out, "logcat-stream.txt"))
+        self.peer = Peer(args.peer, os.path.join(self.out, "peer-run"), args.bind_ip, args.host_ip,
+                         os.path.join(self.out, "peer.log"))
+        self.phone_id = None
+        self.round = 0
+        self.t0 = time.monotonic()
+        self.disrupted = 0
+        self.wifi_off = False
+        self.api = None
+        self.rename_marks = {}  # a rename's new name -> the logcat marker written just before it
+
+    # ------------------------------------------------------------------ output
+    def log(self, text):
+        print(text, flush=True)
+        with open(os.path.join(self.out, "result.txt"), "a", encoding="utf-8") as f:
+            f.write(text + "\n")
+
+    def trace(self, **event):
+        event = {"t": round(time.monotonic() - self.t0, 3), "round": self.round, **event}
+        with open(os.path.join(self.out, "trace.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(event, ensure_ascii=False) + "\n")
+
+    def replay(self):
+        """The seed reproduces the plan and every file's bytes; which file a step aimed at "the
+        file being downloaded" hits depends on the staging the phone shows, as the trace records."""
+        api = f"E2E_API={self.api} " if self.api else ""
+        return f"{api}bash dev/resilience.sh --seed {self.seed} --rounds {self.args.rounds}"
+
+    def wait(self, limit, what, observer, kind="STUCK"):
+        try:
+            return self.w.wait(limit, what, observer)
+        except waits.Timeout as e:
+            raise Failure(kind, None, str(e)) from None
+
+    # ------------------------------------------------------------------ observations
+    @staticmethod
+    def equals(value, want):
+        """An observer's answer: unknown (None) when the read failed, else whether it matches."""
+        return None if value is None else value == want
+
+    # ------------------------------------------------------------------ peer
+    def scan(self):
+        if not self.peer.scan(FOLDER):
+            raise Failure("HARNESS", None, "the peer's scan failed")
+
+    def expected_index(self):
+        return {p: {"size": e["size"], "mtime": e["mtime"]} for p, e in self.model.files.items()}
+
+    def setup_peer(self):
+        self.peer.start()
+        self.wait(60, "the peer's REST API", lambda: self.peer.up(), "HARNESS")
+        self.peer.device_id = self.peer.rest("GET", "/rest/system/status")["myID"]
+        self.peer.rest("PATCH", f"/rest/config/devices/{self.peer.device_id}", {"name": "Resilience computer"})
+        for f in self.scenario["initial"]:
+            path = self.model.new_path(f)
+            self.peer.write(path, *self.model.install(path, f["content"], f["size"]))
+        self.peer.rest("PUT", f"/rest/config/folders/{FOLDER}", {
+            "id": FOLDER, "label": scenario.FOLDER_LABEL, "path": self.peer.folder, "type": "sendreceive",
+            "fsWatcherEnabled": False, "rescanIntervalS": 0,
+        })
+        self.wait(60, "the peer indexed the initial folder", lambda: self.equals(self.peer.index(FOLDER), self.expected_index()), "HARNESS")
+        self.log(f"peer: device {self.peer.device_id}, {self.peer.address}, {len(self.model.files)} files")
+
+    # ------------------------------------------------------------------ device
+    def setting(self, namespace, key, value):
+        shell(f"settings put {namespace} {key} {value}")
+        got = (shell(f"settings get {namespace} {key}") or "").strip()
+        if got != value:
+            raise Failure("HARNESS", None, f"device setting {namespace} {key} reads {got!r} after setting {value!r}")
+
+    def setup_device(self):
+        def booted():
+            out = shell("getprop sys.boot_completed")
+            return self.equals(None if out is None else out.strip(), "1")
+        self.wait(600, "the emulator has booted", booted, "HARNESS")
+        for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
+            self.setting("global", key, "0")
+        self.setting("global", "stay_on_while_plugged_in", "7")
+        shell("input keyevent KEYCODE_WAKEUP")
+        shell("wm dismiss-keyguard")
+        self.api = (shell("getprop ro.build.version.sdk") or "").strip() or None
+        self.log(f"device: {(shell('getprop ro.build.fingerprint') or '').strip()}, API {self.api}, "
+                 f"PAGE_SIZE {(shell('getconf PAGE_SIZE') or '').strip()}; replay: {self.replay()}")
+        adb("uninstall", PKG)
+        rc, out = adb("install", "-t", self.args.apk, timeout=300)
+        if rc != 0:
+            raise Failure("HARNESS", None, f"the debug APK did not install: {out.strip()[-300:]}")
+        shell(f"pm grant {PKG} android.permission.POST_NOTIFICATIONS")
+        self.logcat.start()
+        self.logcat.mark(self.w, "stream started")
+        self.open_app()
+
+        def started():
+            line = self.logcat.engine_line(r"Syncthing started: device [A-Z0-9-]+,")
+            if line:
+                self.phone_id = line.split("Syncthing started: device ", 1)[1].split(",", 1)[0]
+            return bool(line)
+        self.wait(90, "Syncthing started in the app (logcat)", started)
+        self.log(f"phone: device {self.phone_id}")
+        # Sync on any network: the API 34 image keeps cellular as its default network, since it
+        # cannot validate its Wi-Fi, and the default Wi-Fi setting would block every Sync there.
+        ok, detail = self.command("syncNetwork", network="ANY")
+        if not ok:
+            raise Failure("HARNESS", None, f"syncNetwork: {detail}")
+
+    def open_app(self):
+        """Starts the activity until it has focus. A start right after a kill can reach the dead
+        task, which Android then removes, so a start that does not bring the app up is repeated."""
+        for attempt in range(1, 4):
+            shell(f"am start -W -n {PKG}/.MainActivity", timeout=60)
+            ok, last = self.w.until(15, f"Avoska has focus (start {attempt})", device.app_on_top)
+            if ok:
+                return
+        raise Failure("STUCK", None, f"Avoska did not get focus after 3 starts; last observation: {last}")
+
+    def command(self, method, **extras):
+        """Runs an engine command once it answers; returns its (ok, detail)."""
+        answer = {}
+
+        def observe():
+            ok, detail = device.command(method, **extras)
+            answer["v"] = (ok, detail)
+            return (None if ok is None else True), detail
+        self.wait(30, f"the engine answers {method}", observe, "HARNESS")
+        return answer["v"]
+
+    def pair(self):
+        p = self.peer
+        p.rest("PUT", f"/rest/config/devices/{self.phone_id}", {"deviceID": self.phone_id, "name": "Resilience phone", "addresses": ["dynamic"]})
+        p.rest("PATCH", f"/rest/config/folders/{FOLDER}", {"devices": [{"deviceID": p.device_id}, {"deviceID": self.phone_id}]})
+        ok, detail = self.command("addDevice", device=p.device_id)
+        if not ok:
+            raise Failure("HARNESS", None, f"addDevice: {detail}")
+        self.wait(30, "the phone's config has the peer",
+                  lambda: device.phone_rest("GET", f"/rest/config/devices/{p.device_id}")[0])
+        if device.phone_rest("PATCH", f"/rest/config/devices/{p.device_id}", json.dumps({"addresses": [p.address]}))[0] is not True:
+            raise Failure("HARNESS", None, "could not set the peer's address on the phone")
+        def connected():
+            ok, detail = p.connected_since(self.phone_id, 0)
+            if ok:
+                return ok, detail
+            # The phone's side, for a failure: its last dial of the peer and its view of the link.
+            status, _ = device.phone_json("/rest/system/status")
+            dial = (status or {}).get("lastDialStatus", {}).get(p.address)
+            links, _ = device.phone_json("/rest/system/connections")
+            link = (links or {}).get("connections", {}).get(p.device_id)
+            return ok, f"{detail}; the phone's last dial of {p.address}: {dial}; the phone's link: {link}"
+        self.wait(90, "the peer is connected to the phone", connected)
+
+        def accepted():
+            # After an unknown answer the accept may have happened: the folder's config says so,
+            # and a second accept would find no offer.
+            cfg, detail = device.phone_json(f"/rest/config/folders/{FOLDER}")
+            if isinstance(cfg, dict) and cfg.get("id") == FOLDER:
+                return True, "the phone has the folder"
+            ok, detail = device.command("acceptFolder", folder=FOLDER, device=p.device_id)
+            return ok, detail
+        self.wait(60, "the folder offer is accepted", accepted)
+
+        def folder_ready():
+            cfg, detail = device.phone_json(f"/rest/config/folders/{FOLDER}")
+            ignores, _ = device.phone_json(f"/rest/db/ignores?folder={FOLDER}")
+            if cfg is None or ignores is None:
+                return None, detail
+            return cfg.get("type") == "receiveonly" and cfg.get("paused") is False and ignores.get("ignore") == ["*"], str(cfg)[:200]
+        self.wait(60, "the phone's folder is receive-only, ignores * and runs", folder_ready)
+        self.log("paired: folder accepted, receive-only, ignores *")
+
+    # ------------------------------------------------------------------ waits on state
+    def phone_has_index(self):
+        """Waits until the phone has the peer's index up to the peer's current sequence."""
+        seen = {}
+
+        def idle():
+            status = self.peer.status(FOLDER)
+            if not isinstance(status, dict):
+                return None, "no answer"
+            seen["sequence"] = status.get("sequence")
+            return status.get("state") == "idle" and isinstance(seen["sequence"], int), str(status)[:200]
+        self.wait(60, "the peer's folder is idle", idle, "HARNESS")
+        sequence = seen["sequence"]
+
+        def known():
+            s, detail = device.phone_json(f"/rest/db/status?folder={FOLDER}")
+            if s is None:
+                return None, detail
+            got = s.get("remoteSequence", {}).get(self.peer.device_id, -1)
+            return got >= sequence, f"phone has sequence {got} of {sequence}"
+        self.wait(180, f"the phone has the peer's index up to sequence {sequence}", known)
+
+    def active_paths(self):
+        seen = {}
+
+        def read():
+            seen["parts"] = device.staged_parts()
+            return (None if seen["parts"] is None else True), ""
+        self.wait(30, "the phone's staging can be read", read, "HARNESS")
+        return [p for p in self.model.live() if device.part_name(FOLDER, p) in seen["parts"]]
+
+    # ------------------------------------------------------------------ steps
+    def step(self, step):
+        op = step["op"]
+        record = {"op": op}
+        if step.get("anchor"):
+            record["anchor"] = True  # the round's guaranteed plain rename, or the select before it
+        if op in ("modify", "rename", "delete", "deselect", "select", "reselect"):
+            active = self.active_paths() if step.get("target") == "active" else []
+            path = self.model.resolve(step, active)
+            record["path"] = path
+            if step.get("target") == "active":
+                record["active"] = active
+            if path is None:
+                record["skipped"] = "no candidate"
+                self.trace(**record)
+                return
+        if op == "create":
+            path = self.model.new_path(step)
+            self.peer.write(path, *self.model.install(path, step["content"], step["size"]))
+            self.scan()
+            record.update(path=path, size=step["size"])
+            if step.get("select"):
+                record["select"] = self.select(path, True)
+        elif op == "modify":
+            self.peer.write(path, *self.model.install(path, step["content"], step["size"]))
+            self.scan()
+            record["size"] = step["size"]
+        elif op == "rename":
+            new = self.model.new_path(step, path)
+            # Read just before the rename and not stored: a settled copy must be there, and a held
+            # copy of a plain rename must follow it.
+            held = self.model.holds(path, self.copy_sha(path))
+            if self.model.must_hold(path) and not held:
+                raise Failure("INVARIANT", "complete", f"{path!r}, settled at the last checkpoint and untouched since, "
+                              "lost its copy before the peer renamed it")
+            # A download of the new name after this marker shows that a plain rename did not reuse the copy.
+            self.rename_marks[new] = self.logcat.mark(self.w, f"rename in round {self.round}")
+            self.peer.rename(path, new)
+            record.update(to=new, held=held, carry=self.model.rename(path, new, held))
+            self.scan()
+        elif op == "delete":
+            self.peer.delete(path)
+            self.model.delete(path)
+            self.scan()
+        elif op in ("select", "reselect"):
+            record["ok"] = self.select(path, True)
+        elif op == "deselect":
+            record["ok"] = self.select(path, False)
+        elif op in ("sync", "stop", "resume"):
+            record["ok"], record["detail"] = self.command(op)
+        elif op == "kill":
+            record.update(self.kill())
+        elif op == "wifi_off":
+            shell("svc wifi disable")
+            self.wait(20, "Wi-Fi is off", lambda: self.equals(device.wifi_on(), False), "HARNESS")
+            self.wifi_off = True
+        elif op == "wifi_on":
+            self.wifi_on()
+        self.trace(**record)
+
+    def select(self, path, keep):
+        method = "select" if keep else "deselect"
+        ok, detail = self.command(method, folder=FOLDER, path=path)
+        if not ok:
+            raise Failure("INVARIANT", "selection", f"the app refused to {method} {path!r}: {detail}")
+        if keep:
+            self.model.select(path)
+        else:
+            self.model.deselect(path)
+        return True
+
+    def copy_sha(self, path):
+        """The digest of the phone's copy of `path` now ("" when there is none)."""
+        seen = {}
+
+        def read():
+            seen["v"] = device.copy_sha(FOLDER, path)
+            return (None if seen["v"] is None else True), ""
+        self.wait(30, f"the phone's copy of {path!r} can be read", read, "HARNESS")
+        return seen["v"]
+
+    def app_pid(self):
+        """The app's process IDs, once they can be read ("" when it has none)."""
+        seen = {}
+
+        def read():
+            seen["v"] = device.pid()
+            return (None if seen["v"] is None else True), ""
+        self.wait(20, "the app's process can be read", read, "HARNESS")
+        return seen["v"]
+
+    def kill(self):
+        if not self.app_pid():
+            self.open_app()
+        before = self.app_pid()
+        if not before:
+            raise Failure("STUCK", None, "the app has no process after it was opened")
+        boot = self.probe.last["boot"] if self.probe.last else None
+        # The new connection must start after the kill: Syncthing reports whole seconds.
+        self.disrupted = int(time.time()) + 1
+        self.wait(3, "the clock reaches the next second", lambda: time.time() >= self.disrupted, "HARNESS")
+        shell(f"run-as {PKG} kill -9 {before}")
+        def gone():
+            now = device.pid()
+            return (None if now is None else not set(before.split()) & set(now.split())), f"pids {now!r}"
+        self.wait(20, f"process {before} is gone", gone, "HARNESS")
+        self.open_app()
+        self.wait(30, "the new process's engine sees the app visible",
+                  self.probe.holds(lambda d: d["boot"] != boot and d["session"]["visible"]))
+        return {"pid": before}
+
+    def wifi_on(self):
+        # No new connection is due: where cellular is the default network, the link to the peer
+        # stays up while Wi-Fi is off.
+        shell("svc wifi enable")
+        self.wait(20, "Wi-Fi is on", lambda: self.equals(device.wifi_on(), True), "HARNESS")
+        self.wifi_off = False
+
+    # ------------------------------------------------------------------ round
+    def kickoff(self, steps):
+        for step in steps[:-1]:
+            self.step(step)
+        self.phone_has_index()
+        self.sync_accepted()
+        self.wait(120, "a download is in flight (transfer RUNNING, a part with bytes)", self.in_flight)
+        self.trace(op="gate", active=self.active_paths())
+
+    def sync_accepted(self):
+        def observe():
+            ok, detail = device.command("sync")
+            return ok, detail
+        self.wait(60, "Sync starts", observe)
+        self.trace(op="sync", ok=True)
+
+    def in_flight(self):
+        snapshot = self.probe.read()
+        if snapshot is None:
+            return None, "no probe"
+        parts = device.staged_parts()
+        if parts is None:
+            return None, "staging could not be read"
+        return snapshot["transfer"]["phase"] == "RUNNING" and bool(parts), f"{snapshot['transfer']}, parts {parts}"
+
+    def heal(self):
+        if self.wifi_off:
+            self.wifi_on()
+        if device.app_on_top()[0] is not True:
+            self.open_app()
+        # Connected again, by a connection set up after the last kill or reopen.
+        self.wait(120, "the peer is connected to the phone",
+                  lambda: self.peer.connected_since(self.phone_id, self.disrupted))
+        self.trace(op="heal")
+
+    def converge(self):
+        self.phone_has_index()
+        for attempt in range(1, CONVERGE_SYNCS + 1):
+            last = self.wait(600, "the transfer has ended or paused",
+                             self.probe.holds(lambda d: d["transfer"]["phase"] in ("IDLE", "PAUSED")))
+            if self.probe.last["transfer"]["phase"] == "PAUSED":
+                self.command("stop")
+                self.wait(60, "the paused transfer is stopped", self.probe.holds(lambda d: d["transfer"]["phase"] == "IDLE"))
+            boot, ends = self.probe.last["boot"], self.probe.last["job"]["ends"]
+            self.sync_accepted()
+            self.wait(600, "the converging Sync job ends",
+                      self.probe.holds(lambda d: d["boot"] != boot or d["job"]["ends"] > ends))
+            result = self.probe.last["job"]["result"]
+            self.trace(op="converge", attempt=attempt, result=result, last=last[:200])
+            if self.probe.last["boot"] == boot and result == "Finished(files=0)":
+                return attempt
+        raise Failure("STUCK", "idle", f"{CONVERGE_SYNCS} Syncs did not converge; the last ended with {result}")
+
+    def republished(self):
+        """This round's plain-rename destinations that the app published after the rename."""
+        return sorted(new for new in self.model.moves if new in self.logcat.published_after(self.rename_marks[new]))
+
+    def snapshot(self, ended=False):
+        before = device.shell(f"content read --uri '{device.PROBE}/state'")
+        files = device.inventory(FOLDER)
+        catalogue, read1 = device.read_json("files/catalogue.json")
+        selection, read2 = device.read_json("files/selection.json")
+        jobs = device.app_jobs()
+        after = device.shell(f"content read --uri '{device.PROBE}/state'")
+        index = self.peer.index(FOLDER)
+        if None in (before, files, jobs, index) or not (read1 and read2):
+            return None
+        try:
+            probe_before, probe = json.loads(before), json.loads(after)
+        except (TypeError, ValueError):
+            return None
+        if (probe_before["boot"], probe_before["seq"]) != (probe["boot"], probe["seq"]):
+            return None
+        m = self.model
+        return {
+            "model": {"files": {p: {"size": e["size"], "sha256": e["sha256"], "mtime": e["mtime"]} for p, e in m.files.items()},
+                      "deleted": sorted(m.deleted), "history": m.history, "expected": m.expected_map(),
+                      "moves": dict(m.moves)},
+            "republished": self.republished(),
+            "peer_index": index,
+            "library": {k: files[k] for k in ("files", "staging", "other")},
+            "app_files": files["app_files"],
+            "catalogue": catalogue, "selection": selection,
+            "probe": probe, "active_jobs": jobs, "crashes": self.logcat.crashes(), "session_ended": ended,
+        }
+
+    def checkpoint(self, ended=False):
+        """Waits until the phone is quiet (the idle invariant: transfer idle, no hold, nothing to
+        fetch, no app job running or pending) on a consistent snapshot, then checks every invariant
+        on that one snapshot. A violation fails at once: a later update must not erase it."""
+        state = {}
+
+        def quiet():
+            snap = self.snapshot(ended)
+            if snap is None:
+                return None, "could not collect a consistent snapshot"
+            state["snap"], state["violations"] = snap, oracle.check(snap)
+            busy = [m for i, m in state["violations"] if i == "idle"]
+            return not busy, "; ".join(busy)[:600]
+        when = "after the session" if ended else "during the session"
+        ok, last = self.w.until(90, f"round {self.round}: the phone is quiet {when}", quiet)
+        if ok and "snap" in state:
+            # After this mark the stream holds every publication before the quiet snapshot.
+            self.logcat.mark(self.w, f"checkpoint {self.round}")
+            state["snap"]["republished"] = self.republished()
+            state["violations"] = oracle.check(state["snap"])
+        if "snap" in state:
+            name = f"checkpoint-round{self.round}{'-ended' if ended else ''}.json"
+            with open(os.path.join(self.out, name), "w", encoding="utf-8") as f:
+                json.dump(state["snap"], f, indent=1, ensure_ascii=False)
+        if "violations" not in state:
+            raise Failure("HARNESS", None, f"could not collect a consistent snapshot of the phone: {last}")
+        if state["violations"]:
+            first = state["violations"][0][0]
+            raise Failure("INVARIANT", first, "\n".join(f"  {i}: {m}" for i, m in state["violations"]))
+        if not ok:
+            raise Failure("STUCK", None, f"the phone was not quiet within the checkpoint's time: {last}")
+        # Every invariant held: each carried name becomes what the phone shows, and selected names are settled.
+        decided = self.model.settle(set(state["snap"]["library"]["files"]))
+        if decided:
+            self.trace(op="settle", ended=ended, selected=decided)
+
+    def end_session(self):
+        """Home: Syncthing stops and its final reconciliation runs; then the app opens again."""
+        snapshot = self.probe.read() or self.probe.last
+        boot, stops = snapshot["boot"], snapshot["engine"]["stops"]
+        shell("input keyevent KEYCODE_HOME")
+        self.wait(15, "Avoska has left the screen", device.app_left)
+        self.wait(30, "Syncthing stopped after Home",
+                  self.probe.holds(lambda d: d["boot"] == boot and d["engine"]["stops"] > stops and not d["engine"]["running"]))
+        self.checkpoint(ended=True)
+        self.disrupted = int(time.time()) + 1
+        self.wait(3, "the clock reaches the next second", lambda: time.time() >= self.disrupted, "HARNESS")
+        self.open_app()
+        self.wait(120, "the peer has a new connection to the phone",
+                  lambda: self.peer.connected_since(self.phone_id, self.disrupted))
+
+    def play(self):
+        self.log(f"resilience: seed {self.seed}, {self.args.rounds} rounds")
+        with open(os.path.join(self.out, "scenario.json"), "w", encoding="utf-8") as f:
+            json.dump(self.scenario, f, indent=1, ensure_ascii=False)
+        self.setup_peer()
+        self.setup_device()
+        self.pair()
+        timings = []
+        for i, rnd in enumerate(self.scenario["plan"], 1):
+            self.round = i
+            t = time.monotonic()
+            self.kickoff(rnd["kickoff"])
+            for step in rnd["burst"]:
+                self.step(step)
+            t_burst = time.monotonic()
+            self.heal()
+            syncs = self.converge()
+            t_converge = time.monotonic()
+            self.checkpoint()
+            t_check = time.monotonic()
+            self.end_session()
+            done = time.monotonic()
+            timings.append(round(done - t, 1))
+            self.log(f"ROUND {i} ok in {done - t:.0f} s (kick-off and burst {t_burst - t:.0f} s, heal and converge "
+                     f"{t_converge - t_burst:.0f} s with {syncs} Syncs, checkpoint {t_check - t_converge:.0f} s, "
+                     f"session end, checkpoint and reopen {done - t_check:.0f} s); "
+                     f"{len(self.model.files)} files, {len(self.model.selected_paths())} selected")
+        return timings
+
+
+def save_diagnostics(out):
+    for name, args in (("logcat.txt", ["logcat", "-d"]), ("jobscheduler.txt", ["shell", "dumpsys", "jobscheduler", PKG]),
+                       ("activities.txt", ["shell", "dumpsys", "activity", "activities"])):
+        rc, text = adb(*args, timeout=60)
+        if rc == 0:
+            with open(os.path.join(out, name), "w", encoding="utf-8") as f:
+                f.write(text)
+    rc, png = adb("exec-out", "screencap", "-p", timeout=60, binary=True)
+    if rc == 0:
+        with open(os.path.join(out, "final.png"), "wb") as f:
+            f.write(png)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--rounds", type=int, default=3, help="rounds per run, at least 1")
+    parser.add_argument("--apk")
+    parser.add_argument("--peer")
+    parser.add_argument("--out", default=".build/resilience")
+    parser.add_argument("--host-ip", default="10.0.2.2")
+    parser.add_argument("--bind-ip", default="127.0.0.1")
+    parser.add_argument("--check", metavar="SNAPSHOT", help="check the invariants on a saved snapshot")
+    args = parser.parse_args()
+    if args.check:
+        with open(args.check, encoding="utf-8") as f:
+            violations = oracle.check(json.load(f))
+        for invariant, message in violations:
+            print(f"INVARIANT {invariant}: {message}")
+        print("every invariant holds" if not violations else f"{len(violations)} violations")
+        return 1 if violations else 0
+    if args.rounds < 1:
+        parser.error("--rounds must be at least 1")
+    if not (args.apk and args.peer):
+        parser.error("--apk and --peer are required for a run")
+    if args.seed is None:
+        args.seed = random.SystemRandom().randrange(1, 10**9)
+    os.makedirs(args.out, exist_ok=True)
+    run = Run(args)
+    verdict = {"seed": args.seed, "rounds": args.rounds, "replay": run.replay()}
+    code = 0
+    try:
+        verdict["round_seconds"] = run.play()
+        run.logcat.mark(run.w, "crash check")
+        crashes = run.logcat.crashes()
+        if crashes:
+            raise Failure("INVARIANT", "crash", "\n".join(crashes))
+        verdict["result"] = "pass"
+        run.log(f"RESILIENCE PASSED: seed {args.seed}, {args.rounds} rounds")
+    except Exception as e:  # noqa: BLE001 - every error is a red run with the seed and replay
+        if not isinstance(e, Failure):
+            import traceback
+            e = Failure("HARNESS", None, traceback.format_exc())
+        code = 1
+        verdict.update(result="fail", kind=e.kind, invariant=e.invariant, round=run.round, message=str(e))
+        run.log(f"RESILIENCE FAILED: seed {args.seed}, round {run.round}, {e.kind}"
+                f"{' ' + e.invariant + ' (' + oracle.INVARIANTS.get(e.invariant, '') + ')' if e.invariant else ''}\n{e}\n"
+                f"replay: {run.replay()}")
+    finally:
+        run.trace(op="end", result=verdict.get("result", "error"))
+        save_diagnostics(args.out)
+        run.logcat.stop()
+        run.peer.stop()
+        verdict["replay"] = run.replay()  # with the API the run observed
+        with open(os.path.join(args.out, "verdict.json"), "w", encoding="utf-8") as f:
+            json.dump(verdict, f, indent=1)
+        with open(os.path.join(args.out, "waits-summary.txt"), "w", encoding="utf-8") as f:
+            f.write(waits.summary(os.path.join(args.out, "waits.jsonl")))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

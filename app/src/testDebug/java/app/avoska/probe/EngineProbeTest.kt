@@ -24,7 +24,7 @@ class EngineProbeTest {
 
     @Test
     fun everyEventAdvancesSeqAndCountsExactly() {
-        val probe = EngineProbe(boot = "b1")
+        val probe = EngineProbe(boot = "b1", log = {})
         assertEquals(0L, probe.snapshot().seq())
         probe.session(visible = true, offline = false, holds = 0, start = true)
         probe.started()
@@ -68,6 +68,14 @@ class EngineProbeTest {
         val probe = EngineProbe(boot = "b1", log = { lines += it })
         repeat(11) { probe.transferChecked() }
         assertEquals(listOf("Sync job transfer checks: 5", "Sync job transfer checks: 10"), lines)
+    }
+
+    @Test
+    fun `every publication goes to the log with its name`() {
+        val lines = mutableListOf<String>()
+        val probe = EngineProbe(boot = "b1", log = { lines += it })
+        probe.published("Series/Clip 001.mkv", reused = 1, fetched = 2)
+        assertEquals(listOf("Download published: Series/Clip 001.mkv"), lines)
     }
 
     @Test

@@ -1,0 +1,211 @@
+"""The computer-side peer: stock Syncthing from the pinned module (the e2e harness binary in
+helper mode, as dev/e2e-emulator.sh runs it), with discovery, relays and NAT off and a throttled
+send rate. The harness is the folder's only writer: the watcher and periodic rescans are off, every
+content is written outside the folder and renamed in, and each change is followed by a scan."""
+
+import datetime
+import http.client
+import io
+import json
+import os
+import re
+import secrets
+import socket
+import time
+import urllib.parse
+
+import waits
+
+REST_TIMEOUT = 30
+SEND_KBPS = 1024
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def epoch(stamp, whole=True):
+    """Seconds since the epoch of a Syncthing time stamp (RFC 3339, up to nanoseconds), or None."""
+    try:
+        t = datetime.datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", stamp)).timestamp()
+    except (TypeError, ValueError):
+        return None
+    return int(t) if whole else t
+
+
+class _Received:
+    """A finished response's bytes, for http.client to parse (status, headers, chunked body)."""
+
+    def __init__(self, data):
+        self.data = data
+
+    def makefile(self, *args, **kwargs):
+        return io.BytesIO(self.data)
+
+
+def http_request(address, method, path, headers, body, timeout):
+    """One HTTP/1.1 request within `timeout` seconds of wall-clock time for the connect, the
+    request, the headers and the body together. Returns (status, body bytes); raises OSError or
+    TimeoutError, also for a response that is still streaming at the deadline."""
+    deadline = time.monotonic() + timeout
+
+    def left():
+        rest = deadline - time.monotonic()
+        if rest <= 0:
+            raise TimeoutError(f"no whole answer within {timeout} s")
+        return rest
+    host, port = address.rsplit(":", 1)
+    lines = [f"{method} {path} HTTP/1.1", f"Host: {address}", "Connection: close", f"Content-Length: {len(body or b'')}"]
+    lines += [f"{k}: {v}" for k, v in headers.items()]
+    request = ("\r\n".join(lines) + "\r\n\r\n").encode() + (body or b"")
+    received = []
+    with socket.create_connection((host, int(port)), timeout=left()) as sock:
+        sock.settimeout(left())
+        sock.sendall(request)
+        while True:
+            sock.settimeout(left())
+            data = sock.recv(65536)
+            if not data:
+                break
+            received.append(data)
+    answer = http.client.HTTPResponse(_Received(b"".join(received)), method=method)
+    try:
+        answer.begin()
+        status, data = answer.status, answer.read()
+    except http.client.HTTPException as e:
+        raise OSError(f"a malformed HTTP answer: {e}") from None
+    left()  # a whole answer, read and parsed within the deadline
+    return status, data
+
+
+class Peer:
+    def __init__(self, binary, run_dir, bind_ip, host_ip, log_path):
+        self.binary = binary
+        self.home = os.path.join(run_dir, "home")
+        self.folder = os.path.join(run_dir, "folder")
+        self.incoming = os.path.join(run_dir, "incoming")
+        self.gui = f"127.0.0.1:{free_port()}"
+        port = free_port()
+        self.listen = f"tcp://{bind_ip}:{port}"
+        self.address = f"tcp://{host_ip}:{port}"
+        self.key = secrets.token_hex(16)
+        self.log_path = log_path
+        self.process = None
+        self.log = None
+        self.device_id = None
+
+    def start(self):
+        for d in (self.home, os.path.join(self.folder, ".stfolder"), self.incoming):
+            os.makedirs(d, exist_ok=True)
+        with open(os.path.join(self.home, "config.xml"), "w", encoding="utf-8") as f:
+            f.write(f"""<configuration version="52">
+    <gui enabled="true" tls="false">
+        <address>{self.gui}</address>
+        <apikey>{self.key}</apikey>
+    </gui>
+    <options>
+        <listenAddress>{self.listen}</listenAddress>
+        <globalAnnounceEnabled>false</globalAnnounceEnabled>
+        <localAnnounceEnabled>false</localAnnounceEnabled>
+        <relaysEnabled>false</relaysEnabled>
+        <natEnabled>false</natEnabled>
+        <maxSendKbps>{SEND_KBPS}</maxSendKbps>
+        <limitBandwidthInLan>true</limitBandwidthInLan>
+        <urAccepted>-1</urAccepted>
+        <crashReportingEnabled>false</crashReportingEnabled>
+        <autoUpgradeIntervalH>0</autoUpgradeIntervalH>
+        <startBrowser>false</startBrowser>
+    </options>
+</configuration>
+""")
+        env = dict(os.environ, ENGINE_HELPER_HOME=self.home)
+        self.log = open(self.log_path, "wb")
+        self.process = waits.start([self.binary, "-test.run=^$"], self.log, env=env)
+
+    def stop(self):
+        waits.stop(self.process)
+        if self.log:
+            self.log.close()
+
+    def rest(self, method, path, body=None, timeout=REST_TIMEOUT):
+        """The answer's JSON (or text), or None when the request failed."""
+        timeout = waits.budget(timeout)
+        if timeout is None:
+            return None
+        data = json.dumps(body).encode() if body is not None else None
+        try:
+            status, raw = http_request(self.gui, method, path, {"X-API-Key": self.key, "Content-Type": "application/json"},
+                                       data, timeout)
+        except (OSError, TimeoutError):
+            return None
+        if not 200 <= status < 300:
+            return None
+        text = raw.decode("utf-8", "replace")
+        try:
+            return json.loads(text) if text else {}
+        except ValueError:
+            return text
+
+    def up(self):
+        return self.rest("GET", "/rest/system/ping") is not None
+
+    def status(self, folder_id):
+        return self.rest("GET", f"/rest/db/status?folder={urllib.parse.quote(folder_id)}")
+
+    def scan(self, folder_id):
+        """Scans the folder; Syncthing answers once the scan is done. False when it failed."""
+        return self.rest("POST", f"/rest/db/scan?folder={urllib.parse.quote(folder_id)}", timeout=120) is not None
+
+    def index(self, folder_id):
+        """{path: {size, mtime}} of the indexed files, from /rest/db/browse, or None. The mtime
+        is in whole seconds; the harness gives every content its own."""
+        tree = self.rest("GET", f"/rest/db/browse?folder={urllib.parse.quote(folder_id)}")
+        if not isinstance(tree, list):
+            return None
+        files = {}
+
+        def walk(entries, prefix):
+            for e in entries:
+                path = prefix + e["name"]
+                if "DIRECTORY" in str(e.get("type", "")).upper() or e.get("children"):
+                    walk(e.get("children") or [], path + "/")
+                else:
+                    files[path] = {"size": e.get("size"), "mtime": epoch(e.get("modTime", ""))}
+        walk(tree, "")
+        return files
+
+    def connected_since(self, device_id, second):
+        """An observer: the peer has a connection to the device that it set up at or after the
+        whole second `second` (Syncthing reports startedAt in whole seconds)."""
+        answer = self.rest("GET", "/rest/system/connections")
+        if not isinstance(answer, dict):
+            return None, "no answer"
+        c = answer.get("connections", {}).get(device_id, {})
+        if not c.get("connected"):
+            return False, "not connected"
+        t = epoch(c.get("startedAt", ""), whole=False)
+        if t is None:
+            return None, f"startedAt {c.get('startedAt')!r}"
+        return t >= second, f"connection started at {c.get('startedAt')}"
+
+    def write(self, rel, data, mtime):
+        """Installs a content at `rel`: written outside the folder, mtime set, renamed in."""
+        tmp = os.path.join(self.incoming, f"c{secrets.token_hex(6)}")
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.utime(tmp, (mtime, mtime))
+        target = os.path.join(self.folder, rel)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        os.replace(tmp, target)
+
+    def rename(self, old, new):
+        target = os.path.join(self.folder, new)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        os.replace(os.path.join(self.folder, old), target)
+
+    def delete(self, rel):
+        os.unlink(os.path.join(self.folder, rel))

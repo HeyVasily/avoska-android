@@ -4,6 +4,9 @@
 # Local notes that stay out of the public repository
 private/
 
+# Python bytecode
+__pycache__/
+
 # Android and Gradle
 .gradle/
 .kotlin/
