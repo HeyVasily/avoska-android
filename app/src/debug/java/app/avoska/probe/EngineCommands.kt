@@ -48,7 +48,7 @@ internal class EngineCommands(private val engine: SyncEngine, private val settin
                 val folder = arg("folder")
                 val device = arg("device")
                 val offer = engine.status.value.pendingOffers.firstOrNull { it.folderId == folder && it.deviceId == device }
-                if (offer == null) Result(false, "no offer of $folder from $device") else Result(true).also { engine.acceptFolder(offer) }
+                if (offer == null) Result(false, "no offer of $folder from $device") else if (engine.acceptFolder(offer)) Result(true) else Result(false, "folder acceptance failed")
             }
             else -> throw IllegalArgumentException("unknown command $method")
         }

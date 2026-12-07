@@ -17,8 +17,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -62,6 +64,7 @@ internal class RestSyncEngine(
     private val network: StateFlow<String> = MutableStateFlow(""),
     private val trace: EngineTrace = EngineTrace.NONE,
     private val deviceName: String,
+    private val restApi: (SyncthingSession) -> RestApi = { RestApi(it) },
 ) : SyncEngine {
     private data class Live(
         val running: Boolean = false,
@@ -97,6 +100,8 @@ internal class RestSyncEngine(
     private val pairing = Pairing(File(home.parentFile, "awaited-device.json"))
     private val visible = MutableStateFlow(false)
     private val offline = MutableStateFlow(false)
+    private val restart = MutableStateFlow(0)
+    private val cataloguePublished = MutableStateFlow(false)
     private val live = MutableStateFlow(Live(
         deviceId = cached?.thisDeviceId.orEmpty(),
         awaited = pairing.record,
@@ -179,9 +184,11 @@ internal class RestSyncEngine(
                     .onFailure { Log.w(TAG, "finish interrupted removals", it) }
             }
             folders.value = cached?.folders.orEmpty().associate { folder -> folder.id to catalogueData(folder.id) }
-            // A change of network servers restarts the session, keyed on the applied options.
+            cataloguePublished.value = true
+            // A change of network servers or an explicit retry starts a new session.
             combine(visible, offline, holds, appliedNetwork) { v, o, h, a -> trace.decideSession(v, o, h, a) }
-                .distinctUntilChanged().collectLatest { options ->
+                .combine(restart) { options, attempt -> options to attempt }
+                .distinctUntilChanged().collectLatest { (options, _) ->
                     if (options != null) runSession(options)
                 }
         }
@@ -205,11 +212,13 @@ internal class RestSyncEngine(
         if (!offline) offerUpdates()
     }
 
-    override fun fileList(folderId: String, dir: String): Flow<FileList> =
-        combine(folders.map { it[folderId] }, selection.rules.map { it[folderId].orEmpty() }, transfers.state) { data, rules, state ->
+    override fun fileList(folderId: String, dir: String): Flow<FileList> = flow {
+        cataloguePublished.first { it }
+        emitAll(combine(folders.map { it[folderId] }, selection.rules.map { it[folderId].orEmpty() }, transfers.state) { data, rules, state ->
             val view = data?.let { folderView(folderId, it, rules, state) }
             FileList(data?.listing, view?.entriesAt(dir).orEmpty(), view?.onDevice().orEmpty())
-        }.distinctUntilChanged().flowOn(Dispatchers.Default)
+        })
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     private fun folderView(id: String, data: FolderData, rules: Map<String, Boolean>, state: TransferState) =
         FolderView(
@@ -293,13 +302,20 @@ internal class RestSyncEngine(
         addWhenReady(deviceId, untrusted)
     }
 
+    override fun retryEngineStart() {
+        if (live.value.failure != null) {
+            live.update { it.copy(failure = null, listed = null) }
+            restart.update { it + 1 }
+        }
+    }
+
     private suspend fun addWhenReady(deviceId: String, untrusted: Boolean): AddDeviceResult {
         while (true) {
             val (rest, disabled, failed) = combine(api, offline, live) { rest, disabled, state ->
                 Triple(rest.takeIf { state.listed != null }, disabled, state.failure != null)
             }.first { (rest, disabled, failed) -> rest != null || disabled || failed }
             if (disabled) return AddDeviceResult.Offline
-            if (failed) return AddDeviceResult.Failed
+            if (failed) return AddDeviceResult.EngineUnavailable
             val result = configLock.withLock {
                 if (offline.value) return@withLock AddDeviceResult.Offline
                 if (rest !== api.value) return@withLock null
@@ -330,8 +346,16 @@ internal class RestSyncEngine(
         override fun add(id: String, untrusted: Boolean) {
             val defaults = newDeviceConfig(rest.get("rest", "config", "defaults", "device"), id)
             val device = if (untrusted) JsonObject(defaults + untrustedDevicePatch()) else defaults
-            rest.put("rest", "config", "devices", id, body = device)
+            try {
+                rest.put("rest", "config", "devices", id, body = device)
+            } catch (e: RestHttpError) {
+                if (e.status in 400..499) throw DeviceAddRejected(e.message.orEmpty())
+                throw e
+            }
         }
+
+        // Syncthing saves the current config even for this empty patch.
+        override fun persist(id: String) { rest.patch("rest", "config", "devices", id, body = JsonObject(emptyMap())) }
     }
 
     /**
@@ -339,13 +363,44 @@ internal class RestSyncEngine(
      * that accepting it downloads nothing (the harness order: paused, ignores, unpause). If the
      * folder already exists (offered by another device too), the offering device is added to it.
      */
-    override fun acceptFolder(offer: FolderOffer, password: String?) = command("accept folder") { api ->
+    override suspend fun acceptFolder(offer: FolderOffer, password: String?): Boolean = withContext(Dispatchers.IO) {
+        configLock.withLock {
+            val current = api.value ?: return@withLock false
+            if (offline.value) return@withLock false
+            try {
+                acceptFolder(current, offer, password)
+                val config = parseConfig(current.get("rest", "config"))
+                val accepted = config.folders.any { it.id == offer.folderId && offer.deviceId in it.deviceIds && !it.paused }
+                if (accepted) {
+                    live.update { it.copy(config = config) }
+                    saveCache()
+                }
+                accepted
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "accept folder failed", e)
+                false
+            } finally {
+                refreshRequests?.trySend(null)
+            }
+        }
+    }
+
+    private fun acceptFolder(api: RestApi, offer: FolderOffer, password: String?) {
         val existing = parseConfig(api.get("rest", "config")).folders.firstOrNull { it.id == offer.folderId }
         if (existing != null) {
             if (offer.deviceId !in existing.deviceIds || password != null) {
-                writeFolderDevice(api, offer.folderId, offer.deviceId, password)
+                if (!writeFolderDevice(api, offer.folderId, offer.deviceId, password)) {
+                    api.patch("rest", "config", "folders", offer.folderId, body = JsonObject(emptyMap()))
+                }
+            } else {
+                // A previous attempt can have changed the running config before its save failed.
+                api.patch("rest", "config", "folders", offer.folderId, body = JsonObject(emptyMap()))
             }
-            return@command
+            val dir = File(existing.path)
+            if (existing.paused && dir.absoluteFile.parentFile == dataRoot.absoluteFile) finishAccept(api, offer.folderId, dir)
+            return
         }
         val dir = File(dataRoot, folderDirName(offer.folderId))
         val defaults = api.get("rest", "config", "defaults", "folder")
@@ -368,13 +423,13 @@ internal class RestSyncEngine(
      * receive from a device that holds the folder encrypted. An unchanged password writes nothing
      * and keeps the last result (C27).
      */
-    private fun writeFolderDevice(api: RestApi, folderId: String, deviceId: String, password: String?) {
+    private fun writeFolderDevice(api: RestApi, folderId: String, deviceId: String, password: String?): Boolean {
         val folder = api.get("rest", "config", "folders", folderId)
         val patch = folderDevicesPatch(folder, deviceId, password)
-        if (patch["devices"] != folder.jsonObject["devices"]) {
-            api.patch("rest", "config", "folders", folderId, body = patch)
-            if (password != null) passwordSaved(deviceId)
-        }
+        if (patch["devices"] == folder.jsonObject["devices"]) return false
+        api.patch("rest", "config", "folders", folderId, body = patch)
+        if (password != null) passwordSaved(deviceId)
+        return true
     }
 
     private fun passwordSaved(deviceId: String) = live.update { it.copy(encryption = it.encryption.passwordSaved(deviceId)) }
@@ -462,7 +517,7 @@ internal class RestSyncEngine(
         }
         Log.i(TAG, "Syncthing started: device ${session.deviceId}, REST ${session.apiAddress}, ${millisSince(t0)} ms")
         trace.started(session.deviceId)
-        val rest = RestApi(session)
+        val rest = restApi(session)
         val requests = Channel<Set<String>?>(Channel.UNLIMITED)
         live.update { it.copy(running = true, settled = false, failure = null, deviceId = session.deviceId) }
         refreshRequests = requests
@@ -485,7 +540,10 @@ internal class RestSyncEngine(
                         val next = received.getOrNull()
                         changed = if (changed == null || next == null) null else changed + next
                     }
-                    refresh(rest, changed)
+                    if (!refresh(rest, changed)) {
+                        delay(RETRY_MILLIS)
+                        requests.trySend(if (live.value.listed == true) changed else emptySet())
+                    }
                 }
                 // The channel closes only when Syncthing stopped by itself.
                 coroutineContext.cancelChildren()
@@ -560,9 +618,9 @@ internal class RestSyncEngine(
     }
 
     /** Reads devices, connections and offers, then the file lists of [changed] folders (null: all). */
-    private suspend fun refresh(rest: RestApi, changed: Set<String>?) = withContext(Dispatchers.IO) {
+    private suspend fun refresh(rest: RestApi, changed: Set<String>?): Boolean = withContext(Dispatchers.IO) {
         try {
-            configLock.withLock {
+            val complete = configLock.withLock {
                 val config = pairing.settle(live.value.deviceId, deviceConfig(rest))
                 val connected = parseConnectedDevices(rest.get("rest", "system", "connections"))
                 val offers = parsePendingFolders(rest.get("rest", "cluster", "pending", "folders"))
@@ -581,21 +639,27 @@ internal class RestSyncEngine(
                 saveCache()
                 resumeInterruptedAccepts(rest, config)
                 val known = config.folders.associateBy { it.id }
-                catalogueLock.withLock {
-                    val updates = known.values.filter { changed == null || it.id in changed || it.id !in folders.value }
-                        .mapNotNull { f -> readFolder(rest, f)?.let { f.id to it } }
-                    folders.update { current -> current.filterKeys { it in known } + updates }
+                val firstPass = live.value.listed != true
+                val complete = catalogueLock.withLock {
+                    val current = folders.value
+                    val requested = known.values.filter { firstPass || changed == null || it.id in changed || current[it.id]?.listing == null }
+                    val updates = requested.mapNotNull { f -> readFolder(rest, f)?.let { f.id to it } }.toMap()
+                    folders.update { data -> data.filterKeys { it in known } + updates }
+                    requested.size == updates.size
                 }
-                live.update { it.copy(listed = true) }
+                if (firstPass) live.update { it.copy(listed = complete) }
                 ready.value = true
+                complete
             }
             offerUpdates()
+            complete
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             // IO, or a response the parsers did not expect: never crash the app over a refresh.
             live.update { current -> if (current.listed == null) current.copy(listed = false) else current }
             Log.w(TAG, "refresh: $e")
+            false
         }
     }
 

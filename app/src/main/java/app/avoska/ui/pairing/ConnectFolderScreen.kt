@@ -22,6 +22,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -35,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.avoska.R
+import app.avoska.engine.FolderOffer
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AppTopBar
 import app.avoska.ui.theme.LocalStatusColors
@@ -48,12 +50,16 @@ fun ConnectFolderScreen(
     viewModel: ConnectFolderViewModel,
     firstLaunch: Boolean,
     onBack: () -> Unit,
-    onAccepted: (folderId: String) -> Unit,
+    onAccepted: (FolderOffer) -> Unit,
     onDone: () -> Unit,
     /** Opens the Folder password screen to accept an offer that needs the folder password. */
     onFolderPassword: (folderId: String) -> Unit = {},
+    active: Boolean = true,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(state.acceptance.accepted, active) {
+        if (active && state.acceptance.accepted != null) viewModel.consumeAccepted()?.let(onAccepted)
+    }
     val device = state.device
     val connected = device?.connected == true
     val waiting = if (firstLaunch) state.offers.isEmpty() else !connected
@@ -76,6 +82,11 @@ fun ConnectFolderScreen(
                         connected = connected,
                     )
                 }
+                state.acceptance.failed?.let { offer ->
+                    Hint(stringResource(R.string.folder_accept_failed, offer.label))
+                    TextButton(onClick = { viewModel.accept(offer) }) { Text(stringResource(R.string.retry)) }
+                }
+                if (state.acceptance.accepting) Hint(stringResource(R.string.folder_accepting))
                 when {
                     waiting -> {
                         if (state.phoneId.isNotEmpty()) {
@@ -94,14 +105,10 @@ fun ConnectFolderScreen(
                                     offer.remoteEncrypted || device?.untrusted == true -> {
                                         { onFolderPassword(offer.folderId) }
                                     }
-                                    else -> {
-                                        {
-                                            viewModel.accept(offer)
-                                            onAccepted(offer.folderId)
-                                        }
-                                    }
+                                    else -> { { viewModel.accept(offer) } }
                                 },
                                 onIgnore = { viewModel.ignore(offer) },
+                                accepting = state.acceptance.accepting,
                             )
                         }
                     }
@@ -176,7 +183,7 @@ private fun DeviceLine(name: String, status: String, connected: Boolean) {
 }
 
 @Composable
-private fun OfferCard(folder: String, deviceName: String, onAccept: (() -> Unit)?, onIgnore: () -> Unit) {
+private fun OfferCard(folder: String, deviceName: String, onAccept: (() -> Unit)?, onIgnore: () -> Unit, accepting: Boolean) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(16.dp),
@@ -212,9 +219,9 @@ private fun OfferCard(folder: String, deviceName: String, onAccept: (() -> Unit)
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                TextButton(onClick = onIgnore) { Text(stringResource(R.string.ignore), fontSize = 16.sp) }
+                TextButton(onClick = onIgnore, enabled = !accepting) { Text(stringResource(R.string.ignore), fontSize = 16.sp) }
                 if (onAccept != null) {
-                    Button(onClick = onAccept, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Button(onClick = onAccept, enabled = !accepting, modifier = Modifier.heightIn(min = 48.dp)) {
                         Text(stringResource(R.string.accept), fontSize = 16.sp)
                     }
                 }

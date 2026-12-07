@@ -30,6 +30,7 @@ import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
@@ -106,6 +107,7 @@ fun FilesScreen(
             is FilesMessage.DownloadNeedsSpace -> stringResource(R.string.block_not_enough_space, formatSize(it.bytes))
             FilesMessage.SelectionNotSaved -> stringResource(R.string.message_selection_not_saved)
             FilesMessage.RemoveFailed -> stringResource(R.string.message_remove_failed)
+            is FilesMessage.FolderAcceptFailed -> stringResource(R.string.folder_accept_failed, it.offer.label)
         }
     }
     val scope = rememberCoroutineScope()
@@ -113,11 +115,16 @@ fun FilesScreen(
     LaunchedEffect(notificationDenials, notificationMessage) {
         notificationDenials.collect { snackbar.showSnackbar(notificationMessage) }
     }
-    LaunchedEffect(message) {
+    val retry = stringResource(R.string.retry)
+    LaunchedEffect(state.message) {
         if (message != null) {
             // Cleared at once so it never repeats; shown in a scope the cleared state does not cancel.
+            val failedOffer = (state.message as? FilesMessage.FolderAcceptFailed)?.offer
             viewModel.messageShown()
-            scope.launch { snackbar.showSnackbar(message) }
+            scope.launch {
+                val result = snackbar.showSnackbar(message, actionLabel = retry.takeIf { failedOffer != null })
+                if (result == SnackbarResult.ActionPerformed && failedOffer != null) viewModel.acceptOffer(failedOffer)
+            }
         }
     }
     // Leaving cancels a pending open; a configuration change (rotation, theme) does not.

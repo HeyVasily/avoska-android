@@ -74,9 +74,10 @@ interface SyncEngine {
      * Waits for the session to determine whether the device can be added.
      */
     suspend fun addDevice(deviceId: String, untrusted: Boolean = false): AddDeviceResult
+    fun retryEngineStart()
 
     /** Accepts [offer]; [password] is the folder password, for an untrusted or encrypting device. */
-    fun acceptFolder(offer: FolderOffer, password: String? = null)
+    suspend fun acceptFolder(offer: FolderOffer, password: String? = null): Boolean
 
     /** Flow 9: replaces the folder password of [folderId] for [deviceId], then marks the device untrusted. */
     fun setFolderPassword(folderId: String, deviceId: String, password: String)

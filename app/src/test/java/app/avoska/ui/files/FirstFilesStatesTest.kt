@@ -26,6 +26,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -113,7 +114,7 @@ class FirstFilesStatesTest {
         model.await(FilesList.Empty)
         demo.dropFolder(folderId)
         model.await(FilesList.Removed)
-        demo.acceptFolder(offer)
+        runBlocking { demo.acceptFolder(offer) }
         model.await(FilesList.Getting(DemoData.NEW_DEVICE_NAME))
     }
 
@@ -131,9 +132,12 @@ class FirstFilesStatesTest {
 
     @Test
     fun navigationWaitsUntilTheAcceptedFolderIsInTheConfiguration(): Unit = runBlocking {
-        val opening = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { demo.status.filesWhenConfigured(folderId) }
+        val opening = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { demo.status.filesWhenConfigured(folderId, peer) }
         assertFalse(opening.isCompleted)
-        acceptFolder()
+        demo.acceptFolder(demo.status.value.pendingOffers.single().copy(deviceId = DemoData.HOME_PC_ID))
+        yield()
+        assertFalse("a share with a different computer cannot finish acceptance", opening.isCompleted)
+        demo.acceptFolder(app.avoska.engine.FolderOffer(folderId, DemoData.OFFERED_FOLDER_LABEL, peer))
         assertEquals(Screen.Files(folderId), withTimeout(5_000) { opening.await() })
     }
 
@@ -148,7 +152,7 @@ class FirstFilesStatesTest {
     }
 
     private fun model() = FilesViewModel(demo, AppSettings(), folderId, dir = "").also(models::add)
-    private fun acceptFolder() = demo.acceptFolder(demo.status.value.pendingOffers.single())
+    private fun acceptFolder() = runBlocking { demo.acceptFolder(demo.status.value.pendingOffers.single()) }
     private fun FilesViewModel.await(expected: FilesList) = waitForState(this) { it.list == expected }
 
     private fun waitForState(model: FilesViewModel, predicate: (FilesUiState) -> Boolean) = runBlocking {

@@ -56,14 +56,18 @@ fun AddDeviceScreen(
     viewModel: AddDeviceViewModel,
     firstLaunch: Boolean,
     onBack: () -> Unit,
-    onAdded: (deviceId: String) -> Unit,
+    onAdded: (deviceId: String) -> Boolean,
     onShowDeviceId: () -> Unit,
+    active: Boolean = true,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    fun submit() { scope.launch { viewModel.add()?.let(onAdded) } }
+    LaunchedEffect(state.addedId, active) {
+        val id = state.addedId
+        if (active && id != null && onAdded(id)) viewModel.consumeAdded()
+    }
     val scanMessage = stringResource(R.string.scan_demo)
     LaunchedEffect(state.scannedDemo) {
         if (state.scannedDemo) {
@@ -124,7 +128,7 @@ fun AddDeviceScreen(
                             imeAction = ImeAction.Done,
                         ),
                         // Done on the keyboard adds the device, like the button below.
-                        keyboardActions = KeyboardActions(onDone = { submit() }),
+                        keyboardActions = KeyboardActions(onDone = { viewModel.add() }),
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(
@@ -142,6 +146,7 @@ fun AddDeviceScreen(
                     is AddDeviceResult.TrustConflict ->
                         if (refusal.existingUntrusted) R.string.pairing_already_untrusted else R.string.pairing_already_trusted
                     AddDeviceResult.Offline -> R.string.pairing_offline
+                    AddDeviceResult.EngineUnavailable -> R.string.pairing_engine_unavailable
                     AddDeviceResult.Failed -> R.string.pairing_save_failed
                     else -> null
                 }
@@ -170,7 +175,7 @@ fun AddDeviceScreen(
                     Switch(checked = state.untrusted, enabled = !state.adding, onCheckedChange = null)
                 }
                 AccentOutlinedButton(
-                    onClick = ::submit,
+                    onClick = viewModel::add,
                     enabled = !state.adding,
                     modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 48.dp),
                 ) {
@@ -178,7 +183,12 @@ fun AddDeviceScreen(
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(8.dp))
                     }
-                    Text(stringResource(if (state.adding) R.string.pairing_adding else R.string.add_device), fontSize = 16.sp)
+                    val label = when {
+                        state.adding -> R.string.pairing_adding
+                        state.refusal == AddDeviceResult.EngineUnavailable -> R.string.retry
+                        else -> R.string.add_device
+                    }
+                    Text(stringResource(label), fontSize = 16.sp)
                 }
             }
             TextButton(

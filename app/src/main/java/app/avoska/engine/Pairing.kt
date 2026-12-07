@@ -14,6 +14,7 @@ sealed interface AddDeviceResult {
     data object OwnId : AddDeviceResult
     data class TrustConflict(val existingUntrusted: Boolean) : AddDeviceResult
     data object Offline : AddDeviceResult
+    data object EngineUnavailable : AddDeviceResult
     data object Failed : AddDeviceResult
 }
 
@@ -26,9 +27,10 @@ internal fun checkNewDevice(id: String, untrusted: Boolean, ownId: String, exist
 internal interface DeviceConfig {
     fun read(): ConfigSnapshot
     fun add(id: String, untrusted: Boolean)
+    fun persist(id: String)
 }
 
-internal class RestRefused(message: String) : IOException(message)
+internal class DeviceAddRejected(message: String) : IOException(message)
 
 internal data class Awaited(val deviceId: String, val addUntrusted: Boolean?) {
     fun peerId(ownId: String): String? = deviceId.takeUnless { it == ownId }
@@ -65,14 +67,16 @@ internal class Pairing(private val file: File) {
         return when (awaitedStep(record, ownId, config)) {
             AwaitedStep.KEEP -> config
             AwaitedStep.CLEAR -> config.also { save(null) }
-            AwaitedStep.CONFIRM -> config.also { save(Awaited(checkNotNull(record).deviceId, null)) }
+            AwaitedStep.CONFIRM -> verifyPending(checkNotNull(record).deviceId, config, devices)
             AwaitedStep.ADD -> {
                 val pending = checkNotNull(record)
                 try {
                     devices.add(pending.deviceId, checkNotNull(pending.addUntrusted))
-                } catch (_: RestRefused) {
+                } catch (_: DeviceAddRejected) {
                     save(null)
                     return config
+                } catch (_: IOException) {
+                    return verifyPending(pending.deviceId, devices.read(), devices)
                 }
                 save(Awaited(pending.deviceId, null))
                 devices.read()
@@ -86,6 +90,7 @@ internal class Pairing(private val file: File) {
         } catch (_: IOException) {
             return AddDeviceResult.Failed
         }
+        if (record?.addUntrusted != null) return AddDeviceResult.Failed
         val existing = config.devices.firstOrNull { it.id == id }
         checkNewDevice(id, untrusted, ownId, existing?.untrusted)?.let { return it }
 
@@ -99,14 +104,24 @@ internal class Pairing(private val file: File) {
             try {
                 devices.add(id, untrusted)
                 save(Awaited(id, null))
-            } catch (_: RestRefused) {
+            } catch (_: DeviceAddRejected) {
                 save(previous)
                 return AddDeviceResult.Failed
             } catch (_: IOException) {
-                // The durably saved intent still owns this add when the server's reply is lost.
+                // The server can apply a write in memory before failing to save it.
+                try { verifyPending(id, devices.read(), devices) } catch (_: IOException) { /* Keep the intent. */ }
             }
         }
         return AddDeviceResult.Added
+    }
+
+    /** A successful save, then a fresh config read, confirms an ambiguous write. */
+    private fun verifyPending(id: String, config: ConfigSnapshot, devices: DeviceConfig): ConfigSnapshot {
+        if (config.devices.none { it.id == id }) return config
+        devices.persist(id)
+        val saved = devices.read()
+        if (saved.devices.any { it.id == id }) save(Awaited(id, null))
+        return saved
     }
 
     internal fun save(next: Awaited?) {

@@ -230,14 +230,22 @@ class DemoSyncEngine(
         return result
     }
 
-    override fun acceptFolder(offer: FolderOffer, password: String?) = mutate { s ->
-        val folders = if (s.folders.any { it.id == offer.folderId }) {
-            s.folders
-        } else {
-            s.folders + SharedFolder(offer.folderId, offer.label, deviceCount = 1, deviceIds = listOf(offer.deviceId))
+    override fun retryEngineStart() = Unit
+
+    override suspend fun acceptFolder(offer: FolderOffer, password: String?): Boolean {
+        mutate { s ->
+            val folders = if (s.folders.any { it.id == offer.folderId }) {
+                s.folders.map {
+                    if (it.id != offer.folderId || offer.deviceId in it.deviceIds) it
+                    else it.copy(deviceCount = it.deviceCount + 1, deviceIds = it.deviceIds + offer.deviceId)
+                }
+            } else {
+                s.folders + SharedFolder(offer.folderId, offer.label, deviceCount = 1, deviceIds = listOf(offer.deviceId))
+            }
+            val accepted = s.copy(offers = s.offers - offer, folders = folders)
+            if (password == null) accepted else accepted.withPassword(offer.folderId, offer.deviceId)
         }
-        val accepted = s.copy(offers = s.offers - offer, folders = folders)
-        if (password == null) accepted else accepted.withPassword(offer.folderId, offer.deviceId)
+        return true
     }
 
     /** The demo has no folder data to check a password against: a connected device accepts any. */

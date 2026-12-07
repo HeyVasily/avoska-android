@@ -137,6 +137,11 @@
     <string name="pairing_already_trusted">This computer is already trusted. Turn off Untrusted device to continue.</string>
     <string name="pairing_already_untrusted">This computer is already untrusted. Turn on Untrusted device to continue.</string>
     <string name="pairing_offline">Turn off Offline mode in Settings to add a computer.</string>
+    <string name="retry">Retry</string>
+    <string name="pairing_engine_unavailable">Syncthing could not start. Tap Retry to start it again.</string>
+    <string name="folder_accepting">Accepting folder…</string>
+    <string name="folder_accept_failed">Could not accept %1$s.</string>
+    <string name="folder_offer_unavailable">The folder offer is unavailable. Share the folder again from the computer.</string>
     <string name="pairing_save_failed">Could not save this device. Try again.</string>
     <string name="invalid_device_id">This is not a valid device ID</string>
     <string name="scan_demo">Demo: the camera is not used, an example ID was filled in</string>

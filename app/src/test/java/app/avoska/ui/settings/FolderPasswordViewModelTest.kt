@@ -4,6 +4,8 @@ import androidx.lifecycle.viewModelScope
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.PasswordCheck
+import app.avoska.engine.FolderOffer
+import app.avoska.engine.SyncEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -96,6 +98,37 @@ class FolderPasswordViewModelTest {
         assertFalse(checking.connected)
         assertEquals("", checking.password)
         collector.cancel()
+    }
+
+    @Test
+    fun aFailedAcceptanceKeepsThePasswordAndTheOfferingPeerForRetry() = runBlocking {
+        engine.addDevice(DemoData.SCANNED_DEVICE_ID, untrusted = true)
+        engine.connectPendingDevices()
+        val offer = engine.status.value.pendingOffers.single()
+        var attempts = 0
+        val wrapped = object : SyncEngine by engine {
+            override suspend fun acceptFolder(offer: FolderOffer, password: String?): Boolean {
+                assertEquals(DemoData.SCANNED_DEVICE_ID, offer.deviceId)
+                assertEquals("keep this password", password)
+                if (attempts++ == 0) {
+                    engine.ignoreFolder(offer)
+                    return false
+                }
+                return engine.acceptFolder(offer, password)
+            }
+        }
+        val model = FolderPasswordViewModel(wrapped, offer.folderId, offer.deviceId, forOffer = true).also(models::add)
+        model.onPassword("keep this password")
+        assertTrue(model.save())
+        val failed = withTimeout(TIMEOUT) { model.uiState.first { it.acceptance.failed == offer } }
+        assertEquals("keep this password", failed.password)
+        assertEquals(null, model.consumeAccepted())
+
+        assertTrue(model.save())
+        val accepted = withTimeout(TIMEOUT) { model.uiState.first { it.acceptance.accepted == offer } }
+        assertEquals("", accepted.password)
+        assertEquals(offer, model.consumeAccepted())
+        assertEquals(null, model.consumeAccepted())
     }
 
     private companion object {

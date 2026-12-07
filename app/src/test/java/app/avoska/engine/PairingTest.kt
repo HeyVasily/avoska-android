@@ -152,7 +152,7 @@ class PairingTest {
         val pairing = Pairing(file)
         pairing.save(Awaited(A, null))
         val config = FakeConfig(ConfigDevice(A, "Computer A"))
-        config.onAdd = { _, _ -> throw RestRefused("refused") }
+        config.onAdd = { _, _ -> throw DeviceAddRejected("refused") }
         assertEquals(AddDeviceResult.Failed, pairing.add(B, true, OWN, config))
         assertEquals(Awaited(A, null), Pairing(file).record)
 
@@ -172,6 +172,34 @@ class PairingTest {
         assertEquals(Awaited(B, true), Pairing(file).record)
     }
 
+    @Test
+    fun anAppliedWriteWithASaveErrorStaysPendingInAddAndReplay() {
+        for (replay in listOf(false, true)) {
+            val pairing = Pairing(file)
+            pairing.save(if (replay) Awaited(B, true) else Awaited(A, null))
+            val config = FakeConfig(ConfigDevice(A, "Computer A"))
+            config.onAdd = { id, untrusted ->
+                config.devices += ConfigDevice(id, "Applied but unsaved", untrusted)
+                throw RestHttpError(500, "config save failed")
+            }
+            config.failPersist = true
+
+            if (replay) assertThrows(IOException::class.java) { pairing.settle(OWN, config) }
+            else assertEquals(AddDeviceResult.Added, pairing.add(B, true, OWN, config))
+            assertEquals(Awaited(B, true), Pairing(file).record)
+            assertEquals(listOf(B), config.attempts)
+            assertEquals(1, config.persists)
+            assertTrue(config.reads >= 2)
+
+            config.failPersist = false
+            val saved = Pairing(file).settle(OWN, config)
+            assertEquals(Awaited(B, null), Pairing(file).record)
+            assertEquals(ConfigDevice(B, "Applied but unsaved", true), saved.devices.last())
+            assertEquals(listOf(B), config.attempts)
+            assertEquals(2, config.persists)
+        }
+    }
+
     private fun status(pairing: Pairing): EngineStatus = DemoData.initialState().let {
         EngineStatus(
             OWN, Connection.Connecting, emptyList(), emptyList(), emptyList(), null, null,
@@ -185,11 +213,20 @@ class PairingTest {
         val devices = initial.toMutableList()
         val attempts = mutableListOf<String>()
         var failRead = false
+        var failPersist = false
+        var persists = 0
+        var reads = 0
         var onAdd: ((String, Boolean) -> Unit)? = null
 
         override fun read(): ConfigSnapshot {
+            reads++
             if (failRead) throw IOException("config read failed")
             return ConfigSnapshot(devices.toList(), emptyList())
+        }
+
+        override fun persist(id: String) {
+            persists++
+            if (failPersist) throw RestHttpError(500, "config save failed")
         }
 
         override fun add(id: String, untrusted: Boolean) {

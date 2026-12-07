@@ -13,15 +13,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 data class AddDeviceUiState(
     val input: String = "",
     val invalid: Boolean = false,
     val scannedDemo: Boolean = false,
     val adding: Boolean = false,
+    val addedId: String? = null,
     val refusal: AddDeviceResult? = null,
     /** Flow 1: the device stores folders encrypted; their folder password is asked when they are accepted. */
     val untrusted: Boolean = false,
@@ -41,25 +44,29 @@ class AddDeviceViewModel(private val engine: SyncEngine) : ViewModel() {
 
     fun scanMessageShown() = state.update { it.copy(scannedDemo = false) }
 
-    /** Returns the canonical ID once the engine accepts this add. */
-    suspend fun add(): String? {
+    fun add() {
         val submission = state.value
-        if (submission.adding) return null
+        if (submission.adding || submission.addedId != null) return
         val id = DeviceIds.normalize(submission.input)
         if (id == null) {
             state.update { it.copy(invalid = true) }
-            return null
+            return
         }
         state.update { it.copy(adding = true, refusal = null) }
-        try {
+        viewModelScope.launch {
+            if (submission.refusal == AddDeviceResult.EngineUnavailable) engine.retryEngineStart()
             val result = engine.addDevice(id, submission.untrusted)
-            if (result == AddDeviceResult.Added) return id
-            state.update { it.copy(refusal = result) }
-            return null
-        } finally {
-            state.update { it.copy(adding = false) }
+            state.update {
+                it.copy(
+                    adding = false,
+                    addedId = id.takeIf { result == AddDeviceResult.Added },
+                    refusal = result.takeUnless { it == AddDeviceResult.Added },
+                )
+            }
         }
     }
+
+    fun consumeAdded(): String? = state.getAndUpdate { it.copy(addedId = null) }.addedId
 }
 
 data class ConnectFolderUiState(
@@ -67,21 +74,39 @@ data class ConnectFolderUiState(
     val offers: List<FolderOffer>,
     val phoneName: String,
     val phoneId: String,
+    val acceptance: OfferAcceptance = OfferAcceptance(),
+)
+
+data class OfferAcceptance(
+    val accepting: Boolean = false,
+    val failed: FolderOffer? = null,
+    val accepted: FolderOffer? = null,
 )
 
 /** Flow 1, steps 2 and 3: wait for the device [deviceId], then accept a folder it offers. */
 class ConnectFolderViewModel(private val engine: SyncEngine, private val deviceId: String) : ViewModel() {
-    val uiState: StateFlow<ConnectFolderUiState> = engine.status
-        .map(::stateFor)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), stateFor(engine.status.value))
+    private val acceptance = MutableStateFlow(OfferAcceptance())
+    val uiState: StateFlow<ConnectFolderUiState> = combine(engine.status, acceptance, ::stateFor)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), stateFor(engine.status.value, acceptance.value))
 
-    private fun stateFor(status: EngineStatus) = ConnectFolderUiState(
+    private fun stateFor(status: EngineStatus, attempt: OfferAcceptance) = ConnectFolderUiState(
         device = status.devices.firstOrNull { it.id == deviceId },
         offers = status.pendingOffers.filter { it.deviceId == deviceId },
         phoneName = status.thisDeviceName,
         phoneId = status.thisDeviceId,
+        acceptance = attempt,
     )
 
-    fun accept(offer: FolderOffer) = engine.acceptFolder(offer)
+    fun accept(offer: FolderOffer) {
+        if (acceptance.value.accepting || acceptance.value.accepted != null) return
+        acceptance.value = OfferAcceptance(accepting = true)
+        viewModelScope.launch {
+            acceptance.value = if (engine.acceptFolder(offer)) OfferAcceptance(accepted = offer)
+                else OfferAcceptance(failed = offer)
+        }
+    }
+
+    fun consumeAccepted(): FolderOffer? = acceptance.getAndUpdate { it.copy(accepted = null) }.accepted
+
     fun ignore(offer: FolderOffer) = engine.ignoreFolder(offer)
 }

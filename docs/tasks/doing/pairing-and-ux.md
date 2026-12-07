@@ -75,6 +75,11 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
   with ignore `*`. The pairing-waiting scene and Compose tests check the device ID and deadline.
 
 ## Done
+- Ambiguous device writes stay pending until Syncthing saves and re-reads the configuration.
+  Add keeps its navigation result through rotation and offers a session retry after a failed start.
+  Folder acceptance returns to its form on failure and opens Files only after the offering
+  computer is in the accepted folder. Files waits for catalogue recovery and retries the first
+  browse before reporting a live list source.
 - Add resolves the current device ID and trust before entering the wait screen, and recovers
   its single persisted record after an interrupted write. Files opens after configuration and
   uses the listing, connection and session status to choose its placeholder.

@@ -18,6 +18,7 @@ import androidx.navigation3.ui.NavDisplay
 import app.avoska.AppContainer
 import app.avoska.DebugHooks
 import app.avoska.engine.EngineStatus
+import app.avoska.engine.FolderOffer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -110,8 +111,8 @@ fun startStack(status: EngineStatus): List<Screen> {
     return if (awaited == null) listOf(add) else listOf(add, Screen.ConnectFolder(awaited, firstLaunch = true))
 }
 
-internal suspend fun Flow<EngineStatus>.filesWhenConfigured(folderId: String): Screen.Files {
-    first { status -> status.folders.any { it.id == folderId } }
+internal suspend fun Flow<EngineStatus>.filesWhenConfigured(folderId: String, deviceId: String): Screen.Files {
+    first { status -> status.folders.any { it.id == folderId && deviceId in it.deviceIds } }
     return Screen.Files(folderId)
 }
 
@@ -130,16 +131,16 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
     val engine = container.engine
     val settings = container.settings
     val origin = backStack.lastOrNull()
-    var pendingFolderId by rememberSaveable(origin) { mutableStateOf<String?>(null) }
+    var pendingOffer by rememberSaveable(origin) { mutableStateOf<List<String>?>(null) }
     fun push(screen: Screen) = backStack.add(screen)
     fun pop() = if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) else onExit()
-    fun openWhenConfigured(folderId: String) { pendingFolderId = folderId }
+    fun openWhenConfigured(offer: FolderOffer) { pendingOffer = listOf(offer.folderId, offer.deviceId) }
 
-    LaunchedEffect(origin, pendingFolderId) {
-        val folderId = pendingFolderId ?: return@LaunchedEffect
-        val files = engine.status.filesWhenConfigured(folderId)
+    LaunchedEffect(origin, pendingOffer) {
+        val (folderId, deviceId) = pendingOffer ?: return@LaunchedEffect
+        val files = engine.status.filesWhenConfigured(folderId, deviceId)
         if (backStack.lastOrNull() == origin) {
-            pendingFolderId = null
+            pendingOffer = null
             backStack.clear()
             backStack.add(files)
         }
@@ -185,7 +186,8 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
                     is Screen.FolderPassword -> FolderPasswordScreen(
                         viewModel = viewModel { FolderPasswordViewModel(engine, key.folderId, key.deviceId, key.forOffer) },
                         onBack = { pop() },
-                        onAccepted = ::openWhenConfigured,
+                        onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
+                        active = origin == key,
                     )
                     Screen.SyncNetwork -> SyncNetworkScreen(viewModel { SyncNetworkViewModel(settings) }, onBack = { pop() })
                     Screen.NetworkServers -> NetworkServersScreen(
@@ -200,14 +202,16 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
                         viewModel = viewModel { AddDeviceViewModel(engine) },
                         firstLaunch = key.firstLaunch,
                         onBack = { pop() },
-                        onAdded = { push(Screen.ConnectFolder(it, key.firstLaunch)) },
+                        onAdded = { backStack.lastOrNull() == key && push(Screen.ConnectFolder(it, key.firstLaunch)) },
+                        active = origin == key,
                         onShowDeviceId = { push(Screen.DeviceId) },
                     )
                     is Screen.ConnectFolder -> ConnectFolderScreen(
                         viewModel = viewModel { ConnectFolderViewModel(engine, key.deviceId) },
                         firstLaunch = key.firstLaunch,
                         onBack = { pop() },
-                        onAccepted = ::openWhenConfigured,
+                        onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
+                        active = origin == key,
                         onDone = {
                             // Back to where Add device was opened, normally Settings.
                             backStack.removeAll { it is Screen.ConnectFolder || it is Screen.AddDevice }

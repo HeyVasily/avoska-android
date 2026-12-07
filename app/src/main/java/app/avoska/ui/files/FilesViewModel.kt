@@ -81,6 +81,7 @@ sealed interface FilesMessage {
     data class DownloadNeedsSpace(val bytes: Long) : FilesMessage
     data object SelectionNotSaved : FilesMessage
     data object RemoveFailed : FilesMessage
+    data class FolderAcceptFailed(val offer: FolderOffer) : FilesMessage
 }
 
 /** A folder offer; one that [needsPassword] opens the Folder password screen before it is accepted. */
@@ -318,7 +319,11 @@ class FilesViewModel(
 
     fun stop() = engine.stopSync()
     fun turnOffOfflineMode() = settings.setOfflineMode(false)
-    fun acceptOffer(offer: FolderOffer) = engine.acceptFolder(offer)
+    fun acceptOffer(offer: FolderOffer) {
+        viewModelScope.launch {
+            if (!engine.acceptFolder(offer)) local.update { it.copy(message = FilesMessage.FolderAcceptFailed(offer)) }
+        }
+    }
     fun ignoreOffer(offer: FolderOffer) = engine.ignoreFolder(offer)
 
     private fun downloadFailed(ref: FileRef) {
