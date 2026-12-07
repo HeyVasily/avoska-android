@@ -1,5 +1,6 @@
 ---
 title: Design automatic background sync
+priority: P1
 assignee: together
 depends_on: []
 touches:

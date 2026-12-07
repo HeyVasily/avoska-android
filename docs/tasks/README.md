@@ -18,6 +18,7 @@ The file name is the task ID: a unique, descriptive kebab-case slug such as `app
 ```markdown
 ---
 title: Short task title
+priority: P0          # P0 | P1 | P2, see Priorities
 assignee: agent        # agent | user | together
 depends_on: []         # slugs of tasks that must be finished (file deleted)
 touches: []            # paths or globs this task will edit
@@ -35,6 +36,16 @@ What must be true when this task is finished.
 ## Next
 Where work stopped and the exact next action, so a new agent can continue.
 ```
+
+## Priorities
+
+| Priority | Meaning |
+|---|---|
+| `P0` | Before the first release; the `first-release` task depends on every other `P0` task and comes last |
+| `P1` | Right after the first release |
+| `P2` | After the `P1` tasks |
+
+Work on the highest priority first.
 
 ## Working on a task
 

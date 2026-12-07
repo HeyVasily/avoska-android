@@ -1,5 +1,6 @@
 ---
 title: Make the end-to-end test race-free by construction
+priority: P0
 assignee: agent
 depends_on: []
 touches:
