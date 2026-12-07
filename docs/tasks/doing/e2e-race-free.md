@@ -5,6 +5,9 @@ assignee: agent
 depends_on: []
 touches:
   - dev/e2e-emulator.sh
+  - dev/e2e/
+  - dev/device-wait.sh
+  - dev/test-device-wait.py
   - dev/lint-e2e.sh
   - dev/lint-e2e-baseline.txt
   - dev/testdata/lint-e2e/
@@ -39,6 +42,7 @@ The emulator end-to-end test is race-free by construction: it waits on exact app
   - an `EngineTrace` interface and a read-only provider in the debug build, guarded by `android.permission.DUMP`, exposing transfer, job and download counters with a monotonic sequence number and a blocking `await`;
   - JVM and instrumented tests for it;
   - a check that the provider exists only in the debug manifest.
+- [ ] Complete the remaining device reads through `device_sh`: staged parts, file inventories, and the phone REST command.
 - [ ] Gates: pause the phone on the peer around every step that must happen while a transfer is in flight. Each scenario has one outcome. The test passes with the peer throttle removed.
 - [ ] Port the device part of the script to Python (standard library only), with unit tests against a fake adb. Bash stays as the launcher.
 - [ ] Scope:
@@ -48,13 +52,49 @@ The emulator end-to-end test is race-free by construction: it waits on exact app
 - [x] Schedule: run the full end-to-end job twice a day when master has changed since the last scheduled run.
 - [ ] Stress lanes (slow emulator, random harness delay, scaled timeouts), and the flake policy in `docs/ci.md` and `docs/verification.md`.
 
+## Design
+
+1. **Completed reads.** Use the shared command trailer and remote status for
+   staged parts, file inventories and the phone REST request. Distinguish an
+   empty successful inventory from an unfinished read, and a refused local
+   connection from a truncated response. Prove these cases with fake adb.
+2. **Gates.** Control delivery at the host peer. For steps that require staged
+   bytes, bound the data the peer can deliver to a window smaller than the
+   fixture and large enough for a durable checkpoint. Once the part is
+   observed, pause the phone on the peer and confirm disconnection. Hold the
+   job while testing Home, Stop, Wi-Fi loss or the system timeout. Open the
+   gate when the action is confirmed and the scenario needs bytes again.
+   Check exact job results and file digests with the peer throttle removed.
+3. **Python device runner.** Put bounded adb and completed reads in
+   `dev/e2e/device.py`, UI and probe observations alongside them, and scenario
+   order in `dev/e2e/run.py`. Use standard-library polling with monotonic
+   deadlines and tri-state results. Exercise incomplete transports, probe
+   replies and UI parsing with an executable fake adb. Bash keeps build,
+   fixture generation, peer startup, lease and artifact setup. Keep lint
+   coverage for waits and diagnostic log access and prove the same scenarios
+   in Emulator CI.
+4. **Scope.** Keep peer pairing and file names, byte transfers and lifecycle,
+   and physical playback. Leave size formatting to `SizesTest`, Discovery
+   and relays controls to `NetworkServersScreenTest` and settings behavior to
+   the network settings tests. Leave rename and reuse details to
+   `ReconcilerTest` and the Resilience rename invariant. Run the newest
+   F-Droid VLC in its own Emulator job and verify its playback artifacts.
+5. **Stress.** Exercise a slow emulator and seeded delays at harness action
+   boundaries with scaled wait budgets. Preserve lane and seed in the results
+   and diagnose failures from the first run's evidence. Prove the final head
+   with ten end-to-end jobs, including the stress conditions.
+
 ## Done
-- The design is the race classes found in `dev/e2e-emulator.sh` and the mechanisms that rule each one out.
-- Three races seen on master runs are fixed by synchronising on conditions: the block reuse log line, VLC's first start, and the job timeout command.
-- Branch `e2e-guard-rails` holds the guard rails, boot diagnostics and schedule: wall-clock waits with `waits.jsonl`, tri-state observers, every adb call bounded by a timeout, the logcat stream with marks, device setup with read-back, `dev/lint-e2e.sh` (48 violations on the master script, 9 accepted on the branch, all one-shot negatives), `dev/emulator-attempts.sh`, the `repeat` input and the twice-daily schedule. `docs/ci.md` and `docs/verification.md` describe them.
-- `repeat=10` Emulator runs on the branch are all green, with 10 of 10 end-to-end jobs and no boot retry. Across 2010 waits none timed out; two waits use about half of their timeout: the resumed and the background 64 MiB downloads over the 1 MiB/s peer throttle.
-- Branch `e2e-state-probe` holds the state probe: `EngineTrace`, the debug provider `content://app.avoska.e2e` (`state` and a blocking `await`), JVM and instrumented tests, and `dev/check-debug-probe.sh` in `dev/check-android.sh`. The script waits on the probe for job ends and results, publications, reused blocks, the network pause, the rename's folder read and the offline cold start. The lint baseline is down from 9 to 2 entries: the two crash checks on the logcat stream.
-- `hide_error_dialogs` reads back 1 on the API 36 image, yet a System UI "isn't responding" dialog still takes focus after boot; `focused_window` and `ui_dump` answer it with Wait.
+
+- Master includes wall-clock waits, tri-state observers, device read-back,
+  boot diagnostics, a repeat input, and twice-daily runs on changed master.
+- Master includes the debug-only engine state probe and release exclusion
+  check. End-to-end waits observe app counters and completed device reads.
+- PR #69 moved log assertions to completed reads of marked crash-buffer
+  intervals and emptied the end-to-end lint baseline. Live logcat is a
+  diagnostic stream.
 
 ## Next
-Review of `e2e-state-probe`, then gates on the peer. The two remaining baseline entries are the crash checks, one-shot reads of the logcat stream after a mark. The download waits that use half of their timeout depend on the peer throttle; gates remove that dependence.
+
+Implement completed reads for the remaining device commands identified in
+PR #69, then add peer gates.
