@@ -54,23 +54,28 @@ class Waits:
         until it holds. Returns (True, detail) or (False, last observation) on timeout."""
         start = time.monotonic()
         deadline = start + limit * self.scale
-        polls, unknown, changed = 0, [], []
+        polls, unknown, changed, errors = 0, [], [], []
+        result = "error"
+        now = start
         _deadlines.append(deadline)
         try:
             while True:
                 polls += 1
-                started_at = time.time()
+                observation = {"poll": polls, "started_at_epoch_s": round(time.time(), 3)}
                 failures = []
                 _polls.append((failures, {}))
                 try:
                     answer = observer()
+                except Exception as e:
+                    now = time.monotonic()
+                    errors.append({**observation, "detail": f"observer raised {type(e).__name__}", "failures": failures})
+                    raise
                 finally:
                     _polls.pop()
                 detail = ""
                 if isinstance(answer, tuple):
                     answer, detail = answer
                 now = time.monotonic()
-                observation = {"poll": polls, "started_at_epoch_s": round(started_at, 3)}
                 if answer is None:
                     unknown.append({**observation, "failures": failures,
                                     "detail": "" if failures else detail or "observer returned no answer"})
@@ -84,17 +89,17 @@ class Waits:
                 if answer is True:
                     break
                 time.sleep(min(1.0, max(0.0, deadline - now)))
+            result = "ok" if answer is True else "timeout"
         finally:
             _deadlines.pop()
-        ok = answer is True
-        with open(self.log_path, "a", encoding="utf-8") as f:
-            f.write(json.dumps({
-                "what": what, "limit_s": limit, "scaled_limit_s": round(limit * self.scale, 3),
-                "elapsed_s": round(now - start, 3), "polls": polls, "unknown": len(unknown),
-                "unknown_observations": unknown,
-                "changed_observations": changed,
-                "result": "ok" if ok else "timeout",
-            }) + "\n")
+            with open(self.log_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps({
+                    "what": what, "limit_s": limit, "scaled_limit_s": round(limit * self.scale, 3),
+                    "elapsed_s": round(now - start, 3), "polls": polls, "unknown": len(unknown),
+                    "unknown_observations": unknown, "changed_observations": changed,
+                    "observer_errors": errors, "result": result,
+                }) + "\n")
+        ok = result == "ok"
         state = "true" if ok else ("unknown" if answer is None else "false")
         return ok, f"{state}: {detail}" if detail else state
 
@@ -163,16 +168,18 @@ def summary(log_path):
         waits = [json.loads(line) for line in f if line.strip()]
     for w in waits:
         w["used"] = w["elapsed_s"] / w["scaled_limit_s"] if w["scaled_limit_s"] else 1
-    done = [w for w in waits if w["result"] == "ok"]
-    tight = [w for w in done if w["used"] > 0.5]
+    tight = sum(w["result"] == "ok" and w["used"] > 0.5 for w in waits)
+    timed_out = sum(w["result"] == "timeout" for w in waits)
     lines = [
-        f"{len(waits)} waits, {len(waits) - len(done)} timed out, {len(tight)} used more than half of their timeout"
+        f"{len(waits)} waits, {timed_out} timed out, {tight} used more than half of their timeout"
         f", {sum(w['unknown'] for w in waits)} unknown observations",
         "Most used (elapsed / timeout):",
     ]
     for w in sorted(waits, key=lambda w: -w["used"])[:10]:
         lines.append(f"  {w['used']:6.0%}  {w['elapsed_s']:7.1f} s / {w['scaled_limit_s']:5.0f} s  {w['result']:7}  {w['what']}")
-    for key, title in (("unknown_observations", "Unknown observations:"), ("changed_observations", "Changing snapshots:")):
+    for key, title in (("unknown_observations", "Unknown observations:"),
+                       ("changed_observations", "Changing snapshots:"),
+                       ("observer_errors", "Observer errors:")):
         if not any(w.get(key) for w in waits):
             continue
         lines.append(title)

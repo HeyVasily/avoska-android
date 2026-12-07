@@ -152,6 +152,33 @@ class WaitsTest(unittest.TestCase):
         self.assertEqual("exit code 1", error["reason"])
         self.assertEqual("error: device offline", error["stderr"])
 
+    def test_observer_exception_preserves_the_wait_diagnostics(self):
+        def observer():
+            if device.app_jobs() is None:
+                return None
+            waits.failure(["test-command"], "unexpected observer state")
+            raise RuntimeError("observation failed")
+
+        args = ["adb", "shell", "dumpsys jobscheduler app.avoska"]
+        attempts = [
+            subprocess.CompletedProcess(args, 1, b"", b"error: device offline"),
+            subprocess.CompletedProcess(args, 0, b"Active jobs:\n", b""),
+        ]
+        with mock.patch.object(waits.subprocess, "run", side_effect=attempts), mock.patch.object(waits.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "observation failed"):
+                self.w.until(5, "jobs can be read", observer)
+        record = self.wait_record()
+        self.assertEqual(("error", 2, 1), (record["result"], record["polls"], record["unknown"]))
+        failed_read, = record["unknown_observations"]
+        observer_error, = record["observer_errors"]
+        self.assertEqual(1, failed_read["poll"])
+        self.assertEqual(2, observer_error["poll"])
+        self.assertEqual("error: device offline", failed_read["failures"][0]["stderr"])
+        self.assertEqual("test-command", observer_error["failures"][0]["command"])
+        summary = waits.summary(self.w.log_path)
+        for text in ("0 timed out", "stderr: error: device offline", "observer raised RuntimeError", "unexpected observer state"):
+            self.assertIn(text, summary)
+
     def test_checkpoint_retries_a_changing_snapshot_as_observed(self):
         runner = run.Run.__new__(run.Run)
         runner.w, runner.out, runner.round = self.w, self.dir.name, 4
