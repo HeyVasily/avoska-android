@@ -29,8 +29,11 @@ class UidtIndexFixture {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as AvoskaApp
         val engine = app.container().engine
         val directory = File(app.filesDir, "uidt-index-fixture")
-        check(File(directory, ".stfolder").mkdirs())
-        val file = File(directory, "file.txt").apply { writeText("Pending UIDT fixture") }
+        val marker = File(directory, ".stfolder")
+        check(marker.isDirectory || marker.mkdirs())
+        val file = File(directory, "file.txt").apply {
+            if (!exists()) writeText("Pending UIDT fixture")
+        }
         val ref = FileRef("uidt-handoff", file.name)
 
         ActivityScenario.launch(MainActivity::class.java).use {
