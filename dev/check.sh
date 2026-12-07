@@ -13,6 +13,8 @@ printf '== lint-e2e --self-test\n'
 bash dev/lint-e2e.sh --self-test || failed+=("lint-e2e --self-test")
 printf '== emulator readiness\n'
 python3 dev/test-emulator-attempts.py || failed+=("emulator readiness")
+printf '== emulator memory diagnostics\n'
+python3 -B dev/test-emulator-memory.py || failed+=("emulator memory diagnostics")
 printf '== resilience host tests\n'
 python3 -B -m unittest discover -s dev/resilience/tests -t dev/resilience/tests || failed+=("resilience host tests")
 [ "${#failed[@]}" -eq 0 ] || { printf 'failed: %s\n' "${failed[*]}" >&2; exit 1; }

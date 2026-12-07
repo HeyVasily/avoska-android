@@ -187,7 +187,7 @@ jobs:
             touch "$RUNNER_TEMP/emulator-1/booted"
             bash dev/emulator-attempts.sh expect-page-size "$EXPECT_PAGE_SIZE"
             adb shell cmd deviceidle enable deep
-            bash dev/resilience.sh --seed "$SEED" --rounds "$ROUNDS"
+            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-1/boot-logcat.txt" ".build/emulator-memory/attempt-1" bash dev/resilience.sh --seed "$SEED" --rounds "$ROUNDS"
       - name: Check that the emulator booted
         id: boot
         if: steps.first.outcome == 'failure'
@@ -214,7 +214,7 @@ jobs:
             touch "$RUNNER_TEMP/emulator-2/booted"
             bash dev/emulator-attempts.sh expect-page-size "$EXPECT_PAGE_SIZE"
             adb shell cmd deviceidle enable deep
-            bash dev/resilience.sh --seed "$SEED" --rounds "$ROUNDS"
+            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-2/boot-logcat.txt" ".build/emulator-memory/attempt-2" bash dev/resilience.sh --seed "$SEED" --rounds "$ROUNDS"
       - name: Check that the emulator booted on the second attempt
         id: boot2
         if: steps.second.outcome == 'failure'
@@ -248,6 +248,10 @@ jobs:
               echo '```'
             fi
           } >>"$GITHUB_STEP_SUMMARY"
+      - name: Record low-memory kills from boot through the test
+        if: always()
+        continue-on-error: true
+        run: python3 -I dev/emulator-memory.py --record-kills "$RUNNER_TEMP" .build/emulator-memory
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -255,6 +259,7 @@ jobs:
           name: resilience-api${{ matrix.api }}-seed${{ matrix.seed }}-${{ github.run_attempt }}
           path: |
             .build/resilience/
+            .build/emulator-memory/
             .build/emulator-boot/
             !.build/resilience/peer-run/
             !.build/resilience/peer.test

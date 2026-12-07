@@ -1,6 +1,6 @@
 name: Emulator
 
-# Instrumented tests on an emulator, 5 to 7 minutes per job. Runs weekly, on demand, on pushes to
+# Instrumented tests on an emulator, about 9 to 11 minutes per job. Runs weekly, on demand, on pushes to
 # master, and on pull requests that change the app, the bridge, their build (Gradle files,
 # wrapper, build scripts, NDK install) or dependencies, or the instrumented tests and how they
 # run; not on pull requests that change only docs or other checks.
@@ -26,6 +26,7 @@ on:
       - '.github/actions/gradle-dependencies/**'
       - '.github/workflows/emulator.yml'
       - 'dev/emulator-attempts.sh'
+      - 'dev/emulator-memory.py'
       - 'dev/instrumented-tests.sh'
       - 'dev/bundle-smoke.sh'
       - 'dev/page-size-compat.sh'
@@ -128,7 +129,7 @@ jobs:
           script: |
             touch "$RUNNER_TEMP/emulator-1/booted"
             if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-1"; else adb shell cmd deviceidle enable deep; fi
-            status=0; bash dev/instrumented-tests.sh --device || status=1; bash dev/bundle-smoke.sh --device || status=1; exit "$status"
+            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-1/boot-logcat.txt" ".build/emulator-memory/attempt-1" bash -c 'status=0; bash dev/instrumented-tests.sh --device || status=1; bash dev/bundle-smoke.sh --device || status=1; exit "$status"'
       - name: Check that the emulator booted
         id: boot
         if: steps.first.outcome == 'failure'
@@ -149,7 +150,7 @@ jobs:
           script: |
             touch "$RUNNER_TEMP/emulator-2/booted"
             if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-2"; else adb shell cmd deviceidle enable deep; fi
-            status=0; bash dev/instrumented-tests.sh --device || status=1; bash dev/bundle-smoke.sh --device || status=1; exit "$status"
+            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-2/boot-logcat.txt" ".build/emulator-memory/attempt-2" bash -c 'status=0; bash dev/instrumented-tests.sh --device || status=1; bash dev/bundle-smoke.sh --device || status=1; exit "$status"'
       - name: Check that the emulator booted on the second attempt
         id: boot2
         if: steps.second.outcome == 'failure'
@@ -161,6 +162,19 @@ jobs:
           SECOND: ${{ steps.second.outcome }}
           SECOND_BOOTED: ${{ steps.boot2.outputs.booted }}
         run: bash dev/emulator-attempts.sh verdict 'The instrumented tests'
+      - name: Record low-memory kills from boot through the test
+        if: always()
+        continue-on-error: true
+        run: python3 -I dev/emulator-memory.py --record-kills "$RUNNER_TEMP" .build/emulator-memory
+      - name: Keep the instrumented memory diagnostics
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: instrumented-memory-api${{ matrix.api }}-pages${{ matrix.page-size }}-${{ github.run_attempt }}
+          path: .build/emulator-memory/
+          retention-days: 7
+          if-no-files-found: ignore
       - name: Keep the open source software screenshots
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -348,14 +362,8 @@ jobs:
           fi
       - name: Record low-memory kills from boot through the test
         if: always()
-        run: |
-          for n in 1 2; do
-            capture="$RUNNER_TEMP/emulator-$n/boot-logcat.txt"
-            [ -f "$capture" ] || continue
-            out=".build/emulator-memory/attempt-$n"
-            mkdir -p "$out"
-            awk '/ (lowmemorykiller|lmkd)[^:]*:[[:space:]]+Kill /' "$capture" >"$out/lmkd-kills.txt"
-          done
+        continue-on-error: true
+        run: python3 -I dev/emulator-memory.py --record-kills "$RUNNER_TEMP" .build/emulator-memory
       - name: Keep the end-to-end results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
