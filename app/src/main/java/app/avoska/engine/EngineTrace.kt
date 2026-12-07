@@ -10,7 +10,8 @@ internal interface EngineTrace {
      * before the engine acts on it, so a session's start always follows a report with [start].
      */
     fun session(visible: Boolean, offline: Boolean, holds: Int, start: Boolean) = Unit
-    fun started() = Unit
+    /** Syncthing started as [deviceId]. */
+    fun started(deviceId: String) = Unit
     fun stopped() = Unit
     fun transfer(state: TransferState) = Unit
 
@@ -19,6 +20,8 @@ internal interface EngineTrace {
 
     /** One folder read: [moves] local copies moved by this read, [auto] files the next update fetches. */
     fun reconciled(folderId: String, moves: Int, auto: Int) = Unit
+    /** The engine is about to pass these names to the native download bridge. */
+    fun requested(names: List<String>) = Unit
     fun published(name: String, reused: Int, fetched: Int) = Unit
     fun removedAfterDeselect(name: String) = Unit
     fun jobStarted() = Unit

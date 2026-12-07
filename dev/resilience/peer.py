@@ -20,6 +20,10 @@ REST_TIMEOUT = 30
 SEND_KBPS = 1024
 
 
+class PeerExited(RuntimeError):
+    """The peer process ended during startup."""
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -47,8 +51,8 @@ class _Received:
 
 def http_request(address, method, path, headers, body, timeout):
     """One HTTP/1.1 request within `timeout` seconds of wall-clock time for the connect, the
-    request, the headers and the body together. Returns (status, body bytes); raises OSError or
-    TimeoutError, also for a response that is still streaming at the deadline."""
+    request, the headers and the body together. Returns (status, body bytes); raises
+    OSError, TimeoutError, or HTTPException."""
     deadline = time.monotonic() + timeout
 
     def left():
@@ -71,11 +75,8 @@ def http_request(address, method, path, headers, body, timeout):
                 break
             received.append(data)
     answer = http.client.HTTPResponse(_Received(b"".join(received)), method=method)
-    try:
-        answer.begin()
-        status, data = answer.status, answer.read()
-    except http.client.HTTPException as e:
-        raise OSError(f"a malformed HTTP answer: {e}") from None
+    answer.begin()
+    status, data = answer.status, answer.read()
     left()  # a whole answer, read and parsed within the deadline
     return status, data
 
@@ -129,30 +130,64 @@ class Peer:
         if self.log:
             self.log.close()
 
-    def rest(self, method, path, body=None, timeout=REST_TIMEOUT):
+    def rest(self, method, path, body=None, timeout=REST_TIMEOUT, expected=None, starting=False):
         """The answer's JSON (or text), or None when the request failed."""
+        command = [method, f"http://{self.gui}{path}"]
         timeout = waits.budget(timeout)
         if timeout is None:
+            waits.failure(command, "wait deadline reached before request start")
             return None
         data = json.dumps(body).encode() if body is not None else None
         try:
             status, raw = http_request(self.gui, method, path, {"X-API-Key": self.key, "Content-Type": "application/json"},
                                        data, timeout)
-        except (OSError, TimeoutError):
+        except TimeoutError:
+            waits.failure(command, f"timed out after {timeout:g} s")
+            return None
+        except http.client.HTTPException as e:
+            waits.failure(command, f"malformed HTTP response ({type(e).__name__})")
+            return None
+        except OSError as e:
+            if starting and isinstance(e, ConnectionRefusedError):
+                return False
+            waits.failure(command, f"HTTP request failed ({type(e).__name__})")
             return None
         if not 200 <= status < 300:
+            waits.failure(command, f"HTTP {status}")
             return None
         text = raw.decode("utf-8", "replace")
         try:
-            return json.loads(text) if text else {}
+            answer = json.loads(text) if text else {}
         except ValueError:
-            return text
+            answer = text
+        if expected is not None and not isinstance(answer, expected):
+            waits.failure(command, f"expected a JSON {expected.__name__} in the peer's REST response")
+            return None
+        return answer
 
     def up(self):
-        return self.rest("GET", "/rest/system/ping") is not None
+        """Wait for a live peer to answer the startup ping with pong."""
+        self.check_started_process()
+        path = "/rest/system/ping"
+        answer = self.rest("GET", path, expected=dict, starting=True)
+        self.check_started_process()
+        if answer is False:
+            return False, "peer is not listening yet"
+        if answer is None:
+            return None, "peer ping failed"
+        if answer.get("ping") != "pong":
+            reason = "expected pong in the peer ping response"
+            waits.failure(["GET", f"http://{self.gui}{path}"], reason)
+            return None, reason
+        return True
+
+    def check_started_process(self):
+        status = self.process.poll()
+        if status is not None:
+            raise PeerExited(f"the peer exited during startup with code {status}")
 
     def status(self, folder_id):
-        return self.rest("GET", f"/rest/db/status?folder={urllib.parse.quote(folder_id)}")
+        return self.rest("GET", f"/rest/db/status?folder={urllib.parse.quote(folder_id)}", expected=dict)
 
     def scan(self, folder_id):
         """Scans the folder; Syncthing answers once the scan is done. False when it failed."""
@@ -161,8 +196,8 @@ class Peer:
     def index(self, folder_id):
         """{path: {size, mtime}} of the indexed files, from /rest/db/browse, or None. The mtime
         is in whole seconds; the harness gives every content its own."""
-        tree = self.rest("GET", f"/rest/db/browse?folder={urllib.parse.quote(folder_id)}")
-        if not isinstance(tree, list):
+        tree = self.rest("GET", f"/rest/db/browse?folder={urllib.parse.quote(folder_id)}", expected=list)
+        if tree is None:
             return None
         files = {}
 
@@ -179,15 +214,18 @@ class Peer:
     def connected_since(self, device_id, second):
         """An observer: the peer has a connection to the device that it set up at or after the
         whole second `second` (Syncthing reports startedAt in whole seconds)."""
-        answer = self.rest("GET", "/rest/system/connections")
-        if not isinstance(answer, dict):
+        path = "/rest/system/connections"
+        answer = self.rest("GET", path, expected=dict)
+        if answer is None:
             return None, "no answer"
         c = answer.get("connections", {}).get(device_id, {})
         if not c.get("connected"):
             return False, "not connected"
         t = epoch(c.get("startedAt", ""), whole=False)
         if t is None:
-            return None, f"startedAt {c.get('startedAt')!r}"
+            reason = "expected an RFC 3339 startedAt in the peer connection"
+            waits.failure(["GET", f"http://{self.gui}{path}"], reason)
+            return None, reason
         return t >= second, f"connection started at {c.get('startedAt')}"
 
     def write(self, rel, data, mtime):

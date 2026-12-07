@@ -1,0 +1,5 @@
+engine_started() { #@observer
+  local line
+  line="$(adb shell logcat -m 1 -e 'Syncthing started')" || return 2
+  [ -n "$line" ]
+}

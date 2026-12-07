@@ -1,3 +1,1 @@
 # Accepted violations of dev/lint-e2e.sh: rule<TAB>line. It may only shrink.
-observer-call	refute "the app crashed (see .build/e2e/logcat-stream.txt)" app_crashed
-observer-call	refute "the app crashed during the VLC stage (see .build/e2e/logcat-stream.txt)" app_crashed

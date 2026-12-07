@@ -5,6 +5,10 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.os.Process
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import java.io.File
 import java.io.FileNotFoundException
 import kotlin.concurrent.thread
 
@@ -12,7 +16,8 @@ import kotlin.concurrent.thread
  * Debug-only, read-only view of [EngineProbe.process] for the end-to-end test, guarded by
  * `android.permission.DUMP`, which the shell holds:
  *
- * - `adb shell content read --uri content://app.avoska.e2e/state`: the snapshot as JSON;
+ * - `adb shell content read --uri content://app.avoska.e2e/state`: the snapshot as JSON, with the
+ *   answering process's `pid`;
  * - `.../await?after=<seq>&boot=<boot>&timeout=<ms>`: blocks until `seq` passes `after` or the
  *   process has another `boot`, at most `timeout` ms (default 10 s, at most 60 s), then answers
  *   the snapshot.
@@ -20,19 +25,23 @@ import kotlin.concurrent.thread
  * The answer is written to a pipe from its own thread, so a waiting reader holds no binder thread.
  */
 class EngineProbeProvider : ContentProvider() {
-    override fun onCreate() = true
+    override fun onCreate(): Boolean {
+        val files = checkNotNull(context).noBackupFilesDir
+        EngineProbe.process.openRequestHistory(File(files, "engine-probe-download-requests.jsonl"))
+        return true
+    }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         if (mode != "r") throw FileNotFoundException("read-only: $uri")
         val probe = EngineProbe.process
         val answer: () -> String = when (uri.path) {
-            "/state" -> { -> probe.snapshot().toString() }
+            "/state" -> { -> withPid(probe.snapshot()) }
             "/await" -> {
                 val after = uri.getQueryParameter("after")?.toLongOrNull() ?: -1L
                 val boot = uri.getQueryParameter("boot")?.takeIf { it.isNotEmpty() }
                 val timeout = (uri.getQueryParameter("timeout")?.toLongOrNull() ?: DEFAULT_TIMEOUT_MILLIS)
                     .coerceIn(0L, MAX_TIMEOUT_MILLIS);
-                { probe.await(after, boot, timeout).toString() }
+                { withPid(probe.await(after, boot, timeout)) }
             }
             else -> throw FileNotFoundException("unknown path: $uri")
         }
@@ -44,6 +53,9 @@ class EngineProbeProvider : ContentProvider() {
         }
         return read
     }
+
+    /** The snapshot with the answering process's `pid`, which scripts compare with `pidof`. */
+    private fun withPid(snapshot: JsonObject) = JsonObject(snapshot + ("pid" to JsonPrimitive(Process.myPid()))).toString()
 
     override fun getType(uri: Uri) = "application/json"
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, sort: String?): Cursor? = null

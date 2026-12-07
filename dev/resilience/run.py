@@ -24,7 +24,7 @@ import oracle  # noqa: E402
 import scenario  # noqa: E402
 import waits  # noqa: E402
 from device import PKG, adb, shell  # noqa: E402
-from peer import Peer  # noqa: E402
+from peer import Peer, PeerExited  # noqa: E402
 
 FOLDER = scenario.FOLDER_ID
 CONVERGE_SYNCS = 8
@@ -57,7 +57,7 @@ class Run:
         self.disrupted = 0
         self.wifi_off = False
         self.api = None
-        self.rename_marks = {}  # a rename's new name -> the logcat marker written just before it
+        self.request_history_id = None
 
     # ------------------------------------------------------------------ output
     def log(self, text):
@@ -98,7 +98,10 @@ class Run:
 
     def setup_peer(self):
         self.peer.start()
-        self.wait(60, "the peer's REST API", lambda: self.peer.up(), "HARNESS")
+        try:
+            self.wait(60, "the peer's REST API", self.peer.up, "HARNESS")
+        except PeerExited as e:
+            raise Failure("HARNESS", None, str(e)) from None
         self.peer.device_id = self.peer.rest("GET", "/rest/system/status")["myID"]
         self.peer.rest("PATCH", f"/rest/config/devices/{self.peer.device_id}", {"name": "Resilience computer"})
         for f in self.scenario["initial"]:
@@ -136,22 +139,35 @@ class Run:
         if rc != 0:
             raise Failure("HARNESS", None, f"the debug APK did not install: {out.strip()[-300:]}")
         shell(f"pm grant {PKG} android.permission.POST_NOTIFICATIONS")
+        self.prepare_logs()
         self.logcat.start()
-        self.logcat.mark(self.w, "stream started")
         self.open_app()
+        self.wait(90, "the state probe shows Syncthing running",
+                  self.probe.holds(lambda d: d["engine"]["running"] and d["engine"]["starts"] > 0))
+        history = download_request_history(self.probe.last)
+        if history is None:
+            raise Failure("HARNESS", None, "the debug probe has no download request journal at launch")
+        self.request_history_id = history["id"]
 
-        def started():
-            line = self.logcat.engine_line(r"Syncthing started: device [A-Z0-9-]+,")
-            if line:
-                self.phone_id = line.split("Syncthing started: device ", 1)[1].split(",", 1)[0]
-            return bool(line)
-        self.wait(90, "Syncthing started in the app (logcat)", started)
+        def identified():
+            self.phone_id, detail = device.phone_id()
+            return (True if self.phone_id is not None else None), detail
+        self.wait(30, "the phone's Syncthing REST API reports its device ID", identified, "HARNESS")
         self.log(f"phone: device {self.phone_id}")
         # Sync on any network: the API 34 image keeps cellular as its default network, since it
         # cannot validate its Wi-Fi, and the default Wi-Fi setting would block every Sync there.
         ok, detail = self.command("syncNetwork", network="ANY")
         if not ok:
             raise Failure("HARNESS", None, f"syncNetwork: {detail}")
+
+    def prepare_logs(self):
+        if adb("logcat", "-b", "crash", "-G", "1M")[0] != 0:
+            raise Failure("HARNESS", None, "could not size the crash log buffer to 1M")
+        if adb("logcat", "-b", "main,system,crash", "-c")[0] != 0:
+            raise Failure("HARNESS", None, "could not clear the device log buffers before starting the app")
+        self.crash_cursor = device.crash_log_cursor()
+        if self.crash_cursor is None:
+            raise Failure("HARNESS", None, "could not establish crash log coverage before starting the app")
 
     def open_app(self):
         """Starts the activity until it has focus. A start right after a kill can reach the dead
@@ -282,8 +298,6 @@ class Run:
             if self.model.must_hold(path) and not held:
                 raise Failure("INVARIANT", "complete", f"{path!r}, settled at the last checkpoint and untouched since, "
                               "lost its copy before the peer renamed it")
-            # A download of the new name after this marker shows that a plain rename did not reuse the copy.
-            self.rename_marks[new] = self.logcat.mark(self.w, f"rename in round {self.round}")
             self.peer.rename(path, new)
             record.update(to=new, held=held, carry=self.model.rename(path, new, held))
             self.scan()
@@ -353,9 +367,28 @@ class Run:
             now = device.pid()
             return (None if now is None else not set(before.split()) & set(now.split())), f"pids {now!r}"
         self.wait(20, f"process {before} is gone", gone, "HARNESS")
-        self.open_app()
-        self.wait(30, "the new process's engine sees the app visible",
-                  self.probe.holds(lambda d: d["boot"] != boot and d["session"]["visible"]))
+        replacement_boot = None
+
+        def replacement_visible(snapshot):
+            nonlocal replacement_boot
+            current = snapshot["boot"]
+            if replacement_boot is not None and current != replacement_boot:
+                raise Failure("STUCK", None, f"replacement boot {replacement_boot!r} changed to {current!r} "
+                              f"before visibility after killing boot {boot!r}")
+            if current == boot:
+                return False
+            replacement_boot = current
+            return snapshot["session"]["visible"]
+
+        visible = self.probe.holds(replacement_visible)
+
+        def relaunch():
+            answer, detail = visible()
+            if answer is not True and shell(f"am start -W -n {PKG}/.MainActivity") is None:
+                return None, "the activity launch command did not answer"
+            return answer, detail
+
+        self.wait(30, "the new process's engine sees the app visible", relaunch)
         return {"pid": before}
 
     def wifi_on(self):
@@ -418,72 +451,104 @@ class Run:
                 return attempt
         raise Failure("STUCK", "idle", f"{CONVERGE_SYNCS} Syncs did not converge; the last ended with {result}")
 
-    def republished(self):
-        """This round's plain-rename destinations that the app published after the rename."""
-        return sorted(new for new in self.model.moves if new in self.logcat.published_after(self.rename_marks[new]))
+    def requested_renames(self, probe):
+        """Plain-rename destinations requested for download. The scenario gives each a fresh name."""
+        if not self.model.moves:
+            return []
+        history = download_request_history(probe)
+        if history is None or history["id"] != self.request_history_id:
+            raise Failure("HARNESS", None, "the debug probe lost download request journal coverage")
+        return sorted(set(history["names"]) & self.model.moves.keys())
+
+    def read_crashes(self):
+        before = device.crash_log_cursor()
+        if before is None:
+            return None
+        crashes = device.crashes()
+        if crashes is None or crashes:
+            return crashes
+        after = device.crash_log_cursor()
+        if after is None:
+            return None
+        previous = self.crash_cursor
+        if (previous.pid != before.pid or before.pid != after.pid
+                or not previous.written <= before.written <= after.written
+                or not previous.discarded <= before.discarded <= after.discarded <= previous.written):
+            raise Failure("HARNESS", None, "the crash buffer lost coverage since the last verified read")
+        # The dump covers through the earlier count. Later records can be read by the next dump.
+        self.crash_cursor = before
+        return crashes
 
     def snapshot(self, ended=False):
-        before = device.shell(f"content read --uri '{device.PROBE}/state'")
+        before = device.probe_snapshot(device.PROBE_STATE)
         files = device.inventory(FOLDER)
         catalogue, read1 = device.read_json("files/catalogue.json")
         selection, read2 = device.read_json("files/selection.json")
         jobs = device.app_jobs()
-        after = device.shell(f"content read --uri '{device.PROBE}/state'")
+        probe = device.probe_snapshot(device.PROBE_STATE)
         index = self.peer.index(FOLDER)
-        if None in (before, files, jobs, index) or not (read1 and read2):
-            return None
-        try:
-            probe_before, probe = json.loads(before), json.loads(after)
-        except (TypeError, ValueError):
-            return None
-        if (probe_before["boot"], probe_before["seq"]) != (probe["boot"], probe["seq"]):
-            return None
+        if None in (before, probe, files, jobs, index) or not (read1 and read2):
+            return None, ""
+        changes = [f"{field} {before[field]} -> {probe[field]}" for field in ("boot", "seq")
+                   if before[field] != probe[field]]
+        if changes:
+            return None, f"adb shell {device.PROBE_STATE}: " + ", ".join(changes)
         m = self.model
         return {
             "model": {"files": {p: {"size": e["size"], "sha256": e["sha256"], "mtime": e["mtime"]} for p, e in m.files.items()},
                       "deleted": sorted(m.deleted), "history": m.history, "expected": m.expected_map(),
                       "moves": dict(m.moves)},
-            "republished": self.republished(),
             "peer_index": index,
             "library": {k: files[k] for k in ("files", "staging", "other")},
             "app_files": files["app_files"],
             "catalogue": catalogue, "selection": selection,
-            "probe": probe, "active_jobs": jobs, "crashes": self.logcat.crashes(), "session_ended": ended,
-        }
+            "probe": probe, "active_jobs": jobs, "session_ended": ended,
+        }, ""
 
     def checkpoint(self, ended=False):
         """Waits until the phone is quiet (the idle invariant: transfer idle, no hold, nothing to
         fetch, no app job running or pending) on a consistent snapshot, then checks every invariant
         on that one snapshot. A violation fails at once: a later update must not erase it."""
-        state = {}
+        observed = snap = None
 
         def quiet():
-            snap = self.snapshot(ended)
+            nonlocal observed, snap
             if snap is None:
-                return None, "could not collect a consistent snapshot"
-            state["snap"], state["violations"] = snap, oracle.check(snap)
-            busy = [m for i, m in state["violations"] if i == "idle"]
-            return not busy, "; ".join(busy)[:600]
+                candidate, change = self.snapshot(ended)
+                if change:
+                    return waits.CHANGED, change
+                if candidate is None:
+                    return None, "could not read the checkpoint snapshot"
+                observed = candidate
+                observed.update(requested_renames=None if self.model.moves else [], crashes=None)
+                violations = oracle.check(observed, require_evidence=False)
+                busy = [message for invariant, message in violations if invariant == "idle"]
+                if busy:
+                    return False, "; ".join(busy)[:600]
+                snap = observed
+                reject_violations(violations)
+                snap["requested_renames"] = self.requested_renames(snap["probe"])
+                reject_violations(oracle.check(snap, require_evidence=False))
+            # Retry a missing crash read against the pinned quiet snapshot within its deadline.
+            crashes = self.read_crashes()
+            if crashes is None:
+                return None, "could not verify the device crash buffer"
+            snap["crashes"] = crashes
+            reject_violations(oracle.check(snap))
+            return True, ""
         when = "after the session" if ended else "during the session"
-        ok, last = self.w.until(90, f"round {self.round}: the phone is quiet {when}", quiet)
-        if ok and "snap" in state:
-            # After this mark the stream holds every publication before the quiet snapshot.
-            self.logcat.mark(self.w, f"checkpoint {self.round}")
-            state["snap"]["republished"] = self.republished()
-            state["violations"] = oracle.check(state["snap"])
-        if "snap" in state:
-            name = f"checkpoint-round{self.round}{'-ended' if ended else ''}.json"
-            with open(os.path.join(self.out, name), "w", encoding="utf-8") as f:
-                json.dump(state["snap"], f, indent=1, ensure_ascii=False)
-        if "violations" not in state:
-            raise Failure("HARNESS", None, f"could not collect a consistent snapshot of the phone: {last}")
-        if state["violations"]:
-            first = state["violations"][0][0]
-            raise Failure("INVARIANT", first, "\n".join(f"  {i}: {m}" for i, m in state["violations"]))
+        try:
+            ok, last = self.w.until(90, f"round {self.round}: the phone is quiet {when}", quiet)
+        finally:
+            if observed is not None:
+                name = f"checkpoint-round{self.round}{'-ended' if ended else ''}.json"
+                with open(os.path.join(self.out, name), "w", encoding="utf-8") as f:
+                    json.dump(observed, f, indent=1, ensure_ascii=False)
         if not ok:
-            raise Failure("STUCK", None, f"the phone was not quiet within the checkpoint's time: {last}")
+            kind = "HARNESS" if last.startswith("unknown") or observed is None else "STUCK"
+            raise Failure(kind, None, f"could not verify the checkpoint within the wait's time: {last}")
         # Every invariant held: each carried name becomes what the phone shows, and selected names are settled.
-        decided = self.model.settle(set(state["snap"]["library"]["files"]))
+        decided = self.model.settle(set(snap["library"]["files"]))
         if decided:
             self.trace(op="settle", ended=ended, selected=decided)
 
@@ -532,8 +597,24 @@ class Run:
         return timings
 
 
+def download_request_history(probe):
+    downloads = probe.get("downloads")
+    history = downloads.get("history") if isinstance(downloads, dict) else None
+    if isinstance(history, dict) and isinstance(history.get("id"), str) and history["id"]:
+        names = history.get("names")
+        if isinstance(names, list) and all(isinstance(name, str) for name in names):
+            return history
+    return None
+
+
+def reject_violations(violations):
+    if violations:
+        raise Failure("INVARIANT", violations[0][0], "\n".join(f"  {i}: {m}" for i, m in violations))
+
+
 def save_diagnostics(out):
-    for name, args in (("logcat.txt", ["logcat", "-d"]), ("jobscheduler.txt", ["shell", "dumpsys", "jobscheduler", PKG]),
+    for name, args in (("logcat.txt", ["logcat", "-d"]), ("crash.txt", ["logcat", "-d", "-b", "crash"]),
+                       ("jobscheduler.txt", ["shell", "dumpsys", "jobscheduler", PKG]),
                        ("activities.txt", ["shell", "dumpsys", "activity", "activities"])):
         rc, text = adb(*args, timeout=60)
         if rc == 0:
@@ -575,8 +656,9 @@ def main():
     code = 0
     try:
         verdict["round_seconds"] = run.play()
-        run.logcat.mark(run.w, "crash check")
-        crashes = run.logcat.crashes()
+        crashes = run.read_crashes()
+        if crashes is None:
+            raise Failure("HARNESS", None, "could not verify the device crash buffer at the end of the run")
         if crashes:
             raise Failure("INVARIANT", "crash", "\n".join(crashes))
         verdict["result"] = "pass"

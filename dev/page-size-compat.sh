@@ -10,17 +10,22 @@
 set -euo pipefail
 mode="${1:?usage: page-size-compat.sh value|check [package]}"
 pkg="${2:-app.avoska}"
+# shellcheck source=dev/device-wait.sh
+source "$(dirname "${BASH_SOURCE[0]}")/device-wait.sh"
 
 value() {
-  local dump
-  dump="$(adb shell dumpsys package "$pkg")" || { printf 'could not read dumpsys package %s\n' "$pkg" >&2; return 1; }
-  tr -d '\r' <<<"$dump" | sed -n 's/^ *pageSizeCompat=//p' | sed -n 1p
+  local dump mode
+  dump="$(device_dump "dumpsys package $(device_quote "$pkg")")" || return 2
+  mode="$(sed -n 's/^ *pageSizeCompat=//p' <<<"$dump")"
+  [[ "$mode" =~ ^[0-9]+$ ]] || { printf 'invalid pageSizeCompat for %s: %s\n' "$pkg" "$mode" >&2; return 2; }
+  printf '%s\n' "$mode"
 }
 
 case "$mode" in
   value) value ;;
   check)
-    page="$(adb shell getconf PAGE_SIZE | tr -d '\r')"
+    page="$(device_read 'getconf PAGE_SIZE')"
+    [[ "$page" =~ ^[1-9][0-9]*$ ]] || { printf 'invalid page size: %s\n' "$page" >&2; exit 2; }
     if [ "$page" != 16384 ]; then
       printf 'page size %s: no page size compatibility mode to check\n' "$page"
       exit 0

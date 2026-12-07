@@ -1,5 +1,6 @@
 ---
 title: Add, delete and move files from the phone
+priority: P1
 assignee: together
 depends_on: []
 touches:

@@ -58,7 +58,7 @@ import sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as z:
     for name in z.namelist():
         data = z.read(name)
-        needles = (b"EngineProbe", b"EngineCommand", b"app.avoska.e2e",
+        needles = (b"EngineProbe", b"EngineCommand", b"app.avoska.e2e", b"engine-probe-download-requests.jsonl",
                    "EngineProbe".encode("utf-16-le"), "EngineCommand".encode("utf-16-le"))
         for needle in needles:
             if needle in data or needle in name.encode():

@@ -1,0 +1,6 @@
+engine_started() { #@observer #@diagnostics
+  grep ' AvoskaEngine *: Syncthing started' "$LOGCAT" >/dev/null
+}
+transfer() {
+  wait_for 30 "Syncthing started" engine_started
+}

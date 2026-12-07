@@ -17,7 +17,7 @@ PHASES = {
     "download-1": b"AvoskaEngine: Download published,",
     "download-2": b"AvoskaEngine: Download published,",
 }
-BACKGROUND_MARK = b"AvoskaE2E: mark 2 before the background completion"
+BACKGROUND_MARK = b"AvoskaE2E: before the background completion"
 KILL = re.compile(r" (lowmemorykiller|lmkd)[^:]*:[ \t]+Kill ")
 
 

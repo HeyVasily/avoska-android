@@ -1,5 +1,6 @@
 ---
 title: Show external subtitles with videos
+priority: P2
 assignee: together
 depends_on: []
 touches:

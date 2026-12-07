@@ -1,0 +1,1 @@
+LOGCAT="$OUT/logcat-stream.txt"

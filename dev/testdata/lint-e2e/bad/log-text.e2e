@@ -1,0 +1,3 @@
+engine_started() { #@observer
+  grep ' AvoskaEngine *: Syncthing started' "$LOGCAT" >/dev/null
+}

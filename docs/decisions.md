@@ -12,9 +12,9 @@ All decided on 2026-11-02.
 - **Sync in the first release:** newly selected files download when the user presses Sync. When the app opens, it connects and refreshes the list of available files. Updates of selected content download automatically, see below.
 - **Leaving the app during a sync:** a sync started with the button keeps running after the app is minimized, then ends on its own. It runs as a user-initiated data transfer (UIDT) job.
 - **Sync notification:** a notification shows progress during a sync and lets the user stop or pause it.
-- **Automatic background sync (2026-12-04):** periodic checks without opening the app are a low-priority task. They may come before the first release but do not block it. See the `background-sync-design` task.
+- **Automatic background sync (2026-12-07):** periodic checks without opening the app come right after the first release (`P1`). See the `background-sync-design` task.
 - **Battery:** the app must not stay running in the background permanently. Saving battery is a hard requirement.
-- **Distribution:** GitHub and Google Play. F-Droid is planned.
+- **Distribution (2026-12-07):** the first release is published on GitHub Releases, with a release flow that also fits F-Droid. F-Droid and Google Play are planned.
 - **Order of work:** app design first (approved), then the end-to-end prototype; the verification setup is built along with it.
 - **Verification setup (2026-12-04):** as documented in [verification.md](verification.md): host Go tests, the app build, the installed app with the real engine and a host peer on a yard emulator, and CI instrumented tests on API 34 with 4 KB pages and API 36 with 4 KB and 16 KB pages. This setup is not a project deliverable.
 - **Network levels (2026-11-14):** offline mode: Syncthing does not run and the app uses no network. Online: the file list refreshes on any network and never downloads anything by itself. Every download runs in a background job that obeys the sync network setting; only Download now on one file ignores the setting, as decided for flow 6 on 2026-11-13.

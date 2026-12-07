@@ -1,5 +1,6 @@
 ---
 title: Shorter pairing and clearer everyday screens
+priority: P0
 assignee: agent
 depends_on: []
 touches:

@@ -1,0 +1,1 @@
+uidt_idle() { ! uidt_running; } #@observer #@after

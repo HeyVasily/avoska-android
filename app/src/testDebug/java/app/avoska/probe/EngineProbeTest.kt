@@ -6,6 +6,7 @@ import app.avoska.engine.TransferPhase
 import app.avoska.engine.TransferRequest
 import app.avoska.engine.TransferResult
 import app.avoska.engine.TransferState
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -13,12 +14,18 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 class EngineProbeTest {
+    @get:Rule val folder = TemporaryFolder()
+
     private fun JsonObject.seq() = getValue("seq").jsonPrimitive.long
     private fun JsonObject.at(group: String, key: String) = getValue(group).jsonObject.getValue(key).jsonPrimitive
 
@@ -27,11 +34,11 @@ class EngineProbeTest {
         val probe = EngineProbe(boot = "b1", log = {})
         assertEquals(0L, probe.snapshot().seq())
         probe.session(visible = true, offline = false, holds = 0, start = true)
-        probe.started()
+        probe.started("DEVICE")
         probe.published("a.mkv", reused = 3, fetched = 5)
         probe.published("b.mkv", reused = 0, fetched = 1)
         probe.stopped()
-        probe.started()
+        probe.started("DEVICE")
         probe.reconciled("f", moves = 1, auto = 2)
         probe.reconciled("f", moves = 0, auto = 0)
         probe.jobStarted()
@@ -49,6 +56,7 @@ class EngineProbeTest {
         assertEquals(JsonPrimitive(true), s.at("engine", "running"))
         assertEquals(JsonPrimitive(2), s.at("engine", "starts"))
         assertEquals(JsonPrimitive(1), s.at("engine", "stops"))
+        assertEquals(JsonPrimitive("DEVICE"), s.at("engine", "deviceId"))
         assertEquals(JsonPrimitive(2), s.at("downloads", "published"))
         assertEquals(JsonPrimitive("b.mkv"), s.at("downloads", "last"))
         assertEquals(JsonPrimitive(0), s.at("downloads", "reused"))
@@ -60,6 +68,21 @@ class EngineProbeTest {
         assertEquals(JsonPrimitive("RUNNING"), s.at("transfer", "phase"))
         assertEquals(JsonPrimitive("SYNC"), s.at("transfer", "kind"))
         assertEquals(JsonPrimitive(2), s.at("transfer", "checks"))
+    }
+
+    @Test
+    fun `each stop records the wall clock time of the last stop`() {
+        var wall = 1_000L
+        val probe = EngineProbe(boot = "b1", wallMillis = { wall })
+        assertEquals(JsonNull, probe.snapshot().getValue("engine").jsonObject.getValue("stoppedAt"))
+        probe.started("DEVICE")
+        probe.stopped()
+        assertEquals(JsonPrimitive(1_000L), probe.snapshot().at("engine", "stoppedAt"))
+        wall = 2_500L
+        probe.started("DEVICE")
+        assertEquals(JsonPrimitive(1_000L), probe.snapshot().at("engine", "stoppedAt"))
+        probe.stopped()
+        assertEquals(JsonPrimitive(2_500L), probe.snapshot().at("engine", "stoppedAt"))
     }
 
     @Test
@@ -79,9 +102,38 @@ class EngineProbeTest {
     }
 
     @Test
+    fun `request history survives a process restart before publication`() {
+        val journal = File(folder.root, "download-requests.jsonl")
+        val first = EngineProbe(boot = "first", log = {})
+        first.openRequestHistory(journal)
+        first.requested(listOf("Series/Café 001.mkv"))
+        val initial = first.snapshot()
+        assertEquals(JsonPrimitive(0), initial.at("downloads", "published"))
+        val history = initial.getValue("downloads").jsonObject.getValue("history")
+
+        val restarted = EngineProbe(boot = "restarted", log = {})
+        restarted.openRequestHistory(journal)
+        assertEquals(history, restarted.snapshot().getValue("downloads").jsonObject.getValue("history"))
+        restarted.requested(listOf("Series/Clip 002.mkv"))
+        first.openRequestHistory(journal)
+        val after = first.snapshot().getValue("downloads").jsonObject.getValue("history").jsonObject
+        assertEquals(history.jsonObject.getValue("id"), after.getValue("id"))
+        assertEquals("[\"Series/Café 001.mkv\",\"Series/Clip 002.mkv\"]", after.getValue("names").toString())
+    }
+
+    @Test
+    fun `a partial journal cannot certify download request coverage`() {
+        val journal = folder.newFile()
+        journal.writeText("aabbccddeeff1234\n\"unfinished")
+        val probe = EngineProbe(boot = "restarted", log = {})
+        probe.openRequestHistory(journal)
+        assertNull(probe.snapshot().getValue("downloads").jsonObject["history"])
+    }
+
+    @Test
     fun awaitAnswersAtOnceWhenSeqIsAlreadyPast() {
         val probe = EngineProbe(boot = "b1")
-        probe.started()
+        probe.started("DEVICE")
         val start = System.nanoTime()
         assertEquals(1L, probe.await(after = 0, afterBoot = "b1", timeoutMillis = 10_000).seq())
         assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(5))
@@ -154,7 +206,7 @@ class EngineProbeTest {
     fun awaitTimesOutWithTheCurrentSnapshot() {
         var now = 0L
         val probe = EngineProbe(boot = "b1", nowNanos = { now.also { now += 400_000_000 } })
-        probe.started()
+        probe.started("DEVICE")
         val s = probe.await(after = 1, afterBoot = "b1", timeoutMillis = 1_000)
         assertEquals(1L, s.seq())
         assertEquals(JsonPrimitive(1), s.at("engine", "starts"))

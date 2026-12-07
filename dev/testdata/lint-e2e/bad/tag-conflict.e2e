@@ -1,0 +1,5 @@
+engine_started() { #@observer #@after
+  local out
+  out="$(adb logcat -d -s AvoskaEngine:I)" || return 2
+  grep -F 'Syncthing started' <<<"$out" >/dev/null
+}

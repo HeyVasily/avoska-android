@@ -1,5 +1,6 @@
 ---
 title: Search files and move sorting into a menu
+priority: P2
 assignee: together
 depends_on: []
 touches:

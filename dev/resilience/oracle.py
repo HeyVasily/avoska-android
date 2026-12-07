@@ -6,7 +6,8 @@ A snapshot (JSON) holds:
   or null}: the selection the app must hold, kept by the harness apart from the app's own
   (scenario.Model); a path missing there is not selected; and `moves` {new: old}: this round's
   plain renames;
-- `republished`: the plain-rename destinations the app published (downloaded) after the rename;
+- `requested_renames`: the plain-rename destinations the app requested for download,
+  or null while evidence is incomplete;
 - `peer_index`: {path: {size, mtime}} of the peer's indexed files (REST `/rest/db/browse`); the
   mtime, unique per content, binds the index to the content the harness wrote;
 - `library`: `files` {path: {size, sha256}} under files/library/<folder>/, `staging` [files under
@@ -15,7 +16,7 @@ A snapshot (JSON) holds:
   `app_files`: the names directly in files/, for leftover `.tmp` files;
 - `probe`: the state probe's snapshot; `active_jobs`: the app's JobScheduler jobs that run or
   wait to run (`active: …` or `pending: …`);
-- `crashes`: crash-buffer lines of the app since the run began;
+- `crashes`: crash-buffer lines of the app, or null until a covered crash read succeeds;
 - `session_ended`: true for the check after the app left the screen and Syncthing stopped.
 
 While the browsing session runs, a file deleted on the peer may keep its copy and its staged part:
@@ -35,7 +36,7 @@ INVARIANTS = {
     "peer-index": "the peer has indexed exactly the folder the harness wrote",
     "copies": "every file on the phone is the peer's indexed version, or, while the session runs, one whole version of a file deleted on the peer",
     "complete": "every selected, indexed file is on the phone",
-    "reuse": "a plain rename moves the local copy: no download of the new name, no copy left at the old one",
+    "reuse": "a plain rename moves the local copy: no download request for the new name, no copy left at the old one",
     "selection": "the app's selection and its copies are the expected selection",
     "catalogue": "catalogue rows are loadable and match the files one to one",
     "staging": "staging is empty, but for parts of files deleted on the peer while the session runs",
@@ -104,7 +105,7 @@ def load_selection(selection):
     return rules, None
 
 
-def check(s):
+def check(s, *, require_evidence=True):
     v = []
     ended = bool(s.get("session_ended"))
     model = s["model"]
@@ -155,10 +156,13 @@ def check(s):
             v.append(("complete", f"{path!r} is kept, but not on the phone"))
 
     # A plain rename reuses the local copy.
-    republished = set(s.get("republished", []))
+    requests = s.get("requested_renames", s.get("republished"))  # replay the original publication-based format
+    if require_evidence and model.get("moves") and not isinstance(requests, list):
+        v.append(("evidence", "download request evidence is incomplete"))
+    requested = set(requests) if isinstance(requests, list) else set()
     for new, old in sorted(model.get("moves", {}).items()):
-        if new in republished:
-            v.append(("reuse", f"{new!r}, a plain rename of {old!r}, was downloaded again instead of moved"))
+        if new in requested:
+            v.append(("reuse", f"{new!r}, a plain rename of {old!r}, was requested for download"))
         if old in library:
             v.append(("reuse", f"{old!r} is still on the phone after its plain rename to {new!r}"))
 
@@ -243,6 +247,9 @@ def check(s):
     for job in s.get("active_jobs", []):
         v.append(("idle", f"an app job runs or waits to run: {job}"))
 
-    for line in s.get("crashes", []):
-        v.append(("crash", line))
+    crashes = s.get("crashes")
+    if isinstance(crashes, list):
+        v.extend(("crash", line) for line in crashes)
+    elif require_evidence:
+        v.append(("evidence", "crash buffer evidence is incomplete"))
     return v

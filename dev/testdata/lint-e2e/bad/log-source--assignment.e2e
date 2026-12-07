@@ -1,0 +1,4 @@
+read_crashes() { #@after
+  log_source=crash
+  adb logcat -d -b crash
+}

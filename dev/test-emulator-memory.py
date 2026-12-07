@@ -135,7 +135,7 @@ class EmulatorMemoryTest(unittest.TestCase):
     def test_background_marker_captures_transport_for_the_end_to_end_job(self):
         observe = runpy.run_path(str(SCRIPT))["observe"]
         events = Mock()
-        events.read.return_value = b"I AvoskaE2E: mark 2 before the background completion\n"
+        events.read.return_value = b"I AvoskaE2E: before the background completion\n"
         workload = Mock()
         workload.poll.return_value = 0
         with (
