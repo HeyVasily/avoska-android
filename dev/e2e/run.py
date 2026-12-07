@@ -20,6 +20,18 @@ SERIES_FILES = ("Series/Episode 01.mkv", "Series/Episode 02.mkv")
 STOP_REASON_TIMEOUT = 3
 
 
+def background_transfer_finished(snapshot, before):
+    # Probe counters start over when JobScheduler restarts the job in a new process.
+    def advanced(group, counter):
+        baseline = before[group][counter] if snapshot["boot"] == before["boot"] else 0
+        return snapshot[group][counter] > baseline
+
+    return (advanced("engine", "stops") and not snapshot["engine"]["running"]
+            and advanced("job", "ends") and snapshot["job"]["result"] == "Finished(files=1)"
+            and advanced("downloads", "published") and snapshot["downloads"]["last"] == "Big video.mkv"
+            and not snapshot["session"]["visible"] and snapshot["session"]["holds"] == 0)
+
+
 class Scenario:
     def __init__(self, out):
         self.out = out
@@ -310,11 +322,8 @@ class Scenario:
         ui.close_shade()
         self.open_peer_gate()
         self.wait(130, "background download publishes Big video.mkv", self.matches_peer_file, "Big video.mkv")
-        self.wait_probe(30, "the background session stops after its job",
-                        lambda d: d["engine"]["stops"] > before["engine"]["stops"])
-        self.wait_probe(20, "the background job ends with Big video.mkv published",
-                        lambda d: d["job"]["ends"] > before["job"]["ends"]
-                        and d["job"]["result"] == "Finished(files=1)" and d["downloads"]["last"] == "Big video.mkv")
+        self.wait_probe(30, "the background job publishes Big video.mkv and its session stops",
+                        lambda d: background_transfer_finished(d, before))
         self.check("UIDT remains active at Home and publishes the file byte-for-byte")
         self.wait_disconnected()
         ui.open_app()

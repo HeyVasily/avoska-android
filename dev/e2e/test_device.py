@@ -11,7 +11,7 @@ import zlib
 from unittest.mock import Mock, patch
 
 from dev.e2e.device import Device, Failure, REFUSED, negate, waits
-from dev.e2e.run import FOLDER, SERIES_FILES, Scenario
+from dev.e2e.run import FOLDER, SERIES_FILES, Scenario, background_transfer_finished
 from dev.e2e.ui import UI
 from dev.e2e.vlc import CLIP, CLIP_PATH, Playback
 
@@ -300,6 +300,33 @@ class FakeDeviceTest(unittest.TestCase):
         ] == [False, None, True] or self.fail(description)
         scenario.wait_disconnected()
         self.assertTrue(scenario.peer_connected())
+
+    def test_background_completion_uses_counters_from_the_reporting_process(self):
+        before = {"boot": "first", "engine": {"stops": 0}, "job": {"ends": 1}, "downloads": {"published": 1}}
+        finished = {
+            "boot": "restarted",
+            "engine": {"stops": 1, "running": False},
+            "job": {"ends": 1, "result": "Finished(files=1)"},
+            "downloads": {"published": 1, "last": "Big video.mkv"},
+            "session": {"visible": False, "holds": 0},
+        }
+        self.assertTrue(background_transfer_finished(finished, before))
+        same_process = {**finished, "boot": "first"}
+        self.assertFalse(background_transfer_finished(same_process, before))
+        self.assertTrue(background_transfer_finished({
+            **same_process,
+            "job": {**finished["job"], "ends": 2},
+            "downloads": {**finished["downloads"], "published": 2},
+        }, before))
+        for group, field, value in (
+            ("job", "ends", 0), ("job", "result", "Finished(files=0)"),
+            ("downloads", "published", 0), ("downloads", "last", "Notes.pdf"),
+            ("engine", "stops", 0), ("engine", "running", True),
+            ("session", "holds", 1), ("session", "visible", True),
+        ):
+            with self.subTest(group=group, field=field):
+                snapshot = {**finished, group: {**finished[group], field: value}}
+                self.assertFalse(background_transfer_finished(snapshot, before))
 
     def test_vlc_first_open_requires_absence_and_a_new_avi_publication(self):
         scenario = self.scenario()
