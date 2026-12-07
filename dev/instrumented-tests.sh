@@ -281,11 +281,13 @@ SYNC_JOB=71 JOB_RUNNING_ID=710 RESULT_ID=712
 # job_state: JobScheduler's state of the Sync job: active, ready, waiting and so on, or "gone"
 # when JobScheduler no longer has it. Fails when the probe itself fails.
 job_state() {
-  local state states out
+  local state states out payload
   states='pending|active|user-stopped|source-user-stopped|backing-up|no-component|ready|waiting'
   # The missing-job diagnostic is expected on remote stderr with a specific exit status.
   if device_sh "cmd jobscheduler get-job-state -u 0 $PKG $SYNC_JOB 2>&1"; then
-    out=${DEVICE_OUT//$'\n '/ }
+    # JobScheduler can end the state list with an additional blank line.
+    payload="$(printf '%s' "$DEVICE_OUT")"
+    out=${payload//$'\n '/ }
     if [ "$DEVICE_RC" = 0 ] && [[ "$out" =~ ^($states)(\ ($states))*$ ]]; then
       for state in $out; do
         if [ "$state" = active ]; then printf 'active\n'; return 0; fi
@@ -295,7 +297,7 @@ job_state() {
     fi
     # Android's CMD_ERR_NO_JOB (-1001) appears to the device shell as status 23.
     if [ "$DEVICE_RC" = 23 ] &&
-      [[ "$DEVICE_OUT" =~ ^unknown\([a-z0-9]+/jid${SYNC_JOB}\)$'\n'"Could not find job $SYNC_JOB in package $PKG / user 0"$ ]]; then
+      [[ "$payload" =~ ^unknown\([a-z0-9]+/jid${SYNC_JOB}\)$'\n'"Could not find job $SYNC_JOB in package $PKG / user 0"$ ]]; then
       printf 'gone\n'
       return 0
     fi

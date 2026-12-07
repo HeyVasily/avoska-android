@@ -198,7 +198,8 @@ echo "second=$rc"
              {"cmd jobscheduler": ["Could not find job 71\n", 23]}, 2),
             ("job_state job_is job_gone", "job_gone",
              {"cmd jobscheduler": ["unknown(u0a123/jid71)\nCould not find job 71 in package app.avoska / user 0\n", 23]}, 0),
-            ("job_state job_is job_active", "job_active", {"cmd jobscheduler": ["active\n ready\n", 0]}, 0),
+            ("job_state job_is job_active", "job_active", {"cmd jobscheduler": ["active\n ready\n\n", 0]}, 0),
+            ("job_state job_is job_active", "job_active", {"cmd jobscheduler": ["active\n error\n\n", 0]}, 2),
             ("job_state job_settled", "job_settled 123", {"cmd jobscheduler": ["", 0]}, 2),
         )
         for names, call, answers, status in checks:
