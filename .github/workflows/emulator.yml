@@ -5,7 +5,7 @@ name: Emulator
 # wrapper, build scripts, NDK install) or dependencies, or the instrumented tests and how they
 # run; not on pull requests that change only docs or other checks.
 # The end-to-end job with a Syncthing peer runs weekly, twice a day when master has changed
-# since the last scheduled run, and on demand, `repeat` times in parallel.
+# since the last scheduled run, and on demand: `repeat` 4 KB runs and one 16 KB run.
 # An emulator that does not boot gets its diagnostics kept and one more attempt (docs/ci.md).
 on:
   schedule:
@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       repeat:
-        description: Parallel runs of the end-to-end job (1 to 20)
+        description: Parallel 4 KB end-to-end runs (1 to 20), plus one 16 KB run
         type: number
         default: 1
   push:
@@ -69,6 +69,11 @@ jobs:
             page-size: 4096
             ram: 2048M
             memory-option: -lowram
+          # targetSdk, standard 4 KB pages and full AOSP phone UI.
+          - api: 36
+            target: default
+            page-size: 4096
+            ram: 3072M
           # targetSdk with 16 KB pages: the bridge must load without page size compatibility mode.
           - api: 36
             target: google_apis_ps16k
@@ -159,7 +164,7 @@ jobs:
       - name: Keep the open source software screenshots
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: license-screenshots-api${{ matrix.api }}-${{ github.run_attempt }}
+          name: license-screenshots-api${{ matrix.api }}-pages${{ matrix.page-size }}-${{ github.run_attempt }}
           path: |
             .build/instrumented/open-source-software-*.png
             .build/instrumented/syncthing-license-*.png
@@ -170,7 +175,7 @@ jobs:
         if: failure() || steps.boot.outputs.booted == 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: instrumented-api${{ matrix.api }}-${{ github.run_attempt }}
+          name: instrumented-api${{ matrix.api }}-pages${{ matrix.page-size }}-${{ github.run_attempt }}
           path: |
             .build/instrumented/
             .build/bundle-smoke/
@@ -220,7 +225,7 @@ jobs:
           printf 'runs=[%s]\n' "$(seq -s , 1 "$runs")" >>"$GITHUB_OUTPUT"
 
   e2e:
-    name: End-to-end Syncthing test (run ${{ matrix.run }})
+    name: End-to-end Syncthing test (${{ matrix.page-size }} B pages, run ${{ matrix.run }})
     needs: plan
     if: needs.plan.outputs.runs != '[]'
     runs-on: ubuntu-24.04
@@ -229,6 +234,15 @@ jobs:
       fail-fast: false
       matrix:
         run: ${{ fromJSON(needs.plan.outputs.runs) }}
+        include:
+          - target: default
+            page-size: 4096
+            ram: 3072M
+          # This run value is outside the numbered axis, so it adds exactly one job.
+          - run: compat
+            target: google_apis_ps16k
+            page-size: 16384
+            ram: 4096M
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -265,20 +279,22 @@ jobs:
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           E2E_CONNECTED: '1'
+          EXPECT_PAGE_SIZE: ${{ matrix.page-size }}
           E2E_VLC_APK: ${{ runner.temp }}/vlc.apk
         with:
           api-level: 36
-          target: google_apis_ps16k
+          target: ${{ matrix.target }}
           arch: x86_64
-          ram-size: 4096M
+          ram-size: ${{ matrix.ram }}
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-1/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-1/boot-logcat.txt
           script: |
             touch "$RUNNER_TEMP/emulator-1/booted"
-            bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-1"
+            if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-1"; fi
+            bash dev/emulator-attempts.sh expect-page-size "$EXPECT_PAGE_SIZE"
             adb shell wm size 1080x1920
             adb shell wm density 360
-            bash dev/e2e-emulator.sh
-            bash dev/page-size-compat.sh check
+            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-1/boot-logcat.txt" ".build/emulator-memory/attempt-1" bash dev/e2e-emulator.sh
+            if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/page-size-compat.sh check; fi
       - name: Check that the emulator booted
         id: boot
         if: steps.first.outcome == 'failure'
@@ -290,20 +306,22 @@ jobs:
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           E2E_CONNECTED: '1'
+          EXPECT_PAGE_SIZE: ${{ matrix.page-size }}
           E2E_VLC_APK: ${{ runner.temp }}/vlc.apk
         with:
           api-level: 36
-          target: google_apis_ps16k
+          target: ${{ matrix.target }}
           arch: x86_64
-          ram-size: 4096M
+          ram-size: ${{ matrix.ram }}
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-2/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-2/boot-logcat.txt
           script: |
             touch "$RUNNER_TEMP/emulator-2/booted"
-            bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-2"
+            if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-2"; fi
+            bash dev/emulator-attempts.sh expect-page-size "$EXPECT_PAGE_SIZE"
             adb shell wm size 1080x1920
             adb shell wm density 360
-            bash dev/e2e-emulator.sh
-            bash dev/page-size-compat.sh check
+            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-2/boot-logcat.txt" ".build/emulator-memory/attempt-2" bash dev/e2e-emulator.sh
+            if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/page-size-compat.sh check; fi
       - name: Check that the emulator booted on the second attempt
         id: boot2
         if: steps.second.outcome == 'failure'
@@ -328,14 +346,25 @@ jobs:
           if [ -f .build/e2e/waits-summary.txt ]; then
             { echo '### Waits'; echo '```'; cat .build/e2e/waits-summary.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
           fi
+      - name: Record low-memory kills from boot through the test
+        if: always()
+        run: |
+          for n in 1 2; do
+            capture="$RUNNER_TEMP/emulator-$n/boot-logcat.txt"
+            [ -f "$capture" ] || continue
+            out=".build/emulator-memory/attempt-$n"
+            mkdir -p "$out"
+            awk '/ (lowmemorykiller|lmkd)[^:]*:[[:space:]]+Kill /' "$capture" >"$out/lmkd-kills.txt"
+          done
       - name: Keep the end-to-end results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-api36-run${{ matrix.run }}-${{ github.run_attempt }}
+          name: e2e-api36-pages${{ matrix.page-size }}-run${{ matrix.run }}-${{ github.run_attempt }}
           path: |
             .build/e2e/
             .build/screenshots/
+            .build/emulator-memory/
             .build/emulator-boot/
             !.build/e2e/peer/
             !.build/e2e/peer.test

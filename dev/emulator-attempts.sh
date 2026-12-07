@@ -110,6 +110,15 @@ ready_16kb() {
   return 1
 }
 
+expect_page_size() {
+  local expected=$1 page
+  page="$(adb shell getconf PAGE_SIZE | tr -d '\r')" || return 1
+  if [ "$page" != "$expected" ]; then
+    printf '::error::Expected %s-byte pages, found %s\n' "$expected" "$page" >&2
+    return 1
+  fi
+}
+
 diagnose() {
   local attempt=$1 out=$2 booted=false
   if [ -e "$attempt/booted" ]; then
@@ -185,7 +194,8 @@ fi
 
 case "${1:-}" in
   ready-16kb) ready_16kb "${2:?attempt directory}" ;;
+  expect-page-size) expect_page_size "${2:?expected page size in bytes}" ;;
   diagnose) diagnose "${2:?attempt directory}" "${3:?output directory}" ;;
   verdict) verdict "${2:?job name}" ;;
-  *) printf 'usage: emulator-attempts.sh ready-16kb ATTEMPT_DIR | diagnose ATTEMPT_DIR OUT_DIR | verdict NAME\n' >&2; exit 2 ;;
+  *) printf 'usage: emulator-attempts.sh ready-16kb ATTEMPT_DIR | expect-page-size BYTES | diagnose ATTEMPT_DIR OUT_DIR | verdict NAME\n' >&2; exit 2 ;;
 esac
