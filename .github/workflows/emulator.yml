@@ -298,6 +298,7 @@ jobs:
         env:
           ANDROID_ADB_LOG_PATH: ${{ runner.temp }}/emulator-1/adb-server.log
           E2E_CONNECTED: '1'
+          AVOSKA_ADB_TRANSPORT_IMAGE: ${{ matrix.target }}
           EXPECT_PAGE_SIZE: ${{ matrix.page-size }}
           E2E_VLC_APK: ${{ runner.temp }}/vlc.apk
         with:
@@ -312,7 +313,7 @@ jobs:
             bash dev/emulator-attempts.sh expect-page-size "$EXPECT_PAGE_SIZE"
             adb shell wm size 1080x1920
             adb shell wm density 360
-            bash dev/emulator-attempts.sh capture-adb-transport ".build/emulator-memory/attempt-1"
+            bash dev/emulator-attempts.sh capture-adb-transport ".build/emulator-memory/attempt-1/adb-transport-boot.txt"
             python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-1/boot-logcat.txt" ".build/emulator-memory/attempt-1" bash dev/e2e-emulator.sh
             if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/page-size-compat.sh check; fi
       - name: Check that the emulator booted
@@ -327,6 +328,7 @@ jobs:
         env:
           ANDROID_ADB_LOG_PATH: ${{ runner.temp }}/emulator-2/adb-server.log
           E2E_CONNECTED: '1'
+          AVOSKA_ADB_TRANSPORT_IMAGE: ${{ matrix.target }}
           EXPECT_PAGE_SIZE: ${{ matrix.page-size }}
           E2E_VLC_APK: ${{ runner.temp }}/vlc.apk
         with:
@@ -341,7 +343,7 @@ jobs:
             bash dev/emulator-attempts.sh expect-page-size "$EXPECT_PAGE_SIZE"
             adb shell wm size 1080x1920
             adb shell wm density 360
-            bash dev/emulator-attempts.sh capture-adb-transport ".build/emulator-memory/attempt-2"
+            bash dev/emulator-attempts.sh capture-adb-transport ".build/emulator-memory/attempt-2/adb-transport-boot.txt"
             python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-2/boot-logcat.txt" ".build/emulator-memory/attempt-2" bash dev/e2e-emulator.sh
             if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/page-size-compat.sh check; fi
       - name: Check that the emulator booted on the second attempt

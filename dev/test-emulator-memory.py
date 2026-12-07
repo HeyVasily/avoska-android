@@ -132,6 +132,23 @@ class EmulatorMemoryTest(unittest.TestCase):
             observe(events, self.out, workload)
         snapshot.assert_called_once_with(self.out, "syncthing-start", "AvoskaEngine: Syncthing started: device")
 
+    def test_background_marker_captures_transport_for_the_end_to_end_job(self):
+        observe = runpy.run_path(str(SCRIPT))["observe"]
+        events = Mock()
+        events.read.return_value = b"I AvoskaE2E: mark 2 before the background completion\n"
+        workload = Mock()
+        workload.poll.return_value = 0
+        with (
+            patch.dict(os.environ, {"AVOSKA_ADB_TRANSPORT_IMAGE": "default"}),
+            patch.dict(observe.__globals__, {"installed_package": Mock(return_value=None)}),
+            patch("subprocess.run") as capture,
+        ):
+            observe(events, self.out, workload)
+        self.assertEqual(
+            capture.call_args.args[0][-2:],
+            ["capture-adb-transport", self.out / "adb-transport-checkpoint.txt"],
+        )
+
     def test_signalled_workload_returns_shell_status_and_reaps_sampler(self):
         self.capture.touch()
         result = self.run_workload("signal")

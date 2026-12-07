@@ -6,7 +6,7 @@
 #
 # Usage: bash dev/emulator-attempts.sh ready-16kb ATTEMPT_DIR
 #          waits for the boot broadcasts and guest memory pressure to settle
-#        bash dev/emulator-attempts.sh capture-adb-transport OUT_DIR
+#        bash dev/emulator-attempts.sh capture-adb-transport LOG_FILE
 #          records a read-only host and guest ADB snapshot
 #        bash dev/emulator-attempts.sh diagnose ATTEMPT_DIR OUT_DIR
 #          writes booted=true or booted=false to GITHUB_OUTPUT and saves the attempt logs in
@@ -122,12 +122,23 @@ expect_page_size() {
 }
 
 capture_adb_transport() {
-  local out=$1
-  if ! mkdir -p "$out"; then
+  local log=$1 sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}} config
+  if ! mkdir -p -- "$(dirname -- "$log")"; then
     printf '::warning::Could not create the ADB transport diagnostics directory\n' >&2
     return 0
   fi
   {
+    date -u '+%Y-%m-%d %H:%M:%S.%N UTC'
+    echo '== Host VirtioVsockPipe settings'
+    for config in "$sdk/emulator/lib/advancedFeatures.ini" \
+        "$sdk/system-images/android-36/${AVOSKA_ADB_TRANSPORT_IMAGE:-}/x86_64/advancedFeatures.ini"; do
+      printf '%s\n' "$config"
+      if [ -r "$config" ]; then
+        grep -E '^[[:space:]]*VirtioVsockPipe[[:space:]]*=' "$config" || echo 'No explicit setting'
+      else
+        echo 'File unavailable'
+      fi
+    done
     echo '== Host ADB device and path'
     timeout 5 adb devices -l
     timeout 5 adb get-devpath
@@ -141,14 +152,16 @@ capture_adb_transport() {
           sys.usb.config sys.usb.state; do
         printf "%s=%s\n" "$prop" "$(getprop "$prop")"
       done
-      echo "== Guest TCP port 5555 (15B3) and state"
-      toybox grep -E "local_address|:15B3[[:space:]]" /proc/net/tcp /proc/net/tcp6
-      echo "== Guest vsock (ss)"
-      ss -a -n -f vsock
-      echo "== Guest vsock (/proc)"
-      cat /proc/net/vsock
     '
-  } >"$out/adb-transport.txt" 2>&1 || true
+    for config in /proc/net/tcp /proc/net/tcp6; do
+      printf '== Guest %s port 5555 (15B3): state and inode\n' "$config"
+      timeout 5 adb shell cat "$config" | awk '
+        $2 ~ /:15B3$/ { printf "state=%s inode=%s\n", $4, $10 }
+      '
+    done
+    echo '== Guest vsock (ss)'
+    timeout 5 adb shell ss -a -n -f vsock
+  } >"$log" 2>&1 || true
 }
 
 diagnose() {
@@ -227,8 +240,8 @@ fi
 case "${1:-}" in
   ready-16kb) ready_16kb "${2:?attempt directory}" ;;
   expect-page-size) expect_page_size "${2:?expected page size in bytes}" ;;
-  capture-adb-transport) capture_adb_transport "${2:?output directory}" ;;
+  capture-adb-transport) capture_adb_transport "${2:?log file}" ;;
   diagnose) diagnose "${2:?attempt directory}" "${3:?output directory}" ;;
   verdict) verdict "${2:?job name}" ;;
-  *) printf 'usage: emulator-attempts.sh ready-16kb ATTEMPT_DIR | expect-page-size BYTES | capture-adb-transport OUT_DIR | diagnose ATTEMPT_DIR OUT_DIR | verdict NAME\n' >&2; exit 2 ;;
+  *) printf 'usage: emulator-attempts.sh ready-16kb ATTEMPT_DIR | expect-page-size BYTES | capture-adb-transport LOG_FILE | diagnose ATTEMPT_DIR OUT_DIR | verdict NAME\n' >&2; exit 2 ;;
 esac

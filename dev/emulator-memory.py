@@ -2,6 +2,7 @@
 """Collect guest memory diagnostics while an emulator workload runs."""
 
 from contextlib import ExitStack, contextmanager
+import os
 import re
 from shutil import copyfile
 import subprocess
@@ -16,6 +17,7 @@ PHASES = {
     "download-1": b"AvoskaEngine: Download published,",
     "download-2": b"AvoskaEngine: Download published,",
 }
+BACKGROUND_MARK = b"AvoskaE2E: mark 2 before the background completion"
 KILL = re.compile(r" (lowmemorykiller|lmkd)[^:]*:[ \t]+Kill ")
 
 
@@ -62,6 +64,8 @@ def installed_package():
 
 def observe(events, out, workload):
     remaining = PHASES.copy() if events is not None else {}
+    if events is not None and os.environ.get("AVOSKA_ADB_TRANSPORT_IMAGE"):
+        remaining["adb-transport-checkpoint"] = BACKGROUND_MARK
     pending = b""
     next_probe = 0.0
     while remaining or next_probe is not None:
@@ -83,7 +87,15 @@ def observe(events, out, workload):
             else:
                 continue
             del remaining[phase]
-            snapshot(out, phase, line.decode(errors="replace").rstrip())
+            if phase == "adb-transport-checkpoint":
+                with best_effort("capture ADB transport at background checkpoint"):
+                    subprocess.run(
+                        ["bash", Path(__file__).with_name("emulator-attempts.sh"),
+                         "capture-adb-transport", out / f"{phase}.txt"],
+                        timeout=45, check=True,
+                    )
+            else:
+                snapshot(out, phase, line.decode(errors="replace").rstrip())
 
         # Drain once the workload has exited, including records emitted while a snapshot ran.
         if exited:
