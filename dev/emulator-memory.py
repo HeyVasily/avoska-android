@@ -22,7 +22,7 @@ def snapshot(out, phase, marker=""):
         for command in (
             GUEST_MEMORY,
             "dumpsys meminfo -s --local app.avoska",
-            "dumpsys meminfo -b",
+            "dumpsys meminfo --oom",
         ):
             print(f"\n$ {command}", file=log, flush=True)
             try:
