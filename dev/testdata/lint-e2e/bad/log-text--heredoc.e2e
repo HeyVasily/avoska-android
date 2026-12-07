@@ -1,0 +1,6 @@
+engine_started() { #@observer
+  python3 -I - "$OUT" <<'PY'
+import subprocess
+subprocess.run(["adb", "logcat", "-d"])
+PY
+}

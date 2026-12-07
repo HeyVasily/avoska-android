@@ -25,6 +25,7 @@ on:
     paths:
       - '.github/actions/gradle-dependencies/**'
       - '.github/workflows/emulator.yml'
+      - 'dev/device-wait.sh'
       - 'dev/emulator-attempts.sh'
       - 'dev/instrumented-tests.sh'
       - 'dev/bundle-smoke.sh'

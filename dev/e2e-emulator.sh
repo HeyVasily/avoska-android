@@ -27,7 +27,6 @@ TRANSFER_JOB_ID=71
 TRANSFER_NOTIFICATION_ID=710
 TRANSFER_SCREENSHOTS="$ROOT/.build/screenshots"
 WAITS="$OUT/waits.jsonl"
-LOGCAT="$OUT/logcat-stream.txt"
 
 # Files on the peer: name and size in bytes. Sizes are decimal so the app shows round values.
 PEER_FILES=(
@@ -59,57 +58,14 @@ die() {
 # #@observer for dev/lint-e2e.sh and run as the predicate of wait_for or wait_until, or inside
 # another observer. Unknown is retried like false and is never negated: use `not`.
 
-# not <observer...>: the observer's answer negated; unknown stays unknown.
-not() { #@observer
-  local rc=0
-  "$@" || rc=$?
-  case $rc in
-    0) return 1 ;;
-    1) return 0 ;;
-    *) return "$rc" ;;
-  esac
-}
+# device_sh, not, log_source and wait_until come from dev/device-wait.sh.
+# shellcheck source=dev/device-wait.sh
+source "$ROOT/dev/device-wait.sh"
 
 # Timeouts are wall-clock seconds times E2E_TIMEOUT_SCALE.
 SCALE_US="$(python3 -I -c 'import sys; s = float(sys.argv[1]); assert s > 0; print(round(s * 1e6))' "${E2E_TIMEOUT_SCALE:-1}")" ||
   { printf 'E2E_TIMEOUT_SCALE must be a positive number\n' >&2; exit 1; }
-now_us() { local t=$EPOCHREALTIME; printf '%s' "${t//[!0-9]/}"; }
-json_string() {
-  local s=${1//\\/\\\\}
-  s=${s//\"/\\\"}
-  printf '"%s"' "${s//$'\t'/ }"
-}
-
-# wait_until <seconds> <description> <observer...>: asks the observer once a second until it
-# holds or the scaled timeout has passed, and returns 1 on timeout. It runs the observer in this
-# shell, so variables the observer sets stay set. Every wait appends its elapsed time to
-# waits.jsonl; WAIT_LAST holds the last observation for messages.
-WAIT_LAST=
-wait_until() { #@wait
-  local limit=$1 what=$2 start deadline now rc polls=0 unknown=0 result=timeout
-  shift 2
-  start=$(now_us)
-  deadline=$((start + limit * SCALE_US))
-  while :; do
-    polls=$((polls + 1))
-    rc=0
-    "$@" >"$OUT/wait-last.txt" 2>&1 || rc=$?
-    now=$(now_us)
-    if [ "$rc" = 0 ]; then
-      result=ok
-      break
-    fi
-    [ "$rc" = 1 ] || unknown=$((unknown + 1))
-    ((now < deadline)) || break
-    sleep 1
-  done
-  if [ "$rc" = 0 ]; then WAIT_LAST=true; elif [ "$rc" = 1 ]; then WAIT_LAST=false; else WAIT_LAST="unknown (status $rc)"; fi
-  if [ -s "$OUT/wait-last.txt" ]; then WAIT_LAST+=": $(tail -c 300 "$OUT/wait-last.txt" | tr '\n' ' ')"; fi
-  printf '{"what":%s,"limit_s":%s,"scaled_limit_s":%d.%03d,"elapsed_s":%d.%03d,"polls":%d,"unknown":%d,"result":"%s"}\n' \
-    "$(json_string "$what")" "$limit" $((limit * SCALE_US / 1000000)) $((limit * SCALE_US / 1000 % 1000)) \
-    $(((now - start) / 1000000)) $(((now - start) / 1000 % 1000)) "$polls" "$unknown" "$result" >>"$WAITS"
-  [ "$result" = ok ]
-}
+WAIT_SCALE_US=$SCALE_US
 
 # wait_for <seconds> <description> <observer...>: wait_until, and the run fails on timeout.
 wait_for() { #@wait
@@ -144,7 +100,7 @@ peer() { # peer <method> <path> [json body]
 # adb: every call has a wall-clock timeout (ADB_TIMEOUT seconds, default 60), so a stalled device
 # cannot hang an observation; a timed-out call fails like any other adb failure, and an observer
 # reads that as unknown.
-adb() { timeout --foreground -k 5 "${ADB_TIMEOUT:-60}" adb "$@"; }
+adb() { device_adb "${ADB_TIMEOUT:-60}" "$@"; }
 
 json() { python3 -I -c "import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1], {'d': d}))" "$1"; }
 # json_holds <expression> <json>: 0 if the expression holds for the JSON, 1 if not, 2 if the JSON
@@ -395,85 +351,58 @@ probe_cursor() {
 
 # ---------------------------------------------------------------- logcat
 # One logcat stream (main, system and crash buffers, epoch times) runs on the host for the whole
-# device phase into LOGCAT. log_mark writes a marker to the device log and waits until the stream
-# has it: lines after the marker were logged after the mark, whatever the stream's delay.
-LOGCAT_PID=
-MARK_N=0
-start_logcat_stream() {
+# device phase into LOGCAT, as a diagnostic record only: logd's live readers can skip entries
+# that its buffer keeps, so no check reads the stream. Checks wait on state (the state probe,
+# dumpsys, files); a claim about the log reads the buffer whole after the fact (`logcat -d`).
+start_log_record() { #@diagnostics
+  log_source
+  LOGCAT="$OUT/logcat-stream.txt"
   adb logcat -c
   # The stream runs for the whole phase, so it bypasses the adb wrapper's timeout.
   command adb logcat -b main,system,crash -D -v epoch >"$LOGCAT" 2>"$OUT/logcat-stream-error.txt" &
   LOGCAT_PID=$!
-  log_mark "stream started" >/dev/null
 }
 
-# log_has_line <ERE>: the stream has a line matching ERE; sets MARK to the byte offset after it.
-MARK=0
-log_has_line() { #@observer
-  local off
-  kill -0 "$LOGCAT_PID" 2>/dev/null || die "the logcat stream stopped (see .build/e2e/logcat-stream-error.txt)"
-  off="$(python3 -I - "$LOGCAT" "$1" <<'PY'
-import re, sys
-data = open(sys.argv[1], "rb").read()
-pat = re.compile(sys.argv[2].encode())
-pos = 0
-for line in data.split(b"\n")[:-1]:
-    pos += len(line) + 1
-    if pat.search(line):
-        print(pos)
-        sys.exit(0)
-sys.exit(1)
-PY
-)" || return
-  MARK=$off
+# crash_interval_start: writes a unique marker into the crash buffer itself; app_crashed covers the
+# crash buffer from that marker on (dev/crash-coverage.py).
+CRASH_MARKER=
+crash_interval_start() { #@diagnostics
+  log_source
+  CRASH_MARKER="crash-interval-$(date +%s)-$$-$RANDOM"
+  python3 -I "$ROOT/dev/crash-coverage.py" mark "$CRASH_MARKER" || die "could not mark the crash buffer"
+}
+# app_crashed: the crash buffer, read whole now, has an entry of this app after the interval's
+# marker. Unknown (so `refute` fails) when the marker is gone: the buffer was cleared or rotated,
+# and a crash could be lost. An after-the-fact claim, never a wait.
+app_crashed() { #@after
+  log_source
+  local out rc=0
+  out="$(adb logcat -d -b crash -v epoch)" || return 2
+  printf '%s\n' "${out//$'\r'/}" >"$OUT/crash.txt"
+  python3 -I "$ROOT/dev/crash-coverage.py" check "$OUT/crash.txt" "$CRASH_MARKER" "$PKG" || rc=$?
+  case $rc in
+    0) return 1 ;;
+    1) return 0 ;;
+    *) return 2 ;;
+  esac
 }
 
-# log_mark <name>: writes a unique marker and waits for it; MARK is the stream offset after it.
-log_mark() {
-  MARK_N=$((MARK_N + 1))
-  local text="mark $MARK_N ${1//[!A-Za-z0-9 ]/}"
-  adb shell log -t AvoskaE2E "'$text'"
-  wait_for 20 "the logcat stream has '$text'" log_has_line " AvoskaE2E *: $text\$"
+# device_millis VAR: the device's wall clock in ms, read just before a trigger, for stop_within.
+device_millis() {
+  local ns
+  ns="$(adb shell date +%s%N | tr -d '\r')"
+  [[ "$ns" =~ ^[0-9]{19}$ ]] || die "the device clock reads '$ns'"
+  printf -v "$1" '%s' "${ns:0:13}"
 }
-
-# log_since <offset> <ERE>: a line after the offset matches ERE; LOG_LINE holds the first one.
-LOG_LINE=
-log_since() { #@observer
-  local text
-  kill -0 "$LOGCAT_PID" 2>/dev/null || die "the logcat stream stopped (see .build/e2e/logcat-stream-error.txt)"
-  text="$(tail -c "+$(($1 + 1))" "$LOGCAT")" || return 2
-  LOG_LINE="$(grep -E -- "$2" <<<"$text")" || return 1
-  LOG_LINE=${LOG_LINE%%$'\n'*}
-  LOG_LINE=${LOG_LINE%$'\r'}
-}
-# engine_since <offset> <ERE>: as log_since, for the app's AvoskaEngine lines.
-engine_since() { log_since "$1" " [IWEF] AvoskaEngine *: $2"; } #@observer
-
-# app_crashes: crash-buffer lines of this app in the stream, up to now.
-app_crashes() {
-  [ -r "$LOGCAT" ] || return 2
-  awk -v pkg="$PKG" '/^--------- (beginning of|switch to) /{crash = ($NF == "crash"); next} crash && index($0, pkg)' "$LOGCAT"
-}
-app_crashed() { #@observer
-  local out
-  out="$(app_crashes)" || return 2
-  [ -n "$out" ]
-}
-
-# mark_trigger <what>: logs a marker on the device just before a trigger, for stop_within.
-mark_trigger() { adb shell log -t AvoskaE2E "'trigger ${1//[!A-Za-z0-9 ]/}'"; }
-# stop_within <offset> <what>: Syncthing must stop within STOP_LIMIT_MS of the trigger marker
-# after offset (the process lifecycle waits 700 ms before ON_STOP; Stop itself takes about 1 s).
-# Both times come from the device log, so the harness's polling does not count.
+# stop_within <device_millis> <what>: Syncthing must stop within STOP_LIMIT_MS of the trigger (the
+# process lifecycle waits 700 ms before ON_STOP; Stop itself takes about 1 s). The stop time is the
+# probe's `stoppedAt` in the snapshot of the wait that saw the stop; both times come from the
+# device clock, so the harness's polling does not count.
 STOP_LIMIT_MS=5000
 stop_within() {
   local ms
-  ms="$(tail -c "+$(($1 + 1))" "$LOGCAT" | awk -v m="AvoskaE2E: trigger $2" '
-    t0 == "" && index($0, m) {t0 = $1; next}
-    t0 != "" && !found && / AvoskaEngine *: Syncthing stopped in/ {printf "%d\n", ($1 - t0) * 1000; found = 1}
-    END {exit !found}')" ||
-    die "no stop after the $2 trigger in the logcat stream"
-  log "Syncthing stopped ${ms} ms after $2 (limit ${STOP_LIMIT_MS} ms, logcat times)"
+  ms=$(( $(probe_value "d['engine']['stoppedAt']") - $1 ))
+  log "Syncthing stopped ${ms} ms after $2 (limit ${STOP_LIMIT_MS} ms, device clock)"
   ((ms <= STOP_LIMIT_MS)) || die "Syncthing took ${ms} ms to stop after $2"
 }
 
@@ -502,9 +431,20 @@ transfer_screenshot() {
 # library_file <name>: the path of a published file under files/library, empty if none; 2 if the
 # device could not be asked. files/ exists from the app's first start; files/library may not.
 library_file() {
-  local out
-  out="$(adb shell run-as "$PKG" find files -path "'files/library/*'" -type f -name "'$1'")" || return 2
-  out=${out//$'\r'/}
+  local out path pattern=$1
+  # Escape find's pattern metacharacters, then quote for the remote shell.
+  pattern=${pattern//\\/\\\\}
+  pattern=${pattern//\*/\\*}
+  pattern=${pattern//\?/\\?}
+  pattern=${pattern//\[/\\[}
+  out="$(device_read "run-as $PKG find files -path 'files/library/*' -type f -name $(device_quote "$pattern")")" || return 2
+  [ -n "$out" ] || return 0
+  while IFS= read -r path; do
+    if [[ "$path" != files/library/* || "${path##*/}" != "$1" ]]; then
+      printf 'unexpected published path: %s\n' "$path" >&2
+      return 2
+    fi
+  done <<<"$out"
   printf '%s' "${out%%$'\n'*}"
 }
 library_has() { #@observer
@@ -513,14 +453,20 @@ library_has() { #@observer
   [ -n "$path" ]
 }
 
-# matches_peer_file <path in the folder>: the app's copy has the peer file's SHA-256.
+# matches_peer_file <path in the folder>: the app's copy has the peer file's SHA-256. The device
+# computes the digest, so no file streams over adb; a cut read or a malformed digest is unknown.
 matches_peer_file() { #@observer
-  local name=$1 path hash expected
+  local name=$1 path digest expected
   path="$(library_file "${name##*/}")" || return
   [ -n "$path" ] || return 1
-  hash="$(adb shell -T "run-as $PKG cat '$path'" | sha256sum)" || return 2
+  device_sh "run-as $PKG sha256sum $(device_quote "$path")" || { printf '%s\n' "$DEVICE_OUT"; return 2; }
+  digest=${DEVICE_OUT%% *}
+  if [ "$DEVICE_RC" != 0 ] || [[ ! "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+    printf 'sha256sum on the device (status %s): %s\n' "$DEVICE_RC" "${DEVICE_OUT:0:300}"
+    return 2
+  fi
   expected="$(sha256sum "$PEER_DIR/$name")" || return 2
-  [ "${hash%% *}" = "${expected%% *}" ]
+  [ "$digest" = "${expected%% *}" ]
 }
 
 has_part() { #@observer
@@ -595,7 +541,7 @@ select_and_sync() {
 }
 
 transfer_cases() {
-  local before wifi_drop restart ends published starts moves
+  local stops wifi_drop restart ends published starts moves
   wait_for 25 "Sync available for Notes.pdf" ui_enabled "Sync"
   probe_cursor
   ends=$(probe_value "d['job']['ends']")
@@ -609,6 +555,7 @@ transfer_cases() {
 
   probe_cursor
   ends=$(probe_value "d['job']['ends']")
+  stops=$(probe_value "d['engine']['stops']")
   select_and_sync "Big video.mkv"
   wait_for 25 "the running job has staged bytes" has_part
   transfer_screenshot sync-running
@@ -619,11 +566,9 @@ transfer_cases() {
   wait_for 20 "running notification" running_notification_matches 'android\.title=.*Syncing · [0-9]+%'
   transfer_screenshot notification
   close_shade
-  log_mark "before the background completion" >/dev/null
-  before=$MARK
   wait_for 130 "background download publishes Big video.mkv" matches_peer_file "Big video.mkv"
   check "UIDT remains active at Home and publishes the file byte-for-byte"
-  wait_for 30 "the background session stops after its job" engine_since "$before" 'Syncthing stopped in'
+  wait_for 30 "the background session stops after its job" probe_holds "d['engine']['stops'] > $stops"
   wait_for 20 "the background job ends with Big video.mkv published" \
     probe_holds "d['job']['ends'] > $ends and d['job']['result'] == 'Finished(files=1)' and d['downloads']['last'] == 'Big video.mkv'"
   second_mark restart
@@ -642,11 +587,11 @@ transfer_cases() {
   go_home
   open_shade
   wait_for 15 "notification Stop action" ui_has "Stop"
-  log_mark "before Stop" >/dev/null
-  before=$MARK
+  probe_cursor
+  stops=$(probe_value "d['engine']['stops']")
   tap "Stop"
   close_shade
-  wait_for 25 "Stop closes Syncthing in the background" engine_since "$before" 'Syncthing stopped in'
+  wait_for 25 "Stop closes Syncthing in the background" probe_holds "d['engine']['stops'] > $stops"
   wait_for 10 "the partial download remains after Stop" has_part
   wait_for 20 "the job ended by Stop with nothing published and Syncthing stopped" \
     probe_holds "d['job']['ends'] > $ends and d['job']['result'] == 'Stopped' and d['downloads']['published'] == $published and not d['engine']['running']"
@@ -726,10 +671,10 @@ transfer_cases() {
     phone_holds "/rest/db/file?folder=$FOLDER_ID&file=Updated%20notes.pdf" "d['global'].get('deleted', False)"
   wait_for 45 "tombstoned file disappears from the list" not ui_has "Updated notes.pdf"
   wait_for 10 "the tombstoned copy stays while the session runs" library_has 'Updated notes.pdf'
-  log_mark "before Home after the deletion" >/dev/null
-  before=$MARK
+  probe_cursor
+  stops=$(probe_value "d['engine']['stops']")
   go_home
-  wait_for 30 "the browsing session stops after the deletion" engine_since "$before" 'Syncthing stopped in'
+  wait_for 30 "the browsing session stops after the deletion" probe_holds "d['engine']['stops'] > $stops"
   wait_for 10 "the tombstoned copy is cleaned up" not library_has 'Updated notes.pdf'
   check "a tombstoned copy is cleaned up when browsing ends"
   second_mark restart
@@ -830,19 +775,17 @@ network_servers_off() {
   tap "Discovery and relays"
   wait_for 20 "Discovery and relays screen" ui_has "Public servers"
   tap "Off"
-  local before restart
-  log_mark "before Discovery and relays Off" >/dev/null
-  before=$MARK
+  local starts restart
+  probe_cursor
+  starts=$(probe_value "d['engine']['starts']")
   second_mark restart
   tap "Save"
-  wait_for 30 "Syncthing restarted with the new servers" engine_since "$before" 'Syncthing started'
+  wait_for 30 "Syncthing restarted with the new servers" probe_holds "d['engine']['starts'] > $starts and d['engine']['running']"
   wait_for 30 "global discovery, relays and STUN off" phone_holds /rest/config/options \
     "not d['globalAnnounceEnabled'] and not d['relaysEnabled'] and d['stunServers'] in ([], [''])"
   wait_for 60 "a new connection at the static address" peer_connected_since "$restart"
-  local starts
-  log_mark "after the reconnect" >/dev/null
-  starts="$(tail -c "+$((before + 1))" "$LOGCAT" | grep -c ' AvoskaEngine *: Syncthing started')" || true
-  [ "$starts" -eq 1 ] || die "Syncthing restarted $starts times for one change"
+  probe_cursor
+  probe_expect "Syncthing restarted once for one change" "d['engine']['starts'] == $starts + 1"
   adb shell input keyevent KEYCODE_BACK
   wait_for 20 "Settings shows Off" ui_has "Discovery and relays"
   adb shell input keyevent KEYCODE_BACK
@@ -952,10 +895,15 @@ RAW="$OUT/frame.raw"
 
 # The dumps are read whole before grep: under pipefail, grep -m1 or -q closing the pipe early
 # fails the pipeline with SIGPIPE on dumpsys, whatever matched.
+# top_activity: the resumed activity, from a complete dump; false when that dump shows none.
 top_activity() { #@observer
   local dump
-  dump="$(adb shell dumpsys activity activities | tr -d '\r')" || return 2
-  grep -m1 -E 'topResumedActivity|mResumedActivity' <<<"$dump" || return 2
+  dump="$(device_dump 'dumpsys activity activities')" || return 2
+  if [[ "$dump" != "ACTIVITY MANAGER ACTIVITIES"* ]]; then
+    printf 'unexpected activity dump: %s\n' "${dump:0:300}"
+    return 2
+  fi
+  grep -m1 -E '(topResumedActivity|mResumedActivity)[=:][[:blank:]]*ActivityRecord\{' <<<"$dump" || return 1
 }
 # focused_window: FOCUS is the focused window. It runs in this shell, not in $(...), so its die
 # ends the run. A system "isn't responding" dialog in focus is answered with Wait (in ui_dump) and
@@ -1046,6 +994,7 @@ vlc_first_run_screen() { #@observer
 }
 
 save_ui() { #@diagnostics
+  log_source
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 && adb exec-out cat /sdcard/ui.xml >"$OUT/$1" || true
 }
 
@@ -1067,10 +1016,9 @@ SUBTITLE_BEST=0
 SUBTITLE_SAMPLES=0
 subtitle_sample() { #@observer
   local n
+  adb exec-out screencap >"$RAW" && n="$(python3 -I "$ROOT/dev/e2e-clip.py" subtitle "$RAW")" || return 2
   SUBTITLE_SAMPLES=$((SUBTITLE_SAMPLES + 1))
-  if adb exec-out screencap >"$RAW" && n="$(python3 -I "$ROOT/dev/e2e-clip.py" subtitle "$RAW")"; then
-    ((n > SUBTITLE_BEST)) && SUBTITLE_BEST=$n
-  fi
+  if ((n > SUBTITLE_BEST)); then SUBTITLE_BEST=$n; fi
   ((SUBTITLE_SAMPLES >= 8))
 }
 subtitle_pixels() {
@@ -1084,6 +1032,53 @@ open_clip() {
   wait_for 120 "VLC opens the clip from a content URI" vlc_playing
 }
 
+# VLC's font cache lies in its private data, which only root reads (the emulator image is
+# userdebug). vlc_cache_walk enters VLC's data directory as root and walks down to the cache
+# directory, listing each level, and prints one verdict last: AVOSKA-DENIED (a level could not be
+# entered or listed, or there is no root), AVOSKA-ABSENT (a listed level lacks the next one: not
+# created yet) or AVOSKA-LISTED after the cache directory's listing. The device script travels
+# base64-encoded, so no quoting reaches the device's shell.
+vlc_cache_walk() {
+  local script
+  script="$(base64 -w0 <<SH
+exec 2>&1
+[ "\$(id -u)" = 0 ] || { echo "AVOSKA-DENIED no root: \$(id)"; exit 0; }
+cd /data/data/$VLC && ls -a >/dev/null || { echo "AVOSKA-DENIED /data/data/$VLC"; exit 0; }
+for c in app_vlc .cache fontconfig; do
+  names="\$(ls -a)" || { echo "AVOSKA-DENIED \$PWD"; exit 0; }
+  printf '%s\n' "\$names" | grep -qxF "\$c" || { echo "AVOSKA-ABSENT \$PWD/\$c"; exit 0; }
+  cd "\$c" && ls -a >/dev/null || { echo "AVOSKA-DENIED \$PWD/\$c"; exit 0; }
+done
+ls -l && echo AVOSKA-LISTED || echo "AVOSKA-DENIED \$PWD"
+SH
+)"
+  adb shell "echo $script | base64 -d | su 0 sh" 2>&1
+}
+# vlc_root_access: before the wait, root enters and lists VLC's data directory; anything else ends
+# the run with the capability error.
+vlc_root_access() {
+  local out
+  out="$(vlc_cache_walk)" || true
+  out=${out//$'\r'/}
+  [[ "${out##*$'\n'}" == AVOSKA-ABSENT* || "${out##*$'\n'}" == AVOSKA-LISTED ]] ||
+    die "the VLC stage needs a root shell that enters and lists VLC's private data (userdebug image): $out"
+}
+VLC_FONT_CACHE=
+vlc_font_cache_built() { #@observer
+  local out
+  out="$(vlc_cache_walk)" || { printf '%s\n' "$out"; return 2; }
+  out=${out//$'\r'/}
+  case $out in
+    *AVOSKA-ABSENT*) return 1 ;;
+    *AVOSKA-LISTED) ;;
+    *AVOSKA-DENIED*) die "could not read VLC's font cache directory: $out" ;;
+    *) printf '%s\n' "$out"; return 2 ;;
+  esac
+  # fontconfig writes the cache under a temporary name and renames it when it is complete.
+  out="$(grep -E '[.]cache-[0-9]+$' <<<"$out")" || return 1
+  VLC_FONT_CACHE=$out
+}
+
 vlc_stage() {
   [ -n "${E2E_VLC_APK:-}" ] || return 0
   ADB_TIMEOUT=300 adb install -r "$E2E_VLC_APK" >/dev/null
@@ -1094,11 +1089,10 @@ vlc_stage() {
   log "VLC: ${version// /}"
   # On its first start VLC builds a font cache before it opens any media; on a slow runner that
   # took 49 s. A launcher start builds it and keeps it on disk, outside the playback waits.
-  log_mark "before the first VLC start" >/dev/null
-  local before=$MARK
+  vlc_root_access
   adb shell am start -W -n "$VLC/.StartActivity" >/dev/null
-  wait_for 120 "VLC builds its font cache on its first start" log_since "$before" ' VLC/FontCache *: Font cache built'
-  log "VLC: ${LOG_LINE##*VLC/FontCache: }"
+  wait_for 120 "VLC builds its font cache on its first start" vlc_font_cache_built
+  log "VLC: font cache $VLC_FONT_CACHE"
   adb shell am force-stop "$VLC"
   # Offline mode was left on: turn it off and reconnect.
   tap "Settings"
@@ -1218,12 +1212,7 @@ device_setup() {
   wait_for 10 "night mode is off" night_mode_is no
 }
 
-# engine_started <offset>: Syncthing started after the offset; PHONE_ID is the device ID it logged.
 PHONE_ID=
-engine_started() { #@observer
-  engine_since "$1" 'Syncthing started: device [A-Z0-9-]+,' || return
-  PHONE_ID="$(sed -n 's/.*Syncthing started: device \([A-Z0-9-]*\),.*/\1/p' <<<"$LOG_LINE")"
-}
 
 selection_has() { device_json_holds files/selection.json "'''$1''' in str(d)"; } #@observer
 
@@ -1254,13 +1243,13 @@ device_main() {
   adb shell "${demo[@]}" enter >/dev/null
   adb shell "${demo[@]}" clock -e hhmm 1200 >/dev/null
   adb shell "${demo[@]}" notifications -e visible false >/dev/null
-  start_logcat_stream
+  start_log_record
+  crash_interval_start
 
   # 1. Syncthing starts inside the installed app.
-  local before=$MARK
   open_app
-  wait_for 60 "Syncthing started in the app (logcat)" engine_started "$before"
-  log "logcat: ${LOG_LINE##*AvoskaEngine: }"
+  wait_for 60 "Syncthing started in the app" probe_holds "d['engine']['running'] and d['engine']['deviceId']"
+  PHONE_ID=$(probe_value "d['engine']['deviceId']")
   check "Syncthing started in-process, phone device ID $PHONE_ID"
   # libgojni.so is stored uncompressed and mapped straight from base.apk, so its name is not in
   # /proc/pid/maps: look for a base.apk mapping whose file offset lies inside the library's bytes
@@ -1343,24 +1332,23 @@ PY
   sizes_case
 
   # 6. Leaving the screen stops Syncthing; coming back starts it again.
-  local xy restart
-  log_mark "before HOME" >/dev/null
-  before=$MARK
-  mark_trigger HOME
+  local xy restart starts stops t0
+  probe_cursor
+  stops=$(probe_value "d['engine']['stops']")
+  device_millis t0
   go_home
-  wait_for 20 "Syncthing stopped after HOME" engine_since "$before" 'Syncthing stopped in'
-  stop_within "$before" HOME
-  log "logcat: ${LOG_LINE##*AvoskaEngine: }"
+  wait_for 20 "Syncthing stopped after HOME" probe_holds "d['engine']['stops'] > $stops"
+  stop_within "$t0" HOME
   wait_for 30 "REST closed in the background" not phone_rest_answers
   wait_for 30 "peer sees the phone disconnected" not peer_connected
   pid="$(adb shell pidof "$PKG" | tr -d '\r')" || pid=
   [ -z "$pid" ] || log "app process still alive in the background (pid $pid), Syncthing stopped"
   check "app in background: Syncthing stopped, REST API closed, peer sees the phone disconnected"
-  log_mark "before return" >/dev/null
-  before=$MARK
+  probe_cursor
+  starts=$(probe_value "d['engine']['starts']")
   second_mark restart
   open_app
-  wait_for 30 "Syncthing started again" engine_since "$before" 'Syncthing started'
+  wait_for 30 "Syncthing started again" probe_holds "d['engine']['starts'] > $starts and d['engine']['running']"
   wait_for 60 "a new connection after the return" peer_connected_since "$restart"
   check "app visible again: Syncthing restarted and reconnected"
   network_servers_off
@@ -1371,13 +1359,13 @@ PY
   wait_for 20 "Settings screen" ui_has "Offline mode"
   wait_for 15 "the Offline mode switch" located switch "Offline mode"
   xy=$XY
-  log_mark "before offline mode" >/dev/null
-  before=$MARK
-  mark_trigger "offline mode"
+  probe_cursor
+  stops=$(probe_value "d['engine']['stops']")
+  device_millis t0
   # shellcheck disable=SC2086 # two numbers
   adb shell input tap $xy
-  wait_for 20 "Syncthing stopped in offline mode" engine_since "$before" 'Syncthing stopped in'
-  stop_within "$before" "offline mode"
+  wait_for 20 "Syncthing stopped in offline mode" probe_holds "d['engine']['stops'] > $stops"
+  stop_within "$t0" "offline mode"
   wait_for 30 "REST closed in offline mode" not phone_rest_answers
   # The peer notices the closed connection on its own schedule.
   wait_for 30 "peer sees the phone disconnected in offline mode" not peer_connected
@@ -1399,12 +1387,10 @@ PY
     probe_holds "d['boot'] != '$boot' and d['session']['visible'] and d['session']['offline'] and d['session']['startDecisions'] == 0 and d['engine']['starts'] == 0"
   check "offline mode survives a process restart: Syncthing not started, Files says Offline mode"
 
-  log_mark "crash check" >/dev/null
-  refute "the app crashed (see .build/e2e/logcat-stream.txt)" app_crashed
-  check "no crash in logcat"
+  refute "the app crashed (see .build/e2e/crash.txt)" app_crashed
+  check "no crash in the crash buffer"
   vlc_stage
-  log_mark "crash check after VLC" >/dev/null
-  refute "the app crashed during the VLC stage (see .build/e2e/logcat-stream.txt)" app_crashed
+  refute "the app crashed during the VLC stage (see .build/e2e/crash.txt)" app_crashed
   adb shell "${demo[@]}" exit >/dev/null
   log "E2E PASSED"
 }
@@ -1425,6 +1411,7 @@ refute() {
 
 if [ "${1:-}" = --device ]; then
   save_diagnostic() { #@diagnostics
+    log_source
     local name=$1 tmp
     shift
     if tmp="$(mktemp "$OUT/.diagnostic.XXXXXX")"; then
@@ -1438,15 +1425,16 @@ if [ "${1:-}" = --device ]; then
 
   # Collect diagnostics before the broker or the emulator action tears the device down.
   save_device_diagnostics() { #@diagnostics
-    local status=$? screenshot=failure.png
-    [ "$status" != 0 ] || screenshot=final.png
+    log_source
+    local screenshot=failure.png
+    [ "$1" != 0 ] || screenshot=final.png
     save_diagnostic "$screenshot" adb exec-out screencap -p
     save_diagnostic logcat.txt adb logcat -d
-    [ -z "$LOGCAT_PID" ] || kill "$LOGCAT_PID" 2>/dev/null || true
+    [ -z "${LOGCAT_PID:-}" ] || kill "$LOGCAT_PID" 2>/dev/null || true
     save_diagnostic activities.txt adb shell dumpsys activity activities
     save_diagnostic windows.txt adb shell dumpsys window
   }
-  trap save_device_diagnostics EXIT
+  trap 'save_device_diagnostics $?' EXIT
   device_main
   exit
 fi

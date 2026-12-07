@@ -25,5 +25,27 @@ time.sleep(1)  # a heredoc is not shell: sleep 1 | head
 PY
 }
 save_logs() { #@diagnostics
+  log_source
   adb logcat -d >"$OUT/logcat.txt"
+}
+start_stream() { #@diagnostics
+  log_source
+  adb logcat -c
+  command adb logcat -b main,system,crash -v epoch >"$LOGCAT" &
+  LOGCAT_PID=$!
+}
+# app_crashed: an after-the-fact claim at a barrier.
+app_crashed() { #@after
+  log_source
+  local out
+  out="$(adb logcat -d -b crash)" || return 2
+  grep -qF app.avoska <<<"$out"
+}
+stop_stream() { #@diagnostics
+  log_source
+  kill "$LOGCAT_PID"
+}
+finish() {
+  refute "the app crashed" app_crashed
+  stop_stream
 }

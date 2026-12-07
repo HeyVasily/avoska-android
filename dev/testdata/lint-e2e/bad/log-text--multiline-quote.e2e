@@ -1,0 +1,5 @@
+observes() { #@observer
+  printf '%s\n' "first line
+# $(adb logcat -d -b crash)"
+}
+wait_for 10 "observed" observes

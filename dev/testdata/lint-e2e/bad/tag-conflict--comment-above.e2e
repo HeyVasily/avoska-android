@@ -1,0 +1,4 @@
+# engine_started: an observer #@observer
+engine_started() { #@after
+  adb shell pidof app.avoska >/dev/null
+}

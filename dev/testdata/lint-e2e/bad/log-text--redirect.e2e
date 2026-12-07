@@ -1,0 +1,5 @@
+engine_started() { #@observer
+  local log
+  log="$(<"$LOGCAT")"
+  [[ "$log" == *"Syncthing started"* ]]
+}

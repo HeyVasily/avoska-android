@@ -1,0 +1,3 @@
+transfer() {
+  python3 -I "$ROOT/dev/crash-coverage.py" check "$OUT/crash.txt" "$CRASH_MARKER" app.avoska
+}

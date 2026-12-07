@@ -35,28 +35,46 @@ mkdir -p "$OUT"
 # The script's own output also goes to the results, next to the logs it explains.
 exec > >(tee "$OUT/output.txt") 2>&1
 status=0
+adb() { device_adb 0 "$@"; }
 fail() { printf '::error::%s\n' "$*"; status=1; }
 die() { fail "$*"; exit 1; }
+# device_sh, not, log_source and wait_until (dev/device-wait.sh); wait_until sets WAIT_DEADLINE.
+# shellcheck source=dev/device-wait.sh
+source "$ROOT/dev/device-wait.sh"
 # The device log and crash log are kept whatever happens, also when an adb command ends the
 # script early. crash.txt appears only after a complete read, so the trap reads it again
 # unless the crash check below saved it.
-read_crash_log() {
-  adb logcat -d -b crash > "$OUT/crash.txt.part" && mv -f "$OUT/crash.txt.part" "$OUT/crash.txt"
+read_crash_log() { #@diagnostics
+  log_source
+  adb logcat -d -b crash -v epoch > "$OUT/crash.txt.part" && mv -f "$OUT/crash.txt.part" "$OUT/crash.txt"
 }
-save_logs() {
+# crash_interval_start: writes a unique marker into the crash buffer itself. A crash check covers the
+# buffer from that marker on (dev/crash-coverage.py); a check that finds the marker gone fails,
+# since the buffer was cleared or rotated and a crash could be lost.
+CRASH_MARKER=
+crash_interval_start() {
+  CRASH_MARKER="crash-interval-$(date +%s)-$$-$RANDOM"
+  python3 -I "$ROOT/dev/crash-coverage.py" mark "$CRASH_MARKER" || die "could not mark the crash buffer"
+}
+save_logs() { #@diagnostics
+  log_source
   adb logcat -d > "$OUT/logcat.txt" 2>/dev/null || true
   [ -f "$OUT/crash.txt" ] || read_crash_log 2>/dev/null || true
 }
 trap save_logs EXIT
 
 adb wait-for-device
-for _ in $(seq 300); do
-  [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && break
-  sleep 1
-done
-page="$(adb shell getconf PAGE_SIZE | tr -d '\r')"
-abi="$(adb shell getprop ro.product.cpu.abi | tr -d '\r')"
-printf 'device: %s, %s, page size %s\n' "$(adb shell getprop ro.build.fingerprint | tr -d '\r')" "$abi" "$page"
+boot_completed() {
+  local boot
+  boot="$(device_read 'getprop sys.boot_completed')" || return 2
+  [ "$boot" = 1 ]
+}
+wait_until 300 "Android completes boot" boot_completed || die "Android did not complete boot"
+page="$(device_read 'getconf PAGE_SIZE')" || die "could not read the page size"
+[[ "$page" =~ ^[1-9][0-9]*$ ]] || die "invalid page size: $page"
+abi="$(device_read 'getprop ro.product.cpu.abi')" || die "could not read the device ABI"
+fingerprint="$(device_read 'getprop ro.build.fingerprint')" || die "could not read the device fingerprint"
+printf 'device: %s, %s, page size %s\n' "$fingerprint" "$abi" "$page"
 expected="${EXPECT_PAGE_SIZE:-$page}"
 [ "$page" = "$expected" ] || fail "page size is $page, expected $expected"
 
@@ -76,13 +94,17 @@ PY
 # A fresh install: the tests check the first launch, not an upgrade.
 adb uninstall "$PKG" >/dev/null 2>&1 || true
 adb uninstall "$PKG.test" >/dev/null 2>&1 || true
-packages="$(adb shell pm list packages)" || die "could not list the installed packages"
-if grep -qxF -e "package:$PKG" -e "package:$PKG.test" <<<"${packages//$'\r'/}"; then
+packages="$(device_read 'pm list packages')" || die "could not list the installed packages"
+if [ -z "$packages" ] || grep -qvE '^package:[a-zA-Z0-9_.]+$' <<<"$packages"; then
+  die "invalid package list"
+fi
+if grep -qxF -e "package:$PKG" -e "package:$PKG.test" <<<"$packages"; then
   die "$PKG or $PKG.test is still installed"
 fi
 adb install -t "$APK" >/dev/null || die "could not install $APK"
 adb install -t "$TEST_APK" >/dev/null || die "could not install $TEST_APK"
 adb logcat -c || true
+crash_interval_start
 RUNNER="$PKG.test/androidx.test.runner.AndroidJUnitRunner"
 # Classes that dev/instrumented-tests.sh runs on their own, later.
 SEPARATE=app.avoska.engine.EngineDatabaseTest,app.avoska.engine.GoCrashTest,app.avoska.transfer.BackgroundSyncTest
@@ -97,50 +119,105 @@ for screenshot in open-source-software-settings-light open-source-software-setti
     fail "could not collect $screenshot.png"
 done
 
-# check_crashes <when>: fails on an app crash in the crash log, then clears it for the next step.
-check_crashes() {
+# check_crashes <when> <name>: fails on an app crash in the crash log since the interval's marker,
+# or when the marker is gone; then clears the log and starts the next interval.
+check_crashes() { #@after
+  log_source
+  local rc=0
   if read_crash_log; then
-    if grep -qF "$PKG" "$OUT/crash.txt"; then
-      cat "$OUT/crash.txt"
-      fail "the app crashed $1"
-    fi
+    python3 -I "$ROOT/dev/crash-coverage.py" check "$OUT/crash.txt" "$CRASH_MARKER" "$PKG" || rc=$?
+    case $rc in
+      0) ;;
+      1) fail "the app crashed $1" ;;
+      *) fail "no crash coverage $1: the crash log lost its interval marker" ;;
+    esac
     cp "$OUT/crash.txt" "$OUT/crash-$2.txt"
     adb logcat -b crash -c || fail "could not clear the crash log"
   else
     fail "could not read the crash log"
   fi
+  crash_interval_start
 }
 check_crashes "in the instrumented tests" tests
 
-# app_pid: the pid of the app's main process, empty when it is not running.
-app_pid() { adb shell pidof "$PKG" | tr -d '\r' || true; }
-
-# wait_log <pid> <seconds> <regex>: prints the first log line of the process whose message
-# matches, from the start of its log; fails when none appears in time.
-wait_log() {
-  local line
-  line="$(timeout "$2" adb logcat --pid="$1" -v brief -e "$3" -m 1 2>/dev/null | tr -d '\r')" || true
-  grep -E -m1 -e "$3" <<<"$line"
+# probe_until <seconds> <expression>: waits until the debug app's state probe
+# (app.avoska.probe.EngineProbeProvider, docs/verification.md#state-probe) answers a snapshot for
+# which the Python expression over `d` holds, and prints that snapshot. The probe reports the app's
+# own events; logd's live readers can skip log lines, so no wait here reads a log stream.
+probe_until() {
+  wait_until "$1" "probe: $2" probe_holds "$2" || return 1
+  printf '%s\n' "$PROBE_LAST"
+}
+# probe_holds <expression>: the next probe answer (PROBE_LAST) makes the expression hold.
+PROBE_LAST=
+probe_holds() {
+  local out
+  out="$(probe_read await 2>&1)" || { printf '%s\n' "$out"; return 2; }
+  PROBE_LAST=$out
+  printf 'probe: %s\n' "$out"
+  probe_eval "$out" "$1"
+}
+# probe_read <state|await>: one probe answer (await: the next change, at most 1 s), with the
+# answering process's `pid`, within the current wait or else 10 s. Prints the JSON, or the failing
+# command's output and fails.
+probe_read() {
+  local WAIT_DEADLINE=${WAIT_DEADLINE:-$(($(now_us) + 10000000))} uri="content://$PKG.e2e/$1" out
+  [ "$1" = await ] && uri="$uri?timeout=1000"
+  out="$(device_read "content read --uri '$uri'" 2>&1)" ||
+    { printf 'probe read failed: %s\n' "$out"; return 2; }
+  python3 -I -c 'import json, sys; json.loads(sys.argv[1])' "$out" 2>/dev/null ||
+    { printf 'probe answer is not JSON: %s\n' "$out"; return 2; }
+  printf '%s\n' "$out"
+}
+# probe_eval <json> <expression>: 0 if the Python expression over `d` holds, 1 if not, 2 on error.
+probe_eval() {
+  python3 -I -c '
+import json, sys
+try:
+    sys.exit(0 if eval(sys.argv[2], {"d": json.loads(sys.argv[1])}) else 1)
+except Exception as e:
+    print(f"{type(e).__name__}: {e}", file=sys.stderr)
+    sys.exit(2)' "$1" "$2"
+}
+# probe_in <pid> <expression>: the probe answers from this process and the expression holds.
+# Prints the probe answer, or why there is none.
+probe_in() {
+  local out
+  out="$(probe_read state)" || { printf '%s\n' "$out"; return 2; }
+  printf 'probe: %s\n' "$out" >&2
+  probe_eval "$out" "d['pid'] == $1 and ($2)"
+}
+# probe_value_in <pid> <expression>: the expression's value from this process's probe.
+probe_value_in() {
+  local out
+  out="$(probe_read state)" || { printf '%s\n' "$out" >&2; return 1; }
+  python3 -I -c '
+import json, sys
+d = json.loads(sys.argv[1])
+if d["pid"] != int(sys.argv[2]):
+    sys.exit(1)
+print(eval(sys.argv[3], {"d": d}))' "$out" "$1" "$2"
 }
 
 # cold_start <kill|stop>: starts the app from scratch and waits until Syncthing has started in it.
 # kill: force-stops the app with Syncthing running. stop: Home first, which stops Syncthing
 # cleanly, then force-stop. Prints the device ID Syncthing started with.
 cold_start() {
-  local pid line
+  local pid snapshot
   adb shell am force-stop "$PKG" || return 1
   adb shell am start -W -n "$PKG/.MainActivity" >/dev/null || return 1
-  pid="$(app_pid)"
-  [ -n "$pid" ] || { printf 'the app did not start\n' >&2; return 1; }
-  line="$(wait_log "$pid" 180 'Syncthing started: device ')" ||
-    { printf 'no "Syncthing started" from pid %s\n' "$pid" >&2; return 1; }
+  pid="$(app_pid)" || { printf 'could not observe the app process\n' >&2; return 1; }
+  # A force-stopped process is gone, so the probe answers from the new one.
+  snapshot="$(probe_until 180 "d['pid'] == $pid and d['engine']['running'] and d['engine']['deviceId']")" ||
+    { printf 'Syncthing did not start in pid %s\n' "$pid" >&2; return 1; }
   if [ "$1" = stop ]; then
     adb shell input keyevent KEYCODE_HOME || return 1
-    wait_log "$pid" 60 'Syncthing stopped in ' >/dev/null ||
+    probe_until 60 "d['pid'] == $pid and not d['engine']['running'] and d['engine']['stops'] > 0" >/dev/null ||
       { printf 'Home did not stop Syncthing in pid %s\n' "$pid" >&2; return 1; }
   fi
+  [ "$(app_pid)" = "$pid" ] || { printf 'the app process changed from pid %s\n' "$pid" >&2; return 1; }
   adb shell am force-stop "$PKG" || return 1
-  sed -n 's/.*Syncthing started: device \([A-Z0-9-]*\).*/\1/p' <<<"$line"
+  python3 -I -c 'import json, sys; print(json.loads(sys.argv[1])["engine"]["deviceId"])' "$snapshot"
 }
 
 # Cold starts, alternating kills and clean stops, the last one a kill; the same identity each time.
@@ -165,6 +242,11 @@ if [ -n "$device_id" ]; then
   check_crashes "in the database test" database
 fi
 
+read_panic_log() { #@after
+  log_source
+  adb logcat -d --pid="$1" | tr -d '\r'
+}
+
 # A Go panic ends the process; the next start writes its trace to logcat.
 adb shell am instrument -w -e class app.avoska.engine.GoCrashTest "$RUNNER" | tr -d '\r' >"$OUT/instrument-go-crash.txt" || true
 cat "$OUT/instrument-go-crash.txt"
@@ -172,9 +254,11 @@ if grep -qxF 'OK (1 test)' "$OUT/instrument-go-crash.txt"; then
   fail "the Go panic did not end the process"
 else
   adb shell am start -W -n "$PKG/.MainActivity" >/dev/null || fail "could not start the app after the Go panic"
-  pid="$(app_pid)"
-  if [ -n "$pid" ] && line="$(wait_log "$pid" 60 'panic: PanicForTest: instrumented crash marker')" &&
-    grep -qF AvoskaGoCrash <<<"$line"; then
+  # The trace goes to the log before Syncthing starts, so once the probe shows Syncthing running
+  # in the new process, the log buffer, read whole, has it.
+  if pid="$(app_pid)" && probe_until 60 "d['pid'] == $pid and d['engine']['running']" >/dev/null &&
+    panic_log="$(read_panic_log "$pid")" &&
+    line="$(grep -F AvoskaGoCrash <<<"$panic_log" | grep -F 'panic: PanicForTest: instrumented crash marker')"; then
     printf '%s\n' "$line"
     printf 'the next start wrote the Go panic to logcat\n'
   else
@@ -183,154 +267,146 @@ else
   adb shell am force-stop "$PKG" || true
 fi
 # The panic may leave an entry; it is expected, so the log is only kept.
-read_crash_log && cp "$OUT/crash.txt" "$OUT/crash-go-panic.txt" && adb logcat -b crash -c || true
+read_crash_log && cp "$OUT/crash.txt" "$OUT/crash-go-panic.txt" || true
+adb logcat -b crash -c || true
+crash_interval_start
 
-# wait_until <seconds> <what> <command...>: runs the command once a second until it succeeds.
-wait_until() {
-  local seconds=$1 what=$2 deadline=$((SECONDS + $1))
-  shift 2
-  until "$@"; do
-    [ "$SECONDS" -lt "$deadline" ] || { printf 'timed out after %ss: %s\n' "$seconds" "$what" >&2; return 1; }
-    sleep 1
-  done
-}
-app_running() { [ -n "$(app_pid)" ]; }
+app_running() { app_pid >/dev/null; }
 # output_has_local <text> <needle>: the text contains the needle. Outputs are read whole before
 # grep -q, so an early exit of grep cannot fail a pipeline.
 output_has_local() { grep -qF -- "$2" <<<"$1"; }
-# output_has <shell command> <text>: the command's output contains the text.
-output_has() {
-  local out
-  out="$(adb shell "$1")" || return 1
-  output_has_local "$out" "$2"
-}
-
-# The Sync job (SyncJobService.JOB_ID), its notifications (TransferNotifications) and its log
-# lines (SyncJobService).
+# The Sync job (SyncJobService.JOB_ID) and its notifications (TransferNotifications).
 SYNC_JOB=71 JOB_RUNNING_ID=710 RESULT_ID=712
-JOB_RUNNING_LINE='Sync job transfer running: SYNC'
-JOB_STOPPED_LINE='Sync job stopped by the system, reason'
-JOB_CHECKS_LINE='Sync job transfer checks:'
 
 # job_state: JobScheduler's state of the Sync job: active, ready, waiting and so on, or "gone"
 # when JobScheduler no longer has it. Fails when the probe itself fails.
 job_state() {
-  local out rc=0
-  out="$(adb shell cmd jobscheduler get-job-state "$PKG" "$SYNC_JOB" 2>&1)" || rc=$?
-  out="${out//$'\r'/}"
-  if [ "$rc" -eq 0 ]; then
-    sed -n 1p <<<"$out"
-  elif output_has_local "$out" "Could not find job $SYNC_JOB"; then
-    printf 'gone\n'
-  else
-    printf 'the JobScheduler probe failed (%s): %s\n' "$rc" "$out" >&2
-    return 1
+  local state states out payload
+  states='pending|active|user-stopped|source-user-stopped|backing-up|no-component|ready|waiting'
+  # The missing-job diagnostic is expected on remote stderr with a specific exit status.
+  if device_sh "cmd jobscheduler get-job-state -u 0 $PKG $SYNC_JOB 2>&1"; then
+    # JobScheduler can end the state list with an additional blank line.
+    payload="$(printf '%s' "$DEVICE_OUT")"
+    out=${payload//$'\n '/ }
+    if [ "$DEVICE_RC" = 0 ] && [[ "$out" =~ ^($states)(\ ($states))*$ ]]; then
+      for state in $out; do
+        if [ "$state" = active ]; then printf 'active\n'; return 0; fi
+      done
+      printf '%s\n' "$out"
+      return 0
+    fi
+    # Android's CMD_ERR_NO_JOB (-1001) appears to the device shell as status 23.
+    if [ "$DEVICE_RC" = 23 ] &&
+      [[ "$payload" =~ ^unknown\([a-z0-9]+/jid${SYNC_JOB}\)$'\n'"Could not find job $SYNC_JOB in package $PKG / user 0"$ ]]; then
+      printf 'gone\n'
+      return 0
+    fi
   fi
+  printf 'the JobScheduler probe failed (%s): %s\n' "${DEVICE_RC:-unknown}" "$DEVICE_OUT" >&2
+  return 2
 }
-job_active() { [ "$(job_state)" = active ]; }
-# job_gone: JobScheduler reports that it no longer has the Sync job; a failed probe is not an end.
-job_gone() { [ "$(job_state)" = gone ]; }
-# notifications: one snapshot of the device's notifications; fails when it cannot be read.
+job_is() {
+  local state
+  state="$(job_state)" || return 2
+  [ "$state" = "$1" ]
+}
+job_active() { job_is active; }
+job_gone() { job_is gone; }
+# notifications: a complete snapshot of the device's notifications.
 notifications() {
   local out
-  out="$(adb shell dumpsys notification --noredact)" || return 1
-  printf '%s\n' "${out//$'\r'/}"
+  out="$(device_dump 'dumpsys notification --noredact')" || return 2
+  if [[ "$out" != "Current Notification Manager state:"* ]] ||
+    ! grep -qE '^[[:blank:]]*mArchive=' <<<"$out"; then
+    printf 'unexpected notification dump: %s\n' "${out:0:300}" >&2
+    return 2
+  fi
+  printf '%s\n' "$out"
 }
 # app_notification <snapshot> <id>: the record of the app's notification with this id in the
 # snapshot; empty when the app does not show it.
 app_notification() {
   awk -v key="pkg=$PKG user=" -v id="id=$2" '
+    /^[[:blank:]]*mArchive=/ { exit }
     /NotificationRecord\(/ { show = index($0, key) && (index($0, id " ") || substr($0, length($0) - length(id) + 1) == id) }
     show' <<<"$1"
 }
-# app_log <pid>: the log of the process; fails when logcat fails.
-app_log() {
-  local out
-  out="$(adb logcat -d --pid="$1")" || return 1
-  printf '%s\n' "${out//$'\r'/}"
-}
-# job_running_in <pid>: the Sync job's transfer reached its running phase in this process.
-job_running_in() {
-  local log
-  log="$(app_log "$1")" || return 1
-  output_has_local "$log" "$JOB_RUNNING_LINE"
-}
-# checks_in <pid>: the latest number of transfer checks the process logged (every fifth check,
-# app.avoska.probe.EngineProbe). Fails when the log cannot be read or has no count yet.
-checks_in() {
-  local log n
-  log="$(app_log "$1")" || return 1
-  n="$(sed -n "s/.*$JOB_CHECKS_LINE \([0-9]*\).*/\1/p" <<<"$log" | tail -n 1)"
-  [ -n "$n" ] || return 1
-  printf '%s\n' "$n"
-}
+# job_running_in <pid>: the state probe of this process shows the Sync job's transfer running.
+job_running_in() { probe_in "$1" "d['transfer']['phase'] == 'RUNNING' and d['transfer']['kind'] == 'SYNC'"; }
+# checks_in <pid>: how many times the transfer in this process has checked its device connection,
+# from its state probe. Fails when another process answers or the probe cannot be read.
+checks_in() { probe_value_in "$1" "d['transfer']['checks']"; }
 # Observers below return 0 when the state holds, 1 when the device confirms it does not, and 2
 # when it cannot be read.
 # same_process <pid>: the app's process is still this one.
 same_process() {
-  local out rc=0
-  out="$(adb shell pidof "$PKG" 2>&1)" || rc=$?
-  out="${out//$'\r'/}"
-  if [ "$rc" -eq 0 ]; then
-    [ "$out" = "$1" ]
-  elif [ "$rc" -eq 1 ] && [ -z "$out" ]; then
-    return 1
-  else
-    return 2
-  fi
-}
-# job_active_seen: JobScheduler reports the Sync job active.
-job_active_seen() {
-  local state
-  state="$(job_state)" || return 2
-  [ "$state" = active ]
+  local pid
+  pid="$(app_pid)" || return
+  [ "$pid" = "$1" ]
 }
 # job_healthy <pid>: the Sync job runs in this process and shows its running notification and no
 # result, both in one notification snapshot.
 job_healthy() {
   local snapshot
   same_process "$1" || return
-  job_active_seen || return
+  job_active || return
   snapshot="$(notifications)" || return 2
   [ -n "$(app_notification "$snapshot" "$JOB_RUNNING_ID")" ] && [ -z "$(app_notification "$snapshot" "$RESULT_ID")" ]
 }
 # keeps_running <what> <pid> <observer>: the job's transfer in the process makes CHECKS_AHEAD more
-# checks past the first count read from its log, and `observer <pid>` (the job's health and the
+# checks past the first count its state probe shows, and `observer <pid>` (the job's health and the
 # device condition) holds at every poll until then. A confirmed loss fails at once; a poll that
 # cannot read the observer or the count is retried until the deadline and counts no progress.
 CHECKS_AHEAD=10
+CHECKS=
+checks_known() {
+  CHECKS="$(checks_in "$1")" || return 2
+  [[ "$CHECKS" =~ ^[0-9]+$ ]] || return 2
+}
+progress_seen() {
+  local rc=0
+  "$1" "$2" || rc=$?
+  case $rc in
+    0)
+      checks_known "$2" || return
+      printf 'checks: %s\n' "$CHECKS"
+      [ "$CHECKS" -ge "$3" ] ;;
+    1) condition_ended=1; return 0 ;;
+    *) return 2 ;;
+  esac
+}
 keeps_running() {
-  local what=$1 pid=$2 observer=$3 from now rc deadline=$((SECONDS + 30))
-  until from="$(checks_in "$pid")"; do
-    [ "$SECONDS" -lt "$deadline" ] || { printf '%s: the transfer logged no checks in 30s\n' "$what" >&2; return 1; }
-    sleep 1
-  done
-  deadline=$((SECONDS + 90))
-  while :; do
-    rc=0
-    "$observer" "$pid" || rc=$?
-    case $rc in
-      0) if now="$(checks_in "$pid")" && [ "$now" -ge $((from + CHECKS_AHEAD)) ]; then return 0; fi ;;
-      2) now=unknown ;;
-      *) printf '%s: the Sync job or the condition ended (job %s, pid %s)\n' "$what" "$(job_state || true)" "$(app_pid)" >&2
-        return 1 ;;
-    esac
-    [ "$SECONDS" -lt "$deadline" ] ||
-      { printf '%s: the transfer made no progress past %s checks from %s in 90s\n' "$what" "${now:-unknown}" "$from" >&2; return 1; }
-    sleep 1
-  done
+  local what=$1 pid=$2 observer=$3 condition_ended=0 from
+  wait_until 30 "$what: the probe shows transfer checks" checks_known "$pid" || return 1
+  from=$CHECKS
+  wait_until 90 "$what: the transfer makes progress past $from checks" \
+    progress_seen "$observer" "$pid" "$((from + CHECKS_AHEAD))" || return 1
+  if [ "$condition_ended" = 1 ]; then
+    printf '%s: the Sync job or the condition ended (job %s, pid %s): %s\n' \
+      "$what" "$(job_state || true)" "$(app_pid || true)" "$WAIT_LAST" >&2
+    return 1
+  fi
 }
 restarted_from() {
   local pid
-  pid="$(app_pid)"
-  [ -n "$pid" ] && [ "$pid" != "$1" ] && job_active && job_running_in "$pid"
+  pid="$(app_pid)" || return
+  [ "$pid" != "$1" ] && job_active && job_running_in "$pid"
 }
-process_gone() { [ "$(app_pid)" != "$1" ]; }
+# process_gone <pid>: a completed pidof shows the app without that process.
+process_gone() {
+  local pids rc=0
+  pids="$(app_pids)" || rc=$?
+  case $rc in
+    0) [[ " $pids " != *" $1 "* ]] ;;
+    1) return 0 ;;
+    *) return 2 ;;
+  esac
+}
 # job_settled <old pid>: the job runs in a new process, or JobScheduler has noticed the old one end.
 job_settled() {
   local state
   restarted_from "$1" && return 0
-  state="$(job_state)" || return 1
+  state="$(job_state)" || return 2
   [ "$state" != active ]
 }
 # rerun_after_kill <old pid> <what>: JobScheduler keeps the Sync job after its process died and
@@ -348,38 +424,61 @@ rerun_after_kill() {
   fi
   wait_until 60 "$2: the Sync job's transfer runs again" restarted_from "$1"
 }
+# app_task_gone: a completed task list (it always holds the launcher's task) has no task of the app.
+task_list() {
+  local tasks
+  tasks="$(device_dump 'am stack list')" || return 2
+  if ! grep -qE '^[[:blank:]]*taskId=[0-9]+:' <<<"$tasks"; then
+    printf 'unexpected task list: %s\n' "${tasks:0:300}" >&2
+    return 2
+  fi
+  printf '%s\n' "$tasks"
+}
 app_task_gone() {
-  local out
-  out="$(adb shell am stack list)" || return 2
-  ! output_has_local "$out" "$PKG/"
+  local tasks
+  tasks="$(task_list)" || return 2
+  ! output_has_local "$tasks" "$PKG/"
 }
 jobs_see_doze() {
-  local out
-  out="$(adb shell dumpsys jobscheduler)" || return 2
-  out="$(grep -A1 -F 'DeviceIdleJobsController:' <<<"$out")" || return 2
-  output_has_local "$out" 'Idle mode: true'
+  local out idle
+  out="$(device_dump 'dumpsys jobscheduler')" || return 2
+  idle="$(sed -n '/DeviceIdleJobsController:/ {n; s/^[[:blank:]]*Idle mode: \(true\|false\)$/\1/p;}' <<<"$out")"
+  case $idle in
+    true) return 0 ;;
+    false) return 1 ;;
+    *) return 2 ;;
+  esac
 }
 battery_saver_on() {
   local out
-  out="$(adb shell settings get global low_power)" || return 2
-  [ "${out//$'\r'/}" = 1 ]
+  out="$(device_read 'settings get global low_power')" || return 2
+  case $out in
+    1) return 0 ;;
+    0|null) return 1 ;;
+    *) return 2 ;;
+  esac
 }
 notifications_denied() {
-  local out
-  out="$(adb shell dumpsys package "$PKG")" || return 2
-  output_has_local "$out" 'android.permission.POST_NOTIFICATIONS: granted=false'
+  local out grant
+  out="$(device_dump "dumpsys package $PKG")" || return 2
+  grant="$(sed -n 's/^[[:blank:]]*android\.permission\.POST_NOTIFICATIONS: granted=\(true\|false\).*$/\1/p' <<<"$out")"
+  case $grant in
+    false) return 0 ;;
+    true) return 1 ;;
+    *) return 2 ;;
+  esac
 }
 # Observers for keeps_running: the Sync job's health and the device condition, each <pid>.
 healthy_without_task() { job_healthy "$1" || return; app_task_gone; }
 healthy_in_doze() { job_healthy "$1" || return; jobs_see_doze; }
 healthy_in_battery_saver() { job_healthy "$1" || return; battery_saver_on; }
 # The process may not post notifications, so the job's own state stands for its health.
-active_without_notifications() { same_process "$1" || return; job_active_seen || return; notifications_denied; }
+active_without_notifications() { same_process "$1" || return; job_active || return; notifications_denied; }
 # stop_shown: one notification snapshot shows the app's "Sync stopped" result and no running
 # notification.
 stop_shown() {
   local snapshot result
-  snapshot="$(notifications)" || return 1
+  snapshot="$(notifications)" || return 2
   result="$(app_notification "$snapshot" "$RESULT_ID")"
   [ -n "$result" ] && output_has_local "$result" 'android.title=String (Sync stopped)' &&
     [ -z "$(app_notification "$snapshot" "$JOB_RUNNING_ID")" ]
@@ -395,8 +494,10 @@ background_sync() {
     >"$OUT/instrument-background.txt" 2>&1 &
   instrument=$!
   wait_until 60 "the app process starts" app_running || return 1
-  pid="$(app_pid)"
-  wait_log "$pid" 120 'Sync job running in the background' >&2 || { printf 'the Sync job did not start\n' >&2; return 1; }
+  pid="$(app_pid)" || return 1
+  # BackgroundSyncTest's own condition: the transfer runs and the app is in the background.
+  probe_until 120 "d['job']['starts'] > 0 and d['transfer']['phase'] == 'RUNNING' and not d['session']['visible']" >/dev/null ||
+    { printf 'the Sync job did not start\n' >&2; return 1; }
   adb shell run-as "$PKG" kill -9 "$pid" || return 1
   wait "$instrument" || true
   rerun_after_kill "$pid" "process kill" || return 1
@@ -408,7 +509,7 @@ background_sync() {
 # process, and the condition must hold, while its transfer makes progress.
 condition() {
   local name=$1 apply=$2 observer=$3 pid
-  pid="$(app_pid)"
+  pid="$(app_pid)" || { fail "$name: could not observe the app process"; return; }
   job_healthy "$pid" || { fail "$name: the Sync job was not running before (job $(job_state || true))"; return; }
   adb shell "$apply" >/dev/null || { fail "$name: could not apply"; return; }
   wait_until 30 "$name applied" "$observer" "$pid" || { fail "$name: not applied"; return; }
@@ -418,20 +519,19 @@ condition() {
     fail "$name: the Sync job did not keep running"
   fi
 }
-# restriction_stop_in <pid>: the system stopped the Sync job in this process with a reason that
-# restricted battery use gives (android.app.job.JobParameters): STOP_REASON_BACKGROUND_RESTRICTION
-# (11) or STOP_REASON_APP_STANDBY (12). The process outlives the stop.
+# restriction_stop_in <pid> <stops>: the system stopped the Sync job in this process after the
+# probe counted <stops> job stops, with a reason that restricted battery use gives
+# (android.app.job.JobParameters): STOP_REASON_BACKGROUND_RESTRICTION (11) or
+# STOP_REASON_APP_STANDBY (12). The process outlives the stop.
 restriction_stop_in() {
-  local log
-  log="$(app_log "$1")" || return 1
-  grep -qE "$JOB_STOPPED_LINE 1[12]\$" <<<"$log" && [ "$(app_pid)" = "$1" ]
+  probe_in "$1" "d['job']['stops'] > $2 and d['job']['stopReason'] in (11, 12)" && same_process "$1"
 }
 
 if plain="$(background_sync)"; then
   printf 'process kill: JobScheduler ran the Sync job again in process %s\n' "$plain"
   # Swipe from Recents: the app's task is removed the way Recents removes it.
   adb shell am start -W -n "$PKG/.MainActivity" >/dev/null && adb shell input keyevent KEYCODE_HOME
-  task="$(adb shell am stack list | tr -d '\r' | sed -n "s/^ *taskId=\([0-9]*\): $PKG\/.*/\1/p" | sed -n 1p)"
+  task="$(task_list | sed -n "s/^ *taskId=\([0-9]*\): $PKG\/.*/\1/p" | sed -n 1p)" || task=
   if [ -n "$task" ] && adb shell am stack remove "$task" && wait_until 30 "the app's task is removed" app_task_gone; then
     if keeps_running "swipe from Recents" "$plain" healthy_without_task; then
       printf 'swipe from Recents: the Sync job keeps running and checking in process %s\n' "$plain"
@@ -448,11 +548,10 @@ if plain="$(background_sync)"; then
   adb shell cmd power set-mode 0 >/dev/null || fail "could not turn Battery Saver off"
   # Notifications denied: revoking the permission ends the process, and JobScheduler runs the job
   # again in a process that may not post notifications; its transfer must keep checking.
-  pid="$(app_pid)"
-  if adb shell pm revoke "$PKG" android.permission.POST_NOTIFICATIONS &&
+  pid="$(app_pid)" || pid=
+  if [ -n "$pid" ] && adb shell pm revoke "$PKG" android.permission.POST_NOTIFICATIONS &&
     rerun_after_kill "$pid" "notifications denied" && notifications_denied; then
-    pid="$(app_pid)"
-    if keeps_running "notifications denied" "$pid" active_without_notifications; then
+    if pid="$(app_pid)" && keeps_running "notifications denied" "$pid" active_without_notifications; then
       printf 'notifications denied: the Sync job runs again and keeps checking in process %s\n' "$pid"
     else
       fail "notifications denied: the Sync job did not keep running (job $(job_state || true), pid $(app_pid))"
@@ -464,18 +563,17 @@ if plain="$(background_sync)"; then
   # Restricted battery use: the system stops the live job for the restriction, and the app says
   # so in its notification. This process started without the notification permission, so its
   # running notification is not checked here.
-  pid="$(app_pid)"
-  if ! { [ -n "$pid" ] && job_active && job_running_in "$pid"; }; then
+  pid="$(app_pid)" || pid=
+  stops=
+  if ! { [ -n "$pid" ] && job_active && job_running_in "$pid" && stops="$(probe_value_in "$pid" "d['job']['stops']")"; }; then
     fail "restricted battery use: the Sync job was not running before (job $(job_state || true))"
-  elif restriction_stop_in "$pid"; then
-    fail "restricted battery use: process $pid logged a restriction stop before the restriction"
   elif ! { adb shell am set-standby-bucket "$PKG" restricted && adb shell cmd appops set "$PKG" RUN_ANY_IN_BACKGROUND ignore; }; then
     fail "could not restrict the app"
-  elif wait_until 60 "the system stops the Sync job for the restriction" restriction_stop_in "$pid" &&
+  elif wait_until 60 "the system stops the Sync job for the restriction" restriction_stop_in "$pid" "$stops" &&
     wait_until 30 "JobScheduler drops the stopped Sync job" job_gone &&
     wait_until 30 "the app shows the stop and no running notification" stop_shown; then
-    printf 'restricted battery use: the system stopped the Sync job (%s), and the app reported it\n' \
-      "$( (app_log "$pid" || true) | grep -F "$JOB_STOPPED_LINE" | tail -n 1 | sed 's/.*reason/reason/')"
+    printf 'restricted battery use: the system stopped the Sync job (reason %s), and the app reported it\n' \
+      "$(probe_value_in "$pid" "d['job']['stopReason']" || true)"
   else
     fail "restricted battery use: no restriction stop reported (job $(job_state || true))"
   fi
