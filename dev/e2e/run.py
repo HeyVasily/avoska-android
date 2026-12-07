@@ -429,10 +429,10 @@ class Scenario:
         ui.open_app()
         self.wait(45, "peer has a new connection after the delete", self.peer_connected, restart)
 
-    def deselect_cases(self):
+    def deselect_in_flight(self):
         ui, device = self.ui, self.device
         self.wait(25, "Sync available for Series", ui.enabled, "Sync")
-        ends = self.cursor()["job"]["ends"]
+        before = self.cursor()
         self.hold_transfer()
         ui.tap("Sync")
         self.wait(25, "UIDT starts for Series", self.uidt_running)
@@ -440,18 +440,25 @@ class Scenario:
         self.pause_peer()
         ui.tap_switch("Series")
         self.wait(15, "the Series switch turns off", negate(ui.checked), "Series")
-        self.wait(30, "the Sync job ends after the deselect", negate(self.uidt_running))
-        self.wait_probe(20, "the app reports the end of the Series job", lambda d: d["job"]["ends"] > ends)
-        self.expect("deselecting during Sync ended the job with a failure",
-                    lambda d: not d["job"]["result"].startswith("Failed"))
-        self.wait(20, "the Sync bar returns to idle", ui.has, "Sync")
-        self.wait(20, "the part of the deselected folder is gone", negate(device.has_part))
-        for name in ("Episode 01.mkv", "Episode 02.mkv"):
-            self.wait(10, f"no copy of {name} remains", negate(device.library_has), name)
+        self.wait(20, "the part of the deselected folder is gone while the peer is paused",
+                  negate(lambda: device.has_part(with_bytes=False)))
+
+        # The transfer loop needs a connected peer before it can finish the empty plan.
         self.open_peer_gate()
         self.wait(45, "the peer reconnects after deselect", self.peer_connected)
-        self.check("deselecting a folder mid-Sync removes its parts and copies and ends the job without a failure")
+        self.wait(30, "the Sync job ends after the deselect", negate(self.uidt_running))
+        self.wait_probe(20, "the app reports the end of the Series job", lambda d: d["job"]["ends"] > before["job"]["ends"])
+        self.expect("deselecting during Sync finishes with zero publications",
+                    lambda d: d["job"]["result"] == "Finished(files=0)"
+                    and d["downloads"]["published"] == before["downloads"]["published"])
+        self.wait(20, "the Sync bar returns to idle", ui.has, "Sync")
+        for name in ("Episode 01.mkv", "Episode 02.mkv"):
+            self.wait(10, f"no copy of {name} remains", negate(device.library_has), name)
+        self.check("deselecting a folder mid-Sync removes its parts and finishes without publishing")
 
+    def deselect_cases(self):
+        ui, device = self.ui, self.device
+        self.deselect_in_flight()
         self.deselect_with_dialog("Big video.mkv")
         self.transfer_screenshot("deselect-confirm")
         ui.tap("Remove")

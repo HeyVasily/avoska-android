@@ -108,7 +108,7 @@ The script checks, in order:
 10. Disabling Wi-Fi pauses the unmetered transfer. The bar shows the current network reason, and the notification records the reason at the pause. Turning Wi-Fi back on gives a new peer connection, one the peer set up after the drop (its `startedAt`), and enables Resume and leaves the transfer paused until it is pressed. The resumed copy matches the peer and the engine reports reused blocks.
 11. Forcing a system stop of an active UIDT job shows the failure in the bar and notification.
 12. Editing a selected file on the peer triggers WorkManager. Deleting it from the peer keeps the local copy until the browsing session ends.
-13. Deselecting a folder while its Sync stages a part removes the part and ends the job successfully. On-device files ask first; afterwards no regular file is left under `files/library`, the catalogue is empty and `selection.json` has no pending removal. Screenshots `deselect-confirm` and `deselect-done`.
+13. Deselecting a folder while its Sync stages a part removes the part with the peer paused. Reconnecting lets the job finish without publishing. On-device files ask first; afterwards no regular file is left under `files/library`, the catalogue is empty and `selection.json` has no pending removal. Screenshots `deselect-confirm` and `deselect-done`.
 14. Files of 4095, 4096, 4097, 16383, 16384, 16385 and 131073 bytes in `Sizes/` (around 4 KiB pages, 16 KiB pages and the 128 KiB block) arrive in one Sync with the peer's SHA-256; the state probe shows that Sync job start, end and finish with every file. Deselecting `Sizes/` removes them.
 15. Home without a transfer: Syncthing stops within 5 s (device clock, read just before Home, to the probe's stop time; the open `/rest/events` long-poll is cancelled, not waited out), its REST API closes, the peer sees the phone disconnect. Opening the app starts it again and reconnects.
 16. Offline mode in Settings: Syncthing stops within 5 s and stays stopped; Files says "Offline mode". After `am force-stop` and a cold start, the stored setting keeps Syncthing stopped.
@@ -136,7 +136,7 @@ lease. The Python device phase in `dev/e2e/` uses the standard library.
 `dev/lint-e2e.sh` checks the launcher and the device phase. Host tests use a
 fake executable adb and a loopback peer relay.
 
-- **Synchronise on conditions.** The wait primitive polls on a monotonic deadline. `E2E_TIMEOUT_SCALE` scales the budget, including nested waits. The wait primitive is the only place that sleeps.
+- **Synchronise on conditions.** The wait primitive polls on a monotonic deadline. `E2E_TIMEOUT_SCALE` scales the budget, including nested waits. The wait module controls polling and stress pacing.
 - **Observers answer true, false or unknown.** Python observers return `True`, `False` or `None`. A wait retries an unknown answer. `negate` preserves unknown.
 - **Bound every call.** A device read or peer request gets at most the time left in its wait. Transport failures and timeouts answer unknown. Each wait records its last observation and headroom.
 - **Observe state during waits.** Host logcat is a continuous diagnostic stream. Crash checks dump the crash buffer after the scenario and require the interval marker to still be present. The device runner rejects attempts to read logs from a wait, including nested waits.

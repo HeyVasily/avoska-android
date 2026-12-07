@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from dev.e2e.device import Device, Failure, negate, waits
 from dev.e2e.run import Scenario
@@ -49,7 +49,8 @@ if behavior == "transport":
 ACTIVITY = "dumpsys activity activities"
 EMPTY_ACTIVITIES = "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\n"
 LIBRARY = "run-as app.avoska find files -path 'files/library/*' -type f"
-PARTS = LIBRARY + " -name '*.part' -size +0c"
+ALL_PARTS = LIBRARY + " -name '*.part'"
+PARTS = ALL_PARTS + " -size +0c"
 
 
 class FakeDeviceTest(unittest.TestCase):
@@ -92,6 +93,9 @@ class FakeDeviceTest(unittest.TestCase):
             with self.subTest(behavior=behavior, code=code), self.fake({PARTS: item, LIBRARY: item}):
                 self.assertIs(self.device.has_part(), expected)
                 self.assertEqual(self.device.library_files(), None if expected is None else payload.rstrip("\n"))
+        with self.fake({PARTS: ["", 0, ""], ALL_PARTS: [path, 0, ""]}):
+            self.assertFalse(self.device.has_part())
+            self.assertTrue(self.device.has_part(with_bytes=False))
 
     def test_digest_shell_escapes_an_apostrophe_and_find_pattern(self):
         name = "Owner's notes [copy].pdf"
@@ -167,6 +171,39 @@ class FakeDeviceTest(unittest.TestCase):
                 "cat /sdcard/ui.xml": [xml, 0, ""],
             }):
                 self.assertIs(scenario.paused_for_network("The network connection was lost"), expected)
+
+    def test_deselect_discards_the_part_before_reconnecting_to_finish(self):
+        with patch.dict(os.environ, {"PEER_DIR": str(self.out), "PEER_ID": "peer"}):
+            scenario = Scenario(self.out)
+        scenario.ui = Mock()
+        scenario.device = Mock()
+        scenario.hold_transfer = Mock()
+        scenario.pause_peer = Mock()
+        scenario.wait = lambda seconds, description, predicate, *args: self.assertIs(
+            predicate(*args), True, description
+        )
+        scenario.cursor = lambda: {"job": {"ends": 1}, "downloads": {"published": 2}}
+        scenario.device.snapshot = {"job": {"ends": 2, "result": "Finished(files=0)"}, "downloads": {"published": 2}}
+        scenario.device.probe_holds.side_effect = lambda predicate: predicate(scenario.device.snapshot)
+        scenario.device.library_has.return_value = False
+        scenario.ui.enabled.return_value = scenario.ui.has.return_value = True
+        scenario.ui.checked.return_value = True
+        scenario.device.has_part.return_value = True
+        scenario.uidt_running = Mock(return_value=True)
+        scenario.peer_connected = Mock(return_value=False)
+
+        def deselect(_):
+            scenario.ui.checked.return_value = False
+            scenario.device.has_part.return_value = False
+
+        def reconnect():
+            self.assertFalse(scenario.device.has_part())
+            scenario.peer_connected.return_value = True
+            scenario.uidt_running.return_value = False
+
+        scenario.ui.tap_switch.side_effect = deselect
+        scenario.open_peer_gate = reconnect
+        scenario.deselect_in_flight()
 
     def test_seed_replays_pacing_at_outer_wait_boundaries(self):
         schedules = []

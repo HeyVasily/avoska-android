@@ -165,8 +165,9 @@ class Device:
         with (source / name).open("rb") as peer_file:
             return digest[:64] == hashlib.file_digest(peer_file, "sha256").hexdigest()
 
-    def has_part(self):
-        parts = self.library_files("-name", "*.part", "-size", "+0c")
+    def has_part(self, *, with_bytes=True):
+        size = ("-size", "+0c") if with_bytes else ()
+        parts = self.library_files("-name", "*.part", *size)
         return None if parts is None else bool(parts)
 
     def device_json_holds(self, path, predicate):
