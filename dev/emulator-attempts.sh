@@ -146,7 +146,7 @@ capture_adb_transport() {
     ss -tnp 'sport = :5555 or dport = :5555'
     echo '== Guest ADB properties and sockets'
     timeout 15 adb shell '
-      for prop in ro.build.fingerprint ro.kernel.qemu ro.boot.qemu ro.boot.qemu.virtiowifi \
+      for prop in ro.build.fingerprint ro.build.type ro.kernel.qemu ro.boot.qemu ro.boot.qemu.virtiowifi \
           ro.adb.secure service.adb.listen_addrs service.adb.tcp.port persist.adb.tcp.port \
           persist.adb.tls_server.enable ro.adb.qemud service.adb.transport init.svc.adbd \
           sys.usb.config sys.usb.state; do
