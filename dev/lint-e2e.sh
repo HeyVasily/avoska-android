@@ -12,13 +12,18 @@
 #   #@wait         the wait primitive, the only place that sleeps
 #   #@diagnostics  collects diagnostics; may read `logcat -d` and run the live logcat stream
 #   #@after        an after-the-fact claim for `refute`; may read `logcat -d`, never a wait
+# A function carries at most one of these tags.
 #
 # Rules:
 #   sleep           sleep only inside the wait primitive
 #   logcat-d        read `logcat -d` only inside diagnostics or an after-the-fact claim
-#   live-logcat     run a live `adb logcat` or read the stream file only inside diagnostics: logd's
-#                   live readers can skip entries, so no check reads them
-#   after-wait      never wait on an after-the-fact claim, and never tag one as an observer
+#   live-logcat     run a live logcat (`adb logcat`, `adb -s SERIAL logcat`, `adb shell logcat`) or
+#                   read the stream file (LOGCAT, logcat-stream.txt) only inside diagnostics:
+#                   logd's live readers can skip entries, so no check reads them
+#   after-wait      never wait on an after-the-fact claim, also when the predicate is quoted
+#   log-wait        an observer, and every function it calls, reads no log and calls no
+#                   after-the-fact claim or diagnostics
+#   tag-conflict    a function has at most one of the tags above
 #   pipe-early-exit read adb or curl output whole before grep -q, grep -m or head
 #   observer-call   call an observer only as the predicate of wait_for or wait_until, or inside
 #                   another observer; a one-shot `refute` at a barrier counts as a call
@@ -38,8 +43,9 @@ mode = sys.argv[1]
 SCRIPT = "dev/e2e-emulator.sh"
 BASELINE = "dev/lint-e2e-baseline.txt"
 FIXTURES = "dev/testdata/lint-e2e"
-RULES = ("sleep", "logcat-d", "live-logcat", "after-wait", "pipe-early-exit", "observer-call", "observer-not",
-         "untagged-wait")
+RULES = ("sleep", "logcat-d", "live-logcat", "after-wait", "log-wait", "tag-conflict", "pipe-early-exit",
+         "observer-call", "observer-not", "untagged-wait")
+TAGS = ("observer", "wait", "diagnostics", "after")
 WAITS = ("wait_for", "wait_until")
 
 
@@ -112,12 +118,43 @@ REFUTE = r"\brefute\s+(?:\"(?:[^\"\\]|\\.)*\"|'[^']*'|\S+)\s+"
 CMD_START = r"(?:^|[;&|({!]|\$\(|\bthen\b|\belse\b|\bdo\b|\bif\b|\bwhile\b|\buntil\b|\btime\b)\s*"
 
 
+def log_reads(code):
+    """('dump' | 'live') for each log read on the line: logcat -d, a live logcat, the stream file."""
+    reads = []
+    for seg in re.split(r"\|\||&&|(?<!\|)\|(?!\|)|;", code):
+        m = re.search(r"\badb\b.*?\blogcat\b(.*)", seg)
+        if m:
+            flags = m.group(1)
+            if re.search(r"(?:^|\s)-[A-Za-z]*d\b", flags):
+                reads.append("dump")
+            elif not re.search(r"(?:^|\s)-[A-Za-z]*c\b", flags):
+                reads.append("live")
+        # The definition of the stream's path is not a read.
+        if re.search(r"\$\{?LOGCAT\b(?!_)|logcat-stream\.txt", seg) and not re.match(r"\s*LOGCAT=", seg):
+            reads.append("live")
+    return reads
+
+
+def predicate(rest):
+    """The function a wait or refute asks, looking through `not` and quotes."""
+    words = re.match(r"""["']?([A-Za-z_]\w*)["']?(?:\s+["']?([A-Za-z_]\w*)["']?)?""", rest)
+    if not words:
+        return None
+    return words.group(2) or "" if words.group(1) == "not" else words.group(1)
+
+
 def check(path):
     lines, tags = parse(path)
     observers = {n for n, t in tags.items() if "observer" in t}
     afters = {n for n, t in tags.items() if "after" in t}
-    found = [("after-wait", 0, f"{name} is tagged both #@observer and #@after")
-             for name in sorted(observers & afters)]
+    diagnostics = {n for n, t in tags.items() if "diagnostics" in t}
+    found = []
+    for name in sorted(tags):
+        both = [t for t in TAGS if t in tags[name]]
+        if len(both) > 1:
+            found.append(("tag-conflict", 0, f"{name} is tagged " + " and ".join("#@" + t for t in both)))
+    calls = collections.defaultdict(set)
+    reads = collections.defaultdict(set)
     for no, code, funcs in lines:
         def tagged(tag):
             return any(tag in tags.get(f, ()) for f in funcs)
@@ -127,13 +164,20 @@ def check(path):
 
         if not code.strip():
             continue
+        defining = re.match(r"^\s*([A-Za-z_]\w*)\(\)", code)
+        body = code[defining.end():] if defining else code
+        if funcs:
+            for name in tags:
+                if re.search(CMD_START + r"""["']?""" + re.escape(name) + r"""["']?(?=\s|$|;|\))""", body):
+                    calls[funcs[-1]].add(name)
+        line_reads = log_reads(code)
+        if funcs:
+            reads[funcs[-1]].update(line_reads)
         if re.search(CMD_START + r"sleep\b", code) and not tagged("wait"):
             add("sleep")
-        if re.search(r"\blogcat\b[^|;&]*\s-d\b", code) and not (tagged("diagnostics") or tagged("after")):
+        if "dump" in line_reads and not (tagged("diagnostics") or tagged("after")):
             add("logcat-d")
-        live = [m for m in re.finditer(r"\badb\s+logcat\b([^|;&]*)", code)
-                if not re.search(r"\s-[dc]\b", m.group(1))]
-        if (live or re.search(r"\$\{?LOGCAT\b(?!_)", code)) and not tagged("diagnostics"):
+        if "live" in line_reads and not tagged("diagnostics"):
             add("live-logcat")
         segments = re.split(r"(?<!\|)\|(?!\|)", code)
         for i, seg in enumerate(segments[:-1]):
@@ -146,22 +190,14 @@ def check(path):
                     continue
                 break
         in_observer = any(f in observers for f in funcs)
-        defining = re.match(r"^\s*([A-Za-z_]\w*)\(\)", code)
         for name in observers:
             if re.search(r"!\s*" + re.escape(name) + r"\b", code):
                 add("observer-not")
             if in_observer or tagged("wait"):
                 continue
-            body = code[defining.end():] if defining else code
             if re.search(CMD_START + re.escape(name) + r"(?=\s|$|;|\))", body) or re.search(
-                    REFUTE + re.escape(name) + r"\b", body):
+                    REFUTE + r"""["']?""" + re.escape(name) + r"\b", body):
                 add("observer-call")
-        def predicate(rest):
-            """The observer a wait or refute asks, looking through `not`."""
-            words = re.match(r"([A-Za-z_]\w*)(?:\s+([A-Za-z_]\w*))?", rest)
-            if not words:
-                return None
-            return words.group(2) or "" if words.group(1) == "not" else words.group(1)
 
         preds = []
         for m in re.finditer(r"\b(?:" + "|".join(WAITS) + r")\s+\S+\s+", code):
@@ -177,6 +213,20 @@ def check(path):
                 add("after-wait")
             elif pred not in observers and (waits or pred not in afters):
                 add("untagged-wait")
+
+    # log-wait: what an observer reaches through its calls.
+    for name in sorted(observers):
+        seen, todo = set(), [name]
+        while todo:
+            f = todo.pop()
+            if f in seen:
+                continue
+            seen.add(f)
+            todo.extend(calls[f])
+        bad = sorted(f for f in seen if reads[f] or (f != name and f in afters | diagnostics))
+        if bad:
+            found.append(("log-wait", 0, f"observer {name} reaches logs or after-the-fact claims through "
+                          + ", ".join(bad)))
     return found
 
 

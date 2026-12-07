@@ -11,6 +11,8 @@ printf '== lint-workflows --self-test\n'
 bash dev/lint-workflows.sh --self-test || failed+=("lint-workflows --self-test")
 printf '== lint-e2e --self-test\n'
 bash dev/lint-e2e.sh --self-test || failed+=("lint-e2e --self-test")
+printf '== crash coverage\n'
+python3 dev/test-crash-coverage.py || failed+=("crash coverage")
 printf '== emulator readiness\n'
 python3 dev/test-emulator-attempts.py || failed+=("emulator readiness")
 printf '== resilience host tests\n'

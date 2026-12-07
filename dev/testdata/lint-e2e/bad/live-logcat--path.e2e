@@ -1,0 +1,3 @@
+engine_started() { #@observer
+  grep -F 'Syncthing started' "$OUT/logcat-stream.txt" >/dev/null
+}

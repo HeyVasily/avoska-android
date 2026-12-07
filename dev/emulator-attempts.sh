@@ -5,7 +5,8 @@
 # did not boot.
 #
 # Usage: bash dev/emulator-attempts.sh ready-16kb ATTEMPT_DIR
-#          waits for the boot broadcasts and guest memory pressure to settle
+#          waits for the boot broadcasts and guest memory pressure to settle, from the state the
+#          device reports; ATTEMPT_DIR/boot-logcat.txt stays a diagnostic
 #        bash dev/emulator-attempts.sh diagnose ATTEMPT_DIR OUT_DIR
 #          writes booted=true or booted=false to GITHUB_OUTPUT and saves the attempt logs in
 #          OUT_DIR. For a boot failure, also saves runner diagnostics and stops the emulator.
@@ -25,34 +26,39 @@ available_memory() {
   '
 }
 
-# Read the append-only emulator capture through a fresh guest log message. Seeing the message
-# verifies that the capture is live and gives pending kill lines time to reach the host.
-captured_kills() {
-  local capture=$1 marker="readiness-$$-$2" count i
-  timeout 5 adb shell log -t AvoskaReady "$marker" || return 1
-  for ((i = 0; i < 10; i++)); do
-    if count="$(awk -v marker="$marker" '
-      { sub(/\r$/, "") }
-      /(lowmemorykiller|lmkd)[^:]*:[[:space:]]+Kill / { kills++ }
-      /AvoskaReady/ && $NF == marker { seen = 1 }
-      END { if (!seen) exit 1; print kills + 0 }
-    ' "$capture" 2>/dev/null)"; then
-      printf '%s\n' "$count"
-      return 0
-    fi
-    sleep 0.2
-  done
-  return 1
+# lmk_kills: the guest's record of low memory kills (`dumpsys activity exit-info`, reason 3), one
+# "timestamp pid" line each; a new kill changes it. Fails when the dump is not complete.
+lmk_kills() {
+  local out
+  out="$(timeout 20 adb shell dumpsys activity exit-info)" || return 1
+  awk '
+    { sub(/\r$/, "") }
+    /^ACTIVITY MANAGER PROCESS EXIT INFO/ { header = 1 }
+    /timestamp=/ { match($0, /timestamp=[^ ]+ [^ ]+ pid=[0-9]+/); last = substr($0, RSTART, RLENGTH) }
+    /process=.* reason=3 / { print last }
+    END { if (!header) exit 1 }
+  ' <<<"$out" | sort
+}
+
+# boot_delivered: user 0 is unlocked and the system has queued BOOT_COMPLETED for it.
+# sys.boot_completed can precede the broadcast, so the broadcast dump is read as well; the broadcast
+# queues going idle afterwards (am wait-for-broadcast-idle) means it was delivered.
+boot_delivered() {
+  local out
+  [ "$(timeout 10 adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] || return 1
+  out="$(timeout 20 adb shell dumpsys activity users)" || return 1
+  grep -Eq 'User #0: state=RUNNING_UNLOCKED' <<<"$out" || return 1
+  out="$(timeout 30 adb shell dumpsys activity broadcasts)" || return 1
+  grep -Fq 'android.intent.action.BOOT_COMPLETED' <<<"$out"
 }
 
 readiness_seconds() { printf '%s\n' "$SECONDS"; }
 
 ready_16kb() {
-  local capture=$1/boot-logcat.txt page='' deadline=$(( $(readiness_seconds) + 120 ))
-  # sys.boot_completed can precede delivery of BOOT_COMPLETED to user 0.
-  until grep -Eq 'ActivityManager.*Finished processing BOOT_COMPLETED for u0[[:space:]]*$' "$capture" 2>/dev/null; do
+  local page='' deadline=$(( $(readiness_seconds) + 120 ))
+  until boot_delivered; do
     if [ "$(readiness_seconds)" -ge "$deadline" ]; then
-      printf '::error::Boot log capture did not show delivery of BOOT_COMPLETED to user 0\n' >&2
+      printf '::error::The device did not report BOOT_COMPLETED queued for unlocked user 0\n' >&2
       return 1
     fi
     sleep 1
@@ -76,12 +82,11 @@ ready_16kb() {
     sleep 1
   done
 
-  local stable_since=0 samples=0 previous='' kills='' available='' sequence=0 sampled_at
+  local stable_since=0 samples=0 previous='' kills='' available='' sampled_at
   deadline=$(( $(readiness_seconds) + 120 ))
   while [ "$(readiness_seconds)" -lt "$deadline" ]; do
-    sequence=$((sequence + 1))
     if available="$(available_memory)" && [ "$available" -ge 524288 ] &&
-       kills="$(captured_kills "$capture" "$sequence")"; then
+       kills="$(lmk_kills)"; then
       sampled_at="$(readiness_seconds)"
       if [ "$samples" -eq 0 ] || [ "$kills" != "$previous" ]; then
         stable_since=$sampled_at
@@ -91,9 +96,8 @@ ready_16kb() {
       fi
       previous=$kills
       if [ "$samples" -ge 3 ] && [ "$((sampled_at - stable_since))" -ge 10 ]; then
-        # Verify the capture again immediately before accepting the quiet window.
-        sequence=$((sequence + 1))
-        if kills="$(captured_kills "$capture" "$sequence")" &&
+        # Read the kills again immediately before accepting the quiet window.
+        if kills="$(lmk_kills)" &&
            [ "$kills" = "$previous" ] && [ "$(readiness_seconds)" -lt "$deadline" ]; then
           printf '16 KB emulator ready: %s KiB available, no lmkd kills for 10s\n' "$available"
           return 0
@@ -105,8 +109,8 @@ ready_16kb() {
     fi
     sleep 1
   done
-  printf '::error::Guest memory or boot log capture did not settle. Available KiB: %s. Captured lmkd kills: %s\n' \
-    "${available:-unknown}" "${kills:-unknown}" >&2
+  printf '::error::Guest memory did not settle. Available KiB: %s. Low memory kills: %s\n' \
+    "${available:-unknown}" "$(lmk_kills | grep -c . || true)" >&2
   return 1
 }
 

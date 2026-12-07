@@ -52,6 +52,7 @@ class EngineProbeProviderTest {
     fun shellReadsTheProcessSnapshot() {
         val state = shellRead("$base/state")
         assertEquals(EngineProbe.process.boot, state.getString("boot"))
+        assertEquals(android.os.Process.myPid(), state.getInt("pid"))
         for (group in listOf("engine", "transfer", "job", "downloads", "reconcile")) {
             assertTrue("no $group in $state", state.has(group))
         }

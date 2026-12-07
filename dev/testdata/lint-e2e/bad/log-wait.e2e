@@ -1,0 +1,12 @@
+# app_crashed: an after-the-fact claim.
+app_crashed() { #@after
+  local out
+  out="$(adb logcat -d -b crash)" || return 2
+  grep -qF app.avoska <<<"$out"
+}
+crashed_now() { #@observer
+  app_crashed
+}
+transfer() {
+  wait_for 30 "the app crashed" crashed_now
+}

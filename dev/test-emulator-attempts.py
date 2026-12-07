@@ -44,19 +44,33 @@ match sys.argv[1:]:
                 print(output)
                 sys.exit(status)
         print("MemAvailable: 600000 kB")
-    case ["shell", "log", "-t", "AvoskaReady", marker]:
-        if scenario == "stale" and "heartbeat" in history:
-            sys.exit(0)
-        with (attempt / "boot-logcat.txt").open("a") as out:
-            if scenario == "delayed":
-                clock = attempt / "time"
-                if samples == 1:
-                    clock.write_text("11\n")
-                record(f"heartbeat-at {clock.read_text().strip()}")
-            if scenario == "kill" and history[-1] == "heartbeat" and "kill" not in history:
-                print("I/lowmemorykiller( 123): Kill 'test' (456)", file=out)
-                record("kill")
-            print(f"I/AvoskaReady( 789): {marker}", file=out)
+    case ["shell", "getprop", "sys.boot_completed"]:
+        record("boot-property")
+        print(0 if scenario == "late-boot" and history.count("boot-property") < 2 else 1)
+    case ["shell", "dumpsys", "activity", "users"]:
+        print("  mStartedUsers:\n    User #0: state=RUNNING_UNLOCKED")
+    case ["shell", "dumpsys", "activity", "broadcasts"]:
+        record("broadcasts")
+        if not (scenario == "late-boot" and history.count("broadcasts") < 2):
+            print('  Action: "android.intent.action.BOOT_COMPLETED"')
+    case ["shell", "dumpsys", "activity", "exit-info"]:
+        if scenario == "unreadable-kills":
+            record("heartbeat")
+            sys.exit(1)
+        if scenario == "delayed":
+            clock = attempt / "time"
+            if samples == 1:
+                clock.write_text("11\n")
+            record(f"heartbeat-at {clock.read_text().strip()}")
+        if scenario == "kill" and history[-1] == "heartbeat" and "kill" not in history:
+            record("kill")
+        print("ACTIVITY MANAGER PROCESS EXIT INFO (dumpsys activity exit-info)")
+        print("  package: com.example")
+        if "kill" in history or (scenario == "kill" and history[-1] == "heartbeat"):
+            print("          timestamp=2026-12-07 02:38:45.084 pid=456 realUid=10118 packageUid=10118 user=0")
+            print("          process=com.example reason=3 (LOW MEMORY) subreason=0 (UNKNOWN) status=0")
+        print("          timestamp=2026-12-07 02:38:40.000 pid=123 realUid=10118 packageUid=10118 user=0")
+        print("          process=com.example reason=15 (STATE CHANGE) subreason=0 (UNKNOWN) status=0")
         record("heartbeat")
     case _:
         sys.exit(f"Unexpected adb call: {sys.argv[1:]}")
@@ -80,9 +94,6 @@ class EmulatorAttemptsTest(unittest.TestCase):
             adb = attempt / "adb"
             adb.write_text(FAKE_ADB)
             adb.chmod(0o700)
-            (attempt / "boot-logcat.txt").write_text(
-                "I/ActivityManager( 1): Finished processing BOOT_COMPLETED for u0\n"
-            )
             (attempt / "time").write_text("0\n")
             result = subprocess.run(
                 ["bash", "-c", RUN_GATE, "test-emulator-attempts", SCRIPT],
@@ -125,11 +136,18 @@ class EmulatorAttemptsTest(unittest.TestCase):
         self.assert_ready(result)
         self.assertGreaterEqual(events[events.index("kill") + 1:].count("memory"), 3)
 
-    def test_stalled_capture_cannot_satisfy_readiness(self):
-        result, events = self.run_gate("stale")
+    def test_unreadable_kill_record_cannot_satisfy_readiness(self):
+        result, events = self.run_gate("unreadable-kills")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("boot log capture did not settle", result.stderr)
-        self.assertEqual(events.count("heartbeat"), 1)
+        self.assertIn("Guest memory did not settle", result.stderr)
+        self.assertNotIn("16 KB emulator ready", result.stdout)
+
+    def test_waits_for_the_device_to_report_boot_completed(self):
+        result, events = self.run_gate("late-boot")
+        self.assert_ready(result)
+        self.assertEqual(events.count("boot-property"), 5)
+        self.assertEqual(events.count("broadcasts"), 3)
+        self.assertLess(events.index("broadcasts"), events.index("memory"))
 
     def test_post_boot_failure_keeps_logs_without_a_boot_retry(self):
         with tempfile.TemporaryDirectory() as directory:

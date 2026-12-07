@@ -406,13 +406,26 @@ start_logcat_stream() { #@diagnostics
   LOGCAT_PID=$!
 }
 
-# app_crashed: the crash buffer, read whole now, has an entry of this app since the buffers were
-# cleared at the start of the device phase. An after-the-fact claim, never a wait.
+# crash_interval_start: writes a unique marker into the crash buffer itself; app_crashed covers the
+# crash buffer from that marker on (dev/crash-coverage.py).
+CRASH_MARKER=
+crash_interval_start() {
+  CRASH_MARKER="crash-interval-$(date +%s)-$$-$RANDOM"
+  python3 -I "$ROOT/dev/crash-coverage.py" mark "$CRASH_MARKER" || die "could not mark the crash buffer"
+}
+# app_crashed: the crash buffer, read whole now, has an entry of this app after the interval's
+# marker. Unknown (so `refute` fails) when the marker is gone: the buffer was cleared or rotated,
+# and a crash could be lost. An after-the-fact claim, never a wait.
 app_crashed() { #@after
-  local out
+  local out rc=0
   out="$(adb logcat -d -b crash -v epoch)" || return 2
-  printf '%s\n' "$out" >"$OUT/crash.txt"
-  grep -qF "$PKG" <<<"$out"
+  printf '%s\n' "${out//$'\r'/}" >"$OUT/crash.txt"
+  python3 -I "$ROOT/dev/crash-coverage.py" check "$OUT/crash.txt" "$CRASH_MARKER" "$PKG" || rc=$?
+  case $rc in
+    0) return 1 ;;
+    1) return 0 ;;
+    *) return 2 ;;
+  esac
 }
 
 # device_millis VAR: the device's wall clock in ms, read just before a trigger, for stop_within.
@@ -566,6 +579,7 @@ transfer_cases() {
 
   probe_cursor
   ends=$(probe_value "d['job']['ends']")
+  stops=$(probe_value "d['engine']['stops']")
   select_and_sync "Big video.mkv"
   wait_for 25 "the running job has staged bytes" has_part
   transfer_screenshot sync-running
@@ -576,8 +590,6 @@ transfer_cases() {
   wait_for 20 "running notification" running_notification_matches 'android\.title=.*Syncing · [0-9]+%'
   transfer_screenshot notification
   close_shade
-  probe_cursor
-  stops=$(probe_value "d['engine']['stops']")
   wait_for 130 "background download publishes Big video.mkv" matches_peer_file "Big video.mkv"
   check "UIDT remains active at Home and publishes the file byte-for-byte"
   wait_for 30 "the background session stops after its job" probe_holds "d['engine']['stops'] > $stops"
@@ -1039,16 +1051,28 @@ open_clip() {
   wait_for 120 "VLC opens the clip from a content URI" vlc_playing
 }
 
-# vlc_font_cache_built: VLC's fontconfig cache file is on disk, in VLC's private files, read as
-# root (the emulator image is userdebug). VLC_FONT_CACHE holds its listing.
+# VLC's font cache lies in its private data, which only root reads (the emulator image is
+# userdebug). vlc_root_access checks that once, before the wait; vlc_font_cache_built then retries
+# only a cache that is not there yet. VLC_FONT_CACHE holds the cache file's listing.
+VLC_DATA_SH="su 0 sh -c"
+vlc_root_access() {
+  local out
+  out="$(adb shell "$VLC_DATA_SH 'id -u && ls -d /data/data/$VLC && echo AVOSKA-ROOT-OK'" 2>&1)" || true
+  out=${out//$'\r'/}
+  [[ "$out" == 0$'\n'*AVOSKA-ROOT-OK ]] ||
+    die "the VLC stage needs a root shell that reads VLC's private data (userdebug image): $out"
+}
 VLC_FONT_CACHE=
 vlc_font_cache_built() { #@observer
   local out
-  # The directory appears only while VLC builds the cache: its absence is "not yet", and the
-  # trailer tells a finished listing from a failed adb call.
-  out="$(adb shell "su 0 sh -c 'ls -l /data/data/$VLC/app_vlc/.cache/fontconfig 2>/dev/null; echo AVOSKA-LS-DONE'")" || return 2
+  out="$(adb shell "$VLC_DATA_SH 'd=/data/data/$VLC/app_vlc/.cache/fontconfig; if [ ! -e \$d ]; then echo AVOSKA-ABSENT; elif ls -l \$d; then echo AVOSKA-LISTED; else echo AVOSKA-LS-FAILED; fi'" 2>&1)" || return 2
   out=${out//$'\r'/}
-  [[ "$out" == *AVOSKA-LS-DONE ]] || return 2
+  case $out in
+    *AVOSKA-ABSENT) return 1 ;;
+    *AVOSKA-LISTED) ;;
+    *AVOSKA-LS-FAILED) die "could not list VLC's font cache directory: $out" ;;
+    *) printf '%s\n' "$out"; return 2 ;;
+  esac
   # fontconfig writes the cache under a temporary name and renames it when it is complete.
   out="$(grep -E '[.]cache-[0-9]+$' <<<"$out")" || return 1
   VLC_FONT_CACHE=$out
@@ -1064,6 +1088,7 @@ vlc_stage() {
   log "VLC: ${version// /}"
   # On its first start VLC builds a font cache before it opens any media; on a slow runner that
   # took 49 s. A launcher start builds it and keeps it on disk, outside the playback waits.
+  vlc_root_access
   adb shell am start -W -n "$VLC/.StartActivity" >/dev/null
   wait_for 120 "VLC builds its font cache on its first start" vlc_font_cache_built
   log "VLC: font cache $VLC_FONT_CACHE"
@@ -1218,6 +1243,7 @@ device_main() {
   adb shell "${demo[@]}" clock -e hhmm 1200 >/dev/null
   adb shell "${demo[@]}" notifications -e visible false >/dev/null
   start_logcat_stream
+  crash_interval_start
 
   # 1. Syncthing starts inside the installed app.
   open_app
