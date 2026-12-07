@@ -30,7 +30,7 @@ PEER_FILES=(
   "Big video.mkv:67108864"
   "Big resume.mkv:67108864"
   "Notes.pdf:200000"
-  "a [b] {c} #d !e.txt:1000"
+  "a [b] {c} #d !e.txt:16000000"
   "Caf$(printf '\xc3\xa9') menu.txt:10"
   "Series/Episode 01.mkv:16000000"
   "Series/Episode 02.mkv:32000000"
@@ -89,7 +89,9 @@ PY
 }
 
 peer() { # peer <method> <path> [json body]
-  local args=(-fsS --max-time 30 -X "$1" -H "X-API-Key: $PEER_KEY")
+  local limit
+  limit=$(wait_budget 30) || return 124
+  local args=(-fsS --max-time "$limit" -X "$1" -H "X-API-Key: $PEER_KEY")
   [ $# -lt 3 ] || args+=(-H 'Content-Type: application/json' -d "$3")
   curl "${args[@]}" "http://$PEER_GUI$2"
 }

@@ -8,14 +8,16 @@ import random
 import re
 import secrets
 import shlex
-import time
 
 from dev.e2e.device import DEV, PKG, Device, Failure, evaluate, negate, waits
 from dev.e2e.ui import UI
-from dev.resilience.peer import epoch, http_request
+from dev.resilience.peer import http_request
 
 FOLDER = "e2e-media"
 LABEL = "Test media"
+TIMEOUT_FILE = "a [b] {c} #d !e.txt"
+SERIES_FILES = ("Series/Episode 01.mkv", "Series/Episode 02.mkv")
+STOP_REASON_TIMEOUT = 3
 
 
 class Scenario:
@@ -80,16 +82,12 @@ class Scenario:
         if self.peer(method, path, body) is None:
             raise Failure(f"peer did not complete {method} {path}")
 
-    def peer_connected(self, since=None):
-        def connected(data):
-            connection = data["connections"].get(self.phone_id, {})
-            if not connection.get("connected"):
-                return False
-            if since is None:
-                return True
-            return epoch(connection["startedAt"]) >= since
+    def peer_connected(self):
+        return evaluate(self.peer("GET", "/rest/system/connections"),
+                        lambda data: data["connections"].get(self.phone_id, {}).get("connected", False))
 
-        return evaluate(self.peer("GET", "/rest/system/connections"), connected)
+    def wait_disconnected(self):
+        self.wait(30, "the peer has disconnected the phone", negate(self.peer_connected))
 
     def peer_paused(self):
         return evaluate(self.peer("GET", f"/rest/config/devices/{self.phone_id}"), lambda d: d["paused"])
@@ -97,7 +95,7 @@ class Scenario:
     def pause_peer(self):
         self.peer_command("PATCH", f"/rest/config/devices/{self.phone_id}", {"paused": True})
         self.wait(20, "the phone is marked paused on the peer", self.peer_paused)
-        self.wait(20, "the peer has disconnected the phone", negate(self.peer_connected))
+        self.wait_disconnected()
         self.set_peer_gate("disconnect")
 
     def set_peer_gate(self, command):
@@ -113,11 +111,6 @@ class Scenario:
         self.set_peer_gate("open")
         self.peer_command("PATCH", f"/rest/config/devices/{self.phone_id}", {"paused": False})
         self.wait(20, "the phone is marked unpaused on the peer", negate(self.peer_paused))
-
-    def second_mark(self):
-        mark = int(time.time()) + 1
-        self.wait(3, "the clock reaches the next second", lambda: int(time.time()) >= mark)
-        return mark
 
     def uidt_running(self):
         dump = self.device.dump(f"dumpsys jobscheduler {PKG}")
@@ -323,9 +316,9 @@ class Scenario:
                         lambda d: d["job"]["ends"] > before["job"]["ends"]
                         and d["job"]["result"] == "Finished(files=1)" and d["downloads"]["last"] == "Big video.mkv")
         self.check("UIDT remains active at Home and publishes the file byte-for-byte")
-        restart = self.second_mark()
+        self.wait_disconnected()
         ui.open_app()
-        self.wait(45, "peer has a new connection after background completion", self.peer_connected, restart)
+        self.wait(45, "peer has a new connection after background completion", self.peer_connected)
 
         before = self.cursor()
         self.hold_transfer()
@@ -348,9 +341,9 @@ class Scenario:
         self.open_peer_gate()
         self.check("Stop ends UIDT and Syncthing and preserves a partial file")
 
-        restart = self.second_mark()
+        self.wait_disconnected()
         ui.open_app()
-        self.wait(45, "peer has a new connection for resume", self.peer_connected, restart)
+        self.wait(45, "peer has a new connection for resume", self.peer_connected)
         self.wait(25, "Sync resumes the pending file", ui.enabled, "Sync")
         starts = self.cursor()["job"]["starts"]
         self.hold_transfer(0)
@@ -358,7 +351,6 @@ class Scenario:
         self.wait(25, "UIDT resumes the pending file", self.uidt_running)
         self.wait_probe(25, "the resume job has started", lambda d: d["job"]["starts"] == starts + 1)
         self.pause_peer()
-        wifi_drop = self.second_mark()
         device.shell("svc", "wifi", "disable")
         self.wait(15, "Wi-Fi is off", negate(self.wifi_on))
         self.wait(35, "network pause in the app", self.paused_for_network, "No network connection")
@@ -370,7 +362,7 @@ class Scenario:
         device.shell("svc", "wifi", "enable")
         self.wait(15, "Wi-Fi is on", self.wifi_on)
         self.open_peer_gate()
-        self.wait(120, "Wi-Fi returns and the peer has a new phone connection", self.peer_connected, wifi_drop)
+        self.wait(120, "Wi-Fi returns and the peer has a new phone connection", self.peer_connected)
         self.wait(45, "the app allows Resume on Wi-Fi", ui.enabled, "Resume")
         self.wait_probe(10, "the transfer stays paused for the network with no new job",
                         lambda d: d["transfer"]["phase"] == "PAUSED" and d["transfer"]["pause"] == "NETWORK"
@@ -384,28 +376,38 @@ class Scenario:
                         and d["downloads"]["last"] == "Big resume.mkv" and d["downloads"]["reused"] > 0)
         self.check("Sync pauses when Wi-Fi is lost, waits for Resume, and completes using staged blocks")
 
-        # Stop an executing job through Android to check its failure surfaces.
-        self.wait(35, "peer is connected after the Wi-Fi drop before the failure fixture", self.peer_connected, wifi_drop)
+        self.system_timeout()
+        self.update_and_delete()
+
+    def system_timeout(self):
+        ui = self.ui
         self.wait(25, "the resumed transfer has ended", ui.has, "Sync")
-        ui.tap_switch("Series")
+        ui.tap_switch(TIMEOUT_FILE)
         self.wait(20, "Sync available for the failure fixture", ui.enabled, "Sync")
-        self.hold_transfer()
+        before = self.cursor()
+        # The zero-byte allowance holds the transfer while the connection stays established.
+        self.hold_transfer(0)
         ui.tap("Sync")
         self.wait(20, "UIDT starts for failure fixture", self.uidt_running)
-        self.wait(25, "the failure fixture stages its first blocks", device.has_part)
-        self.pause_peer()
+        self.wait_probe(20, "the connected failure fixture is running",
+                        lambda d: d["job"]["starts"] > before["job"]["starts"] and d["transfer"]["phase"] == "RUNNING")
+        self.wait(20, "the failure fixture still has a peer connection", self.peer_connected)
         self.wait(20, "the system times out the executing transfer job", self.time_out_transfer_job)
+        self.wait_probe(25, "the timeout ends the job with the system failure result",
+                        lambda d: d["job"]["stops"] == before["job"]["stops"] + 1
+                        and d["job"]["stopReason"] == STOP_REASON_TIMEOUT
+                        and d["job"]["ends"] == before["job"]["ends"] + 1
+                        and d["job"]["result"] == "Failed(reason=OTHER)")
         self.wait(30, "failure in Sync bar", ui.has, "Sync failed")
         self.transfer_screenshot("sync-failed")
         ui.open_shade()
         self.wait(15, "failure notification", ui.has, "Sync failed")
         self.transfer_screenshot("notification-failed")
         ui.close_shade()
-        self.check("system stop reports a failure in the bar and notification")
-        self.open_peer_gate()
-        self.wait(45, "the peer reconnects after the system stop", self.peer_connected)
-
-        self.update_and_delete()
+        self.check("system timeout reports the expected stop reason and failure in the bar and notification")
+        ui.tap_switch(TIMEOUT_FILE)
+        self.wait(15, "the timeout fixture switch turns off", negate(ui.checked), TIMEOUT_FILE)
+        self.set_peer_gate("open")
 
     def update_and_delete(self):
         ui, device = self.ui, self.device
@@ -425,27 +427,28 @@ class Scenario:
         self.wait_probe(30, "the browsing session stops after the deletion", lambda d: d["engine"]["stops"] > stops)
         self.wait(10, "the tombstoned copy is cleaned up", negate(device.library_has), "Notes.pdf")
         self.check("a tombstoned copy is cleaned up when browsing ends")
-        restart = self.second_mark()
+        self.wait_disconnected()
         ui.open_app()
-        self.wait(45, "peer has a new connection after the delete", self.peer_connected, restart)
+        self.wait(45, "peer has a new connection after the delete", self.peer_connected)
+
+    def series_has_part(self, *, with_bytes=True):
+        present = [self.device.has_part((FOLDER, name), with_bytes=with_bytes) for name in SERIES_FILES]
+        return True if True in present else (None if None in present else False)
 
     def deselect_in_flight(self):
         ui, device = self.ui, self.device
         self.wait(25, "Sync available for Series", ui.enabled, "Sync")
         before = self.cursor()
+        self.wait(15, "the Series fixture has no previous parts", negate(lambda: self.series_has_part(with_bytes=False)))
         self.hold_transfer()
         ui.tap("Sync")
         self.wait(25, "UIDT starts for Series", self.uidt_running)
-        self.wait(25, "Series stages a part", device.has_part)
+        self.wait(25, "the active Series job stages a fresh episode", self.series_has_part)
         self.pause_peer()
         ui.tap_switch("Series")
         self.wait(15, "the Series switch turns off", negate(ui.checked), "Series")
         self.wait(20, "the part of the deselected folder is gone while the peer is paused",
-                  negate(lambda: device.has_part(with_bytes=False)))
-
-        # The transfer loop needs a connected peer before it can finish the empty plan.
-        self.open_peer_gate()
-        self.wait(45, "the peer reconnects after deselect", self.peer_connected)
+                  negate(lambda: self.series_has_part(with_bytes=False)))
         self.wait(30, "the Sync job ends after the deselect", negate(self.uidt_running))
         self.wait_probe(20, "the app reports the end of the Series job", lambda d: d["job"]["ends"] > before["job"]["ends"])
         self.expect("deselecting during Sync finishes with zero publications",
@@ -454,7 +457,10 @@ class Scenario:
         self.wait(20, "the Sync bar returns to idle", ui.has, "Sync")
         for name in ("Episode 01.mkv", "Episode 02.mkv"):
             self.wait(10, f"no copy of {name} remains", negate(device.library_has), name)
-        self.check("deselecting a folder mid-Sync removes its parts and finishes without publishing")
+        self.wait(20, "the peer is still paused after the job finishes", self.peer_paused)
+        self.check("deselecting a folder mid-Sync removes its parts and finishes while the peer is paused")
+        self.open_peer_gate()
+        self.wait(45, "the peer reconnects after deselect", self.peer_connected)
 
     def deselect_cases(self):
         ui, device = self.ui, self.device
@@ -535,11 +541,11 @@ class Scenario:
         self.wait(30, "Add a device screen", ui.has, "Add device")
         ui.type_device_id(self.peer_id, self.waits.until)
         ui.key("ENTER")
-        self.wait(30, "phone config has the peer", lambda: device.phone("GET", f"/rest/config/devices/{self.peer_id}")[0])
+        self.wait(30, "phone config has the peer", device.phone_holds, f"/rest/config/devices/{self.peer_id}", lambda _: True)
         self.check("peer device added through the app UI")
         address = f"tcp://{os.environ['PEER_BEP']}"
         ok, _ = device.phone("PATCH", f"/rest/config/devices/{self.peer_id}", {"addresses": [address]})
-        if not ok:
+        if ok is not True:
             raise Failure("could not set the peer address")
         self.check(f"static peer address {address} set on the phone")
         self.wait(90, "phone connected to the peer", self.peer_connected)
@@ -596,30 +602,50 @@ class Scenario:
         self.wait(30, "the peer sees the phone at 100%", peer_sees_complete)
         self.check("peer sees the phone at 100% with nothing needed")
 
+    def network_servers_off(self):
+        ui = self.ui
+        ui.tap("Discovery and relays")
+        self.wait(20, "Discovery and relays screen", ui.has, "Public servers")
+        ui.tap("Off")
+        before = self.cursor()["engine"]
+        self.pause_peer()
+        ui.tap("Save")
+        self.wait_probe(30, "saving Off stops and restarts the running session",
+                        lambda d: d["engine"]["starts"] > before["starts"]
+                        and d["engine"]["stops"] > before["stops"] and d["engine"]["running"])
+        self.wait(30, "Syncthing applies the saved network options", self.device.phone_holds, "/rest/config/options",
+                  lambda d: not d["globalAnnounceEnabled"] and not d["relaysEnabled"] and d["stunServers"] in ([], [""]))
+        self.open_peer_gate()
+        self.wait(60, "the static peer reconnects after saving Off", self.peer_connected)
+        self.cursor()
+        self.expect("saving Off causes exactly one restart", lambda d: d["engine"]["starts"] == before["starts"] + 1
+                    and d["engine"]["stops"] == before["stops"] + 1)
+        ui.key("BACK")
+        self.wait(20, "Settings after saving Off", ui.has, "Offline mode")
+        self.check("Discovery and relays Off restarts Syncthing once and reconnects the static peer")
+
     def verify_idle_sessions(self):
         ui, device = self.ui, self.device
-
-        def rest_answers():
-            return device.phone("GET", "/rest/noauth/health")[0]
 
         stops = self.cursor()["engine"]["stops"]
         when = self.device_millis()
         ui.go_home()
         self.wait_probe(20, "Syncthing stopped after Home", lambda d: d["engine"]["stops"] > stops)
         self.stop_within(when, "Home")
-        self.wait(30, "REST closed in the background", negate(rest_answers))
+        self.wait(30, "REST closed in the background", device.phone_closed)
         self.wait(30, "peer sees the phone disconnected", negate(self.peer_connected))
         self.check("app in background: Syncthing stopped, REST API closed, peer sees the phone disconnected")
         starts = self.cursor()["engine"]["starts"]
-        restart = self.second_mark()
+        self.wait_disconnected()
         ui.open_app()
         self.wait_probe(30, "Syncthing started again", lambda d: d["engine"]["starts"] > starts and d["engine"]["running"])
-        self.wait(60, "a new connection after the return", self.peer_connected, restart)
+        self.wait(60, "a new connection after the return", self.peer_connected)
         self.check("app visible again: Syncthing restarted and reconnected")
 
         self.wait(20, "Files screen", ui.has, "Settings")
         ui.tap("Settings")
         self.wait(20, "Settings screen", ui.has, "Offline mode")
+        self.network_servers_off()
         self.wait(15, "the Offline mode switch", ui.query, lambda: ui.switch("Offline mode") is not None)
         switch = ui.switch("Offline mode")
         stops = self.cursor()["engine"]["stops"]
@@ -627,7 +653,7 @@ class Scenario:
         ui.tap_node(switch)
         self.wait_probe(20, "Syncthing stopped in offline mode", lambda d: d["engine"]["stops"] > stops)
         self.stop_within(when, "offline mode")
-        self.wait(30, "REST closed in offline mode", negate(rest_answers))
+        self.wait(30, "REST closed in offline mode", device.phone_closed)
         self.wait(30, "peer sees the phone disconnected in offline mode", negate(self.peer_connected))
         ui.key("BACK")
         self.wait(20, "Files screen in offline mode", ui.has, "Offline mode")
@@ -641,6 +667,16 @@ class Scenario:
                         lambda d: d["boot"] != boot and d["session"]["visible"] and d["session"]["offline"]
                         and d["session"]["startDecisions"] == d["engine"]["starts"] == 0)
         self.check("offline mode survives a process restart: Syncthing stopped, Files says Offline mode")
+
+        self.wait_disconnected()
+        ui.tap("Settings")
+        ui.tap_switch("Offline mode")
+        self.wait(20, "the Offline mode switch is off", negate(ui.checked), "Offline mode")
+        self.wait_probe(30, "the cold-start session starts Syncthing after Offline mode clears",
+                        lambda d: d["session"]["visible"] and not d["session"]["offline"]
+                        and d["engine"]["starts"] == 1 and d["engine"]["running"])
+        self.wait(60, "the static peer reconnects after Offline mode clears", self.peer_connected)
+        self.check("turning off Offline mode after a cold start reconnects the static peer")
 
     def run(self):
         device = self.device

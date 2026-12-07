@@ -341,6 +341,31 @@ echo "last=$WAIT_LAST"
         self.assertNotIn("run out of time", result.stdout + result.stderr)
 
 
+class PeerDeadlineTest(unittest.TestCase):
+    def test_launcher_caps_curl_to_the_remaining_wait_budget(self):
+        peer = function("e2e-emulator.sh", "peer")
+        result = run_bash(peer + """
+PEER_GUI=127.0.0.1:1 PEER_KEY=fake-key
+curl() { printf '%s\n' "$3"; }
+WAIT_DEADLINE=$(($(now_us) + 500000))
+peer GET /rest/system/ping
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertGreater(float(result.stdout), 0)
+        self.assertLessEqual(float(result.stdout), 0.5)
+
+    def test_shared_wait_rejects_success_after_the_deadline(self):
+        result = run_bash("""
+slow_success() { sleep 0.25; return 0; }
+WAIT_SCALE_US=100000 WAITS="$OUT/waits" wait_until 1 "late reply" slow_success
+status=$?
+cat "$OUT/waits"
+exit "$status"
+""")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)["result"], "timeout")
+
+
 class FrameTest(unittest.TestCase):
     def test_index_rejects_a_frame_cut_by_four_bytes(self):
         with tempfile.TemporaryDirectory() as d:

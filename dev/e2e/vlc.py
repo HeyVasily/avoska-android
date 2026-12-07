@@ -62,6 +62,13 @@ class Playback:
         activities = self.device.dump("dumpsys activity activities")
         return None if activities is None else f"dat=content://{PKG}.files/" in activities
 
+    def download_clip(self):
+        before = self.scenario.cursor()["downloads"]["published"]
+        self.wait(20, "the video is absent before the first tap", negate(self.device.library_has), CLIP)
+        self.open_clip()
+        self.scenario.wait_probe(30, "the clip tap publishes the AVI",
+                                 lambda d: d["downloads"]["published"] == before + 1 and d["downloads"]["last"] == CLIP)
+
     def open_clip(self):
         self.ui.tap(CLIP)
         self.wait(120, "VLC opens the clip from a content URI", self.vlc_playing)
@@ -173,7 +180,7 @@ ls -l && echo AVOSKA-LISTED || echo "AVOSKA-DENIED $PWD"
         self.wait(60, "subtitles on the device", device.library_has, "Colour clip.srt")
         self.wait(30, "the subtitle Sync has ended", negate(self.scenario.uidt_running))
 
-        self.open_clip()
+        self.download_clip()
         self.check(f"tapping a video downloads it and opens it in VLC through content://{PKG}.files")
         self.dismiss_first_run()
         ui.key("BACK")

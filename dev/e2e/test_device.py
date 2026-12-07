@@ -4,13 +4,16 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import struct
 import tempfile
 import unittest
+import zlib
 from unittest.mock import Mock, patch
 
-from dev.e2e.device import Device, Failure, negate, waits
-from dev.e2e.run import Scenario
+from dev.e2e.device import Device, Failure, REFUSED, negate, waits
+from dev.e2e.run import FOLDER, SERIES_FILES, Scenario
 from dev.e2e.ui import UI
+from dev.e2e.vlc import CLIP, Playback
 
 FAKE_ADB = r"""#!/usr/bin/env python3
 import json, os, re, shlex, sys, time
@@ -118,11 +121,13 @@ class FakeDeviceTest(unittest.TestCase):
         for payload, code, behavior, expected in (
             (response, 0, "", True), (response[:-1], 0, "", None),
             (response, 0, "transport", None), (response, 0, "stderr", None), (response, 0, "cut", None),
-            (refused, 1, "", False), (refused, 1, "cut", None), ("nc: Timeout\n", 1, "", None),
+            ("HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n", 0, "", False),
+            (refused, 1, "", REFUSED), (refused, 1, "cut", None), ("nc: Timeout\n", 1, "", None),
         ):
             with self.fake({"run-as app.avoska cat files/syncthing/config.xml": [config, 0, ""],
                             "timeout 15 nc -w 10 127.0.0.1 8384 2>&1": [payload, code, behavior]}):
                 self.assertIs(self.device.phone("GET", "/rest/noauth/health")[0], expected)
+                self.assertIs(self.device.phone_closed(), None if expected is None else expected is REFUSED)
 
     def test_ui_rejects_a_truncated_fresh_dump(self):
         ui = UI(self.device, None, None)
@@ -172,38 +177,127 @@ class FakeDeviceTest(unittest.TestCase):
             }):
                 self.assertIs(scenario.paused_for_network("The network connection was lost"), expected)
 
-    def test_deselect_discards_the_part_before_reconnecting_to_finish(self):
+    def scenario(self):
         with patch.dict(os.environ, {"PEER_DIR": str(self.out), "PEER_ID": "peer"}):
-            scenario = Scenario(self.out)
-        scenario.ui = Mock()
-        scenario.device = Mock()
-        scenario.hold_transfer = Mock()
-        scenario.pause_peer = Mock()
-        scenario.wait = lambda seconds, description, predicate, *args: self.assertIs(
-            predicate(*args), True, description
-        )
+            return Scenario(self.out)
+
+    def test_leaf_wait_button_is_tapped_for_a_system_anr(self):
+        device = Mock()
+        device.out = self.out
+        device.read.side_effect = [
+            "UI hierarchy dumped to: /sdcard/ui.xml",
+            """<hierarchy><node text="System UI isn't responding" bounds="[0,0][100,30]" />
+            <node text="Wait" bounds="[10,40][50,60]" /></hierarchy>""",
+        ]
+        ui = UI(device, None, Mock())
+        self.assertIsNone(ui.dump())
+        device.shell.assert_called_once_with("input", "tap", "30", "50")
+
+    def test_capture_requires_complete_png_chunks(self):
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+        signature = b"\x89PNG\r\n\x1a\n"
+        header = chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+        data = chunk(b"IDAT", zlib.compress(b"\0\x01\x02\x03"))
+        png = signature + header + data + chunk(b"IEND", b"")
+        for raw in (signature, png[:-1], png[:-12], png[:-1] + bytes([png[-1] ^ 1]), png + b"extra", png):
+            target = self.out / f"capture-{len(raw)}-{zlib.crc32(raw)}.png"
+            with patch.object(self.device, "adb", return_value=(0, raw)):
+                self.assertIs(self.device.capture(target), True if raw == png else None)
+                self.assertEqual(target.exists(), raw == png)
+
+    def test_series_staging_ignores_the_part_for_a_different_fixture(self):
+        scenario = self.scenario()
+        names = [hashlib.sha256(f"{FOLDER}\0{name}".encode()).hexdigest() + ".part" for name in SERIES_FILES]
+        answers = {f"{LIBRARY} -name {name} -size +0c": ["", 0, ""] for name in names}
+        answers[PARTS] = ["files/library/stage/old-timeout.part\n", 0, ""]
+        with self.fake(answers):
+            self.assertTrue(scenario.device.has_part())
+            self.assertFalse(scenario.series_has_part())
+        answers[f"{LIBRARY} -name {names[1]} -size +0c"] = [f"files/library/stage/{names[1]}\n", 0, ""]
+        with self.fake(answers):
+            self.assertTrue(scenario.series_has_part())
+
+    def test_deselect_finishes_and_discards_the_part_while_peer_is_paused(self):
+        scenario = self.scenario()
+        scenario.ui, scenario.device = Mock(), Mock()
+        scenario.hold_transfer, scenario.pause_peer = Mock(), Mock()
+        scenario.wait = lambda seconds, description, predicate, *args: self.assertIs(predicate(*args), True, description)
         scenario.cursor = lambda: {"job": {"ends": 1}, "downloads": {"published": 2}}
         scenario.device.snapshot = {"job": {"ends": 2, "result": "Finished(files=0)"}, "downloads": {"published": 2}}
         scenario.device.probe_holds.side_effect = lambda predicate: predicate(scenario.device.snapshot)
         scenario.device.library_has.return_value = False
         scenario.ui.enabled.return_value = scenario.ui.has.return_value = True
         scenario.ui.checked.return_value = True
-        scenario.device.has_part.return_value = True
+        scenario.series_has_part = Mock(return_value=False)
         scenario.uidt_running = Mock(return_value=True)
         scenario.peer_connected = Mock(return_value=False)
+        scenario.peer_paused = Mock(return_value=True)
+        scenario.ui.tap.side_effect = lambda _: setattr(scenario.series_has_part, "return_value", True)
 
         def deselect(_):
             scenario.ui.checked.return_value = False
-            scenario.device.has_part.return_value = False
+            scenario.series_has_part.return_value = False
+            scenario.uidt_running.return_value = False
 
         def reconnect():
-            self.assertFalse(scenario.device.has_part())
+            self.assertFalse(scenario.series_has_part())
+            self.assertFalse(scenario.uidt_running())
+            scenario.peer_paused.return_value = False
             scenario.peer_connected.return_value = True
-            scenario.uidt_running.return_value = False
 
         scenario.ui.tap_switch.side_effect = deselect
         scenario.open_peer_gate = reconnect
         scenario.deselect_in_flight()
+
+    def test_timeout_keeps_the_peer_connected_and_checks_the_callback_result(self):
+        scenario = self.scenario()
+        scenario.ui = Mock()
+        scenario.wait = Mock()
+        scenario.cursor = lambda: {"job": {"starts": 6, "stops": 2, "ends": 5}}
+        scenario.hold_transfer, scenario.pause_peer, scenario.set_peer_gate = Mock(), Mock(), Mock()
+        scenario.transfer_screenshot, scenario.wait_probe = Mock(), Mock()
+        scenario.system_timeout()
+        scenario.hold_transfer.assert_called_once_with(0)
+        scenario.pause_peer.assert_not_called()
+        predicate = scenario.wait_probe.call_args.args[2]
+        job = {"stops": 3, "stopReason": 3, "ends": 6, "result": "Failed(reason=OTHER)"}
+        self.assertTrue(predicate({"job": job}))
+        self.assertFalse(predicate({"job": {**job, "stopReason": 7}}))
+        self.assertFalse(predicate({"job": {**job, "result": "Failed(reason=CONNECTION_LOST)"}}))
+
+    def test_peer_disconnection_requires_a_completed_state_before_reconnect(self):
+        scenario = self.scenario()
+        scenario.phone_id = "phone"
+        scenario.peer = Mock(side_effect=[
+            {"connections": {"phone": {"connected": True}}},
+            None,
+            {"connections": {"phone": {"connected": False}}},
+            {"connections": {"phone": {"connected": True}}},
+        ])
+        scenario.wait = lambda seconds, description, predicate: [
+            predicate(), predicate(), predicate(),
+        ] == [False, None, True] or self.fail(description)
+        scenario.wait_disconnected()
+        self.assertTrue(scenario.peer_connected())
+
+    def test_vlc_first_open_requires_absence_and_a_new_avi_publication(self):
+        scenario = self.scenario()
+        scenario.cursor = lambda: {"downloads": {"published": 1}}
+        scenario.wait = lambda seconds, description, predicate, *args: self.assertIs(predicate(*args), True, description)
+        player = Playback(scenario)
+        player.open_clip = Mock()
+        with patch.object(scenario.device, "library_has", return_value=True), self.assertRaises(AssertionError):
+            player.download_clip()
+        player.open_clip.assert_not_called()
+        with patch.object(scenario.device, "library_has", return_value=False), patch.object(scenario, "wait_probe") as probe:
+            player.download_clip()
+        player.open_clip.assert_called_once()
+        predicate = probe.call_args.args[2]
+        self.assertFalse(predicate({"downloads": {"published": 1, "last": CLIP}}))
+        self.assertFalse(predicate({"downloads": {"published": 2, "last": "Colour clip.srt"}}))
+        self.assertTrue(predicate({"downloads": {"published": 2, "last": CLIP}}))
 
     def test_seed_replays_pacing_at_outer_wait_boundaries(self):
         schedules = []

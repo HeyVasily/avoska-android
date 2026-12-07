@@ -42,7 +42,8 @@ class UI:
         if any("isn't responding" in text for text in self.texts):
             if any("Avoska isn" in text for text in self.texts):
                 raise Failure("the app is not responding (ANR dialog)")
-            if node := self.named("Wait"):
+            node = self.named("Wait")
+            if node is not None:
                 self.tap_node(node)
                 self.log("answered Wait on a system 'isn't responding' dialog")
             return None

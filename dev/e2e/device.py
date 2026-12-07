@@ -8,6 +8,8 @@ import re
 import secrets
 import shlex
 import sys
+import struct
+import zlib
 import xml.etree.ElementTree as ET
 
 DEV = Path(__file__).resolve().parents[1]
@@ -28,6 +30,9 @@ def negate(observer):
         answer = observer(*args)
         return None if answer is None else not answer
     return inverted
+
+
+REFUSED = object()
 
 
 class Device:
@@ -107,7 +112,7 @@ class Device:
             return None, None
         status, raw = result
         if status == 1 and re.fullmatch(rb"(nc|netcat): connect: Connection refused\r?\n", raw):
-            return False, None
+            return REFUSED, None
         if status != 0:
             return None, None
         try:
@@ -122,7 +127,11 @@ class Device:
 
     def phone_holds(self, path, predicate):
         ok, raw = self.phone("GET", path)
-        return evaluate(raw, predicate) if ok else ok
+        return evaluate(raw, predicate) if ok is True else (None if ok is REFUSED else ok)
+
+    def phone_closed(self):
+        outcome, _ = self.phone("GET", "/rest/noauth/health")
+        return None if outcome is None else outcome is REFUSED
 
     def probe_holds(self, predicate):
         last = self.snapshot or {"seq": -1, "boot": ""}
@@ -165,9 +174,13 @@ class Device:
         with (source / name).open("rb") as peer_file:
             return digest[:64] == hashlib.file_digest(peer_file, "sha256").hexdigest()
 
-    def has_part(self, *, with_bytes=True):
+    def has_part(self, name=None, *, with_bytes=True):
+        pattern = "*.part"
+        if name is not None:
+            folder, path = name
+            pattern = hashlib.sha256(f"{folder}\0{path}".encode()).hexdigest() + ".part"
         size = ("-size", "+0c") if with_bytes else ()
-        parts = self.library_files("-name", "*.part", *size)
+        parts = self.library_files("-name", pattern, *size)
         return None if parts is None else bool(parts)
 
     def device_json_holds(self, path, predicate):
@@ -181,7 +194,7 @@ class Device:
         if png:
             args.append("-p")
         status, raw = self.adb(*args, binary=True, clean_stderr=True)
-        if status != 0 or not raw or (png and not raw.startswith(b"\x89PNG\r\n\x1a\n")):
+        if status != 0 or not raw or (png and not complete_png(raw)):
             return None
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(raw)
@@ -193,6 +206,28 @@ class Device:
             return None
         match = re.search(r"^.*(?:topResumedActivity|mResumedActivity)[=:]\s*ActivityRecord\{.*$", dump, re.MULTILINE)
         return match[0] if match else ""
+
+
+def complete_png(raw):
+    """Check the PNG framing and chunk CRCs through the final IEND."""
+    if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return False
+    offset = 8
+    has_data = False
+    while offset + 12 <= len(raw):
+        length, kind = struct.unpack_from(">I4s", raw, offset)
+        end = offset + length + 12
+        if end > len(raw):
+            return False
+        if offset == 8 and (kind != b"IHDR" or length != 13):
+            return False
+        if zlib.crc32(raw[offset + 4:end - 4]) != struct.unpack_from(">I", raw, end - 4)[0]:
+            return False
+        if kind == b"IEND":
+            return length == 0 and end == len(raw) and has_data
+        has_data |= kind == b"IDAT" and length > 0
+        offset = end
+    return False
 
 
 def evaluate(raw, predicate):
