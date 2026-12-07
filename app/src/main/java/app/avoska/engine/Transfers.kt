@@ -126,6 +126,7 @@ internal class Transfers(
         var priorities = request.refs.distinct()
         var holdTaken = false
         var batch: Batch? = null
+        var pendingAfterDeselect: List<FileRef>? = null
         var filesDone = 0
         var bytesDone = 0L
         var lastFlush: Long? = null
@@ -443,9 +444,14 @@ internal class Transfers(
         while (true) {
             interruption(run)?.let { return it }
             if (!backend.connected()) {
+                if (run.pendingAfterDeselect?.none(backend::isKept) == true) {
+                    backend.finish(run.request)
+                    return TransferResult.Finished(run.filesDone)
+                }
                 waitForChange(run)
                 continue
             }
+            run.pendingAfterDeselect = null
             val priorities = synchronized(lock) { run.priorities }
             // A Download now plans its refs whether selected or not; deselected files are dropped here.
             val plan = backend.plan(run.request).filter { backend.isKept(it.ref) }.sortedBy { file ->
@@ -494,8 +500,14 @@ internal class Transfers(
         while (true) {
             interruption(run)?.let { return it }
             if (needsReplan(run, priorities, batch.files)) {
+                val deselected = batch.files.any { !backend.isKept(it.ref) }
                 cancelBatch(run)
                 backend.discardUnkept(batch.folder)
+                if (deselected) {
+                    // The discarded batch can leave enough information to finish while disconnected.
+                    run.pendingAfterDeselect = plan.map { it.ref }
+                        .filterNot { it.folderId == batch.folder && it.path in batch.recorded }
+                }
                 return null
             }
 
