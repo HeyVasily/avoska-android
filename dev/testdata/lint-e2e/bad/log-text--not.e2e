@@ -1,0 +1,3 @@
+clean() { #@observer
+  not adb logcat -d -b crash
+}

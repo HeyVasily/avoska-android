@@ -55,6 +55,9 @@ def load(path):
     with open(path, "rb") as f:
         data = f.read()
     width, height = struct.unpack("<II", data[:8])
+    # screencap's raw header is 12 or 16 bytes; anything else is a cut or foreign capture.
+    if len(data) - width * height * 4 not in (12, 16):
+        sys.exit(f"{path}: {len(data)} bytes is not a {width}x{height} screencap")
     return width, height, data[len(data) - width * height * 4:]
 
 

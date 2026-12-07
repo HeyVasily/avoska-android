@@ -1,0 +1,3 @@
+has_logcat() { #@observer
+  adb shell test -e /system/bin/logcat
+}

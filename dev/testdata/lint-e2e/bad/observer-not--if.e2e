@@ -1,0 +1,9 @@
+state() { #@observer
+  adb shell pidof app.avoska >/dev/null
+}
+gone() { #@observer
+  if ! state; then
+    return 0
+  fi
+  return 1
+}

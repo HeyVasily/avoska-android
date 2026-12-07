@@ -24,7 +24,53 @@ def record(event):
     with events.open("a") as out:
         print(event, file=out)
 
-match sys.argv[1:]:
+def lmk(kills):
+    lines = ["ACTIVITY MANAGER LMK KILLS (dumpsys activity lmk)", f"  Total number of kills: {kills}"]
+    return "\n".join(lines + [f"    kills at or below oom_adj {adj}: 0" for adj in (999, 900, 0)])
+
+def device(command):
+    # A dev/device-wait.sh read: (output, remote status), or None for a read without the sentinel.
+    if command == "su 0 id -u":
+        return ("/system/bin/sh: su: inaccessible or not found", 127) if scenario == "no-root" else ("0", 0)
+    if command == "su 0 getprop ro.runtime.firstboot":
+        record("boot-property")
+        return ("", 0) if scenario == "late-boot" and history.count("boot-property") < 2 else ("1796613287890", 0)
+    if command == "dumpsys activity users":
+        return ("  mStartedUsers:\n    User #0: state=RUNNING_UNLOCKED", 0)
+    if command == "dumpsys activity lmk":
+        # The read that accepts a quiet window follows another kill read without a memory sample.
+        final = bool(history) and history[-1] == "heartbeat"
+        record("heartbeat")
+        if scenario == "delayed":
+            clock = attempt / "time"
+            if samples == 1:
+                clock.write_text("11\n")
+            record(f"heartbeat-at {clock.read_text().strip()}")
+        if scenario == "header-only":
+            return ("ACTIVITY MANAGER LMK KILLS (dumpsys activity lmk)", 0)
+        if scenario == "truncated":
+            return None
+        if scenario == "stderr-diagnostic":
+            print("Error dumping service info: (Broken pipe) activity", file=sys.stderr)
+            return (lmk(0), 0)
+        if scenario == "kill" and final and "kill" not in history:
+            record("kill")
+            return (lmk(1), 0)
+        return (lmk(1 if "kill" in history else 0), 0)
+    sys.exit(f"Unexpected device command: {command}")
+
+args = sys.argv[1:]
+if len(args) == 2 and args[0] == "shell" and "AVOSKA-RC=" in args[1]:
+    answer = device(args[1].split("; avoska_rc=")[0])
+    if answer is None:
+        print("ACTIVITY MANAGER LMK KILLS (dumpsys activity lmk)")
+    else:
+        out, rc = answer
+        print(out)
+        print()
+        print(f"AVOSKA-RC={rc}")
+    sys.exit(0)
+match args:
     case ["shell", "getconf", "PAGE_SIZE"]:
         print(16384)
     case ["shell", "am", "wait-for-broadcast-idle"]:
@@ -44,55 +90,8 @@ match sys.argv[1:]:
                 print(output)
                 sys.exit(status)
         print("MemAvailable: 600000 kB")
-    case ["shell", "getprop", "sys.boot_completed"]:
-        record("boot-property")
-        print(0 if scenario == "late-boot" and history.count("boot-property") < 2 else 1)
-    case ["shell", "dumpsys", "activity", "users"]:
-        print("  mStartedUsers:\n    User #0: state=RUNNING_UNLOCKED")
-    case ["shell", "dumpsys", "activity", "broadcasts"]:
-        record("broadcasts")
-        # A registered receiver's filter names the action without any delivery.
-        print('    Receiver Resolver Table:\n        android.intent.action.BOOT_COMPLETED:')
-        print('      Action: "android.intent.action.BOOT_COMPLETED"')
-        pending = scenario == "late-boot" and history.count("broadcasts") < 2
-        user = 10 if scenario == "other-user" else 0
-        if scenario == "filter-only":
-            pass
-        elif pending:
-            print("    Pending broadcasts:\n    Broadcast #4:")
-        else:
-            print("    Historical broadcasts:\n    Historical Broadcast #21:")
-        if scenario != "filter-only":
-            print(f"      BroadcastRecord{{9d0c688 android.intent.action.BOOT_COMPLETED/u{user}}} to user {user}")
-            print("      Intent { act=android.intent.action.BOOT_COMPLETED flg=0x89000010 (has extras) }")
-    case ["shell", "dumpsys", "activity", "exit-info"]:
-        if scenario == "unreadable-kills":
-            record("heartbeat")
-            sys.exit(1)
-        if scenario == "partial-kills":
-            # dumpsys reports a dump timeout and still exits 0.
-            record("heartbeat")
-            print("ACTIVITY MANAGER PROCESS EXIT INFO (dumpsys activity exit-info)")
-            print("          timestamp=2026-12-07 02:38:45.084 pid=456 realUid=10118 packageUid=10118 user=0")
-            print("*** SERVICE 'activity' DUMP TIMEOUT (10000ms) EXPIRED ***")
-            sys.exit(0)
-        if scenario == "delayed":
-            clock = attempt / "time"
-            if samples == 1:
-                clock.write_text("11\n")
-            record(f"heartbeat-at {clock.read_text().strip()}")
-        if scenario == "kill" and history[-1] == "heartbeat" and "kill" not in history:
-            record("kill")
-        print("ACTIVITY MANAGER PROCESS EXIT INFO (dumpsys activity exit-info)")
-        print("  package: com.example")
-        if "kill" in history or (scenario == "kill" and history[-1] == "heartbeat"):
-            print("          timestamp=2026-12-07 02:38:45.084 pid=456 realUid=10118 packageUid=10118 user=0")
-            print("          process=com.example reason=3 (LOW MEMORY) subreason=0 (UNKNOWN) status=0")
-        print("          timestamp=2026-12-07 02:38:40.000 pid=123 realUid=10118 packageUid=10118 user=0")
-        print("          process=com.example reason=15 (STATE CHANGE) subreason=0 (UNKNOWN) status=0")
-        record("heartbeat")
     case _:
-        sys.exit(f"Unexpected adb call: {sys.argv[1:]}")
+        sys.exit(f"Unexpected adb call: {args}")
 """
 RUN_GATE = """
 source "$1"
@@ -127,7 +126,8 @@ class EmulatorAttemptsTest(unittest.TestCase):
                 check=False,
                 timeout=45,
             )
-            events = (attempt / "events").read_text().splitlines()
+            events_file = attempt / "events"
+            events = events_file.read_text().splitlines() if events_file.exists() else []
             return result, events
 
     def assert_ready(self, result):
@@ -155,34 +155,34 @@ class EmulatorAttemptsTest(unittest.TestCase):
         self.assert_ready(result)
         self.assertGreaterEqual(events[events.index("kill") + 1:].count("memory"), 3)
 
-    def test_unreadable_kill_record_cannot_satisfy_readiness(self):
-        result, events = self.run_gate("unreadable-kills")
+    def assert_not_ready(self, scenario):
+        result, events = self.run_gate(scenario)
         self.assertEqual(result.returncode, 1)
         self.assertIn("Guest memory did not settle", result.stderr)
         self.assertNotIn("16 KB emulator ready", result.stdout)
+        self.assertIn("heartbeat", events)
 
-    def test_a_partial_kill_record_cannot_satisfy_readiness(self):
-        result, events = self.run_gate("partial-kills")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("Guest memory did not settle", result.stderr)
+    def test_a_kill_count_without_its_total_cannot_satisfy_readiness(self):
+        self.assert_not_ready("header-only")
 
-    def test_a_receiver_filter_is_not_a_delivered_boot_broadcast(self):
-        result, events = self.run_gate("filter-only")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("did not report BOOT_COMPLETED", result.stderr)
-        self.assertNotIn("memory", events)
+    def test_a_truncated_kill_count_cannot_satisfy_readiness(self):
+        self.assert_not_ready("truncated")
 
-    def test_another_users_boot_broadcast_does_not_count(self):
-        result, events = self.run_gate("other-user")
+    def test_a_dump_diagnostic_with_exit_0_cannot_satisfy_readiness(self):
+        self.assert_not_ready("stderr-diagnostic")
+
+    def test_a_missing_root_shell_is_a_capability_error(self):
+        result, events = self.run_gate("no-root")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("did not report BOOT_COMPLETED", result.stderr)
+        self.assertIn("needs a root shell", result.stderr)
+        self.assertNotIn("boot-property", events)
 
     def test_waits_for_the_device_to_report_boot_completed(self):
+        # The fake adb fails the gate on any other device read, `dumpsys activity broadcasts` too.
         result, events = self.run_gate("late-boot")
         self.assert_ready(result)
-        self.assertEqual(events.count("boot-property"), 5)
-        self.assertEqual(events.count("broadcasts"), 3)
-        self.assertLess(events.index("broadcasts"), events.index("memory"))
+        self.assertEqual(events.count("boot-property"), 3)
+        self.assertLess(events.index("boot-property"), events.index("memory"))
 
     def test_post_boot_failure_keeps_logs_without_a_boot_retry(self):
         with tempfile.TemporaryDirectory() as directory:

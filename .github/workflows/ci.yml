@@ -56,6 +56,9 @@ jobs:
       - name: Test emulator readiness
         if: ${{ !cancelled() }}
         run: python3 dev/test-emulator-attempts.py
+      - name: Test the device reads and waits
+        if: ${{ !cancelled() }}
+        run: python3 dev/test-device-wait.py
       - name: Test the crash coverage check
         if: ${{ !cancelled() }}
         run: python3 dev/test-crash-coverage.py

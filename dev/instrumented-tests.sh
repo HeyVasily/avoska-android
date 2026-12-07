@@ -47,10 +47,14 @@ adb() {
 }
 fail() { printf '::error::%s\n' "$*"; status=1; }
 die() { fail "$*"; exit 1; }
+# device_sh, not, log_source and wait_until (dev/device-wait.sh); wait_until sets WAIT_DEADLINE.
+# shellcheck source=dev/device-wait.sh
+source "$ROOT/dev/device-wait.sh"
 # The device log and crash log are kept whatever happens, also when an adb command ends the
 # script early. crash.txt appears only after a complete read, so the trap reads it again
 # unless the crash check below saved it.
 read_crash_log() {
+  log_source
   adb logcat -d -b crash -v epoch > "$OUT/crash.txt.part" && mv -f "$OUT/crash.txt.part" "$OUT/crash.txt"
 }
 # crash_interval_start: writes a unique marker into the crash buffer itself. A crash check covers the
@@ -62,6 +66,7 @@ crash_interval_start() {
   python3 -I "$ROOT/dev/crash-coverage.py" mark "$CRASH_MARKER" || die "could not mark the crash buffer"
 }
 save_logs() {
+  log_source
   adb logcat -d > "$OUT/logcat.txt" 2>/dev/null || true
   [ -f "$OUT/crash.txt" ] || read_crash_log 2>/dev/null || true
 }
@@ -144,15 +149,17 @@ app_pid() { adb shell pidof "$PKG" | tr -d '\r' || true; }
 # which the Python expression over `d` holds, and prints that snapshot. The probe reports the app's
 # own events; logd's live readers can skip log lines, so no wait here reads a log stream.
 probe_until() {
-  local WAIT_DEADLINE=$((SECONDS + $1)) out
-  while :; do
-    if out="$(probe_read await 2>&1)" && probe_eval "$out" "$2"; then
-      printf '%s\n' "$out"
-      return 0
-    fi
-    [ "$SECONDS" -lt "$WAIT_DEADLINE" ] || { printf 'timed out after %ss: %s; last probe: %s\n' "$1" "$2" "$out" >&2; return 1; }
-    sleep 1
-  done
+  wait_until "$1" "probe: $2" probe_holds "$2" || return 1
+  printf '%s\n' "$PROBE_LAST"
+}
+# probe_holds <expression>: the next probe answer (PROBE_LAST) makes the expression hold.
+PROBE_LAST=
+probe_holds() {
+  local out
+  out="$(probe_read await 2>&1)" || { printf '%s\n' "$out"; return 2; }
+  PROBE_LAST=$out
+  printf 'probe: %s\n' "$out"
+  probe_eval "$out" "$1"
 }
 # probe_read <state|await>: one probe answer (await: the next change, at most 1 s), with the
 # answering process's `pid`, within the current wait or else 10 s. Prints the JSON, or the failing
@@ -266,18 +273,6 @@ read_crash_log && cp "$OUT/crash.txt" "$OUT/crash-go-panic.txt" || true
 adb logcat -b crash -c || true
 crash_interval_start
 
-# wait_until <seconds> <what> <command...>: runs the command once a second until it succeeds;
-# every adb call inside gets the time left (WAIT_DEADLINE). On timeout it prints the command's
-# last output, the last failed observation.
-wait_until() {
-  local seconds=$1 what=$2 WAIT_DEADLINE=$((SECONDS + $1))
-  shift 2
-  until "$@" >"$OUT/wait-last.txt" 2>&1; do
-    [ "$SECONDS" -lt "$WAIT_DEADLINE" ] ||
-      { printf 'timed out after %ss: %s; last observation: %s\n' "$seconds" "$what" "$(cat "$OUT/wait-last.txt")" >&2; return 1; }
-    sleep 1
-  done
-}
 app_running() { [ -n "$(app_pid)" ]; }
 # output_has_local <text> <needle>: the text contains the needle. Outputs are read whole before
 # grep -q, so an early exit of grep cannot fail a pipeline.
@@ -363,13 +358,12 @@ job_healthy() {
 # device condition) holds at every poll until then. A confirmed loss fails at once; a poll that
 # cannot read the observer or the count is retried until the deadline and counts no progress.
 CHECKS_AHEAD=10
+CHECKS=
+checks_known() { CHECKS="$(checks_in "$1")"; }
 keeps_running() {
-  local what=$1 pid=$2 observer=$3 from now rc last WAIT_DEADLINE=$((SECONDS + 30))
-  until from="$(checks_in "$pid" 2>&1)"; do
-    [ "$SECONDS" -lt "$WAIT_DEADLINE" ] ||
-      { printf '%s: the probe showed no transfer checks in 30s; last observation: %s\n' "$what" "$from" >&2; return 1; }
-    sleep 1
-  done
+  local what=$1 pid=$2 observer=$3 from now rc last WAIT_DEADLINE
+  wait_until 30 "$what: the probe shows transfer checks" checks_known "$pid" || return 1
+  from=$CHECKS
   WAIT_DEADLINE=$((SECONDS + 90))
   while :; do
     rc=0
@@ -382,17 +376,28 @@ keeps_running() {
       *) printf '%s: the Sync job or the condition ended (job %s, pid %s): %s\n' "$what" "$(job_state || true)" "$(app_pid)" "$last" >&2
         return 1 ;;
     esac
-    [ "$SECONDS" -lt "$WAIT_DEADLINE" ] ||
-      { printf '%s: the transfer made no progress past %s checks in 90s; last observation: %s\n' "$what" "$from" "$last" >&2; return 1; }
+    [ "$SECONDS" -lt "$WAIT_DEADLINE" ] || break
     sleep 1
+    # No poll starts after the deadline, so the message keeps the last attempted observation.
+    [ "$SECONDS" -lt "$WAIT_DEADLINE" ] || break
   done
+  printf '%s: the transfer made no progress past %s checks in 90s; last observation: %s\n' "$what" "$from" "$last" >&2
+  return 1
 }
 restarted_from() {
   local pid
   pid="$(app_pid)"
   [ -n "$pid" ] && [ "$pid" != "$1" ] && job_active && job_running_in "$pid"
 }
-process_gone() { [ "$(app_pid)" != "$1" ]; }
+# process_gone <pid>: a completed pidof shows the app without that process.
+process_gone() {
+  device_sh "pidof $PKG" || { printf '%s\n' "$DEVICE_OUT"; return 2; }
+  case $DEVICE_RC in
+    0) [[ " $DEVICE_OUT " != *" $1 "* ]] ;;
+    1) [ -z "$DEVICE_OUT" ] || { printf 'pidof failed: %s\n' "$DEVICE_OUT"; return 2; } ;;
+    *) printf 'pidof exited %s: %s\n' "$DEVICE_RC" "$DEVICE_OUT"; return 2 ;;
+  esac
+}
 # job_settled <old pid>: the job runs in a new process, or JobScheduler has noticed the old one end.
 job_settled() {
   local state
@@ -415,10 +420,14 @@ rerun_after_kill() {
   fi
   wait_until 60 "$2: the Sync job's transfer runs again" restarted_from "$1"
 }
+# app_task_gone: a completed task list (it always holds the launcher's task) has no task of the app.
 app_task_gone() {
-  local out
-  out="$(adb shell am stack list)" || return 2
-  ! output_has_local "$out" "$PKG/"
+  device_sh "am stack list" || { printf '%s\n' "$DEVICE_OUT"; return 2; }
+  if [ "$DEVICE_RC" != 0 ] || [[ "$DEVICE_OUT" != *"taskId="* ]]; then
+    printf 'unexpected task list (status %s): %s\n' "$DEVICE_RC" "${DEVICE_OUT:0:300}"
+    return 2
+  fi
+  ! output_has_local "$DEVICE_OUT" "$PKG/"
 }
 jobs_see_doze() {
   local out

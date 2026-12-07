@@ -1,0 +1,4 @@
+engine_running() { #@observer
+  printf 'adb logcat is diagnostic\n' >&2
+  adb shell pidof app.avoska >/dev/null
+}

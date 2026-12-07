@@ -10,22 +10,18 @@
 # Functions are tagged on their definition line or the comment line above it:
 #   #@observer     returns 0 (true), 1 (false) or 2 or more (unknown); may be negated only with `not`
 #   #@wait         the wait primitive, the only place that sleeps
-#   #@diagnostics  collects diagnostics; may read `logcat -d` and run the live logcat stream
-#   #@after        an after-the-fact claim for `refute`; may read `logcat -d`, never a wait
-# A function carries at most one of these tags, and tags count only in comments.
-# Commands are found at command positions: after assignment prefixes, `!`, `command` and
-# `timeout`, as the operand of `not`, as the predicate of a wait or `refute`, and inside command
-# substitutions. Other text in quotes is neither a call nor a log read.
+#   #@diagnostics  collects diagnostics; may read logs and run the live logcat stream
+#   #@after        an after-the-fact claim for `refute`; may read logs, never a wait
+# A function carries at most one of these tags; tags count only in comments.
 #
 # Rules:
 #   sleep           sleep only inside the wait primitive
-#   logcat-d        read `logcat -d` only inside diagnostics or an after-the-fact claim
-#   live-logcat     run a live logcat (`adb logcat`, `adb -s SERIAL logcat`, `adb shell logcat`) or
-#                   read the stream file (LOGCAT, logcat-stream.txt) only inside diagnostics:
-#                   logd's live readers can skip entries, so no check reads them
+#   log-text        `logcat`, `LOGCAT` and `crash-coverage` appear only in comments and inside
+#                   #@diagnostics and #@after functions. At run time those functions start with
+#                   `log_source`, and wait_until (dev/device-wait.sh) fails the run when a poll
+#                   reached one, however it was called
+#   log-source      every #@diagnostics and #@after function starts with `log_source`
 #   after-wait      never wait on an after-the-fact claim, also when the predicate is quoted
-#   log-wait        an observer, and every function it calls, reads no log and calls no
-#                   after-the-fact claim or diagnostics
 #   tag-conflict    a function has at most one of the tags above
 #   pipe-early-exit read adb or curl output whole before grep -q, grep -m or head
 #   observer-call   call an observer only as the predicate of wait_for or wait_until, or inside
@@ -46,8 +42,9 @@ mode = sys.argv[1]
 SCRIPT = "dev/e2e-emulator.sh"
 BASELINE = "dev/lint-e2e-baseline.txt"
 FIXTURES = "dev/testdata/lint-e2e"
-RULES = ("sleep", "logcat-d", "live-logcat", "after-wait", "log-wait", "tag-conflict", "pipe-early-exit",
-         "observer-call", "observer-not", "untagged-wait")
+RULES = ("sleep", "log-text", "log-source", "after-wait", "tag-conflict", "pipe-early-exit", "observer-call",
+         "observer-not", "untagged-wait")
+LOG_TEXT = re.compile(r"logcat|LOGCAT|crash-coverage")
 TAGS = ("observer", "wait", "diagnostics", "after")
 WAITS = ("wait_for", "wait_until")
 
@@ -69,10 +66,12 @@ def strip_comment(line):
 
 
 def parse(path):
-    """Logical code lines (first line number, text, enclosing functions) and function tags."""
+    """Logical code lines (first line number, text, enclosing functions), heredoc body lines (line
+    number, text, enclosing functions) and function tags."""
     raw = open(path, encoding="utf-8").read().split("\n")
     tags = collections.defaultdict(set)
     lines = []
+    bodies = []
     stack = []  # (name, indent)
     heredoc = None
     pending = None
@@ -80,6 +79,8 @@ def parse(path):
         if heredoc:
             if text.strip() == heredoc:
                 heredoc = None
+            else:
+                bodies.append((no, text, [n for n, _ in stack]))
             continue
         m = re.match(r"^(\s*)([A-Za-z_]\w*)\(\)\s*\{", text)
         if m:
@@ -113,201 +114,36 @@ def parse(path):
         pending = None
     if pending:
         lines.append(pending)
-    return lines, tags
+    return lines, bodies, tags
 
 
-# Words that run the next word as the command.
-PREFIXES = ("!", "time", "command", "exec", "builtin", "then", "else", "do", "if", "while", "until", "elif")
+# refute <message> <observer...> is a one-shot negative claim at a barrier: counted as a call.
+REFUTE = r"\brefute\s+(?:\"(?:[^\"\\]|\\.)*\"|'[^']*'|\S+)\s+"
+CMD_START = r"(?:^|[;&|({!]|\$\(|\bthen\b|\belse\b|\bdo\b|\bif\b|\bwhile\b|\buntil\b|\btime\b)\s*"
 
 
-def matching(code, i, open_, close):
-    """Index of the bracket closing code[i] (an opening bracket), skipping quotes; len(code) if none."""
-    depth, quote, j = 0, None, i
-    while j < len(code):
-        c = code[j]
-        if quote:
-            if c == "\\" and quote == '"':
-                j += 1
-            elif c == quote:
-                quote = None
-        elif c in "'\"":
-            quote = c
-        elif c == "\\":
-            j += 1
-        elif c == open_:
-            depth += 1
-        elif c == close:
-            depth -= 1
-            if depth == 0:
-                return j
-        j += 1
-    return len(code)
-
-
-def commands(code):
-    """The simple commands on a line, each a list of words with quotes removed. Command
-    substitutions, also inside double quotes, are commands of their own; text inside quotes is
-    never a command."""
-    out, words, cur, has = [], [], [], False
-
-    def end_word():
-        nonlocal cur, has
-        if has:
-            words.append("".join(cur))
-        cur, has = [], False
-
-    def end_command():
-        nonlocal words
-        end_word()
-        if words:
-            out.append(words)
-        words = []
-
-    def substitution(i):
-        """At code[i] == '$': handles $( ), $(( )) and ${ }; returns the index after it."""
-        if code.startswith("$((", i):
-            j = matching(code, i + 1, "(", ")")
-            cur.append(code[i:j + 1])
-            return j + 1
-        if code.startswith("$(", i):
-            j = matching(code, i + 1, "(", ")")
-            out.extend(commands(code[i + 2:j]))
-            cur.append("$(...)")
-            return j + 1
-        if code.startswith("${", i):
-            j = matching(code, i + 1, "{", "}")
-            cur.append(code[i:j + 1])
-            return j + 1
-        cur.append("$")
-        return i + 1
-
-    i = 0
-    while i < len(code):
-        c = code[i]
-        if c in " \t":
-            end_word()
-        elif c == "'":
-            j = code.find("'", i + 1)
-            j = len(code) if j < 0 else j
-            cur.append(code[i + 1:j])
-            has = True
-            i = j
-        elif c == '"':
-            has = True
-            i += 1
-            while i < len(code) and code[i] != '"':
-                if code[i] == "\\":
-                    cur.append(code[i:i + 2])
-                    i += 2
-                elif code[i] == "$":
-                    i = substitution(i)
-                elif code[i] == "`":
-                    j = code.find("`", i + 1)
-                    j = len(code) if j < 0 else j
-                    out.extend(commands(code[i + 1:j]))
-                    i = j + 1
-                else:
-                    cur.append(code[i])
-                    i += 1
-        elif c == "$":
-            has = True
-            i = substitution(i)
-            continue
-        elif c == "`":
-            j = code.find("`", i + 1)
-            j = len(code) if j < 0 else j
-            out.extend(commands(code[i + 1:j]))
-            has = True
-            i = j
-        elif c == "\\":
-            cur.append(code[i + 1:i + 2])
-            has = True
-            i += 1
-        elif c == "&" and cur and cur[-1] in "<>":
-            cur.append(c)
-        elif c in ";&|()" or (c in "{}" and not has and (i + 1 == len(code) or code[i + 1] in " \t;")):
-            end_command()
-        elif c in "<>" and code.startswith("<<<", i):
-            end_word()
-            i += 3
-            continue
-        else:
-            cur.append(c)
-            has = True
-        i += 1
-    end_command()
-    return out
-
-
-def command_words(words):
-    """The words from the command name on: assignment prefixes, redirections, `!`, `time`,
-    `command` and `timeout` with its options are skipped."""
-    i = 0
-    while i < len(words):
-        w = words[i]
-        if re.match(r"^[A-Za-z_]\w*(\[[^]]*\])?\+?=", w) or w in PREFIXES:
-            i += 1
-        elif re.match(r"^\d*[<>]", w):
-            i += 1 if re.search(r"[<>&]$", w) is None else 2
-        elif w == "timeout":
-            i += 1
-            while i < len(words) and words[i].startswith("-"):
-                i += 2 if words[i] in ("-k", "-s") else 1
-            i += 1
-        else:
-            return words[i:]
-    return []
-
-
-def predicate_of(cmd):
-    """The function a wait or refute asks, looking through `not`."""
-    at = {"wait_for": 3, "wait_until": 3, "refute": 2}.get(cmd[0])
-    if at is None or len(cmd) <= at:
+def predicate(rest):
+    """The function a wait or refute asks, looking through `not` and quotes."""
+    words = re.match(r"""["']?([A-Za-z_]\w*)["']?(?:\s+["']?([A-Za-z_]\w*)["']?)?""", rest)
+    if not words:
         return None
-    if cmd[at] == "not":
-        return cmd[at + 1] if len(cmd) > at + 1 else ""
-    return cmd[at]
-
-
-def called(cmd):
-    """Functions a command runs: its name, the operand of `not`, a wait's or refute's predicate."""
-    names = [cmd[0]]
-    if cmd[0] == "not" and len(cmd) > 1:
-        names.append(cmd[1])
-    pred = predicate_of(cmd)
-    if pred:
-        names.append(pred)
-    return names
-
-
-def log_read(cmd):
-    """'dump', 'live' or None: what the command reads of the log."""
-    if cmd[0] == "adb":
-        args = " ".join(cmd[1:])
-        m = re.search(r"\blogcat\b(.*)", args)
-        if m:
-            if re.search(r"(?:^|\s)-[A-Za-z]*d\b", m.group(1)):
-                return "dump"
-            if not re.search(r"(?:^|\s)-[A-Za-z]*c\b", m.group(1)):
-                return "live"
-    if cmd[0] not in ("echo", "printf", "log") and any(
-            re.search(r"\$\{?LOGCAT\b(?!_)|logcat-stream\.txt", w) for w in cmd[1:]):
-        return "live"
-    return None
+    return words.group(2) or "" if words.group(1) == "not" else words.group(1)
 
 
 def check(path):
-    lines, tags = parse(path)
+    lines, bodies, tags = parse(path)
     observers = {n for n, t in tags.items() if "observer" in t}
     afters = {n for n, t in tags.items() if "after" in t}
-    diagnostics = {n for n, t in tags.items() if "diagnostics" in t}
+    log_functions = {n for n, t in tags.items() if t & {"diagnostics", "after"}}
     found = []
     for name in sorted(tags):
         both = [t for t in TAGS if t in tags[name]]
         if len(both) > 1:
             found.append(("tag-conflict", 0, f"{name} is tagged " + " and ".join("#@" + t for t in both)))
-    calls = collections.defaultdict(set)
-    reads = collections.defaultdict(set)
+    for no, text, funcs in bodies:
+        if LOG_TEXT.search(text) and not any(f in log_functions for f in funcs):
+            found.append(("log-text", no, text.strip()))
+    first = {}
     for no, code, funcs in lines:
         def tagged(tag):
             return any(tag in tags.get(f, ()) for f in funcs)
@@ -317,38 +153,14 @@ def check(path):
 
         if not code.strip():
             continue
-        defining = re.match(r"^\s*([A-Za-z_]\w*)\(\)", code)
+        defining = re.match(r"^\s*([A-Za-z_]\w*)\(\)\s*\{?", code)
         body = code[defining.end():] if defining else code
-        in_observer = any(f in observers for f in funcs)
-        for words in commands(body):
-            negated = "!" in words[:1]
-            cmd = command_words(words)
-            if not cmd:
-                continue
-            if funcs:
-                calls[funcs[-1]].update(called(cmd))
-            read = log_read(cmd)
-            if read and funcs:
-                reads[funcs[-1]].add(read)
-            if cmd[0] == "sleep" and not tagged("wait"):
-                add("sleep")
-            if read == "dump" and not (tagged("diagnostics") or tagged("after")):
-                add("logcat-d")
-            if read == "live" and not tagged("diagnostics"):
-                add("live-logcat")
-            if negated and cmd[0] in observers:
-                add("observer-not")
-            pred = predicate_of(cmd)
-            if not (in_observer or tagged("wait")):
-                if cmd[0] in observers or (cmd[0] == "refute" and pred in observers):
-                    add("observer-call")
-            if pred is None or tagged("wait"):
-                continue
-            waits = cmd[0] != "refute"
-            if waits and pred in afters:
-                add("after-wait")
-            elif pred not in observers and (waits or pred not in afters):
-                add("untagged-wait")
+        if funcs and body.strip() and funcs[-1] not in first:
+            first[funcs[-1]] = (no, body.strip())
+        if re.search(CMD_START + r"sleep\b", code) and not tagged("wait"):
+            add("sleep")
+        if LOG_TEXT.search(code) and not any(f in log_functions for f in funcs):
+            add("log-text")
         segments = re.split(r"(?<!\|)\|(?!\|)", code)
         for i, seg in enumerate(segments[:-1]):
             if re.search(r"(?:^|[\s($`{])(adb|curl)\s", seg.split("&&")[-1].split(";")[-1]):
@@ -359,20 +171,35 @@ def check(path):
                 else:
                     continue
                 break
-
-    # log-wait: what an observer reaches through its calls.
-    for name in sorted(observers):
-        seen, todo = set(), [name]
-        while todo:
-            f = todo.pop()
-            if f in seen:
+        in_observer = any(f in observers for f in funcs)
+        for name in observers:
+            if re.search(r"!\s*" + re.escape(name) + r"\b", code):
+                add("observer-not")
+            if in_observer or tagged("wait"):
                 continue
-            seen.add(f)
-            todo.extend(c for c in calls[f] if c in tags or c in calls)
-        bad = sorted(f for f in seen if reads[f] or (f != name and f in afters | diagnostics))
-        if bad:
-            found.append(("log-wait", 0, f"observer {name} reaches logs or after-the-fact claims through "
-                          + ", ".join(bad)))
+            if re.search(CMD_START + re.escape(name) + r"(?=\s|$|;|\))", body) or re.search(
+                    REFUTE + r"""["']?""" + re.escape(name) + r"\b", body):
+                add("observer-call")
+
+        preds = []
+        for m in re.finditer(r"\b(?:" + "|".join(WAITS) + r")\s+\S+\s+", code):
+            rest = code[m.end():]
+            q = re.match(r"\"(?:[^\"\\]|\\.)*\"\s+|'[^']*'\s+|\S+\s+", rest)
+            preds.append((predicate(rest[q.end():] if q else ""), True))
+        for m in re.finditer(REFUTE, code):
+            preds.append((predicate(code[m.end():]), False))
+        for pred, waits in preds:
+            if pred is None or tagged("wait"):
+                continue
+            if waits and pred in afters:
+                add("after-wait")
+            elif pred not in observers and (waits or pred not in afters):
+                add("untagged-wait")
+
+    for name in sorted(log_functions):
+        no, text = first.get(name, (0, ""))
+        if not re.match(r"log_source\b", text):
+            found.append(("log-source", no, f"{name} starts with: {text}"))
     return found
 
 

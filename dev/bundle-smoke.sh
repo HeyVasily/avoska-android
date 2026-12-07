@@ -28,7 +28,11 @@ mkdir -p "$OUT/tmp"
 status=0
 fail() { printf '::error::%s\n' "$*"; status=1; }
 die() { fail "$*"; exit 1; }
+# device_sh, log_source and wait_until (dev/device-wait.sh); wait_until sets WAIT_DEADLINE.
+# shellcheck source=dev/device-wait.sh
+source "$ROOT/dev/device-wait.sh"
 save_logs() {
+  log_source
   adb logcat -d > "$OUT/logcat.txt" 2>/dev/null || true
   adb logcat -d -b crash -v epoch > "$OUT/crash.txt" 2>/dev/null || true
 }
@@ -50,37 +54,24 @@ rm -rf -- "$key"
 
 app_pid() { adb shell pidof "$PKG" | tr -d '\r' || true; }
 
-# wait_state <seconds> <what> <command...>: runs the command once a second until it succeeds. The
-# command bounds each adb call by the time left (adb_left); the last output is kept for the error.
-WAIT_DEADLINE=0
-wait_state() {
-  local seconds=$1 what=$2
-  WAIT_DEADLINE=$((SECONDS + $1))
-  shift 2
-  until "$@" >"$OUT/wait-last.txt" 2>&1; do
-    [ "$SECONDS" -lt "$WAIT_DEADLINE" ] ||
-      { printf 'timed out after %ss: %s; last observation: %s\n' "$seconds" "$what" "$(cat "$OUT/wait-last.txt")" >&2; return 1; }
-    sleep 1
-  done
-}
 # adb_left <args...>: adb, bounded by the time left in the current wait; not started once it has
 # run out.
 adb_left() {
-  local left=$((WAIT_DEADLINE - SECONDS))
+  local left=$((${WAIT_DEADLINE:-0} - SECONDS))
   [ "$left" -gt 0 ] || { printf 'adb %s: not started, the wait has run out of time\n' "$*"; return 124; }
   timeout -k 2 "$left" adb "$@"
 }
 # loopback_listeners <uid>: the LISTEN entries ("0100007F:PORT", hex) of the uid on 127.0.0.1, from
 # a complete read of /proc/net/tcp; fails, printing why, when the table cannot be read or parsed.
 loopback_listeners() {
-  local net
-  net="$(adb_left shell cat /proc/net/tcp 2>&1)" || { printf 'reading /proc/net/tcp failed: %s\n' "$net"; return 2; }
+  device_sh "cat /proc/net/tcp" || { printf '%s\n' "$DEVICE_OUT"; return 2; }
+  [ "$DEVICE_RC" = 0 ] || { printf 'reading /proc/net/tcp exited %s: %s\n' "$DEVICE_RC" "$DEVICE_OUT"; return 2; }
   awk -v uid="$1" '
     NR == 1 { if ($1 != "sl" || $2 != "local_address") exit 3; next }
     NF < 10 || $2 !~ /^[0-9A-F]+:[0-9A-F]+$/ { exit 3 }
     $4 == "0A" && $8 == uid && $2 ~ /^0100007F:/ { print $2 }
     END { if (NR == 0) exit 3 }
-  ' <<<"${net//$'\r'/}" || { printf 'unexpected /proc/net/tcp: %s\n' "${net:0:300}"; return 2; }
+  ' <<<"$DEVICE_OUT" || { printf 'unexpected /proc/net/tcp: %s\n' "${DEVICE_OUT:0:300}"; return 2; }
 }
 # rest_health <port>: Syncthing's REST API on the device's loopback port answers its health check
 # within 5 s (the device's timeout bounds the whole request; nc -w bounds only the connection).
@@ -128,9 +119,9 @@ start_app() {
   adb shell am start -W -n "$PKG/.MainActivity" >/dev/null || return 1
   pid="$(app_pid)"
   [ -n "$pid" ] || { printf 'the app did not start\n' >&2; return 1; }
-  wait_state 180 "Syncthing's REST API answers in pid $pid" syncthing_ready "$uid" || return 1
+  wait_until 180 "Syncthing's REST API answers in pid $pid" syncthing_ready "$uid" || return 1
   adb shell input keyevent KEYCODE_HOME || return 1
-  wait_state 60 "Home closes Syncthing's REST listener ($REST_LISTENER) in pid $pid" syncthing_closed "$uid" || return 1
+  wait_until 60 "Home closes Syncthing's REST listener ($REST_LISTENER) in pid $pid" syncthing_closed "$uid" || return 1
   [ "$(app_pid)" = "$pid" ] || { printf 'the app process changed from pid %s\n' "$pid" >&2; return 1; }
   log="$(adb logcat -d --pid="$pid" -v brief)" || return 1
   sed -n 's/.*Syncthing started: device \([A-Z0-9-]*\).*/\1/p' <<<"${log//$'\r'/}" | tail -n 1 | grep . ||

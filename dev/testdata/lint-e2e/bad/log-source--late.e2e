@@ -1,0 +1,4 @@
+save_logs() { #@diagnostics
+  adb logcat -d >"$OUT/logcat.txt"
+  log_source
+}

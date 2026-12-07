@@ -1,8 +1,0 @@
-capture() { #@diagnostics
-  adb logcat -d
-}
-engine_started() { #@observer
-  local out
-  out="$(timeout -k 2 5 capture)" || return 2
-  grep -F 'Syncthing started' <<<"$out" >/dev/null
-}

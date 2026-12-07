@@ -1,12 +1,12 @@
-# Literal text in strings is neither a call, a log read nor a tag.
+# Text in strings is no tag, and logs are named only in comments and log functions: logcat, LOGCAT.
 app_crashed() { #@after
+  log_source
   local out
   out="$(adb logcat -d -b crash)" || return 2
   grep -qF app.avoska <<<"$out"
 }
 engine_running() { #@observer
-  printf 'adb logcat is diagnostic; app_crashed is a claim\n' >&2
-  echo "not app_crashed, sleep 5, \$LOGCAT" >&2
+  printf 'app_crashed is a claim, #@after is a tag\n' >&2
   adb shell pidof app.avoska >/dev/null
 }
 tag_text() { echo '#@after'; } #@observer

@@ -27,7 +27,6 @@ TRANSFER_JOB_ID=71
 TRANSFER_NOTIFICATION_ID=710
 TRANSFER_SCREENSHOTS="$ROOT/.build/screenshots"
 WAITS="$OUT/waits.jsonl"
-LOGCAT="$OUT/logcat-stream.txt"
 
 # Files on the peer: name and size in bytes. Sizes are decimal so the app shows round values.
 PEER_FILES=(
@@ -59,57 +58,14 @@ die() {
 # #@observer for dev/lint-e2e.sh and run as the predicate of wait_for or wait_until, or inside
 # another observer. Unknown is retried like false and is never negated: use `not`.
 
-# not <observer...>: the observer's answer negated; unknown stays unknown.
-not() { #@observer
-  local rc=0
-  "$@" || rc=$?
-  case $rc in
-    0) return 1 ;;
-    1) return 0 ;;
-    *) return "$rc" ;;
-  esac
-}
+# device_sh, not, log_source and wait_until come from dev/device-wait.sh.
+# shellcheck source=dev/device-wait.sh
+source "$ROOT/dev/device-wait.sh"
 
 # Timeouts are wall-clock seconds times E2E_TIMEOUT_SCALE.
 SCALE_US="$(python3 -I -c 'import sys; s = float(sys.argv[1]); assert s > 0; print(round(s * 1e6))' "${E2E_TIMEOUT_SCALE:-1}")" ||
   { printf 'E2E_TIMEOUT_SCALE must be a positive number\n' >&2; exit 1; }
-now_us() { local t=$EPOCHREALTIME; printf '%s' "${t//[!0-9]/}"; }
-json_string() {
-  local s=${1//\\/\\\\}
-  s=${s//\"/\\\"}
-  printf '"%s"' "${s//$'\t'/ }"
-}
-
-# wait_until <seconds> <description> <observer...>: asks the observer once a second until it
-# holds or the scaled timeout has passed, and returns 1 on timeout. It runs the observer in this
-# shell, so variables the observer sets stay set. Every wait appends its elapsed time to
-# waits.jsonl; WAIT_LAST holds the last observation for messages.
-WAIT_LAST=
-wait_until() { #@wait
-  local limit=$1 what=$2 start deadline now rc polls=0 unknown=0 result=timeout
-  shift 2
-  start=$(now_us)
-  deadline=$((start + limit * SCALE_US))
-  while :; do
-    polls=$((polls + 1))
-    rc=0
-    "$@" >"$OUT/wait-last.txt" 2>&1 || rc=$?
-    now=$(now_us)
-    if [ "$rc" = 0 ]; then
-      result=ok
-      break
-    fi
-    [ "$rc" = 1 ] || unknown=$((unknown + 1))
-    ((now < deadline)) || break
-    sleep 1
-  done
-  if [ "$rc" = 0 ]; then WAIT_LAST=true; elif [ "$rc" = 1 ]; then WAIT_LAST=false; else WAIT_LAST="unknown (status $rc)"; fi
-  if [ -s "$OUT/wait-last.txt" ]; then WAIT_LAST+=": $(tail -c 300 "$OUT/wait-last.txt" | tr '\n' ' ')"; fi
-  printf '{"what":%s,"limit_s":%s,"scaled_limit_s":%d.%03d,"elapsed_s":%d.%03d,"polls":%d,"unknown":%d,"result":"%s"}\n' \
-    "$(json_string "$what")" "$limit" $((limit * SCALE_US / 1000000)) $((limit * SCALE_US / 1000 % 1000)) \
-    $(((now - start) / 1000000)) $(((now - start) / 1000 % 1000)) "$polls" "$unknown" "$result" >>"$WAITS"
-  [ "$result" = ok ]
-}
+WAIT_SCALE_US=$SCALE_US
 
 # wait_for <seconds> <description> <observer...>: wait_until, and the run fails on timeout.
 wait_for() { #@wait
@@ -398,8 +354,9 @@ probe_cursor() {
 # device phase into LOGCAT, as a diagnostic record only: logd's live readers can skip entries
 # that its buffer keeps, so no check reads the stream. Checks wait on state (the state probe,
 # dumpsys, files); a claim about the log reads the buffer whole after the fact (`logcat -d`).
-LOGCAT_PID=
-start_logcat_stream() { #@diagnostics
+start_log_record() { #@diagnostics
+  log_source
+  LOGCAT="$OUT/logcat-stream.txt"
   adb logcat -c
   # The stream runs for the whole phase, so it bypasses the adb wrapper's timeout.
   command adb logcat -b main,system,crash -D -v epoch >"$LOGCAT" 2>"$OUT/logcat-stream-error.txt" &
@@ -409,7 +366,8 @@ start_logcat_stream() { #@diagnostics
 # crash_interval_start: writes a unique marker into the crash buffer itself; app_crashed covers the
 # crash buffer from that marker on (dev/crash-coverage.py).
 CRASH_MARKER=
-crash_interval_start() {
+crash_interval_start() { #@diagnostics
+  log_source
   CRASH_MARKER="crash-interval-$(date +%s)-$$-$RANDOM"
   python3 -I "$ROOT/dev/crash-coverage.py" mark "$CRASH_MARKER" || die "could not mark the crash buffer"
 }
@@ -417,6 +375,7 @@ crash_interval_start() {
 # marker. Unknown (so `refute` fails) when the marker is gone: the buffer was cleared or rotated,
 # and a crash could be lost. An after-the-fact claim, never a wait.
 app_crashed() { #@after
+  log_source
   local out rc=0
   out="$(adb logcat -d -b crash -v epoch)" || return 2
   printf '%s\n' "${out//$'\r'/}" >"$OUT/crash.txt"
@@ -483,14 +442,20 @@ library_has() { #@observer
   [ -n "$path" ]
 }
 
-# matches_peer_file <path in the folder>: the app's copy has the peer file's SHA-256.
+# matches_peer_file <path in the folder>: the app's copy has the peer file's SHA-256. The device
+# computes the digest, so no file streams over adb; a cut read or a malformed digest is unknown.
 matches_peer_file() { #@observer
-  local name=$1 path hash expected
+  local name=$1 path digest expected
   path="$(library_file "${name##*/}")" || return
   [ -n "$path" ] || return 1
-  hash="$(adb shell -T "run-as $PKG cat '$path'" | sha256sum)" || return 2
+  device_sh "run-as $PKG sha256sum '$path'" || { printf '%s\n' "$DEVICE_OUT"; return 2; }
+  digest=${DEVICE_OUT%% *}
+  if [ "$DEVICE_RC" != 0 ] || [[ ! "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+    printf 'sha256sum on the device (status %s): %s\n' "$DEVICE_RC" "${DEVICE_OUT:0:300}"
+    return 2
+  fi
   expected="$(sha256sum "$PEER_DIR/$name")" || return 2
-  [ "${hash%% *}" = "${expected%% *}" ]
+  [ "$digest" = "${expected%% *}" ]
 }
 
 has_part() { #@observer
@@ -919,10 +884,14 @@ RAW="$OUT/frame.raw"
 
 # The dumps are read whole before grep: under pipefail, grep -m1 or -q closing the pipe early
 # fails the pipeline with SIGPIPE on dumpsys, whatever matched.
+# top_activity: the resumed activity, from a complete dump; false when that dump shows none.
 top_activity() { #@observer
-  local dump
-  dump="$(adb shell dumpsys activity activities | tr -d '\r')" || return 2
-  grep -m1 -E 'topResumedActivity|mResumedActivity' <<<"$dump" || return 2
+  device_sh "dumpsys activity activities" || { printf '%s\n' "$DEVICE_OUT"; return 2; }
+  if [ "$DEVICE_RC" != 0 ] || [[ "$DEVICE_OUT" != "ACTIVITY MANAGER ACTIVITIES"* ]]; then
+    printf 'unexpected activity dump (status %s): %s\n' "$DEVICE_RC" "${DEVICE_OUT:0:300}"
+    return 2
+  fi
+  grep -m1 -E 'topResumedActivity|mResumedActivity' <<<"$DEVICE_OUT" || return 1
 }
 # focused_window: FOCUS is the focused window. It runs in this shell, not in $(...), so its die
 # ends the run. A system "isn't responding" dialog in focus is answered with Wait (in ui_dump) and
@@ -1013,6 +982,7 @@ vlc_first_run_screen() { #@observer
 }
 
 save_ui() { #@diagnostics
+  log_source
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 && adb exec-out cat /sdcard/ui.xml >"$OUT/$1" || true
 }
 
@@ -1262,7 +1232,7 @@ device_main() {
   adb shell "${demo[@]}" enter >/dev/null
   adb shell "${demo[@]}" clock -e hhmm 1200 >/dev/null
   adb shell "${demo[@]}" notifications -e visible false >/dev/null
-  start_logcat_stream
+  start_log_record
   crash_interval_start
 
   # 1. Syncthing starts inside the installed app.
@@ -1407,7 +1377,7 @@ PY
   check "offline mode survives a process restart: Syncthing not started, Files says Offline mode"
 
   refute "the app crashed (see .build/e2e/crash.txt)" app_crashed
-  check "no crash in logcat"
+  check "no crash in the crash buffer"
   vlc_stage
   refute "the app crashed during the VLC stage (see .build/e2e/crash.txt)" app_crashed
   adb shell "${demo[@]}" exit >/dev/null
@@ -1430,6 +1400,7 @@ refute() {
 
 if [ "${1:-}" = --device ]; then
   save_diagnostic() { #@diagnostics
+    log_source
     local name=$1 tmp
     shift
     if tmp="$(mktemp "$OUT/.diagnostic.XXXXXX")"; then
@@ -1443,15 +1414,16 @@ if [ "${1:-}" = --device ]; then
 
   # Collect diagnostics before the broker or the emulator action tears the device down.
   save_device_diagnostics() { #@diagnostics
-    local status=$? screenshot=failure.png
-    [ "$status" != 0 ] || screenshot=final.png
+    log_source
+    local screenshot=failure.png
+    [ "$1" != 0 ] || screenshot=final.png
     save_diagnostic "$screenshot" adb exec-out screencap -p
     save_diagnostic logcat.txt adb logcat -d
-    [ -z "$LOGCAT_PID" ] || kill "$LOGCAT_PID" 2>/dev/null || true
+    [ -z "${LOGCAT_PID:-}" ] || kill "$LOGCAT_PID" 2>/dev/null || true
     save_diagnostic activities.txt adb shell dumpsys activity activities
     save_diagnostic windows.txt adb shell dumpsys window
   }
-  trap save_device_diagnostics EXIT
+  trap 'save_device_diagnostics $?' EXIT
   device_main
   exit
 fi
