@@ -20,15 +20,22 @@ SERIES_FILES = ("Series/Episode 01.mkv", "Series/Episode 02.mkv")
 STOP_REASON_TIMEOUT = 3
 
 
-def background_transfer_finished(snapshot, before):
+def background_transfer_finished(snapshot, before, file_verified):
     # Probe counters start over when JobScheduler restarts the job in a new process.
+    restarted = snapshot["boot"] != before["boot"]
+
     def advanced(group, counter):
-        baseline = before[group][counter] if snapshot["boot"] == before["boot"] else 0
+        baseline = 0 if restarted else before[group][counter]
         return snapshot[group][counter] > baseline
 
+    result = snapshot["job"]["result"]
+    published_here = (result == "Finished(files=1)" and advanced("downloads", "published")
+                      and snapshot["downloads"]["last"] == "Big video.mkv")
+    # The file was absent before scheduling. Its verified bytes survive loss of the original probe.
+    published_before_restart = (restarted and result == "Finished(files=0)"
+                                and snapshot["downloads"]["published"] == 0)
     return (advanced("engine", "stops") and not snapshot["engine"]["running"]
-            and advanced("job", "ends") and snapshot["job"]["result"] == "Finished(files=1)"
-            and advanced("downloads", "published") and snapshot["downloads"]["last"] == "Big video.mkv"
+            and advanced("job", "ends") and file_verified and (published_here or published_before_restart)
             and not snapshot["session"]["visible"] and snapshot["session"]["holds"] == 0)
 
 
@@ -308,6 +315,7 @@ class Scenario:
                     and d["downloads"]["last"] == "Notes.pdf")
         self.check("Sync publishes the selected file byte-for-byte, and only that file")
 
+        self.wait(20, "Big video.mkv is absent before background Sync", negate(self.device.library_has), "Big video.mkv")
         before = self.cursor()
         self.hold_transfer()
         self.select_and_sync("Big video.mkv")
@@ -323,7 +331,7 @@ class Scenario:
         self.open_peer_gate()
         self.wait(130, "background download publishes Big video.mkv", self.matches_peer_file, "Big video.mkv")
         self.wait_probe(30, "the background job publishes Big video.mkv and its session stops",
-                        lambda d: background_transfer_finished(d, before))
+                        lambda d: background_transfer_finished(d, before, file_verified=True))
         self.check("UIDT remains active at Home and publishes the file byte-for-byte")
         self.wait_disconnected()
         ui.open_app()

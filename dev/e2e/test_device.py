@@ -310,14 +310,14 @@ class FakeDeviceTest(unittest.TestCase):
             "downloads": {"published": 1, "last": "Big video.mkv"},
             "session": {"visible": False, "holds": 0},
         }
-        self.assertTrue(background_transfer_finished(finished, before))
+        self.assertTrue(background_transfer_finished(finished, before, file_verified=True))
         same_process = {**finished, "boot": "first"}
-        self.assertFalse(background_transfer_finished(same_process, before))
+        self.assertFalse(background_transfer_finished(same_process, before, file_verified=True))
         self.assertTrue(background_transfer_finished({
             **same_process,
             "job": {**finished["job"], "ends": 2},
             "downloads": {**finished["downloads"], "published": 2},
-        }, before))
+        }, before, file_verified=True))
         for group, field, value in (
             ("job", "ends", 0), ("job", "result", "Finished(files=0)"),
             ("downloads", "published", 0), ("downloads", "last", "Notes.pdf"),
@@ -326,7 +326,25 @@ class FakeDeviceTest(unittest.TestCase):
         ):
             with self.subTest(group=group, field=field):
                 snapshot = {**finished, group: {**finished[group], field: value}}
-                self.assertFalse(background_transfer_finished(snapshot, before))
+                self.assertFalse(background_transfer_finished(snapshot, before, file_verified=True))
+
+    def test_background_completion_retains_verified_publication_when_the_replacement_has_no_work(self):
+        before = {"boot": "first", "engine": {"stops": 0}, "job": {"ends": 1}, "downloads": {"published": 1}}
+        finished = {
+            "boot": "restarted",
+            "engine": {"stops": 1, "running": False},
+            "job": {"ends": 1, "result": "Finished(files=0)"},
+            "downloads": {"published": 0, "last": None},
+            "session": {"visible": False, "holds": 0},
+        }
+        self.assertTrue(background_transfer_finished(finished, before, file_verified=True))
+        self.assertFalse(background_transfer_finished(finished, before, file_verified=False))
+        for group, field, value in (
+            ("job", "ends", 0), ("engine", "stops", 0), ("downloads", "published", 1),
+        ):
+            with self.subTest(group=group, field=field):
+                snapshot = {**finished, group: {**finished[group], field: value}}
+                self.assertFalse(background_transfer_finished(snapshot, before, file_verified=True))
 
     def test_vlc_first_open_requires_absence_and_a_new_avi_publication(self):
         scenario = self.scenario()
