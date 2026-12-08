@@ -49,7 +49,8 @@ The emulator end-to-end test is race-free by construction: it waits on exact app
 - [x] Port the device part of the script to Python (standard library only), with unit tests against a fake adb. Bash stays as the launcher.
 - [x] Scope:
   - keep only physical contracts in the end-to-end test;
-  - drop checks that other regularly run tests cover (size strings, Discovery and relays Off, rename details);
+  - move rendered sizes and rename details to dedicated coverage;
+  - keep the Discovery and relays restart and Offline mode reconnection in a regular peer scenario;
   - run VLC, the newest from F-Droid, as its own job.
 - [x] Schedule: run the full end-to-end job twice a day when master has changed since the last scheduled run.
 - [x] Stress lanes (slow emulator, random harness delay, scaled timeouts), and the flake policy in `docs/ci.md` and `docs/verification.md`.
@@ -84,30 +85,39 @@ The emulator end-to-end test is race-free by construction: it waits on exact app
 5. **Stress.** Exercise a slow emulator and seeded delays at harness action
    boundaries with scaled wait budgets. Preserve lane and seed in the results
    and diagnose failures from the first run's evidence. Prove the final head
-   with ten end-to-end jobs, including the stress conditions.
+   with ten numbered end-to-end jobs, including the stress conditions,
+   plus native 16 KB coverage.
 
 ## Done
 
-- Master includes wall-clock waits, tri-state observers, device read-back,
-  boot diagnostics, a repeat input, and twice-daily runs on changed master.
-- Master includes the debug-only engine state probe and release exclusion
-  check. End-to-end waits observe app counters and completed device reads.
-- PR #69 moved log assertions to completed reads of marked crash-buffer
-  intervals and emptied the end-to-end lint baseline. Live logcat is a
-  diagnostic stream.
-- Staged parts, file inventories, and the phone REST command use the shared
-  completion trailer. Host tests exercise incomplete reads and HTTP framing.
-- In-flight fixtures have a byte allowance on the peer relay. The peer pauses
-  the phone before each action. The relay closes the phone-side stream on
-  pause so the phone observes the disconnect while the allowance is held.
-- Python runs the device scenario with completed reads, shared monotonic
-  waits and guarded diagnostic logs. The launcher retains host preparation.
-- Emulator CI has Syncthing and VLC playback jobs. Formatting, network
-  settings and rename details have coverage in their dedicated checks.
-- Manual ten-job runs exercise a one-core emulator, seeded action delays
-  and a tighter wait budget. The lane, scale and seed are recorded.
+- The Bash launcher builds and prepares the peer. The Python device runner
+  uses completed adb reads, probe state and monotonic waits. Peer gates
+  hold staged bytes and confirm disconnection before in-flight actions.
+  Live logcat remains available for diagnostics. The lint baseline is empty.
+- The regular peer scenario verifies job results, progress through Home,
+  durable partial reuse, network pause, offline deselection, Discovery and
+  relays restart, and reconnect after leaving Offline mode. Dedicated
+  tests cover rendered sizes and rename details. Standalone VLC playback
+  verifies opening and seeking with the latest x86_64 build from F-Droid.
+- A transfer reads the local index before waiting for a peer. An exhausted
+  complete plan can finish offline; work or an unreadable index keeps
+  waiting. A single coroutine select preserves wakes at poll deadlines.
+  A closed update preserves its finished result while an independent user
+  job waits for cleanup.
+- The bridge serves liveness without locking during tree reads. Timed-out
+  encrypted folder accepts reconcile trust from stored configuration
+  before unpausing. The background scenario verifies file absence and
+  SHA-256 across a process restart, and still requires a job end and
+  engine stop when the replacement reports zero files.
+- CI uses API 36 AOSP for the numbered lanes and standalone VLC. A native
+  16 KB job runs with every plan. The workflow retains per-attempt memory,
+  boot and ADB diagnostics. Manual repeats include one core, seeded pacing
+  and scaled timeouts.
+- The [reviewed repeat=10 run](https://github.com/HeyVasily/avoska-android/actions/runs/48007597482)
+  passed all 14 jobs with 2,283 waits and zero timeouts. The
+  [branch's Emulator runs](https://github.com/HeyVasily/avoska-android/actions/workflows/emulator.yml?query=branch%3Ae2e-race-free)
+  record the checks on the merged candidate.
 
 ## Next
 
-Verify the gate, Python runner and scope commits in Emulator CI, then run
-the ten-job acceptance check on the final head.
+Wait for acceptance.
