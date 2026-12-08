@@ -354,7 +354,7 @@ internal class Transfers(
                         request = request,
                         status = initialStatus(request, id, shown?.totalBytes ?: 0L),
                     )
-                } else {
+                } else if (!active.closed) {
                     if (active.instruction == null) active.instruction = TransferResult.Stopped
                     active.wake.trySend(Unit)
                 }

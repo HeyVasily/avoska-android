@@ -798,18 +798,23 @@ class TransfersTest {
         runCurrent()
 
         val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO))
-        val id = try {
+        val userJob = try {
             assertEquals(listOf(UPDATE), f.backend.finished)
             assertEquals(1, f.backend.holds)
             assertFalse(update.isCompleted)
-            f.transfers.submit(download)
+            val id = checkNotNull(f.transfers.submit(download))
+            assertEquals(listOf(download), f.host.scheduled)
+            assertTrue(f.transfers.state.value.has(id))
+            async { f.transfers.run(download) }.also {
+                runCurrent()
+                assertFalse(it.isCompleted)
+                assertEquals(listOf(listOf(ONE)), f.backend.starts)
+            }
         } finally {
             release.complete(Unit)
         }
         assertEquals(TransferResult.Finished(1), update.await())
-        assertEquals(listOf(download), f.host.scheduled)
-        assertTrue(id != null && f.transfers.state.value.has(id))
-        assertEquals(TransferResult.Finished(1), f.transfers.run(download))
+        assertEquals(TransferResult.Finished(1), userJob.await())
         assertEquals(listOf(ONE, TWO), f.backend.fetched)
         assertEquals(0, f.backend.holds)
     }
