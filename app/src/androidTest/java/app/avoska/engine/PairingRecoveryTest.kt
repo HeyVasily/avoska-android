@@ -262,6 +262,13 @@ class PairingRecoveryTest {
             assertEquals(setOf(first, second), folder.passwordDevices)
             assertFalse(stored.devices.single { it.id == second }.untrusted)
             assertEquals(second, pending.readText())
+            val model = withContext(Dispatchers.Main) { FilesViewModel(engine, AppSettings(), FOLDER, dir = "") }
+            try {
+                withTimeout(60_000) { engine.fileList(FOLDER, "").first { it.acceptFailed } }
+                withTimeout(10_000) { model.uiState.first { it.list == FilesList.Unavailable } }
+            } finally {
+                withContext(Dispatchers.Main) { model.viewModelScope.cancel() }
+            }
         }
 
         val beforeResume = AtomicReference<ConfigSnapshot>()

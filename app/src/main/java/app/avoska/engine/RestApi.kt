@@ -88,13 +88,16 @@ class RestApi(private val session: SyncthingSession, private val client: OkHttpC
         Request.Builder().url(url).header("X-API-Key", session.apiKey).method(method, body).build()
 
     private fun call(method: String, url: HttpUrl, body: RequestBody?): JsonElement {
-        val transport = if (body != null && url.pathSegments.take(2) == listOf("rest", "config")) configClient else client
-        return read(method, url, transport.newCall(request(method, url, body)).execute())
+        val configWrite = body != null && url.pathSegments.take(2) == listOf("rest", "config")
+        val transport = if (configWrite) configClient else client
+        return read(method, url, transport.newCall(request(method, url, body)).execute(), configWrite)
     }
 
-    private fun read(method: String, url: HttpUrl, response: Response): JsonElement = response.use {
+    private fun read(method: String, url: HttpUrl, response: Response, configWrite: Boolean = false): JsonElement = response.use {
         val text = it.body.string()
-        if (!it.isSuccessful) throw RestHttpError(it.code, "$method ${url.encodedPath}: ${it.code} ${text.trim()}")
+        if (!it.isSuccessful || (configWrite && it.code != 200)) {
+            throw RestHttpError(it.code, "$method ${url.encodedPath}: ${it.code} ${text.trim()}")
+        }
         if (text.isBlank()) JsonObject(emptyMap()) else Json.parseToJsonElement(text)
     }
 

@@ -10,6 +10,8 @@ import java.io.IOException
 
 private fun pendingAcceptFile(dir: File) = File(dir, ".stfolder/avoska-pending-accept")
 
+internal fun hasPendingFolderAccept(folder: ConfigFolder): Boolean = pendingAcceptFile(File(folder.path)).exists()
+
 /** Records which peer to reconcile before sending a write that can leave the folder paused. */
 internal fun savePendingFolderAccept(dir: File, deviceId: String) {
     val pending = pendingAcceptFile(dir)
@@ -53,16 +55,33 @@ internal fun finishFolderAccept(api: RestApi, config: ConfigSnapshot, folder: Co
     val dir = File(folder.path)
     val pending = pendingAcceptFile(dir)
     val deviceId = pending.takeIf { it.exists() }?.readText()
-    if (deviceId != null) reconcileAcceptedFolderTrust(api, config, folder, deviceId)
+    if (deviceId != null) {
+        if (!folder.paused) setFolderPaused(api, folder.id, true)
+        reconcileAcceptedFolderTrust(api, config, folder, deviceId)
+    }
     prepareFolderDir(dir)
     api.post(
         "rest", "db", "ignores",
         query = mapOf("folder" to folder.id),
         body = buildJsonObject { put("ignore", JsonArray(listOf(JsonPrimitive("*")))) },
     )
-    // At this point only resuming remains. Recovery can repeat it without a trust change.
-    if (deviceId != null && !pending.delete()) throw IOException("could not clear the pending folder accept")
-    api.patch("rest", "config", "folders", folder.id, body = buildJsonObject { put("paused", false) })
+    try {
+        // A successful unpause saves the entire config, including any trust change already in memory.
+        setFolderPaused(api, folder.id, false)
+        if (deviceId != null && !pending.delete()) throw IOException("could not clear the pending folder accept")
+    } catch (e: IOException) {
+        // A failed save can still unpause the live folder. Restore its pause and retry with the marker.
+        try {
+            setFolderPaused(api, folder.id, true)
+        } catch (pauseError: IOException) {
+            e.addSuppressed(pauseError)
+        }
+        throw e
+    }
+}
+
+private fun setFolderPaused(api: RestApi, id: String, paused: Boolean) {
+    api.patch("rest", "config", "folders", id, body = buildJsonObject { put("paused", paused) })
 }
 
 internal fun reconcileAcceptedFolderTrust(api: RestApi, config: ConfigSnapshot, folder: ConfigFolder, deviceId: String) {

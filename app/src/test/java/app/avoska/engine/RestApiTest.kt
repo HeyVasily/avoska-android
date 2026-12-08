@@ -7,11 +7,26 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.util.concurrent.TimeUnit.NANOSECONDS
 import java.util.concurrent.TimeUnit.SECONDS
 
 class RestApiTest {
+    @Test
+    fun configWritesRequireHttp200() {
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(202).message("Accepted").body("".toResponseBody()).build()
+        }.build()
+        val api = RestApi(SyncthingSession("127.0.0.1:1", "fixture", "fixture"), client)
+
+        val error = assertThrows(RestHttpError::class.java) {
+            api.patch("rest", "config", "folders", "media", body = buildJsonObject {})
+        }
+        assertEquals(202, error.status)
+    }
+
     @Test
     fun eventsHaveTheirOwnDeadlineBeyondTheLocalCallTimeout() = runBlocking {
         val client = OkHttpClient.Builder().callTimeout(5, SECONDS).addInterceptor { chain ->

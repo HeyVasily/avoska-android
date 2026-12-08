@@ -222,7 +222,12 @@ data class EngineStatus(
 enum class ListSource { OFFLINE, FAILED, LIVE, STARTING }
 enum class Listing { INDEXED, UNCONFIRMED }
 
-data class FileList(val listing: Listing?, val entries: List<Entry>, val onDevice: List<Entry>)
+data class FileList(
+    val listing: Listing?,
+    val entries: List<Entry>,
+    val onDevice: List<Entry>,
+    val acceptFailed: Boolean = false,
+)
 
 internal fun listingForBrowse(receipt: Boolean, tree: List<RemoteEntry>?): Listing? = when {
     tree == null -> null

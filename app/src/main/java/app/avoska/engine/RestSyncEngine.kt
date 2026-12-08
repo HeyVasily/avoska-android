@@ -72,6 +72,7 @@ internal class RestSyncEngine(
         val config: ConfigSnapshot? = null,
         val awaited: Awaited? = null,
         val listed: Boolean? = null,
+        val failedAccepts: Set<String> = emptySet(),
         val indexedFolders: Set<String> = emptySet(),
         val folderConnections: Map<String, TimeMark> = emptyMap(),
         val connected: Set<String> = emptySet(),
@@ -211,9 +212,10 @@ internal class RestSyncEngine(
 
     override fun fileList(folderId: String, dir: String): Flow<FileList> = flow {
         cataloguePublished.first { it }
-        emitAll(combine(folders.map { it[folderId] }, selection.rules.map { it[folderId].orEmpty() }, transfers.state) { data, rules, state ->
+        val acceptFailed = live.map { folderId in it.failedAccepts }.distinctUntilChanged()
+        emitAll(combine(folders.map { it[folderId] }, selection.rules.map { it[folderId].orEmpty() }, transfers.state, acceptFailed) { data, rules, state, failed ->
             val view = data?.let { folderView(folderId, it, rules, state) }
-            FileList(data?.listing, view?.entriesAt(dir).orEmpty(), view?.onDevice().orEmpty())
+            FileList(data?.listing, view?.entriesAt(dir).orEmpty(), view?.onDevice().orEmpty(), failed)
         })
     }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
@@ -386,7 +388,7 @@ internal class RestSyncEngine(
 
     private fun acceptFolder(api: RestApi, offer: FolderOffer, password: String?) {
         var before = parseConfig(api.get("rest", "config"))
-        before.folders.firstOrNull { it.id == offer.folderId && it.paused && isManagedFolder(it) }?.let {
+        before.folders.firstOrNull { it.id == offer.folderId && needsAcceptRecovery(it) }?.let {
             finishFolderAccept(api, before, it)
             before = parseConfig(api.get("rest", "config"))
         }
@@ -618,7 +620,8 @@ internal class RestSyncEngine(
                     )
                 }
                 saveCache()
-                resumeInterruptedAccepts(rest, config)
+                val failedAccepts = resumeInterruptedAccepts(rest, config)
+                live.update { it.copy(failedAccepts = failedAccepts) }
                 val known = config.folders.associateBy { it.id }
                 val firstPass = live.value.listed != true
                 val complete = catalogueLock.withLock {
@@ -630,7 +633,7 @@ internal class RestSyncEngine(
                 }
                 if (firstPass) live.update { it.copy(listed = complete) }
                 ready.value = true
-                complete
+                complete && failedAccepts.isEmpty()
             }
             offerUpdates()
             complete
@@ -644,17 +647,21 @@ internal class RestSyncEngine(
         }
     }
 
-    /** Finishes accepts that left an app-created folder paused; the config change triggers a refresh. */
-    private fun resumeInterruptedAccepts(rest: RestApi, config: ConfigSnapshot) {
-        config.folders.filter { it.paused && isManagedFolder(it) }.forEach { f ->
+    /** Finishes interrupted accepts and reports which folders need another recovery attempt. */
+    private fun resumeInterruptedAccepts(rest: RestApi, config: ConfigSnapshot): Set<String> = buildSet {
+        config.folders.filter(::needsAcceptRecovery).forEach { f ->
             Log.i(TAG, "folder ${f.id}: finishing an interrupted accept")
             try {
                 finishFolderAccept(rest, config, f)
             } catch (e: IOException) {
+                add(f.id)
                 Log.w(TAG, "folder ${f.id}: could not finish the accept: ${e.message}")
             }
         }
     }
+
+    private fun needsAcceptRecovery(folder: ConfigFolder): Boolean =
+        isManagedFolder(folder) && (folder.paused || hasPendingFolderAccept(folder))
 
     private fun isManagedFolder(folder: ConfigFolder): Boolean =
         File(folder.path).absoluteFile.parentFile == dataRoot.absoluteFile
