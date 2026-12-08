@@ -75,38 +75,25 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
   with ignore `*`. The pairing-waiting scene and Compose tests check the device ID and deadline.
 
 ## Done
-- Accepting an encrypted share updates the offering computer's trust for new and existing folders.
-  Ignoring a failed offer clears Retry for that offer, and the Files Retry message can be dismissed.
-- Ambiguous device writes stay pending until Syncthing saves and re-reads the configuration.
-  Add keeps its navigation result through rotation and offers a session retry after a failed start.
-  Folder acceptance returns to its form on failure and opens Files only after the offering
-  computer is in the accepted folder. Files waits for catalogue recovery and retries the first
-  browse before reporting a live list source.
-- Add resolves the current device ID and trust before entering the wait screen, and recovers
-  its single persisted record after an interrupted write. Files opens after configuration and
-  uses the listing, connection and session status to choose its placeholder.
-- Wait-screen copy matches the pinned Syncthing New Device notice, with the full device ID.
-  The first review repairs cover pairing recovery, the screen-on lifecycle, Settings
-  connection status, index receipt and connection timing, and Files folder removal.
-- Files guides users with no selections or local copies and shows first-index progress for
-  empty listings. Index receipt is saved per folder. A successful empty browse with no index
-  event shows empty after 30 seconds with a connected folder peer. View-model, REST parser and
-  host tests cover these states.
-- Syncthing sets the Android device name, with the model as fallback, before sending Hello.
-  The JVM name-choice test and host pending-device test cover the advertised name and existing
-  custom names.
-- The wait screen restores the configured computer, shows its instructions and bounds screen-on
-  time. Start-stack, view-model and Compose checks cover the flow. The pairing-waiting scene uses
-  the start stack and shows the phone's name and full device ID.
+- The wait screen restores the configured computer, shows the phone's name and full device ID
+  as in Syncthing's New Device notice, and stays on for at most 10 minutes. Add preserves a
+  pending write through a restart, keeps the navigation result through rotation, and can retry
+  a failed session start. Start-stack, view-model, engine and Compose tests cover these paths.
+- Syncthing uses the Android device name, with the model as fallback, before sending Hello.
+  A JVM test covers name selection and a host test verifies the peer sees the advertised name.
+- Files opens after the offering computer is configured for the folder. It shows selection
+  guidance, first-list progress, empty folders and connection-specific messages. It waits for
+  catalogue recovery, retries incomplete first browses and preserves the index receipt per
+  configured folder. View-model, REST parser and host tests cover these states.
+- Accepting an encrypted share updates the offering computer's trust for new and existing
+  folders. Ignoring an offer invalidates Retry for the matching folder and peer on the wait
+  and Files screens, including a queued Files snackbar. The Files Retry snackbar is dismissible.
 - The first three steps passed the local checks and the Emulator workflow, including both
-  end-to-end runs. The light and dark screenshots cover the wait screen and first Files states.
-- Decided for this task: a single plain offer during first-run pairing is accepted automatically; a tap on a file asks first on a metered network; a Sync paused by the network resumes by itself; Introducer is offered with a prompt that explains it; Untrusted device sits under Advanced; folder rows show the full size; "Sync finished" stays while the app is in the background; the first screen says "Needs Syncthing on your computer".
-- `docs/design/flows.md` already specifies the scanner (flow 1), the folder list (flow 3) and removing devices and folders (flow 9). In the app, Scan fills in a demo ID, the start screen is the first folder, and removal exists only in the design.
-- Discovery and relays already collapses its addresses below Save, confirms with "Saved" and asks before discarding changes.
-- Read in the pinned Syncthing source: the own device name defaults to the hostname and travels in the Hello message; `RemoteIndexUpdated` is raised per received index batch; removing a folder drops its index; Syncthing clears `introducer` on an untrusted device and skips introduced devices that need a folder password.
-- `dev/e2e-emulator.sh` taps Accept on first run and expects a network-paused Sync to wait for Resume.
-- Also decided: Add a device lists nearby devices as Syncthing does; the Russian label of the Sync button translates "Download", the same as German "Laden"; "Sync network" keeps its name; search and a sort menu are in `docs/tasks/todo/file-search.md`.
-- Parameters: the wait screen stays on for up to 10 minutes; automatic accept waits until the offers are unchanged for 1 second; a folder whose list is still empty 30 seconds after connecting shows as empty; Cancel on a tapped download clears the file's selection; a request to connect has Ignore; the Introducer offer is a banner on Files.
+  end-to-end runs. Light and dark screenshots cover the wait screen and first Files states.
 
 ## Next
-Implement the folder list.
+- Finish Batch 1. Implement the folder list and removal together, starting with the start stack
+  and folder-root Back behaviour in flow 3. Then implement the scanner and Add a device updates.
+  Follow with automatic accept after removal is merged, then complete the Batch 1 checks.
+- Continue with the everyday use and further computers work in Batch 2, using the pull request
+  groups above. Finish with the polish and close checks in Batch 3.
