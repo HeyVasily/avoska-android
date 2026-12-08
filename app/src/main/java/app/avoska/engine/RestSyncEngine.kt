@@ -30,6 +30,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import java.io.File
 import java.io.IOException
@@ -384,15 +385,21 @@ internal class RestSyncEngine(
     }
 
     private fun acceptFolder(api: RestApi, offer: FolderOffer, password: String?) {
-        val existing = parseConfig(api.get("rest", "config")).folders.firstOrNull { it.id == offer.folderId }
+        val before = parseConfig(api.get("rest", "config"))
+        val existing = before.folders.firstOrNull { it.id == offer.folderId }
         if (existing == null) {
             val dir = File(dataRoot, folderDirName(offer.folderId))
             acceptNewFolder(api, offer, dir, password, ::passwordSaved)
             return
         }
 
+        // The target share gets its password in this write. A saved pause lets recovery
+        // finish the trust change if the response or the process is lost.
+        val pauseForTrust = !password.isNullOrEmpty() && !existing.paused &&
+            File(existing.path).absoluteFile.parentFile == dataRoot.absoluteFile &&
+            canMarkUntrusted(before.copy(folders = before.folders - existing), offer.deviceId)
         val saved = (offer.deviceId !in existing.deviceIds || password != null) &&
-            writeFolderDevice(api, offer.folderId, offer.deviceId, password)
+            writeFolderDevice(api, offer.folderId, offer.deviceId, password, pauseForTrust)
         if (!saved) {
             // A previous attempt can have changed the running config before its save failed.
             api.patch("rest", "config", "folders", offer.folderId, body = JsonObject(emptyMap()))
@@ -417,12 +424,20 @@ internal class RestSyncEngine(
      * receive from a device that holds the folder encrypted. An unchanged password writes nothing
      * and keeps the last result (C27).
      */
-    private fun writeFolderDevice(api: RestApi, folderId: String, deviceId: String, password: String?): Boolean {
+    private fun writeFolderDevice(
+        api: RestApi,
+        folderId: String,
+        deviceId: String,
+        password: String?,
+        pauseForTrust: Boolean = false,
+    ): Boolean {
         val folder = api.get("rest", "config", "folders", folderId)
         val patch = folderDevicesPatch(folder, deviceId, password)
-        if (patch["devices"] == folder.jsonObject["devices"]) return false
-        api.patch("rest", "config", "folders", folderId, body = patch)
-        if (password != null) passwordSaved(deviceId)
+        val changed = patch["devices"] != folder.jsonObject["devices"]
+        if (!changed && !pauseForTrust) return false
+        val body = if (pauseForTrust) JsonObject(patch + ("paused" to JsonPrimitive(true))) else patch
+        api.patch("rest", "config", "folders", folderId, body = body)
+        if (changed && password != null) passwordSaved(deviceId)
         return true
     }
 
