@@ -532,6 +532,309 @@ class TransfersTest {
     }
 
     @Test
+    fun deselectingTheWholeActivePlanFinishesWhileThePeerIsAway() = runTest {
+        val ref = FileRef("media", "a")
+        val f = fixture(ref)
+        f.backend.allowCompletion = false
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertEquals(listOf(listOf(ref)), f.backend.starts)
+
+        f.backend.online = false
+        f.backend.kept.clear()
+        f.transfers.wake()
+        runCurrent()
+
+        assertTrue(sync.isCompleted)
+        assertEquals(TransferResult.Finished(0), sync.await())
+        assertEquals(listOf("media"), f.backend.discarded)
+        assertEquals(listOf(SYNC), f.backend.finished)
+        assertEquals(0, f.backend.holds)
+    }
+
+    @Test
+    fun deselectingOneActiveFileStillWaitsForThePeerForRemainingWork() = runTest {
+        val first = FileRef("media", "a")
+        val second = FileRef("media", "b")
+        val f = fixture(first, second)
+        f.backend.allowCompletion = false
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+
+        f.backend.online = false
+        f.backend.kept -= first
+        f.transfers.wake()
+        runCurrent()
+        assertFalse(sync.isCompleted)
+        assertEquals(listOf("media"), f.backend.discarded)
+
+        f.backend.online = true
+        f.backend.allowCompletion = true
+        f.transfers.wake()
+        assertEquals(TransferResult.Finished(1), sync.await())
+        assertEquals(listOf(second), f.backend.fetched)
+    }
+
+    @Test
+    fun deselectingTheRemainingKnownWorkFinishesAfterTheBatchWasCancelledOffline() = runTest {
+        val first = FileRef("media", "a")
+        val second = FileRef("media", "b")
+        val f = fixture(first, second)
+        f.backend.allowCompletion = false
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+
+        f.backend.online = false
+        f.backend.kept -= first
+        f.transfers.wake()
+        runCurrent()
+        assertFalse(sync.isCompleted)
+
+        f.backend.kept -= second
+        f.transfers.wake()
+        runCurrent()
+        assertTrue(sync.isCompleted)
+        assertEquals(TransferResult.Finished(0), sync.await())
+        assertEquals(0, f.backend.holds)
+    }
+
+    @Test
+    fun offlineDeselectKeepsWorkSelectedAfterTheBatchStarted() = runTest {
+        val first = FileRef("media", "a")
+        val second = FileRef("media", "b")
+        val f = fixture(first, second)
+        f.backend.kept -= second
+        f.backend.allowCompletion = false
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertEquals(listOf(listOf(first)), f.backend.starts)
+
+        f.backend.kept += second
+        f.transfers.wake()
+        runCurrent()
+        assertEquals(listOf(listOf(first)), f.backend.starts)
+        f.backend.online = false
+        f.backend.kept -= first
+        f.transfers.wake()
+        runCurrent()
+
+        assertFalse(sync.isCompleted)
+        assertEquals(1, f.backend.holds)
+        assertTrue(f.backend.finished.isEmpty())
+        f.backend.online = true
+        f.backend.allowCompletion = true
+        f.transfers.wake()
+        assertEquals(TransferResult.Finished(1), sync.await())
+        assertEquals(listOf(second), f.backend.fetched)
+    }
+
+    @Test
+    fun offlineDeselectKeepsAReselectedFileWhoseCopyWasRemoved() = runTest {
+        val first = FileRef("media", "a")
+        val second = FileRef("media", "b")
+        val f = fixture(first, second)
+        f.backend.allowCompletion = false
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertEquals(listOf(listOf(first, second)), f.backend.starts)
+
+        f.backend.disk += first
+        f.transfers.wake()
+        runCurrent()
+        assertTrue(first in f.backend.catalogue)
+
+        f.backend.online = false
+        f.backend.kept -= first
+        f.backend.disk -= first
+        f.backend.catalogue -= first
+        f.backend.kept += first
+        f.backend.kept -= second
+        f.transfers.wake()
+        runCurrent()
+        assertFalse(sync.isCompleted)
+        assertEquals(1, f.backend.holds)
+
+        f.backend.online = true
+        f.backend.allowCompletion = true
+        f.transfers.wake()
+        assertEquals(TransferResult.Finished(2), sync.await())
+        assertEquals(listOf(first), f.backend.fetched)
+    }
+
+    @Test
+    fun offlineDeselectFinishesAfterAJoinedDownloadChangesPriorities() = runTest {
+        for (deselectAtMillis in listOf(0L, 1_000L)) {
+            val first = FileRef("media", "a")
+            val second = FileRef("media", "b")
+            val f = fixture(first, second)
+            f.backend.allowCompletion = false
+            val sync = async { f.transfers.run(SYNC) }
+            runCurrent()
+
+            f.backend.online = false
+            assertTrue(f.transfers.request(TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(second))))
+            runCurrent()
+            assertFalse(sync.isCompleted)
+            assertEquals(listOf("cancel"), f.backend.cleanup)
+
+            val plans = f.backend.plans
+            // At one second the poll is due, but advanceTimeBy leaves its callback queued.
+            advanceTimeBy(deselectAtMillis)
+            f.backend.kept.clear()
+            f.transfers.wake()
+            runCurrent()
+            assertEquals("plan reads after a deselect at ${deselectAtMillis}ms", plans + 1, f.backend.plans)
+            assertTrue(sync.isCompleted)
+            assertEquals(TransferResult.Finished(0), sync.await())
+            assertEquals(0, f.backend.holds)
+            assertEquals(listOf(SYNC), f.backend.finished)
+            assertEquals(listOf(listOf(first, second)), f.backend.starts)
+        }
+    }
+
+    @Test
+    fun anUnreadOfflineIndexWaitsUntilTimeoutOrAFreshRead() = runTest {
+        for (readAgain in listOf(false, true)) {
+            val f = fixture(ONE)
+            f.backend.allowCompletion = false
+            val sync = async { f.transfers.run(SYNC) }
+            runCurrent()
+
+            f.backend.online = false
+            f.backend.indexRead = false
+            f.backend.kept.clear()
+            f.transfers.wake()
+            runCurrent()
+            assertFalse(sync.isCompleted)
+            assertEquals(1, f.backend.holds)
+            assertTrue(f.backend.finished.isEmpty())
+
+            if (readAgain) {
+                f.backend.indexRead = true
+                f.transfers.wake()
+                runCurrent()
+                assertTrue(sync.isCompleted)
+                assertEquals(TransferResult.Finished(0), sync.await())
+            } else {
+                advanceTimeBy(299_999)
+                assertFalse(sync.isCompleted)
+                advanceTimeBy(1)
+                runCurrent()
+                assertEquals(TransferResult.Failed(SyncFailure.CONNECTION_LOST), sync.await())
+            }
+            assertEquals(0, f.backend.holds)
+        }
+    }
+
+    @Test
+    fun connectionPollingReadsThePlanAgainOnlyWhenWoken() = runTest {
+        val f = fixture(ONE)
+        f.backend.online = false
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        val reads = f.backend.plans
+        assertEquals(1, reads)
+
+        advanceTimeBy(240_000)
+        runCurrent()
+        assertFalse(sync.isCompleted)
+        assertEquals(reads, f.backend.plans)
+        f.transfers.wake()
+        runCurrent()
+        assertEquals(reads + 1, f.backend.plans)
+        f.transfers.stop()
+        assertEquals(TransferResult.Stopped, sync.await())
+    }
+
+    @Test
+    fun aSelectionDuringTheEmptyPlanReadPreventsCompletion() = runTest {
+        val f = fixture(ONE, TWO)
+        f.backend.kept -= TWO
+        f.backend.allowCompletion = false
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+
+        f.backend.online = false
+        f.backend.kept -= ONE
+        f.backend.onPlan = {
+            f.backend.onPlan = null
+            f.backend.kept += TWO
+            f.transfers.wake()
+        }
+        f.transfers.wake()
+        runCurrent()
+        assertFalse(sync.isCompleted)
+        assertTrue(f.backend.finished.isEmpty())
+
+        f.backend.online = true
+        f.backend.allowCompletion = true
+        f.transfers.wake()
+        assertEquals(TransferResult.Finished(1), sync.await())
+        assertEquals(listOf(TWO), f.backend.fetched)
+    }
+
+    @Test
+    fun aDownloadCannotJoinWhileTheClosedSyncFinishes() = runTest {
+        val f = fixture(TWO)
+        f.backend.kept.clear()
+        f.backend.onFinish = {
+            assertFalse(f.transfers.request(TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO))))
+        }
+
+        assertEquals(TransferResult.Finished(0), f.transfers.run(SYNC))
+        assertEquals(listOf(SYNC), f.backend.finished)
+        assertTrue(f.backend.kept.isEmpty())
+        assertEquals(0, f.backend.holds)
+    }
+
+    @Test
+    fun aDownloadCanBeScheduledWhileAClosedUpdateReleasesItsHold() = runTest {
+        val f = fixture(ONE, TWO)
+        f.backend.automatic += ONE
+        f.backend.kept -= TWO
+        val release = CompletableDeferred<Unit>()
+        f.backend.releaseGate = release
+        val update = async { f.transfers.run(UPDATE) }
+        runCurrent()
+
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO))
+        val userJob = try {
+            assertEquals(listOf(UPDATE), f.backend.finished)
+            assertEquals(1, f.backend.holds)
+            assertFalse(update.isCompleted)
+            val id = checkNotNull(f.transfers.submit(download))
+            assertEquals(listOf(download), f.host.scheduled)
+            assertTrue(f.transfers.state.value.has(id))
+            async { f.transfers.run(download) }.also {
+                runCurrent()
+                assertFalse(it.isCompleted)
+                assertEquals(listOf(listOf(ONE)), f.backend.starts)
+            }
+        } finally {
+            release.complete(Unit)
+        }
+        assertEquals(TransferResult.Finished(1), update.await())
+        assertEquals(TransferResult.Finished(1), userJob.await())
+        assertEquals(listOf(ONE, TWO), f.backend.fetched)
+        assertEquals(0, f.backend.holds)
+    }
+
+    @Test
+    fun restartingSyncWithNothingSelectedFinishesWithoutAConnection() = runTest {
+        val f = fixture(ONE)
+        f.backend.kept.clear()
+        f.backend.online = false
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+
+        assertTrue(sync.isCompleted)
+        assertEquals(TransferResult.Finished(0), sync.await())
+        assertEquals(listOf(SYNC), f.backend.finished)
+        assertTrue(f.backend.starts.isEmpty())
+        assertEquals(0, f.backend.holds)
+    }
+
+    @Test
     fun aFileDeselectedJustBeforeItCompletesIsNotCounted() = runTest {
         val f = fixture(ONE)
         f.backend.allowCompletion = false
@@ -651,17 +954,23 @@ class TransfersTest {
         }
 
         var plans = 0
+        var indexRead = true
+        var onPlan: (() -> Unit)? = null
+        var onFinish: (() -> Unit)? = null
 
         // Mirrors the engine: Sync and updates plan selected files, Download now plans its refs.
-        override suspend fun plan(request: TransferRequest): List<TransferFile> {
+        override suspend fun plan(request: TransferRequest): TransferPlan {
             check(++plans < MAX_PLANS) { "the transfer replans without waiting" }
-            return refs.filter { it !in catalogue }.filter {
+            val files = refs.filter { it !in catalogue }.filter {
                 when (request.kind) {
                     SyncKind.SYNC -> it in kept
                     SyncKind.UPDATE -> it in kept && it in automatic
                     SyncKind.SINGLE_DOWNLOAD -> it in request.refs
                 }
             }.map { TransferFile(it, 10) }
+            val read = TransferPlan(files, indexRead)
+            onPlan?.invoke()
+            return read
         }
 
         override suspend fun stagedBytes(folderId: String): Long = stage[folderId] ?: 0L
@@ -722,6 +1031,7 @@ class TransfersTest {
 
         override suspend fun finish(request: TransferRequest) {
             finished += request
+            onFinish?.invoke()
         }
     }
 

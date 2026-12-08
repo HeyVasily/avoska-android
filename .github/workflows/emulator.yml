@@ -241,152 +241,43 @@ jobs:
               echo "master is at $SHA; the last scheduled run was at ${last:-no commit}"
             fi
           fi
-          printf 'runs=[%s]\n' "$(seq -s , 1 "$runs")" >>"$GITHUB_OUTPUT"
+          matrix="$(jq -nc --arg count "$runs" '
+            ($count | tonumber) as $n |
+            [range(1; $n + 1) | {
+              run: ., target: "default", page_size: "4096", ram: "3072M",
+              lane: (if . % 10 == 8 then "slow"
+                     elif . % 10 == 9 then "jitter"
+                     elif . % 10 == 0 then "scaled"
+                     else "normal" end)
+            }] + (if $n > 0 then [{
+              run: "compat", target: "google_apis_ps16k", page_size: "16384", ram: "4096M", lane: "normal"
+            }] else [] end)')"
+          printf 'runs=%s\n' "$matrix" >>"$GITHUB_OUTPUT"
 
   e2e:
-    name: End-to-end Syncthing test (${{ matrix.page-size }} B pages, run ${{ matrix.run }})
+    name: End-to-end Syncthing test (${{ matrix.page_size }} B pages, run ${{ matrix.run }}, ${{ matrix.lane }})
     needs: plan
     if: needs.plan.outputs.runs != '[]'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        run: ${{ fromJSON(needs.plan.outputs.runs) }}
-        include:
-          - target: default
-            page-size: 4096
-            ram: 3072M
-          # This run value is outside the numbered axis, so it adds exactly one job.
-          - run: compat
-            target: google_apis_ps16k
-            page-size: 16384
-            ram: 4096M
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up JDK
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: '21'
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: engine/go.mod
-          cache-dependency-path: engine/go.sum
-      - name: Install the NDK
-        run: bash dev/install-ndk.sh
-      - name: Set up Gradle dependencies
-        uses: ./.github/actions/gradle-dependencies # zizmor: ignore[self-repository] actionlint lacks support for self-repository syntax
-      - name: Fetch the latest VLC from F-Droid
-        run: bash dev/fetch-vlc.sh "$RUNNER_TEMP/vlc.apk"
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      # The emulator writes -stdouterr-file only into an existing file.
-      - name: Prepare the emulator logs
-        run: |
-          mkdir -p "$RUNNER_TEMP/emulator-1" "$RUNNER_TEMP/emulator-2"
-          touch "$RUNNER_TEMP/emulator-1/emulator.log" "$RUNNER_TEMP/emulator-2/emulator.log"
-      - name: Run the end-to-end test
-        id: first
-        continue-on-error: true
-        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
-        env:
-          ANDROID_ADB_LOG_PATH: ${{ runner.temp }}/emulator-1/adb-server.log
-          E2E_CONNECTED: '1'
-          AVOSKA_ADB_TRANSPORT_IMAGE: ${{ matrix.target }}
-          EXPECT_PAGE_SIZE: ${{ matrix.page-size }}
-          E2E_VLC_APK: ${{ runner.temp }}/vlc.apk
-        with:
-          api-level: 36
-          target: ${{ matrix.target }}
-          arch: x86_64
-          ram-size: ${{ matrix.ram }}
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-1/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-1/boot-logcat.txt
-          script: |
-            touch "$RUNNER_TEMP/emulator-1/booted"
-            if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-1"; fi
-            bash dev/emulator-attempts.sh expect-page-size "$EXPECT_PAGE_SIZE"
-            adb shell wm size 1080x1920
-            adb shell wm density 360
-            bash dev/emulator-attempts.sh capture-adb-transport ".build/emulator-memory/attempt-1/adb-transport-boot.txt"
-            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-1/boot-logcat.txt" ".build/emulator-memory/attempt-1" bash dev/e2e-emulator.sh
-            if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/page-size-compat.sh check; fi
-      - name: Check that the emulator booted
-        id: boot
-        if: steps.first.outcome == 'failure'
-        run: bash dev/emulator-attempts.sh diagnose "$RUNNER_TEMP/emulator-1" .build/emulator-boot/attempt-1
-      - name: Run the end-to-end test again after a boot failure
-        id: second
-        if: steps.boot.outputs.booted == 'false'
-        continue-on-error: true
-        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
-        env:
-          ANDROID_ADB_LOG_PATH: ${{ runner.temp }}/emulator-2/adb-server.log
-          E2E_CONNECTED: '1'
-          AVOSKA_ADB_TRANSPORT_IMAGE: ${{ matrix.target }}
-          EXPECT_PAGE_SIZE: ${{ matrix.page-size }}
-          E2E_VLC_APK: ${{ runner.temp }}/vlc.apk
-        with:
-          api-level: 36
-          target: ${{ matrix.target }}
-          arch: x86_64
-          ram-size: ${{ matrix.ram }}
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-2/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-2/boot-logcat.txt
-          script: |
-            touch "$RUNNER_TEMP/emulator-2/booted"
-            if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-2"; fi
-            bash dev/emulator-attempts.sh expect-page-size "$EXPECT_PAGE_SIZE"
-            adb shell wm size 1080x1920
-            adb shell wm density 360
-            bash dev/emulator-attempts.sh capture-adb-transport ".build/emulator-memory/attempt-2/adb-transport-boot.txt"
-            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-2/boot-logcat.txt" ".build/emulator-memory/attempt-2" bash dev/e2e-emulator.sh
-            if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/page-size-compat.sh check; fi
-      - name: Check that the emulator booted on the second attempt
-        id: boot2
-        if: steps.second.outcome == 'failure'
-        run: bash dev/emulator-attempts.sh diagnose "$RUNNER_TEMP/emulator-2" .build/emulator-boot/attempt-2
-      - name: Report the result
-        env:
-          FIRST: ${{ steps.first.outcome }}
-          FIRST_BOOTED: ${{ steps.boot.outputs.booted }}
-          SECOND: ${{ steps.second.outcome }}
-          SECOND_BOOTED: ${{ steps.boot2.outputs.booted }}
-        run: bash dev/emulator-attempts.sh verdict 'The end-to-end test'
-      - name: Record failures missing from the test result
-        if: failure()
-        run: |
-          mkdir -p .build/e2e
-          if ! grep -q '^CHECK FAILED' .build/e2e/result.txt 2>/dev/null; then
-            echo 'CHECK FAILED: The end-to-end job failed. See the job log.' >> .build/e2e/result.txt
-          fi
-      - name: Summarise the waits
-        if: always()
-        run: |
-          if [ -f .build/e2e/waits-summary.txt ]; then
-            { echo '### Waits'; echo '```'; cat .build/e2e/waits-summary.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Collect emulator diagnostics
-        if: always()
-        continue-on-error: true
-        run: python3 -I dev/emulator-memory.py --collect-attempt-logs "$RUNNER_TEMP" .build/emulator-memory
-      - name: Keep the end-to-end results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: e2e-api36-pages${{ matrix.page-size }}-run${{ matrix.run }}-${{ github.run_attempt }}
-          path: |
-            .build/e2e/
-            .build/screenshots/
-            .build/emulator-memory/
-            .build/emulator-boot/
-            !.build/e2e/peer/
-            !.build/e2e/peer.test
-            !.build/e2e/*.http
-          include-hidden-files: true
-          retention-days: 7
+        include: ${{ fromJSON(needs.plan.outputs.runs) }}
+    uses: ./.github/workflows/e2e-device.yml # zizmor: ignore[self-repository] actionlint lacks support for self-repository syntax
+    with:
+      target: ${{ matrix.target }}
+      page-size: ${{ matrix.page_size }}
+      ram: ${{ matrix.ram }}
+      lane: ${{ matrix.lane }}
+      artifact: e2e-api36-pages${{ matrix.page_size }}-run${{ matrix.run }}
+
+  vlc:
+    name: VLC playback
+    needs: plan
+    if: needs.plan.outputs.runs != '[]'
+    uses: ./.github/workflows/e2e-device.yml # zizmor: ignore[self-repository] actionlint lacks support for self-repository syntax
+    with:
+      target: default
+      page-size: '4096'
+      ram: 3072M
+      playback: true
+      artifact: vlc-api36-pages4096

@@ -7,22 +7,28 @@
 # An observer returns 0 (holds), 1 (does not hold) or 2 or more (unknown). Only a completed read
 # may conclude "does not hold" or an absence: a failed, cut or empty read is unknown.
 
-# device_adb <default seconds> <args...>: bound adb by the current wait's deadline, if set.
-# A default of 0 leaves adb unbounded outside a wait.
-device_adb() {
+# Bound an operation by the current wait's deadline, with 0 meaning no default limit.
+wait_budget() {
   local limit=$1 left
-  shift
-  if [ -n "${WAIT_DEADLINE:-}" ]; then
+  if ((${WAIT_DEADLINE:-0} > 0)); then
     left=$((WAIT_DEADLINE - $(now_us)))
-    ((left > 0)) || { printf 'adb %s: the wait has run out of time\n' "$*" >&2; return 124; }
+    ((left > 0)) || return 124
     if ((limit == 0 || left < limit * 1000000)); then
       printf -v limit '%d.%06d' "$((left / 1000000))" "$((left % 1000000))"
     fi
-  elif ((limit == 0)); then
-    command adb "$@"
-    return
   fi
-  LC_ALL=C timeout --foreground -k 2 "$limit" adb "$@"
+  printf '%s' "$limit"
+}
+
+device_adb() {
+  local limit
+  limit=$(wait_budget "$1") || { printf 'adb: the wait has run out of time\n' >&2; return 124; }
+  shift
+  if [ "$limit" = 0 ]; then
+    command adb "$@"
+  else
+    LC_ALL=C timeout --foreground -k 2 "$limit" adb "$@"
+  fi
 }
 
 # device_sh <command>: DEVICE_OUT and DEVICE_RC hold the device's stdout and remote status.
@@ -164,7 +170,7 @@ wait_until() { #@wait
       die "the wait for \"$what\" read a log through $*: waits observe state, logs are read after the fact"
     fi
     now=$(now_us)
-    if [ "$rc" = 0 ]; then
+    if [ "$rc" = 0 ] && ((now < WAIT_DEADLINE)); then
       result=ok
       break
     fi

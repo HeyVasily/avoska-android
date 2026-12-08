@@ -12,6 +12,7 @@ import app.avoska.engine.EngineStatus
 import app.avoska.engine.EntryState
 import app.avoska.engine.FileRef
 import app.avoska.engine.FolderOffer
+import app.avoska.engine.ListSource
 import app.avoska.engine.OpenTarget
 import app.avoska.engine.PasswordCheck
 import app.avoska.engine.SyncEngine
@@ -371,7 +372,9 @@ class FilesViewModel(
         }
         val rows = if (ui.tab == FilesTab.ALL) listing?.entries?.map { FileRow(it, location = null) }
             else onDevice?.map { FileRow(it, location = locationOf(it, label)) }
-        val list = filesList(
+        val list = if (listing?.acceptFailed == true && ui.tab == FilesTab.ALL && status.listSource != ListSource.OFFLINE) {
+            FilesList.Unavailable
+        } else filesList(
             ui.tab, status.listSource, folder != null, listing?.listing, rows?.let { sortRows(it, ui.sort) },
             status.folderConnections[folderId]?.elapsedNow(), !status.hasSelectionOrCopies,
             source?.let { it.name ?: it.id.substringBefore('-') },

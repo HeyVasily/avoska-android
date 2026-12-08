@@ -106,8 +106,11 @@ adb install -t "$TEST_APK" >/dev/null || die "could not install $TEST_APK"
 adb logcat -c || true
 crash_interval_start
 RUNNER="$PKG.test/androidx.test.runner.AndroidJUnitRunner"
-# Classes that dev/instrumented-tests.sh runs on their own, later.
-SEPARATE=app.avoska.engine.EngineDatabaseTest,app.avoska.engine.GoCrashTest,app.avoska.transfer.BackgroundSyncTest
+# Run the first-launch tests before installing the UIDT fixture.
+UIDT_FIXTURE=app.avoska.transfer.UidtIndexFixture
+UIDT_JOB_TEST=app.avoska.transfer.SyncJobTest
+UIDT_HOME_TEST=app.avoska.transfer.SyncThenHomeTest
+SEPARATE="app.avoska.engine.EngineDatabaseTest,app.avoska.engine.GoCrashTest,app.avoska.transfer.BackgroundSyncTest,$UIDT_FIXTURE,$UIDT_JOB_TEST,$UIDT_HOME_TEST"
 start=$(date +%s)
 adb shell am instrument -w -e pageSize "$expected" -e gojniRange "$range" -e notClass "$SEPARATE" \
   "$RUNNER" | tr -d '\r' | tee "$OUT/instrument.txt"
@@ -118,6 +121,22 @@ for screenshot in open-source-software-settings-light open-source-software-setti
   adb exec-out run-as "$PKG" cat "files/$screenshot.png" > "$OUT/$screenshot.png" ||
     fail "could not collect $screenshot.png"
 done
+
+# Select indexed work with the peer disconnected before each UIDT test group.
+# SyncJobTest clears its selection in cleanup.
+seed_uidt_work() {
+  local output="$OUT/instrument-uidt-fixture-$1.txt"
+  adb shell am instrument -w -e class "$UIDT_FIXTURE" "$RUNNER" | tr -d '\r' | tee "$output"
+  grep -qxF 'OK (1 test)' "$output" || die "could not seed pending UIDT work for $1"
+}
+uidt_tests() {
+  local output="$OUT/instrument-uidt-$2.txt"
+  seed_uidt_work "$2"
+  adb shell am instrument -w -e class "$1" "$RUNNER" | tr -d '\r' | tee "$output"
+  grep -qE '^OK \([1-9][0-9]* tests?\)$' "$output" || fail "UIDT $2 tests failed (see above)"
+}
+uidt_tests "$UIDT_JOB_TEST" job
+uidt_tests "$UIDT_HOME_TEST" home
 
 # check_crashes <when> <name>: fails on an app crash in the crash log since the interval's marker,
 # or when the marker is gone; then clears the log and starts the next interval.
@@ -483,6 +502,10 @@ stop_shown() {
   [ -n "$result" ] && output_has_local "$result" 'android.title=String (Sync stopped)' &&
     [ -z "$(app_notification "$snapshot" "$JOB_RUNNING_ID")" ]
 }
+# The same app process finishes the job and the system shows its result.
+restriction_reported() {
+  probe_in "$1" "d['job']['ends'] > 0" && stop_shown
+}
 
 # A Sync job in the background, then a process kill: JobScheduler runs the job again in a new
 # process. Prints that process's pid.
@@ -491,7 +514,7 @@ background_sync() {
   adb shell cmd jobscheduler cancel -u 0 "$PKG" "$SYNC_JOB" >/dev/null 2>&1 || true
   adb shell am force-stop "$PKG" || return 1
   adb shell am instrument -w -e class app.avoska.transfer.BackgroundSyncTest "$RUNNER" \
-    >"$OUT/instrument-background.txt" 2>&1 &
+    >"$OUT/instrument-${1:-background}.txt" 2>&1 &
   instrument=$!
   wait_until 60 "the app process starts" app_running || return 1
   pid="$(app_pid)" || return 1
@@ -527,6 +550,7 @@ restriction_stop_in() {
   probe_in "$1" "d['job']['stops'] > $2 and d['job']['stopReason'] in (11, 12)" && same_process "$1"
 }
 
+seed_uidt_work background
 if plain="$(background_sync)"; then
   printf 'process kill: JobScheduler ran the Sync job again in process %s\n' "$plain"
   # Swipe from Recents: the app's task is removed the way Recents removes it.
@@ -559,23 +583,25 @@ if plain="$(background_sync)"; then
   else
     fail "notifications denied: the Sync job did not run again (job $(job_state || true))"
   fi
-  adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || fail "could not grant notifications again"
-  # Restricted battery use: the system stops the live job for the restriction, and the app says
-  # so in its notification. This process started without the notification permission, so its
-  # running notification is not checked here.
-  pid="$(app_pid)" || pid=
+  # Start a separate job with notifications enabled for the restricted-battery check.
+  # BackgroundSyncTest grants permission before scheduling, and the running notification
+  # confirms delivery in the process that will handle the restriction.
   stops=
-  if ! { [ -n "$pid" ] && job_active && job_running_in "$pid" && stops="$(probe_value_in "$pid" "d['job']['stops']")"; }; then
+  if ! { pid="$(background_sync restriction)" &&
+    wait_until 30 "the new Sync job shows its running notification" job_healthy "$pid" &&
+    stops="$(probe_value_in "$pid" "d['job']['stops']")"; }; then
     fail "restricted battery use: the Sync job was not running before (job $(job_state || true))"
   elif ! { adb shell am set-standby-bucket "$PKG" restricted && adb shell cmd appops set "$PKG" RUN_ANY_IN_BACKGROUND ignore; }; then
     fail "could not restrict the app"
   elif wait_until 60 "the system stops the Sync job for the restriction" restriction_stop_in "$pid" "$stops" &&
     wait_until 30 "JobScheduler drops the stopped Sync job" job_gone &&
-    wait_until 30 "the app shows the stop and no running notification" stop_shown; then
+    wait_until 30 "the app ends the job and shows the stop notification" restriction_reported "$pid"; then
     printf 'restricted battery use: the system stopped the Sync job (reason %s), and the app reported it\n' \
       "$(probe_value_in "$pid" "d['job']['stopReason']" || true)"
   else
     fail "restricted battery use: no restriction stop reported (job $(job_state || true))"
+    probe_read state >"$OUT/probe-restriction.txt" 2>&1 || true
+    notifications >"$OUT/notifications-restriction.txt" 2>&1 || true
   fi
   adb shell dumpsys jobscheduler >"$OUT/jobscheduler-background.txt" 2>&1 || true
   adb shell cmd appops set "$PKG" RUN_ANY_IN_BACKGROUND allow >/dev/null || true

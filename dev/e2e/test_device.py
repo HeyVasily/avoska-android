@@ -1,0 +1,392 @@
+"""Device observers against a fake executable adb."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+import zlib
+from unittest.mock import Mock, patch
+
+from dev.e2e.device import Device, Failure, REFUSED, negate, waits
+from dev.e2e.run import FOLDER, SERIES_FILES, Scenario, background_transfer_finished
+from dev.e2e.ui import UI
+from dev.e2e.vlc import CLIP, CLIP_PATH, Playback
+
+FAKE_ADB = r"""#!/usr/bin/env python3
+import json, os, re, shlex, sys, time
+args = sys.argv[1:]
+command = args[-1].split("; avoska_rc=")[0]
+if mode := os.environ.get("FAKE_ADB_MODE"):
+    if mode == "stall":
+        time.sleep(30)
+    elif mode == "offline":
+        print("error: device offline", file=sys.stderr)
+        sys.exit(1)
+    elif mode == "exit255":
+        sys.exit(255)
+    elif mode == "lookalike":
+        print("partial\nAVOSKA-RC=0")
+    sys.exit(0)
+answer = json.loads(os.environ["FAKE_ADB_ANSWERS"]).get(command)
+if not answer:
+    sys.exit(f"unexpected fake adb command: {shlex.split(command)}")
+payload, remote, behavior = answer
+if command.startswith("timeout 15 nc "):
+    req = sys.stdin.buffer.read()
+    assert req.startswith(b"GET /rest/noauth/health HTTP/1.0\r\n")
+    assert b"X-API-Key: fake-key\r\n" in req and "fake-key" not in command
+print(payload, end="")
+if behavior == "stderr":
+    print("truncated read", file=sys.stderr)
+if behavior != "cut":
+    marker = re.search(r"(AVOSKA-RC-[0-9a-f]{32}=)%s", args[-1])
+    assert marker and args[:2] == ["shell", "-T"]
+    print(f"\n{marker[1]}{remote}")
+if behavior == "transport":
+    sys.exit(255)
+"""
+
+ACTIVITY = "dumpsys activity activities"
+EMPTY_ACTIVITIES = "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\n"
+LIBRARY = "run-as app.avoska find files -path 'files/library/*' -type f"
+ALL_PARTS = LIBRARY + " -name '*.part'"
+PARTS = ALL_PARTS + " -size +0c"
+
+
+class FakeDeviceTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.out = Path(directory.name)
+        adb = self.out / "adb"
+        adb.write_text(FAKE_ADB)
+        adb.chmod(0o700)
+        self.device = Device(self.out)
+        path = patch.dict(os.environ, {"PATH": f"{self.out}:{os.environ['PATH']}"})
+        path.start()
+        self.addCleanup(path.stop)
+
+    def fake(self, answers, mode=""):
+        return patch.dict(os.environ, {"FAKE_ADB_ANSWERS": json.dumps(answers), "FAKE_ADB_MODE": mode})
+
+    def test_incomplete_activity_observations_cannot_prove_absence(self):
+        for mode in ("stall", "offline", "exit255", "lookalike", "empty"):
+            with self.subTest(mode=mode), self.fake({}, mode):
+                trace = self.out / "waits.jsonl"
+                wait = waits.Waits(trace, scale=0.15)
+                ok, _ = wait.until(2, "activity is gone", negate(self.device.top_activity))
+                self.assertFalse(ok)
+                receipt = json.loads(trace.read_text().splitlines()[-1])
+                self.assertGreater(receipt["unknown"], 0)
+                self.assertEqual(receipt["unknown"], receipt["polls"])
+        for payload, expected in ((EMPTY_ACTIVITIES, ""), (EMPTY_ACTIVITIES + "Error dumping service", None)):
+            with self.fake({ACTIVITY: [payload, 0, ""]}):
+                self.assertEqual(self.device.top_activity(), expected)
+
+    def test_find_requires_a_successful_completed_read(self):
+        path = "files/library/.avoska-parts-media/a.part\n"
+        for payload, code, behavior, expected in (
+            ("", 0, "", False), (path, 0, "", True), (path, 0, "cut", None),
+            ("", 0, "cut", None), ("", 0, "stderr", None), ("", 1, "", None),
+        ):
+            item = [payload, code, behavior]
+            with self.subTest(behavior=behavior, code=code), self.fake({PARTS: item, LIBRARY: item}):
+                self.assertIs(self.device.has_part(), expected)
+                self.assertEqual(self.device.library_files(), None if expected is None else payload.rstrip("\n"))
+        with self.fake({PARTS: ["", 0, ""], ALL_PARTS: [path, 0, ""]}):
+            self.assertFalse(self.device.has_part())
+            self.assertTrue(self.device.has_part(with_bytes=False))
+
+    def test_digest_shell_escapes_an_apostrophe_and_find_pattern(self):
+        name = "Owner's notes [copy].pdf"
+        path = f"files/library/{name}"
+        (self.out / name).write_bytes(b"hello")
+        digest = hashlib.sha256(b"hello").hexdigest()
+        with self.fake({
+            LIBRARY + r""" -name 'Owner'"'"'s notes \[copy].pdf'""": [path + "\n", 0, ""],
+            r"""run-as app.avoska sha256sum 'files/library/Owner'"'"'s notes [copy].pdf'""": [
+                f"{digest}  {path}\n", 0, "",
+            ],
+        }):
+            self.assertTrue(self.device.matches_peer_file(self.out, name))
+
+    def test_phone_response_needs_a_completed_command_and_http_body(self):
+        config = ("<configuration><gui><address>127.0.0.1:8384</address>"
+                  "<apikey>fake-key</apikey></gui></configuration>")
+        response = "HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\n{}"
+        refused = "nc: connect: Connection refused\n"
+        for payload, code, behavior, expected in (
+            (response, 0, "", True), (response[:-1], 0, "", None),
+            (response, 0, "transport", None), (response, 0, "stderr", None), (response, 0, "cut", None),
+            ("HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n", 0, "", False),
+            (refused, 1, "", REFUSED), (refused, 1, "cut", None), ("nc: Timeout\n", 1, "", None),
+        ):
+            with self.fake({"run-as app.avoska cat files/syncthing/config.xml": [config, 0, ""],
+                            "timeout 15 nc -w 10 127.0.0.1 8384 2>&1": [payload, code, behavior]}):
+                self.assertIs(self.device.phone("GET", "/rest/noauth/health")[0], expected)
+                self.assertIs(self.device.phone_closed(), None if expected is None else expected is REFUSED)
+
+    def test_ui_rejects_a_truncated_fresh_dump(self):
+        ui = UI(self.device, None, None)
+        dump = """<hierarchy>
+          <node text="Notes.pdf" bounds="[10,10][50,30]" />
+          <node checkable="true" checked="false" bounds="[80,10][110,30]" />
+        </hierarchy>"""
+        commands = {"uiautomator dump /sdcard/ui.xml": ["UI hierarchy dumped to: /sdcard/ui.xml\n", 0, ""]}
+        with self.fake({**commands, "cat /sdcard/ui.xml": [dump, 0, ""]}):
+            self.assertTrue(ui.has("Notes.pdf"))
+            self.assertFalse(ui.checked("Notes.pdf"))
+            self.assertIsNone(ui.checked("Missing row"))
+        with self.fake({**commands, "cat /sdcard/ui.xml": [dump, 0, "cut"]}):
+            self.assertIsNone(ui.has("Notes.pdf"))
+        with self.fake({**commands, "cat /sdcard/ui.xml": [dump[:-6], 0, ""]}):
+            self.assertIsNone(ui.has("Notes.pdf"))
+
+    def test_probe_advances_only_on_complete_snapshots(self):
+        uri = "content read --uri 'content://app.avoska.e2e/await?"
+        first = uri + "after=-1&boot=&timeout=1000'"
+        next_read = uri + "after=4&boot=boot-1&timeout=1000'"
+        snapshot = {"seq": 4, "boot": "boot-1"}
+        with self.fake({first: [json.dumps(snapshot), 0, ""]}):
+            self.assertTrue(self.device.probe_holds(lambda d: d["seq"] == 4))
+        with self.fake({next_read: ['{"seq":5,"boot":"boot-1"}', 0, "cut"]}):
+            self.assertIsNone(self.device.probe_holds(lambda d: True))
+            self.assertEqual(self.device.snapshot, snapshot)
+
+    def test_wait_cannot_reach_a_log_read(self):
+        with patch.dict(os.environ, {"PEER_DIR": str(self.out), "PEER_ID": "peer"}):
+            scenario = Scenario(self.out)
+        with self.assertRaisesRegex(Failure, "reached a diagnostic log"):
+            scenario.wait(3, "log access", lambda: scenario.verify_crash_buffer())
+
+    def test_network_pause_matches_a_line_in_notification_accessibility_text(self):
+        with patch.dict(os.environ, {"PEER_DIR": str(self.out), "PEER_ID": "peer"}):
+            scenario = Scenario(self.out)
+        for reason, expected in (("Sync is set to Wi-Fi only", True),
+                                 ("The network connection was lost", True), ("Device paused", False)):
+            xml = f"""<hierarchy>
+              <node text="Sync paused" bounds="[10,10][50,30]" />
+              <node text="{reason}&#10;Tap Resume to continue in the app." bounds="[10,40][100,70]" />
+            </hierarchy>"""
+            with self.subTest(reason=reason), self.fake({
+                "uiautomator dump /sdcard/ui.xml": ["UI hierarchy dumped to: /sdcard/ui.xml", 0, ""],
+                "cat /sdcard/ui.xml": [xml, 0, ""],
+            }):
+                self.assertIs(scenario.paused_for_network("The network connection was lost"), expected)
+
+    def scenario(self):
+        with patch.dict(os.environ, {"PEER_DIR": str(self.out), "PEER_ID": "peer"}):
+            return Scenario(self.out)
+
+    def test_leaf_wait_button_is_tapped_for_a_system_anr(self):
+        device = Mock()
+        device.out = self.out
+        device.read.side_effect = [
+            "UI hierarchy dumped to: /sdcard/ui.xml",
+            """<hierarchy><node text="System UI isn't responding" bounds="[0,0][100,30]" />
+            <node text="Wait" bounds="[10,40][50,60]" /></hierarchy>""",
+        ]
+        ui = UI(device, None, Mock())
+        self.assertIsNone(ui.dump())
+        device.shell.assert_called_once_with("input", "tap", "30", "50")
+
+    def test_enabled_checks_the_button_instead_of_its_text_label(self):
+        for enabled, expected in (("false", False), ("true", True)):
+            device = Mock()
+            device.out = self.out
+            device.read.side_effect = [
+                "UI hierarchy dumped to: /sdcard/ui.xml",
+                f"""<hierarchy><node clickable="true" enabled="{enabled}" bounds="[0,0][100,60]">
+                <node text="Sync" clickable="false" enabled="true" bounds="[10,10][50,30]" />
+                </node></hierarchy>""",
+            ]
+            self.assertIs(UI(device, None, None).enabled("Sync"), expected)
+
+    def test_capture_requires_complete_png_chunks(self):
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+        signature = b"\x89PNG\r\n\x1a\n"
+        header = chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+        data = chunk(b"IDAT", zlib.compress(b"\0\x01\x02\x03"))
+        png = signature + header + data + chunk(b"IEND", b"")
+        for raw in (signature, png[:-1], png[:-12], png[:-1] + bytes([png[-1] ^ 1]), png + b"extra", png):
+            target = self.out / f"capture-{len(raw)}-{zlib.crc32(raw)}.png"
+            with patch.object(self.device, "adb", return_value=(0, raw)):
+                self.assertIs(self.device.capture(target), True if raw == png else None)
+                self.assertEqual(target.exists(), raw == png)
+
+    def test_series_staging_ignores_the_part_for_a_different_fixture(self):
+        scenario = self.scenario()
+        names = [hashlib.sha256(f"{FOLDER}\0{name}".encode()).hexdigest() + ".part" for name in SERIES_FILES]
+        answers = {f"{LIBRARY} -name {name} -size +0c": ["", 0, ""] for name in names}
+        answers[PARTS] = ["files/library/stage/old-timeout.part\n", 0, ""]
+        with self.fake(answers):
+            self.assertTrue(scenario.device.has_part())
+            self.assertFalse(scenario.series_has_part())
+        answers[f"{LIBRARY} -name {names[1]} -size +0c"] = [f"files/library/stage/{names[1]}\n", 0, ""]
+        with self.fake(answers):
+            self.assertTrue(scenario.series_has_part())
+
+    def test_deselect_finishes_and_discards_the_part_while_peer_is_paused(self):
+        scenario = self.scenario()
+        scenario.ui, scenario.device = Mock(), Mock()
+        scenario.hold_transfer, scenario.pause_peer = Mock(), Mock()
+        scenario.wait = lambda seconds, description, predicate, *args: self.assertIs(predicate(*args), True, description)
+        scenario.cursor = lambda: {"job": {"ends": 1}, "downloads": {"published": 2}}
+        scenario.device.snapshot = {"job": {"ends": 2, "result": "Finished(files=0)"}, "downloads": {"published": 2}}
+        scenario.device.probe_holds.side_effect = lambda predicate: predicate(scenario.device.snapshot)
+        scenario.device.library_has.return_value = False
+        scenario.ui.enabled.return_value = scenario.ui.has.return_value = True
+        scenario.ui.checked.return_value = False
+        scenario.series_has_part = Mock(return_value=False)
+        scenario.uidt_running = Mock(return_value=True)
+        scenario.peer_connected = Mock(return_value=False)
+        scenario.peer_paused = Mock(return_value=True)
+        def sync(_):
+            self.assertTrue(scenario.ui.checked("Series"))
+            scenario.series_has_part.return_value = True
+
+        def toggle(_):
+            if scenario.ui.checked("Series"):
+                scenario.ui.checked.return_value = False
+                scenario.series_has_part.return_value = False
+                scenario.uidt_running.return_value = False
+            else:
+                scenario.ui.checked.return_value = True
+
+        scenario.ui.tap.side_effect = sync
+
+        def reconnect():
+            self.assertFalse(scenario.series_has_part())
+            self.assertFalse(scenario.uidt_running())
+            scenario.peer_paused.return_value = False
+            scenario.peer_connected.return_value = True
+
+        scenario.ui.tap_switch.side_effect = toggle
+        scenario.open_peer_gate = reconnect
+        scenario.deselect_in_flight()
+
+    def test_timeout_keeps_the_peer_connected_and_checks_the_callback_result(self):
+        scenario = self.scenario()
+        scenario.ui = Mock()
+        scenario.wait = Mock()
+        scenario.cursor = lambda: {"job": {"starts": 6, "stops": 2, "ends": 5}}
+        scenario.hold_transfer, scenario.pause_peer, scenario.set_peer_gate = Mock(), Mock(), Mock()
+        scenario.transfer_screenshot, scenario.wait_probe = Mock(), Mock()
+        scenario.system_timeout()
+        scenario.hold_transfer.assert_called_once_with(0)
+        scenario.pause_peer.assert_not_called()
+        predicate = scenario.wait_probe.call_args.args[2]
+        job = {"stops": 3, "stopReason": 3, "ends": 6, "result": "Failed(reason=OTHER)"}
+        self.assertTrue(predicate({"job": job}))
+        self.assertFalse(predicate({"job": {**job, "stopReason": 7}}))
+        self.assertFalse(predicate({"job": {**job, "result": "Failed(reason=CONNECTION_LOST)"}}))
+
+    def test_peer_disconnection_requires_a_completed_state_before_reconnect(self):
+        scenario = self.scenario()
+        scenario.phone_id = "phone"
+        scenario.peer = Mock(side_effect=[
+            {"connections": {"phone": {"connected": True}}},
+            None,
+            {"connections": {"phone": {"connected": False}}},
+            {"connections": {"phone": {"connected": True}}},
+        ])
+        scenario.wait = lambda seconds, description, predicate: [
+            predicate(), predicate(), predicate(),
+        ] == [False, None, True] or self.fail(description)
+        scenario.wait_disconnected()
+        self.assertTrue(scenario.peer_connected())
+
+    def test_background_completion_uses_counters_from_the_reporting_process(self):
+        before = {"boot": "first", "engine": {"stops": 0}, "job": {"ends": 1}, "downloads": {"published": 1}}
+        finished = {
+            "boot": "restarted",
+            "engine": {"stops": 1, "running": False},
+            "job": {"ends": 1, "result": "Finished(files=1)"},
+            "downloads": {"published": 1, "last": "Big video.mkv"},
+            "session": {"visible": False, "holds": 0},
+        }
+        self.assertTrue(background_transfer_finished(finished, before, file_verified=True))
+        same_process = {**finished, "boot": "first"}
+        self.assertFalse(background_transfer_finished(same_process, before, file_verified=True))
+        self.assertTrue(background_transfer_finished({
+            **same_process,
+            "job": {**finished["job"], "ends": 2},
+            "downloads": {**finished["downloads"], "published": 2},
+        }, before, file_verified=True))
+        for group, field, value in (
+            ("job", "ends", 0), ("job", "result", "Finished(files=0)"),
+            ("downloads", "published", 0), ("downloads", "last", "Notes.pdf"),
+            ("engine", "stops", 0), ("engine", "running", True),
+            ("session", "holds", 1), ("session", "visible", True),
+        ):
+            with self.subTest(group=group, field=field):
+                snapshot = {**finished, group: {**finished[group], field: value}}
+                self.assertFalse(background_transfer_finished(snapshot, before, file_verified=True))
+
+    def test_background_completion_retains_verified_publication_when_the_replacement_has_no_work(self):
+        before = {"boot": "first", "engine": {"stops": 0}, "job": {"ends": 1}, "downloads": {"published": 1}}
+        finished = {
+            "boot": "restarted",
+            "engine": {"stops": 1, "running": False},
+            "job": {"ends": 1, "result": "Finished(files=0)"},
+            "downloads": {"published": 0, "last": None},
+            "session": {"visible": False, "holds": 0},
+        }
+        self.assertTrue(background_transfer_finished(finished, before, file_verified=True))
+        self.assertFalse(background_transfer_finished(finished, before, file_verified=False))
+        for group, field, value in (
+            ("job", "ends", 0), ("engine", "stops", 0), ("downloads", "published", 1),
+        ):
+            with self.subTest(group=group, field=field):
+                snapshot = {**finished, group: {**finished[group], field: value}}
+                self.assertFalse(background_transfer_finished(snapshot, before, file_verified=True))
+
+    def test_vlc_first_open_requires_absence_and_a_new_avi_publication(self):
+        scenario = self.scenario()
+        scenario.cursor = lambda: {"downloads": {"published": 1}}
+        scenario.wait = lambda seconds, description, predicate, *args: self.assertIs(predicate(*args), True, description)
+        player = Playback(scenario)
+        player.open_clip = Mock()
+        with patch.object(scenario.device, "library_has", return_value=True), self.assertRaises(AssertionError):
+            player.download_clip()
+        player.open_clip.assert_not_called()
+        with patch.object(scenario.device, "library_has", return_value=False), patch.object(scenario, "wait_probe") as probe:
+            player.download_clip()
+        player.open_clip.assert_called_once()
+        predicate = probe.call_args.args[2]
+        self.assertFalse(predicate({"downloads": {"published": 1, "last": CLIP_PATH}}))
+        self.assertFalse(predicate({"downloads": {"published": 2, "last": "Clips/Colour clip.srt"}}))
+        self.assertFalse(predicate({"downloads": {"published": 2, "last": CLIP}}))
+        self.assertTrue(predicate({"downloads": {"published": 2, "last": CLIP_PATH}}))
+
+    def test_seed_replays_pacing_at_outer_wait_boundaries(self):
+        schedules = []
+        for iteration in range(2):
+            out = self.out / str(iteration)
+            out.mkdir()
+            env = {"PEER_DIR": str(out), "PEER_ID": "peer", "E2E_DELAY_SEED": "42", "E2E_LANE": "jitter"}
+            with patch.dict(os.environ, env), patch.object(waits, "delay_between_actions") as delay:
+                scenario = Scenario(out)
+
+                def nested():
+                    scenario.wait(3, "inner", lambda: True)
+                    return True
+
+                scenario.wait(3, "outer", nested)
+                scenario.wait(3, "next", lambda: True)
+            delays = [json.loads(line) for line in (out / "pacing.jsonl").read_text().splitlines()]
+            self.assertEqual(["outer", "next"], [entry["after"] for entry in delays])
+            self.assertTrue(all(1 <= entry["delay_ms"] <= 250 for entry in delays))
+            self.assertEqual([entry["delay_ms"] / 1000 for entry in delays],
+                             [call.args[0] for call in delay.call_args_list])
+            schedules.append(delays)
+        self.assertEqual(*schedules)
+
+
+if __name__ == "__main__":
+    unittest.main()

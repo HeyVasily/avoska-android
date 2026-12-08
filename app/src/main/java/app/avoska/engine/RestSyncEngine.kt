@@ -29,12 +29,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.put
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -75,6 +72,7 @@ internal class RestSyncEngine(
         val config: ConfigSnapshot? = null,
         val awaited: Awaited? = null,
         val listed: Boolean? = null,
+        val failedAccepts: Set<String> = emptySet(),
         val indexedFolders: Set<String> = emptySet(),
         val folderConnections: Map<String, TimeMark> = emptyMap(),
         val connected: Set<String> = emptySet(),
@@ -214,9 +212,10 @@ internal class RestSyncEngine(
 
     override fun fileList(folderId: String, dir: String): Flow<FileList> = flow {
         cataloguePublished.first { it }
-        emitAll(combine(folders.map { it[folderId] }, selection.rules.map { it[folderId].orEmpty() }, transfers.state) { data, rules, state ->
+        val acceptFailed = live.map { folderId in it.failedAccepts }.distinctUntilChanged()
+        emitAll(combine(folders.map { it[folderId] }, selection.rules.map { it[folderId].orEmpty() }, transfers.state, acceptFailed) { data, rules, state, failed ->
             val view = data?.let { folderView(folderId, it, rules, state) }
-            FileList(data?.listing, view?.entriesAt(dir).orEmpty(), view?.onDevice().orEmpty())
+            FileList(data?.listing, view?.entriesAt(dir).orEmpty(), view?.onDevice().orEmpty(), failed)
         })
     }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
@@ -388,24 +387,37 @@ internal class RestSyncEngine(
     }
 
     private fun acceptFolder(api: RestApi, offer: FolderOffer, password: String?) {
-        val existing = parseConfig(api.get("rest", "config")).folders.firstOrNull { it.id == offer.folderId }
-        val dir = if (existing == null) File(dataRoot, folderDirName(offer.folderId)) else File(existing.path)
-        if (existing == null) {
-            val defaults = api.get("rest", "config", "defaults", "folder")
-            prepareFolderDir(dir)
-            api.put("rest", "config", "folders", offer.folderId, body = newFolderConfig(defaults, offer, dir.absolutePath, password))
-            if (password != null) passwordSaved(offer.deviceId)
-        } else {
-            val saved = (offer.deviceId !in existing.deviceIds || password != null) &&
-                writeFolderDevice(api, offer.folderId, offer.deviceId, password)
-            if (!saved) {
-                // A previous attempt can have changed the running config before its save failed.
-                api.patch("rest", "config", "folders", offer.folderId, body = JsonObject(emptyMap()))
-            }
+        var before = parseConfig(api.get("rest", "config"))
+        before.folders.firstOrNull { it.id == offer.folderId && needsAcceptRecovery(it) }?.let {
+            finishFolderAccept(api, before, it)
+            before = parseConfig(api.get("rest", "config"))
         }
-        if (password != null) markUntrustedIfAllEncrypted(api, offer.deviceId)
-        if (existing == null || (existing.paused && dir.absoluteFile.parentFile == dataRoot.absoluteFile)) {
-            finishAccept(api, offer.folderId, dir)
+        val existing = before.folders.firstOrNull { it.id == offer.folderId }
+        if (existing == null) {
+            val dir = File(dataRoot, folderDirName(offer.folderId))
+            acceptNewFolder(api, offer, dir, password, ::passwordSaved)
+            return
+        }
+
+        // The target share gets its password in this write. A saved pause lets recovery
+        // finish the trust change if the response or the process is lost.
+        val pauseForTrust = !password.isNullOrEmpty() && !existing.paused &&
+            isManagedFolder(existing) &&
+            canMarkUntrusted(before.copy(folders = before.folders - existing), offer.deviceId)
+        if (pauseForTrust) savePendingFolderAccept(File(existing.path), offer.deviceId)
+        val saved = (offer.deviceId !in existing.deviceIds || password != null) &&
+            writeFolderDevice(api, offer.folderId, offer.deviceId, password, pauseForTrust)
+        if (!saved) {
+            // A previous attempt can have changed the running config before its save failed.
+            api.patch("rest", "config", "folders", offer.folderId, body = JsonObject(emptyMap()))
+        }
+        val config = parseConfig(api.get("rest", "config"))
+        val folder = config.folders.firstOrNull { it.id == offer.folderId && offer.deviceId in it.deviceIds }
+            ?: throw IOException("the accepted folder is missing from the config")
+        if (folder.paused && isManagedFolder(folder)) {
+            finishFolderAccept(api, config, folder)
+        } else {
+            reconcileAcceptedFolderTrust(api, config, folder, offer.deviceId)
         }
     }
 
@@ -416,52 +428,27 @@ internal class RestSyncEngine(
     /**
      * Shares [folderId] with [deviceId], with [password] in the same write. The device's trust is
      * left as it is, as in stock Syncthing: a password on the folder's device entry is enough to
-     * receive from a device that holds the folder encrypted. An unchanged password writes nothing
-     * and keeps the last result (C27).
+     * receive from a device that holds the folder encrypted. Editing an unchanged password keeps
+     * the last result (C27).
      */
-    private fun writeFolderDevice(api: RestApi, folderId: String, deviceId: String, password: String?): Boolean {
+    private fun writeFolderDevice(
+        api: RestApi,
+        folderId: String,
+        deviceId: String,
+        password: String?,
+        pauseForTrust: Boolean = false,
+    ): Boolean {
         val folder = api.get("rest", "config", "folders", folderId)
         val patch = folderDevicesPatch(folder, deviceId, password)
-        if (patch["devices"] == folder.jsonObject["devices"]) return false
-        api.patch("rest", "config", "folders", folderId, body = patch)
-        if (password != null) passwordSaved(deviceId)
+        val changed = patch["devices"] != folder.jsonObject["devices"]
+        if (!changed && !pauseForTrust) return false
+        val body = if (pauseForTrust) JsonObject(patch + ("paused" to JsonPrimitive(true))) else patch
+        api.patch("rest", "config", "folders", folderId, body = body)
+        if (changed && password != null) passwordSaved(deviceId)
         return true
     }
 
     private fun passwordSaved(deviceId: String) = live.update { it.copy(encryption = it.encryption.passwordSaved(deviceId)) }
-
-    /**
-     * After an encrypted accept: marks the device untrusted only when every folder shared with it
-     * has a password for it. Syncthing unshares, without a word, a folder an untrusted device has
-     * without one.
-     */
-    private fun markUntrustedIfAllEncrypted(api: RestApi, deviceId: String) {
-        if (canMarkUntrusted(parseConfig(api.get("rest", "config")), deviceId)) {
-            api.patch("rest", "config", "devices", deviceId, body = untrustedDevicePatch())
-        }
-    }
-
-    private fun prepareFolderDir(dir: File) {
-        File(dir, ".stfolder").mkdirs()
-        File(dir, ".stignore").writeText("*\n")
-    }
-
-    /**
-     * The end of an accept, safe to repeat: ignores `*`, then unpaused. Also run for
-     * a folder an earlier accept left paused (the app was stopped in between).
-     */
-    private fun finishAccept(api: RestApi, folderId: String, dir: File) {
-        prepareFolderDir(dir)
-        api.post(
-            "rest", "db", "ignores",
-            query = mapOf("folder" to folderId),
-            body = buildJsonObject { put("ignore", JsonArray(listOf(JsonPrimitive("*")))) },
-        )
-        api.patch(
-            "rest", "config", "folders", folderId,
-            body = buildJsonObject { put("paused", false) },
-        )
-    }
 
     override fun ignoreFolder(offer: FolderOffer) = command("ignore folder") { api ->
         val device = api.get("rest", "config", "devices", offer.deviceId)
@@ -555,7 +542,7 @@ internal class RestSyncEngine(
                 try {
                     if (process.isRunning()) catalogueLock.withLock {
                         val known = live.value.config?.folders.orEmpty()
-                        val updates = known.mapNotNull { folder -> readFolder(rest, folder, cleanup = true)?.let { folder.id to it } }
+                        val updates = known.mapNotNull { folder -> readFolder(folder, cleanup = true)?.let { folder.id to it } }
                         folders.update { it + updates }
                         for (folder in known) {
                             removals.sweep(folder.id) { names ->
@@ -633,19 +620,20 @@ internal class RestSyncEngine(
                     )
                 }
                 saveCache()
-                resumeInterruptedAccepts(rest, config)
+                val failedAccepts = resumeInterruptedAccepts(rest, config)
+                live.update { it.copy(failedAccepts = failedAccepts) }
                 val known = config.folders.associateBy { it.id }
                 val firstPass = live.value.listed != true
                 val complete = catalogueLock.withLock {
                     val current = folders.value
                     val requested = known.values.filter { firstPass || changed == null || it.id in changed || current[it.id]?.listing == null }
-                    val updates = requested.mapNotNull { f -> readFolder(rest, f)?.let { f.id to it } }.toMap()
+                    val updates = requested.mapNotNull { f -> readFolder(f)?.let { f.id to it } }.toMap()
                     folders.update { data -> data.filterKeys { it in known } + updates }
                     requested.size == updates.size
                 }
                 if (firstPass) live.update { it.copy(listed = complete) }
                 ready.value = true
-                complete
+                complete && failedAccepts.isEmpty()
             }
             offerUpdates()
             complete
@@ -659,24 +647,31 @@ internal class RestSyncEngine(
         }
     }
 
-    /** Finishes accepts that left an app-created folder paused; the config change triggers a refresh. */
-    private fun resumeInterruptedAccepts(rest: RestApi, config: ConfigSnapshot) {
-        val root = dataRoot.absoluteFile
-        config.folders.filter { it.paused && File(it.path).absoluteFile.parentFile == root }.forEach { f ->
+    /** Finishes interrupted accepts and reports which folders need another recovery attempt. */
+    private fun resumeInterruptedAccepts(rest: RestApi, config: ConfigSnapshot): Set<String> = buildSet {
+        config.folders.filter(::needsAcceptRecovery).forEach { f ->
             Log.i(TAG, "folder ${f.id}: finishing an interrupted accept")
             try {
-                finishAccept(rest, f.id, File(f.path))
+                finishFolderAccept(rest, config, f)
             } catch (e: IOException) {
+                add(f.id)
                 Log.w(TAG, "folder ${f.id}: could not finish the accept: ${e.message}")
             }
         }
     }
 
+    private fun needsAcceptRecovery(folder: ConfigFolder): Boolean =
+        isManagedFolder(folder) && (folder.paused || hasPendingFolderAccept(folder))
+
+    private fun isManagedFolder(folder: ConfigFolder): Boolean =
+        File(folder.path).absoluteFile.parentFile == dataRoot.absoluteFile
+
     /** Called with catalogueLock held. Index errors leave held copies intact. */
-    private fun readFolder(rest: RestApi, folder: ConfigFolder, cleanup: Boolean = false): FolderData? = try {
+    private fun readFolder(folder: ConfigFolder, cleanup: Boolean = false): FolderData? = try {
         val id = folder.id
         val indexReceived = id in live.value.indexedFolders
-        val tree = parseTree(rest.get("rest", "db", "browse", query = mapOf("folder" to id)))
+        // Shutdown can run after Android has restricted the app's network access.
+        val tree = process.globalTree(id)
             .filter { catalogue.localPath(FileRef(id, it.path)) != null }
         val held = catalogue.entries(id)
         val active = transfers.state.value.active.filter { it.folderId == id }.map { it.path }.toSet()
@@ -777,10 +772,10 @@ internal class RestSyncEngine(
             }.first { it }
         }
 
-        override suspend fun plan(request: TransferRequest): List<TransferFile> = withContext(Dispatchers.IO) {
+        override suspend fun plan(request: TransferRequest): TransferPlan = withContext(Dispatchers.IO) {
             val rest = checkNotNull(api.value) { "Syncthing stopped" }
-            refresh(rest, null)
-            plannedFiles(request, folders.value)
+            val complete = refresh(rest, null)
+            TransferPlan(plannedFiles(request, folders.value), complete)
         }
 
         override suspend fun stagedBytes(folderId: String): Long = withContext(Dispatchers.IO) {

@@ -26,8 +26,16 @@ import kotlin.coroutines.resumeWithException
  * per-start API key sent here is the only way in.
  * Calls block, except [events]; run them on an IO thread.
  */
-class RestApi(private val session: SyncthingSession, client: OkHttpClient = sharedClient) {
-    private val client = client.newBuilder().readTimeout(EVENT_TIMEOUT_SECONDS + 30, TimeUnit.SECONDS).build()
+class RestApi(private val session: SyncthingSession, private val client: OkHttpClient = sharedClient) {
+    // Syncthing waits for configuration subscribers and saves before replying.
+    private val configClient = client.newBuilder()
+        .callTimeout(CONFIG_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .readTimeout(CONFIG_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .build()
+    private val eventClient = client.newBuilder()
+        .callTimeout(EVENT_TIMEOUT_SECONDS + 30, TimeUnit.SECONDS)
+        .readTimeout(EVENT_TIMEOUT_SECONDS + 30, TimeUnit.SECONDS)
+        .build()
 
     fun get(vararg segments: String, query: Map<String, String> = emptyMap()): JsonElement =
         call("GET", url(segments, query), null)
@@ -52,7 +60,7 @@ class RestApi(private val session: SyncthingSession, client: OkHttpClient = shar
                 "timeout" to EVENT_TIMEOUT_SECONDS.toString(),
             ),
         )
-        val call = client.newCall(request("GET", url, null))
+        val call = eventClient.newCall(request("GET", url, null))
         return suspendCancellableCoroutine { cont ->
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(
@@ -79,12 +87,17 @@ class RestApi(private val session: SyncthingSession, client: OkHttpClient = shar
     private fun request(method: String, url: HttpUrl, body: RequestBody?): Request =
         Request.Builder().url(url).header("X-API-Key", session.apiKey).method(method, body).build()
 
-    private fun call(method: String, url: HttpUrl, body: RequestBody?): JsonElement =
-        read(method, url, client.newCall(request(method, url, body)).execute())
+    private fun call(method: String, url: HttpUrl, body: RequestBody?): JsonElement {
+        val configWrite = body != null && url.pathSegments.take(2) == listOf("rest", "config")
+        val transport = if (configWrite) configClient else client
+        return read(method, url, transport.newCall(request(method, url, body)).execute(), configWrite)
+    }
 
-    private fun read(method: String, url: HttpUrl, response: Response): JsonElement = response.use {
+    private fun read(method: String, url: HttpUrl, response: Response, configWrite: Boolean = false): JsonElement = response.use {
         val text = it.body.string()
-        if (!it.isSuccessful) throw RestHttpError(it.code, "$method ${url.encodedPath}: ${it.code} ${text.trim()}")
+        if (!it.isSuccessful || (configWrite && it.code != 200)) {
+            throw RestHttpError(it.code, "$method ${url.encodedPath}: ${it.code} ${text.trim()}")
+        }
         if (text.isBlank()) JsonObject(emptyMap()) else Json.parseToJsonElement(text)
     }
 
@@ -92,9 +105,11 @@ class RestApi(private val session: SyncthingSession, client: OkHttpClient = shar
 
     companion object {
         const val EVENT_TIMEOUT_SECONDS = 60L
+        internal const val CONFIG_TIMEOUT_SECONDS = 30L
         private val JSON = "application/json".toMediaType()
         private val sharedClient = OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(5, TimeUnit.SECONDS)
             // Syncthing's API server closes idle connections after 15 s (its ReadTimeout, no
             // IdleTimeout); reusing one later fails with "unexpected end of stream".
             .connectionPool(ConnectionPool(4, 10, TimeUnit.SECONDS))

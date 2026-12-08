@@ -9,11 +9,13 @@ The repository is public. `.github/workflows/ci.yml` runs on every pull request 
 | Workflows | `dev/lint-workflows.sh` | actionlint, zizmor and ShellCheck; secrets outside an environment or in a pull request workflow (below) |
 | Android | `dev/check-android.sh` | Android Lint, unit tests, a debug build, the release App Bundle, the instrumented test APK (compiled only), then `dev/check-16kb.sh`, `dev/check-debug-probe.sh` (the end-to-end state probe and the engine commands are in the debug build only) and `dev/check-licenses.py` |
 | CodeQL | `.github/workflows/codeql.yml` | code scanning of Kotlin, Go and the workflows; not part of `dev/check.sh` |
-| Emulator | `.github/workflows/emulator.yml` | instrumented tests, cold starts, the database after kills, a Go panic's trace, a Sync job under device conditions, and the release bundle on API 34 (4 KB pages) and API 36 (4 KB and 16 KB pages); not part of `dev/check.sh` |
-| End-to-end Syncthing | `.github/workflows/emulator.yml` | real peer pairing, selective download, background completion, stop and network resume, deselect, and opening a video in VLC on API 36 (4 KB and native 16 KB pages), twice a day when `master` has changed, weekly and on demand |
+| Emulator | `.github/workflows/emulator.yml` | instrumented tests, cold starts, the database after kills, a Go panic's trace, a Sync job under device conditions, and the release bundle on API 34 (4 KB pages) and API 36 (4 KB and 16 KB pages) |
+| End-to-end Syncthing | `.github/workflows/emulator.yml` | real peer pairing, selective download, background completion, stop and network resume, deselect, on API 36 with 4 KB and native 16 KB pages |
+| VLC playback | `.github/workflows/emulator.yml` | opens and seeks a video with the latest x86_64 VLC from F-Droid, on API 36 AOSP with 4 KB pages |
 | Emulator readiness | `dev/test-emulator-attempts.py` | Host checks with fake adb for guest memory sampling, the low memory kill count, the root shell and boot state the device reports, and attempt diagnostics |
 | Resilience | `.github/workflows/resilience.yml` | seeded peer changes, app actions and faults during sync, checked against invariants each round, on API 34 and 36, nightly when `master` has changed and on demand ([below](#resilience)); its host tests are part of `dev/check.sh` |
-| End-to-end lint | `dev/lint-e2e.sh` | synchronisation rules of `dev/e2e-emulator.sh` ([verification.md](verification.md#rules-for-the-script)), against a baseline that only shrinks; `--self-test` checks the rules on fixtures |
+| End-to-end lint | `dev/lint-e2e.sh` | synchronisation rules of the Bash launcher and the Python device runner ([verification.md](verification.md#rules-for-the-script)), against a baseline that only shrinks; `--self-test` checks the rules on fixtures |
+| End-to-end host tests | `python3 -B -m unittest discover -s dev/e2e` | Fake-adb completed reads, probes, UI and diagnostic guards, and the peer gate byte allowance |
 | Device waits | `dev/test-device-wait.py` | Host checks that device observers return unknown on incomplete reads or service errors, nested waits keep log-read evidence, and publication, REST health and screen capture checks require complete data. |
 | Crash coverage | `dev/test-crash-coverage.py` | Host checks of `dev/crash-coverage.py`, which the device scripts use for their crash checks: an empty, cleared or rotated crash buffer fails, a crash after the interval's marker fails, an intact interval passes; marking writes to logd and retries a marker that did not land |
 | F-Droid scanner | `.github/workflows/fdroid-scanner.yml` | suspected non-free dependencies and bundled binaries in tracked source |
@@ -117,8 +119,24 @@ The three instrumented jobs took about 8.5 to 11 minutes in the image-split veri
 
 The **End-to-end Syncthing test** job runs twice a day (05:17 and 17:17 UTC) when `master` has changed since the last scheduled run, weekly, and when you choose **Actions → Emulator → Run workflow**. A small planning job compares `master` with the commit of the last completed, not cancelled, scheduled run of the workflow and starts the job only for a new commit. The **repeat** input of a manual run (1 to 20) starts that many parallel 4 KB jobs. Each scheduled run that passes planning and each manual dispatch adds one 16 KB job. The job and artifact names carry the page size and run identifier. The job is optional for merging; a red run is a defect to fix at its root cause, as `AGENTS.md` requires.
 
-The jobs use the API 36 images and toolchain of the instrumented jobs and verify the expected guest page size. The emulator reaches the runner's Syncthing peer through `10.0.2.2`, the alias for the host's loopback interface. Before the emulator starts, the job downloads the newest VLC from F-Droid's API with `dev/fetch-vlc.sh` (an x86_64 build, its version logged) and passes it as `E2E_VLC_APK`, which adds the VLC stage. The job uploads the `.build/e2e/` diagnostics and the `.build/screenshots/` captures on every run for 7 days, including the result, diagnostic logcat stream, crash-buffer coverage, peer log, `waits.jsonl` and screenshots when available, and shows the waits summary on the run's page. After the script, the 16 KB job checks with `dev/page-size-compat.sh` that the app ran without page size compatibility mode. The script checks real UIDT background completion, durable partial reuse, pausing on a disallowed network, deselect, Discovery and relays set to Off, and opening and seeking a video in VLC. It excludes the peer's working directory, binary, and REST traffic.
+The numbered Syncthing jobs and standalone **VLC playback** use the API 36 AOSP image. The compatibility job uses the API 36 Google APIs 16 KB image. Each verifies the guest page size, and the 16 KB job checks with `dev/page-size-compat.sh` that the app runs in native 16 KB mode. The emulator reaches the runner through `10.0.2.2`, the alias for host loopback. The Syncthing scenarios check real UIDT background completion, durable partial reuse, network pause, deselect and lifecycle. The VLC job runs once with the plan. It fetches the latest x86_64 VLC from F-Droid using `dev/fetch-vlc.sh` and passes it via `E2E_VLC_APK`. The fetch skips a higher code when its complete APK proves it targets another ABI.
 
+The jobs retain results, wait receipts, the diagnostic logcat stream, crash coverage, the peer log and available captures for 7 days. The artifacts are named `e2e-api36-pages<page-size>-run<id>-<attempt>` and `vlc-api36-pages4096-<attempt>`. The artifacts exclude the peer working directory, binary, and REST traffic.
+
+### End-to-end stress
+
+Manual runs assign the eighth, ninth and tenth job of each group of ten to
+stress lanes. The slow lane uses one emulator core and a 1.5× wait budget.
+The jitter lane inserts seeded delays of 1–250 ms at action boundaries.
+The scaled lane uses a 0.8× wait budget. A run with `repeat=10` covers the
+three stress lanes and seven normal jobs. The result names the lane,
+timeout scale and delay seed. `pacing.jsonl` records each injected delay.
+
+Treat every failure as a defect even if a later commit passes. Keep and
+inspect the first run's artifacts, identify the root cause in the app, the
+harness or the runner, and dispatch a fresh run on the fix. A failure on
+master or in a scheduled run takes priority over feature work. The
+automatic boot retry below keeps evidence from both attempts.
 ### Emulator memory diagnostics
 
 Each instrumented, end-to-end and Resilience attempt collects guest `/proc/meminfo` about twice a second while its workload runs. It records app and system `dumpsys meminfo` before the harness and when a once-per-second `pm path app.avoska` probe first finds the installed app. The installation snapshot can follow the app's first launch. The first Syncthing start and the first two download publications trigger snapshots when those markers reach the emulator log. Collection errors produce warnings and the harness determines the test result.

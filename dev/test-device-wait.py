@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Host tests for dev/device-wait.sh and the observers that conclude an absence.
 
-An absence observer (process_gone, app_task_gone, syncthing_closed, top_activity) may answer "no"
+An absence observer (process_gone, app_task_gone, syncthing_closed) may answer "no"
 or "gone" only from a completed device read. Against a stalled adb, `device offline`, exit 255,
 output without the sentinel and empty output it answers unknown (2), and its wait never succeeds.
 A wait whose observer reaches a log function (log_source) fails the run, however it was called.
@@ -18,7 +18,7 @@ import unittest
 
 DEV = Path(__file__).resolve().parent
 FAKE_ADB = r"""#!/usr/bin/env python3
-import json, os, re, shlex, sys, time
+import json, os, re, sys, time
 mode = os.environ.get("FAKE", "complete")
 cmd = sys.argv[-1]
 trailer = re.search(r"echo (AVOSKA-RC-[0-9a-f]{32}=)\$avoska_rc$", cmd)
@@ -48,15 +48,6 @@ else:
     answers = {**canned, **json.loads(os.environ.get("ANSWERS", "{}"))}
     if mode == "lookalike-complete":
         answers = {"example": ("AVOSKA-RC=3\nAVOSKA-RC=0\n", 0)}
-    if mode == "quoted-path":
-        name = "Owner's notes [copy].pdf"
-        path = f"files/library/{name}"
-        args = shlex.split(cmd.split("; avoska_rc=")[0])
-        if args == ["run-as", "app.avoska", "find", "files", "-path", "files/library/*", "-type", "f",
-                    "-name", r"Owner's notes \[copy].pdf"]:
-            answers = {cmd: (path + "\n", 0)}
-        elif args == ["run-as", "app.avoska", "sha256sum", path]:
-            answers = {cmd: ("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  " + path + "\n", 0)}
     for key, answer in answers.items():
         if cmd.startswith(key):
             out, rc, err, transport, end = (list(answer) + [None] * 5)[:5]
@@ -75,7 +66,6 @@ OBSERVERS = [
     ("instrumented-tests.sh", "process_gone", "1234", []),
     ("instrumented-tests.sh", "app_task_gone", "", ["task_list", "output_has_local"]),
     ("bundle-smoke.sh", "syncthing_closed", "10123", ["loopback_listeners"]),
-    ("e2e-emulator.sh", "top_activity", "", []),
 ]
 FAILURES = ("stall", "offline", "exit255", "no-sentinel", "empty")
 
@@ -135,8 +125,7 @@ if WAIT_SCALE_US=200000 wait_until 2 "{name}" {name} {args} 2>/dev/null; then ec
         for script, name, args, helpers in OBSERVERS:
             with self.subTest(observer=name):
                 result = self.check(script, name, args, helpers, "complete")
-                expected = "direct=1" if name == "top_activity" else "direct=0"
-                self.assertIn(expected, result.stdout, result.stdout + result.stderr)
+                self.assertIn("direct=0", result.stdout, result.stdout + result.stderr)
 
 
 def run_observer(script, names, call, answers, extra=""):
@@ -234,6 +223,25 @@ echo "second=$rc"
                     result = run_observer("instrumented-tests.sh", observer, observer, {command: [output, 0, stderr]})
                     self.assertIn(f"direct={status}", result.stdout, result.stdout + result.stderr)
 
+    def test_restriction_requires_the_same_process_to_finish_and_report_the_stop(self):
+        helpers = "probe_eval probe_in notifications app_notification output_has_local stop_shown restriction_reported"
+        header = "Current Notification Manager state:\n  Notification List:\n"
+        note = ("    NotificationRecord(pkg=app.avoska user=0 id=712 tag=null)\n"
+                "       android.title=String (Sync stopped)\n")
+        tail = "    mArchive=Archive (0 notifications)\n"
+        for pid, ends, notification, status in (
+            (123, 0, note, 1),
+            (456, 1, note, 1),
+            (123, 1, "", 1),
+            (123, 1, note, 0),
+        ):
+            with self.subTest(pid=pid, ends=ends, notification=bool(notification)):
+                snapshot = shlex.quote(json.dumps({"pid": pid, "job": {"ends": ends}}))
+                result = run_observer("instrumented-tests.sh", helpers, "restriction_reported 123",
+                                      {"dumpsys notification": [header + notification + tail, 0]},
+                                      f"probe_read() {{ printf '%s\\n' {snapshot}; }}")
+                self.assertIn(f"direct={status}", result.stdout, result.stdout + result.stderr)
+
     def test_truncated_or_failed_health_response_cannot_save_a_listener(self):
         request = "printf 'GET /rest/noauth/health"
         body = '{"status":"OK"}\n'
@@ -257,31 +265,6 @@ echo "second=$rc"
                                       "REST_LISTENER=")
                 self.assertIn(f"direct={status}", result.stdout, result.stdout + result.stderr)
                 self.assertIn("listener=" + ("0100007F:1F90" if status == 0 else "") + "\n", result.stdout)
-
-    def test_published_file_absence_requires_a_successful_find(self):
-        names = "library_file library_has"
-        for answer, status in ((["", 0, None, 0, "cut"], 2), (["", 1], 2),
-                               (["", 0, "find: permission denied"], 2), (["", 0], 0)):
-            result = run_observer("e2e-emulator.sh", names, "not library_has Notes.pdf",
-                                  {"run-as app.avoska find": answer})
-            self.assertIn(f"direct={status}", result.stdout, result.stdout + result.stderr)
-
-    def test_find_and_digest_quote_remote_paths(self):
-        defs = "\n".join(function("e2e-emulator.sh", f) for f in ("library_file", "matches_peer_file"))
-        result = run_bash(f"""
-{defs}
-PEER_DIR=$OUT
-name="Owner's notes [copy].pdf"
-printf 'hello' >"$PEER_DIR/$name"
-matches_peer_file "$name"
-""", {"FAKE": "quoted-path"})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-    def test_activity_dump_with_a_service_error_is_unknown(self):
-        for message in ("Error dumping service info: (Broken pipe) activity", "*** SERVICE activity DUMP TIMEOUT"):
-            result = run_observer("e2e-emulator.sh", "top_activity", "not top_activity",
-                                  {"dumpsys activity activities": [f"ACTIVITY MANAGER ACTIVITIES\n{message}\n", 0]})
-            self.assertIn("direct=2", result.stdout, result.stdout + result.stderr)
 
 
 class LogSourceGuardTest(unittest.TestCase):
@@ -377,6 +360,31 @@ echo "last=$WAIT_LAST"
         self.assertNotIn("run out of time", result.stdout + result.stderr)
 
 
+class PeerDeadlineTest(unittest.TestCase):
+    def test_launcher_caps_curl_to_the_remaining_wait_budget(self):
+        peer = function("e2e-emulator.sh", "peer")
+        result = run_bash(peer + """
+PEER_GUI=127.0.0.1:1 PEER_KEY=fake-key
+curl() { printf '%s\n' "$3"; }
+WAIT_DEADLINE=$(($(now_us) + 500000))
+peer GET /rest/system/ping
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertGreater(float(result.stdout), 0)
+        self.assertLessEqual(float(result.stdout), 0.5)
+
+    def test_shared_wait_rejects_success_after_the_deadline(self):
+        result = run_bash("""
+slow_success() { sleep 0.25; return 0; }
+WAIT_SCALE_US=100000 WAITS="$OUT/waits" wait_until 1 "late reply" slow_success
+status=$?
+cat "$OUT/waits"
+exit "$status"
+""")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)["result"], "timeout")
+
+
 class FrameTest(unittest.TestCase):
     def test_index_rejects_a_frame_cut_by_four_bytes(self):
         with tempfile.TemporaryDirectory() as d:
@@ -389,22 +397,6 @@ class FrameTest(unittest.TestCase):
                 self.assertEqual(result.returncode, status, result.stdout + result.stderr)
                 if status == 0:
                     self.assertEqual(result.stdout.strip(), "0")
-
-    def test_only_decoded_subtitles_count_towards_eight_samples(self):
-        result = run_bash(function("e2e-emulator.sh", "subtitle_sample") + r"""
-RAW="$OUT/frame.raw"
-SUBTITLE_SAMPLES=0 SUBTITLE_BEST=0
-adb() { printf 'cut frame'; }
-for _ in {1..8}; do
-  rc=0
-  subtitle_sample || rc=$?
-  [ "$rc" = 2 ] || exit 1
-done
-echo "samples=$SUBTITLE_SAMPLES"
-""")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("samples=0", result.stdout)
-
 
 if __name__ == "__main__":
     unittest.main()

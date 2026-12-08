@@ -196,16 +196,25 @@ func TestBridgeBrowseAndDownload(t *testing.T) {
 		Name     string
 		Children []json.RawMessage
 	}
-	data, err := bridge.GlobalTree(folderID, "")
+	data, err := bridge.GlobalTree(folderID, "", 0)
 	tree := decodeBridge[[]treeEntry](t, data, err)
 	if len(tree) != 2 || tree[0].Name != "notes" || tree[1].Name != "video" ||
 		len(tree[0].Children)+len(tree[1].Children) != 0 {
 		t.Fatalf("root tree: %+v", tree)
 	}
-	data, err = bridge.GlobalTree(folderID, "video")
+	data, err = bridge.GlobalTree(folderID, "video", 0)
 	tree = decodeBridge[[]treeEntry](t, data, err)
 	if len(tree) != 2 || tree[0].Name != "big.mkv" || tree[1].Name != "series" {
 		t.Fatalf("video tree: %+v", tree)
+	}
+	data, err = bridge.GlobalTree(folderID, "", -1)
+	tree = decodeBridge[[]treeEntry](t, data, err)
+	if len(tree) != 2 || len(tree[0].Children) != 128 || len(tree[1].Children) != 2 {
+		t.Fatalf("recursive tree: %+v", tree)
+	}
+	series := decodeBridge[treeEntry](t, string(tree[1].Children[1]), nil)
+	if series.Name != "series" || len(series.Children) != 1 {
+		t.Fatalf("nested tree: %+v", series)
 	}
 
 	data, err = bridge.FileInfo(folderID, "video/big.mkv")

@@ -19,14 +19,18 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.Request
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -37,9 +41,12 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import java.io.File
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class PairingRecoveryTest {
@@ -156,9 +163,14 @@ class PairingRecoveryTest {
         val failingShare = AtomicInteger()
         val factory = restWithInterceptor { call ->
             val request = call.request()
-            if (request.method == "PATCH" && request.url.encodedPath == "/rest/config/folders/$FOLDER" &&
-                failingShare.compareAndSet(1, 0)
-            ) failure(request) else call.proceed(request)
+            if (request.method == "PATCH" && request.url.encodedPath == "/rest/config/folders/$FOLDER") {
+                val body = Buffer()
+                checkNotNull(request.body).writeTo(body)
+                val patch = Json.decodeFromString<JsonObject>(body.readUtf8())
+                assertFalse("a plain accept never pauses the folder", patch["paused"]?.jsonPrimitive?.booleanOrNull == true)
+                if (failingShare.compareAndSet(1, 0)) return@restWithInterceptor failure(request)
+            }
+            call.proceed(request)
         }
         withEngine(restApi = factory) { engine ->
             engine.setAppVisible(true)
@@ -195,6 +207,7 @@ class PairingRecoveryTest {
                 engine.status.first { it.folders.any { folder -> folder.id == FOLDER && first in folder.deviceIds } }
             }
             assertFalse(before.devices.single { it.id == second }.untrusted)
+            savePasswordForTrustedPeer(engine, first)
 
             val encrypted = FolderOffer(FOLDER, "Media", second, remoteEncrypted = true)
             assertTrue(engine.acceptFolder(encrypted, "fixture password"))
@@ -203,9 +216,83 @@ class PairingRecoveryTest {
             }
             val folder = after.folders.single { it.id == FOLDER }
             assertEquals(setOf(first, second), folder.deviceIds.toSet())
-            assertEquals(setOf(second), folder.passwordDeviceIds)
+            assertEquals(setOf(first, second), folder.passwordDeviceIds)
             assertTrue(after.devices.single { it.id == second }.untrusted)
             assertFalse(after.devices.single { it.id == first }.untrusted)
+        }
+    }
+
+    @Test
+    fun droppedEncryptedShareResponseLeavesARecoverablePauseAcrossRestart() = runBlocking {
+        val first = DemoData.HOME_PC_ID
+        val second = DemoData.SCANNED_DEVICE_ID
+        val folderPath = "/rest/config/folders/$FOLDER"
+        val pending = File(dataRoot, "${folderDirName(FOLDER)}/.stfolder/avoska-pending-accept")
+        val dropShareResponse = AtomicBoolean()
+        prepareSyncthing { api ->
+            configurePeer(api, first)
+            configurePeer(api, second)
+        }
+        val interrupted = restWithInterceptor { call ->
+            val request = call.request()
+            when {
+                request.method == "PATCH" && request.url.encodedPath == folderPath &&
+                    dropShareResponse.compareAndSet(true, false) -> {
+                    call.proceed(request).use { assertTrue(it.isSuccessful) }
+                    throw SocketTimeoutException("the applied share PATCH response was dropped")
+                }
+                request.method == "PATCH" && request.url.encodedPath == "/rest/config/devices/$second" ->
+                    failure(request) // Keep recovery for the next engine instance.
+                else -> call.proceed(request)
+            }
+        }
+        withEngine(restApi = interrupted) { engine ->
+            engine.setAppVisible(true)
+            withTimeout(60_000) { engine.status.first { it.listSource == ListSource.LIVE } }
+            assertTrue(engine.acceptFolder(FolderOffer(FOLDER, "Media", first)))
+            savePasswordForTrustedPeer(engine, first)
+            dropShareResponse.set(true)
+            assertFalse(engine.acceptFolder(FolderOffer(FOLDER, "Media", second, remoteEncrypted = true), "fixture password"))
+            assertFalse(dropShareResponse.get())
+
+            val stored = runningConfig()
+            val folder = stored.folders.single { it.id == FOLDER }
+            assertTrue(folder.paused)
+            assertTrue(setOf(first, second).all { it in folder.deviceIds })
+            assertEquals(setOf(first, second), folder.passwordDevices)
+            assertFalse(stored.devices.single { it.id == second }.untrusted)
+            assertEquals(second, pending.readText())
+            val model = withContext(Dispatchers.Main) { FilesViewModel(engine, AppSettings(), FOLDER, dir = "") }
+            try {
+                withTimeout(60_000) { engine.fileList(FOLDER, "").first { it.acceptFailed } }
+                withTimeout(10_000) { model.uiState.first { it.list == FilesList.Unavailable } }
+            } finally {
+                withContext(Dispatchers.Main) { model.viewModelScope.cancel() }
+            }
+        }
+
+        val beforeResume = AtomicReference<ConfigSnapshot>()
+        val restarted = restWithInterceptor { call ->
+            val request = call.request()
+            if (request.method == "PATCH" && request.url.encodedPath == folderPath) {
+                beforeResume.set(runningConfig())
+            }
+            call.proceed(request)
+        }
+        withEngine(restApi = restarted) { engine ->
+            engine.setAppVisible(true)
+            waitUntil("the interrupted encrypted folder resumes and clears its marker", 60_000) {
+                beforeResume.get() != null && !pending.exists() && !runningConfig().folders.single { it.id == FOLDER }.paused
+            }
+            val paused = checkNotNull(beforeResume.get())
+            assertTrue(paused.folders.single { it.id == FOLDER }.paused)
+            assertTrue(paused.devices.single { it.id == second }.untrusted)
+            assertFalse(paused.devices.single { it.id == first }.untrusted)
+            val recovered = runningConfig()
+            assertTrue(setOf(first, second).all { it in recovered.folders.single { f -> f.id == FOLDER }.deviceIds })
+            assertTrue(recovered.devices.single { it.id == second }.untrusted)
+            assertFalse(recovered.devices.single { it.id == first }.untrusted)
+            assertFalse(pending.exists())
         }
     }
 
@@ -228,19 +315,20 @@ class PairingRecoveryTest {
         val canBrowse = CountDownLatch(1)
         val factory = restWithInterceptor { call ->
             val request = call.request()
-            when {
-                request.url.encodedPath == "/rest/config" && configReads.incrementAndGet() == 1 -> failure(request)
-                request.url.encodedPath == "/rest/db/browse" -> when (browseReads.incrementAndGet()) {
-                    1 -> failure(request)
-                    else -> {
-                        check(canBrowse.await(30, TimeUnit.SECONDS))
-                        call.proceed(request)
-                    }
-                }
-                else -> call.proceed(request)
+            if (request.url.encodedPath == "/rest/config" && configReads.incrementAndGet() == 1) {
+                failure(request)
+            } else {
+                call.proceed(request)
             }
         }
-        withEngine(restApi = factory) { engine ->
+        val process = object : SyncthingProcess by BridgeProcess {
+            override fun globalTree(folderId: String): List<RemoteEntry> {
+                if (browseReads.incrementAndGet() == 1) throw IOException("test browse failure")
+                check(canBrowse.await(30, TimeUnit.SECONDS))
+                return BridgeProcess.globalTree(folderId)
+            }
+        }
+        withEngine(process = process, restApi = factory) { engine ->
             engine.setAppVisible(true)
             try {
                 waitUntil("the session retries the missing browse", 60_000) { browseReads.get() >= 2 }
@@ -305,6 +393,19 @@ class PairingRecoveryTest {
 
     private fun failure(request: Request) = Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
         .code(500).message("Injected failure").body("test failure".toResponseBody()).build()
+
+    private fun runningConfig(): ConfigSnapshot {
+        val api = RestApi(SyncthingSession(Bridge.apiAddress(), Bridge.apiKey(), Bridge.deviceID()))
+        return parseConfig(api.get("rest", "config"))
+    }
+
+    private fun savePasswordForTrustedPeer(engine: RestSyncEngine, deviceId: String) {
+        engine.setFolderPassword(FOLDER, deviceId, "existing peer password")
+        waitUntil("the existing peer's password is stored", 60_000) {
+            deviceId in runningConfig().folders.single { it.id == FOLDER }.passwordDevices
+        }
+        assertFalse(runningConfig().devices.single { it.id == deviceId }.untrusted)
+    }
 
     private fun configurePeer(api: RestApi, id: String, name: String = "", untrusted: Boolean = false) {
         val defaults = newDeviceConfig(api.get("rest", "config", "defaults", "device"), id)
