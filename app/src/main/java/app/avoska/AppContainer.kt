@@ -1,6 +1,8 @@
 package app.avoska
 
 import android.content.Context
+import android.os.Build
+import android.provider.Settings
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -107,6 +109,12 @@ class AppContainer(context: Context, demo: Boolean) {
             network = settings.preferences.map { it.networkJson() }
                 .stateIn(appScope, SharingStarted.Eagerly, settings.preferences.value.networkJson()),
             trace = DebugHooks.engineTrace,
+            deviceName = preferredDeviceName(
+                Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME),
+                Build.MODEL,
+            ),
         )
     }
 }
+
+internal fun preferredDeviceName(name: String?, model: String): String = name?.takeIf { it.isNotBlank() } ?: model

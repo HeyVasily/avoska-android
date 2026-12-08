@@ -101,7 +101,7 @@ func TestCustomNetworkAndDisabledServers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Start(home, string(input)); err != nil {
+	if err := Start(home, string(input), ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -134,7 +134,7 @@ func TestCustomNetworkAndDisabledServers(t *testing.T) {
 	// Start again from the custom saved options, this time explicitly off.
 	disabled := `{"listenAddresses":[],"discoveryServers":[],"relayServers":[],"stunServers":[]}`
 	discoveryBefore, relayBefore := discovery.Load(), relay.Load()
-	if err := Start(home, disabled); err != nil {
+	if err := Start(home, disabled, ""); err != nil {
 		t.Fatal(err)
 	}
 	get(t, APIAddress(), APIKey(), "/rest/config/options", &opts)

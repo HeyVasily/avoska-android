@@ -7,7 +7,7 @@ import app.avoska.AppSettings
 import app.avoska.Preferences
 import app.avoska.SyncNetwork
 import app.avoska.engine.Connection
-import app.avoska.engine.Entry
+import app.avoska.engine.FileList
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.EntryState
 import app.avoska.engine.FileRef
@@ -22,6 +22,8 @@ import app.avoska.engine.TransferPause
 import app.avoska.open.MimeTypes
 import app.avoska.open.OpenResult
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -29,6 +31,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -50,6 +55,7 @@ sealed interface SyncBar {
         val failure: SyncFailure?,
         val spaceRequired: Long = pendingBytes,
         val networkBlock: SyncNetworkBlock? = null,
+        val showSelectionHint: Boolean = false,
     ) : SyncBar
     data class Running(
         val doneBytes: Long,
@@ -75,6 +81,7 @@ sealed interface FilesMessage {
     data class DownloadNeedsSpace(val bytes: Long) : FilesMessage
     data object SelectionNotSaved : FilesMessage
     data object RemoveFailed : FilesMessage
+    class FolderAcceptFailed(val offer: FolderOffer) : FilesMessage
 }
 
 /** A folder offer; one that [needsPassword] opens the Folder password screen before it is accepted. */
@@ -88,8 +95,7 @@ data class FilesUiState(
     val connection: Connection,
     val tab: FilesTab = FilesTab.ALL,
     val sort: SortOrder = SortOrder.NAME,
-    /** Null until the first file list arrives, so "not loaded" never looks like "empty". */
-    val rows: List<FileRow>? = null,
+    val list: FilesList = FilesList.Getting(),
     val onDeviceBytes: Long? = null,
     val bar: SyncBar,
     val canDownload: Boolean,
@@ -108,7 +114,9 @@ data class FilesUiState(
     val open: OpenRequest? = null,
     /** Flow 8: no app can play this video; the dialog suggests VLC. */
     val noPlayer: NoPlayer? = null,
-)
+) {
+    val rows: List<FileRow>? get() = (list as? FilesList.Rows)?.entries
+}
 
 /** A file to open and what the engine found for it: null when no copy is on the device. */
 data class OpenRequest(val ref: FileRef, val target: OpenTarget?)
@@ -135,6 +143,7 @@ class FilesViewModel(
     private val dir: String,
 ) : ViewModel() {
     private val local = MutableStateFlow(LocalUi())
+    private val offerRetries = mutableMapOf<Pair<String, String>, FilesMessage.FolderAcceptFailed>()
     private var pendingOpen: Job? = null
     /** The file [pendingOpen] opens. */
     private var pendingRef: FileRef? = null
@@ -146,26 +155,34 @@ class FilesViewModel(
     @VisibleForTesting
     internal val openJob: Job? get() = pendingOpen
 
-    private val onDeviceHere = engine.onDevice(folderId).map { list ->
-        if (dir.isEmpty()) list else list.filter { it.ref.path.startsWith("$dir/") }
-    }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val indexDeadline = engine.status
+        .map { it.folderConnections[folderId] }
+        .distinctUntilChanged()
+        .flatMapLatest { since ->
+            flow {
+                emit(false)
+                if (since != null) {
+                    val remaining = firstIndexWait - since.elapsedNow()
+                    if (remaining.isPositive()) delay(remaining)
+                    emit(true)
+                }
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     val uiState: StateFlow<FilesUiState> =
-        combine(engine.status, settings.preferences, engine.entries(folderId, dir), onDeviceHere, local, ::build)
+        combine(
+            engine.status,
+            settings.preferences,
+            engine.fileList(folderId, dir).map<FileList, FileList?> { it }.onStart { emit(null) },
+            local,
+            indexDeadline,
+        ) { status, prefs, listing, ui, _ -> build(status, prefs, listing, ui) }
             .flowOn(Dispatchers.Default)
             .stateIn(
                 viewModelScope,
                 SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                FilesUiState(
-                    title = if (dir.isEmpty()) {
-                        engine.status.value.folders.firstOrNull { it.id == folderId }?.label.orEmpty()
-                    } else {
-                        dir.substringAfterLast('/')
-                    },
-                    connection = engine.status.value.connection,
-                    bar = syncBar(engine.status.value, settings.preferences.value),
-                    canDownload = engine.status.value.canDownload,
-                ),
+                build(engine.status.value, settings.preferences.value, null, local.value),
             )
 
     init {
@@ -217,7 +234,7 @@ class FilesViewModel(
                 // Ends when the file is on the device, or when the transfer that fetches it is gone
                 // (finished, stopped, failed, or replaced). A paused transfer still counts: resuming
                 // it opens the file.
-                val state = engine.entries(folderId, entry.ref.parent).map { list -> list.firstOrNull { it.ref == entry.ref }?.state }
+                val state = engine.fileList(folderId, entry.ref.parent).map { list -> list.entries.firstOrNull { it.ref == entry.ref }?.state }
                 val final = combine(state, engine.transferPresent(transfer), ::Pair).first { (s, present) ->
                     s == null || s == EntryState.OnDevice || !present
                 }.first
@@ -303,8 +320,31 @@ class FilesViewModel(
 
     fun stop() = engine.stopSync()
     fun turnOffOfflineMode() = settings.setOfflineMode(false)
-    fun acceptOffer(offer: FolderOffer) = engine.acceptFolder(offer)
-    fun ignoreOffer(offer: FolderOffer) = engine.ignoreFolder(offer)
+
+    fun acceptOffer(offer: FolderOffer) {
+        val failure = FilesMessage.FolderAcceptFailed(offer)
+        val key = offer.folderId to offer.deviceId
+        offerRetries[key] = failure
+        viewModelScope.launch {
+            val accepted = engine.acceptFolder(offer)
+            if (offerRetries[key] !== failure) return@launch
+            if (accepted) offerRetries.remove(key)
+            else local.update { it.copy(message = failure) }
+        }
+    }
+
+    fun finishOfferRetry(failure: FilesMessage.FolderAcceptFailed, retry: Boolean) {
+        val offer = failure.offer
+        val key = offer.folderId to offer.deviceId
+        if (offerRetries[key] !== failure) return
+        offerRetries.remove(key)
+        if (retry) acceptOffer(offer)
+    }
+
+    fun ignoreOffer(offer: FolderOffer) {
+        offerRetries.remove(offer.folderId to offer.deviceId)
+        engine.ignoreFolder(offer)
+    }
 
     private fun downloadFailed(ref: FileRef) {
         val missing = engine.downloadSpaceMissing(ref)
@@ -319,25 +359,31 @@ class FilesViewModel(
     private fun build(
         status: EngineStatus,
         prefs: Preferences,
-        entries: List<Entry>,
-        onDevice: List<Entry>,
+        listing: FileList?,
         ui: LocalUi,
     ): FilesUiState {
-        val label = status.folders.firstOrNull { it.id == folderId }?.label ?: folderId
-        // Rows only for the visible tab; menus and dialogs open from it.
-        val shown = if (ui.tab == FilesTab.ALL) {
-            entries.map { FileRow(it, location = null) }
-        } else {
-            onDevice.map { FileRow(it, location = locationOf(it, label)) }
+        val folder = status.folders.firstOrNull { it.id == folderId }
+        val label = folder?.label ?: folderId
+        val peers = status.devices.filter { it.id in folder?.deviceIds.orEmpty() }
+        val source = peers.firstOrNull { it.connected } ?: peers.firstOrNull()
+        val onDevice = listing?.onDevice?.let { files ->
+            if (dir.isEmpty()) files else files.filter { it.ref.path.startsWith("$dir/") }
         }
-        val byRef = shown.associateBy { it.entry.ref }
+        val rows = if (ui.tab == FilesTab.ALL) listing?.entries?.map { FileRow(it, location = null) }
+            else onDevice?.map { FileRow(it, location = locationOf(it, label)) }
+        val list = filesList(
+            ui.tab, status.listSource, folder != null, listing?.listing, rows?.let { sortRows(it, ui.sort) },
+            status.folderConnections[folderId]?.elapsedNow(), !status.hasSelectionOrCopies,
+            source?.let { it.name ?: it.id.substringBefore('-') },
+        )
+        val byRef = (list as? FilesList.Rows)?.entries.orEmpty().associateBy { it.entry.ref }
         return FilesUiState(
             title = if (dir.isEmpty()) label else dir.substringAfterLast('/'),
             connection = status.connection,
             tab = ui.tab,
             sort = ui.sort,
-            rows = sortRows(shown, ui.sort),
-            onDeviceBytes = onDevice.sumOf { it.localBytes },
+            list = list,
+            onDeviceBytes = onDevice?.sumOf { it.localBytes },
             bar = syncBar(status, prefs),
             canDownload = status.canDownload,
             offers = status.pendingOffers.map { offer ->
@@ -409,5 +455,8 @@ internal fun syncBar(status: EngineStatus, prefs: Preferences): SyncBar {
         status.spaceRequired > status.freeBytes -> SyncBlock.NOT_ENOUGH_SPACE
         else -> null
     }
-    return SyncBar.Idle(status.pendingBytes, status.freeBytes, block, status.failure, status.spaceRequired, status.networkBlock)
+    return SyncBar.Idle(
+        status.pendingBytes, status.freeBytes, block, status.failure, status.spaceRequired, status.networkBlock,
+        showSelectionHint = !status.hasSelectionOrCopies,
+    )
 }

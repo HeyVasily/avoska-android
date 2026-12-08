@@ -1,0 +1,368 @@
+package app.avoska.engine
+
+import androidx.lifecycle.viewModelScope
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import app.avoska.AppSettings
+import app.avoska.syncthing.bridge.Bridge
+import app.avoska.ui.Screen
+import app.avoska.ui.files.FilesViewModel
+import app.avoska.ui.files.FilesList
+import app.avoska.ui.startStack
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.Request
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+@RunWith(AndroidJUnit4::class)
+class PairingRecoveryTest {
+    @get:Rule val temporary = TemporaryFolder(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir)
+
+    private val cache get() = StatusCache(File(temporary.root, "status.json"))
+    private val home get() = File(temporary.root, "home")
+    private val dataRoot get() = File(temporary.root, "folders")
+
+    @Test
+    fun coldStartRestoresTheNewPeerAfterSyncthingSavedItWithAnOldStatusCache() {
+        val first = DemoData.HOME_PC_ID
+        val second = DemoData.SCANNED_DEVICE_ID
+        val phone = prepareSyncthing { configurePeer(it, first) }
+        cache.save(CachedStatus(phone, listOf(Device(first, "First", connected = false)), emptyList()))
+        val awaited = Pairing(File(temporary.root, "awaited-device.json"))
+        awaited.save(Awaited(first, null))
+
+        // The user navigated after journalling the intent. Syncthing wrote the second peer, then
+        // the app process was interrupted before its status snapshot could replace the old cache.
+        awaited.save(Awaited(second, true))
+        prepareSyncthing { configurePeer(it, second, name = "Already saved", untrusted = true) }
+        assertEquals(listOf(first), cache.load()?.devices?.map { it.id })
+
+        withEngine { restarted ->
+            assertEquals(Screen.ConnectFolder(second, firstLaunch = true), startStack(restarted.status.value).last())
+            restarted.setAppVisible(true)
+            waitUntil("restored pairing is reconciled with the Syncthing configuration", 60_000) {
+                val status = restarted.status.value
+                status.devices.any { it.id == second } && Pairing(File(temporary.root, "awaited-device.json")).record == Awaited(second, null)
+            }
+            val device = restarted.status.value.devices.single { it.id == second }
+            assertEquals("Already saved", device.name)
+            assertTrue(device.untrusted)
+            assertEquals(second, restarted.status.value.awaitedDeviceId)
+        }
+    }
+
+    @Test
+    fun offlineColdStartRemembersTheIndexWithoutClaimingTheRemoteListIsAvailable() = runBlocking {
+        cache.save(CachedStatus(
+            DemoData.THIS_DEVICE_ID, emptyList(), listOf(SharedFolder(FOLDER, "Media", 0)),
+            indexedFolders = setOf(FOLDER),
+        ))
+        withEngine { engine ->
+            engine.setOffline(true)
+            val model = withContext(Dispatchers.Main) { FilesViewModel(engine, AppSettings(), FOLDER, dir = "") }
+            try {
+                val state = withTimeout(10_000) {
+                    model.uiState.first { it.connection == Connection.Disabled && it.list == FilesList.Offline }
+                }
+                assertEquals(FilesList.Offline, state.list)
+                assertNull(engine.fileList(FOLDER, "").first().listing)
+            } finally {
+                withContext(Dispatchers.Main) { model.viewModelScope.cancel() }
+            }
+        }
+    }
+
+    @Test
+    fun removingAnIndexedFolderClearsItsReceiptBeforeTheSameIdIsAccepted() {
+        val peer = DemoData.SCANNED_DEVICE_ID
+        val offer = FolderOffer(FOLDER, "Media", peer)
+        val phone = prepareSyncthing { api ->
+            configurePeer(api, peer)
+            val path = File(temporary.root, "original")
+            assertTrue(File(path, ".stfolder").mkdirs())
+            val defaults = api.get("rest", "config", "defaults", "folder")
+            api.put(
+                "rest", "config", "folders", FOLDER,
+                body = newFolderConfig(defaults, offer, path.absolutePath).withUnpausedFolder(),
+            )
+        }
+        cache.save(CachedStatus(
+            phone, emptyList(), listOf(SharedFolder(FOLDER, "Media", 1, listOf(peer))),
+            indexedFolders = setOf(FOLDER),
+        ))
+        withEngine { engine ->
+            engine.setAppVisible(true)
+            waitUntil("the original folder has a browse and a remembered index", 60_000) {
+                runBlocking { engine.fileList(FOLDER, "").first().listing == Listing.INDEXED }
+            }
+            val request = Request.Builder()
+                .url("http://${Bridge.apiAddress()}/rest/config/folders/$FOLDER")
+                .header("X-API-Key", Bridge.apiKey())
+                .delete()
+                .build()
+            OkHttpClient().newCall(request).execute().use { assertTrue(it.isSuccessful) }
+            waitUntil("the folder and its cached receipt are removed", 60_000) {
+                val status = engine.status.value
+                status.folders.none { it.id == FOLDER } && FOLDER !in cache.load()!!.indexedFolders
+            }
+
+            runBlocking { assertTrue(engine.acceptFolder(offer)) }
+            waitUntil("Syncthing browses the newly accepted folder", 60_000) {
+                engine.status.value.folders.any { it.id == FOLDER } &&
+                    runBlocking { engine.fileList(FOLDER, "").first().listing == Listing.UNCONFIRMED }
+            }
+            assertFalse(FOLDER in cache.load()!!.indexedFolders)
+            assertNull(engine.status.value.folderConnections[FOLDER])
+        }
+    }
+
+    @Test
+    fun emptyFolderAndExistingSharesReturnAcceptanceFailuresUntilRetried() = runBlocking {
+        val first = DemoData.HOME_PC_ID
+        val second = DemoData.SCANNED_DEVICE_ID
+        prepareSyncthing { api ->
+            configurePeer(api, first)
+            configurePeer(api, second)
+        }
+        val blockedIgnore = File(File(dataRoot, folderDirName(FOLDER)), ".stignore")
+        assertTrue(blockedIgnore.mkdirs())
+        val failingShare = AtomicInteger()
+        val factory = restWithInterceptor { call ->
+            val request = call.request()
+            if (request.method == "PATCH" && request.url.encodedPath == "/rest/config/folders/$FOLDER" &&
+                failingShare.compareAndSet(1, 0)
+            ) failure(request) else call.proceed(request)
+        }
+        withEngine(restApi = factory) { engine ->
+            engine.setAppVisible(true)
+            withTimeout(60_000) { engine.status.first { it.listSource == ListSource.LIVE } }
+            val initial = FolderOffer(FOLDER, "Media", first)
+            assertFalse(engine.acceptFolder(initial))
+            assertTrue(engine.status.value.folders.none { it.id == FOLDER })
+            assertTrue(blockedIgnore.delete())
+            assertTrue(engine.acceptFolder(initial))
+            withTimeout(60_000) { engine.status.first { it.folders.any { f -> f.id == FOLDER && first in f.deviceIds } } }
+
+            val next = FolderOffer(FOLDER, "Media", second)
+            failingShare.set(1)
+            assertFalse(engine.acceptFolder(next))
+            assertFalse(second in engine.status.value.folders.single { it.id == FOLDER }.deviceIds)
+            assertTrue(engine.acceptFolder(next))
+            withTimeout(60_000) { engine.status.first { it.folders.any { f -> f.id == FOLDER && second in f.deviceIds } } }
+        }
+    }
+
+    @Test
+    fun acceptingAnEncryptedCopyOfAnExistingFolderMarksItsOnlyOfferingPeerUntrusted() = runBlocking {
+        val first = DemoData.HOME_PC_ID
+        val second = DemoData.SCANNED_DEVICE_ID
+        prepareSyncthing { api ->
+            configurePeer(api, first)
+            configurePeer(api, second)
+        }
+        withEngine { engine ->
+            engine.setAppVisible(true)
+            withTimeout(60_000) { engine.status.first { it.listSource == ListSource.LIVE } }
+            assertTrue(engine.acceptFolder(FolderOffer(FOLDER, "Media", first)))
+            val before = withTimeout(60_000) {
+                engine.status.first { it.folders.any { folder -> folder.id == FOLDER && first in folder.deviceIds } }
+            }
+            assertFalse(before.devices.single { it.id == second }.untrusted)
+
+            val encrypted = FolderOffer(FOLDER, "Media", second, remoteEncrypted = true)
+            assertTrue(engine.acceptFolder(encrypted, "fixture password"))
+            val after = withTimeout(60_000) {
+                engine.status.first { it.folders.any { folder -> folder.id == FOLDER && second in folder.deviceIds } }
+            }
+            val folder = after.folders.single { it.id == FOLDER }
+            assertEquals(setOf(first, second), folder.deviceIds.toSet())
+            assertEquals(setOf(second), folder.passwordDeviceIds)
+            assertTrue(after.devices.single { it.id == second }.untrusted)
+            assertFalse(after.devices.single { it.id == first }.untrusted)
+        }
+    }
+
+    @Test
+    fun aPartialRefreshAfterFailureBrowsesCachedFoldersBeforePublishingLive() = runBlocking {
+        val peer = DemoData.SCANNED_DEVICE_ID
+        val phone = prepareSyncthing { api ->
+            configurePeer(api, peer)
+            val path = File(temporary.root, "original")
+            assertTrue(File(path, ".stfolder").mkdirs())
+            val defaults = api.get("rest", "config", "defaults", "folder")
+            api.put(
+                "rest", "config", "folders", FOLDER,
+                body = newFolderConfig(defaults, FolderOffer(FOLDER, "Media", peer), path.absolutePath).withUnpausedFolder(),
+            )
+        }
+        cache.save(CachedStatus(phone, emptyList(), listOf(SharedFolder(FOLDER, "Media", 1, listOf(peer)))))
+        val configReads = AtomicInteger()
+        val browseReads = AtomicInteger()
+        val canBrowse = CountDownLatch(1)
+        val factory = restWithInterceptor { call ->
+            val request = call.request()
+            if (request.url.encodedPath == "/rest/config" && configReads.incrementAndGet() == 1) {
+                failure(request)
+            } else {
+                call.proceed(request)
+            }
+        }
+        val process = object : SyncthingProcess by BridgeProcess {
+            override fun globalTree(folderId: String): List<RemoteEntry> {
+                if (browseReads.incrementAndGet() == 1) throw IOException("test browse failure")
+                check(canBrowse.await(30, TimeUnit.SECONDS))
+                return BridgeProcess.globalTree(folderId)
+            }
+        }
+        withEngine(process = process, restApi = factory) { engine ->
+            engine.setAppVisible(true)
+            try {
+                waitUntil("the session retries the missing browse", 60_000) { browseReads.get() >= 2 }
+                assertEquals(ListSource.FAILED, engine.status.value.listSource)
+                assertNull(engine.fileList(FOLDER, "").first().listing)
+            } finally {
+                canBrowse.countDown()
+            }
+            withTimeout(60_000) { engine.status.first { it.listSource == ListSource.LIVE } }
+            assertEquals(Listing.UNCONFIRMED, engine.fileList(FOLDER, "").first().listing)
+        }
+    }
+
+    @Test
+    fun localRowsStayUnknownUntilTheCatalogueFinishesRecovery() = runBlocking {
+        cache.save(CachedStatus(DemoData.THIS_DEVICE_ID, emptyList(), listOf(SharedFolder(FOLDER, "Media", 0))))
+        val selection = SelectionStore(File(temporary.root, "selection.json"))
+        assertTrue(selection.beginRemoval(FOLDER, "discarded.mkv"))
+        val recoveryEntered = CountDownLatch(1)
+        val finishRecovery = CountDownLatch(1)
+        val process = object : SyncthingProcess by BridgeProcess {
+            override fun stagedFiles(target: File): List<StagedFile> {
+                recoveryEntered.countDown()
+                check(finishRecovery.await(30, TimeUnit.SECONDS))
+                return emptyList()
+            }
+        }
+        withEngine(process = process, selection = selection) { engine ->
+            try {
+                assertTrue(recoveryEntered.await(15, TimeUnit.SECONDS))
+                assertNull(withTimeoutOrNull(500) { engine.fileList(FOLDER, "").first() })
+            } finally {
+                finishRecovery.countDown()
+            }
+            assertEquals(emptyList<Entry>(), withTimeout(15_000) { engine.fileList(FOLDER, "").first().onDevice })
+        }
+    }
+
+    @Test
+    fun retryStartsANewSessionAfterTheFirstStartFails() = runBlocking {
+        val starts = AtomicInteger()
+        val process = object : SyncthingProcess by BridgeProcess {
+            override fun start(home: File, networkJson: String, deviceName: String): SyncthingSession {
+                if (starts.incrementAndGet() == 1) throw IOException("test start failure")
+                return BridgeProcess.start(home, networkJson, deviceName)
+            }
+        }
+        withEngine(process = process) { engine ->
+            engine.setAppVisible(true)
+            withTimeout(60_000) { engine.status.first { it.connection is Connection.Failed } }
+            assertEquals(AddDeviceResult.EngineUnavailable, engine.addDevice(DemoData.SCANNED_DEVICE_ID))
+            engine.retryEngineStart()
+            assertEquals(AddDeviceResult.Added, withTimeout(60_000) { engine.addDevice(DemoData.SCANNED_DEVICE_ID) })
+            assertEquals(2, starts.get())
+        }
+    }
+
+    private fun restWithInterceptor(interceptor: Interceptor): (SyncthingSession) -> RestApi {
+        val client = OkHttpClient.Builder().addInterceptor(interceptor).build()
+        return { RestApi(it, client) }
+    }
+
+    private fun failure(request: Request) = Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+        .code(500).message("Injected failure").body("test failure".toResponseBody()).build()
+
+    private fun configurePeer(api: RestApi, id: String, name: String = "", untrusted: Boolean = false) {
+        val defaults = newDeviceConfig(api.get("rest", "config", "defaults", "device"), id)
+        api.put("rest", "config", "devices", id, body = JsonObject(defaults.toMutableMap().apply {
+            put("name", JsonPrimitive(name))
+            put("untrusted", JsonPrimitive(untrusted))
+        }))
+    }
+
+    private fun JsonObject.withUnpausedFolder() = JsonObject(toMutableMap().apply {
+        put("paused", JsonPrimitive(false))
+    })
+
+    private fun prepareSyncthing(setup: (RestApi) -> Unit): String {
+        waitUntil("any previous Syncthing session stops", 60_000) { !Bridge.running() }
+        val session = BridgeProcess.start(home, NETWORK, "Test phone")
+        try {
+            val api = RestApi(session)
+            waitUntil("the test REST API starts", 60_000) { runCatching { api.get("rest", "system", "ping") }.isSuccess }
+            setup(api)
+            return session.deviceId
+        } finally {
+            BridgeProcess.stop()
+        }
+    }
+
+    private inline fun withEngine(
+        process: SyncthingProcess = BridgeProcess,
+        selection: SelectionStore = SelectionStore(File(temporary.root, "selection.json")),
+        noinline restApi: (SyncthingSession) -> RestApi = { RestApi(it) },
+        test: (RestSyncEngine) -> Unit,
+    ) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val engine = RestSyncEngine(
+            scope, process, home, dataRoot,
+            selection, cache,
+            Catalogue(File(temporary.root, "catalogue.json"), File(temporary.root, "library")),
+            MutableStateFlow(null),
+            transferHost = object : TransferHost {
+                override fun schedule(request: TransferRequest, estimatedBytes: Long) = false
+                override fun enqueueUpdate(expediteRetry: Boolean) = Unit
+                override fun resumeUpdate() = false
+            },
+            network = MutableStateFlow(NETWORK),
+            deviceName = "Test phone",
+            restApi = restApi,
+        )
+        try {
+            test(engine)
+        } finally {
+            scope.cancel()
+            waitUntil("test Syncthing stops", 60_000) { !Bridge.running() }
+        }
+    }
+
+    private companion object {
+        const val FOLDER = "test-media"
+        const val NETWORK = """{"listenAddresses":["tcp://127.0.0.1:0"],"discoveryServers":[],"relayServers":[],"stunServers":[]}"""
+    }
+}

@@ -60,7 +60,7 @@ func TestCheckDatabase(t *testing.T) {
 	if _, err := CheckDatabase(home); err == nil {
 		t.Fatal("CheckDatabase passed without a database")
 	}
-	if err := Start(home, testNetwork); err != nil {
+	if err := Start(home, testNetwork, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := CheckDatabase(home); !errors.Is(err, ErrRunning) {

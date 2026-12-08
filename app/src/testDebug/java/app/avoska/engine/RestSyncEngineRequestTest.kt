@@ -48,6 +48,7 @@ class RestSyncEngineRequestTest {
             networkBlock = MutableStateFlow(null),
             transferHost = host,
             trace = probe,
+            deviceName = "Test phone",
         )
         assertEquals("native-download", engine.startDownload("resilience", requested))
     }

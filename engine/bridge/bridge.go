@@ -74,7 +74,7 @@ var ErrRunning = errors.New("syncthing is already running")
 
 // Start runs Syncthing with its config, keys and database in home and returns
 // once the REST API listens. networkJSON configures listeners and servers.
-func Start(home, networkJSON string) (err error) {
+func Start(home, networkJSON, deviceName string) (err error) {
 	defer recoverTo(&err)
 	mu.Lock()
 	defer mu.Unlock()
@@ -85,7 +85,7 @@ func Start(home, networkJSON string) (err error) {
 	if err != nil {
 		return err
 	}
-	r, err := start(home, network)
+	r, err := start(home, network, deviceName)
 	if err != nil {
 		return err
 	}
@@ -169,7 +169,7 @@ func watch(r *running) {
 	r.shutdown()
 }
 
-func start(home string, network networkOptions) (*running, error) {
+func start(home string, network networkOptions, deviceName string) (*running, error) {
 	if home == "" {
 		return nil, errors.New("empty home directory")
 	}
@@ -199,13 +199,14 @@ func start(home string, network networkOptions) (*running, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	myID := protocol.NewDeviceID(cert.Certificate[0])
 	r := &running{
 		homeDir:   homeDir,
 		downloads: downloadSession{ctx: ctx},
 		cancel:    cancel,
 		apiAddr:   apiAddr,
 		apiKey:    randomKey(),
-		myID:      protocol.NewDeviceID(cert.Certificate[0]).String(),
+		myID:      myID.String(),
 	}
 	evLogger := events.NewLogger()
 	r.serve(ctx, evLogger)
@@ -216,7 +217,7 @@ func start(home string, network networkOptions) (*running, error) {
 	}
 	r.serve(ctx, cfg)
 	r.cfg = cfg
-	if err := force(cfg, r.apiAddr, r.apiKey, network); err != nil {
+	if err := force(cfg, r.apiAddr, r.apiKey, network, myID, deviceName); err != nil {
 		r.shutdown()
 		return nil, fmt.Errorf("config: %w", err)
 	}
@@ -240,7 +241,7 @@ func start(home string, network networkOptions) (*running, error) {
 }
 
 // force writes the settings every start needs and saves them to config.xml.
-func force(cfg config.Wrapper, apiAddr, apiKey string, network networkOptions) error {
+func force(cfg config.Wrapper, apiAddr, apiKey string, network networkOptions, myID protocol.DeviceID, deviceName string) error {
 	// Without a GUI user and password Syncthing's auth is off, and any app on
 	// the phone could get a CSRF cookie from "/" and use /rest. A user with a
 	// random password nobody knows turns auth on, so the API key is the only
@@ -250,7 +251,13 @@ func force(cfg config.Wrapper, apiAddr, apiKey string, network networkOptions) e
 		password = randomKey() + randomKey()
 	}
 	var hashErr error
+	hostname, _ := os.Hostname()
 	w, err := cfg.Modify(func(c *config.Configuration) {
+		if device, _, ok := c.Device(myID); ok && deviceName != "" && (device.Name == "" || device.Name == hostname) {
+			device.Name = deviceName
+			c.SetDevice(device)
+		}
+
 		c.GUI.Enabled = true // the REST API runs only with the GUI enabled
 		c.GUI.RawAddress = apiAddr
 		c.GUI.RawUseTLS = false

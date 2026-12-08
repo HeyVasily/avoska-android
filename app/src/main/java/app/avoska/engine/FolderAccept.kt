@@ -35,11 +35,8 @@ internal fun acceptNewFolder(
 
 /** Reconciles trust from a committed accept, then finishes the folder setup. */
 internal fun finishFolderAccept(api: RestApi, config: ConfigSnapshot, folder: ConfigFolder) {
-    // Syncthing unshares folders without a password when a device becomes untrusted.
     for (deviceId in folder.passwordDevices) {
-        if (canMarkUntrusted(config, deviceId)) {
-            api.patch("rest", "config", "devices", deviceId, body = untrustedDevicePatch())
-        }
+        reconcileAcceptedFolderTrust(api, config, folder, deviceId)
     }
     prepareFolderDir(File(folder.path))
     api.post(
@@ -48,6 +45,13 @@ internal fun finishFolderAccept(api: RestApi, config: ConfigSnapshot, folder: Co
         body = buildJsonObject { put("ignore", JsonArray(listOf(JsonPrimitive("*")))) },
     )
     api.patch("rest", "config", "folders", folder.id, body = buildJsonObject { put("paused", false) })
+}
+
+internal fun reconcileAcceptedFolderTrust(api: RestApi, config: ConfigSnapshot, folder: ConfigFolder, deviceId: String) {
+    // Syncthing unshares folders without a password when a device becomes untrusted.
+    if (deviceId in folder.passwordDevices && canMarkUntrusted(config, deviceId)) {
+        api.patch("rest", "config", "devices", deviceId, body = untrustedDevicePatch())
+    }
 }
 
 private fun prepareFolderDir(dir: File) {

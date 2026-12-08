@@ -7,12 +7,11 @@ import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import app.avoska.AvoskaApp
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.FutureTask
-import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 
 /**
  * Debug-only app actions ([EngineCommands]) for the resilience suite, for callers that hold
@@ -34,15 +33,13 @@ class EngineCommandProvider : ContentProvider() {
         }
         val args = extras?.keySet().orEmpty().associateWith { extras?.getString(it).orEmpty() }
         val app = context.applicationContext as AvoskaApp
-        val task = FutureTask {
-            val container = app.container()
-            EngineCommands(container.engine, container.settings).run(method, args)
-        }
-        Handler(Looper.getMainLooper()).post(task)
-        val result = try {
-            task.get(TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        } catch (e: ExecutionException) {
-            throw e.cause ?: e
+        val result = runBlocking {
+            withTimeout(TIMEOUT_SECONDS * 1_000) {
+                withContext(Dispatchers.Main) {
+                    val container = app.container()
+                    EngineCommands(container.engine, container.settings).run(method, args)
+                }
+            }
         }
         return Bundle().apply {
             putBoolean("ok", result.ok)
