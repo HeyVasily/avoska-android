@@ -178,7 +178,7 @@ Every wait appends its description, timeout, elapsed time, polls and unknown ans
 
 Results go to `.build/e2e/result.txt`, one `CHECK ok:` line per check. The logcat stream, the crash buffer at the crash checks (`crash.txt`), the waits, the peer log and raw screenshots stay in `.build/e2e/` until the next run. The script removes the peer's temporary data on exit. The transfer captures are written to `.build/screenshots/`. `--screenshots` also saves the `real-*` screenshots in [design/screenshots](design/screenshots/README.md).
 
-The broker's API 36 image has 4 KB pages (`getconf PAGE_SIZE` is 4096). CI runs the instrumented and end-to-end tests on the API 36 `google_apis_ps16k` image, and after the end-to-end test `dev/page-size-compat.sh check` confirms the app ran without page size compatibility mode. [CI emulator jobs](ci.md#emulator)
+The broker's API 36 image has 4 KB pages (`getconf PAGE_SIZE` is 4096). CI uses the API 36 AOSP `default` image with 4 KB pages for instrumented tests, end-to-end repeats, and Resilience. The API 36 `google_apis_ps16k` image runs instrumented tests and one end-to-end job whenever the workflow plans end-to-end runs. After the 16 KB end-to-end job, `dev/page-size-compat.sh check` confirms the app ran without page size compatibility mode. [CI emulator jobs](ci.md#emulator)
 
 ## Resilience suite
 

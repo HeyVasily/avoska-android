@@ -1,11 +1,11 @@
 name: Emulator
 
-# Instrumented tests on an emulator, 5 to 7 minutes per job. Runs weekly, on demand, on pushes to
+# Instrumented tests on an emulator, about 9 to 11 minutes per job. Runs weekly, on demand, on pushes to
 # master, and on pull requests that change the app, the bridge, their build (Gradle files,
 # wrapper, build scripts, NDK install) or dependencies, or the instrumented tests and how they
 # run; not on pull requests that change only docs or other checks.
 # The end-to-end job with a Syncthing peer runs weekly, twice a day when master has changed
-# since the last scheduled run, and on demand, `repeat` times in parallel.
+# since the last scheduled run, and on demand: `repeat` 4 KB runs and one 16 KB run.
 # An emulator that does not boot gets its diagnostics kept and one more attempt (docs/ci.md).
 on:
   schedule:
@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       repeat:
-        description: Parallel runs of the end-to-end job (1 to 20)
+        description: Parallel 4 KB end-to-end runs (1 to 20), plus one 16 KB run
         type: number
         default: 1
   push:
@@ -27,6 +27,7 @@ on:
       - '.github/workflows/emulator.yml'
       - 'dev/device-wait.sh'
       - 'dev/emulator-attempts.sh'
+      - 'dev/emulator-memory.py'
       - 'dev/instrumented-tests.sh'
       - 'dev/bundle-smoke.sh'
       - 'dev/page-size-compat.sh'
@@ -70,6 +71,11 @@ jobs:
             page-size: 4096
             ram: 2048M
             memory-option: -lowram
+          # targetSdk, standard 4 KB pages and full AOSP phone UI.
+          - api: 36
+            target: default
+            page-size: 4096
+            ram: 3072M
           # targetSdk with 16 KB pages: the bridge must load without page size compatibility mode.
           - api: 36
             target: google_apis_ps16k
@@ -114,6 +120,7 @@ jobs:
         continue-on-error: true
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
+          ANDROID_ADB_LOG_PATH: ${{ runner.temp }}/emulator-1/adb-server.log
           EXPECT_PAGE_SIZE: ${{ matrix.page-size }}
         with:
           api-level: ${{ matrix.api }}
@@ -124,7 +131,7 @@ jobs:
           script: |
             touch "$RUNNER_TEMP/emulator-1/booted"
             if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-1"; else adb shell cmd deviceidle enable deep; fi
-            status=0; bash dev/instrumented-tests.sh --device || status=1; bash dev/bundle-smoke.sh --device || status=1; exit "$status"
+            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-1/boot-logcat.txt" ".build/emulator-memory/attempt-1" bash -c 'status=0; bash dev/instrumented-tests.sh --device || status=1; bash dev/bundle-smoke.sh --device || status=1; exit "$status"'
       - name: Check that the emulator booted
         id: boot
         if: steps.first.outcome == 'failure'
@@ -135,6 +142,7 @@ jobs:
         continue-on-error: true
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
+          ANDROID_ADB_LOG_PATH: ${{ runner.temp }}/emulator-2/adb-server.log
           EXPECT_PAGE_SIZE: ${{ matrix.page-size }}
         with:
           api-level: ${{ matrix.api }}
@@ -145,7 +153,7 @@ jobs:
           script: |
             touch "$RUNNER_TEMP/emulator-2/booted"
             if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-2"; else adb shell cmd deviceidle enable deep; fi
-            status=0; bash dev/instrumented-tests.sh --device || status=1; bash dev/bundle-smoke.sh --device || status=1; exit "$status"
+            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-2/boot-logcat.txt" ".build/emulator-memory/attempt-2" bash -c 'status=0; bash dev/instrumented-tests.sh --device || status=1; bash dev/bundle-smoke.sh --device || status=1; exit "$status"'
       - name: Check that the emulator booted on the second attempt
         id: boot2
         if: steps.second.outcome == 'failure'
@@ -157,10 +165,24 @@ jobs:
           SECOND: ${{ steps.second.outcome }}
           SECOND_BOOTED: ${{ steps.boot2.outputs.booted }}
         run: bash dev/emulator-attempts.sh verdict 'The instrumented tests'
+      - name: Collect emulator diagnostics
+        if: always()
+        continue-on-error: true
+        run: python3 -I dev/emulator-memory.py --collect-attempt-logs "$RUNNER_TEMP" .build/emulator-memory
+      - name: Keep the instrumented memory diagnostics
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: instrumented-memory-api${{ matrix.api }}-pages${{ matrix.page-size }}-${{ github.run_attempt }}
+          path: .build/emulator-memory/
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: ignore
       - name: Keep the open source software screenshots
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: license-screenshots-api${{ matrix.api }}-${{ github.run_attempt }}
+          name: license-screenshots-api${{ matrix.api }}-pages${{ matrix.page-size }}-${{ github.run_attempt }}
           path: |
             .build/instrumented/open-source-software-*.png
             .build/instrumented/syncthing-license-*.png
@@ -171,11 +193,12 @@ jobs:
         if: failure() || steps.boot.outputs.booted == 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: instrumented-api${{ matrix.api }}-${{ github.run_attempt }}
+          name: instrumented-api${{ matrix.api }}-pages${{ matrix.page-size }}-${{ github.run_attempt }}
           path: |
             .build/instrumented/
             .build/bundle-smoke/
             .build/emulator-boot/
+          include-hidden-files: true
           retention-days: 7
           if-no-files-found: ignore
 
@@ -219,15 +242,20 @@ jobs:
             fi
           fi
           matrix="$(jq -nc --arg count "$runs" '
-            [range(1; ($count | tonumber) + 1) | {run: ., lane:
-              (if . % 10 == 8 then "slow"
-               elif . % 10 == 9 then "jitter"
-               elif . % 10 == 0 then "scaled"
-               else "normal" end)}]')"
+            ($count | tonumber) as $n |
+            [range(1; $n + 1) | {
+              run: ., target: "default", page_size: "4096", ram: "3072M",
+              lane: (if . % 10 == 8 then "slow"
+                     elif . % 10 == 9 then "jitter"
+                     elif . % 10 == 0 then "scaled"
+                     else "normal" end)
+            }] + (if $n > 0 then [{
+              run: "compat", target: "google_apis_ps16k", page_size: "16384", ram: "4096M", lane: "normal"
+            }] else [] end)')"
           printf 'runs=%s\n' "$matrix" >>"$GITHUB_OUTPUT"
 
   e2e:
-    name: End-to-end Syncthing test (run ${{ matrix.run }}, ${{ matrix.lane }})
+    name: End-to-end Syncthing test (${{ matrix.page_size }} B pages, run ${{ matrix.run }}, ${{ matrix.lane }})
     needs: plan
     if: needs.plan.outputs.runs != '[]'
     strategy:
@@ -236,8 +264,11 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.runs) }}
     uses: ./.github/workflows/e2e-device.yml # zizmor: ignore[self-repository] actionlint lacks support for self-repository syntax
     with:
+      target: ${{ matrix.target }}
+      page-size: ${{ matrix.page_size }}
+      ram: ${{ matrix.ram }}
       lane: ${{ matrix.lane }}
-      artifact: e2e-api36-run${{ matrix.run }}
+      artifact: e2e-api36-pages${{ matrix.page_size }}-run${{ matrix.run }}
 
   vlc:
     name: VLC playback
@@ -245,5 +276,8 @@ jobs:
     if: needs.plan.outputs.runs != '[]'
     uses: ./.github/workflows/e2e-device.yml # zizmor: ignore[self-repository] actionlint lacks support for self-repository syntax
     with:
+      target: default
+      page-size: '4096'
+      ram: 3072M
       playback: true
-      artifact: vlc-api36
+      artifact: vlc-api36-pages4096

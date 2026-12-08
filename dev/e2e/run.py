@@ -328,6 +328,9 @@ class Scenario:
         self.wait(20, "running notification", self.running_notification_matches, r"android\.title=.*Syncing · [0-9]+%")
         self.transfer_screenshot("notification")
         ui.close_shade()
+        # The CI transport collector observes this marker independently of the waits.
+        if os.environ.get("AVOSKA_ADB_TRANSPORT_IMAGE"):
+            device.adb("shell", "log -t AvoskaE2E 'before the background completion'", timeout=2)
         self.open_peer_gate()
         self.wait(130, "background download publishes Big video.mkv", self.matches_peer_file, "Big video.mkv")
         self.wait_probe(30, "the background job publishes Big video.mkv and its session stops",

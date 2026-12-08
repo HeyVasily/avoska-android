@@ -17,6 +17,8 @@ printf '== crash coverage\n'
 python3 dev/test-crash-coverage.py || failed+=("crash coverage")
 printf '== emulator readiness\n'
 python3 dev/test-emulator-attempts.py || failed+=("emulator readiness")
+printf '== emulator memory diagnostics\n'
+python3 -B dev/test-emulator-memory.py || failed+=("emulator memory diagnostics")
 printf '== end-to-end host tests\n'
 python3 -B -m unittest discover -s dev/e2e || failed+=("end-to-end host tests")
 printf '== resilience host tests\n'
