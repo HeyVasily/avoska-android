@@ -566,6 +566,10 @@ transfer_cases() {
   wait_for 20 "running notification" running_notification_matches 'android\.title=.*Syncing · [0-9]+%'
   transfer_screenshot notification
   close_shade
+  # The CI transport collector observes this marker independently of the test waits.
+  if [ -n "${AVOSKA_ADB_TRANSPORT_IMAGE:-}" ]; then
+    ADB_TIMEOUT=2 adb shell "log -t AvoskaE2E 'before the background completion'" >/dev/null || true
+  fi
   wait_for 130 "background download publishes Big video.mkv" matches_peer_file "Big video.mkv"
   check "UIDT remains active at Home and publishes the file byte-for-byte"
   wait_for 30 "the background session stops after its job" probe_holds "d['engine']['stops'] > $stops"

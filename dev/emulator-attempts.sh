@@ -7,6 +7,8 @@
 # Usage: bash dev/emulator-attempts.sh ready-16kb ATTEMPT_DIR
 #          waits until the device reports BOOT_COMPLETED received (ro.runtime.firstboot, read as
 #          root) and guest memory pressure settles; ATTEMPT_DIR/boot-logcat.txt stays a diagnostic
+#        bash dev/emulator-attempts.sh capture-adb-transport LOG_FILE
+#          records a read-only host and guest ADB snapshot
 #        bash dev/emulator-attempts.sh diagnose ATTEMPT_DIR OUT_DIR
 #          writes booted=true or booted=false to GITHUB_OUTPUT and saves the attempt logs in
 #          OUT_DIR. For a boot failure, also saves runner diagnostics and stops the emulator.
@@ -135,6 +137,58 @@ ready_16kb() {
   return 1
 }
 
+expect_page_size() {
+  local expected=$1 page
+  page="$(adb shell getconf PAGE_SIZE | tr -d '\r')" || return 1
+  if [ "$page" != "$expected" ]; then
+    printf '::error::Expected %s-byte pages, found %s\n' "$expected" "$page" >&2
+    return 1
+  fi
+}
+
+capture_adb_transport() {
+  local log=$1 sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}} config
+  if ! mkdir -p -- "$(dirname -- "$log")"; then
+    printf '::warning::Could not create the ADB transport diagnostics directory\n' >&2
+    return 0
+  fi
+  {
+    date -u '+%Y-%m-%d %H:%M:%S.%N UTC'
+    echo '== Host VirtioVsockPipe settings'
+    for config in "$sdk/emulator/lib/advancedFeatures.ini" \
+        "$sdk/system-images/android-36/${AVOSKA_ADB_TRANSPORT_IMAGE:-}/x86_64/advancedFeatures.ini"; do
+      printf '%s\n' "$config"
+      if [ -r "$config" ]; then
+        grep -E '^[[:space:]]*VirtioVsockPipe[[:space:]]*=' "$config" || echo 'No explicit setting'
+      else
+        echo 'File unavailable'
+      fi
+    done
+    echo '== Host ADB device and path'
+    timeout 5 adb devices -l
+    timeout 5 adb get-devpath
+    echo '== Host TCP sockets on emulator ADB port'
+    ss -tnp 'sport = :5555 or dport = :5555'
+    echo '== Guest ADB properties and sockets'
+    timeout 15 adb shell '
+      for prop in ro.build.fingerprint ro.build.type ro.kernel.qemu ro.boot.qemu ro.boot.qemu.virtiowifi \
+          ro.adb.secure service.adb.listen_addrs service.adb.tcp.port persist.adb.tcp.port \
+          persist.adb.tls_server.enable ro.adb.qemud service.adb.transport init.svc.adbd \
+          sys.usb.config sys.usb.state; do
+        printf "%s=%s\n" "$prop" "$(getprop "$prop")"
+      done
+    '
+    for config in /proc/net/tcp /proc/net/tcp6; do
+      printf '== Guest %s port 5555 (15B3): state and inode\n' "$config"
+      timeout 5 adb shell cat "$config" | awk '
+        $2 ~ /:15B3$/ { printf "state=%s inode=%s\n", $4, $10 }
+      '
+    done
+    echo '== Guest vsock (ss)'
+    timeout 5 adb shell ss -a -n -f vsock
+  } >"$log" 2>&1 || true
+}
+
 diagnose() {
   local attempt=$1 out=$2 booted=false
   if [ -e "$attempt/booted" ]; then
@@ -210,7 +264,9 @@ fi
 
 case "${1:-}" in
   ready-16kb) ready_16kb "${2:?attempt directory}" ;;
+  expect-page-size) expect_page_size "${2:?expected page size in bytes}" ;;
+  capture-adb-transport) capture_adb_transport "${2:?log file}" ;;
   diagnose) diagnose "${2:?attempt directory}" "${3:?output directory}" ;;
   verdict) verdict "${2:?job name}" ;;
-  *) printf 'usage: emulator-attempts.sh ready-16kb ATTEMPT_DIR | diagnose ATTEMPT_DIR OUT_DIR | verdict NAME\n' >&2; exit 2 ;;
+  *) printf 'usage: emulator-attempts.sh ready-16kb ATTEMPT_DIR | expect-page-size BYTES | capture-adb-transport LOG_FILE | diagnose ATTEMPT_DIR OUT_DIR | verdict NAME\n' >&2; exit 2 ;;
 esac
