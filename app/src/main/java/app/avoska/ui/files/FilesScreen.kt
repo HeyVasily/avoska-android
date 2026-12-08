@@ -122,7 +122,11 @@ fun FilesScreen(
             val failedOffer = (state.message as? FilesMessage.FolderAcceptFailed)?.offer
             viewModel.messageShown()
             scope.launch {
-                val result = snackbar.showSnackbar(message, actionLabel = retry.takeIf { failedOffer != null })
+                val result = snackbar.showSnackbar(
+                    message,
+                    actionLabel = retry.takeIf { failedOffer != null },
+                    withDismissAction = failedOffer != null,
+                )
                 if (result == SnackbarResult.ActionPerformed && failedOffer != null) viewModel.acceptOffer(failedOffer)
             }
         }

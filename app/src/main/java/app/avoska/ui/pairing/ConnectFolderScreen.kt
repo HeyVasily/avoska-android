@@ -84,7 +84,7 @@ fun ConnectFolderScreen(
                 }
                 state.acceptance.failed?.let { offer ->
                     Hint(stringResource(R.string.folder_accept_failed, offer.label))
-                    TextButton(onClick = { viewModel.accept(offer) }) { Text(stringResource(R.string.retry)) }
+                    TextButton(onClick = viewModel::retryAcceptance) { Text(stringResource(R.string.retry)) }
                 }
                 if (state.acceptance.accepting) Hint(stringResource(R.string.folder_accepting))
                 when {

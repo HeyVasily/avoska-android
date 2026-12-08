@@ -389,28 +389,24 @@ internal class RestSyncEngine(
 
     private fun acceptFolder(api: RestApi, offer: FolderOffer, password: String?) {
         val existing = parseConfig(api.get("rest", "config")).folders.firstOrNull { it.id == offer.folderId }
-        if (existing != null) {
-            if (offer.deviceId !in existing.deviceIds || password != null) {
-                if (!writeFolderDevice(api, offer.folderId, offer.deviceId, password)) {
-                    api.patch("rest", "config", "folders", offer.folderId, body = JsonObject(emptyMap()))
-                }
-            } else {
+        val dir = if (existing == null) File(dataRoot, folderDirName(offer.folderId)) else File(existing.path)
+        if (existing == null) {
+            val defaults = api.get("rest", "config", "defaults", "folder")
+            prepareFolderDir(dir)
+            api.put("rest", "config", "folders", offer.folderId, body = newFolderConfig(defaults, offer, dir.absolutePath, password))
+            if (password != null) passwordSaved(offer.deviceId)
+        } else {
+            val saved = (offer.deviceId !in existing.deviceIds || password != null) &&
+                writeFolderDevice(api, offer.folderId, offer.deviceId, password)
+            if (!saved) {
                 // A previous attempt can have changed the running config before its save failed.
                 api.patch("rest", "config", "folders", offer.folderId, body = JsonObject(emptyMap()))
             }
-            val dir = File(existing.path)
-            if (existing.paused && dir.absoluteFile.parentFile == dataRoot.absoluteFile) finishAccept(api, offer.folderId, dir)
-            return
         }
-        val dir = File(dataRoot, folderDirName(offer.folderId))
-        val defaults = api.get("rest", "config", "defaults", "folder")
-        prepareFolderDir(dir)
-        api.put("rest", "config", "folders", offer.folderId, body = newFolderConfig(defaults, offer, dir.absolutePath, password))
-        if (password != null) {
-            passwordSaved(offer.deviceId)
-            markUntrustedIfAllEncrypted(api, offer.deviceId)
+        if (password != null) markUntrustedIfAllEncrypted(api, offer.deviceId)
+        if (existing == null || (existing.paused && dir.absoluteFile.parentFile == dataRoot.absoluteFile)) {
+            finishAccept(api, offer.folderId, dir)
         }
-        finishAccept(api, offer.folderId, dir)
     }
 
     override fun setFolderPassword(folderId: String, deviceId: String, password: String) = command("set folder password") { api ->

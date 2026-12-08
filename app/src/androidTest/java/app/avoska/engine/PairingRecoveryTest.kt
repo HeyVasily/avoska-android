@@ -180,6 +180,36 @@ class PairingRecoveryTest {
     }
 
     @Test
+    fun acceptingAnEncryptedCopyOfAnExistingFolderMarksItsOnlyOfferingPeerUntrusted() = runBlocking {
+        val first = DemoData.HOME_PC_ID
+        val second = DemoData.SCANNED_DEVICE_ID
+        prepareSyncthing { api ->
+            configurePeer(api, first)
+            configurePeer(api, second)
+        }
+        withEngine { engine ->
+            engine.setAppVisible(true)
+            withTimeout(60_000) { engine.status.first { it.listSource == ListSource.LIVE } }
+            assertTrue(engine.acceptFolder(FolderOffer(FOLDER, "Media", first)))
+            val before = withTimeout(60_000) {
+                engine.status.first { it.folders.any { folder -> folder.id == FOLDER && first in folder.deviceIds } }
+            }
+            assertFalse(before.devices.single { it.id == second }.untrusted)
+
+            val encrypted = FolderOffer(FOLDER, "Media", second, remoteEncrypted = true)
+            assertTrue(engine.acceptFolder(encrypted, "fixture password"))
+            val after = withTimeout(60_000) {
+                engine.status.first { it.folders.any { folder -> folder.id == FOLDER && second in folder.deviceIds } }
+            }
+            val folder = after.folders.single { it.id == FOLDER }
+            assertEquals(setOf(first, second), folder.deviceIds.toSet())
+            assertEquals(setOf(second), folder.passwordDeviceIds)
+            assertTrue(after.devices.single { it.id == second }.untrusted)
+            assertFalse(after.devices.single { it.id == first }.untrusted)
+        }
+    }
+
+    @Test
     fun aPartialRefreshAfterFailureBrowsesCachedFoldersBeforePublishingLive() = runBlocking {
         val peer = DemoData.SCANNED_DEVICE_ID
         val phone = prepareSyncthing { api ->

@@ -108,5 +108,16 @@ class ConnectFolderViewModel(private val engine: SyncEngine, private val deviceI
 
     fun consumeAccepted(): FolderOffer? = acceptance.getAndUpdate { it.copy(accepted = null) }.accepted
 
-    fun ignore(offer: FolderOffer) = engine.ignoreFolder(offer)
+    fun retryAcceptance() {
+        acceptance.value.failed?.let(::accept)
+    }
+
+    fun ignore(offer: FolderOffer) {
+        acceptance.update { attempt ->
+            val failed = attempt.failed
+            if (failed?.folderId == offer.folderId && failed.deviceId == offer.deviceId) attempt.copy(failed = null)
+            else attempt
+        }
+        engine.ignoreFolder(offer)
+    }
 }
