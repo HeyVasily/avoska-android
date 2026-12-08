@@ -12,6 +12,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -26,7 +27,8 @@ class FolderAcceptTest {
     fun anEncryptedPutThatTimesOutAfterCommitStillMarksThePeerUntrusted() {
         val offer = FolderOffer("media", "Media", "peer")
         val dir = File(files.root, "media")
-        val fixture = Fixture()
+        val pending = File(dir, ".stfolder/avoska-pending-accept")
+        val fixture = Fixture(onPut = { assertEquals("peer", pending.readText()) })
         val saved = mutableListOf<String>()
 
         acceptNewFolder(fixture.api, offer, dir, "password", saved::add)
@@ -35,14 +37,18 @@ class FolderAcceptTest {
         assertEquals(listOf("PUT folder", "PATCH trust", "POST ignores", "PATCH unpause"), fixture.mutations)
         assertTrue(parseConfig(fixture.config()).devices.single().untrusted)
         assertEquals("*\n", File(dir, ".stignore").readText())
+        assertFalse(pending.exists())
     }
 
     @Test
     fun recoveryMarksTrustFromTheStoredPausedFolderAndPreservesPlainShares() {
         val offer = FolderOffer("media", "Media", "peer")
-        val folder = newFolderConfig(buildJsonObject {}, offer, File(files.root, "media").path, "password")
+        val dir = File(files.root, "media")
+        assertTrue(File(dir, ".stfolder").mkdirs())
+        val folder = newFolderConfig(buildJsonObject {}, offer, dir.path, "password")
         val plainShare = newFolderConfig(buildJsonObject {}, offer.copy(folderId = "plain"), File(files.root, "plain").path)
         for (other in listOf(emptyList(), listOf(plainShare))) {
+            savePendingFolderAccept(dir, offer.deviceId)
             val fixture = Fixture(folder, other)
             val config = parseConfig(fixture.config())
             finishFolderAccept(fixture.api, config, config.folders.first())
@@ -52,7 +58,24 @@ class FolderAcceptTest {
         }
     }
 
-    private class Fixture(private var folder: JsonObject? = null, private val other: List<JsonObject> = emptyList()) {
+    @Test
+    fun recoveringAPausedFolderWithoutAnAcceptMarkerKeepsItsPeerTrusted() {
+        val offer = FolderOffer("media", "Media", "peer")
+        val folder = newFolderConfig(buildJsonObject {}, offer, File(files.root, "media").path, "password")
+        val fixture = Fixture(folder)
+        val config = parseConfig(fixture.config())
+
+        finishFolderAccept(fixture.api, config, config.folders.single())
+
+        assertEquals(listOf("POST ignores", "PATCH unpause"), fixture.mutations)
+        assertFalse(parseConfig(fixture.config()).devices.single().untrusted)
+    }
+
+    private class Fixture(
+        private var folder: JsonObject? = null,
+        private val other: List<JsonObject> = emptyList(),
+        private val onPut: () -> Unit = {},
+    ) {
         val mutations = mutableListOf<String>()
         private var untrusted = false
         val api = RestApi(SyncthingSession("127.0.0.1:1", "fixture", "fixture"), OkHttpClient.Builder().addInterceptor { chain ->
@@ -61,6 +84,7 @@ class FolderAcceptTest {
                 "GET /rest/config/defaults/folder" -> "{}"
                 "GET /rest/config" -> config().toString()
                 "PUT /rest/config/folders/media" -> {
+                    onPut()
                     mutations += "PUT folder"
                     folder = request.bodyJson()
                     throw SocketTimeoutException("the committed folder PUT did not return a response")

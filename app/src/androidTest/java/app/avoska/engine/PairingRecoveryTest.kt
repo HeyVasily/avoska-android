@@ -207,6 +207,7 @@ class PairingRecoveryTest {
                 engine.status.first { it.folders.any { folder -> folder.id == FOLDER && first in folder.deviceIds } }
             }
             assertFalse(before.devices.single { it.id == second }.untrusted)
+            savePasswordForTrustedPeer(engine, first)
 
             val encrypted = FolderOffer(FOLDER, "Media", second, remoteEncrypted = true)
             assertTrue(engine.acceptFolder(encrypted, "fixture password"))
@@ -215,7 +216,7 @@ class PairingRecoveryTest {
             }
             val folder = after.folders.single { it.id == FOLDER }
             assertEquals(setOf(first, second), folder.deviceIds.toSet())
-            assertEquals(setOf(second), folder.passwordDeviceIds)
+            assertEquals(setOf(first, second), folder.passwordDeviceIds)
             assertTrue(after.devices.single { it.id == second }.untrusted)
             assertFalse(after.devices.single { it.id == first }.untrusted)
         }
@@ -226,6 +227,7 @@ class PairingRecoveryTest {
         val first = DemoData.HOME_PC_ID
         val second = DemoData.SCANNED_DEVICE_ID
         val folderPath = "/rest/config/folders/$FOLDER"
+        val pending = File(dataRoot, "${folderDirName(FOLDER)}/.stfolder/avoska-pending-accept")
         val dropShareResponse = AtomicBoolean()
         prepareSyncthing { api ->
             configurePeer(api, first)
@@ -248,6 +250,7 @@ class PairingRecoveryTest {
             engine.setAppVisible(true)
             withTimeout(60_000) { engine.status.first { it.listSource == ListSource.LIVE } }
             assertTrue(engine.acceptFolder(FolderOffer(FOLDER, "Media", first)))
+            savePasswordForTrustedPeer(engine, first)
             dropShareResponse.set(true)
             assertFalse(engine.acceptFolder(FolderOffer(FOLDER, "Media", second, remoteEncrypted = true), "fixture password"))
             assertFalse(dropShareResponse.get())
@@ -256,8 +259,9 @@ class PairingRecoveryTest {
             val folder = stored.folders.single { it.id == FOLDER }
             assertTrue(folder.paused)
             assertTrue(setOf(first, second).all { it in folder.deviceIds })
-            assertEquals(setOf(second), folder.passwordDevices)
+            assertEquals(setOf(first, second), folder.passwordDevices)
             assertFalse(stored.devices.single { it.id == second }.untrusted)
+            assertEquals(second, pending.readText())
         }
 
         val beforeResume = AtomicReference<ConfigSnapshot>()
@@ -276,10 +280,12 @@ class PairingRecoveryTest {
             val paused = checkNotNull(beforeResume.get())
             assertTrue(paused.folders.single { it.id == FOLDER }.paused)
             assertTrue(paused.devices.single { it.id == second }.untrusted)
+            assertFalse(paused.devices.single { it.id == first }.untrusted)
             val recovered = runningConfig()
             assertTrue(setOf(first, second).all { it in recovered.folders.single { f -> f.id == FOLDER }.deviceIds })
             assertTrue(recovered.devices.single { it.id == second }.untrusted)
             assertFalse(recovered.devices.single { it.id == first }.untrusted)
+            assertFalse(pending.exists())
         }
     }
 
@@ -384,6 +390,14 @@ class PairingRecoveryTest {
     private fun runningConfig(): ConfigSnapshot {
         val api = RestApi(SyncthingSession(Bridge.apiAddress(), Bridge.apiKey(), Bridge.deviceID()))
         return parseConfig(api.get("rest", "config"))
+    }
+
+    private fun savePasswordForTrustedPeer(engine: RestSyncEngine, deviceId: String) {
+        engine.setFolderPassword(FOLDER, deviceId, "existing peer password")
+        waitUntil("the existing peer's password is stored", 60_000) {
+            deviceId in runningConfig().folders.single { it.id == FOLDER }.passwordDevices
+        }
+        assertFalse(runningConfig().devices.single { it.id == deviceId }.untrusted)
     }
 
     private fun configurePeer(api: RestApi, id: String, name: String = "", untrusted: Boolean = false) {

@@ -385,7 +385,11 @@ internal class RestSyncEngine(
     }
 
     private fun acceptFolder(api: RestApi, offer: FolderOffer, password: String?) {
-        val before = parseConfig(api.get("rest", "config"))
+        var before = parseConfig(api.get("rest", "config"))
+        before.folders.firstOrNull { it.id == offer.folderId && it.paused && isManagedFolder(it) }?.let {
+            finishFolderAccept(api, before, it)
+            before = parseConfig(api.get("rest", "config"))
+        }
         val existing = before.folders.firstOrNull { it.id == offer.folderId }
         if (existing == null) {
             val dir = File(dataRoot, folderDirName(offer.folderId))
@@ -396,8 +400,9 @@ internal class RestSyncEngine(
         // The target share gets its password in this write. A saved pause lets recovery
         // finish the trust change if the response or the process is lost.
         val pauseForTrust = !password.isNullOrEmpty() && !existing.paused &&
-            File(existing.path).absoluteFile.parentFile == dataRoot.absoluteFile &&
+            isManagedFolder(existing) &&
             canMarkUntrusted(before.copy(folders = before.folders - existing), offer.deviceId)
+        if (pauseForTrust) savePendingFolderAccept(File(existing.path), offer.deviceId)
         val saved = (offer.deviceId !in existing.deviceIds || password != null) &&
             writeFolderDevice(api, offer.folderId, offer.deviceId, password, pauseForTrust)
         if (!saved) {
@@ -407,7 +412,7 @@ internal class RestSyncEngine(
         val config = parseConfig(api.get("rest", "config"))
         val folder = config.folders.firstOrNull { it.id == offer.folderId && offer.deviceId in it.deviceIds }
             ?: throw IOException("the accepted folder is missing from the config")
-        if (folder.paused && File(folder.path).absoluteFile.parentFile == dataRoot.absoluteFile) {
+        if (folder.paused && isManagedFolder(folder)) {
             finishFolderAccept(api, config, folder)
         } else {
             reconcileAcceptedFolderTrust(api, config, folder, offer.deviceId)
@@ -421,8 +426,8 @@ internal class RestSyncEngine(
     /**
      * Shares [folderId] with [deviceId], with [password] in the same write. The device's trust is
      * left as it is, as in stock Syncthing: a password on the folder's device entry is enough to
-     * receive from a device that holds the folder encrypted. An unchanged password writes nothing
-     * and keeps the last result (C27).
+     * receive from a device that holds the folder encrypted. Editing an unchanged password keeps
+     * the last result (C27).
      */
     private fun writeFolderDevice(
         api: RestApi,
@@ -641,8 +646,7 @@ internal class RestSyncEngine(
 
     /** Finishes accepts that left an app-created folder paused; the config change triggers a refresh. */
     private fun resumeInterruptedAccepts(rest: RestApi, config: ConfigSnapshot) {
-        val root = dataRoot.absoluteFile
-        config.folders.filter { it.paused && File(it.path).absoluteFile.parentFile == root }.forEach { f ->
+        config.folders.filter { it.paused && isManagedFolder(it) }.forEach { f ->
             Log.i(TAG, "folder ${f.id}: finishing an interrupted accept")
             try {
                 finishFolderAccept(rest, config, f)
@@ -651,6 +655,9 @@ internal class RestSyncEngine(
             }
         }
     }
+
+    private fun isManagedFolder(folder: ConfigFolder): Boolean =
+        File(folder.path).absoluteFile.parentFile == dataRoot.absoluteFile
 
     /** Called with catalogueLock held. Index errors leave held copies intact. */
     private fun readFolder(folder: ConfigFolder, cleanup: Boolean = false): FolderData? = try {

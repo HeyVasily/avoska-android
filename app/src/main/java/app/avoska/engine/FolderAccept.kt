@@ -5,7 +5,21 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+
+private fun pendingAcceptFile(dir: File) = File(dir, ".stfolder/avoska-pending-accept")
+
+/** Records which peer to reconcile before sending a write that can leave the folder paused. */
+internal fun savePendingFolderAccept(dir: File, deviceId: String) {
+    val pending = pendingAcceptFile(dir)
+    val tmp = File(pending.parentFile, "${pending.name}.tmp")
+    FileOutputStream(tmp).use { out ->
+        out.write(deviceId.toByteArray(Charsets.UTF_8))
+        out.fd.sync()
+    }
+    if (!tmp.renameTo(pending)) throw IOException("could not save the pending folder accept")
+}
 
 internal fun acceptNewFolder(
     api: RestApi,
@@ -16,6 +30,7 @@ internal fun acceptNewFolder(
 ) {
     val defaults = api.get("rest", "config", "defaults", "folder")
     prepareFolderDir(dir)
+    savePendingFolderAccept(dir, offer.deviceId)
     val putError = try {
         api.put("rest", "config", "folders", offer.folderId, body = newFolderConfig(defaults, offer, dir.absolutePath, password))
         null
@@ -35,15 +50,18 @@ internal fun acceptNewFolder(
 
 /** Reconciles trust from a committed accept, then finishes the folder setup. */
 internal fun finishFolderAccept(api: RestApi, config: ConfigSnapshot, folder: ConfigFolder) {
-    for (deviceId in folder.passwordDevices) {
-        reconcileAcceptedFolderTrust(api, config, folder, deviceId)
-    }
-    prepareFolderDir(File(folder.path))
+    val dir = File(folder.path)
+    val pending = pendingAcceptFile(dir)
+    val deviceId = pending.takeIf { it.exists() }?.readText()
+    if (deviceId != null) reconcileAcceptedFolderTrust(api, config, folder, deviceId)
+    prepareFolderDir(dir)
     api.post(
         "rest", "db", "ignores",
         query = mapOf("folder" to folder.id),
         body = buildJsonObject { put("ignore", JsonArray(listOf(JsonPrimitive("*")))) },
     )
+    // At this point only resuming remains. Recovery can repeat it without a trust change.
+    if (deviceId != null && !pending.delete()) throw IOException("could not clear the pending folder accept")
     api.patch("rest", "config", "folders", folder.id, body = buildJsonObject { put("paused", false) })
 }
 
