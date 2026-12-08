@@ -281,8 +281,8 @@ class PairingRecoveryTest {
         }
         withEngine(restApi = restarted) { engine ->
             engine.setAppVisible(true)
-            waitUntil("the interrupted encrypted folder resumes after restart", 60_000) {
-                beforeResume.get() != null && !runningConfig().folders.single { it.id == FOLDER }.paused
+            waitUntil("the interrupted encrypted folder resumes and clears its marker", 60_000) {
+                beforeResume.get() != null && !pending.exists() && !runningConfig().folders.single { it.id == FOLDER }.paused
             }
             val paused = checkNotNull(beforeResume.get())
             assertTrue(paused.folders.single { it.id == FOLDER }.paused)
