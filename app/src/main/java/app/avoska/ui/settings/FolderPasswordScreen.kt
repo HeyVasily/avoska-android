@@ -19,6 +19,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,14 +33,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.avoska.R
+import app.avoska.engine.FolderOffer
 import app.avoska.engine.PasswordCheck
 import app.avoska.ui.common.AppTopBar
 import app.avoska.ui.theme.LocalStatusColors
 
 /** Flow 1 and flow 9: the folder password for an untrusted device. */
 @Composable
-fun FolderPasswordScreen(viewModel: FolderPasswordViewModel, onBack: () -> Unit, onAccepted: (folderId: String) -> Unit) {
+fun FolderPasswordScreen(
+    viewModel: FolderPasswordViewModel,
+    onBack: () -> Unit,
+    onAccepted: (FolderOffer) -> Unit,
+    active: Boolean = true,
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(state.acceptance.accepted, active) {
+        if (active && state.acceptance.accepted != null) viewModel.consumeAccepted()?.let(onAccepted)
+    }
     Scaffold(
         topBar = { AppTopBar(stringResource(R.string.folder_password), onBack = onBack) },
         containerColor = MaterialTheme.colorScheme.background,
@@ -103,6 +113,7 @@ fun FolderPasswordScreen(viewModel: FolderPasswordViewModel, onBack: () -> Unit,
                 label = { Text(stringResource(R.string.folder_password)) },
                 singleLine = true,
                 isError = state.check == PasswordCheck.WRONG,
+                enabled = !state.acceptance.accepting,
                 visualTransformation = if (state.reveal) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                 trailingIcon = {
@@ -116,14 +127,26 @@ fun FolderPasswordScreen(viewModel: FolderPasswordViewModel, onBack: () -> Unit,
                 val (text, color) = checkText(check, state.connected, state.deviceName)
                 Text(text, fontSize = 13.sp, lineHeight = 18.sp, color = color, modifier = Modifier.padding(top = 8.dp))
             }
+            val failedOffer = state.acceptance.failed
+            val failure = when {
+                state.offerUnavailable -> stringResource(R.string.folder_offer_unavailable)
+                failedOffer != null -> stringResource(R.string.folder_accept_failed, failedOffer.label)
+                else -> null
+            }
+            failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button(
-                onClick = {
-                    val accepted = state.folder?.id
-                    if (viewModel.save() && state.forOffer && accepted != null) onAccepted(accepted)
-                },
+                onClick = { viewModel.save() },
                 enabled = state.canSave,
                 modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp).heightIn(min = 48.dp),
-            ) { Text(stringResource(if (state.forOffer) R.string.accept else R.string.save), fontSize = 16.sp) }
+            ) {
+                val label = when {
+                    state.acceptance.accepting -> R.string.folder_accepting
+                    state.acceptance.failed != null -> R.string.retry
+                    state.forOffer -> R.string.accept
+                    else -> R.string.save
+                }
+                Text(stringResource(label), fontSize = 16.sp)
+            }
         }
     }
 }

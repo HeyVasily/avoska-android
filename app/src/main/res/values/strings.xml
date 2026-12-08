@@ -31,7 +31,15 @@
     <string name="turn_off">Turn off</string>
     <string name="offer_banner">%1$s wants to share the folder %2$s</string>
     <string name="empty_on_device">Nothing is kept on this device yet. Turn on the switch next to a file to keep it.</string>
-    <string name="empty_folder">This folder is empty.</string>
+    <string name="getting_file_list">Getting the file list…</string>
+    <string name="getting_file_list_from">Getting the file list from %1$s…</string>
+    <string name="select_before_sync">Turn on what you want on this phone, then press Sync</string>
+    <string name="file_list_unavailable">The file list is unavailable</string>
+    <string name="file_list_no_peer">Connect a computer that shares this folder</string>
+    <string name="file_list_no_named_peer">Connect %1$s to get the file list</string>
+    <string name="file_list_offline">Go online to see the file list</string>
+    <string name="folder_removed">This folder was removed</string>
+    <string name="empty_folder">This folder is empty</string>
 
     <!-- Files: rows -->
     <string name="state_on_device">On device</string>
@@ -124,16 +132,34 @@
     <string name="device_id">Device ID</string>
     <string name="device_id_placeholder">XXXXXXX-XXXXXXX-…</string>
     <string name="paste">Paste</string>
+    <string name="pairing_adding">Adding device…</string>
+    <string name="pairing_own_id">This is this phone’s device ID. Enter the computer’s device ID.</string>
+    <string name="pairing_already_trusted">This computer is already trusted. Turn off Untrusted device to continue.</string>
+    <string name="pairing_already_untrusted">This computer is already untrusted. Turn on Untrusted device to continue.</string>
+    <string name="pairing_offline">Turn off Offline mode in Settings to add a computer.</string>
+    <string name="retry">Retry</string>
+    <string name="pairing_engine_unavailable">Syncthing could not start. Tap Retry to start it again.</string>
+    <string name="folder_accepting">Accepting folder…</string>
+    <string name="folder_accept_failed">Could not accept %1$s.</string>
+    <string name="folder_offer_unavailable">The folder offer is unavailable. Share the folder again from the computer.</string>
+    <string name="pairing_save_failed">Could not save this device. Try again.</string>
     <string name="invalid_device_id">This is not a valid device ID</string>
     <string name="scan_demo">Demo: the camera is not used, an example ID was filled in</string>
     <string name="connect_a_folder">Connect a folder</string>
     <string name="waiting_for_device">Waiting for the device</string>
-    <string name="waiting_hint">In Syncthing on the computer, confirm this phone as a new device. Both devices must be online and must have added each other.</string>
+    <string name="confirm_on_computer">Confirm on your computer</string>
+    <!-- Match the New Device notice and Add Device button in Syncthing: https://github.com/syncthing/syncthing/tree/d6d0181f7d46/gui/default/assets/lang -->
+    <string name="pairing_confirm_step">1. In Syncthing, find the New Device notice for \"%1$s\". Match the device ID below, starting with its first seven characters, and click Add Device.</string>
+    <!-- Use Syncthing’s translation of Sharing from the same language files. -->
+    <string name="pairing_share_step">2. Open the Sharing tab and tick the folder.</string>
+    <!-- Use Syncthing’s translation of Save from the same language files. -->
+    <string name="pairing_save_step">3. Click Save.</string>
+    <string name="pairing_keep_open">Keep this screen open. Connecting can take half a minute.</string>
     <string name="folder_offer">%1$s wants to share this folder</string>
     <string name="folder_offer_hint">Nothing is downloaded until you select files and press Sync.</string>
     <string name="ignore">Ignore</string>
     <string name="accept">Accept</string>
-    <string name="no_offer_hint">No offer yet? In Syncthing on the computer, confirm this phone as a new device and share a folder with it. Both devices must be online.</string>
+    <string name="no_offer_hint">No offer yet? Check that both devices are online and that you shared the folder with this phone.</string>
     <string name="add_another_device">Add another device</string>
     <string name="done">Done</string>
     <string name="device_connected_hint">The device is connected. Folders it shares are offered on the Files screen.</string>

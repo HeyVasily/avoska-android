@@ -13,10 +13,12 @@ import app.avoska.engine.PasswordCheck
 import app.avoska.engine.ServerList
 import app.avoska.probe.EngineProbe
 import app.avoska.ui.Screen
+import app.avoska.ui.startStack
 import app.avoska.ui.files.FilesTab
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.settings.NetworkServersViewModel
 import java.io.File
+import kotlinx.coroutines.runBlocking
 
 /**
  * Debug-only scenes: fixed demo states for screenshots, opened with
@@ -37,7 +39,7 @@ object DebugHooks {
     private var networkAction: ((NetworkServersViewModel) -> Unit)? = null
 
     val scenes = listOf(
-        "files", "files-on-device", "files-syncing", "files-menu", "files-remove", "files-offline", "files-no-player",
+        "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-remove", "files-offline", "files-no-player",
         "settings", "sync-network", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer",
         "folder-password", "folder-password-wrong",
     )
@@ -54,6 +56,19 @@ object DebugHooks {
         val settings = files + Screen.Settings
         fun ref(path: String) = FileRef(DemoData.FOLDER_ID, path)
         return when (name) {
+            "files-first" -> files.also {
+                DemoData.files().filter { it.keep }.forEach { engine.setKeep(it.ref, false) }
+            }
+            "files-getting-list", "files-empty" -> {
+                engine.status.value.folders.forEach { engine.dropFolder(it.id) }
+                runBlocking {
+                    engine.addDevice(DemoData.SCANNED_DEVICE_ID)
+                    engine.connectPendingDevices()
+                    engine.acceptFolder(engine.status.value.pendingOffers.single())
+                }
+                if (name == "files-empty") engine.receiveIndex(DemoData.OFFERED_FOLDER_ID)
+                startStack(engine.status.value)
+            }
             "files-on-device" -> files.also { filesAction = { it.selectTab(FilesTab.ON_DEVICE) } }
             "files-syncing" -> files.also {
                 engine.startSync()
@@ -84,7 +99,7 @@ object DebugHooks {
             "device-id" -> settings + Screen.DeviceId
             "add-device" -> listOf(Screen.AddDevice(firstLaunch = true))
             "folder-password" -> {
-                engine.addDevice(DemoData.SCANNED_DEVICE_ID, untrusted = true)
+                runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID, untrusted = true) }
                 engine.connectPendingDevices()
                 listOf(
                     Screen.AddDevice(firstLaunch = true),
@@ -97,9 +112,9 @@ object DebugHooks {
                 settings + Screen.FolderPassword(DemoData.FOLDER_ID, DemoData.LAPTOP_ID, forOffer = false)
             }
             "pairing-waiting", "folder-offer" -> {
-                engine.addDevice(DemoData.SCANNED_DEVICE_ID)
+                runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID) }
                 if (name == "folder-offer") engine.connectPendingDevices()
-                listOf(Screen.AddDevice(firstLaunch = true), Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID, firstLaunch = true))
+                startStack(engine.status.value.copy(folders = emptyList()))
             }
             else -> files
         }

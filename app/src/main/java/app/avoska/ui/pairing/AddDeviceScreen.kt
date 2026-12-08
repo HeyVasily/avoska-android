@@ -18,6 +18,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -43,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.avoska.R
+import app.avoska.engine.AddDeviceResult
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AccentOutlinedButton
 import app.avoska.ui.common.AppTopBar
@@ -54,13 +56,18 @@ fun AddDeviceScreen(
     viewModel: AddDeviceViewModel,
     firstLaunch: Boolean,
     onBack: () -> Unit,
-    onAdded: (deviceId: String) -> Unit,
+    onAdded: (deviceId: String) -> Boolean,
     onShowDeviceId: () -> Unit,
+    active: Boolean = true,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(state.addedId, active) {
+        val id = state.addedId
+        if (active && id != null && onAdded(id)) viewModel.consumeAdded()
+    }
     val scanMessage = stringResource(R.string.scan_demo)
     LaunchedEffect(state.scannedDemo) {
         if (state.scannedDemo) {
@@ -89,7 +96,7 @@ fun AddDeviceScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
                 )
-                Button(onClick = viewModel::scan, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+                Button(onClick = viewModel::scan, enabled = !state.adding, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
                     AppIcon(R.drawable.ic_qr, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onPrimary)
                     Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.scan_qr_code), fontSize = 16.sp)
@@ -112,7 +119,8 @@ fun AddDeviceScreen(
                         value = state.input,
                         onValueChange = viewModel::onInput,
                         placeholder = { Text(stringResource(R.string.device_id_placeholder)) },
-                        isError = state.invalid,
+                        isError = state.invalid || state.refusal == AddDeviceResult.OwnId,
+                        enabled = !state.adding,
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.Characters,
@@ -120,10 +128,11 @@ fun AddDeviceScreen(
                             imeAction = ImeAction.Done,
                         ),
                         // Done on the keyboard adds the device, like the button below.
-                        keyboardActions = KeyboardActions(onDone = { viewModel.add()?.let(onAdded) }),
+                        keyboardActions = KeyboardActions(onDone = { viewModel.add() }),
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(
+                        enabled = !state.adding,
                         onClick = {
                             scope.launch {
                                 val text = clipboard.getClipEntry()?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
@@ -132,12 +141,19 @@ fun AddDeviceScreen(
                         },
                     ) { Text(stringResource(R.string.paste), fontSize = 16.sp) }
                 }
-                if (state.invalid) {
+                val error = if (state.invalid) R.string.invalid_device_id else when (val refusal = state.refusal) {
+                    AddDeviceResult.OwnId -> R.string.pairing_own_id
+                    is AddDeviceResult.TrustConflict ->
+                        if (refusal.existingUntrusted) R.string.pairing_already_untrusted else R.string.pairing_already_trusted
+                    AddDeviceResult.Offline -> R.string.pairing_offline
+                    AddDeviceResult.EngineUnavailable -> R.string.pairing_engine_unavailable
+                    AddDeviceResult.Failed -> R.string.pairing_save_failed
+                    else -> null
+                }
+                if (error != null) {
                     Text(
-                        stringResource(R.string.invalid_device_id),
-                        color = MaterialTheme.colorScheme.error,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(top = 4.dp),
+                        stringResource(error), color = MaterialTheme.colorScheme.error,
+                        fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp),
                     )
                 }
                 Row(
@@ -145,7 +161,7 @@ fun AddDeviceScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 12.dp)
-                        .toggleable(value = state.untrusted, role = Role.Switch, onValueChange = viewModel::setUntrusted),
+                        .toggleable(value = state.untrusted, enabled = !state.adding, role = Role.Switch, onValueChange = viewModel::setUntrusted),
                 ) {
                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
                         Text(stringResource(R.string.untrusted_device), fontSize = 16.sp, lineHeight = 22.sp)
@@ -156,15 +172,28 @@ fun AddDeviceScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Switch(checked = state.untrusted, onCheckedChange = null)
+                    Switch(checked = state.untrusted, enabled = !state.adding, onCheckedChange = null)
                 }
                 AccentOutlinedButton(
-                    onClick = { viewModel.add()?.let(onAdded) },
+                    onClick = viewModel::add,
+                    enabled = !state.adding,
                     modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 48.dp),
-                ) { Text(stringResource(R.string.add_device), fontSize = 16.sp) }
+                ) {
+                    if (state.adding) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    val label = when {
+                        state.adding -> R.string.pairing_adding
+                        state.refusal == AddDeviceResult.EngineUnavailable -> R.string.retry
+                        else -> R.string.add_device
+                    }
+                    Text(stringResource(label), fontSize = 16.sp)
+                }
             }
             TextButton(
                 onClick = onShowDeviceId,
+                enabled = !state.adding,
                 modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 16.dp),
             ) { Text(stringResource(R.string.show_my_device_id), fontSize = 16.sp) }
         }

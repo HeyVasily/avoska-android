@@ -10,13 +10,20 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.io.File
+import java.io.IOException
 
 /**
  * The last known device ID, devices and folders, so the app opens on the right screen (Files, not
  * pairing) before Syncthing has started, and in offline mode. The file list itself is not cached
  * yet: that is a follow-up.
  */
-data class CachedStatus(val thisDeviceId: String, val devices: List<Device>, val folders: List<SharedFolder>)
+data class CachedStatus(
+    val thisDeviceId: String,
+    val devices: List<Device>,
+    val folders: List<SharedFolder>,
+    val thisDeviceName: String = "",
+    val indexedFolders: Set<String> = emptySet(),
+)
 
 class StatusCache(private val file: File) {
     fun load(): CachedStatus? = runCatching {
@@ -24,16 +31,20 @@ class StatusCache(private val file: File) {
         decodeStatus(file.readText())
     }.getOrNull()
 
-    fun save(status: CachedStatus) {
-        file.parentFile?.mkdirs()
-        val tmp = File(file.path + ".tmp")
-        tmp.writeText(encodeStatus(status))
-        tmp.renameTo(file)
+    fun save(status: CachedStatus) = write(file, encodeStatus(status))
+
+    private fun write(target: File, text: String) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.path + ".tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(target)) throw IOException("Could not replace ${target.name}")
     }
 }
 
 internal fun encodeStatus(s: CachedStatus): String = buildJsonObject {
     put("thisDeviceId", s.thisDeviceId)
+    put("thisDeviceName", s.thisDeviceName)
+    put("indexedFolders", JsonArray(s.indexedFolders.map(::JsonPrimitive)))
     put("devices", JsonArray(s.devices.map { d -> buildJsonObject { put("id", d.id); put("name", d.name) } }))
     put(
         "folders",
@@ -46,6 +57,10 @@ internal fun decodeStatus(text: String): CachedStatus {
     fun JsonObject.s(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull
     return CachedStatus(
         thisDeviceId = root.s("thisDeviceId").orEmpty(),
+        thisDeviceName = root.s("thisDeviceName").orEmpty(),
+        indexedFolders = (root["indexedFolders"] as? JsonArray).orEmpty().mapNotNull {
+            (it as? JsonPrimitive)?.contentOrNull
+        }.toSet(),
         devices = (root["devices"] as? JsonArray).orEmpty().map {
             val o = it.jsonObject
             Device(o.s("id").orEmpty(), o.s("name"), connected = false)

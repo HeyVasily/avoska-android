@@ -25,13 +25,13 @@ class EngineCommandsTest {
     private val folder = DemoData.FOLDER_ID
 
     private fun keep(path: String) = runBlocking {
-        engine.entries(folder, FileRef(folder, path).parent).first().single { it.ref.path == path }.keep
+        engine.fileList(folder, FileRef(folder, path).parent).first().entries.single { it.ref.path == path }.keep
     }
 
     private fun file(path: String) = mapOf("folder" to folder, "path" to path)
 
     @Test
-    fun selectAndDeselectChangeTheKeepChoice() {
+    fun selectAndDeselectChangeTheKeepChoice() = runBlocking {
         val path = "Drone footage raw.mov"
         assertFalse(keep(path))
         assertEquals(EngineCommands.Result(true), commands.run("select", file(path)))
@@ -41,7 +41,7 @@ class EngineCommandsTest {
     }
 
     @Test
-    fun syncStopAndResumeDriveTheTransfer() {
+    fun syncStopAndResumeDriveTheTransfer() = runBlocking {
         assertTrue(commands.run("sync", emptyMap()).ok)
         assertNotNull(engine.status.value.sync)
         engine.pauseSync()
@@ -53,7 +53,7 @@ class EngineCommandsTest {
     }
 
     @Test
-    fun syncFollowsTheSyncNetworkSetting() {
+    fun syncFollowsTheSyncNetworkSetting() = runBlocking {
         settings.setSyncNetwork(SyncNetwork.OFF)
         val result = commands.run("sync", emptyMap())
         assertFalse(result.ok)
@@ -62,7 +62,7 @@ class EngineCommandsTest {
     }
 
     @Test
-    fun syncNetworkSetsTheSetting() {
+    fun syncNetworkSetsTheSetting() = runBlocking {
         assertEquals(EngineCommands.Result(true), commands.run("syncNetwork", mapOf("network" to "ANY")))
         assertEquals(SyncNetwork.ANY, settings.preferences.value.syncNetwork)
         assertFalse(commands.run("syncNetwork", mapOf("network" to "CABLE")).ok)
@@ -70,7 +70,7 @@ class EngineCommandsTest {
     }
 
     @Test
-    fun pairingAddsTheDeviceAndAcceptsOnlyAnOfferedFolder() {
+    fun pairingAddsTheDeviceAndAcceptsOnlyAnOfferedFolder() = runBlocking {
         val device = DemoData.SCANNED_DEVICE_ID
         val accept = mapOf("folder" to DemoData.OFFERED_FOLDER_ID, "device" to device)
         assertFalse(commands.run("acceptFolder", accept).ok)
@@ -84,11 +84,15 @@ class EngineCommandsTest {
 
     @Test(expected = IllegalArgumentException::class)
     fun aSelectWithoutAPathIsRefused() {
-        commands.run("select", mapOf("folder" to folder))
+        runBlocking {
+            commands.run("select", mapOf("folder" to folder))
+        }
     }
 
     @Test(expected = IllegalArgumentException::class)
     fun anUnknownCommandIsRefused() {
-        commands.run("format", emptyMap())
+        runBlocking {
+            commands.run("format", emptyMap())
+        }
     }
 }

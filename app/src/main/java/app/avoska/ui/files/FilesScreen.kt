@@ -12,12 +12,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -28,6 +30,7 @@ import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
@@ -104,6 +107,7 @@ fun FilesScreen(
             is FilesMessage.DownloadNeedsSpace -> stringResource(R.string.block_not_enough_space, formatSize(it.bytes))
             FilesMessage.SelectionNotSaved -> stringResource(R.string.message_selection_not_saved)
             FilesMessage.RemoveFailed -> stringResource(R.string.message_remove_failed)
+            is FilesMessage.FolderAcceptFailed -> stringResource(R.string.folder_accept_failed, it.offer.label)
         }
     }
     val scope = rememberCoroutineScope()
@@ -111,11 +115,20 @@ fun FilesScreen(
     LaunchedEffect(notificationDenials, notificationMessage) {
         notificationDenials.collect { snackbar.showSnackbar(notificationMessage) }
     }
-    LaunchedEffect(message) {
+    val retry = stringResource(R.string.retry)
+    LaunchedEffect(state.message) {
         if (message != null) {
             // Cleared at once so it never repeats; shown in a scope the cleared state does not cancel.
+            val failure = state.message as? FilesMessage.FolderAcceptFailed
             viewModel.messageShown()
-            scope.launch { snackbar.showSnackbar(message) }
+            scope.launch {
+                val result = snackbar.showSnackbar(
+                    message,
+                    actionLabel = retry.takeIf { failure != null },
+                    withDismissAction = failure != null,
+                )
+                if (failure != null) viewModel.finishOfferRetry(failure, retry = result == SnackbarResult.ActionPerformed)
+            }
         }
     }
     // Leaving cancels a pending open; a configuration change (rotation, theme) does not.
@@ -204,7 +217,9 @@ fun FilesScreen(
         },
         bottomBar = {
             SyncBottomBar(
-                bar = state.bar,
+                bar = (state.bar as? SyncBar.Idle)?.let { idle ->
+                    idle.copy(showSelectionHint = (state.list as? FilesList.Rows)?.selectHint ?: idle.showSelectionHint)
+                } ?: state.bar,
                 onSync = viewModel::sync,
                 onPause = viewModel::pause,
                 onResume = viewModel::resume,
@@ -214,24 +229,36 @@ fun FilesScreen(
         snackbarHost = { SnackbarHost(snackbar) },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
-        val rows = state.rows
-        if (rows == null) {
-            Spacer(Modifier.padding(padding))
-        } else if (rows.isEmpty()) {
-            Text(
-                text = stringResource(if (state.tab == FilesTab.ON_DEVICE) R.string.empty_on_device else R.string.empty_folder),
-                modifier = Modifier.padding(padding).padding(24.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
-                items(rows, key = { it.entry.ref.path }) { row ->
+        when (val list = state.list) {
+            is FilesList.Rows -> LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
+                items(list.entries, key = { it.entry.ref.path }) { row ->
                     FileRowItem(
                         row = row,
                         onClick = { if (row.entry.isFolder) onOpenFolder(row.entry.ref.path) else viewModel.openFile(row) },
                         onToggle = { viewModel.toggleKeep(row, it) },
                         onMenu = { viewModel.showMenu(row.entry.ref) },
                     )
+                }
+            }
+            else -> {
+                val text = when (list) {
+                    FilesList.Removed -> stringResource(R.string.folder_removed)
+                    FilesList.NothingKept -> stringResource(R.string.empty_on_device)
+                    FilesList.Empty -> stringResource(R.string.empty_folder)
+                    FilesList.Offline -> stringResource(R.string.file_list_offline)
+                    FilesList.Unavailable -> stringResource(R.string.file_list_unavailable)
+                    is FilesList.Getting -> list.device?.let { stringResource(R.string.getting_file_list_from, it) }
+                        ?: stringResource(R.string.getting_file_list)
+                    is FilesList.NoPeer -> list.device?.let { stringResource(R.string.file_list_no_named_peer, it) }
+                        ?: stringResource(R.string.file_list_no_peer)
+                }
+                Row(
+                    Modifier.padding(padding).padding(24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (list is FilesList.Getting) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
+                    Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -483,10 +510,10 @@ private fun IdleBar(bar: SyncBar.Idle, onSync: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(
-                if (bar.pendingBytes > 0) {
-                    stringResource(R.string.to_download, formatSize(bar.pendingBytes))
-                } else {
-                    stringResource(R.string.nothing_to_download)
+                when {
+                    bar.pendingBytes > 0 -> stringResource(R.string.to_download, formatSize(bar.pendingBytes))
+                    bar.showSelectionHint -> stringResource(R.string.select_before_sync)
+                    else -> stringResource(R.string.nothing_to_download)
                 },
                 fontSize = 16.sp,
             )

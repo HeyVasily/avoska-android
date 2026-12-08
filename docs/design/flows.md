@@ -31,22 +31,23 @@ The app follows the Syncthing model. It can be connected to any number of device
 ### 1. Pairing (first launch)
 
 1. The user adds a device: scans the QR code of its device ID, or pastes the ID. Syncthing on a computer shows this QR code under Actions > Show ID. The camera permission is requested when the user taps Scan; if it is refused, pasting still works.
-2. The app shows "Waiting for the device" and a hint: confirm the new device in Syncthing on the computer. The other side sees the phone's connection attempt and offers to add it, so the phone's ID does not have to be typed there. The phone's own ID is available as QR code and text behind a "Show my ID" action.
+2. After Syncthing accepts the device, the app shows "Confirm on your computer". In Syncthing's New Device notice, match the phone's name and full device ID, then choose Add Device, tick the folder on Sharing and click Save. Keep the wait screen open while the devices connect. The phone's own ID is available as QR code and text behind "Show my device ID".
 3. When a device shares a folder, the app shows the offer with the folder name and the offering device. The user accepts it. The folder is added as receive-only with nothing selected.
    - The device was added with the Untrusted device switch on, or it holds the folder encrypted: Accept opens Folder password first. The password is saved with the folder in one step.
    - The device would store the phone's copy encrypted, so it treats the phone as untrusted: the offer explains that the app cannot show such a folder and offers only Ignore.
-4. The app opens Files.
+4. The app opens Files once the accepted folder is in Syncthing's configuration.
 
-Errors: an invalid device ID is rejected at entry. If no connection appears, the screen stays on step 2 with a hint that both devices must be online and must have added each other.
+Add a device stays open with an explanation if the ID is invalid, belongs to this phone, or belongs to a configured computer with a different trust setting. When Offline mode is on, turn it off before adding a device. If no folder offer appears, the wait screen asks the user to check both computers' connection and the folder share.
 
 More devices are added later in Settings with the same steps 1 and 2.
 
 ### 2. Opening the app
 
-1. Files opens at once with the last known file list and a "Connecting" status.
+1. Files opens at once with any local copies and a "Connecting" status. A spinner shows while Syncthing starts and reads the list.
 2. When at least one device connects, the list refreshes and the status shows how many devices are connected.
 3. With no device connected the status is "Offline". Downloaded files stay usable, selection stays editable, and Sync and Download are disabled.
 4. In offline mode the app does not connect. The status is "Offline mode" with an action to turn it off, and the screen behaves as in step 3.
+5. For an empty listing still waiting for its first index, Files asks the user to connect a computer that shares the folder. With a folder peer connected, it shows progress for up to 30 seconds. After that it shows an empty folder if a browse succeeded, or "The file list is unavailable" if it could not read the list. A failed start or first refresh also shows the unavailable message when there is no listing to show.
 
 A folder offered later by any device appears as a banner on Files with an accept action.
 

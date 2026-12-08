@@ -1,22 +1,139 @@
 package app.avoska.ui.pairing
 
+import androidx.lifecycle.viewModelScope
+import app.avoska.engine.AddDeviceResult
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
-import kotlinx.coroutines.CoroutineScope
+import app.avoska.engine.SyncEngine
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class AddDeviceViewModelTest {
     @Test
-    fun anUntrustedDeviceIsAddedAsUntrusted() {
-        val engine = DemoSyncEngine(CoroutineScope(Dispatchers.Unconfined), autoAdvance = false)
-        val viewModel = AddDeviceViewModel(engine)
-        viewModel.setUntrusted(true)
-        viewModel.scan()
-        assertTrue("scanning keeps the switch", viewModel.uiState.value.untrusted)
-        assertEquals(DemoData.SCANNED_DEVICE_ID, viewModel.add())
-        assertTrue(engine.status.value.devices.single { it.id == DemoData.SCANNED_DEVICE_ID }.untrusted)
+    fun anUntrustedDeviceIsAddedAsUntrusted() = runTest {
+        val engine = DemoSyncEngine(backgroundScope, autoAdvance = false)
+        val model = AddDeviceViewModel(engine)
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            model.setUntrusted(true)
+            model.scan()
+            assertTrue("scanning keeps the switch", model.uiState.value.untrusted)
+            model.add()
+            runCurrent()
+            assertEquals(DemoData.SCANNED_DEVICE_ID, model.consumeAdded())
+            assertTrue(engine.status.value.devices.single { it.id == DemoData.SCANNED_DEVICE_ID }.untrusted)
+        } finally {
+            model.viewModelScope.cancel()
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun offlineAndOwnIdRefusalsStayOnAddDevice() = runTest {
+        val engine = DemoSyncEngine(backgroundScope, autoAdvance = false)
+        val model = AddDeviceViewModel(engine)
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            engine.setOffline(true)
+            model.onInput(DemoData.SCANNED_DEVICE_ID)
+            model.add()
+            runCurrent()
+            assertNull(model.consumeAdded())
+            assertEquals(AddDeviceResult.Offline, model.uiState.value.refusal)
+            model.onInput(DemoData.THIS_DEVICE_ID)
+            model.add()
+            runCurrent()
+            assertNull(model.consumeAdded())
+            assertEquals(AddDeviceResult.Offline, model.uiState.value.refusal)
+            assertNull(engine.status.value.awaitedDeviceId)
+
+            engine.setOffline(false)
+            model.add()
+            runCurrent()
+            assertNull(model.consumeAdded())
+            assertEquals(AddDeviceResult.OwnId, model.uiState.value.refusal)
+            assertNull(engine.status.value.awaitedDeviceId)
+        } finally {
+            model.viewModelScope.cancel()
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun theViewModelRetainsAnAddedIdAcrossRecollectionAndConsumesItOnce() = runTest {
+        val demo = DemoSyncEngine(backgroundScope, autoAdvance = false)
+        val finish = CompletableDeferred<Unit>()
+        var attempts = 0
+        val engine = object : SyncEngine by demo {
+            override suspend fun addDevice(deviceId: String, untrusted: Boolean): AddDeviceResult {
+                attempts++
+                finish.await()
+                return demo.addDevice(deviceId, untrusted)
+            }
+        }
+        val model = AddDeviceViewModel(engine)
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            model.onInput(DemoData.SCANNED_DEVICE_ID)
+            model.add()
+            assertTrue(model.uiState.first().adding)
+            // The old collector is gone while the engine completes the write.
+            finish.complete(Unit)
+            runCurrent()
+            assertFalse(model.uiState.first().adding)
+            assertEquals(DemoData.SCANNED_DEVICE_ID, model.uiState.first().addedId)
+            model.add()
+            runCurrent()
+            assertEquals(1, attempts)
+            assertEquals(DemoData.SCANNED_DEVICE_ID, model.consumeAdded())
+            assertNull(model.consumeAdded())
+        } finally {
+            model.viewModelScope.cancel()
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun retryStartsTheEngineAgainBeforeSubmittingTheDevice() = runTest {
+        val demo = DemoSyncEngine(backgroundScope, autoAdvance = false)
+        var restarted = false
+        val engine = object : SyncEngine by demo {
+            override fun retryEngineStart() { restarted = true }
+            override suspend fun addDevice(deviceId: String, untrusted: Boolean) =
+                if (restarted) demo.addDevice(deviceId, untrusted) else AddDeviceResult.EngineUnavailable
+        }
+        val model = AddDeviceViewModel(engine)
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            model.onInput(DemoData.SCANNED_DEVICE_ID)
+            model.add()
+            runCurrent()
+            assertEquals(AddDeviceResult.EngineUnavailable, model.uiState.value.refusal)
+            model.add()
+            runCurrent()
+            assertTrue(restarted)
+            assertEquals(DemoData.SCANNED_DEVICE_ID, model.consumeAdded())
+        } finally {
+            model.viewModelScope.cancel()
+            runCurrent()
+            Dispatchers.resetMain()
+        }
     }
 }

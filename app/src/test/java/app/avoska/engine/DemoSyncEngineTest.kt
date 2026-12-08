@@ -18,7 +18,7 @@ class DemoSyncEngineTest {
     private val status get() = engine.status.value
     private fun ref(path: String) = FileRef(DemoData.FOLDER_ID, path)
     private fun entry(path: String): Entry = runBlocking {
-        engine.entries(DemoData.FOLDER_ID, ref(path).parent).first().single { it.ref.path == path }
+        engine.fileList(DemoData.FOLDER_ID, ref(path).parent).first().entries.single { it.ref.path == path }
     }
 
     private fun downloading(path: String) = entry(path).state is EntryState.Downloading
@@ -196,7 +196,7 @@ class DemoSyncEngineTest {
     }
 
     @Test
-    fun pairingAddsTheDeviceAndItsFolderOffer() {
+    fun pairingAddsTheDeviceAndItsFolderOffer() = runBlocking {
         engine.addDevice(DemoData.SCANNED_DEVICE_ID)
         assertFalse(status.devices.single { it.id == DemoData.SCANNED_DEVICE_ID }.connected)
         engine.connectPendingDevices()

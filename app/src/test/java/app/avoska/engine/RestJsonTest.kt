@@ -118,6 +118,7 @@ class RestJsonTest {
                 changedFolders = setOf("e2e-media", "other"),
                 configChanged = false,
                 encryption = listOf(SyncthingEvent("DeviceConnected", device = peer)),
+                remoteIndexes = setOf("e2e-media"),
             ),
             batch,
         )

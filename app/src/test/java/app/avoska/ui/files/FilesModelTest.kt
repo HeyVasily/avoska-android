@@ -24,7 +24,7 @@ class FilesModelTest {
     private val engine = DemoSyncEngine(CoroutineScope(Dispatchers.Unconfined), autoAdvance = false).apply {
         connectPendingDevices()
     }
-    private fun rootRows() = runBlocking { engine.entries(DemoData.FOLDER_ID, "").first() }.map { FileRow(it, null) }
+    private fun rootRows() = runBlocking { engine.fileList(DemoData.FOLDER_ID, "").first().entries }.map { FileRow(it, null) }
 
     @Test
     fun sortKeepsFoldersFirst() {
@@ -74,7 +74,7 @@ class FilesModelTest {
 
     @Test
     fun locationNamesTheFolderAndSubfolders() {
-        val episode = runBlocking { engine.onDevice(DemoData.FOLDER_ID).first() }.first { it.ref.path.startsWith("Series/") }
+        val episode = runBlocking { engine.fileList(DemoData.FOLDER_ID, "").first().onDevice }.first { it.ref.path.startsWith("Series/") }
         assertEquals("Movies / Series", locationOf(episode, "Movies"))
     }
 
@@ -104,7 +104,12 @@ class FilesModelTest {
     fun firstLaunchStartsAtPairingWhenNoFolderIsShared() {
         val status = engine.status.value
         assertEquals(listOf(Screen.Files(DemoData.FOLDER_ID)), startStack(status))
-        assertEquals(listOf(Screen.AddDevice(firstLaunch = true)), startStack(status.copy(folders = emptyList())))
+        assertEquals(listOf(Screen.AddDevice(firstLaunch = true)), startStack(status.copy(folders = emptyList(), devices = emptyList())))
+        val awaited = status.devices.last().id
+        val pairing = status.copy(folders = emptyList(), awaitedDeviceId = awaited)
+        val waiting = Screen.ConnectFolder(awaited, firstLaunch = true)
+        assertEquals(listOf(Screen.AddDevice(firstLaunch = true), waiting), startStack(pairing))
+        assertEquals(waiting, Screen.fromRoute(waiting.route))
         assertFalse(startStack(status).isEmpty())
     }
 

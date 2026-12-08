@@ -28,7 +28,7 @@ func (n *node) bridgeNetwork() string {
 
 func (n *node) startBridge() {
 	n.t.Helper()
-	if err := bridge.Start(n.home, n.bridgeNetwork()); err != nil {
+	if err := bridge.Start(n.home, n.bridgeNetwork(), ""); err != nil {
 		n.t.Fatal(err)
 	}
 	n.usingBridge = true
@@ -145,7 +145,24 @@ func assertOnlyIgnore(t *testing.T, phone *node) {
 
 func newBridgeIndexPair(t *testing.T, files map[string][]byte) *pair {
 	t.Helper()
-	return newPair(t, bridgeIndexPairOpts(files))
+	opts := bridgeIndexPairOpts(files)
+	configure := opts.phoneCfg
+	opts.phoneCfg = func(cfg *config.Configuration, folder *config.FolderConfiguration) {
+		configure(cfg, folder)
+		device, _, _ := cfg.Device(folder.Devices[0].DeviceID)
+		device.Paused = true
+		cfg.SetDevice(device)
+	}
+	// Unpausing a folder sends ClusterConfig to connected peers. Enable the
+	// device afterwards so this cannot race with the initial connection's
+	// ClusterConfig and cause two full indexes to arrive during assertions.
+	p := newPairWithPhonePaused(t, opts)
+	p.phone.patchFolder(map[string]any{"paused": false})
+	if err := p.phone.do("PATCH", "/rest/config/devices/"+p.peer.id.String(), map[string]bool{"paused": false}, nil); err != nil {
+		t.Fatal(err)
+	}
+	p.waitIndex()
+	return p
 }
 
 func bridgeIndexPairOpts(files map[string][]byte) pairOpts {
@@ -577,7 +594,7 @@ func TestBridgeDownloadChild(t *testing.T) {
 		t.Skip("subprocess entry point")
 	}
 	job := decodeBridge[downloadChild](t, data, nil)
-	if err := bridge.Start(job.Home, job.Network); err != nil {
+	if err := bridge.Start(job.Home, job.Network, ""); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = bridge.Stop() })

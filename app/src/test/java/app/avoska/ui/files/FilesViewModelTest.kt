@@ -1,5 +1,6 @@
 package app.avoska.ui.files
 
+import androidx.lifecycle.viewModelScope
 import app.avoska.AppSettings
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
@@ -13,12 +14,16 @@ import kotlinx.coroutines.flow.Flow
 import app.avoska.engine.FileKind
 import app.avoska.engine.EntryState
 import app.avoska.engine.Entry
+import app.avoska.engine.FileList
+import app.avoska.engine.Listing
 import app.avoska.engine.MB
 import app.avoska.engine.OpenTarget
 import app.avoska.engine.SyncEngine
 import app.avoska.open.OpenResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.awaitCancellation
@@ -44,16 +49,25 @@ class FilesViewModelTest {
         connectPendingDevices()
     }
     private lateinit var viewModel: FilesViewModel
+    private val models = mutableListOf<FilesViewModel>()
     private val drone = FileRef(DemoData.FOLDER_ID, "Drone footage raw.mov")
 
     @Before
     fun setUp() {
         Dispatchers.setMain(Dispatchers.Unconfined)
-        viewModel = FilesViewModel(engine, AppSettings(), DemoData.FOLDER_ID, dir = "")
+        viewModel = modelFor(engine, AppSettings(), DemoData.FOLDER_ID, dir = "")
     }
 
     @After
-    fun tearDown() = Dispatchers.resetMain()
+    fun tearDown() {
+        val jobs = models.map { checkNotNull(it.viewModelScope.coroutineContext[Job]) }
+        jobs.forEach { it.cancel() }
+        runBlocking { withTimeout(TIMEOUT) { jobs.joinAll() } }
+        Dispatchers.resetMain()
+    }
+
+    private fun modelFor(engine: SyncEngine, settings: AppSettings, folderId: String, dir: String) =
+        FilesViewModel(engine, settings, folderId, dir).also(models::add)
 
     private fun row(name: String) = runBlocking {
         withTimeout(TIMEOUT) { viewModel.uiState.first { s -> s.rows.orEmpty().any { it.entry.name == name } } }
@@ -116,16 +130,16 @@ class FilesViewModelTest {
         // download fetch the file: the losing order of the race on a busy machine.
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
         var gated = false
-        val model = FilesViewModel(
+        val model = modelFor(
             object : SyncEngine by engine {
-                override fun entries(folderId: String, dir: String): Flow<List<Entry>> =
+                override fun fileList(folderId: String, dir: String): Flow<FileList> =
                     if (!gated) {
                         gated = true
-                        engine.entries(folderId, dir)
+                        engine.fileList(folderId, dir)
                     } else {
                         flow {
                             gate.await()
-                            emitAll(engine.entries(folderId, dir))
+                            emitAll(engine.fileList(folderId, dir))
                         }
                     }
             },
@@ -258,7 +272,7 @@ class FilesViewModelTest {
                 return false
             }
         }
-        val model = FilesViewModel(failing, AppSettings(), DemoData.FOLDER_ID, dir = "")
+        val model = modelFor(failing, AppSettings(), DemoData.FOLDER_ID, dir = "")
         val collector = launch(Dispatchers.Default) { model.uiState.collect {} }
         val row = withTimeout(TIMEOUT) { model.uiState.first { s -> s.rows.orEmpty().any { it.entry.ref == drone } } }
             .rows!!.single { it.entry.ref == drone }
@@ -269,14 +283,14 @@ class FilesViewModelTest {
 
     @Test
     fun rowsAreNullUntilLoaded() {
-        val fresh = FilesViewModel(engine, AppSettings(), DemoData.FOLDER_ID, dir = "")
+        val fresh = modelFor(engine, AppSettings(), DemoData.FOLDER_ID, dir = "")
         assertNull(fresh.uiState.value.rows)
         assertNull(fresh.uiState.value.onDeviceBytes)
         assertEquals("Movies", fresh.uiState.value.title)
     }
 
     /** The engine with a lookup that waits for [gate], as on a large catalogue. */
-    private fun slowLookup(gate: kotlinx.coroutines.CompletableDeferred<Unit>) = FilesViewModel(
+    private fun slowLookup(gate: kotlinx.coroutines.CompletableDeferred<Unit>) = modelFor(
         object : SyncEngine by engine {
             override fun openTarget(ref: FileRef): OpenTarget? {
                 runBlocking { gate.await() }
@@ -329,9 +343,9 @@ class FilesViewModelTest {
         fun entry(state: EntryState, local: Long = 0) = Entry(clip, FileKind.VIDEO, 100, 0, state != EntryState.NotSelected, state, local)
         val rows = MutableStateFlow(listOf(entry(EntryState.NotSelected)))
         val target = OpenTarget(java.io.File("/library/Clip.avi"), "Clip.avi")
-        val model = FilesViewModel(
+        val model = modelFor(
             object : SyncEngine by engine {
-                override fun entries(folderId: String, dir: String): Flow<List<Entry>> = rows
+                override fun fileList(folderId: String, dir: String): Flow<FileList> = rows.map { FileList(Listing.INDEXED, it, emptyList()) }
                 override fun downloadNow(ref: FileRef) = TRANSFER
                 override fun transferPresent(id: Long): Flow<Boolean> = MutableStateFlow(id == TRANSFER)
                 override fun openTarget(ref: FileRef) = target
@@ -360,10 +374,10 @@ class FilesViewModelTest {
         val rows = MutableStateFlow(listOf(entry(EntryState.Waiting(queued = false))))
         val running = SyncStatus(SyncKind.SINGLE_DOWNLOAD, 0, 100, 0, 1, paused = false, starting = true, id = TRANSFER)
         val status = MutableStateFlow(engine.status.value.copy(sync = null))
-        val model = FilesViewModel(
+        val model = modelFor(
             object : SyncEngine by engine {
                 override val status: StateFlow<EngineStatus> = status
-                override fun entries(folderId: String, dir: String): Flow<List<Entry>> = rows
+                override fun fileList(folderId: String, dir: String): Flow<FileList> = rows.map { FileList(Listing.INDEXED, it, emptyList()) }
                 override fun downloadNow(ref: FileRef): Long {
                     status.value = status.value.copy(sync = running)
                     return TRANSFER
@@ -406,10 +420,11 @@ class FilesViewModelTest {
         }
         val status = MutableStateFlow(engine.status.value.copy(sync = SyncStatus(SyncKind.SINGLE_DOWNLOAD, 50, 100, 1, 1, paused = false, id = TRANSFER)))
         val target = OpenTarget(java.io.File("/library/Clip.avi"), "Clip.avi")
-        val model = FilesViewModel(
+        val model = modelFor(
             object : SyncEngine by engine {
                 override val status: StateFlow<EngineStatus> = status
-                override fun entries(folderId: String, dir: String): Flow<List<Entry>> = if (calls++ == 0) current else lagging
+                override fun fileList(folderId: String, dir: String): Flow<FileList> = (if (calls++ == 0) current else lagging)
+                    .map { FileList(Listing.INDEXED, it, emptyList()) }
                 override fun downloadNow(ref: FileRef) = TRANSFER
                 override fun transferPresent(id: Long): Flow<Boolean> = status.map { it.sync?.id == id }
                 override fun openTarget(ref: FileRef) = target

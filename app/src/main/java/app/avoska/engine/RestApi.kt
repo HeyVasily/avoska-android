@@ -84,7 +84,7 @@ class RestApi(private val session: SyncthingSession, client: OkHttpClient = shar
 
     private fun read(method: String, url: HttpUrl, response: Response): JsonElement = response.use {
         val text = it.body.string()
-        if (!it.isSuccessful) throw IOException("$method ${url.encodedPath}: ${it.code} ${text.trim()}")
+        if (!it.isSuccessful) throw RestHttpError(it.code, "$method ${url.encodedPath}: ${it.code} ${text.trim()}")
         if (text.isBlank()) JsonObject(emptyMap()) else Json.parseToJsonElement(text)
     }
 
@@ -102,3 +102,5 @@ class RestApi(private val session: SyncthingSession, client: OkHttpClient = shar
             .build()
     }
 }
+
+internal class RestHttpError(val status: Int, message: String) : IOException(message)
