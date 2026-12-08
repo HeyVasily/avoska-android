@@ -1,6 +1,7 @@
 package app.avoska.engine
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -27,6 +28,10 @@ class RestApiTest {
         val api = RestApi(SyncthingSession("127.0.0.1:1", "fixture", "fixture"), client)
 
         assertEquals("5", api.get("rest", "config").toString())
+        val body = buildJsonObject {}
+        assertEquals(RestApi.CONFIG_TIMEOUT_SECONDS.toString(), api.put("rest", "config", "folders", "media", body = body).toString())
+        assertEquals(RestApi.CONFIG_TIMEOUT_SECONDS.toString(), api.patch("rest", "config", "devices", "peer", body = body).toString())
+        assertEquals("5", api.post("rest", "db", "ignores", body = body).toString())
         assertEquals((RestApi.EVENT_TIMEOUT_SECONDS + 30).toString(), api.events(0).toString())
     }
 }

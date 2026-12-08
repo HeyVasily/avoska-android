@@ -27,6 +27,11 @@ import kotlin.coroutines.resumeWithException
  * Calls block, except [events]; run them on an IO thread.
  */
 class RestApi(private val session: SyncthingSession, private val client: OkHttpClient = sharedClient) {
+    // Syncthing waits for configuration subscribers and saves before replying.
+    private val configClient = client.newBuilder()
+        .callTimeout(CONFIG_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .readTimeout(CONFIG_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .build()
     private val eventClient = client.newBuilder()
         .callTimeout(EVENT_TIMEOUT_SECONDS + 30, TimeUnit.SECONDS)
         .readTimeout(EVENT_TIMEOUT_SECONDS + 30, TimeUnit.SECONDS)
@@ -82,8 +87,10 @@ class RestApi(private val session: SyncthingSession, private val client: OkHttpC
     private fun request(method: String, url: HttpUrl, body: RequestBody?): Request =
         Request.Builder().url(url).header("X-API-Key", session.apiKey).method(method, body).build()
 
-    private fun call(method: String, url: HttpUrl, body: RequestBody?): JsonElement =
-        read(method, url, client.newCall(request(method, url, body)).execute())
+    private fun call(method: String, url: HttpUrl, body: RequestBody?): JsonElement {
+        val transport = if (body != null && url.pathSegments.take(2) == listOf("rest", "config")) configClient else client
+        return read(method, url, transport.newCall(request(method, url, body)).execute())
+    }
 
     private fun read(method: String, url: HttpUrl, response: Response): JsonElement = response.use {
         val text = it.body.string()
@@ -95,6 +102,7 @@ class RestApi(private val session: SyncthingSession, private val client: OkHttpC
 
     companion object {
         const val EVENT_TIMEOUT_SECONDS = 60L
+        internal const val CONFIG_TIMEOUT_SECONDS = 30L
         private val JSON = "application/json".toMediaType()
         private val sharedClient = OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)

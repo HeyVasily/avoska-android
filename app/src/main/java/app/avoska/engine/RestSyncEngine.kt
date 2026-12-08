@@ -27,12 +27,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.put
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -303,14 +299,7 @@ internal class RestSyncEngine(
             return@command
         }
         val dir = File(dataRoot, folderDirName(offer.folderId))
-        val defaults = api.get("rest", "config", "defaults", "folder")
-        prepareFolderDir(dir)
-        api.put("rest", "config", "folders", offer.folderId, body = newFolderConfig(defaults, offer, dir.absolutePath, password))
-        if (password != null) {
-            passwordSaved(offer.deviceId)
-            markUntrustedIfAllEncrypted(api, offer.deviceId)
-        }
-        finishAccept(api, offer.folderId, dir)
+        acceptNewFolder(api, offer, dir, password, ::passwordSaved)
     }
 
     override fun setFolderPassword(folderId: String, deviceId: String, password: String) = command("set folder password") { api ->
@@ -333,39 +322,6 @@ internal class RestSyncEngine(
     }
 
     private fun passwordSaved(deviceId: String) = live.update { it.copy(encryption = it.encryption.passwordSaved(deviceId)) }
-
-    /**
-     * After an encrypted accept: marks the device untrusted only when every folder shared with it
-     * has a password for it. Syncthing unshares, without a word, a folder an untrusted device has
-     * without one.
-     */
-    private fun markUntrustedIfAllEncrypted(api: RestApi, deviceId: String) {
-        if (canMarkUntrusted(parseConfig(api.get("rest", "config")), deviceId)) {
-            api.patch("rest", "config", "devices", deviceId, body = untrustedDevicePatch())
-        }
-    }
-
-    private fun prepareFolderDir(dir: File) {
-        File(dir, ".stfolder").mkdirs()
-        File(dir, ".stignore").writeText("*\n")
-    }
-
-    /**
-     * The end of an accept, safe to repeat: ignores `*`, then unpaused. Also run for
-     * a folder an earlier accept left paused (the app was stopped in between).
-     */
-    private fun finishAccept(api: RestApi, folderId: String, dir: File) {
-        prepareFolderDir(dir)
-        api.post(
-            "rest", "db", "ignores",
-            query = mapOf("folder" to folderId),
-            body = buildJsonObject { put("ignore", JsonArray(listOf(JsonPrimitive("*")))) },
-        )
-        api.patch(
-            "rest", "config", "folders", folderId,
-            body = buildJsonObject { put("paused", false) },
-        )
-    }
 
     override fun ignoreFolder(offer: FolderOffer) = command("ignore folder") { api ->
         val device = api.get("rest", "config", "devices", offer.deviceId)
@@ -534,7 +490,7 @@ internal class RestSyncEngine(
         config.folders.filter { it.paused && File(it.path).absoluteFile.parentFile == root }.forEach { f ->
             Log.i(TAG, "folder ${f.id}: finishing an interrupted accept")
             try {
-                finishAccept(rest, f.id, File(f.path))
+                finishFolderAccept(rest, config, f)
             } catch (e: IOException) {
                 Log.w(TAG, "folder ${f.id}: could not finish the accept: ${e.message}")
             }
