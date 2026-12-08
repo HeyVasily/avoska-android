@@ -21,6 +21,26 @@ import (
 
 const testNetwork = `{"listenAddresses":["tcp://127.0.0.1:0"],"discoveryServers":[]}`
 
+func TestRunningDoesNotWaitForBridgeOperations(t *testing.T) {
+	if err := Start(t.TempDir(), testNetwork); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = Stop() })
+
+	mu.Lock()
+	defer mu.Unlock()
+	result := make(chan bool, 1)
+	go func() { result <- Running() }()
+	select {
+	case running := <-result:
+		if !running {
+			t.Fatal("the running engine was reported stopped")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Running waited for the bridge mutex")
+	}
+}
+
 // TestStartStop starts the bridge twice in one process and checks that Stop
 // ends the REST API.
 func TestStartStop(t *testing.T) {

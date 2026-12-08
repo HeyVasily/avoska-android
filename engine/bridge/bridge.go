@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/syncthing/syncthing/lib/config"
@@ -42,6 +43,8 @@ const guiUser = "avoska"
 var (
 	mu       sync.Mutex
 	instance *running
+	// Written under mu, so readers can check liveness during other bridge operations.
+	runningStatus atomic.Bool
 	// lastErr is why the last instance ended by itself, if it did.
 	lastErr string
 )
@@ -88,6 +91,7 @@ func Start(home, networkJSON string) (err error) {
 	}
 	instance = r
 	lastErr = ""
+	runningStatus.Store(true)
 	go watch(r)
 	return nil
 }
@@ -101,6 +105,7 @@ func Stop() (err error) {
 	defer mu.Unlock()
 	if r := instance; r != nil {
 		instance = nil
+		defer runningStatus.Store(false)
 		r.stop()
 	}
 	return nil
@@ -109,9 +114,7 @@ func Stop() (err error) {
 // Running reports whether Syncthing runs. It turns false when Syncthing
 // stops by itself; Failure then says why.
 func Running() bool {
-	mu.Lock()
-	defer mu.Unlock()
-	return instance != nil
+	return runningStatus.Load()
 }
 
 // Failure is why Syncthing last stopped by itself, or "".
@@ -156,6 +159,7 @@ func watch(r *running) {
 		return // stopped through Stop
 	}
 	instance = nil
+	defer runningStatus.Store(false)
 	if e := r.app.Error(); e != nil {
 		lastErr = e.Error()
 	} else {
