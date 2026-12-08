@@ -75,6 +75,8 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
   with ignore `*`. The pairing-waiting scene and Compose tests check the device ID and deadline.
 
 ## Done
+- Accepting an encrypted share updates the offering computer's trust for new and existing folders.
+  Ignoring a failed offer clears Retry for that offer, and the Files Retry message can be dismissed.
 - Ambiguous device writes stay pending until Syncthing saves and re-reads the configuration.
   Add keeps its navigation result through rotation and offers a session retry after a failed start.
   Folder acceptance returns to its form on failure and opens Files only after the offering
@@ -95,7 +97,9 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
   custom names.
 - The wait screen restores the configured computer, shows its instructions and bounds screen-on
   time. Start-stack, view-model and Compose checks cover the flow. The pairing-waiting scene uses
-  the start stack. Its PNGs await ImageMagick (`convert` is missing in the yard).
+  the start stack and shows the phone's name and full device ID.
+- The first three steps passed the local checks and the Emulator workflow, including both
+  end-to-end runs. The light and dark screenshots cover the wait screen and first Files states.
 - Decided for this task: a single plain offer during first-run pairing is accepted automatically; a tap on a file asks first on a metered network; a Sync paused by the network resumes by itself; Introducer is offered with a prompt that explains it; Untrusted device sits under Advanced; folder rows show the full size; "Sync finished" stays while the app is in the background; the first screen says "Needs Syncthing on your computer".
 - `docs/design/flows.md` already specifies the scanner (flow 1), the folder list (flow 3) and removing devices and folders (flow 9). In the app, Scan fills in a demo ID, the start screen is the first folder, and removal exists only in the design.
 - Discovery and relays already collapses its addresses below Save, confirms with "Saved" and asks before discarding changes.
@@ -105,6 +109,4 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
 - Parameters: the wait screen stays on for up to 10 minutes; automatic accept waits until the offers are unchanged for 1 second; a folder whose list is still empty 30 seconds after connecting shows as empty; Cancel on a tapped download clears the file's selection; a request to connect has Ignore; the Introducer offer is a banner on Files.
 
 ## Next
-Verify the first three steps on the branch with the local checks and the Emulator workflow.
-Retake the pairing-waiting screenshots where ImageMagick is available. The next implementation
-step is the folder list.
+Implement the folder list.
