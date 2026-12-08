@@ -81,7 +81,7 @@ sealed interface FilesMessage {
     data class DownloadNeedsSpace(val bytes: Long) : FilesMessage
     data object SelectionNotSaved : FilesMessage
     data object RemoveFailed : FilesMessage
-    data class FolderAcceptFailed(val offer: FolderOffer) : FilesMessage
+    class FolderAcceptFailed(val offer: FolderOffer) : FilesMessage
 }
 
 /** A folder offer; one that [needsPassword] opens the Folder password screen before it is accepted. */
@@ -143,6 +143,7 @@ class FilesViewModel(
     private val dir: String,
 ) : ViewModel() {
     private val local = MutableStateFlow(LocalUi())
+    private val offerRetries = mutableMapOf<Pair<String, String>, FilesMessage.FolderAcceptFailed>()
     private var pendingOpen: Job? = null
     /** The file [pendingOpen] opens. */
     private var pendingRef: FileRef? = null
@@ -319,12 +320,31 @@ class FilesViewModel(
 
     fun stop() = engine.stopSync()
     fun turnOffOfflineMode() = settings.setOfflineMode(false)
+
     fun acceptOffer(offer: FolderOffer) {
+        val failure = FilesMessage.FolderAcceptFailed(offer)
+        val key = offer.folderId to offer.deviceId
+        offerRetries[key] = failure
         viewModelScope.launch {
-            if (!engine.acceptFolder(offer)) local.update { it.copy(message = FilesMessage.FolderAcceptFailed(offer)) }
+            val accepted = engine.acceptFolder(offer)
+            if (offerRetries[key] !== failure) return@launch
+            if (accepted) offerRetries.remove(key)
+            else local.update { it.copy(message = failure) }
         }
     }
-    fun ignoreOffer(offer: FolderOffer) = engine.ignoreFolder(offer)
+
+    fun finishOfferRetry(failure: FilesMessage.FolderAcceptFailed, retry: Boolean) {
+        val offer = failure.offer
+        val key = offer.folderId to offer.deviceId
+        if (offerRetries[key] !== failure) return
+        offerRetries.remove(key)
+        if (retry) acceptOffer(offer)
+    }
+
+    fun ignoreOffer(offer: FolderOffer) {
+        offerRetries.remove(offer.folderId to offer.deviceId)
+        engine.ignoreFolder(offer)
+    }
 
     private fun downloadFailed(ref: FileRef) {
         val missing = engine.downloadSpaceMissing(ref)

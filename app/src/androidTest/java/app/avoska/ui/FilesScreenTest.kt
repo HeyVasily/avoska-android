@@ -35,6 +35,48 @@ class FilesScreenTest {
 
     @Test
     fun dismissingAFailedAcceptLetsTheNextMessageThroughWithoutRetrying() {
+        val scenario = failedAcceptScenario()
+        compose.onNodeWithText(text(R.string.accept)).performClick()
+        compose.onNodeWithText(scenario.failure).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.retry)).assertIsDisplayed()
+        compose.runOnIdle { check(scenario.notifications.trySend(Unit).isSuccess) }
+        val next = text(R.string.message_notifications_off)
+        compose.onNodeWithText(next).assertDoesNotExist()
+        val dismiss = text(androidx.compose.material3.R.string.m3c_snackbar_dismiss)
+        compose.onNodeWithContentDescription(dismiss).performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(next).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(next).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.retry)).assertDoesNotExist()
+        assertEquals(1, scenario.attempts.get())
+    }
+
+    @Test
+    fun ignoringTheOfferInvalidatesItsQueuedRetry() {
+        val scenario = failedAcceptScenario()
+        compose.runOnIdle { check(scenario.notifications.trySend(Unit).isSuccess) }
+        val first = text(R.string.message_notifications_off)
+        compose.onNodeWithText(first).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.accept)).performClick()
+        compose.waitForIdle()
+        assertEquals(1, scenario.attempts.get())
+        compose.onNodeWithText(first).assertIsDisplayed()
+        compose.onNodeWithText(scenario.failure).assertDoesNotExist()
+
+        compose.onNodeWithText(text(R.string.ignore)).performClick()
+        compose.onNodeWithText(text(R.string.accept)).assertDoesNotExist()
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(scenario.failure).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(text(R.string.retry)).performClick()
+        compose.waitForIdle()
+        assertEquals(1, scenario.attempts.get())
+    }
+
+    private data class FailedAcceptScenario(
+        val failure: String,
+        val attempts: AtomicInteger,
+        val notifications: Channel<Unit>,
+    )
+
+    private fun failedAcceptScenario(): FailedAcceptScenario {
         val demo = DemoSyncEngine(CoroutineScope(Dispatchers.Main), autoAdvance = false)
         runBlocking { demo.addDevice(DemoData.SCANNED_DEVICE_ID) }
         demo.connectPendingDevices()
@@ -61,18 +103,7 @@ class FilesScreenTest {
             }
         }
 
-        compose.onNodeWithText(text(R.string.accept)).performClick()
-        compose.onNodeWithText(compose.activity.getString(R.string.folder_accept_failed, offer.label)).assertIsDisplayed()
-        compose.onNodeWithText(text(R.string.retry)).assertIsDisplayed()
-        compose.runOnIdle { check(notifications.trySend(Unit).isSuccess) }
-        val next = text(R.string.message_notifications_off)
-        compose.onNodeWithText(next).assertDoesNotExist()
-        val dismiss = text(androidx.compose.material3.R.string.m3c_snackbar_dismiss)
-        compose.onNodeWithContentDescription(dismiss).performClick()
-        compose.waitUntil(5_000) { compose.onAllNodesWithText(next).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText(next).assertIsDisplayed()
-        compose.onNodeWithText(text(R.string.retry)).assertDoesNotExist()
-        assertEquals(1, attempts.get())
+        return FailedAcceptScenario(compose.activity.getString(R.string.folder_accept_failed, offer.label), attempts, notifications)
     }
 
     private fun text(id: Int) = compose.activity.getString(id)

@@ -119,15 +119,15 @@ fun FilesScreen(
     LaunchedEffect(state.message) {
         if (message != null) {
             // Cleared at once so it never repeats; shown in a scope the cleared state does not cancel.
-            val failedOffer = (state.message as? FilesMessage.FolderAcceptFailed)?.offer
+            val failure = state.message as? FilesMessage.FolderAcceptFailed
             viewModel.messageShown()
             scope.launch {
                 val result = snackbar.showSnackbar(
                     message,
-                    actionLabel = retry.takeIf { failedOffer != null },
-                    withDismissAction = failedOffer != null,
+                    actionLabel = retry.takeIf { failure != null },
+                    withDismissAction = failure != null,
                 )
-                if (result == SnackbarResult.ActionPerformed && failedOffer != null) viewModel.acceptOffer(failedOffer)
+                if (failure != null) viewModel.finishOfferRetry(failure, retry = result == SnackbarResult.ActionPerformed)
             }
         }
     }
