@@ -89,20 +89,6 @@ class ConnectFolderViewModel(
     private val engine: SyncEngine,
     private val deviceId: String,
 ) : ViewModel() {
-    private val alternate = MutableStateFlow(AlternateId.IDLE)
-    val alternateId = alternate.asStateFlow()
-
-    fun useAnotherId() {
-        if (alternate.value != AlternateId.IDLE) return
-        alternate.value = AlternateId.REMOVING
-        viewModelScope.launch {
-            engine.removeDevice(deviceId)
-            alternate.value = AlternateId.READY
-        }
-    }
-
-    fun consumeAlternateId() { alternate.value = AlternateId.IDLE }
-
     private val acceptance = MutableStateFlow(OfferAcceptance())
     val uiState: StateFlow<ConnectFolderUiState> = combine(engine.status, acceptance, ::stateFor)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), stateFor(engine.status.value, acceptance.value))
@@ -137,5 +123,3 @@ class ConnectFolderViewModel(
         engine.ignoreFolder(offer)
     }
 }
-
-enum class AlternateId { IDLE, REMOVING, READY }

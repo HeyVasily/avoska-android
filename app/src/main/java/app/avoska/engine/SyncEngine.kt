@@ -78,6 +78,9 @@ interface SyncEngine {
 
     suspend fun removeDevice(deviceId: String): Boolean = false
 
+    /** Requests the same removal from a screen that is about to leave the stack. */
+    fun requestDeviceRemoval(deviceId: String) = Unit
+
     fun retryEngineStart()
 
     /** Accepts [offer]; [password] is the folder password, for an untrusted or encrypting device. */
@@ -221,6 +224,7 @@ data class EngineStatus(
     val folderConnections: Map<String, TimeMark> = emptyMap(),
     val hasSelectionOrCopies: Boolean = hasPendingFiles || onDeviceBytes > 0,
     val failedDeviceRemovals: Set<String> = emptySet(),
+    val recoveredPairingTrustConflict: AddDeviceResult.TrustConflict? = null,
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
 }

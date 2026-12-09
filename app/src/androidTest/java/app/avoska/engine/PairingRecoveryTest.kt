@@ -194,6 +194,91 @@ class PairingRecoveryTest {
         }
     }
 
+    @Test
+    fun useAnotherIdReturnsToTheFormAndRemovesTheDeviceAfterTheFirstBrowse() = withAppEngineOffline {
+        val peer = DemoData.SCANNED_DEVICE_ID
+        seedFolderMissingFromCache(cachedPeer = true)
+        val allowStart = CountDownLatch(1)
+        val allowBrowse = CountDownLatch(1)
+        val delayed = delayStartUntil(allowStart)
+        val process = object : SyncthingProcess by delayed {
+            override fun globalTree(folderId: String): List<RemoteEntry> {
+                check(allowBrowse.await(60, TimeUnit.SECONDS))
+                return delayed.globalTree(folderId)
+            }
+        }
+        withEngine(process = process) { engine ->
+            try {
+                val initial = startStack(engine.status.value)
+                assertEquals(Screen.ConnectFolder(peer), initial.last())
+                val settings = AppSettings()
+                engine.setAppVisible(true)
+                runAndroidComposeUiTest<ComponentActivity> {
+                    setContent { AvoskaTheme { AppNavigation(engine, settings, initial, onExit = {}) } }
+                    val resources = checkNotNull(activity).resources
+                    val form = onNodeWithText(resources.getString(R.string.add_a_device))
+                    onNodeWithText(resources.getString(R.string.use_another_id)).performClick()
+                    form.assertIsDisplayed()
+                    waitUntil(timeoutMillis = 10_000) { engine.status.value.awaitedDeviceId == null }
+                    assertFalse(Bridge.running())
+
+                    allowStart.countDown()
+                    waitUntil(timeoutMillis = 60_000) { engine.status.value.folders.any { it.id == FOLDER } }
+                    form.assertIsDisplayed()
+                    onNodeWithContentDescription(resources.getString(R.string.back)).assertIsDisplayed()
+                    assertEquals(ListSource.STARTING, engine.status.value.listSource)
+                    assertTrue(runningConfig().devices.any { it.id == peer })
+
+                    allowBrowse.countDown()
+                    waitUntil(timeoutMillis = 60_000) { engine.status.value.devices.none { it.id == peer } }
+                    assertFalse(runningConfig().devices.any { it.id == peer })
+                    form.assertIsDisplayed()
+                }
+            } finally {
+                allowStart.countDown()
+                allowBrowse.countDown()
+            }
+        }
+    }
+
+    @Test
+    fun restartReportsTheTrustConflictWhenAnUnsavedReAddRestoresTheTrustedRow() = runBlocking {
+        val peer = DemoData.SCANNED_DEVICE_ID
+        val directory = File(home, "config.xml")
+        val backup = File(home, "original.xml")
+        val record = File(temporary.root, "awaited-device.json")
+        prepareSyncthing { configurePeer(it, peer, name = "Trusted computer") }
+        try {
+            withEngine { engine ->
+                engine.setAppVisible(true)
+                withTimeout(60_000) { engine.status.first { it.listSource == ListSource.LIVE } }
+                assertTrue(directory.renameTo(backup))
+                assertTrue(directory.mkdir())
+                assertFalse(engine.removeDevice(peer))
+                assertFalse(runningConfig().devices.any { it.id == peer })
+                assertEquals(AddDeviceResult.Added, engine.addDevice(peer, untrusted = true))
+                assertTrue(runningConfig().devices.single { it.id == peer }.untrusted)
+                assertEquals(Awaited(peer, true), Pairing(record).record)
+            }
+        } finally {
+            if (backup.exists()) {
+                if (directory.exists()) assertTrue(directory.delete())
+                assertTrue(backup.renameTo(directory))
+            }
+        }
+
+        withEngine { restarted ->
+            restarted.setAppVisible(true)
+            val status = withTimeout(60_000) {
+                restarted.status.first { it.recoveredPairingTrustConflict != null }
+            }
+            assertEquals(AddDeviceResult.TrustConflict(false), status.recoveredPairingTrustConflict)
+            assertFalse(status.devices.single { it.id == peer }.untrusted)
+            assertNull(Pairing(record).record)
+            assertEquals(AddDeviceResult.TrustConflict(false), restarted.addDevice(peer, untrusted = true))
+        }
+    }
+
     private fun seedFolderMissingFromCache(cachedPeer: Boolean) {
         val peer = DemoData.SCANNED_DEVICE_ID
         val phone = prepareSyncthing { api ->

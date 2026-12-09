@@ -22,7 +22,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -51,21 +50,14 @@ fun ConnectFolderScreen(
     viewModel: ConnectFolderViewModel,
     firstLaunch: Boolean,
     onBack: () -> Unit,
+    onUseAnotherId: () -> Unit,
     onDone: () -> Unit,
     /** Opens the Folder password screen to accept an offer that needs the folder password. */
     onFolderPassword: (folderId: String) -> Unit = {},
-    active: Boolean = true,
     onOfferPassword: (FolderOffer) -> Unit = { onFolderPassword(it.folderId) },
     onTurnOffOffline: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val alternate by viewModel.alternateId.collectAsStateWithLifecycle()
-    LaunchedEffect(alternate, active) {
-        if (alternate == AlternateId.READY && active) {
-            viewModel.consumeAlternateId()
-            onBack()
-        }
-    }
     val device = state.device
     val connected = device?.connected == true
     val waiting = if (firstLaunch) state.offers.isEmpty() else !connected
@@ -125,8 +117,7 @@ fun ConnectFolderScreen(
             }
             if (firstLaunch) {
                 TextButton(
-                    onClick = { viewModel.useAnotherId() },
-                    enabled = alternate == AlternateId.IDLE,
+                    onClick = onUseAnotherId,
                     modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 16.dp),
                 ) { Text(stringResource(R.string.use_another_id), fontSize = 16.sp) }
             } else {

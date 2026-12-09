@@ -74,6 +74,7 @@ internal class RestSyncEngine(
         /** A DELETE may take effect in memory without saving. Keep its retry target in Settings. */
         val failedDeviceRemovals: Map<String, Device> = emptyMap(),
         val awaited: Awaited? = null,
+        val recoveredPairingTrustConflict: AddDeviceResult.TrustConflict? = null,
         val listed: Boolean? = null,
         val failedAccepts: Set<String> = emptySet(),
         val indexedFolders: Set<String> = emptySet(),
@@ -396,6 +397,10 @@ internal class RestSyncEngine(
     private suspend fun recoverFolderRemovals(rest: RestApi): Boolean =
         selection.folderRemovals().fold(false) { changed, id -> removeJournalledFolder(id, rest) || changed }
 
+    override fun requestDeviceRemoval(deviceId: String) {
+        scope.launch { removeDevice(deviceId) }
+    }
+
     override suspend fun removeDevice(deviceId: String): Boolean = withContext(Dispatchers.IO) {
         try {
             configLock.withLock {
@@ -500,6 +505,7 @@ internal class RestSyncEngine(
                         it.copy(
                             config = config ?: it.config,
                             awaited = pairing.record,
+                            recoveredPairingTrustConflict = pairing.recoveredTrustConflict,
                             failedDeviceRemovals = if (config != null) {
                                 it.failedDeviceRemovals - confirmedDevices
                             } else it.failedDeviceRemovals,
@@ -811,6 +817,7 @@ internal class RestSyncEngine(
                         folderConnections = connectedFolderTimes(folderPeers, current.encryption.connected, current.folderConnections, now),
                         indexedFolders = current.indexedFolders intersect (folderPeers.keys + current.removing),
                         awaited = pairing.record,
+                        recoveredPairingTrustConflict = pairing.recoveredTrustConflict,
                         failedDeviceRemovals = current.failedDeviceRemovals - confirmedDevices,
                     )
                 }
@@ -1092,6 +1099,7 @@ internal class RestSyncEngine(
             thisDeviceId = l.deviceId,
             thisDeviceName = ownName(l),
             awaitedDeviceId = l.awaited?.peerId(l.deviceId),
+            recoveredPairingTrustConflict = l.recoveredPairingTrustConflict,
             listSource = when {
                 offline -> ListSource.OFFLINE
                 l.failure != null || l.listed == false -> ListSource.FAILED

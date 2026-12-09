@@ -65,12 +65,15 @@ internal class Pairing(
     }.getOrNull()
         private set
 
+    var recoveredTrustConflict: AddDeviceResult.TrustConflict? = null
+        private set
+
     fun settle(ownId: String, devices: DeviceConfig): ConfigSnapshot {
         val config = devices.read()
         return when (awaitedStep(record, ownId, config)) {
             AwaitedStep.KEEP -> config
             AwaitedStep.CLEAR -> config.also { save(null) }
-            AwaitedStep.CONFIRM -> verifyPending(checkNotNull(record).deviceId, config, devices)
+            AwaitedStep.CONFIRM -> verifyRecovered(config, devices)
             AwaitedStep.ADD -> {
                 val pending = checkNotNull(record)
                 try {
@@ -79,7 +82,7 @@ internal class Pairing(
                     save(null)
                     return config
                 } catch (_: IOException) {
-                    return verifyPending(pending.deviceId, devices.read(), devices)
+                    return verifyRecovered(devices.read(), devices)
                 }
                 confirm(pending.deviceId)
                 devices.read()
@@ -88,6 +91,7 @@ internal class Pairing(
     }
 
     fun add(id: String, untrusted: Boolean, ownId: String, devices: DeviceConfig): AddDeviceResult {
+        recoveredTrustConflict = null
         val config = try {
             settle(ownId, devices)
         } catch (_: IOException) {
@@ -103,32 +107,57 @@ internal class Pairing(
         } catch (_: IOException) {
             return AddDeviceResult.Failed
         }
-        try {
+        fun verifyAdd(config: ConfigSnapshot): AddDeviceResult =
+            verifyPending(config, devices).conflict?.also { save(previous) } ?: AddDeviceResult.Added
+
+        return try {
             if (existing == null) {
                 devices.add(id, untrusted)
                 confirm(id)
+                AddDeviceResult.Added
             } else {
-                verifyPending(id, config, devices)
+                verifyAdd(config)
             }
         } catch (_: DeviceAddRejected) {
             save(previous)
-            return AddDeviceResult.Failed
+            AddDeviceResult.Failed
         } catch (_: IOException) {
             // The server can apply a write in memory before failing to save it.
             if (existing == null) {
-                try { verifyPending(id, devices.read(), devices) } catch (_: IOException) { /* Keep the intent. */ }
-            }
+                try { verifyAdd(devices.read()) } catch (_: IOException) { AddDeviceResult.Added }
+            } else AddDeviceResult.Added
         }
-        return AddDeviceResult.Added
     }
 
-    /** A successful save, then a fresh config read, confirms an ambiguous write. */
-    private fun verifyPending(id: String, config: ConfigSnapshot, devices: DeviceConfig): ConfigSnapshot {
-        if (config.devices.none { it.id == id }) return config
+    private fun verifyRecovered(config: ConfigSnapshot, devices: DeviceConfig): ConfigSnapshot {
+        val verified = verifyPending(config, devices)
+        verified.conflict?.let {
+            save(null)
+            recoveredTrustConflict = it
+        }
+        return verified.config
+    }
+
+    private data class Verification(
+        val config: ConfigSnapshot,
+        val conflict: AddDeviceResult.TrustConflict? = null,
+    )
+
+    /** Only a matching row may be saved or confirm the pending request. */
+    private fun verifyPending(config: ConfigSnapshot, devices: DeviceConfig): Verification {
+        val pending = checkNotNull(record)
+        val id = pending.deviceId
+        val untrusted = checkNotNull(pending.addUntrusted)
+        val observed = config.devices.firstOrNull { it.id == id } ?: return Verification(config)
+        if (observed.untrusted != untrusted) return Verification(config, AddDeviceResult.TrustConflict(observed.untrusted))
+
         devices.persist(id)
         val saved = devices.read()
-        if (saved.devices.any { it.id == id }) confirm(id)
-        return saved
+        val row = saved.devices.firstOrNull { it.id == id } ?: return Verification(saved)
+        if (row.untrusted != untrusted) return Verification(saved, AddDeviceResult.TrustConflict(row.untrusted))
+
+        confirm(id)
+        return Verification(saved)
     }
 
     private fun confirm(id: String) {

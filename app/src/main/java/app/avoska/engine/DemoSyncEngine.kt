@@ -307,6 +307,10 @@ class DemoSyncEngine(
         return true
     }
 
+    override fun requestDeviceRemoval(deviceId: String) {
+        scope.launch { removeDevice(deviceId) }
+    }
+
     override suspend fun removeDevice(deviceId: String): Boolean {
         mutate { s ->
             val after = if (s.awaitedDeviceId == deviceId) s.copy(awaitedDeviceId = null) else s

@@ -230,6 +230,33 @@ class PairingTest {
         assertTrue(config.attempts.isEmpty())
     }
 
+    @Test
+    fun restartRejectsAnUnsavedUntrustedReAddWhenTheOldTrustedRowReturns() {
+        val oldRow = ConfigDevice(B, "Trusted computer", untrusted = false)
+        val running = FakeConfig().apply {
+            // The DELETE applied only in memory. The untrusted PUT also fails to save.
+            onAdd = { id, untrusted ->
+                devices += ConfigDevice(id, "", untrusted)
+                throw RestHttpError(500, "config save failed")
+            }
+            failPersist = true
+        }
+        val confirmed = mutableListOf<String>()
+        val original = Pairing(file) { confirmed += it }
+        assertEquals(AddDeviceResult.Added, original.add(B, true, OWN, running))
+        assertEquals(Awaited(B, true), Pairing(file).record)
+
+        val disk = FakeConfig(oldRow)
+        val restarted = Pairing(file) { confirmed += it }
+        assertEquals(listOf(oldRow), restarted.settle(OWN, disk).devices)
+        assertEquals(AddDeviceResult.TrustConflict(false), restarted.recoveredTrustConflict)
+        assertNull(Pairing(file).record)
+        assertTrue(confirmed.isEmpty())
+        assertTrue(disk.attempts.isEmpty())
+        assertEquals(0, disk.persists)
+        assertEquals(AddDeviceResult.TrustConflict(false), restarted.add(B, true, OWN, disk))
+    }
+
     private fun status(pairing: Pairing): EngineStatus = DemoData.initialState().let {
         EngineStatus(
             OWN, Connection.Connecting, emptyList(), emptyList(), emptyList(), null, null,
