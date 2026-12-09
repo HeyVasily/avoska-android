@@ -33,6 +33,7 @@ on:
       - 'dev/page-size-compat.sh'
       - 'dev/build-app.sh'
       - 'dev/build-bridge.sh'
+      - 'dev/gomobile-relative-module.patch'
       - 'dev/install-ndk.sh'
       - 'gradlew'
       - 'build.gradle.kts'

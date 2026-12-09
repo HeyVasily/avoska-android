@@ -19,10 +19,10 @@ pluginManagement {
                 includeGroupByRegex("androidx.*")
             }
         }
-        providers.environmentVariable("AVOSKA_CI_MAVEN_MIRROR").orNull?.let { mirror ->
+        if (providers.environmentVariable("AVOSKA_CI_MAVEN_MIRROR").orNull == "true") {
             mavenCentral {
                 name = "MavenCentralMirror"
-                url = uri(mirror)
+                url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
             }
         }
         mavenCentral()
@@ -34,10 +34,10 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
-        providers.environmentVariable("AVOSKA_CI_MAVEN_MIRROR").orNull?.let { mirror ->
+        if (providers.environmentVariable("AVOSKA_CI_MAVEN_MIRROR").orNull == "true") {
             mavenCentral {
                 name = "MavenCentralMirror"
-                url = uri(mirror)
+                url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
             }
         }
         mavenCentral()

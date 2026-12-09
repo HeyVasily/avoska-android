@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      AVOSKA_CI_MAVEN_MIRROR: https://maven-central.storage-download.googleapis.com/maven2/
+      AVOSKA_CI_MAVEN_MIRROR: 'true'
       GRADLE_OPTS: -Dorg.gradle.internal.repository.max.tentatives=4 -Dorg.gradle.internal.repository.initial.backoff=5000
     outputs:
       tag: ${{ steps.version.outputs.tag }}
@@ -102,7 +102,8 @@ jobs:
           name: avoska-release-unsigned
           path: app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
-          retention-days: 1
+          # Keep the signing input beyond the 30-day environment approval window.
+          retention-days: 35
 
   sign:
     name: Sign release APK

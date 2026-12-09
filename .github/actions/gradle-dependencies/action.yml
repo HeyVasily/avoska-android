@@ -27,7 +27,7 @@ runs:
       env:
         CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
       run: |
-        echo 'AVOSKA_CI_MAVEN_MIRROR=https://maven-central.storage-download.googleapis.com/maven2/' >> "$GITHUB_ENV"
+        echo 'AVOSKA_CI_MAVEN_MIRROR=true' >> "$GITHUB_ENV"
         if [[ "$CACHE_HIT" == true ]]; then
           echo 'Gradle dependency cache matched. Builds will use --offline.'
           echo 'AVOSKA_GRADLE_OFFLINE=1' >> "$GITHUB_ENV"
