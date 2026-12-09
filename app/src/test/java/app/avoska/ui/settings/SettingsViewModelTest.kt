@@ -9,6 +9,7 @@ import app.avoska.engine.SyncEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -43,34 +44,46 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun settingsRequiresConfirmationAndKeepsAFailedDeviceRemovalOpen() = runTest {
+    fun settingsRequiresConfirmationUntilTheEngineOffersRetry() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        val engine = DemoSyncEngine(backgroundScope, autoAdvance = false)
+        val demo = DemoSyncEngine(backgroundScope, autoAdvance = false)
+        val device = SettingsItem.Device(DemoData.HOME_PC_ID)
+        val engine = object : SyncEngine by demo {
+            override val status = MutableStateFlow(demo.status.value)
+            var attempts = 0
+
+            override suspend fun removeDevice(deviceId: String): Boolean {
+                attempts++
+                return deviceId in status.value.failedDeviceRemovals
+            }
+        }
         val model = SettingsViewModel(engine, AppSettings())
         try {
-            val folder = SettingsItem.Folder(DemoData.FOLDER_ID)
-            model.openItem(folder)
+            model.openItem(device)
             model.confirmRemove()
-            assertTrue(engine.status.value.folders.any { it.id == folder.id })
+            runCurrent()
+            assertEquals(0, engine.attempts)
             model.askRemove()
             model.cancelRemove()
             assertFalse(model.sheet.value!!.confirming)
             model.askRemove()
             model.confirmRemove()
-            assertFalse(engine.status.value.folders.any { it.id == folder.id })
-            assertNull(model.sheet.value)
-
-            val device = SettingsItem.Device(DemoData.HOME_PC_ID)
-            engine.setOffline(true)
-            model.openItem(device)
-            model.askRemove()
-            model.confirmRemove()
             runCurrent()
             assertEquals(device, model.sheet.value!!.item)
             assertEquals(R.string.remove_device_failed, model.sheet.value!!.error)
-            engine.setOffline(false)
+
             model.retryDeviceRemoval()
             runCurrent()
+            assertEquals(1, engine.attempts)
+            model.askRemove()
+            assertTrue(model.sheet.value!!.confirming)
+            assertNull(model.sheet.value!!.error)
+
+            model.openItem(device)
+            engine.status.value = engine.status.value.copy(failedDeviceRemovals = setOf(device.id))
+            model.retryDeviceRemoval()
+            runCurrent()
+            assertEquals(2, engine.attempts)
             assertNull(model.sheet.value)
         } finally {
             model.viewModelScope.cancel()

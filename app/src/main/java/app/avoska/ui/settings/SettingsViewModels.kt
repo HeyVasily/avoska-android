@@ -81,7 +81,7 @@ class SettingsViewModel(private val engine: SyncEngine, private val settings: Ap
     fun retryDeviceRemoval() {
         val current = itemSheet.value ?: return
         if (current.item is SettingsItem.Device &&
-            (current.error != null || current.item.id in engine.status.value.failedDeviceRemovals)
+            current.item.id in engine.status.value.failedDeviceRemovals
         ) remove(current)
     }
 

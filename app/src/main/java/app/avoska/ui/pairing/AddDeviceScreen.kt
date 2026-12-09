@@ -61,13 +61,8 @@ fun AddDeviceScreen(
     onShowDeviceId: () -> Unit,
     active: Boolean = true,
     onTurnOffOffline: (() -> Unit)? = null,
-    onInteraction: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    fun add() {
-        onInteraction()
-        viewModel.add()
-    }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -104,7 +99,7 @@ fun AddDeviceScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
                 )
-                Button(onClick = { onInteraction(); viewModel.scan() }, enabled = !state.adding, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+                Button(onClick = { viewModel.scan() }, enabled = !state.adding, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
                     AppIcon(R.drawable.ic_qr, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onPrimary)
                     Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.scan_qr_code), fontSize = 16.sp)
@@ -125,7 +120,7 @@ fun AddDeviceScreen(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = state.input,
-                        onValueChange = { onInteraction(); viewModel.onInput(it) },
+                        onValueChange = { viewModel.onInput(it) },
                         placeholder = { Text(stringResource(R.string.device_id_placeholder)) },
                         isError = state.invalid || state.refusal == AddDeviceResult.OwnId,
                         enabled = !state.adding,
@@ -136,13 +131,12 @@ fun AddDeviceScreen(
                             imeAction = ImeAction.Done,
                         ),
                         // Done on the keyboard adds the device, like the button below.
-                        keyboardActions = KeyboardActions(onDone = { add() }),
+                        keyboardActions = KeyboardActions(onDone = { viewModel.add() }),
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(
                         enabled = !state.adding,
                         onClick = {
-                            onInteraction()
                             scope.launch {
                                 val text = clipboard.getClipEntry()?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
                                 if (text != null) viewModel.onInput(text.toString())
@@ -170,7 +164,7 @@ fun AddDeviceScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 12.dp)
-                        .toggleable(value = state.untrusted, enabled = !state.adding, role = Role.Switch, onValueChange = { onInteraction(); viewModel.setUntrusted(it) }),
+                        .toggleable(value = state.untrusted, enabled = !state.adding, role = Role.Switch, onValueChange = { viewModel.setUntrusted(it) }),
                 ) {
                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
                         Text(stringResource(R.string.untrusted_device), fontSize = 16.sp, lineHeight = 22.sp)
@@ -184,7 +178,7 @@ fun AddDeviceScreen(
                     Switch(checked = state.untrusted, enabled = !state.adding, onCheckedChange = null)
                 }
                 AccentOutlinedButton(
-                    onClick = ::add,
+                    onClick = viewModel::add,
                     enabled = !state.adding,
                     modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 48.dp),
                 ) {
@@ -201,7 +195,7 @@ fun AddDeviceScreen(
                 }
             }
             TextButton(
-                onClick = { onInteraction(); onShowDeviceId() },
+                onClick = { onShowDeviceId() },
                 enabled = !state.adding,
                 modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 16.dp),
             ) { Text(stringResource(R.string.show_my_device_id), fontSize = 16.sp) }

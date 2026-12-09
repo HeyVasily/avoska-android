@@ -71,8 +71,6 @@ internal class RestSyncEngine(
         val failure: String? = null,
         val deviceId: String,
         val config: ConfigSnapshot? = null,
-        /** Folders recovered from the first configuration, before any in-app accept. */
-        val startupFolders: Set<String>? = null,
         /** A DELETE may take effect in memory without saving. Keep its retry target in Settings. */
         val failedDeviceRemovals: Map<String, Device> = emptyMap(),
         val awaited: Awaited? = null,
@@ -103,7 +101,9 @@ internal class RestSyncEngine(
 
     private val cached = cache.load()
     private var lastCached = cached
-    private val pairing = Pairing(File(home.parentFile, "awaited-device.json"))
+    /** Confirmations waiting for a fresh config read. Guarded by configLock. */
+    private val confirmedDevices = mutableSetOf<String>()
+    private val pairing = Pairing(File(home.parentFile, "awaited-device.json")) { confirmedDevices += it }
     private val visible = MutableStateFlow(false)
     private val offline = MutableStateFlow(false)
     private val restart = MutableStateFlow(0)
@@ -340,7 +340,7 @@ internal class RestSyncEngine(
 
     override fun removeFolder(folderId: String): Boolean {
         if (!visibleFolder(folderId) || !selection.beginFolderRemoval(folderId)) return false
-        live.update { it.copy(removing = it.removing + folderId, startupFolders = it.startupFolders?.minus(folderId)) }
+        live.update { it.copy(removing = it.removing + folderId) }
         folders.update { it - folderId }
         transfers.wake()
         transfers.selectionChanged()
@@ -399,6 +399,7 @@ internal class RestSyncEngine(
     override suspend fun removeDevice(deviceId: String): Boolean = withContext(Dispatchers.IO) {
         try {
             configLock.withLock {
+                confirmedDevices.remove(deviceId)
                 if (pairing.record?.deviceId == deviceId) {
                     pairing.save(null)
                     live.update { it.copy(awaited = null) }
@@ -420,6 +421,7 @@ internal class RestSyncEngine(
             val result = configLock.withLock {
                 if (offline.value) return@withLock false
                 if (rest !== api.value) return@withLock null
+                confirmedDevices.remove(deviceId)
                 val before = live.value
                 val target = before.failedDeviceRemovals[deviceId] ?: buildDevices(before).find { it.id == deviceId }
                 try {
@@ -491,18 +493,19 @@ internal class RestSyncEngine(
                 try {
                     val result = pairing.add(deviceId, untrusted, live.value.deviceId, devices)
                     // The durable intent remains authoritative if the session closes before the read.
-                    val config = if (result == AddDeviceResult.Added) {
+                    val config = if (result == AddDeviceResult.Added || confirmedDevices.isNotEmpty()) {
                         try { devices.read() } catch (_: IOException) { null }
                     } else null
                     live.update {
                         it.copy(
                             config = config ?: it.config,
                             awaited = pairing.record,
-                            failedDeviceRemovals = if (result == AddDeviceResult.Added) {
-                                it.failedDeviceRemovals - deviceId
+                            failedDeviceRemovals = if (config != null) {
+                                it.failedDeviceRemovals - confirmedDevices
                             } else it.failedDeviceRemovals,
                         )
                     }
+                    if (config != null) confirmedDevices.clear()
                     result
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
@@ -558,7 +561,7 @@ internal class RestSyncEngine(
                 val config = readConfig(current)
                 val accepted = config.folders.any { it.id == offer.folderId && offer.deviceId in it.deviceIds && !it.paused }
                 if (accepted) {
-                    live.update { it.copy(config = config, startupFolders = it.startupFolders ?: emptySet()) }
+                    live.update { it.copy(config = config) }
                     saveCache()
                 }
                 accepted
@@ -808,16 +811,13 @@ internal class RestSyncEngine(
                         folderConnections = connectedFolderTimes(folderPeers, current.encryption.connected, current.folderConnections, now),
                         indexedFolders = current.indexedFolders intersect (folderPeers.keys + current.removing),
                         awaited = pairing.record,
+                        failedDeviceRemovals = current.failedDeviceRemovals - confirmedDevices,
                     )
                 }
+                confirmedDevices.clear()
                 saveCache()
                 val failedAccepts = resumeInterruptedAccepts(rest, config)
-                live.update { current ->
-                    val startupFolders = current.startupFolders ?: if (failedAccepts.isEmpty()) {
-                        config.folders.filter { !it.paused || isManagedFolder(it) }.mapTo(mutableSetOf()) { it.id }
-                    } else null
-                    current.copy(failedAccepts = failedAccepts, startupFolders = startupFolders)
-                }
+                live.update { it.copy(failedAccepts = failedAccepts) }
                 val known = config.folders.associateBy { it.id }
                 val firstPass = live.value.listed != true
                 val complete = catalogueLock.withLock {
@@ -1110,7 +1110,6 @@ internal class RestSyncEngine(
             },
             devices = devices + retryDevices.map { it.copy(connected = false) },
             failedDeviceRemovals = l.failedDeviceRemovals.keys,
-            startupFolders = l.startupFolders.orEmpty(),
             folders = buildFolders(l).map { folder ->
                 val local = data[folder.id]
                 folder.copy(localBytes = local?.staged?.let { it + local.held.values.sumOf { file -> file.size } })

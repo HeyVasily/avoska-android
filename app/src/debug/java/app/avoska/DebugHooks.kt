@@ -51,6 +51,9 @@ object DebugHooks {
         val name = intent.getStringExtra(EXTRA)?.takeIf { it in scenes } ?: return null
         val engine = container.engine as? DemoSyncEngine ?: return null
         engine.autoAdvance = false
+        if (name in listOf("add-device", "folder-password", "pairing-waiting", "folder-offer")) {
+            engine.status.value.folders.forEach { engine.removeFolder(it.id) }
+        }
         engine.connectPendingDevices()
         val files = listOf(Screen.Files(DemoData.FOLDER_ID))
         val settings = files + Screen.Settings
@@ -98,13 +101,13 @@ object DebugHooks {
                 }
             }
             "device-id" -> settings + Screen.DeviceId
-            "add-device" -> listOf(Screen.AddDevice(firstLaunch = true))
+            "add-device" -> listOf(Screen.AddDevice)
             "folder-password" -> {
                 runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID, untrusted = true) }
                 engine.connectPendingDevices()
                 listOf(
-                    Screen.AddDevice(firstLaunch = true),
-                    Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID, firstLaunch = true),
+                    Screen.AddDevice,
+                    Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID),
                     Screen.FolderPassword(DemoData.OFFERED_FOLDER_ID, DemoData.SCANNED_DEVICE_ID, forOffer = true),
                 )
             }
@@ -115,7 +118,7 @@ object DebugHooks {
             "pairing-waiting", "folder-offer" -> {
                 runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID) }
                 if (name == "folder-offer") engine.connectPendingDevices()
-                startStack(engine.status.value.copy(folders = emptyList()))
+                startStack(engine.status.value)
             }
             else -> files
         }

@@ -1,15 +1,21 @@
 package app.avoska.engine
 
-import android.content.ClipData
 import androidx.activity.ComponentActivity
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.Clipboard
-import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.StateRestorationTester
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.v2.runAndroidComposeUiTest
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -29,14 +35,17 @@ import app.avoska.ui.theme.AvoskaTheme
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.files.FilesList
 import app.avoska.ui.startStack
-import app.avoska.ui.reconcileStack
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -64,6 +73,7 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -95,7 +105,7 @@ class PairingRecoveryTest {
         assertEquals(listOf(first), cache.load()?.devices?.map { it.id })
 
         withEngine { restarted ->
-            assertEquals(Screen.ConnectFolder(second, firstLaunch = true), startStack(restarted.status.value).last())
+            assertEquals(Screen.ConnectFolder(second), startStack(restarted.status.value).last())
             restarted.setAppVisible(true)
             waitUntil("restored pairing is reconciled with the Syncthing configuration", 60_000) {
                 val status = restarted.status.value
@@ -109,63 +119,43 @@ class PairingRecoveryTest {
     }
 
     @Test
-    fun coldStartLeavesPairingWhenTheFirstAcceptedFolderWasMissingFromCache() {
-        val peer = DemoData.SCANNED_DEVICE_ID
-        val phone = prepareSyncthing { api ->
-            configurePeer(api, peer)
-            acceptNewFolder(api, FolderOffer(FOLDER, "Media", peer), File(dataRoot, folderDirName(FOLDER)), null) {}
-        }
-        cache.save(CachedStatus(phone, listOf(Device(peer, "Computer", connected = false)), emptyList()))
-        Pairing(File(temporary.root, "awaited-device.json")).save(Awaited(peer, null))
-        withEngine { engine ->
-            val initial = startStack(engine.status.value)
-            assertEquals(Screen.ConnectFolder(peer, firstLaunch = true), initial.last())
-            engine.setAppVisible(true)
-            waitUntil("Syncthing confirms the earlier accept", 60_000) {
-                reconcileStack(initial, engine.status.value) == listOf(Screen.Files(FOLDER))
-            }
-        }
-    }
+    fun restoredWaitOpensFilesWhenTheFirstAcceptedFolderWasMissingFromCache() =
+        checkRestoredWait(offline = false)
 
     @Test
-    fun coldRecoveryKeepsTheDeviceIdPastedBeforeSyncthingStarts() = withAppEngineOffline {
+    fun restoredOfflineWaitOpensFilesAfterTurningSyncBackOn() =
+        checkRestoredWait(offline = true)
+
+    private fun checkRestoredWait(offline: Boolean) = withAppEngineOffline {
         val peer = DemoData.SCANNED_DEVICE_ID
-        val pasted = DemoData.HOME_PC_ID
-        val phone = prepareSyncthing { api ->
-            configurePeer(api, peer)
-            acceptNewFolder(api, FolderOffer(FOLDER, "Media", peer), File(dataRoot, folderDirName(FOLDER)), null) {}
-        }
-        cache.save(CachedStatus(phone, emptyList(), emptyList()))
+        seedFolderMissingFromCache(cachedPeer = true)
         val allowStart = CountDownLatch(1)
-        val delayed = object : SyncthingProcess by BridgeProcess {
-            override fun start(home: File, networkJson: String, deviceName: String): SyncthingSession {
-                check(allowStart.await(60, TimeUnit.SECONDS))
-                return BridgeProcess.start(home, networkJson, deviceName)
-            }
-        }
-        withEngine(process = delayed) { engine ->
+        withEngine(process = delayStartUntil(allowStart)) { engine ->
             try {
                 val initial = startStack(engine.status.value)
-                assertEquals(listOf(Screen.AddDevice(firstLaunch = true)), initial)
+                assertEquals(Screen.ConnectFolder(peer), initial.last())
                 val settings = AppSettings()
+                settings.setOfflineMode(offline)
+                engine.setOffline(offline)
                 engine.setAppVisible(true)
                 runAndroidComposeUiTest<ComponentActivity> {
-                    setContent {
-                        val realClipboard = LocalClipboard.current
-                        CompositionLocalProvider(LocalClipboard provides object : Clipboard by realClipboard {
-                            override suspend fun getClipEntry() = ClipEntry(ClipData.newPlainText("Device ID", pasted))
-                        }) {
-                            AvoskaTheme { AppNavigation(engine, settings, initial, onExit = {}) }
+                    val restore = StateRestorationTester(this)
+                    restore.setContent {
+                        LaunchedEffect(settings) {
+                            settings.preferences.map { it.offlineMode }.distinctUntilChanged().collect(engine::setOffline)
                         }
+                        AvoskaTheme { AppNavigation(engine, settings, initial, onExit = {}) }
                     }
                     val resources = checkNotNull(activity).resources
-                    onNodeWithText(resources.getString(R.string.paste)).performClick()
-                    onNodeWithText(pasted).assertIsDisplayed()
+                    val wait = onNodeWithText(resources.getString(R.string.confirm_on_computer))
+                    wait.assertIsDisplayed()
+                    restore.emulateSaveAndRestore()
+                    wait.assertIsDisplayed()
                     assertFalse(Bridge.running())
+                    if (offline) onNodeWithText(resources.getString(R.string.turn_off)).performClick()
                     allowStart.countDown()
-                    waitUntil(timeoutMillis = 60_000) { FOLDER in engine.status.value.startupFolders }
-                    onNodeWithText(resources.getString(R.string.add_a_device)).assertIsDisplayed()
-                    onNodeWithText(pasted).assertIsDisplayed()
+                    waitUntil(timeoutMillis = 60_000) { engine.status.value.folders.any { it.id == FOLDER } }
+                    onNodeWithText(resources.getString(R.string.tab_all_files)).assertIsDisplayed()
                 }
             } finally {
                 allowStart.countDown()
@@ -174,11 +164,60 @@ class PairingRecoveryTest {
     }
 
     @Test
+    fun coldRecoveryKeepsTheEmptyDeviceIdFieldFocusedAndAddsABackArrow() = withAppEngineOffline {
+        seedFolderMissingFromCache(cachedPeer = false)
+        val allowStart = CountDownLatch(1)
+        withEngine(process = delayStartUntil(allowStart)) { engine ->
+            try {
+                val initial = startStack(engine.status.value)
+                assertEquals(listOf(Screen.AddDevice), initial)
+                val settings = AppSettings()
+                engine.setAppVisible(true)
+                runAndroidComposeUiTest<ComponentActivity> {
+                    setContent { AvoskaTheme { AppNavigation(engine, settings, initial, onExit = {}) } }
+                    val resources = checkNotNull(activity).resources
+                    val input = onNode(hasSetTextAction())
+                    input.performClick().assertIsFocused()
+                    assertFalse(Bridge.running())
+                    allowStart.countDown()
+                    waitUntil(timeoutMillis = 60_000) { engine.status.value.folders.any { it.id == FOLDER } }
+                    val back = onNodeWithContentDescription(resources.getString(R.string.back))
+                    back.assertIsDisplayed()
+                    input.assertIsFocused().performTextInput(DemoData.HOME_PC_ID)
+                    onNodeWithText(DemoData.HOME_PC_ID).assertIsDisplayed()
+                    back.performClick()
+                    onNodeWithText(resources.getString(R.string.tab_all_files)).assertIsDisplayed()
+                }
+            } finally {
+                allowStart.countDown()
+            }
+        }
+    }
+
+    private fun seedFolderMissingFromCache(cachedPeer: Boolean) {
+        val peer = DemoData.SCANNED_DEVICE_ID
+        val phone = prepareSyncthing { api ->
+            configurePeer(api, peer)
+            acceptNewFolder(api, FolderOffer(FOLDER, "Media", peer), File(dataRoot, folderDirName(FOLDER)), null) {}
+        }
+        val devices = if (cachedPeer) listOf(Device(peer, "Computer", connected = false)) else emptyList()
+        cache.save(CachedStatus(phone, devices, emptyList()))
+        if (cachedPeer) Pairing(File(temporary.root, "awaited-device.json")).save(Awaited(peer, null))
+    }
+
+    private fun delayStartUntil(allowStart: CountDownLatch) = object : SyncthingProcess by BridgeProcess {
+        override fun start(home: File, networkJson: String, deviceName: String): SyncthingSession {
+            check(allowStart.await(60, TimeUnit.SECONDS))
+            return BridgeProcess.start(home, networkJson, deviceName)
+        }
+    }
+
+    @Test
     fun anAppliedButUnsavedDeviceDeleteKeepsItsRetryTarget() = withAppEngineOffline {
         runBlocking { checkDeviceRemovalAndReAdd() }
     }
 
-    private suspend fun checkDeviceRemovalAndReAdd() {
+    private suspend fun CoroutineScope.checkDeviceRemovalAndReAdd() {
         val peer = DemoData.SCANNED_DEVICE_ID
         prepareSyncthing { api ->
             configurePeer(api, peer, name = "Computer")
@@ -189,7 +228,7 @@ class PairingRecoveryTest {
             waitUntil("configured computer and folder are visible", 60_000) {
                 engine.status.value.devices.any { it.id == peer } && engine.status.value.folders.any { it.id == FOLDER }
             }
-            suspend fun failRemoval() {
+            suspend fun failRemoval(remove: suspend () -> Unit, whileUnsaved: suspend () -> Unit = {}) {
                 // Block Syncthing's config rename. Its running copy changes, but the prior file still
                 // represents what would be read after a process death.
                 val config = File(home, "config.xml")
@@ -197,27 +236,46 @@ class PairingRecoveryTest {
                 assertTrue(config.renameTo(backup))
                 assertTrue(config.mkdir())
                 try {
-                    assertFalse(engine.removeDevice(peer))
-                    assertFalse(runningConfig().devices.any { it.id == peer })
+                    remove()
                     waitUntil("Settings retains the retry target after refreshing the missing device", 60_000) {
                         val status = engine.status.value
                         status.folders.singleOrNull { it.id == FOLDER }?.deviceCount == 0 &&
                             status.devices.any { it.id == peer } && peer in status.failedDeviceRemovals
                     }
+                    assertFalse(runningConfig().devices.any { it.id == peer })
+                    whileUnsaved()
                 } finally {
                     assertTrue(config.delete())
                     assertTrue(backup.renameTo(config))
                 }
             }
 
-            failRemoval()
-            assertEquals(AddDeviceResult.Added, engine.addDevice(peer))
-            waitUntil("the explicit Add clears the retry target", 60_000) {
-                val status = engine.status.value
-                peer !in status.failedDeviceRemovals && status.devices.any { it.id == peer }
+            val record = File(temporary.root, "awaited-device.json")
+            val statuses = ConcurrentLinkedQueue<EngineStatus>()
+            val collector = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                engine.status.collect { statuses.add(it) }
             }
-            assertTrue(runningConfig().devices.any { it.id == peer })
-            val name = engine.status.value.devices.single { it.id == peer }.name ?: peer.substringBefore('-')
+            try {
+                failRemoval(remove = { assertFalse(engine.removeDevice(peer)) }) {
+                    assertEquals(AddDeviceResult.Added, engine.addDevice(peer))
+                    assertEquals(Awaited(peer, false), Pairing(record).record)
+                    assertTrue(runningConfig().devices.any { it.id == peer })
+                    withTimeout(60_000) { engine.status.first { it.awaitedDeviceId == peer } }
+                    val unsaved = engine.status.value
+                    assertTrue(unsaved.devices.any { it.id == peer })
+                    assertTrue(peer in unsaved.failedDeviceRemovals)
+                }
+                val saved = withTimeout(60_000) { engine.status.first { peer !in it.failedDeviceRemovals } }
+                assertEquals(Awaited(peer, null), Pairing(record).record)
+                val reAdd = statuses.toList().dropWhile { peer !in it.failedDeviceRemovals }
+                assertTrue(reAdd.isNotEmpty())
+                assertTrue((reAdd + saved).all { status -> status.devices.any { it.id == peer } })
+                assertTrue(reAdd.dropWhile { peer in it.failedDeviceRemovals }.none { peer in it.failedDeviceRemovals })
+            } finally {
+                collector.cancel()
+            }
+
+            val name = engine.status.value.devices.single { it.id == peer }.let { it.name ?: peer.substringBefore('-') }
             val settings = AppSettings()
             runAndroidComposeUiTest<ComponentActivity> {
                 setContent {
@@ -230,14 +288,21 @@ class PairingRecoveryTest {
                     }
                 }
                 val resources = checkNotNull(activity).resources
+                val retry = hasText(resources.getString(R.string.retry))
                 onNodeWithText(name).performClick()
-                onNodeWithText(resources.getString(R.string.retry)).assertDoesNotExist()
-                onNodeWithText(resources.getString(R.string.remove_device)).performClick()
-                onNodeWithText(resources.getString(R.string.remove_device_confirm, name)).assertIsDisplayed()
+                onNode(retry).assertDoesNotExist()
+                val remove = resources.getString(R.string.remove_device)
+                val prompt = resources.getString(R.string.remove_device_confirm, name)
+                onNodeWithText(remove).performClick()
+                onNodeWithText(prompt).assertIsDisplayed()
+                failRemoval(remove = {
+                    val confirm = hasText(remove) and hasClickAction() and hasAnyAncestor(hasAnyDescendant(hasText(prompt)))
+                    onNode(confirm).performClick()
+                })
+                val enabledRetry = retry and isEnabled()
+                waitUntil(timeoutMillis = 10_000) { onAllNodes(enabledRetry).fetchSemanticsNodes().size == 1 }
+                onNode(enabledRetry).performClick()
             }
-
-            failRemoval()
-            assertTrue(engine.removeDevice(peer))
             waitUntil("the idempotent retry clears the device but keeps its folder", 60_000) {
                 val status = engine.status.value
                 status.devices.none { it.id == peer } && peer !in status.failedDeviceRemovals &&

@@ -97,7 +97,6 @@ class ConnectFolderScreenTest {
                     viewModel { ConnectFolderViewModel(engine, DemoData.SCANNED_DEVICE_ID) },
                     firstLaunch = firstLaunch,
                     onBack = {},
-                    onAccepted = {},
                     onDone = {},
                 )
             }

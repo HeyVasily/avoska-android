@@ -11,14 +11,19 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import app.avoska.AppSettings
 import app.avoska.AppContainer
 import app.avoska.R
 import app.avoska.engine.Connection
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FolderOffer
+import app.avoska.engine.SyncEngine
 import app.avoska.ui.theme.AvoskaTheme
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -85,6 +90,63 @@ class AppNavigationTest {
         compose.onNodeWithText("Books").performClick()
         compose.onNodeWithText(compose.activity.getString(R.string.message_notifications_off)).assertDoesNotExist()
     }
+
+    @Test
+    fun firstAcceptOpensFiles() {
+        val engine = firstRunOffer()
+        openPairing(engine)
+        compose.onNodeWithText(label(R.string.accept)).performClick()
+        compose.onNodeWithText(label(R.string.tab_all_files)).assertIsDisplayed()
+    }
+
+    @Test
+    fun backDuringFirstAcceptKeepsTheFormAboveFiles() {
+        val demo = firstRunOffer()
+        val accepting = CompletableDeferred<Unit>()
+        val publish = CompletableDeferred<Unit>()
+        val engine = object : SyncEngine by demo {
+            override suspend fun acceptFolder(offer: FolderOffer, password: String?): Boolean = withContext(NonCancellable) {
+                accepting.complete(Unit)
+                publish.await()
+                demo.acceptFolder(offer, password)
+            }
+        }
+        try {
+            openPairing(engine)
+            compose.onNodeWithText(label(R.string.accept)).performClick()
+            compose.waitUntil(5_000) { accepting.isCompleted }
+            val back = compose.onNodeWithContentDescription(label(R.string.back))
+            back.performClick()
+            val form = compose.onNodeWithText(label(R.string.add_a_device))
+            form.assertIsDisplayed()
+            back.assertDoesNotExist()
+            compose.runOnIdle { publish.complete(Unit) }
+            compose.waitUntil(5_000) { demo.status.value.folders.isNotEmpty() }
+            form.assertIsDisplayed()
+            back.assertIsDisplayed().performClick()
+            compose.onNodeWithText(label(R.string.tab_all_files)).assertIsDisplayed()
+        } finally {
+            publish.complete(Unit)
+        }
+    }
+
+    private fun firstRunOffer(): DemoSyncEngine {
+        val container = AppContainer(compose.activity.applicationContext, demo = true)
+        val engine = container.engine as DemoSyncEngine
+        engine.autoAdvance = false
+        engine.status.value.folders.forEach { engine.removeFolder(it.id) }
+        runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID) }
+        engine.connectPendingDevices()
+        return engine
+    }
+
+    private fun openPairing(engine: SyncEngine) {
+        val settings = AppSettings()
+        val stack = startStack(engine.status.value)
+        compose.setContent { AvoskaTheme { AppNavigation(engine, settings, stack, onExit = {}) } }
+    }
+
+    private fun label(id: Int) = compose.activity.getString(id)
 
     @Test
     fun folderListBackAndRestoreThenAcceptAndRemove() {

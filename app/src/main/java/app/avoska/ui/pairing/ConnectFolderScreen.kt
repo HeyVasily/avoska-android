@@ -51,19 +51,14 @@ fun ConnectFolderScreen(
     viewModel: ConnectFolderViewModel,
     firstLaunch: Boolean,
     onBack: () -> Unit,
-    onAccepted: (FolderOffer) -> Unit,
     onDone: () -> Unit,
     /** Opens the Folder password screen to accept an offer that needs the folder password. */
     onFolderPassword: (folderId: String) -> Unit = {},
     active: Boolean = true,
     onOfferPassword: (FolderOffer) -> Unit = { onFolderPassword(it.folderId) },
     onTurnOffOffline: (() -> Unit)? = null,
-    onInteraction: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    LaunchedEffect(state.acceptance.accepted, active) {
-        if (active && state.acceptance.accepted != null) viewModel.consumeAccepted()?.let(onAccepted)
-    }
     val alternate by viewModel.alternateId.collectAsStateWithLifecycle()
     LaunchedEffect(alternate, active) {
         if (alternate == AlternateId.READY && active) {
@@ -96,7 +91,7 @@ fun ConnectFolderScreen(
                 }
                 state.acceptance.failed?.let { offer ->
                     Hint(stringResource(R.string.folder_accept_failed, offer.label))
-                    TextButton(onClick = { onInteraction(); viewModel.retryAcceptance() }) { Text(stringResource(R.string.retry)) }
+                    TextButton(onClick = { viewModel.retryAcceptance() }) { Text(stringResource(R.string.retry)) }
                 }
                 if (state.acceptance.accepting) Hint(stringResource(R.string.folder_accepting))
                 when {
@@ -116,11 +111,11 @@ fun ConnectFolderScreen(
                                     // The device would store this phone's copy encrypted: nothing to show.
                                     offer.receiveEncrypted -> null
                                     offer.remoteEncrypted || peer?.untrusted == true -> {
-                                        { onInteraction(); onOfferPassword(offer) }
+                                        { onOfferPassword(offer) }
                                     }
-                                    else -> { { onInteraction(); viewModel.accept(offer) } }
+                                    else -> { { viewModel.accept(offer) } }
                                 },
-                                onIgnore = { onInteraction(); viewModel.ignore(offer) },
+                                onIgnore = { viewModel.ignore(offer) },
                                 accepting = state.acceptance.accepting,
                             )
                         }
@@ -130,7 +125,7 @@ fun ConnectFolderScreen(
             }
             if (firstLaunch) {
                 TextButton(
-                    onClick = { onInteraction(); viewModel.useAnotherId() },
+                    onClick = { viewModel.useAnotherId() },
                     enabled = alternate == AlternateId.IDLE,
                     modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 16.dp),
                 ) { Text(stringResource(R.string.use_another_id), fontSize = 16.sp) }

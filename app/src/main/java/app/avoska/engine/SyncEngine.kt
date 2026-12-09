@@ -220,7 +220,6 @@ data class EngineStatus(
     /** Start of the current uninterrupted connection to at least one peer of each folder. */
     val folderConnections: Map<String, TimeMark> = emptyMap(),
     val hasSelectionOrCopies: Boolean = hasPendingFiles || onDeviceBytes > 0,
-    val startupFolders: Set<String> = emptySet(),
     val failedDeviceRemovals: Set<String> = emptySet(),
 ) {
     val canDownload: Boolean get() = connection is Connection.Online

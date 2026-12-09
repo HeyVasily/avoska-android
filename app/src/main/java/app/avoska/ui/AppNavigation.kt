@@ -79,12 +79,10 @@ sealed interface Screen {
         override val route get() = listOf("folder-password", deviceId, forOffer, folderId).joinToString(SEPARATOR)
     }
 
-    data class AddDevice(val firstLaunch: Boolean) : Screen {
-        override val route get() = listOf("add-device", firstLaunch).joinToString(SEPARATOR)
-    }
+    data object AddDevice : Screen { override val route = "add-device" }
 
-    data class ConnectFolder(val deviceId: String, val firstLaunch: Boolean) : Screen {
-        override val route get() = listOf("connect-folder", deviceId, firstLaunch).joinToString(SEPARATOR)
+    data class ConnectFolder(val deviceId: String) : Screen {
+        override val route get() = listOf("connect-folder", deviceId).joinToString(SEPARATOR)
     }
 
     companion object {
@@ -99,8 +97,8 @@ sealed interface Screen {
             val parts = route.split(SEPARATOR, limit = 3)
             return when (parts[0]) {
                 "files" -> Files(parts[1], parts[2])
-                "add-device" -> AddDevice(parts[1].toBoolean())
-                "connect-folder" -> ConnectFolder(parts[1], parts[2].toBoolean())
+                AddDevice.route -> AddDevice
+                "connect-folder" -> ConnectFolder(parts[1])
                 OpenSourceLicenses.route -> OpenSourceLicenses
                 "license-detail" -> LicenseDetail(parts[1])
                 Folders.route -> Folders
@@ -116,20 +114,16 @@ sealed interface Screen {
 
 fun startStack(status: EngineStatus): List<Screen> = reconcileStack(emptyList(), status)
 
-internal fun reconcileStack(
-    stack: List<Screen>,
-    status: EngineStatus,
-    allowStartupRedirect: Boolean = true,
-): List<Screen> {
+internal fun reconcileStack(stack: List<Screen>, status: EngineStatus): List<Screen> {
     val ids = status.folders.map { it.id }.toSet()
-    val firstRun = stack.firstOrNull() == Screen.AddDevice(firstLaunch = true)
-    if (firstRun && (!allowStartupRedirect || ids.none { it in status.startupFolders })) return stack
+    val firstRun = stack.firstOrNull() == Screen.AddDevice
     if (ids.isEmpty()) {
-        val add = Screen.AddDevice(firstLaunch = true)
+        if (firstRun) return stack
         val awaited = status.awaitedDeviceId ?: status.devices.firstOrNull()?.id
-        return if (awaited == null) listOf(add) else listOf(add, Screen.ConnectFolder(awaited, firstLaunch = true))
+        return if (awaited == null) listOf(Screen.AddDevice) else listOf(Screen.AddDevice, Screen.ConnectFolder(awaited))
     }
-    val remaining = (if (firstRun) emptyList() else stack).filter { screen ->
+    val completedPairing = firstRun && stack.any { it is Screen.ConnectFolder }
+    val remaining = (if (completedPairing) emptyList() else stack).filter { screen ->
         when (screen) {
             is Screen.Files -> screen.folderId in ids
             is Screen.FolderPassword -> screen.forOffer || screen.folderId.isEmpty() || screen.folderId in ids
@@ -172,25 +166,20 @@ internal fun AppNavigation(
     notificationDenials: Flow<Unit> = emptyFlow(),
 ) {
     val status by engine.status.collectAsStateWithLifecycle()
-    var pairingInteracted by rememberSaveable { mutableStateOf(false) }
-    fun reconcile(stack: List<Screen>) = reconcileStack(stack, engine.status.value, allowStartupRedirect = !pairingInteracted)
+    fun reconcile(stack: List<Screen>) = reconcileStack(stack, engine.status.value)
     val backStack = rememberSaveable(saver = backStackSaver(::reconcile)) {
         mutableStateListOf<Screen>().apply { addAll(reconcile(startStack)) }
-    }
-    fun keepPairing() {
-        if (backStack.firstOrNull() == Screen.AddDevice(firstLaunch = true)) pairingInteracted = true
     }
     val context = LocalContext.current
     LaunchedEffect(status.removalFailed) {
         if (status.removalFailed) Toast.makeText(context, R.string.message_remove_failed, Toast.LENGTH_LONG).show()
     }
     val preferences by settings.preferences.collectAsStateWithLifecycle()
-    val turnOffOffline = { keepPairing(); settings.setOfflineMode(false) }
+    val turnOffOffline = { settings.setOfflineMode(false) }
     val origin = backStack.lastOrNull()
     var pendingOffer by rememberSaveable(origin) { mutableStateOf<List<String>?>(null) }
     fun push(screen: Screen) = backStack.add(screen)
     fun pop() {
-        keepPairing()
         if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) else onExit()
     }
     fun replaceStack(next: List<Screen>) {
@@ -205,7 +194,7 @@ internal fun AppNavigation(
     }
     fun openWhenConfigured(offer: FolderOffer) { pendingOffer = listOf(offer.folderId, offer.deviceId) }
 
-    LaunchedEffect(status.folders.map { it.id }, status.startupFolders) {
+    LaunchedEffect(status.folders.map { it.id }) {
         replaceStack(reconcile(backStack))
     }
 
@@ -228,6 +217,7 @@ internal fun AppNavigation(
         entryProvider = { key ->
             NavEntry(key) {
                 val active = backStack.lastOrNull() == key
+                val firstLaunch = backStack.firstOrNull() == Screen.AddDevice
                 when (key) {
                     Screen.Folders -> FoldersScreen(
                         viewModel = viewModel { FoldersViewModel(engine, settings) },
@@ -256,7 +246,7 @@ internal fun AppNavigation(
                         viewModel = viewModel { SettingsViewModel(engine, settings) },
                         onBack = { pop() },
                         onOpenFolder = ::openFolder,
-                        onAddDevice = { push(Screen.AddDevice(firstLaunch = false)) },
+                        onAddDevice = { push(Screen.AddDevice) },
                         onSyncNetwork = { push(Screen.SyncNetwork) },
                         onNetworkServers = { push(Screen.NetworkServers) },
                         onShowDeviceId = { push(Screen.DeviceId) },
@@ -283,29 +273,26 @@ internal fun AppNavigation(
                         onBack = { pop() },
                     )
                     Screen.DeviceId -> DeviceIdScreen(viewModel { DeviceIdViewModel(engine) }, onBack = { pop() })
-                    is Screen.AddDevice -> AddDeviceScreen(
+                    Screen.AddDevice -> AddDeviceScreen(
                         viewModel = viewModel { AddDeviceViewModel(engine) },
-                        firstLaunch = key.firstLaunch,
+                        firstLaunch = firstLaunch,
                         onBack = { pop() },
-                        onAdded = { backStack.lastOrNull() == key && push(Screen.ConnectFolder(it, key.firstLaunch)) },
+                        onAdded = { backStack.lastOrNull() == key && push(Screen.ConnectFolder(it)) },
                         active = active,
                         onShowDeviceId = { push(Screen.DeviceId) },
-                        onInteraction = ::keepPairing,
-                        onTurnOffOffline = turnOffOffline.takeIf { key.firstLaunch && preferences.offlineMode },
+                        onTurnOffOffline = turnOffOffline.takeIf { firstLaunch && preferences.offlineMode },
                     )
                     is Screen.ConnectFolder -> ConnectFolderScreen(
-                        viewModel = viewModel { ConnectFolderViewModel(engine, key.deviceId, key.firstLaunch) },
-                        firstLaunch = key.firstLaunch,
+                        viewModel = viewModel { ConnectFolderViewModel(engine, key.deviceId) },
+                        firstLaunch = firstLaunch,
                         onBack = { pop() },
-                        onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
                         active = active,
                         onDone = {
                             // Back to where Add device was opened, normally Settings.
-                            backStack.removeAll { it is Screen.ConnectFolder || it is Screen.AddDevice }
+                            backStack.removeAll { it is Screen.ConnectFolder || it == Screen.AddDevice }
                         },
                         onOfferPassword = { push(Screen.FolderPassword(it.folderId, it.deviceId, forOffer = true)) },
-                        onInteraction = ::keepPairing,
-                        onTurnOffOffline = turnOffOffline.takeIf { key.firstLaunch && preferences.offlineMode },
+                        onTurnOffOffline = turnOffOffline.takeIf { firstLaunch && preferences.offlineMode },
                     )
                 }
             }

@@ -1,6 +1,5 @@
 package app.avoska.ui
 
-import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.Device
 import app.avoska.engine.SharedFolder
@@ -13,8 +12,8 @@ class StartStackTest {
     private val one = SharedFolder("one", "One", 0)
     private val two = SharedFolder("two", "Two", 0)
     private val files = Screen.Files(one.id)
-    private val firstRun = Screen.AddDevice(firstLaunch = true)
-    private val waiting = Screen.ConnectFolder("peer", firstLaunch = true)
+    private val firstRun = Screen.AddDevice
+    private val waiting = Screen.ConnectFolder("peer")
     private val noFolders = DemoSyncEngine(CoroutineScope(EmptyCoroutineContext), autoAdvance = false)
         .status.value.copy(folders = emptyList(), devices = emptyList())
     private val single = noFolders.copy(folders = listOf(one))
@@ -43,21 +42,47 @@ class StartStackTest {
     }
 
     @Test
-    fun leavesRestoredPairingWhenSyncthingConfirmsAnEarlierAccept() {
-        val pairing = listOf(firstRun, waiting, Screen.FolderPassword(one.id, "peer", forOffer = true))
-        assertEquals(pairing, reconcileStack(pairing, single))
-        val recovered = single.copy(startupFolders = setOf(one.id))
-        assertEquals(listOf(files), reconcileStack(pairing, recovered))
-        assertEquals(pairing, reconcileStack(pairing, recovered, allowStartupRedirect = false))
-        assertEquals(listOf(firstRun), reconcileStack(listOf(firstRun), recovered, allowStartupRedirect = false))
+    fun keepsAnExistingPairingStackWhenNoFoldersAreConfigured() {
+        val password = Screen.FolderPassword(one.id, "peer", forOffer = true)
+        val awaitingOther = noFolders.copy(awaitedDeviceId = "other", devices = listOf(Device("peer", null, false)))
+        assertEquals(listOf(firstRun, Screen.ConnectFolder("other")), startStack(awaitingOther))
+        for (stack in listOf(listOf(firstRun), listOf(firstRun, Screen.DeviceId), listOf(firstRun, waiting, password))) {
+            assertEquals(stack, reconcileStack(stack, awaitingOther))
+        }
     }
 
     @Test
-    fun preservesFirstRunAndRestoresRoutes() {
-        val stack = listOf(firstRun, waiting)
-        assertEquals(stack, reconcileStack(stack, several))
+    fun configuredFoldersReplaceFirstRunWaitAndItsOfferPassword() {
+        val waitStack = listOf(firstRun, waiting)
+        val password = Screen.FolderPassword(one.id, "peer", forOffer = true)
+        for (stack in listOf(waitStack, waitStack + password)) {
+            assertEquals(listOf(files), reconcileStack(stack, single))
+            assertEquals(listOf(Screen.Folders), reconcileStack(stack, several))
+        }
+    }
+
+    @Test
+    fun configuredFoldersBecomeTheHomeBeneathTheFormAndDeviceId() {
+        for (stack in listOf(listOf(firstRun), listOf(firstRun, Screen.DeviceId))) {
+            for ((status, home) in listOf(single to files, several to Screen.Folders)) {
+                val reconciled = listOf(home) + stack
+                assertEquals(reconciled, reconcileStack(stack, status))
+                assertEquals(reconciled, reconcileStack(reconciled, status))
+                assertEquals(listOf(firstRun), reconcileStack(reconciled, noFolders))
+            }
+        }
+    }
+
+    @Test
+    fun settingsPairingStaysOpenAndItsKeysRoundTrip() {
+        val stack = listOf(files, Screen.Settings, firstRun, waiting)
+        assertEquals(stack, reconcileStack(stack, single))
+        assertEquals("add-device", firstRun.route)
+        assertEquals("connect-folder\npeer", waiting.route)
         for (screen in stack + Screen.Folders + files.copy(dir = "a\nb")) {
             assertEquals(screen, Screen.fromRoute(screen.route))
         }
+        assertEquals(firstRun, Screen.fromRoute("add-device\ntrue"))
+        assertEquals(waiting, Screen.fromRoute("connect-folder\npeer\nfalse"))
     }
 }

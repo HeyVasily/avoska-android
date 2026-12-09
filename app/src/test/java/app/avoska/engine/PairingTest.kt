@@ -35,7 +35,7 @@ class PairingTest {
             assertThrows(ProcessDeath::class.java) { pairing.add(B, true, OWN, config) }
 
             val restarted = Pairing(file)
-            assertEquals(Screen.ConnectFolder(B, firstLaunch = true), startStack(status(restarted)).last())
+            assertEquals(Screen.ConnectFolder(B), startStack(status(restarted)).last())
             config.onAdd = null
             restarted.settle(OWN, config)
             assertEquals(Awaited(B, null), Pairing(file).record)
@@ -49,7 +49,8 @@ class PairingTest {
 
     @Test
     fun restartingAfterAPredecessorSettledKeepsBothAdds() {
-        val pairing = Pairing(file)
+        val confirmed = mutableListOf<String>()
+        val pairing = Pairing(file) { confirmed += it }
         pairing.save(Awaited(A, false))
         val config = FakeConfig()
         config.onAdd = { id, untrusted ->
@@ -63,8 +64,10 @@ class PairingTest {
         }
 
         assertThrows(ProcessDeath::class.java) { pairing.add(B, true, OWN, config) }
+        assertEquals(listOf(A), confirmed)
         config.onAdd = null
-        Pairing(file).settle(OWN, config)
+        Pairing(file) { confirmed += it }.settle(OWN, config)
+        assertEquals(listOf(A, B), confirmed)
         assertEquals(listOf(A, B), config.devices.map { it.id })
         assertEquals(listOf(A, B, B), config.attempts)
         assertEquals(Awaited(B, null), Pairing(file).record)
@@ -140,7 +143,7 @@ class PairingTest {
         for (trust in listOf(null, false, true)) {
             pairing.save(Awaited(OWN, trust))
             assertNull(status(pairing).awaitedDeviceId)
-            assertEquals(listOf(Screen.AddDevice(firstLaunch = true)), startStack(status(pairing)))
+            assertEquals(listOf(Screen.AddDevice), startStack(status(pairing)))
             assertEquals(AddDeviceResult.OwnId, pairing.add(OWN, true, OWN, config))
             assertNull(Pairing(file).record)
         }
@@ -166,16 +169,19 @@ class PairingTest {
 
     @Test
     fun anUnansweredPutReturnsAddedAndLeavesRecoveryInCharge() {
-        val pairing = Pairing(file)
+        val confirmed = mutableListOf<String>()
+        val pairing = Pairing(file) { confirmed += it }
         val config = FakeConfig().apply { onAdd = { _, _ -> throw IOException("session ended") } }
         assertEquals(AddDeviceResult.Added, pairing.add(B, true, OWN, config))
         assertEquals(Awaited(B, true), Pairing(file).record)
+        assertTrue(confirmed.isEmpty())
     }
 
     @Test
     fun anAppliedWriteWithASaveErrorStaysPendingInAddAndReplay() {
         for (replay in listOf(false, true)) {
-            val pairing = Pairing(file)
+            val confirmed = mutableListOf<String>()
+            val pairing = Pairing(file) { confirmed += it }
             pairing.save(if (replay) Awaited(B, true) else Awaited(A, null))
             val config = FakeConfig(ConfigDevice(A, "Computer A"))
             config.onAdd = { id, untrusted ->
@@ -191,13 +197,37 @@ class PairingTest {
             assertEquals(1, config.persists)
             assertTrue(config.reads >= 2)
 
+            assertTrue(confirmed.isEmpty())
             config.failPersist = false
-            val saved = Pairing(file).settle(OWN, config)
+            val restarted = Pairing(file) { confirmed += it }
+            val saved = restarted.settle(OWN, config)
+            restarted.settle(OWN, config)
+            assertEquals(listOf(B), confirmed)
             assertEquals(Awaited(B, null), Pairing(file).record)
             assertEquals(ConfigDevice(B, "Applied but unsaved", true), saved.devices.last())
             assertEquals(listOf(B), config.attempts)
             assertEquals(2, config.persists)
         }
+    }
+
+    @Test
+    fun addingAnExistingDeviceConfirmsOnlyAfterPersistSucceeds() {
+        val confirmed = mutableListOf<String>()
+        val pairing = Pairing(file) { confirmed += it }
+        val config = FakeConfig(ConfigDevice(B, "Existing", untrusted = true))
+        config.failPersist = true
+
+        assertEquals(AddDeviceResult.Added, pairing.add(B, true, OWN, config))
+        assertEquals(Awaited(B, true), Pairing(file).record)
+        assertTrue(confirmed.isEmpty())
+        assertEquals(1, config.persists)
+
+        config.failPersist = false
+        pairing.settle(OWN, config)
+        assertEquals(Awaited(B, null), Pairing(file).record)
+        assertEquals(listOf(B), confirmed)
+        assertEquals(2, config.persists)
+        assertTrue(config.attempts.isEmpty())
     }
 
     private fun status(pairing: Pairing): EngineStatus = DemoData.initialState().let {

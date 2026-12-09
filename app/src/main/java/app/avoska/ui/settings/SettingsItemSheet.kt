@@ -38,7 +38,7 @@ internal fun SettingsItemSheet(
     }
     val title = folder?.label ?: device?.name ?: item.id.substringBefore('-')
     val removal = stringResource(if (folder == null) R.string.remove_device else R.string.remove_folder)
-    val retryDevice = device != null && (sheet.error != null || device.id in state.failedDeviceRemovals)
+    val retryDevice = device != null && device.id in state.failedDeviceRemovals
     ModalBottomSheet(
         onDismissRequest = viewModel::closeItem,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),

@@ -95,6 +95,10 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
 - Settings sheets open folders or confirm removal. Folder removals clear selection in the
   journal write and retry the Syncthing DELETE until HTTP 200. Device removal keeps local
   files and selection. Use another ID removes the awaited device and returns to the form.
+- A newly configured folder replaces the first-run wait screen. The Add a device form and
+  My device ID stay open, with home inserted beneath them. The device removal sheet offers
+  Retry until Syncthing saves a DELETE or Pairing confirms a saved re-add. JVM and emulator
+  tests cover both transitions, including a re-add while Syncthing cannot save its config.
 - The host test confirms the removed index is gone, the offer returns after reconnect, and
   accepting it again receives a full index. The local checks passed. Light and dark
   screenshots cover the folder list, single-folder roots, Settings and the wait screen.

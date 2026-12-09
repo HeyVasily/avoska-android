@@ -41,8 +41,10 @@ Add a device stays open with an explanation if the ID is invalid, belongs to thi
 
 The wait screen lists offers from every configured computer and names the source on each card.
 Use another ID removes the awaited device and returns to the form. The back arrow keeps the device.
-In Offline mode, both pairing screens offer to turn it off. A start that finds the first folder
-already accepted in Syncthing opens Files after checking the live configuration.
+In Offline mode, both pairing screens offer to turn it off. When the live configuration first
+shows a folder, the wait screen and its Folder password screen give way to Files, or to the
+folder list if there are several. If Add a device or My device ID is open, it stays open and
+Back leads to Files or the folder list.
 
 More devices are added later in Settings with the same steps 1 and 2.
 
@@ -138,7 +140,8 @@ If every device stays disconnected for five minutes, the transfer stops and the 
 
 - Tap a device row to see its full selectable ID, connection or password state, and Remove
   device. Confirming keeps its folders and their data on the phone. Device removal requires
-  a running Syncthing session.
+  a running Syncthing session. A DELETE that fails to save leaves the row available with
+  Retry. After a successful re-add, Remove device asks for confirmation again.
 - Tap a folder row to see its ID, connected and total device counts, and the space its copies
   and staged parts use. Open goes to the folder. Remove folder asks for confirmation with
   the amount to delete, then hides the folder and deletes its local data even in Offline mode.
