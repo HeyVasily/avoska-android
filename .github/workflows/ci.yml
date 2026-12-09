@@ -108,7 +108,8 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           changed=$(git diff --name-only --no-renames "$PR_BASE_SHA...$PR_HEAD_SHA" -- \
-            app/ engine/ gradle/ '*.gradle' '*.gradle.kts' gradle.properties gradlew gradlew.bat)
+            app/ engine/ gradle/ '*.gradle' '*.gradle.kts' gradle.properties gradlew gradlew.bat \
+            dev/build-bridge.sh dev/gomobile-relative-module.patch dev/install-ndk.sh)
           if [ -n "$changed" ]; then
             printf 'changed=true\n' >> "$GITHUB_OUTPUT"
           fi

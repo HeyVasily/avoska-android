@@ -28,7 +28,7 @@ Tools (actionlint, zizmor, gitleaks, OSV-Scanner, yq, bundletool) are official r
 
 The app build compiles the Syncthing bridge from `engine/` (`dev/build-bridge.sh`), so it also needs Go and NDK 30.0.16248370 in `ANDROID_NDK_HOME`. GitHub runners ship an older NDK; in CI `dev/install-ndk.sh` installs the expected one with `sdkmanager`.
 
-For pull requests that change `app/`, `engine/`, `gradle/` or the Gradle build files, the `android` job keeps the debug APK from a successful build as the `avoska-debug-apk` artifact for 7 days. Downloading the artifact requires signing in to GitHub.
+For pull requests that change `app/`, `engine/`, `gradle/`, the Gradle build files, or the bridge build script, gomobile patch or NDK setup script, the `android` job keeps the debug APK from a successful build as the `avoska-debug-apk` artifact for 7 days. Downloading the artifact requires signing in to GitHub.
 
 ### Open source software
 
@@ -76,7 +76,7 @@ An exact hit runs Gradle with `--offline` and strict dependency verification. Th
 
 `settings.gradle.kts` resolves the Android application, Kotlin Android and Kotlin Compose plugins directly to their implementation modules. Their versions come from `gradle/libs.versions.toml`. This avoids fetching plugin marker POMs on cold builds.
 
-The CI setup action adds Google's Maven Central mirror ahead of Maven Central for plugin implementations and project dependencies. Maven Central is the next source for modules absent from the mirror. Once Gradle finds a module's metadata, it downloads that module's artifacts from the same repository and verifies them against `gradle/verification-metadata.xml`. Local builds retain the original repository order. [Google's mirror documentation](https://maven-central.storage.googleapis.com/index.html)
+The CI setup action sets `AVOSKA_CI_MAVEN_MIRROR=true` to enable the fixed Google Maven Central mirror ahead of Maven Central for plugin implementations and project dependencies. Maven Central is the next source for modules absent from the mirror. Once Gradle finds a module's metadata, it downloads that module's artifacts from the same repository and verifies them against `gradle/verification-metadata.xml`. Local builds retain the original repository order. [Google's mirror documentation](https://maven-central.storage.googleapis.com/index.html)
 
 ## CodeQL
 
@@ -115,7 +115,7 @@ The API 36 Google APIs 16 KB phone image provides native 16 KB coverage. The 409
 
 The tests also compare the Go runtime's page size with the device's, and `WatcherTest` checks that Syncthing's filesystem watcher reports a file created, changed, renamed and deleted in a local folder. After the tests, the script cold-starts the app five times, alternating `am force-stop` with Syncthing running and a clean stop through Home, and requires the same device ID each time. `EngineDatabaseTest` then checks Syncthing's databases with SQLite's integrity check after the kills, starts the app, and after a clean stop finds the write-ahead logs checkpointed and the databases intact. `GoCrashTest` ends the process with a Go panic; the next start must write the panic's trace to logcat under the `AvoskaGoCrash` tag. A Sync job in the background then goes through a process kill, removal from Recents, Doze, Battery Saver, denied notifications and restricted battery use ([verification](verification.md#transfer-tests)). In the same job, `dev/bundle-smoke.sh --device` installs the minified release App Bundle through bundletool's APKs for the device, signed with a throwaway key, and requires that the app starts Syncthing (its REST API on a loopback port answers the health check, and after Home that listener is gone from a complete read of the socket table) without a crash, without page size compatibility mode on 16 KB pages, and with the same device ID after the APKs are installed again over its data. `dev/page-size-compat.sh` reads the compatibility mode for both scripts.
 
-The three instrumented jobs took about 8.5 to 11 minutes in the image-split verification run. The workflow runs weekly, on demand (`workflow_dispatch`), on pushes to `master`, and on every push to a pull request whose changes include the app (`app/build.gradle.kts`, `app/src/main`, `app/src/debug`, `app/src/androidTest`), the bridge (`engine/`), the Gradle build (`gradlew`, root `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, `gradle/wrapper/`, `gradle/libs.versions.toml`, `gradle/verification-metadata.xml`), the build scripts (`dev/build-app.sh`, `dev/build-bridge.sh`, `dev/install-ndk.sh`), the workflow, the shared Gradle cache action, or the scripts the jobs run on the emulator (`dev/device-wait.sh`, `dev/emulator-attempts.sh`, `dev/emulator-memory.py`, `dev/instrumented-tests.sh`, `dev/bundle-smoke.sh`, `dev/page-size-compat.sh`). A new push to a pull request cancels its running check; other runs are never cancelled. Locally, `bash dev/instrumented-tests.sh` builds and runs the same tests on an emulator from android-broker (`E2E_API`, default 36; the broker has no 16 KB image).
+The three instrumented jobs took about 8.5 to 11 minutes in the image-split verification run. The workflow runs weekly, on demand (`workflow_dispatch`), on pushes to `master`, and on every push to a pull request whose changes include the app (`app/build.gradle.kts`, `app/src/main`, `app/src/debug`, `app/src/androidTest`), the bridge (`engine/`), the Gradle build (`gradlew`, root `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, `gradle/wrapper/`, `gradle/libs.versions.toml`, `gradle/verification-metadata.xml`), the build scripts (`dev/build-app.sh`, `dev/build-bridge.sh`, `dev/gomobile-relative-module.patch`, `dev/install-ndk.sh`), the workflow, the shared Gradle cache action, or the scripts the jobs run on the emulator (`dev/device-wait.sh`, `dev/emulator-attempts.sh`, `dev/emulator-memory.py`, `dev/instrumented-tests.sh`, `dev/bundle-smoke.sh`, `dev/page-size-compat.sh`). A new push to a pull request cancels its running check; other runs are never cancelled. Locally, `bash dev/instrumented-tests.sh` builds and runs the same tests on an emulator from android-broker (`E2E_API`, default 36; the broker has no 16 KB image).
 
 The **End-to-end Syncthing test** job runs twice a day (05:17 and 17:17 UTC) when `master` has changed since the last scheduled run, weekly, and when you choose **Actions → Emulator → Run workflow**. A small planning job compares `master` with the commit of the last completed, not cancelled, scheduled run of the workflow and starts the job only for a new commit. The **repeat** input of a manual run (1 to 20) starts that many parallel 4 KB jobs. Each scheduled run that passes planning and each manual dispatch adds one 16 KB job. The job and artifact names carry the page size and run identifier. The job is optional for merging; a red run is a defect to fix at its root cause, as `AGENTS.md` requires.
 
@@ -164,7 +164,7 @@ The workflow is optional for merging. A red run is a defect to fix at its root c
 
 ## Secrets and release signing
 
-There is no release workflow yet. When one is added, its signing keys are secrets of a GitHub environment (for example `release`) that allows only `master` or release tags and needs a reviewer; that protection is a repository setting that no check here can see. `dev/lint-workflows.sh` enforces the part in the files. It reads the workflows as YAML with the pinned `yq`, so quoted keys, anchors and multiline expressions are seen as GitHub sees them, and looks for the word `secrets` in any case across each string containing `${{` and every job and step `if` condition. This includes occurrences inside string literals. A value or condition consisting solely of `secrets.GITHUB_TOKEN` or `secrets['GITHUB_TOKEN']` is exempt. A workflow that is not one readable YAML document, or zizmor output that cannot be read, is an error of its own; the other rules still run.
+The Release workflow reads the signing secrets only in its signing job, which uses the protected `release` environment. Configure its protection in repository settings. `dev/lint-workflows.sh` enforces the part in the files. It reads the workflows as YAML with the pinned `yq`, so quoted keys, anchors and multiline expressions are seen as GitHub sees them, and looks for the word `secrets` in any case across each string containing `${{` and every job and step `if` condition. This includes occurrences inside string literals. A value or condition consisting solely of `secrets.GITHUB_TOKEN` or `secrets['GITHUB_TOKEN']` is exempt. A workflow that is not one readable YAML document, or zizmor output that cannot be read, is an error of its own; the other rules still run.
 
 - A secret is used only inside a job that names its `environment` as a non-empty literal, in the string form or as `name:`; an expression could resolve to an empty name, and the job would then read repository secrets. Not in workflow-level `env` or any other workflow-level key.
 - No job passes secrets to a called workflow, neither `secrets: inherit` nor a `secrets` mapping (a calling job cannot name an environment).
@@ -184,10 +184,47 @@ There is no release workflow yet. When one is added, its signing keys are secret
 
 The job installs fdroidserver 2.4.6 and its dependencies from the SHA-256-pinned PyPI distributions in `dev/fdroid-requirements.txt`. It prefers wheels and builds source-only releases with the pinned build dependencies in `dev/fdroid-build-requirements.txt`. Update the lock files and verify a clean install when updating the scanner.
 
-The job refreshes the F-Droid scanner signatures and scans a disposable copy of the tracked source for suspect Gradle dependencies, unexpected repositories, and bundled binaries. Scanning source covers these checks without a Go/NDK build. The generated APK, compiled Syncthing bridge, and resolved dependencies are outside the scan's scope.
+The job refreshes the F-Droid scanner signatures and scans a disposable copy of the tracked source for suspect Gradle dependencies, unexpected repositories, and bundled binaries. Scanning source covers these checks without a Go/NDK build. The generated APK, compiled Syncthing bridge, and resolved dependencies are outside the scan's scope. The Release workflow runs the same script and requires it to pass.
 
 Open the run's **Summary** and read **F-Droid source scan** for the findings and affected paths. The scanner removes the Gradle wrapper files from its temporary copy as part of normal operation. Review reported problems and warnings individually. A failed setup, signature refresh, or scan also has details in the step log.
 
-## Not covered yet
+## GitHub Releases
 
-The release workflow with signing keys.
+Set the literal `versionName` and increment the integer `versionCode` in
+[`app/build.gradle.kts`](../app/build.gradle.kts). Add notes in
+`docs/releases/vN.N.N.md`. F-Droid reads those two Gradle fields from the tag,
+builds independently, and signs with its own key. The Git tag encodes the version name.
+The workflow checks the name against the tag and checks that the version code is positive.
+
+Pushing a tag such as `v0.1.0` runs the Release workflow. It compares two clean
+unsigned APKs and runs the repository, Android and F-Droid source checks
+([verification](verification.md#release-apk)). After a required reviewer approves
+the signing job, it signs and verifies the APK. The publish job attaches the APK
+and its SHA-256 file to a GitHub Release using the notes from the tagged commit.
+Only the publish job has write access to repository contents.
+
+Once the workflow is available in Actions, open **Actions → Release → Run workflow**,
+select a branch or tag, and keep **dry_run** enabled. The run uses a throwaway key and uploads
+`avoska-release-dry-run` for 7 days. A manual publication requires a release tag
+and **dry_run** disabled.
+
+### One-time operator setup
+
+1. Generate the Android signing key on a trusted machine outside any checkout.
+   Keep the keystore and both passwords in a secure backup for future updates.
+
+   ```sh
+   keytool -genkeypair -storetype JKS -keystore avoska-release.jks -alias avoska \
+     -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Avoska"
+   ```
+
+2. In **Settings → Environments**, create `release`, restrict deployments to
+   release tags (tag pattern `v*.*.*`), and configure **Required reviewers**.
+3. Add these environment secrets.
+
+   | Secret | Value |
+   |---|---|
+   | `RELEASE_KEYSTORE_BASE64` | Base64 of `avoska-release.jks` on a single line (`base64 -w 0 avoska-release.jks` on Linux) |
+   | `RELEASE_KEYSTORE_PASSWORD` | Keystore password entered in keytool |
+   | `RELEASE_KEY_ALIAS` | `avoska` |
+   | `RELEASE_KEY_PASSWORD` | Key password entered in keytool (the keystore password if you accepted the default) |

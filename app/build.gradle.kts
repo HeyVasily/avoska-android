@@ -27,6 +27,8 @@ android {
 
     buildTypes {
         release {
+            // Keep the APK identical when built from a checkout or a source archive.
+            vcsInfo.include = false
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
@@ -57,7 +59,12 @@ val bridgeAar = rootProject.layout.projectDirectory.file(".build/bridge/bridge.a
 val buildBridge = tasks.register<Exec>("buildBridge") {
     description = "Builds the Syncthing bridge AAR with gomobile (dev/build-bridge.sh)."
     val root = rootProject.layout.projectDirectory
-    inputs.files(root.file("dev/build-bridge.sh"), root.file("engine/go.mod"), root.file("engine/go.sum"))
+    inputs.files(
+        root.file("dev/build-bridge.sh"),
+        root.file("dev/gomobile-relative-module.patch"),
+        root.file("engine/go.mod"),
+        root.file("engine/go.sum"),
+    )
     inputs.dir(root.dir("engine/bridge"))
     outputs.file(bridgeAar)
     commandLine("bash", root.file("dev/build-bridge.sh").asFile.absolutePath)

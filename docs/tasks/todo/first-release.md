@@ -2,10 +2,12 @@
 title: Publish the first release
 priority: P0
 assignee: together
-depends_on: [e2e-race-free, pairing-and-ux]
+depends_on: []
 touches:
   - .github/workflows/
   - app/build.gradle.kts
+  - settings.gradle.kts
+  - dev/
   - docs/
 ---
 
@@ -13,13 +15,17 @@ touches:
 Avoska's first release is published on GitHub Releases. The release flow also fits F-Droid, which builds from a tag and signs on its own.
 
 ## Steps
-- [ ] Release signing: the operator creates the key; CI signs from a protected environment.
-- [ ] Version name and code from the release tag.
-- [ ] A release workflow builds the signed APK from a tag, runs the release checks and publishes a GitHub Release with the APK and notes.
-- [ ] The build from a tag is reproducible from the source alone, as F-Droid's build needs.
+- [ ] The operator creates the signing key and protects the `release` environment.
+- [x] Keep F-Droid-readable version values in Gradle and reject a mismatched release tag.
+- [x] Build, check, sign and verify the release APK in CI, with GitHub publication gated on signing.
+- [x] Compare unsigned APKs from different checkout paths byte for byte.
+- [x] Confirm the dry run and its unsigned APK reproducibility check in GitHub Actions.
 - [ ] Publish the first release.
 
 ## Done
+- `app/build.gradle.kts` declares version name 0.1.0 and code 1. Release notes are in `docs/releases/v0.1.0.md`.
+- The [manual dry run](https://github.com/HeyVasily/avoska-android/actions/runs/48254159761) compared two byte-identical unsigned APKs, passed the release checks, and uploaded the throwaway-key APK and its checksum. The downloaded APK's signature and checksum both verified.
+- Operator setup is documented in [CI](../../ci.md#one-time-operator-setup).
 
 ## Next
-Starts when every other `P0` task is finished.
+Publish once Batch 1 of `pairing-and-ux` (first-run pairing) is merged: the operator creates the signing key and the protected `release` environment, then pushes `v0.1.0` from master and approves its signing job.

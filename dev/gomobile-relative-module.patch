@@ -1,0 +1,23 @@
+--- bind.go
++++ bind.go
+@@ -353,6 +353,20 @@
+ 		if f == nil {
+ 			return nil
+ 		}
++		// Embedded Go build information records local replacement paths verbatim.
++		// Point the generated module at its local dependencies via relative symlinks.
++		for index, replacement := range f.Replace {
++			if !filepath.IsAbs(replacement.New.Path) {
++				continue
++			}
++			link := fmt.Sprintf("./.gomobile-module-%d", index)
++			if err := os.Symlink(replacement.New.Path, filepath.Join(dir, link)); err != nil {
++				return err
++			}
++			if err := f.AddReplace(replacement.Old.Path, replacement.Old.Version, link, ""); err != nil {
++				return err
++			}
++		}
+ 		bs, err := f.Format()
+ 		if err != nil {
+ 			return err

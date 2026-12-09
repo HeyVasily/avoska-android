@@ -19,7 +19,12 @@ pluginManagement {
                 includeGroupByRegex("androidx.*")
             }
         }
-        providers.environmentVariable("AVOSKA_CI_MAVEN_MIRROR").orNull?.let { maven(it) }
+        if (providers.environmentVariable("AVOSKA_CI_MAVEN_MIRROR").orNull == "true") {
+            mavenCentral {
+                name = "MavenCentralMirror"
+                url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+            }
+        }
         mavenCentral()
         gradlePluginPortal()
     }
@@ -29,7 +34,12 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
-        providers.environmentVariable("AVOSKA_CI_MAVEN_MIRROR").orNull?.let { maven(it) }
+        if (providers.environmentVariable("AVOSKA_CI_MAVEN_MIRROR").orNull == "true") {
+            mavenCentral {
+                name = "MavenCentralMirror"
+                url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+            }
+        }
         mavenCentral()
     }
 }
