@@ -203,9 +203,8 @@ the signing job, it signs and verifies the APK. The publish job attaches the APK
 and its SHA-256 file to a GitHub Release using the notes from the tagged commit.
 Only the publish job has write access to repository contents.
 
-To rehearse, open **Actions → Release → Run workflow**, select a branch or tag,
-and keep **dry_run** enabled. GitHub requires the workflow on the default branch
-for manual dispatch. The run uses a throwaway key and uploads
+Once the workflow is available in Actions, open **Actions → Release → Run workflow**,
+select a branch or tag, and keep **dry_run** enabled. The run uses a throwaway key and uploads
 `avoska-release-dry-run` for 7 days. A manual publication requires a release tag
 and **dry_run** disabled.
 

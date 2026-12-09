@@ -19,13 +19,13 @@ Avoska's first release is published on GitHub Releases. The release flow also fi
 - [x] Keep F-Droid-readable version values in Gradle and reject a mismatched release tag.
 - [x] Build, check, sign and verify the release APK in CI, with GitHub publication gated on signing.
 - [x] Compare unsigned APKs from different checkout paths byte for byte.
-- [ ] Confirm the dry run and its unsigned APK reproducibility check in GitHub Actions.
+- [x] Confirm the dry run and its unsigned APK reproducibility check in GitHub Actions.
 - [ ] Publish the first release.
 
 ## Done
 - `app/build.gradle.kts` declares version name 0.1.0 and code 1. Release notes are in `docs/releases/v0.1.0.md`.
-- Two local builds produced byte-identical unsigned APKs after fixing the checkout path embedded by gomobile.
-- The Release workflow compares two clean builds before signing, checks the release APK, and keeps dry-run assets in Actions. Operator setup is documented in `docs/ci.md`.
+- The [manual dry run](https://github.com/HeyVasily/avoska-android/actions/runs/48254159761) compared two byte-identical unsigned APKs, passed the release checks, and uploaded the throwaway-key APK and its checksum. The downloaded APK's signature and checksum both verified.
+- Operator setup is documented in [CI](../../ci.md#one-time-operator-setup).
 
 ## Next
-Verify the dry run and unsigned APK comparison on the release branch. After the release prerequisites are complete, configure the protected environment and signing key before pushing the release tag.
+After the release prerequisites are complete, configure the protected environment and signing key. Push `v0.1.0` from the reviewed release commit and approve its signing job.
