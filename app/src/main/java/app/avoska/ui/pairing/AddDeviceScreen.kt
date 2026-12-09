@@ -48,6 +48,7 @@ import app.avoska.engine.AddDeviceResult
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AccentOutlinedButton
 import app.avoska.ui.common.AppTopBar
+import app.avoska.ui.files.OfflineBanner
 import kotlinx.coroutines.launch
 
 /** Flow 1, step 1. On first launch there is no back arrow. */
@@ -59,6 +60,7 @@ fun AddDeviceScreen(
     onAdded: (deviceId: String) -> Boolean,
     onShowDeviceId: () -> Unit,
     active: Boolean = true,
+    onTurnOffOffline: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val clipboard = LocalClipboard.current
@@ -89,6 +91,7 @@ fun AddDeviceScreen(
                 .padding(horizontal = 16.dp),
         ) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                onTurnOffOffline?.let { OfflineBanner(it, R.string.pairing_offline_banner) }
                 Text(
                     stringResource(R.string.add_device_intro),
                     fontSize = 13.sp,
@@ -145,7 +148,7 @@ fun AddDeviceScreen(
                     AddDeviceResult.OwnId -> R.string.pairing_own_id
                     is AddDeviceResult.TrustConflict ->
                         if (refusal.existingUntrusted) R.string.pairing_already_untrusted else R.string.pairing_already_trusted
-                    AddDeviceResult.Offline -> R.string.pairing_offline
+                    AddDeviceResult.Offline -> R.string.pairing_offline.takeIf { onTurnOffOffline == null && !firstLaunch }
                     AddDeviceResult.EngineUnavailable -> R.string.pairing_engine_unavailable
                     AddDeviceResult.Failed -> R.string.pairing_save_failed
                     else -> null

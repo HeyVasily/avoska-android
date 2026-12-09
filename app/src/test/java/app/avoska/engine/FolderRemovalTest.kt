@@ -53,11 +53,11 @@ class FolderRemovalTest {
         val library = catalogue.targetDirectory(id)
         val folder = File(tmp.root, folderDirName(id))
         val copy = File(library, "video.mkv")
-        val marker = File(folder, ".stfolder/pending")
+        val marker = File(folder, ".stfolder/avoska-pending-accept")
 
         fun prepare() {
             marker.parentFile!!.mkdirs()
-            marker.writeText("interrupted accept")
+            savePendingFolderAccept(folder, "peer")
             library.mkdirs()
             copy.writeText("copy")
             catalogue.put(id, FileIdentity(copy.name, 4, "2026-01-01T00:00:00Z", "v1", "hash"))
@@ -127,6 +127,52 @@ class FolderRemovalTest {
         assertThrows(IllegalStateException::class.java) { Fixture().finish { false } }
         assertEquals(setOf(id), Fixture().selection.folderRemovals())
         Fixture().finish()
+        Fixture().assertRemoved()
+    }
+
+    @Test
+    fun deathAfterTheCacheWasSavedStillReplaysTheDelete() {
+        val before = Fixture()
+        before.prepare()
+        val cache = StatusCache(File(tmp.root, "status.json"))
+        cache.save(CachedStatus("phone", emptyList(), listOf(SharedFolder(id, "Media", 0)), indexedFolders = setOf(id)))
+        assertTrue(before.local.removeFolderData(id))
+        val cleared = CachedStatus("phone", emptyList(), emptyList())
+
+        assertThrows(ProcessDeath::class.java) {
+            before.finish {
+                cache.save(cleared)
+                throw ProcessDeath()
+            }
+        }
+        assertEquals(cleared, StatusCache(File(tmp.root, "status.json")).load())
+        assertEquals(setOf(id), Fixture().selection.folderRemovals())
+
+        val restarted = Fixture()
+        assertTrue(restarted.local.removeFolderData(id))
+        restarted.finish { true }
+        assertEquals(2, events.count { it == "config" })
+        Fixture().assertRemoved()
+    }
+
+    @Test
+    fun removalDiscardsTheProductionAcceptMarkerRenamedBySyncthing() {
+        val before = Fixture()
+        before.prepare()
+        val configuredFolder = ConfigFolder(id, "Media", before.folder.path, listOf("peer"), paused = true)
+        assertTrue(hasPendingFolderAccept(configuredFolder))
+        assertTrue(before.local.removeFolderData(id))
+        val renamed = File(before.folder, ".stfolder.removed-test/avoska-pending-accept")
+        assertThrows(ProcessDeath::class.java) {
+            before.finish(api {
+                assertTrue(before.marker.parentFile!!.renameTo(requireNotNull(renamed.parentFile)))
+                throw ProcessDeath()
+            })
+        }
+        assertEquals("peer", renamed.readText())
+
+        Fixture().finish()
+        assertFalse(renamed.exists())
         Fixture().assertRemoved()
     }
 

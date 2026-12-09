@@ -52,6 +52,7 @@ have an Open action. Remove opens a confirmation dialog. For a folder with local
 dialog shows the amount to delete. A device confirmation says its folders stay on the phone.
 
 The pairing wait screen shows the source on each offer card and a Use another ID action.
+The wait screen and Add a device offer Turn off when Offline mode is on.
 
 Screens without a mockup follow the Sync network screen:
 

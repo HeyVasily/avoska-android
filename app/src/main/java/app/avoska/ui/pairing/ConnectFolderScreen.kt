@@ -39,6 +39,7 @@ import app.avoska.R
 import app.avoska.engine.FolderOffer
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AppTopBar
+import app.avoska.ui.files.OfflineBanner
 import app.avoska.ui.theme.LocalStatusColors
 
 /**
@@ -56,6 +57,7 @@ fun ConnectFolderScreen(
     onFolderPassword: (folderId: String) -> Unit = {},
     active: Boolean = true,
     onOfferPassword: (FolderOffer) -> Unit = { onFolderPassword(it.folderId) },
+    onTurnOffOffline: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(state.acceptance.accepted, active) {
@@ -71,7 +73,7 @@ fun ConnectFolderScreen(
     val device = state.device
     val connected = device?.connected == true
     val waiting = if (firstLaunch) state.offers.isEmpty() else !connected
-    KeepScreenOnWhileWaiting(waiting)
+    KeepScreenOnWhileWaiting(waiting && onTurnOffOffline == null)
     Scaffold(
         topBar = {
             AppTopBar(
@@ -83,6 +85,7 @@ fun ConnectFolderScreen(
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                onTurnOffOffline?.let { OfflineBanner(it, R.string.pairing_offline_banner) }
                 if (device != null) {
                     DeviceLine(
                         name = device.name ?: device.id.substringBefore('-'),

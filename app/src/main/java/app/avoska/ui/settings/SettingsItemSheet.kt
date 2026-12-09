@@ -38,6 +38,7 @@ internal fun SettingsItemSheet(
     }
     val title = folder?.label ?: device?.name ?: item.id.substringBefore('-')
     val removal = stringResource(if (folder == null) R.string.remove_device else R.string.remove_folder)
+    val retryDevice = device != null && (sheet.error != null || device.id in state.failedDeviceRemovals)
     ModalBottomSheet(
         onDismissRequest = viewModel::closeItem,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -62,9 +63,13 @@ internal fun SettingsItemSheet(
                         if (folder.deviceCount == 0) stringResource(R.string.folder_shared_with_none)
                         else pluralStringResource(R.plurals.status_connected, folder.deviceCount, connected, folder.deviceCount),
                     )
-                    Text(stringResource(R.string.folder_local_size, formatSize(folder.localBytes)))
+                    Text(
+                        folder.localBytes?.let { stringResource(R.string.folder_local_size, formatSize(it)) }
+                            ?: stringResource(R.string.folder_local_size_unknown),
+                    )
                 }
-                sheet.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+                val error = sheet.error ?: R.string.remove_device_failed.takeIf { retryDevice && !sheet.busy }
+                error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
             }
             if (folder != null) {
                 MenuLine(R.drawable.ic_play, stringResource(R.string.action_open)) { onOpenFolder(folder.id) }
@@ -75,7 +80,12 @@ internal fun SettingsItemSheet(
                 }) {
                 MenuLine(R.drawable.ic_gear, stringResource(R.string.folder_password)) { onFolderPassword(device.id) }
             }
-            MenuLine(R.drawable.ic_trash, removal, enabled = !sheet.busy, onClick = viewModel::askRemove)
+            MenuLine(
+                R.drawable.ic_trash,
+                if (retryDevice) stringResource(R.string.retry) else removal,
+                enabled = !sheet.busy,
+                onClick = if (retryDevice) viewModel::retryDeviceRemoval else viewModel::askRemove,
+            )
         }
     }
     if (sheet.confirming) {
@@ -86,6 +96,7 @@ internal fun SettingsItemSheet(
                 Text(
                     when {
                         folder == null -> stringResource(R.string.remove_device_confirm, title)
+                        folder.localBytes == null -> stringResource(R.string.remove_folder_confirm_unknown, title)
                         folder.localBytes == 0L -> stringResource(R.string.remove_folder_confirm_empty, title)
                         else -> stringResource(R.string.remove_folder_confirm, title, formatSize(folder.localBytes))
                     },

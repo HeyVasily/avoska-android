@@ -41,6 +41,8 @@ Add a device stays open with an explanation if the ID is invalid, belongs to thi
 
 The wait screen lists offers from every configured computer and names the source on each card.
 Use another ID removes the awaited device and returns to the form. The back arrow keeps the device.
+In Offline mode, both pairing screens offer to turn it off. A start that finds the first folder
+already accepted in Syncthing opens Files after checking the live configuration.
 
 More devices are added later in Settings with the same steps 1 and 2.
 

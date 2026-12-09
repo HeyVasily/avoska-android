@@ -58,22 +58,20 @@ func StagedBytes(targetDir string) (result string, err error) {
 	defer recoverTo(&err)
 	mu.Lock()
 	defer mu.Unlock()
-	if instance == nil {
-		return "", errStopped
-	}
-	resolved, err := instance.resolveDownloadTarget(targetDir)
+	stage, err := openStage(targetDir)
 	if err != nil {
 		return "", err
 	}
-	stage, err := os.OpenFile(stagingDir(resolved), os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
-	if errors.Is(err, fs.ErrNotExist) {
+	if stage == nil {
 		return "0", nil
 	}
+	defer stage.Close()
+	dir, err := stage.Open(".")
 	if err != nil {
 		return "", err
 	}
-	defer stage.Close()
-	files, err := stage.Readdir(-1)
+	defer dir.Close()
+	files, err := dir.Readdir(-1)
 	if err != nil {
 		return "", err
 	}

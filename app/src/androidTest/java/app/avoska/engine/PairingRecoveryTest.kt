@@ -9,9 +9,11 @@ import app.avoska.ui.Screen
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.files.FilesList
 import app.avoska.ui.startStack
+import app.avoska.ui.reconcileStack
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -86,6 +88,127 @@ class PairingRecoveryTest {
     }
 
     @Test
+    fun coldStartLeavesPairingWhenTheFirstAcceptedFolderWasMissingFromCache() {
+        val peer = DemoData.SCANNED_DEVICE_ID
+        val phone = prepareSyncthing { api ->
+            configurePeer(api, peer)
+            acceptNewFolder(api, FolderOffer(FOLDER, "Media", peer), File(dataRoot, folderDirName(FOLDER)), null) {}
+        }
+        cache.save(CachedStatus(phone, listOf(Device(peer, "Computer", connected = false)), emptyList()))
+        Pairing(File(temporary.root, "awaited-device.json")).save(Awaited(peer, null))
+        withEngine { engine ->
+            val initial = startStack(engine.status.value)
+            assertEquals(Screen.ConnectFolder(peer, firstLaunch = true), initial.last())
+            engine.setAppVisible(true)
+            waitUntil("Syncthing confirms the earlier accept", 60_000) {
+                reconcileStack(initial, engine.status.value) == listOf(Screen.Files(FOLDER))
+            }
+        }
+    }
+
+    @Test
+    fun anAppliedButUnsavedDeviceDeleteKeepsItsRetryTarget() = runBlocking<Unit> {
+        val peer = DemoData.SCANNED_DEVICE_ID
+        prepareSyncthing { api ->
+            configurePeer(api, peer, name = "Computer")
+            acceptNewFolder(api, FolderOffer(FOLDER, "Media", peer), File(dataRoot, folderDirName(FOLDER)), null) {}
+        }
+        withEngine { engine ->
+            engine.setAppVisible(true)
+            waitUntil("configured computer and folder are visible", 60_000) {
+                engine.status.value.devices.any { it.id == peer } && engine.status.value.folders.any { it.id == FOLDER }
+            }
+            // Block Syncthing's config rename. Its running copy changes, but the prior file still
+            // represents what would be read after a process death.
+            val config = File(home, "config.xml")
+            val backup = File(home, "original.xml")
+            assertTrue(config.renameTo(backup))
+            assertTrue(config.mkdir())
+            try {
+                assertFalse(engine.removeDevice(peer))
+                assertFalse(runningConfig().devices.any { it.id == peer })
+                waitUntil("Settings retains the retry target after refreshing the missing device", 60_000) {
+                    val status = engine.status.value
+                    status.folders.singleOrNull { it.id == FOLDER }?.deviceCount == 0 &&
+                        status.devices.any { it.id == peer } && peer in status.failedDeviceRemovals
+                }
+            } finally {
+                assertTrue(config.delete())
+                assertTrue(backup.renameTo(config))
+            }
+
+            assertTrue(engine.removeDevice(peer))
+            waitUntil("the idempotent retry clears the device but keeps its folder", 60_000) {
+                val status = engine.status.value
+                status.devices.none { it.id == peer } && peer !in status.failedDeviceRemovals &&
+                    status.folders.any { it.id == FOLDER }
+            }
+        }
+        prepareSyncthing { api ->
+            assertFalse(parseConfig(api.get("rest", "config")).devices.any { it.id == peer })
+        }
+    }
+
+    @Test
+    fun removingTheAwaitedComputerOnlineWaitsForStartup() = runBlocking {
+        val peer = DemoData.SCANNED_DEVICE_ID
+        val phone = prepareSyncthing { configurePeer(it, peer) }
+        val record = File(temporary.root, "awaited-device.json")
+        Pairing(record).save(Awaited(peer, null))
+        cache.save(CachedStatus(phone, listOf(Device(peer, "Computer", connected = false)), emptyList()))
+        val allowStart = CountDownLatch(1)
+        val starts = CountDownLatch(1)
+        val delayed = object : SyncthingProcess by BridgeProcess {
+            override fun start(home: File, networkJson: String, deviceName: String): SyncthingSession {
+                starts.countDown()
+                check(allowStart.await(20, TimeUnit.SECONDS))
+                return BridgeProcess.start(home, networkJson, deviceName)
+            }
+        }
+        withEngine(process = delayed) { engine ->
+            engine.setAppVisible(true)
+            assertTrue(starts.await(10, TimeUnit.SECONDS))
+            val removal = async { engine.removeDevice(peer) }
+            try {
+                withTimeout(10_000) { engine.status.first { it.awaitedDeviceId == null } }
+                assertFalse(removal.isCompleted)
+                assertFalse(Bridge.running())
+            } finally {
+                allowStart.countDown()
+            }
+            assertTrue(withTimeout(30_000) { removal.await() })
+            assertFalse(runningConfig().devices.any { it.id == peer })
+        }
+    }
+
+    @Test
+    fun coldOfflineCatalogueReadsAllocatedStagingAndKeepsUnknownDistinctFromZero() {
+        val unread = "unread"
+        val empty = "empty"
+        cache.save(CachedStatus("phone", emptyList(), listOf(
+            SharedFolder(FOLDER, "Media", 0), SharedFolder(unread, "Unread", 0), SharedFolder(empty, "Empty", 0),
+        )))
+        val staged = 256L * 1024 * 1024
+        val process = object : SyncthingProcess by BridgeProcess {
+            override fun stagedBytes(target: File): Long = when (target.name) {
+                folderDirName(FOLDER) -> staged
+                folderDirName(unread) -> throw IOException("unreadable staging")
+                else -> 0
+            }
+        }
+        withEngine(process = process) { engine ->
+            engine.setOffline(true)
+            waitUntil("offline staged size is read without a live session", 30_000) {
+                val status = engine.status.value
+                status.connection == Connection.Disabled && status.folders.find { it.id == FOLDER }?.localBytes == staged
+            }
+            assertEquals(0L, engine.status.value.folders.single { it.id == empty }.localBytes)
+            assertNull(engine.status.value.folders.single { it.id == unread }.localBytes)
+            assertFalse(Bridge.running())
+        }
+    }
+
+    @Test
     fun offlineColdStartRemembersTheIndexWithoutClaimingTheRemoteListIsAvailable() = runBlocking {
         cache.save(CachedStatus(
             DemoData.THIS_DEVICE_ID, emptyList(), listOf(SharedFolder(FOLDER, "Media", 0)),
@@ -127,11 +250,21 @@ class PairingRecoveryTest {
         val selection = SelectionStore(File(temporary.root, "selection.json"))
         val deletes = AtomicInteger()
         val sessions = AtomicInteger()
+        val failConnections = AtomicBoolean()
+        val failedConnections = AtomicBoolean()
         val intercept = restWithInterceptor { call ->
             val request = call.request()
-            if (request.method == "DELETE" && request.url.encodedPath == "/rest/config/folders/$FOLDER" &&
-                deletes.getAndIncrement() == 0
-            ) failure(request) else call.proceed(request)
+            when {
+                request.method == "DELETE" && request.url.encodedPath == "/rest/config/folders/$FOLDER" -> {
+                    if (deletes.getAndIncrement() == 0) failure(request)
+                    else call.proceed(request).also { failConnections.set(true) }
+                }
+                request.url.encodedPath == "/rest/system/connections" && failConnections.compareAndSet(true, false) -> {
+                    failedConnections.set(true)
+                    throw SocketTimeoutException("connections read immediately after recovery")
+                }
+                else -> call.proceed(request)
+            }
         }
         withEngine(selection = selection, restApi = { session ->
             sessions.incrementAndGet()
@@ -156,6 +289,7 @@ class PairingRecoveryTest {
                     FOLDER !in selection.folderRemovals() && FOLDER !in cache.load()!!.indexedFolders
             }
             assertEquals(2, deletes.get())
+            assertTrue(failedConnections.get())
             assertTrue(File(temporary.root, "original").isDirectory)
 
             runBlocking { assertTrue(engine.acceptFolder(offer)) }

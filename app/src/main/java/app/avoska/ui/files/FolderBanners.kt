@@ -112,7 +112,7 @@ private fun connectionText(status: Connection): String = when (status) {
 }
 
 @Composable
-private fun OfflineBanner(onTurnOff: () -> Unit) {
+internal fun OfflineBanner(onTurnOff: () -> Unit, text: Int = R.string.offline_banner) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         shape = RoundedCornerShape(12.dp),
@@ -120,7 +120,7 @@ private fun OfflineBanner(onTurnOff: () -> Unit) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp, end = 4.dp)) {
             Text(
-                stringResource(R.string.offline_banner),
+                stringResource(text),
                 modifier = Modifier.weight(1f).padding(vertical = 10.dp),
                 fontSize = 13.sp,
                 lineHeight = 18.sp,

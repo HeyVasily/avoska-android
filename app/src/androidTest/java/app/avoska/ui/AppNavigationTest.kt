@@ -5,13 +5,18 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.avoska.AppContainer
 import app.avoska.R
+import app.avoska.engine.Connection
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
+import app.avoska.engine.FolderOffer
 import app.avoska.ui.theme.AvoskaTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
@@ -21,6 +26,65 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class AppNavigationTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun lastFolderRemovedOfflineLeavesPairingWithAWorkingTurnOffAction() {
+        val container = AppContainer(compose.activity.applicationContext, demo = true)
+        val engine = container.engine as DemoSyncEngine
+        engine.autoAdvance = false
+        engine.removeFolder("books")
+        engine.removeFolder(DemoData.FOLDER_ID)
+        val offer = FolderOffer(DemoData.OFFERED_FOLDER_ID, DemoData.OFFERED_FOLDER_LABEL, DemoData.SCANNED_DEVICE_ID)
+        runBlocking {
+            engine.addDevice(offer.deviceId)
+            engine.acceptFolder(offer)
+        }
+        val stack = startStack(engine.status.value)
+        compose.setContent { AvoskaTheme { AppNavigation(container, stack, onExit = {}) } }
+        fun label(id: Int) = compose.activity.getString(id)
+
+        compose.runOnIdle { container.settings.setOfflineMode(true) }
+        compose.waitUntil(5_000) { engine.status.value.connection == Connection.Disabled }
+        compose.runOnIdle { engine.removeFolder(offer.folderId) }
+        compose.onNodeWithText(label(R.string.confirm_on_computer)).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.turn_off)).performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { engine.status.value.connection != Connection.Disabled }
+        compose.runOnIdle { engine.connectPendingDevices() }
+        compose.onNodeWithText(DemoData.OFFERED_FOLDER_LABEL).assertIsDisplayed()
+    }
+
+    @Test
+    fun addDeviceCanTurnOffOfflineModeWithNoConfiguredFoldersOrComputers() {
+        val container = AppContainer(compose.activity.applicationContext, demo = true)
+        val engine = container.engine as DemoSyncEngine
+        engine.autoAdvance = false
+        engine.status.value.folders.forEach { engine.removeFolder(it.id) }
+        runBlocking { engine.status.value.devices.forEach { engine.removeDevice(it.id) } }
+        container.settings.setOfflineMode(true)
+        val stack = startStack(engine.status.value)
+        compose.setContent { AvoskaTheme { AppNavigation(container, stack, onExit = {}) } }
+        compose.waitUntil(5_000) { engine.status.value.connection == Connection.Disabled }
+        compose.onNodeWithText(compose.activity.getString(R.string.add_a_device)).assertIsDisplayed()
+        val label = compose.activity.getString(R.string.turn_off)
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(label).performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { engine.status.value.connection != Connection.Disabled }
+    }
+
+    @Test
+    fun foldersShowsNotificationDenialWhereSyncWasStarted() {
+        val container = AppContainer(compose.activity.applicationContext, demo = true)
+        val engine = container.engine as DemoSyncEngine
+        engine.autoAdvance = false
+        engine.connectPendingDevices()
+        val stack = startStack(engine.status.value)
+        compose.setContent { AvoskaTheme { AppNavigation(container, stack, onExit = {}) } }
+        compose.onNodeWithText(compose.activity.getString(R.string.sync)).performClick()
+        compose.runOnIdle { container.notificationsDenied() }
+        compose.onNodeWithText(compose.activity.getString(R.string.message_notifications_off)).assertIsDisplayed()
+        compose.onNodeWithText("Books").performClick()
+        compose.onNodeWithText(compose.activity.getString(R.string.message_notifications_off)).assertDoesNotExist()
+    }
 
     @Test
     fun folderListBackAndRestoreThenAcceptAndRemove() {

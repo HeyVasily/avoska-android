@@ -43,6 +43,13 @@ class StartStackTest {
     }
 
     @Test
+    fun leavesRestoredPairingWhenSyncthingConfirmsAnEarlierAccept() {
+        val pairing = listOf(firstRun, waiting, Screen.FolderPassword(one.id, "peer", forOffer = true))
+        assertEquals(pairing, reconcileStack(pairing, single))
+        assertEquals(listOf(files), reconcileStack(pairing, single.copy(startupFolders = setOf(one.id))))
+    }
+
+    @Test
     fun preservesFirstRunAndRestoresRoutes() {
         val stack = listOf(firstRun, waiting)
         assertEquals(stack, reconcileStack(stack, several))

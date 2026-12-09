@@ -111,10 +111,7 @@ fun FilesScreen(
         }
     }
     val scope = rememberCoroutineScope()
-    val notificationMessage = stringResource(R.string.message_notifications_off)
-    LaunchedEffect(notificationDenials, notificationMessage) {
-        notificationDenials.collect { snackbar.showSnackbar(notificationMessage) }
-    }
+    NotificationDenialSnackbar(notificationDenials, snackbar, active)
     val retry = stringResource(R.string.retry)
     LaunchedEffect(state.message) {
         if (message != null) {
@@ -512,4 +509,13 @@ private fun blockText(block: SyncBlock, network: SyncNetworkBlock?): String = wh
     SyncBlock.CONNECTING -> stringResource(R.string.status_connecting)
     SyncBlock.NOTHING_TO_DOWNLOAD -> stringResource(R.string.nothing_to_download)
     SyncBlock.NOT_ENOUGH_SPACE -> stringResource(R.string.block_not_enough_space_short)
+}
+
+
+@Composable
+internal fun NotificationDenialSnackbar(denials: Flow<Unit>, snackbar: SnackbarHostState, active: Boolean) {
+    val message = stringResource(R.string.message_notifications_off)
+    LaunchedEffect(denials, message, active) {
+        if (active) denials.collect { snackbar.showSnackbar(message) }
+    }
 }

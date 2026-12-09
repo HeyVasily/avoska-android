@@ -36,7 +36,7 @@ class DemoSyncEngineTest {
         assertTrue(engine.removeFolder(removed.id))
         assertEquals(listOf("books"), status.folders.map { it.id })
         assertNull(status.sync)
-        assertEquals(before.freeBytes + removed.localBytes, status.freeBytes)
+        assertEquals(before.freeBytes + requireNotNull(removed.localBytes), status.freeBytes)
         assertTrue(engine.fileList(removed.id, "").first().entries.isEmpty())
     }
 

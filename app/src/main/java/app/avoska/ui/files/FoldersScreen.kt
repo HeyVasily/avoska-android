@@ -23,6 +23,8 @@ import app.avoska.engine.FolderOffer
 import app.avoska.engine.SyncEngine
 import app.avoska.ui.pairing.OfferAcceptance
 import app.avoska.ui.settings.SettingsRow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
@@ -73,11 +75,13 @@ fun FoldersScreen(
     onAccepted: (FolderOffer) -> Unit,
     onFolderPassword: (String, String, Boolean) -> Unit,
     active: Boolean,
+    notificationDenials: Flow<Unit> = emptyFlow(),
 ) {
     val status by viewModel.status.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val acceptance by viewModel.acceptance.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+    NotificationDenialSnackbar(notificationDenials, snackbar, active)
     val retry = stringResource(R.string.retry)
     val failure = acceptance.failed
     val failureText = failure?.let { stringResource(R.string.folder_accept_failed, it.label) }

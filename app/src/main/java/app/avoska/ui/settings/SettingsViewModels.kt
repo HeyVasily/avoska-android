@@ -28,6 +28,7 @@ private fun build(status: EngineStatus, prefs: Preferences) = SettingsUiState(
     networkMode = prefs.networkServers.mode.takeUnless { prefs.networkUnreadable },
     offlineMode = prefs.offlineMode,
     usedBytes = status.onDeviceBytes,
+    failedDeviceRemovals = status.failedDeviceRemovals,
     freeBytes = status.freeBytes,
 )
 
@@ -40,6 +41,7 @@ data class SettingsUiState(
     val offlineMode: Boolean,
     val usedBytes: Long,
     val freeBytes: Long,
+    val failedDeviceRemovals: Set<String> = emptySet(),
 )
 
 sealed interface SettingsItem {
@@ -72,14 +74,25 @@ class SettingsViewModel(private val engine: SyncEngine, private val settings: Ap
     fun cancelRemove() { itemSheet.value = itemSheet.value?.copy(confirming = false) }
 
     fun confirmRemove() {
+        val current = itemSheet.value?.takeIf { it.confirming } ?: return
+        remove(current)
+    }
+
+    fun retryDeviceRemoval() {
         val current = itemSheet.value ?: return
-        if (!current.confirming || current.busy) return
-        val removing = current.copy(confirming = false, busy = true)
+        if (current.item is SettingsItem.Device &&
+            (current.error != null || current.item.id in engine.status.value.failedDeviceRemovals)
+        ) remove(current)
+    }
+
+    private fun remove(current: ItemSheet) {
+        if (current.busy) return
+        val removing = current.copy(confirming = false, busy = true, error = null)
         itemSheet.value = removing
         when (val item = current.item) {
             is SettingsItem.Folder -> {
                 itemSheet.value = if (engine.removeFolder(item.id)) null
-                    else current.copy(confirming = false, error = app.avoska.R.string.message_selection_not_saved)
+                    else current.copy(confirming = false, error = app.avoska.R.string.remove_folder_not_saved)
             }
             is SettingsItem.Device -> viewModelScope.launch {
                 val removed = engine.removeDevice(item.id)

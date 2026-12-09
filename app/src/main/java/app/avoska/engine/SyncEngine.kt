@@ -145,7 +145,8 @@ data class SharedFolder(
     val deviceIds: List<String> = emptyList(),
     /** Devices this folder is shared with under a folder password. */
     val passwordDeviceIds: Set<String> = emptySet(),
-    val localBytes: Long = 0,
+    /** Copies and staged data. Null until their size can be read. */
+    val localBytes: Long? = null,
 )
 
 /** A folder a connected device wants to share with this phone. */
@@ -219,6 +220,8 @@ data class EngineStatus(
     /** Start of the current uninterrupted connection to at least one peer of each folder. */
     val folderConnections: Map<String, TimeMark> = emptyMap(),
     val hasSelectionOrCopies: Boolean = hasPendingFiles || onDeviceBytes > 0,
+    val startupFolders: Set<String> = emptySet(),
+    val failedDeviceRemovals: Set<String> = emptySet(),
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
 }

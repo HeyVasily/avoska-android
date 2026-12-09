@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/syncthing/syncthing/lib/config"
@@ -106,6 +107,15 @@ func TestStagedFilesAndDiscardWhileStopped(t *testing.T) {
 	orphan := filepath.Join(stagingDir(target), "0000000000000000000000000000000000000000000000000000000000000000.part")
 	if err := os.WriteFile(orphan, []byte("orphan"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+
+	allocated, err := StagedBytes(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size, err := strconv.ParseInt(allocated, 10, 64)
+	if err != nil || size <= 0 {
+		t.Fatalf("allocated bytes while stopped = %q, %v", allocated, err)
 	}
 
 	files := listStaged(t, target)

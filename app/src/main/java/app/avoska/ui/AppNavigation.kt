@@ -21,6 +21,7 @@ import androidx.navigation3.ui.NavDisplay
 import app.avoska.AppContainer
 import app.avoska.DebugHooks
 import app.avoska.R
+import app.avoska.engine.Connection
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.FolderOffer
 import kotlinx.coroutines.flow.Flow
@@ -114,14 +115,15 @@ sealed interface Screen {
 fun startStack(status: EngineStatus): List<Screen> = reconcileStack(emptyList(), status)
 
 internal fun reconcileStack(stack: List<Screen>, status: EngineStatus): List<Screen> {
-    if (stack.firstOrNull() == Screen.AddDevice(firstLaunch = true)) return stack
     val ids = status.folders.map { it.id }.toSet()
+    val firstRun = stack.firstOrNull() == Screen.AddDevice(firstLaunch = true)
+    if (firstRun && ids.none { it in status.startupFolders }) return stack
     if (ids.isEmpty()) {
         val add = Screen.AddDevice(firstLaunch = true)
         val awaited = status.awaitedDeviceId ?: status.devices.firstOrNull()?.id
         return if (awaited == null) listOf(add) else listOf(add, Screen.ConnectFolder(awaited, firstLaunch = true))
     }
-    val remaining = stack.filter { screen ->
+    val remaining = (if (firstRun) emptyList() else stack).filter { screen ->
         when (screen) {
             is Screen.Files -> screen.folderId in ids
             is Screen.FolderPassword -> screen.forOffer || screen.folderId.isEmpty() || screen.folderId in ids
@@ -160,6 +162,7 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
     LaunchedEffect(status.removalFailed) {
         if (status.removalFailed) Toast.makeText(context, R.string.message_remove_failed, Toast.LENGTH_LONG).show()
     }
+    val turnOffOffline = if (status.connection == Connection.Disabled) ({ settings.setOfflineMode(false) }) else null
     val origin = backStack.lastOrNull()
     var pendingOffer by rememberSaveable(origin) { mutableStateOf<List<String>?>(null) }
     fun push(screen: Screen) = backStack.add(screen)
@@ -176,7 +179,7 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
     }
     fun openWhenConfigured(offer: FolderOffer) { pendingOffer = listOf(offer.folderId, offer.deviceId) }
 
-    LaunchedEffect(status.folders.map { it.id }) {
+    LaunchedEffect(status.folders.map { it.id }, status.startupFolders) {
         replaceStack(reconcileStack(backStack, engine.status.value))
     }
 
@@ -206,6 +209,7 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
                         onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
                         onFolderPassword = { folder, device, offer -> push(Screen.FolderPassword(folder, device, offer)) },
                         active = origin == key,
+                        notificationDenials = container.notificationDenials,
                     )
                     is Screen.Files -> FilesScreen(
                         viewModel = viewModel {
@@ -259,6 +263,7 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
                         onAdded = { backStack.lastOrNull() == key && push(Screen.ConnectFolder(it, key.firstLaunch)) },
                         active = origin == key,
                         onShowDeviceId = { push(Screen.DeviceId) },
+                        onTurnOffOffline = turnOffOffline.takeIf { key.firstLaunch },
                     )
                     is Screen.ConnectFolder -> ConnectFolderScreen(
                         viewModel = viewModel { ConnectFolderViewModel(engine, key.deviceId, key.firstLaunch) },
@@ -271,6 +276,7 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
                             backStack.removeAll { it is Screen.ConnectFolder || it is Screen.AddDevice }
                         },
                         onOfferPassword = { push(Screen.FolderPassword(it.folderId, it.deviceId, forOffer = true)) },
+                        onTurnOffOffline = turnOffOffline.takeIf { key.firstLaunch },
                     )
                 }
             }

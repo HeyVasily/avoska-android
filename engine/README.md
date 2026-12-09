@@ -20,7 +20,7 @@ and errors. Calls that return data encode it as JSON or a single string.
 | `GlobalTree(folder, prefix, depth)` | JSON array of entries with `name`, `type`, `size` and `modTime`. Empty prefix means the folder root. Depth `0` returns immediate entries and `-1` returns all descendants. |
 | `FileInfo(folder, name)` | JSON object for a regular file with `size`, `modTime` (RFC 3339), `blocksHash` (hex) and `blockCount`. |
 | `GlobalFiles(folder, namesJSON)` | JSON array in requested name order. Each row has `name`, `state` (`file`, `deleted`, `absent` or `other`), `size`, `modTime`, `blocksHash` and `version`. Only a valid tombstone is reported as `deleted`. Lookups use the index currently available, one name at a time. |
-| `StagedBytes(targetDir)` | Decimal string with disk blocks allocated to the target’s staging files, including bitmaps. Missing staging is zero. |
+| `StagedBytes(targetDir)` | Decimal string with disk blocks allocated to the target’s staging files, including bitmaps. Missing staging is zero. Works while Syncthing is stopped. |
 | `StagedFiles(targetDir)` | JSON array of staged files whose bitmap names them, with `folder`, `name`, `bytes` (allocated by the part and its bitmap) and `busy` (written by the running job). Works while Syncthing is stopped. |
 | `ValidateNetwork(networkJSON)` | Nil when `Start` would accept the network options, otherwise the reason. Needs no running instance. |
 | `DiscardStaged(targetDir, folder, namesJSON, orphans)` | Removes the part, bitmap and bitmap temp file of each named file. Names of the running job are skipped. With `orphans`, also removes staged files that no bitmap names. Returns JSON with `freedBytes` and `busy`, the skipped names. Works while Syncthing is stopped. |
