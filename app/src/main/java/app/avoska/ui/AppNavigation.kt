@@ -21,7 +21,6 @@ import androidx.navigation3.ui.NavDisplay
 import app.avoska.AppContainer
 import app.avoska.DebugHooks
 import app.avoska.R
-import app.avoska.engine.Connection
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.FolderOffer
 import kotlinx.coroutines.flow.Flow
@@ -162,7 +161,8 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
     LaunchedEffect(status.removalFailed) {
         if (status.removalFailed) Toast.makeText(context, R.string.message_remove_failed, Toast.LENGTH_LONG).show()
     }
-    val turnOffOffline = if (status.connection == Connection.Disabled) ({ settings.setOfflineMode(false) }) else null
+    val preferences by settings.preferences.collectAsStateWithLifecycle()
+    val turnOffOffline = { settings.setOfflineMode(false) }
     val origin = backStack.lastOrNull()
     var pendingOffer by rememberSaveable(origin) { mutableStateOf<List<String>?>(null) }
     fun push(screen: Screen) = backStack.add(screen)
@@ -201,6 +201,7 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
         ),
         entryProvider = { key ->
             NavEntry(key) {
+                val active = backStack.lastOrNull() == key
                 when (key) {
                     Screen.Folders -> FoldersScreen(
                         viewModel = viewModel { FoldersViewModel(engine, settings) },
@@ -208,7 +209,7 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
                         onOpenSettings = { push(Screen.Settings) },
                         onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
                         onFolderPassword = { folder, device, offer -> push(Screen.FolderPassword(folder, device, offer)) },
-                        active = origin == key,
+                        active = active,
                         notificationDenials = container.notificationDenials,
                     )
                     is Screen.Files -> FilesScreen(
@@ -217,7 +218,7 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
                         },
                         onBack = if (key.dir.isEmpty() && backStack.firstOrNull() == key) null else { { pop() } },
                         onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
-                        active = origin == key,
+                        active = active,
                         onOpenFolder = { dir ->
                             if (engine.status.value.folders.any { it.id == key.folderId }) push(Screen.Files(key.folderId, dir))
                         },
@@ -245,7 +246,7 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
                         viewModel = viewModel { FolderPasswordViewModel(engine, key.folderId, key.deviceId, key.forOffer) },
                         onBack = { pop() },
                         onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
-                        active = origin == key,
+                        active = active,
                     )
                     Screen.SyncNetwork -> SyncNetworkScreen(viewModel { SyncNetworkViewModel(settings) }, onBack = { pop() })
                     Screen.NetworkServers -> NetworkServersScreen(
@@ -261,22 +262,22 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
                         firstLaunch = key.firstLaunch,
                         onBack = { pop() },
                         onAdded = { backStack.lastOrNull() == key && push(Screen.ConnectFolder(it, key.firstLaunch)) },
-                        active = origin == key,
+                        active = active,
                         onShowDeviceId = { push(Screen.DeviceId) },
-                        onTurnOffOffline = turnOffOffline.takeIf { key.firstLaunch },
+                        onTurnOffOffline = turnOffOffline.takeIf { key.firstLaunch && preferences.offlineMode },
                     )
                     is Screen.ConnectFolder -> ConnectFolderScreen(
                         viewModel = viewModel { ConnectFolderViewModel(engine, key.deviceId, key.firstLaunch) },
                         firstLaunch = key.firstLaunch,
                         onBack = { pop() },
                         onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
-                        active = origin == key,
+                        active = active,
                         onDone = {
                             // Back to where Add device was opened, normally Settings.
                             backStack.removeAll { it is Screen.ConnectFolder || it is Screen.AddDevice }
                         },
                         onOfferPassword = { push(Screen.FolderPassword(it.folderId, it.deviceId, forOffer = true)) },
-                        onTurnOffOffline = turnOffOffline.takeIf { key.firstLaunch },
+                        onTurnOffOffline = turnOffOffline.takeIf { key.firstLaunch && preferences.offlineMode },
                     )
                 }
             }
