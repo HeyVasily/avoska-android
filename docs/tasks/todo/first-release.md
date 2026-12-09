@@ -2,7 +2,7 @@
 title: Publish the first release
 priority: P0
 assignee: together
-depends_on: [e2e-race-free, pairing-and-ux]
+depends_on: []
 touches:
   - .github/workflows/
   - app/build.gradle.kts
@@ -28,4 +28,4 @@ Avoska's first release is published on GitHub Releases. The release flow also fi
 - Operator setup is documented in [CI](../../ci.md#one-time-operator-setup).
 
 ## Next
-After the release prerequisites are complete, configure the protected environment and signing key. Push `v0.1.0` from the reviewed release commit and approve its signing job.
+Publish once Batch 1 of `pairing-and-ux` (first-run pairing) is merged: the operator creates the signing key and the protected `release` environment, then pushes `v0.1.0` from master and approves its signing job.
