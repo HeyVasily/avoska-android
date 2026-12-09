@@ -55,10 +55,18 @@ fun ConnectFolderScreen(
     /** Opens the Folder password screen to accept an offer that needs the folder password. */
     onFolderPassword: (folderId: String) -> Unit = {},
     active: Boolean = true,
+    onOfferPassword: (FolderOffer) -> Unit = { onFolderPassword(it.folderId) },
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(state.acceptance.accepted, active) {
         if (active && state.acceptance.accepted != null) viewModel.consumeAccepted()?.let(onAccepted)
+    }
+    val alternate by viewModel.alternateId.collectAsStateWithLifecycle()
+    LaunchedEffect(alternate, active) {
+        if (alternate == AlternateId.READY && active) {
+            viewModel.consumeAlternateId()
+            onBack()
+        }
     }
     val device = state.device
     val connected = device?.connected == true
@@ -96,14 +104,15 @@ fun ConnectFolderScreen(
                     }
                     firstLaunch -> {
                         state.offers.forEach { offer ->
+                            val peer = state.devices.firstOrNull { it.id == offer.deviceId }
                             OfferCard(
                                 folder = offer.label,
-                                deviceName = device?.name.orEmpty(),
+                                deviceName = peer?.name ?: offer.deviceId.substringBefore('-'),
                                 onAccept = when {
                                     // The device would store this phone's copy encrypted: nothing to show.
                                     offer.receiveEncrypted -> null
-                                    offer.remoteEncrypted || device?.untrusted == true -> {
-                                        { onFolderPassword(offer.folderId) }
+                                    offer.remoteEncrypted || peer?.untrusted == true -> {
+                                        { onOfferPassword(offer) }
                                     }
                                     else -> { { viewModel.accept(offer) } }
                                 },
@@ -117,9 +126,10 @@ fun ConnectFolderScreen(
             }
             if (firstLaunch) {
                 TextButton(
-                    onClick = onBack,
+                    onClick = viewModel::useAnotherId,
+                    enabled = alternate == AlternateId.IDLE,
                     modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 16.dp),
-                ) { Text(stringResource(R.string.add_another_device), fontSize = 16.sp) }
+                ) { Text(stringResource(R.string.use_another_id), fontSize = 16.sp) }
             } else {
                 Button(
                     onClick = onDone,

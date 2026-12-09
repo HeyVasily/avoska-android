@@ -56,6 +56,16 @@ All decided on 2026-11-02.
 
 - **Adding a computer (2026-12-07):** Add requires an active Syncthing session. In Offline mode, the form asks the user to go online. The phone's own ID and a change to an already configured computer's trust are refused at entry. The app remembers the awaited computer before adding it and opens Files once the accepted folder is in Syncthing's configuration.
 
+- **Removing a shared folder (2026-12-09):** after confirmation, one atomic selection write
+  records the folder ID and drops its selection rules and pending deselections. The folder
+  disappears at once. The engine ends its active batch, deletes library files, catalogue rows
+  and staged parts, then deletes the Syncthing configuration entry. Only HTTP 200 confirms the
+  configuration save. The engine then deletes its own Syncthing folder directory, clears the
+  cached index receipt and clears the journal. Startup repeats local cleanup and the next
+  session repeats the configuration DELETE, including after an HTTP 500. The phone reconnects
+  once no transfer holds the session so the computer can offer the folder again. Removing a
+  device keeps its folders, selections and copies.
+
 ## Proposed, not yet confirmed
 
 - **ABIs:** ship `arm64-v8a`. Use `x86_64` for emulator testing, possibly only in a test variant.

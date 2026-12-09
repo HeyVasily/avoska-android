@@ -39,7 +39,7 @@ object DebugHooks {
     private var networkAction: ((NetworkServersViewModel) -> Unit)? = null
 
     val scenes = listOf(
-        "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-remove", "files-offline", "files-no-player",
+        "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-remove", "files-offline", "files-no-player",
         "settings", "sync-network", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer",
         "folder-password", "folder-password-wrong",
     )
@@ -56,11 +56,12 @@ object DebugHooks {
         val settings = files + Screen.Settings
         fun ref(path: String) = FileRef(DemoData.FOLDER_ID, path)
         return when (name) {
+            "folders" -> listOf(Screen.Folders)
             "files-first" -> files.also {
                 DemoData.files().filter { it.keep }.forEach { engine.setKeep(it.ref, false) }
             }
             "files-getting-list", "files-empty" -> {
-                engine.status.value.folders.forEach { engine.dropFolder(it.id) }
+                engine.status.value.folders.forEach { engine.removeFolder(it.id) }
                 runBlocking {
                     engine.addDevice(DemoData.SCANNED_DEVICE_ID)
                     engine.connectPendingDevices()

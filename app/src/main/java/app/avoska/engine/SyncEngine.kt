@@ -74,6 +74,10 @@ interface SyncEngine {
      * Waits for the session to determine whether the device can be added.
      */
     suspend fun addDevice(deviceId: String, untrusted: Boolean = false): AddDeviceResult
+    fun removeFolder(folderId: String): Boolean = false
+
+    suspend fun removeDevice(deviceId: String): Boolean = false
+
     fun retryEngineStart()
 
     /** Accepts [offer]; [password] is the folder password, for an untrusted or encrypting device. */
@@ -141,6 +145,7 @@ data class SharedFolder(
     val deviceIds: List<String> = emptyList(),
     /** Devices this folder is shared with under a folder password. */
     val passwordDeviceIds: Set<String> = emptySet(),
+    val localBytes: Long = 0,
 )
 
 /** A folder a connected device wants to share with this phone. */

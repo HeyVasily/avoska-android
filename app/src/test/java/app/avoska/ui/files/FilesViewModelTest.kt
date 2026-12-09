@@ -75,6 +75,17 @@ class FilesViewModelTest {
     }
 
     @Test
+    fun acceptingABannerPublishesOneNavigationResult() = runBlocking {
+        engine.addDevice(DemoData.SCANNED_DEVICE_ID)
+        engine.connectPendingDevices()
+        val offer = engine.status.value.pendingOffers.single()
+        viewModel.acceptOffer(offer)
+        assertEquals(offer, withTimeout(TIMEOUT) { viewModel.uiState.first { it.accepted != null } }.accepted)
+        assertEquals(offer, viewModel.consumeAccepted())
+        assertNull(viewModel.consumeAccepted())
+    }
+
+    @Test
     fun tappingAFileNotOnTheDeviceOpensItWhenTheDownloadEnds() = runBlocking {
         val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
         viewModel.openFile(row("Drone footage raw.mov"))

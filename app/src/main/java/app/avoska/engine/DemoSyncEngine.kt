@@ -291,13 +291,35 @@ class DemoSyncEngine(
         s.copy(indexedFolders = s.indexedFolders + folderId, files = s.files + files.associateBy { it.ref })
     }
 
-    /** Simulation: the configured folder disappears while its Files screen is open. */
-    fun dropFolder(folderId: String) = mutate { s ->
-        s.copy(
-            folders = s.folders.filterNot { it.id == folderId },
-            indexedFolders = s.indexedFolders - folderId,
-            files = s.files.filterKeys { it.folderId != folderId },
-        )
+    override fun removeFolder(folderId: String): Boolean {
+        mutate { s ->
+            val freed = s.files.values.filter { it.ref.folderId == folderId && it.local != LocalCopy.NONE }.sumOf { it.sizeBytes }
+            s.copy(
+                folders = s.folders.filterNot { it.id == folderId },
+                indexedFolders = s.indexedFolders - folderId,
+                folderConnections = s.folderConnections - folderId,
+                files = s.files.filterKeys { it.folderId != folderId },
+                partial = s.partial.filterKeys { it.folderId != folderId },
+                offers = s.offers.filterNot { it.folderId == folderId },
+                freeBytes = s.freeBytes + freed + s.partial.filterKeys { it.folderId == folderId }.values.sum(),
+            ).finishRunsWithoutWork()
+        }
+        return true
+    }
+
+    override suspend fun removeDevice(deviceId: String): Boolean {
+        mutate { s ->
+            val after = if (s.awaitedDeviceId == deviceId) s.copy(awaitedDeviceId = null) else s
+            if (s.offline) after else after.copy(
+                devices = s.devices.filterNot { it.id == deviceId },
+                offers = s.offers.filterNot { it.deviceId == deviceId },
+                folders = s.folders.map { folder ->
+                    val ids = folder.deviceIds - deviceId
+                    folder.copy(deviceIds = ids, deviceCount = ids.size, passwordDeviceIds = folder.passwordDeviceIds - deviceId)
+                },
+            )
+        }
+        return !state.value.offline
     }
 
     /** Simulation: the running download receives [bytes]. */
@@ -409,7 +431,10 @@ private fun DemoState.toStatus(): EngineStatus {
             else -> Connection.Online(connected, devices.size)
         },
         devices = if (offline) devices.map { it.copy(connected = false) } else devices,
-        folders = folders,
+        folders = folders.map { folder ->
+            val local = files.values.filter { it.ref.folderId == folder.id && it.local != LocalCopy.NONE }.sumOf { it.sizeBytes }
+            folder.copy(localBytes = local + partial.filterKeys { it.folderId == folder.id }.values.sum())
+        },
         pendingOffers = offers,
         sync = shownRun?.let { run ->
             val queued = run.queue.mapNotNull { files[it] }

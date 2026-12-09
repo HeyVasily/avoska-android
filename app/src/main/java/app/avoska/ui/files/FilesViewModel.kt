@@ -31,7 +31,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onStart
@@ -39,6 +38,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -81,7 +81,6 @@ sealed interface FilesMessage {
     data object SyncNotStarted : FilesMessage
     data class DownloadNeedsSpace(val bytes: Long) : FilesMessage
     data object SelectionNotSaved : FilesMessage
-    data object RemoveFailed : FilesMessage
     class FolderAcceptFailed(val offer: FolderOffer) : FilesMessage
 }
 
@@ -102,6 +101,7 @@ data class FilesUiState(
     val canDownload: Boolean,
     /** Flow 2: folders offered later by any device. */
     val offers: List<OfferItem> = emptyList(),
+    val accepted: FolderOffer? = null,
     /** A device of this folder whose folder password does not work. */
     val passwordProblem: PasswordProblem? = null,
     val menu: FileRow? = null,
@@ -126,6 +126,7 @@ data class OpenRequest(val ref: FileRef, val target: OpenTarget?)
 data class NoPlayer(val ref: FileRef, val showAddress: Boolean = false)
 
 private data class LocalUi(
+    val accepted: FolderOffer? = null,
     val tab: FilesTab = FilesTab.ALL,
     val sort: SortOrder = SortOrder.NAME,
     val menu: FileRef? = null,
@@ -185,14 +186,6 @@ class FilesViewModel(
                 SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
                 build(engine.status.value, settings.preferences.value, null, local.value),
             )
-
-    init {
-        viewModelScope.launch {
-            engine.status.map { it.removalFailed }.distinctUntilChanged().filter { it }.collect {
-                local.update { it.copy(message = FilesMessage.RemoveFailed) }
-            }
-        }
-    }
 
     fun selectTab(tab: FilesTab) = local.update { it.copy(tab = tab) }
     fun selectSort(sort: SortOrder) = local.update { it.copy(sort = sort) }
@@ -329,10 +322,14 @@ class FilesViewModel(
         viewModelScope.launch {
             val accepted = engine.acceptFolder(offer)
             if (offerRetries[key] !== failure) return@launch
-            if (accepted) offerRetries.remove(key)
-            else local.update { it.copy(message = failure) }
+            if (accepted) {
+                offerRetries.remove(key)
+                local.update { it.copy(accepted = offer) }
+            } else local.update { it.copy(message = failure) }
         }
     }
+
+    fun consumeAccepted(): FolderOffer? = local.getAndUpdate { it.copy(accepted = null) }.accepted
 
     fun finishOfferRetry(failure: FilesMessage.FolderAcceptFailed, retry: Boolean) {
         val offer = failure.offer
@@ -389,14 +386,8 @@ class FilesViewModel(
             onDeviceBytes = onDevice?.sumOf { it.localBytes },
             bar = syncBar(status, prefs),
             canDownload = status.canDownload,
-            offers = status.pendingOffers.map { offer ->
-                val device = status.devices.firstOrNull { it.id == offer.deviceId }
-                OfferItem(
-                    offer,
-                    deviceName = device?.name ?: offer.deviceId.substringBefore('-'),
-                    needsPassword = offer.remoteEncrypted || device?.untrusted == true,
-                )
-            },
+            offers = status.offerItems(),
+            accepted = ui.accepted,
             passwordProblem = status.folders.firstOrNull { it.id == folderId }?.deviceIds.orEmpty()
                 .firstNotNullOfOrNull { id -> status.devices.firstOrNull { it.id == id && it.password in PasswordCheck.PROBLEMS } }
                 ?.let { PasswordProblem(it.id, it.name ?: it.id.substringBefore('-'), it.password!!) },
@@ -461,5 +452,14 @@ internal fun syncBar(status: EngineStatus, prefs: Preferences): SyncBar {
     return SyncBar.Idle(
         status.pendingBytes, status.freeBytes, block, status.failure, status.spaceRequired, status.networkBlock,
         showSelectionHint = !status.hasSelectionOrCopies,
+    )
+}
+
+internal fun EngineStatus.offerItems(): List<OfferItem> = pendingOffers.map { offer ->
+    val device = devices.firstOrNull { it.id == offer.deviceId }
+    OfferItem(
+        offer,
+        deviceName = device?.name ?: offer.deviceId.substringBefore('-'),
+        needsPassword = offer.remoteEncrypted || device?.untrusted == true,
     )
 }

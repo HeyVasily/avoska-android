@@ -1,14 +1,12 @@
 package app.avoska.ui.files
 
 import android.content.ClipData
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
@@ -30,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import app.avoska.R
 import app.avoska.engine.EntryState
 import app.avoska.open.FileOpener
+import app.avoska.ui.common.MenuLine
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.formatSize
 import kotlinx.coroutines.launch
@@ -99,46 +98,6 @@ private fun stateText(state: EntryState): String? = when (state) {
     is EntryState.Downloading -> stringResource(R.string.state_downloading)
     EntryState.OnDevice -> stringResource(R.string.state_on_device)
     EntryState.Outdated -> stringResource(R.string.state_outdated)
-}
-
-@Composable
-private fun MenuLine(
-    icon: Int,
-    title: String,
-    hint: String? = null,
-    enabled: Boolean = true,
-    onClick: (() -> Unit)?,
-) {
-    val alpha = if (enabled) 1f else 0.38f
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .then(if (onClick != null) Modifier.clickable(enabled = enabled, onClick = onClick) else Modifier)
-            .padding(horizontal = 20.dp, vertical = 6.dp),
-    ) {
-        AppIcon(
-            icon,
-            tint = if (onClick == null) {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            } else {
-                MaterialTheme.colorScheme.onSurface.copy(alpha = alpha)
-            },
-        )
-        Spacer(Modifier.width(16.dp))
-        Column {
-            Text(title, fontSize = 16.sp, lineHeight = 22.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha))
-            if (hint != null) {
-                Text(
-                    hint,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha),
-                )
-            }
-        }
-    }
 }
 
 /** Flow 4: deleting the local copy asks first and shows the size it frees. */

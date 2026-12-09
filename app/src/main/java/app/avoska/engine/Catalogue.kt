@@ -223,6 +223,12 @@ class Catalogue(
         return complete
     }
 
+    fun dropFolder(folderId: String) = synchronized(lock) {
+        deleteFolderDirectory(targetDirectory(folderId))
+        if (folders.remove(folderId) != null) dirty = true
+        flush()
+    }
+
     fun flush() = synchronized(lock) {
         if (!dirty) return@synchronized
         val json = buildJsonObject {

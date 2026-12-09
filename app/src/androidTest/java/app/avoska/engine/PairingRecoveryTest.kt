@@ -124,21 +124,39 @@ class PairingRecoveryTest {
             phone, emptyList(), listOf(SharedFolder(FOLDER, "Media", 1, listOf(peer))),
             indexedFolders = setOf(FOLDER),
         ))
-        withEngine { engine ->
+        val selection = SelectionStore(File(temporary.root, "selection.json"))
+        val deletes = AtomicInteger()
+        val sessions = AtomicInteger()
+        val intercept = restWithInterceptor { call ->
+            val request = call.request()
+            if (request.method == "DELETE" && request.url.encodedPath == "/rest/config/folders/$FOLDER" &&
+                deletes.getAndIncrement() == 0
+            ) failure(request) else call.proceed(request)
+        }
+        withEngine(selection = selection, restApi = { session ->
+            sessions.incrementAndGet()
+            intercept(session)
+        }) { engine ->
             engine.setAppVisible(true)
             waitUntil("the original folder has a browse and a remembered index", 60_000) {
                 runBlocking { engine.fileList(FOLDER, "").first().listing == Listing.INDEXED }
             }
-            val request = Request.Builder()
-                .url("http://${Bridge.apiAddress()}/rest/config/folders/$FOLDER")
-                .header("X-API-Key", Bridge.apiKey())
-                .delete()
-                .build()
-            OkHttpClient().newCall(request).execute().use { assertTrue(it.isSuccessful) }
-            waitUntil("the folder and its cached receipt are removed", 60_000) {
+            assertTrue(engine.removeFolder(FOLDER))
+            waitUntil("a failed DELETE leaves the folder hidden and journalled", 60_000) {
                 val status = engine.status.value
-                status.folders.none { it.id == FOLDER } && FOLDER !in cache.load()!!.indexedFolders
+                status.folders.none { it.id == FOLDER } && status.removalFailed && FOLDER in selection.folderRemovals()
             }
+            assertTrue(FOLDER in cache.load()!!.indexedFolders)
+            assertTrue(runningConfig().folders.any { it.id == FOLDER })
+            engine.setOffline(true)
+            waitUntil("Syncthing stops", 60_000) { !Bridge.running() && engine.status.value.connection == Connection.Disabled }
+            engine.setOffline(false)
+            waitUntil("a new session retries the removal and reconnects", 60_000) {
+                sessions.get() >= 3 && engine.status.value.listSource == ListSource.LIVE &&
+                    FOLDER !in selection.folderRemovals() && FOLDER !in cache.load()!!.indexedFolders
+            }
+            assertEquals(2, deletes.get())
+            assertTrue(File(temporary.root, "original").isDirectory)
 
             runBlocking { assertTrue(engine.acceptFolder(offer)) }
             waitUntil("Syncthing browses the newly accepted folder", 60_000) {

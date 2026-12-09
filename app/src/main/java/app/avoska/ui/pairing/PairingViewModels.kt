@@ -75,6 +75,7 @@ data class ConnectFolderUiState(
     val phoneName: String,
     val phoneId: String,
     val acceptance: OfferAcceptance = OfferAcceptance(),
+    val devices: List<Device> = emptyList(),
 )
 
 data class OfferAcceptance(
@@ -84,14 +85,33 @@ data class OfferAcceptance(
 )
 
 /** Flow 1, steps 2 and 3: wait for the device [deviceId], then accept a folder it offers. */
-class ConnectFolderViewModel(private val engine: SyncEngine, private val deviceId: String) : ViewModel() {
+class ConnectFolderViewModel(
+    private val engine: SyncEngine,
+    private val deviceId: String,
+    private val firstLaunch: Boolean = false,
+) : ViewModel() {
+    private val alternate = MutableStateFlow(AlternateId.IDLE)
+    val alternateId = alternate.asStateFlow()
+
+    fun useAnotherId() {
+        if (alternate.value != AlternateId.IDLE) return
+        alternate.value = AlternateId.REMOVING
+        viewModelScope.launch {
+            engine.removeDevice(deviceId)
+            alternate.value = AlternateId.READY
+        }
+    }
+
+    fun consumeAlternateId() { alternate.value = AlternateId.IDLE }
+
     private val acceptance = MutableStateFlow(OfferAcceptance())
     val uiState: StateFlow<ConnectFolderUiState> = combine(engine.status, acceptance, ::stateFor)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), stateFor(engine.status.value, acceptance.value))
 
     private fun stateFor(status: EngineStatus, attempt: OfferAcceptance) = ConnectFolderUiState(
         device = status.devices.firstOrNull { it.id == deviceId },
-        offers = status.pendingOffers.filter { it.deviceId == deviceId },
+        offers = status.pendingOffers.filter { firstLaunch || it.deviceId == deviceId },
+        devices = status.devices,
         phoneName = status.thisDeviceName,
         phoneId = status.thisDeviceId,
         acceptance = attempt,
@@ -121,3 +141,5 @@ class ConnectFolderViewModel(private val engine: SyncEngine, private val deviceI
         engine.ignoreFolder(offer)
     }
 }
+
+enum class AlternateId { IDLE, REMOVING, READY }

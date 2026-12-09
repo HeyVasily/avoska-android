@@ -23,6 +23,33 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class ConnectFolderViewModelTest {
     @Test
+    fun firstRunShowsEveryOfferAndUseAnotherIdRemovesTheAwaitedComputer() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val demo = DemoSyncEngine(backgroundScope, autoAdvance = false)
+        val first = DemoData.SCANNED_DEVICE_ID
+        val second = DemoData.THIS_DEVICE_ID.replaceFirstChar { 'Z' }
+        demo.addDevice(first)
+        demo.connectPendingDevices()
+        demo.addDevice(second)
+        demo.connectPendingDevices()
+        val model = ConnectFolderViewModel(demo, second, firstLaunch = true)
+        try {
+            assertEquals(setOf(first, second), model.uiState.value.offers.map { it.deviceId }.toSet())
+            model.useAnotherId()
+            runCurrent()
+            assertEquals(AlternateId.READY, model.alternateId.value)
+            assertFalse(demo.status.value.devices.any { it.id == second })
+            assertEquals(null, demo.status.value.awaitedDeviceId)
+            model.consumeAlternateId()
+            assertEquals(AlternateId.IDLE, model.alternateId.value)
+        } finally {
+            model.viewModelScope.cancel()
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
     fun onlyTheAwaitedComputerCanOfferAFolder() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         var model: ConnectFolderViewModel? = null

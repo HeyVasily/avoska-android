@@ -15,7 +15,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import app.avoska.AvoskaApp
+import app.avoska.AppContainer
 import app.avoska.R
 import app.avoska.ui.theme.AvoskaTheme
 import java.io.File
@@ -37,7 +37,7 @@ class OpenSourceLicensesScreenTest {
 
     private fun checkLicenses(dark: Boolean) {
         val theme = if (dark) "dark" else "light"
-        val container = (compose.activity.application as AvoskaApp).container()
+        val container = AppContainer(compose.activity.applicationContext, demo = true)
         val softwareTitle = compose.activity.getString(R.string.open_source_software)
         var openedUri = ""
         val uriHandler = object : UriHandler {

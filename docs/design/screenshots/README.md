@@ -4,6 +4,7 @@ Screenshots of the demo app on the emulator, one per screen and state, in the li
 
 | Screen or state | Light | Dark | Mockup |
 |---|---|---|---|
+| Folder list | `folders-light.png` | `folders-dark.png` | none |
 | Files, All files | `files-light.png` | `files-dark.png` | `files.html` |
 | Files, first selection | `files-first-light.png` | `files-first-dark.png` | none |
 | Files, getting the first list | `files-getting-list-light.png` | `files-getting-list-dark.png` | none |

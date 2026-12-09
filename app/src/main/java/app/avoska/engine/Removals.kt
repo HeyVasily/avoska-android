@@ -1,6 +1,7 @@
 package app.avoska.engine
 
 import java.io.File
+import java.nio.file.Files
 
 /** A staged part that its bitmap names. [busy] while the running bridge job writes it. */
 internal data class StagedFile(val folderId: String, val name: String, val bytes: Long, val busy: Boolean)
@@ -61,6 +62,25 @@ internal class Removals(
             }
             swept && ok
         }
+    }
+
+    fun removeFolderData(folderId: String): Boolean = try {
+        val target = catalogue.targetDirectory(folderId)
+        if (Files.isSymbolicLink(target.toPath())) Files.delete(target.toPath())
+        if (!catalogue.remove(folderId, "", selection) { false }) {
+            false
+        } else {
+            val names = staging.stagedFiles(target).filter { it.folderId == folderId }.map { it.name }
+            if (staging.discardStaged(target, folderId, names, orphans = true).isNotEmpty()) {
+                false
+            } else {
+                catalogue.dropFolder(folderId)
+                true
+            }
+        }
+    } catch (e: Exception) {
+        report("remove folder data", e)
+        false
     }
 
     /** Discards the folder's staged parts that are no longer selected, after their batch stopped. */

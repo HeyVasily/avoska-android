@@ -267,5 +267,12 @@ func DiscardStaged(targetDir, folder, namesJSON string, orphans bool) (result st
 			return "", err
 		}
 	}
+	if len(entries) == 0 && busy == nil {
+		// Remove only an empty directory. Unrecognized entries are left alone.
+		if err := os.Remove(stage.Name()); err != nil && !errors.Is(err, syscall.ENOTEMPTY) &&
+			!errors.Is(err, syscall.EEXIST) && !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	}
 	return asJSON(out)
 }

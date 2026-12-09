@@ -26,6 +26,7 @@ class SelectionStore(private val file: File) {
         val rules: Map<String, Map<String, Boolean>> = emptyMap(),
         val manual: Map<String, Set<String>> = emptyMap(),
         val removing: Map<String, Set<String>> = emptyMap(),
+        val removingFolders: Set<String> = emptySet(),
     )
 
     private val lock = Any()
@@ -48,6 +49,7 @@ class SelectionStore(private val file: File) {
     }
 
     fun set(folderId: String, path: String, keep: Boolean) = synchronized(lock) {
+        if (folderId in current.removingFolders) return@synchronized
         val next = withRule(folderId, path, keep)
         if (next != current) update(next)
     }
@@ -57,6 +59,7 @@ class SelectionStore(private val file: File) {
      * false, with nothing changed, when the write fails.
      */
     fun beginRemoval(folderId: String, path: String): Boolean = synchronized(lock) {
+        if (folderId in current.removingFolders) return@synchronized false
         val next = withRule(folderId, path, keep = false)
         val roots = next.removing[folderId].orEmpty().filterNot { it.isAtOrUnder(path) }.toSet() + path
         runCatching { update(next.copy(removing = next.removing + (folderId to roots)), strict = true) }.isSuccess
@@ -97,6 +100,7 @@ class SelectionStore(private val file: File) {
     /** Persist the new keep rule before the move journal can be removed. */
     fun followMove(folderId: String, newPath: String, fromPath: String? = null) = synchronized(lock) {
         val folder = current.rules[folderId].orEmpty()
+        if (folderId in current.removingFolders) return@synchronized
         if (fromPath != null && !isKept(folder, fromPath)) return@synchronized
         if (!isKept(folder, newPath)) {
             update(current.copy(rules = current.rules + (folderId to (folder + (newPath to true)))), strict = true)
@@ -106,11 +110,23 @@ class SelectionStore(private val file: File) {
         }
     }
 
-    fun removeFolder(folderId: String) = synchronized(lock) {
-        if (folderId in current.rules || folderId in current.manual) {
-            update(current.copy(rules = current.rules - folderId, manual = current.manual - folderId))
-        }
+    fun beginFolderRemoval(folderId: String): Boolean = synchronized(lock) {
+        if (folderId in current.removingFolders) return@synchronized true
+        runCatching {
+            update(current.copy(
+                rules = current.rules - folderId,
+                manual = current.manual - folderId,
+                removing = current.removing - folderId,
+                removingFolders = current.removingFolders + folderId,
+            ), strict = true)
+        }.isSuccess
     }
+
+    fun endFolderRemoval(folderId: String) = synchronized(lock) {
+        update(current.copy(removingFolders = current.removingFolders - folderId), strict = true)
+    }
+
+    fun folderRemovals(): Set<String> = synchronized(lock) { current.removingFolders }
 
     private fun replaceRoots(folderId: String, roots: Set<String>): Map<String, Set<String>> =
         if (roots.isEmpty()) current.manual - folderId else current.manual + (folderId to roots)
@@ -130,7 +146,9 @@ class SelectionStore(private val file: File) {
         val removing = root["removing"]?.jsonObject.orEmpty().mapValues { (_, paths) ->
             (paths as JsonArray).map { (it as JsonPrimitive).content }.toSet()
         }
-        Selection(rules, manual.filterValues { it.isNotEmpty() }, removing.filterValues { it.isNotEmpty() })
+        val removingFolders = (root["removingFolders"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content }.toSet()
+        Selection(rules - removingFolders, manual.filterValues { it.isNotEmpty() } - removingFolders,
+            removing.filterValues { it.isNotEmpty() } - removingFolders, removingFolders)
             .also { intact = true }
     }.getOrDefault(Selection())
 
@@ -140,6 +158,7 @@ class SelectionStore(private val file: File) {
     private fun update(next: Selection, strict: Boolean = false) {
         val json = buildJsonObject {
             put("version", 3)
+            if (next.removingFolders.isNotEmpty()) put("removingFolders", JsonArray(next.removingFolders.sorted().map(::JsonPrimitive)))
             put("folders", JsonObject(next.rules.mapValues { (_, rules) -> JsonObject(rules.mapValues { JsonPrimitive(it.value) }) }))
             put("manual", JsonObject(next.manual.mapValues { (_, roots) -> JsonArray(roots.sorted().map(::JsonPrimitive)) }))
             put("removing", JsonObject(next.removing.mapValues { (_, roots) -> JsonArray(roots.sorted().map(::JsonPrimitive)) }))

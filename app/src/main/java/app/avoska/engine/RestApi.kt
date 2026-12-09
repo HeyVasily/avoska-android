@@ -42,6 +42,8 @@ class RestApi(private val session: SyncthingSession, private val client: OkHttpC
 
     fun put(vararg segments: String, body: JsonObject): JsonElement = call("PUT", url(segments), body.toBody())
 
+    fun delete(vararg segments: String): JsonElement = call("DELETE", url(segments), null)
+
     fun patch(vararg segments: String, body: JsonObject): JsonElement = call("PATCH", url(segments), body.toBody())
 
     fun post(vararg segments: String, query: Map<String, String> = emptyMap(), body: JsonObject): JsonElement =
@@ -88,7 +90,7 @@ class RestApi(private val session: SyncthingSession, private val client: OkHttpC
         Request.Builder().url(url).header("X-API-Key", session.apiKey).method(method, body).build()
 
     private fun call(method: String, url: HttpUrl, body: RequestBody?): JsonElement {
-        val configWrite = body != null && url.pathSegments.take(2) == listOf("rest", "config")
+        val configWrite = method != "GET" && url.pathSegments.take(2) == listOf("rest", "config")
         val transport = if (configWrite) configClient else client
         return read(method, url, transport.newCall(request(method, url, body)).execute(), configWrite)
     }

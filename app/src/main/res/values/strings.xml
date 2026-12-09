@@ -160,7 +160,7 @@
     <string name="ignore">Ignore</string>
     <string name="accept">Accept</string>
     <string name="no_offer_hint">No offer yet? Check that both devices are online and that you shared the folder with this phone.</string>
-    <string name="add_another_device">Add another device</string>
+    <string name="use_another_id">Use another ID</string>
     <string name="done">Done</string>
     <string name="device_connected_hint">The device is connected. Folders it shares are offered on the Files screen.</string>
     <!-- Files: bottom bar, transfer states -->
@@ -403,4 +403,12 @@
     <string name="license_summary">%1$s · %2$s</string>
     <string name="mozilla_public_license">Mozilla Public License 2.0</string>
     <string name="license_source">View source</string>
+    <string name="remove_device">Remove device</string>
+    <string name="remove_device_confirm">Remove %1$s? Its folders stay on this phone.</string>
+    <string name="remove_device_failed">Could not remove the device. Go online and try again.</string>
+    <string name="remove_folder">Remove folder</string>
+    <string name="remove_folder_confirm">Remove %1$s and delete %2$s of its data from this phone?</string>
+    <string name="remove_folder_confirm_empty">Remove %1$s from this phone?</string>
+    <string name="folder_shared_with_none">Shared with no device</string>
+    <string name="folder_local_size">%1$s on this phone</string>
 </resources>

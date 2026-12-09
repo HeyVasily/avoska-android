@@ -10,7 +10,10 @@ import app.avoska.engine.EngineStatus
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.SharedFolder
 import app.avoska.engine.SyncEngine
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -39,13 +42,54 @@ data class SettingsUiState(
     val freeBytes: Long,
 )
 
-class SettingsViewModel(engine: SyncEngine, private val settings: AppSettings) : ViewModel() {
+sealed interface SettingsItem {
+    val id: String
+    data class Device(override val id: String) : SettingsItem
+    data class Folder(override val id: String) : SettingsItem
+}
+
+data class ItemSheet(
+    val item: SettingsItem,
+    val confirming: Boolean = false,
+    val busy: Boolean = false,
+    val error: Int? = null,
+)
+
+class SettingsViewModel(private val engine: SyncEngine, private val settings: AppSettings) : ViewModel() {
     val uiState: StateFlow<SettingsUiState> = combine(engine.status, settings.preferences, ::build)
         .stateIn(
             viewModelScope,
             SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
             build(engine.status.value, settings.preferences.value),
         )
+
+    private val itemSheet = MutableStateFlow<ItemSheet?>(null)
+    val sheet = itemSheet.asStateFlow()
+
+    fun openItem(item: SettingsItem) { itemSheet.value = ItemSheet(item) }
+    fun closeItem() { itemSheet.value = null }
+    fun askRemove() { itemSheet.value = itemSheet.value?.copy(confirming = true, error = null) }
+    fun cancelRemove() { itemSheet.value = itemSheet.value?.copy(confirming = false) }
+
+    fun confirmRemove() {
+        val current = itemSheet.value ?: return
+        if (!current.confirming || current.busy) return
+        val removing = current.copy(confirming = false, busy = true)
+        itemSheet.value = removing
+        when (val item = current.item) {
+            is SettingsItem.Folder -> {
+                itemSheet.value = if (engine.removeFolder(item.id)) null
+                    else current.copy(confirming = false, error = app.avoska.R.string.message_selection_not_saved)
+            }
+            is SettingsItem.Device -> viewModelScope.launch {
+                val removed = engine.removeDevice(item.id)
+                if (itemSheet.value === removing) {
+                    itemSheet.value = if (removed) null
+                        else current.copy(confirming = false, error = app.avoska.R.string.remove_device_failed)
+                }
+            }
+        }
+    }
 
     fun setOfflineMode(enabled: Boolean) = settings.setOfflineMode(enabled)
 }

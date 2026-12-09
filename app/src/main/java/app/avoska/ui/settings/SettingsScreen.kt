@@ -49,8 +49,10 @@ fun SettingsScreen(
     onOpenSourceLicenses: () -> Unit,
     /** Opens the Folder password screen for a device, which lets the user pick the folder. */
     onFolderPassword: (deviceId: String) -> Unit = {},
+    onOpenFolder: (folderId: String) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val sheet by viewModel.sheet.collectAsStateWithLifecycle()
     var showAbout by rememberSaveable { mutableStateOf(false) }
     Scaffold(
         topBar = { AppTopBar(stringResource(R.string.settings), onBack = onBack) },
@@ -66,10 +68,6 @@ fun SettingsScreen(
             SectionHeader(stringResource(R.string.section_devices))
             state.devices.forEach { device ->
                 val problem = passwordProblem(device.password)
-                // A device that uses or needs a folder password opens the screen; the problem is the device's.
-                val shared = state.folders.filter { device.id in it.deviceIds }
-                val opens = shared.isNotEmpty() &&
-                    (device.untrusted || problem != null || shared.any { device.id in it.passwordDeviceIds })
                 SettingsRow(
                     icon = R.drawable.ic_pc,
                     title = device.name ?: device.id.substringBefore('-'),
@@ -80,8 +78,7 @@ fun SettingsScreen(
                         device.connected -> LocalStatusColors.current.ok
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
-                    chevron = opens,
-                    onClick = if (opens) { { onFolderPassword(device.id) } } else null,
+                    onClick = { viewModel.openItem(SettingsItem.Device(device.id)) },
                 )
             }
             SettingsRow(
@@ -97,6 +94,7 @@ fun SettingsScreen(
                     icon = R.drawable.ic_folder,
                     title = folder.label,
                     value = pluralStringResource(R.plurals.folder_devices, folder.deviceCount, folder.deviceCount),
+                    onClick = { viewModel.openItem(SettingsItem.Folder(folder.id)) },
                 )
             }
             SectionHeader(stringResource(R.string.section_sync))
@@ -132,6 +130,13 @@ fun SettingsScreen(
             )
             SettingsRow(title = stringResource(R.string.about), chevron = true, onClick = { showAbout = true })
         }
+    }
+    sheet?.let {
+        SettingsItemSheet(
+            it, state, viewModel,
+            onOpenFolder = { id -> viewModel.closeItem(); onOpenFolder(id) },
+            onFolderPassword = { id -> viewModel.closeItem(); onFolderPassword(id) },
+        )
     }
     if (showAbout) {
         AlertDialog(

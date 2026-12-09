@@ -395,6 +395,7 @@ internal class Transfers(
                     if (result is TransferResult.Finished) result = TransferResult.Failed(SyncFailure.OTHER)
                 } finally {
                     try {
+                        clearActiveBatch()
                         if (run.holdTaken) backend.release()
                     } catch (e: Exception) {
                         backend.report(e)
@@ -483,6 +484,8 @@ internal class Transfers(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                clearActiveBatch()
+                if (needsReplan(run, priorities, files)) continue
                 backend.report(e)
                 if (++startFailures >= MAX_START_ATTEMPTS) return TransferResult.Failed(SyncFailure.OTHER)
                 continue
@@ -491,7 +494,13 @@ internal class Transfers(
 
             val result = watch(run, batch, plan, priorities)
             if (result != null) return result
+            clearActiveBatch()
         }
+    }
+
+    // A replan can wait for a config change. Publish the end of the batch before reading it.
+    private fun clearActiveBatch() = synchronized(lock) {
+        mutable.value = mutable.value.copy(active = emptySet(), progress = emptyMap())
     }
 
     private suspend fun watch(
