@@ -11,11 +11,14 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runAndroidComposeUiTest
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.avoska.AppSettings
+import app.avoska.AvoskaApp
 import app.avoska.R
 import app.avoska.syncthing.bridge.Bridge
 import app.avoska.ui.AppNavigation
@@ -125,7 +128,7 @@ class PairingRecoveryTest {
     }
 
     @Test
-    fun coldRecoveryKeepsTheDeviceIdPastedBeforeSyncthingStarts() {
+    fun coldRecoveryKeepsTheDeviceIdPastedBeforeSyncthingStarts() = withAppEngineOffline {
         val peer = DemoData.SCANNED_DEVICE_ID
         val pasted = DemoData.HOME_PC_ID
         val phone = prepareSyncthing { api ->
@@ -171,7 +174,11 @@ class PairingRecoveryTest {
     }
 
     @Test
-    fun anAppliedButUnsavedDeviceDeleteKeepsItsRetryTarget() = runBlocking<Unit> {
+    fun anAppliedButUnsavedDeviceDeleteKeepsItsRetryTarget() = withAppEngineOffline {
+        runBlocking { checkDeviceRemovalAndReAdd() }
+    }
+
+    private suspend fun checkDeviceRemovalAndReAdd() {
         val peer = DemoData.SCANNED_DEVICE_ID
         prepareSyncthing { api ->
             configurePeer(api, peer, name = "Computer")
@@ -674,6 +681,33 @@ class PairingRecoveryTest {
             return session.deviceId
         } finally {
             BridgeProcess.stop()
+        }
+    }
+
+    /** A Compose test activity also wakes the app's process-lifecycle engine from AppStartTest. */
+    private inline fun withAppEngineOffline(test: () -> Unit) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val app = instrumentation.targetContext.applicationContext as AvoskaApp
+        val container = app.container()
+        val wasOffline = container.settings.preferences.value.offlineMode
+        container.settings.setOfflineMode(true)
+        try {
+            waitUntil("the app's engine is offline", 60_000) {
+                container.engine.status.value.connection == Connection.Disabled && !Bridge.running()
+            }
+            test()
+        } finally {
+            try {
+                waitUntil("the Compose test activity leaves the foreground", 10_000) {
+                    var visible = true
+                    instrumentation.runOnMainSync {
+                        visible = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                    }
+                    !visible
+                }
+            } finally {
+                container.settings.setOfflineMode(wasOffline)
+            }
         }
     }
 
