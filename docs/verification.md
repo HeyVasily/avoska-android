@@ -27,7 +27,8 @@ user homes, Go module caches and Go build caches. Gradle's build cache is disabl
 and dependency verification is strict for both builds. SHA-256 and a byte-for-byte
 comparison are logged before signing. The pinned gomobile tool is patched at build time to use relative
 paths for local Go module replacements, which Go records in the bridge library.
-The bridge build needs GNU `patch`. See [CI](ci.md#github-releases) for dispatch
+The release build also omits Android Gradle Plugin VCS metadata, which otherwise
+depends on how the source was checked out. The bridge build needs GNU `patch`. See [CI](ci.md#github-releases) for dispatch
 and operator setup.
 
 The workflow runs `dev/check.sh` and the F-Droid tracked-source scan. It also checks

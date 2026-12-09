@@ -27,6 +27,8 @@ android {
 
     buildTypes {
         release {
+            // Keep the APK identical when built from a checkout or a source archive.
+            vcsInfo.include = false
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
