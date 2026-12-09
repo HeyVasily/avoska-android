@@ -19,37 +19,5 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install fdroidserver
-        run: |
-          python3 -m venv "$RUNNER_TEMP/fdroid-venv"
-          python="$RUNNER_TEMP/fdroid-venv/bin/python"
-          "$python" -m pip install --require-hashes --only-binary=:all: --no-deps \
-            -r dev/fdroid-build-requirements.txt
-          # Build the source-only releases with the pinned backend, without reusing cached builds.
-          "$python" -m pip install --require-hashes --no-build-isolation --no-deps --no-cache-dir \
-            --only-binary=:all: --no-binary=args,clint,fdroidserver,sdkmanager \
-            -r dev/fdroid-requirements.txt
-          "$python" -m pip check
       - name: Scan tracked source
-        run: |
-          scan_dir="$(mktemp -d "$RUNNER_TEMP/fdroid-scan.XXXXXX")"
-          mkdir -p "$scan_dir/metadata" "$scan_dir/build/app.avoska"
-          # The scanner removes Gradle wrapper files. Give it a disposable copy.
-          git archive HEAD | tar -x -C "$scan_dir/build/app.avoska"
-          printf '{}\n' > "$scan_dir/metadata/app.avoska.yml"
-          cd "$scan_dir"
-          export XDG_CACHE_HOME="$scan_dir/cache"
-          scanner="$RUNNER_TEMP/fdroid-venv/bin/fdroid"
-          # Refresh separately so a failed signature download fails the step.
-          "$scanner" scanner --refresh
-          scan_status=0
-          "$scanner" scanner app.avoska 2>&1 | tee scan.log || scan_status=$?
-          {
-            printf '### F-Droid source scan\n\n'
-            sed 's/^/    /' scan.log
-          } >> "$GITHUB_STEP_SUMMARY"
-          # fdroidserver 2.4.6 can log source scan exceptions and still exit zero.
-          if grep -Eq 'WARNING: (Could not scan app |VCS error while scanning app )' scan.log; then
-            exit 1
-          fi
-          exit "$scan_status"
+        run: bash dev/scan-fdroid.sh

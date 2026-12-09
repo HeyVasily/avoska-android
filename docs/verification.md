@@ -19,6 +19,28 @@ How the app is checked, from host-only tests to the installed app on an emulator
 - Go 1.26.11, as specified in `engine/go.mod`. With an older `go` installed, `GOTOOLCHAIN=auto` fetches it.
 - gomobile and gobind `v0.0.0-20261011034528-197770444867`, pinned by `tool` directives in `engine/go.mod` and built into `.build/bridge/bin/` by `dev/build-bridge.sh`.
 
+## Release APK
+
+The Release workflow builds `app-release-unsigned.apk` twice on the same runner
+from the same commit, in different checkout paths with separate empty Gradle
+user homes, Go module caches and Go build caches. Gradle's build cache is disabled
+and dependency verification is strict for both builds. SHA-256 and a byte-for-byte
+comparison are logged before signing. The pinned gomobile tool is patched at build time to use relative
+paths for local Go module replacements, which Go records in the bridge library.
+The bridge build needs GNU `patch`. See [CI](ci.md#github-releases) for dispatch
+and operator setup.
+
+The workflow runs `dev/check.sh` and the F-Droid tracked-source scan. It also checks
+the actual release APK for 16 KB alignment and the absence of the debug probe and
+commands. After signing, it verifies the signature with `apksigner`, checks 16 KB
+alignment again and generates the signed APK checksum. To check a downloaded
+release or dry-run APK, run these commands next to its checksum file.
+
+```sh
+sha256sum --check avoska-v0.1.0.apk.sha256
+"$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose --print-certs -Werr avoska-v0.1.0.apk
+```
+
 ## Host engine checks
 
 The default suite checks pairing and browsing with `*` on the phone, that

@@ -164,7 +164,7 @@ The workflow is optional for merging. A red run is a defect to fix at its root c
 
 ## Secrets and release signing
 
-There is no release workflow yet. When one is added, its signing keys are secrets of a GitHub environment (for example `release`) that allows only `master` or release tags and needs a reviewer; that protection is a repository setting that no check here can see. `dev/lint-workflows.sh` enforces the part in the files. It reads the workflows as YAML with the pinned `yq`, so quoted keys, anchors and multiline expressions are seen as GitHub sees them, and looks for the word `secrets` in any case across each string containing `${{` and every job and step `if` condition. This includes occurrences inside string literals. A value or condition consisting solely of `secrets.GITHUB_TOKEN` or `secrets['GITHUB_TOKEN']` is exempt. A workflow that is not one readable YAML document, or zizmor output that cannot be read, is an error of its own; the other rules still run.
+The Release workflow reads the signing secrets only in its signing job, which uses the protected `release` environment. Configure its protection in repository settings. `dev/lint-workflows.sh` enforces the part in the files. It reads the workflows as YAML with the pinned `yq`, so quoted keys, anchors and multiline expressions are seen as GitHub sees them, and looks for the word `secrets` in any case across each string containing `${{` and every job and step `if` condition. This includes occurrences inside string literals. A value or condition consisting solely of `secrets.GITHUB_TOKEN` or `secrets['GITHUB_TOKEN']` is exempt. A workflow that is not one readable YAML document, or zizmor output that cannot be read, is an error of its own; the other rules still run.
 
 - A secret is used only inside a job that names its `environment` as a non-empty literal, in the string form or as `name:`; an expression could resolve to an empty name, and the job would then read repository secrets. Not in workflow-level `env` or any other workflow-level key.
 - No job passes secrets to a called workflow, neither `secrets: inherit` nor a `secrets` mapping (a calling job cannot name an environment).
@@ -184,10 +184,48 @@ There is no release workflow yet. When one is added, its signing keys are secret
 
 The job installs fdroidserver 2.4.6 and its dependencies from the SHA-256-pinned PyPI distributions in `dev/fdroid-requirements.txt`. It prefers wheels and builds source-only releases with the pinned build dependencies in `dev/fdroid-build-requirements.txt`. Update the lock files and verify a clean install when updating the scanner.
 
-The job refreshes the F-Droid scanner signatures and scans a disposable copy of the tracked source for suspect Gradle dependencies, unexpected repositories, and bundled binaries. Scanning source covers these checks without a Go/NDK build. The generated APK, compiled Syncthing bridge, and resolved dependencies are outside the scan's scope.
+The job refreshes the F-Droid scanner signatures and scans a disposable copy of the tracked source for suspect Gradle dependencies, unexpected repositories, and bundled binaries. Scanning source covers these checks without a Go/NDK build. The generated APK, compiled Syncthing bridge, and resolved dependencies are outside the scan's scope. The Release workflow runs the same script and requires it to pass.
 
 Open the run's **Summary** and read **F-Droid source scan** for the findings and affected paths. The scanner removes the Gradle wrapper files from its temporary copy as part of normal operation. Review reported problems and warnings individually. A failed setup, signature refresh, or scan also has details in the step log.
 
-## Not covered yet
+## GitHub Releases
 
-The release workflow with signing keys.
+Set the literal `versionName` and increment the integer `versionCode` in
+[`app/build.gradle.kts`](../app/build.gradle.kts). Add notes in
+`docs/releases/vN.N.N.md`. F-Droid reads those two Gradle fields from the tag,
+builds independently, and signs with its own key. The Git tag encodes the version name.
+The workflow checks the name against the tag and checks that the version code is positive.
+
+Pushing a tag such as `v0.1.0` runs the Release workflow. It compares two clean
+unsigned APKs and runs the repository, Android and F-Droid source checks
+([verification](verification.md#release-apk)). After a required reviewer approves
+the signing job, it signs and verifies the APK. The publish job attaches the APK
+and its SHA-256 file to a GitHub Release using the notes from the tagged commit.
+Only the publish job has write access to repository contents.
+
+To rehearse, open **Actions → Release → Run workflow**, select a branch or tag,
+and keep **dry_run** enabled. GitHub requires the workflow on the default branch
+for manual dispatch. The run uses a throwaway key and uploads
+`avoska-release-dry-run` for 7 days. A manual publication requires a release tag
+and **dry_run** disabled.
+
+### One-time operator setup
+
+1. Generate the Android signing key on a trusted machine outside any checkout.
+   Keep the keystore and both passwords in a secure backup for future updates.
+
+   ```sh
+   keytool -genkeypair -storetype JKS -keystore avoska-release.jks -alias avoska \
+     -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Avoska"
+   ```
+
+2. In **Settings → Environments**, create `release`, restrict deployments to
+   release tags (tag pattern `v*.*.*`), and configure **Required reviewers**.
+3. Add these environment secrets.
+
+   | Secret | Value |
+   |---|---|
+   | `RELEASE_KEYSTORE_BASE64` | Base64 of `avoska-release.jks` on a single line (`base64 -w 0 avoska-release.jks` on Linux) |
+   | `RELEASE_KEYSTORE_PASSWORD` | Keystore password entered in keytool |
+   | `RELEASE_KEY_ALIAS` | `avoska` |
+   | `RELEASE_KEY_PASSWORD` | Key password entered in keytool (the keystore password if you accepted the default) |

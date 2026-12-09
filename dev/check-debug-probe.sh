@@ -4,11 +4,11 @@
 # debug APK's manifest has both, exported and guarded by android.permission.DUMP, and the release
 # App Bundle has no trace of them, neither in its manifest nor in any other file.
 #
-# Usage: bash dev/check-debug-probe.sh <debug apk> <release aab>
+# Usage: bash dev/check-debug-probe.sh <debug apk> <release apk|aab>
 # Needs ANDROID_HOME (aapt2 from build-tools 37.0.0) and Java (the pinned bundletool).
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-[ $# -eq 2 ] || { printf 'usage: %s <debug apk> <release aab>\n' "$0" >&2; exit 2; }
+[ $# -eq 2 ] || { printf 'usage: %s <debug apk> <release apk|aab>\n' "$0" >&2; exit 2; }
 debug=$1
 release=$2
 status=0
@@ -41,18 +41,29 @@ for block in re.split(r"\n\s*E: ", text):
   done
 fi
 
+read_release_manifest() {
+  case "$release" in
+    *.apk) "$aapt2" dump xmltree --file AndroidManifest.xml "$release" ;;
+    *.aab)
+      local bundletool
+      bundletool="$(bash "$ROOT/dev/pinned-tool.sh" bundletool)" || return 1
+      java -jar "$bundletool" dump manifest --bundle="$release"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
 if [ ! -f "$release" ]; then
-  fail "no release App Bundle at $release"
-elif ! bundletool="$(bash "$ROOT/dev/pinned-tool.sh" bundletool)"; then
-  fail "bundletool is not available"
-elif ! manifest="$(java -jar "$bundletool" dump manifest --bundle="$release")"; then
-  fail "bundletool could not read the manifest of $release"
+  fail "no release archive at $release"
+elif ! manifest="$(read_release_manifest)"; then
+  fail "could not read the manifest of $release"
+elif ! grep -Eq '<manifest|E: manifest' <<<"$manifest"; then
+  fail "no manifest printed for $release"
 else
-  grep -q '<manifest' <<<"$manifest" || fail "bundletool printed no manifest for $release"
   if grep -qE 'EngineProbe|EngineCommand|app\.avoska\.e2e' <<<"$manifest"; then
     fail "the release manifest names the state probe or the engine commands"
   fi
-  # Every file of the bundle, compressed or not: no class, string or resource names them.
+  # Every file of the archive, compressed or not: no class, string or resource names them.
   found="$(python3 -I - "$release" <<'PY'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as z:
@@ -66,7 +77,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
                 break
 PY
 )" || fail "could not read $release"
-  [ -z "$found" ] || fail "the release bundle names the state probe or the engine commands in: ${found//$'\n'/, }"
+  [ -z "$found" ] || fail "the release archive names the state probe or the engine commands in: ${found//$'\n'/, }"
 fi
 [ "$status" -eq 0 ] && printf 'debug probe and commands: only in the debug build (%s; %s has none)\n' "$debug" "$release"
 exit "$status"

@@ -1,0 +1,169 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and verify with a throwaway key. Clear only when dispatching on a release tag.
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  verify:
+    name: Release checks and reproducibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      AVOSKA_CI_MAVEN_MIRROR: https://maven-central.storage-download.googleapis.com/maven2/
+      GRADLE_OPTS: -Dorg.gradle.internal.repository.max.tentatives=4 -Dorg.gradle.internal.repository.initial.backoff=5000
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate release version
+        id: version
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$(bash dev/release-version.sh "$GITHUB_REF_NAME")"
+          elif [[ "$DRY_RUN" == true ]]; then
+            tag="$(bash dev/release-version.sh)"
+          else
+            echo 'Publication requires a release tag.'
+            exit 1
+          fi
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: engine/go.mod
+          cache: false
+      - name: Install Android toolchain
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-37.2' 'build-tools;37.0.0' < <(yes)
+          bash dev/install-ndk.sh
+      - name: Build twice with clean caches and compare unsigned APKs
+        run: |
+          work="$(mktemp -d "$RUNNER_TEMP/avoska-repro.XXXXXX")"
+          git worktree add --detach "$work/independent-checkout" HEAD
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          build() (
+            cd "$1"
+            export GRADLE_USER_HOME="$2/gradle" GOCACHE="$2/go-build" GOMODCACHE="$2/go-mod"
+            bash gradlew --no-daemon --no-build-cache --dependency-verification strict assembleRelease
+          )
+          build "$GITHUB_WORKSPACE" "$work/first"
+          build "$work/independent-checkout" "$work/second"
+          sha256sum "$apk" "$work/independent-checkout/$apk"
+          cmp "$apk" "$work/independent-checkout/$apk"
+          printf 'The two clean builds produced byte-identical unsigned APKs.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'GRADLE_USER_HOME=%s\nGOCACHE=%s\nGOMODCACHE=%s\n' \
+            "$work/first/gradle" "$work/first/go-build" "$work/first/go-mod" >> "$GITHUB_ENV"
+      - name: Run repository and Android checks
+        run: |
+          bash dev/check.sh
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          bash dev/check-16kb.sh "$apk"
+          bash dev/check-debug-probe.sh app/build/outputs/apk/debug/app-debug.apk "$apk"
+      - name: Scan tracked source for F-Droid
+        run: bash dev/scan-fdroid.sh
+      - name: Dry-run signing and signature verification
+        if: inputs.dry_run
+        run: bash dev/sign-release.sh dry-run app/build/outputs/apk/release/app-release-unsigned.apk "${RUNNER_TEMP}/signed"
+      - name: Upload dry-run assets
+        if: inputs.dry_run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: avoska-release-dry-run
+          path: ${{ runner.temp }}/signed/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload checked unsigned APK
+        if: github.ref_type == 'tag' && !inputs.dry_run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: avoska-release-unsigned
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    name: Sign release APK
+    if: github.ref_type == 'tag' && !inputs.dry_run
+    needs: verify
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: avoska-release-unsigned
+          path: ${{ runner.temp }}/unsigned
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android Build Tools
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;37.0.0" < <(yes)'
+      - name: Sign and verify APK
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: bash dev/sign-release.sh release "$RUNNER_TEMP/unsigned/app-release-unsigned.apk" "$RUNNER_TEMP/signed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: avoska-release-signed
+          path: ${{ runner.temp }}/signed/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish GitHub Release
+    if: github.ref_type == 'tag' && !inputs.dry_run
+    needs: [verify, sign]
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: avoska-release-signed
+          path: ${{ runner.temp }}/signed
+      - name: Publish APK, checksum and notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$(git rev-parse HEAD)"
+          notes="$GITHUB_WORKSPACE/docs/releases/$TAG.md"
+          cd "$RUNNER_TEMP/signed"
+          sha256sum --check "avoska-$TAG.apk.sha256"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Avoska ${TAG#v}" --notes-file "$notes" \
+            "avoska-$TAG.apk" "avoska-$TAG.apk.sha256"
