@@ -494,7 +494,15 @@ internal class RestSyncEngine(
                     val config = if (result == AddDeviceResult.Added) {
                         try { devices.read() } catch (_: IOException) { null }
                     } else null
-                    live.update { it.copy(config = config ?: it.config, awaited = pairing.record) }
+                    live.update {
+                        it.copy(
+                            config = config ?: it.config,
+                            awaited = pairing.record,
+                            failedDeviceRemovals = if (result == AddDeviceResult.Added) {
+                                it.failedDeviceRemovals - deviceId
+                            } else it.failedDeviceRemovals,
+                        )
+                    }
                     result
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e

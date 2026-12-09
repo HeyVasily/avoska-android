@@ -46,7 +46,10 @@ class StartStackTest {
     fun leavesRestoredPairingWhenSyncthingConfirmsAnEarlierAccept() {
         val pairing = listOf(firstRun, waiting, Screen.FolderPassword(one.id, "peer", forOffer = true))
         assertEquals(pairing, reconcileStack(pairing, single))
-        assertEquals(listOf(files), reconcileStack(pairing, single.copy(startupFolders = setOf(one.id))))
+        val recovered = single.copy(startupFolders = setOf(one.id))
+        assertEquals(listOf(files), reconcileStack(pairing, recovered))
+        assertEquals(pairing, reconcileStack(pairing, recovered, allowStartupRedirect = false))
+        assertEquals(listOf(firstRun), reconcileStack(listOf(firstRun), recovered, allowStartupRedirect = false))
     }
 
     @Test

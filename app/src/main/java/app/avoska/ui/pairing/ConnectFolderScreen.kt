@@ -58,6 +58,7 @@ fun ConnectFolderScreen(
     active: Boolean = true,
     onOfferPassword: (FolderOffer) -> Unit = { onFolderPassword(it.folderId) },
     onTurnOffOffline: (() -> Unit)? = null,
+    onInteraction: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(state.acceptance.accepted, active) {
@@ -95,7 +96,7 @@ fun ConnectFolderScreen(
                 }
                 state.acceptance.failed?.let { offer ->
                     Hint(stringResource(R.string.folder_accept_failed, offer.label))
-                    TextButton(onClick = viewModel::retryAcceptance) { Text(stringResource(R.string.retry)) }
+                    TextButton(onClick = { onInteraction(); viewModel.retryAcceptance() }) { Text(stringResource(R.string.retry)) }
                 }
                 if (state.acceptance.accepting) Hint(stringResource(R.string.folder_accepting))
                 when {
@@ -115,11 +116,11 @@ fun ConnectFolderScreen(
                                     // The device would store this phone's copy encrypted: nothing to show.
                                     offer.receiveEncrypted -> null
                                     offer.remoteEncrypted || peer?.untrusted == true -> {
-                                        { onOfferPassword(offer) }
+                                        { onInteraction(); onOfferPassword(offer) }
                                     }
-                                    else -> { { viewModel.accept(offer) } }
+                                    else -> { { onInteraction(); viewModel.accept(offer) } }
                                 },
-                                onIgnore = { viewModel.ignore(offer) },
+                                onIgnore = { onInteraction(); viewModel.ignore(offer) },
                                 accepting = state.acceptance.accepting,
                             )
                         }
@@ -129,7 +130,7 @@ fun ConnectFolderScreen(
             }
             if (firstLaunch) {
                 TextButton(
-                    onClick = viewModel::useAnotherId,
+                    onClick = { onInteraction(); viewModel.useAnotherId() },
                     enabled = alternate == AlternateId.IDLE,
                     modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 16.dp),
                 ) { Text(stringResource(R.string.use_another_id), fontSize = 16.sp) }

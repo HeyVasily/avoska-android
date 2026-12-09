@@ -19,11 +19,14 @@ import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import app.avoska.AppContainer
+import app.avoska.AppSettings
 import app.avoska.DebugHooks
 import app.avoska.R
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.FolderOffer
+import app.avoska.engine.SyncEngine
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import app.avoska.ui.files.FoldersScreen
@@ -113,10 +116,14 @@ sealed interface Screen {
 
 fun startStack(status: EngineStatus): List<Screen> = reconcileStack(emptyList(), status)
 
-internal fun reconcileStack(stack: List<Screen>, status: EngineStatus): List<Screen> {
+internal fun reconcileStack(
+    stack: List<Screen>,
+    status: EngineStatus,
+    allowStartupRedirect: Boolean = true,
+): List<Screen> {
     val ids = status.folders.map { it.id }.toSet()
     val firstRun = stack.firstOrNull() == Screen.AddDevice(firstLaunch = true)
-    if (firstRun && ids.none { it in status.startupFolders }) return stack
+    if (firstRun && (!allowStartupRedirect || ids.none { it in status.startupFolders })) return stack
     if (ids.isEmpty()) {
         val add = Screen.AddDevice(firstLaunch = true)
         val awaited = status.awaitedDeviceId ?: status.devices.firstOrNull()?.id
@@ -140,9 +147,11 @@ internal suspend fun Flow<EngineStatus>.filesWhenConfigured(folderId: String, de
     return Screen.Files(folderId)
 }
 
-private fun backStackSaver(status: () -> EngineStatus): Saver<SnapshotStateList<Screen>, Any> = listSaver(
+private fun backStackSaver(
+    reconcile: (List<Screen>) -> List<Screen>,
+): Saver<SnapshotStateList<Screen>, Any> = listSaver(
     save = { stack -> stack.map { it.route } },
-    restore = { routes -> mutableStateListOf<Screen>().apply { addAll(reconcileStack(routes.map(Screen::fromRoute), status())) } },
+    restore = { routes -> mutableStateListOf<Screen>().apply { addAll(reconcile(routes.map(Screen::fromRoute))) } },
 )
 
 /**
@@ -151,22 +160,39 @@ private fun backStackSaver(status: () -> EngineStatus): Saver<SnapshotStateList<
  */
 @Composable
 fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () -> Unit) {
-    val engine = container.engine
+    AppNavigation(container.engine, container.settings, startStack, onExit, container.notificationDenials)
+}
+
+@Composable
+internal fun AppNavigation(
+    engine: SyncEngine,
+    settings: AppSettings,
+    startStack: List<Screen>,
+    onExit: () -> Unit,
+    notificationDenials: Flow<Unit> = emptyFlow(),
+) {
     val status by engine.status.collectAsStateWithLifecycle()
-    val backStack = rememberSaveable(saver = backStackSaver { engine.status.value }) {
-        mutableStateListOf<Screen>().apply { addAll(reconcileStack(startStack, engine.status.value)) }
+    var pairingInteracted by rememberSaveable { mutableStateOf(false) }
+    fun reconcile(stack: List<Screen>) = reconcileStack(stack, engine.status.value, allowStartupRedirect = !pairingInteracted)
+    val backStack = rememberSaveable(saver = backStackSaver(::reconcile)) {
+        mutableStateListOf<Screen>().apply { addAll(reconcile(startStack)) }
     }
-    val settings = container.settings
+    fun keepPairing() {
+        if (backStack.firstOrNull() == Screen.AddDevice(firstLaunch = true)) pairingInteracted = true
+    }
     val context = LocalContext.current
     LaunchedEffect(status.removalFailed) {
         if (status.removalFailed) Toast.makeText(context, R.string.message_remove_failed, Toast.LENGTH_LONG).show()
     }
     val preferences by settings.preferences.collectAsStateWithLifecycle()
-    val turnOffOffline = { settings.setOfflineMode(false) }
+    val turnOffOffline = { keepPairing(); settings.setOfflineMode(false) }
     val origin = backStack.lastOrNull()
     var pendingOffer by rememberSaveable(origin) { mutableStateOf<List<String>?>(null) }
     fun push(screen: Screen) = backStack.add(screen)
-    fun pop() = if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) else onExit()
+    fun pop() {
+        keepPairing()
+        if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) else onExit()
+    }
     fun replaceStack(next: List<Screen>) {
         if (backStack != next) {
             backStack.clear()
@@ -180,7 +206,7 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
     fun openWhenConfigured(offer: FolderOffer) { pendingOffer = listOf(offer.folderId, offer.deviceId) }
 
     LaunchedEffect(status.folders.map { it.id }, status.startupFolders) {
-        replaceStack(reconcileStack(backStack, engine.status.value))
+        replaceStack(reconcile(backStack))
     }
 
     LaunchedEffect(origin, pendingOffer) {
@@ -210,7 +236,7 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
                         onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
                         onFolderPassword = { folder, device, offer -> push(Screen.FolderPassword(folder, device, offer)) },
                         active = active,
-                        notificationDenials = container.notificationDenials,
+                        notificationDenials = notificationDenials,
                     )
                     is Screen.Files -> FilesScreen(
                         viewModel = viewModel {
@@ -223,7 +249,7 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
                             if (engine.status.value.folders.any { it.id == key.folderId }) push(Screen.Files(key.folderId, dir))
                         },
                         onOpenSettings = { push(Screen.Settings) },
-                        notificationDenials = container.notificationDenials,
+                        notificationDenials = notificationDenials,
                         onFolderPassword = { folderId, deviceId, forOffer -> push(Screen.FolderPassword(folderId, deviceId, forOffer)) },
                     )
                     Screen.Settings -> SettingsScreen(
@@ -264,6 +290,7 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
                         onAdded = { backStack.lastOrNull() == key && push(Screen.ConnectFolder(it, key.firstLaunch)) },
                         active = active,
                         onShowDeviceId = { push(Screen.DeviceId) },
+                        onInteraction = ::keepPairing,
                         onTurnOffOffline = turnOffOffline.takeIf { key.firstLaunch && preferences.offlineMode },
                     )
                     is Screen.ConnectFolder -> ConnectFolderScreen(
@@ -277,6 +304,7 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
                             backStack.removeAll { it is Screen.ConnectFolder || it is Screen.AddDevice }
                         },
                         onOfferPassword = { push(Screen.FolderPassword(it.folderId, it.deviceId, forOffer = true)) },
+                        onInteraction = ::keepPairing,
                         onTurnOffOffline = turnOffOffline.takeIf { key.firstLaunch && preferences.offlineMode },
                     )
                 }

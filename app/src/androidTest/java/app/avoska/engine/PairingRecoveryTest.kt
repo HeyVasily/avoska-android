@@ -1,11 +1,28 @@
 package app.avoska.engine
 
+import android.content.ClipData
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.Clipboard
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.v2.runAndroidComposeUiTest
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.avoska.AppSettings
+import app.avoska.R
 import app.avoska.syncthing.bridge.Bridge
+import app.avoska.ui.AppNavigation
 import app.avoska.ui.Screen
+import app.avoska.ui.settings.SettingsScreen
+import app.avoska.ui.settings.SettingsViewModel
+import app.avoska.ui.theme.AvoskaTheme
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.files.FilesList
 import app.avoska.ui.startStack
@@ -50,6 +67,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
+@OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
 class PairingRecoveryTest {
     @get:Rule val temporary = TemporaryFolder(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir)
@@ -107,6 +125,52 @@ class PairingRecoveryTest {
     }
 
     @Test
+    fun coldRecoveryKeepsTheDeviceIdPastedBeforeSyncthingStarts() {
+        val peer = DemoData.SCANNED_DEVICE_ID
+        val pasted = DemoData.HOME_PC_ID
+        val phone = prepareSyncthing { api ->
+            configurePeer(api, peer)
+            acceptNewFolder(api, FolderOffer(FOLDER, "Media", peer), File(dataRoot, folderDirName(FOLDER)), null) {}
+        }
+        cache.save(CachedStatus(phone, emptyList(), emptyList()))
+        val allowStart = CountDownLatch(1)
+        val delayed = object : SyncthingProcess by BridgeProcess {
+            override fun start(home: File, networkJson: String, deviceName: String): SyncthingSession {
+                check(allowStart.await(60, TimeUnit.SECONDS))
+                return BridgeProcess.start(home, networkJson, deviceName)
+            }
+        }
+        withEngine(process = delayed) { engine ->
+            try {
+                val initial = startStack(engine.status.value)
+                assertEquals(listOf(Screen.AddDevice(firstLaunch = true)), initial)
+                val settings = AppSettings()
+                engine.setAppVisible(true)
+                runAndroidComposeUiTest<ComponentActivity> {
+                    setContent {
+                        val realClipboard = LocalClipboard.current
+                        CompositionLocalProvider(LocalClipboard provides object : Clipboard by realClipboard {
+                            override suspend fun getClipEntry() = ClipEntry(ClipData.newPlainText("Device ID", pasted))
+                        }) {
+                            AvoskaTheme { AppNavigation(engine, settings, initial, onExit = {}) }
+                        }
+                    }
+                    val resources = checkNotNull(activity).resources
+                    onNodeWithText(resources.getString(R.string.paste)).performClick()
+                    onNodeWithText(pasted).assertIsDisplayed()
+                    assertFalse(Bridge.running())
+                    allowStart.countDown()
+                    waitUntil(timeoutMillis = 60_000) { FOLDER in engine.status.value.startupFolders }
+                    onNodeWithText(resources.getString(R.string.add_a_device)).assertIsDisplayed()
+                    onNodeWithText(pasted).assertIsDisplayed()
+                }
+            } finally {
+                allowStart.countDown()
+            }
+        }
+    }
+
+    @Test
     fun anAppliedButUnsavedDeviceDeleteKeepsItsRetryTarget() = runBlocking<Unit> {
         val peer = DemoData.SCANNED_DEVICE_ID
         prepareSyncthing { api ->
@@ -118,25 +182,54 @@ class PairingRecoveryTest {
             waitUntil("configured computer and folder are visible", 60_000) {
                 engine.status.value.devices.any { it.id == peer } && engine.status.value.folders.any { it.id == FOLDER }
             }
-            // Block Syncthing's config rename. Its running copy changes, but the prior file still
-            // represents what would be read after a process death.
-            val config = File(home, "config.xml")
-            val backup = File(home, "original.xml")
-            assertTrue(config.renameTo(backup))
-            assertTrue(config.mkdir())
-            try {
-                assertFalse(engine.removeDevice(peer))
-                assertFalse(runningConfig().devices.any { it.id == peer })
-                waitUntil("Settings retains the retry target after refreshing the missing device", 60_000) {
-                    val status = engine.status.value
-                    status.folders.singleOrNull { it.id == FOLDER }?.deviceCount == 0 &&
-                        status.devices.any { it.id == peer } && peer in status.failedDeviceRemovals
+            suspend fun failRemoval() {
+                // Block Syncthing's config rename. Its running copy changes, but the prior file still
+                // represents what would be read after a process death.
+                val config = File(home, "config.xml")
+                val backup = File(home, "original.xml")
+                assertTrue(config.renameTo(backup))
+                assertTrue(config.mkdir())
+                try {
+                    assertFalse(engine.removeDevice(peer))
+                    assertFalse(runningConfig().devices.any { it.id == peer })
+                    waitUntil("Settings retains the retry target after refreshing the missing device", 60_000) {
+                        val status = engine.status.value
+                        status.folders.singleOrNull { it.id == FOLDER }?.deviceCount == 0 &&
+                            status.devices.any { it.id == peer } && peer in status.failedDeviceRemovals
+                    }
+                } finally {
+                    assertTrue(config.delete())
+                    assertTrue(backup.renameTo(config))
                 }
-            } finally {
-                assertTrue(config.delete())
-                assertTrue(backup.renameTo(config))
             }
 
+            failRemoval()
+            assertEquals(AddDeviceResult.Added, engine.addDevice(peer))
+            waitUntil("the explicit Add clears the retry target", 60_000) {
+                val status = engine.status.value
+                peer !in status.failedDeviceRemovals && status.devices.any { it.id == peer }
+            }
+            assertTrue(runningConfig().devices.any { it.id == peer })
+            val name = engine.status.value.devices.single { it.id == peer }.name ?: peer.substringBefore('-')
+            val settings = AppSettings()
+            runAndroidComposeUiTest<ComponentActivity> {
+                setContent {
+                    AvoskaTheme {
+                        SettingsScreen(
+                            viewModel { SettingsViewModel(engine, settings) },
+                            onBack = {}, onAddDevice = {}, onSyncNetwork = {}, onNetworkServers = {},
+                            onShowDeviceId = {}, onOpenSourceLicenses = {},
+                        )
+                    }
+                }
+                val resources = checkNotNull(activity).resources
+                onNodeWithText(name).performClick()
+                onNodeWithText(resources.getString(R.string.retry)).assertDoesNotExist()
+                onNodeWithText(resources.getString(R.string.remove_device)).performClick()
+                onNodeWithText(resources.getString(R.string.remove_device_confirm, name)).assertIsDisplayed()
+            }
+
+            failRemoval()
             assertTrue(engine.removeDevice(peer))
             waitUntil("the idempotent retry clears the device but keeps its folder", 60_000) {
                 val status = engine.status.value
