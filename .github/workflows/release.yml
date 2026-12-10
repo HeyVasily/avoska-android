@@ -102,8 +102,7 @@ jobs:
           name: avoska-release-unsigned
           path: app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
-          # Keep the signing input beyond the 30-day environment approval window.
-          retention-days: 35
+          retention-days: 7
 
   sign:
     name: Sign release APK
