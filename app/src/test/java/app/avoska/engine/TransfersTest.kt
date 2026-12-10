@@ -834,7 +834,74 @@ class TransfersTest {
         assertFalse(ONE in f.backend.disk)
     }
 
-    private enum class DownloadStage { QUEUED, ACQUIRING, PLANNING, FETCHING, WAITING_FOR_INDEX, PAUSED }
+    @Test
+    fun deselectingDuringPauseCleanupCommitsStoppedAndLeavesNoResume() = runTest {
+        val f = fixture(ONE, TWO)
+        val release = CompletableDeferred<Unit>()
+        f.backend.releaseGate = release
+        f.backend.allowCompletion = false
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ONE))
+        val id = checkNotNull(f.transfers.submit(download))
+        val job = async { f.transfers.run(download) }
+        try {
+            runCurrent()
+            f.transfers.pause()
+            runCurrent()
+            assertEquals(listOf("cancel", "flush"), f.backend.cleanup)
+            assertEquals(1, f.backend.holds)
+            assertEquals(TransferPhase.RUNNING, f.transfers.state.value.phase)
+
+            f.backend.kept -= ONE
+            f.transfers.selectionChanged()
+            runCurrent()
+            assertFalse(job.isCompleted)
+        } finally {
+            release.complete(Unit)
+        }
+        assertEquals(TransferResult.Stopped, job.await())
+        assertEquals(TransferState(), f.transfers.state.value)
+        assertFalse(f.transfers.state.value.has(id))
+        assertEquals(0, f.backend.holds)
+        assertFalse(f.transfers.resume())
+        assertEquals(setOf(TWO), f.backend.kept)
+    }
+
+    @Test
+    fun deselectingADispatchedDownloadEndsItsWaitForThePreviousJob() = runTest {
+        val f = fixture(ONE, TWO)
+        val release = CompletableDeferred<Unit>()
+        f.backend.releaseGate = release
+        f.backend.allowCompletion = false
+        val sync = async { f.transfers.run(SYNC) }
+        try {
+            runCurrent()
+            f.backend.networkAllowed = false
+            f.transfers.wake()
+            runCurrent()
+            val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO))
+            assertTrue(f.transfers.request(download))
+            val job = async { f.transfers.run(download) }
+            runCurrent()
+            assertFalse(job.isCompleted)
+
+            f.backend.kept -= TWO
+            f.transfers.selectionChanged()
+            runCurrent()
+            assertTrue(job.isCompleted)
+            assertEquals(TransferResult.Stopped, job.await())
+            assertFalse(sync.isCompleted)
+            assertEquals(SYNC, f.transfers.state.value.request)
+            assertEquals(1, f.backend.holds)
+        } finally {
+            release.complete(Unit)
+        }
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
+        assertEquals(0, f.backend.holds)
+    }
+
+    private enum class DownloadStage {
+        QUEUED, ACQUIRING, PLANNING, CHECKING_SPACE, FETCHING, WAITING_FOR_INDEX, FINISHING, PAUSED,
+    }
 
     @Test
     fun deselectingASingleDownloadEndsItAtEveryStage() = runTest {
@@ -848,6 +915,11 @@ class TransfersTest {
                 DownloadStage.QUEUED, DownloadStage.FETCHING -> Unit
                 DownloadStage.ACQUIRING -> f.backend.ready = CompletableDeferred()
                 DownloadStage.PLANNING -> f.backend.planGate = CompletableDeferred()
+                DownloadStage.CHECKING_SPACE -> f.backend.stagingGate = CompletableDeferred()
+                DownloadStage.FINISHING -> {
+                    f.backend.catalogue += ONE
+                    f.backend.finishGate = CompletableDeferred()
+                }
                 DownloadStage.WAITING_FOR_INDEX -> {
                     f.backend.online = false
                     f.backend.indexRead = false
@@ -868,7 +940,12 @@ class TransfersTest {
                     assertEquals(1, f.backend.plans)
                     assertTrue(f.backend.starts.isEmpty())
                 }
+                DownloadStage.CHECKING_SPACE -> {
+                    assertEquals(1, f.backend.stagingReads)
+                    assertTrue(f.backend.starts.isEmpty())
+                }
                 DownloadStage.FETCHING -> assertEquals(listOf(listOf(ONE)), f.backend.starts)
+                DownloadStage.FINISHING -> assertEquals(listOf(download), f.backend.finished)
                 DownloadStage.WAITING_FOR_INDEX -> {
                     assertEquals(true, f.transfers.state.value.status?.waitingForDevice)
                     assertEquals(1, f.backend.plans)
@@ -877,9 +954,7 @@ class TransfersTest {
             }
 
             f.backend.kept -= ONE
-            f.transfers.wake()
             f.transfers.selectionChanged()
-            f.backend.planGate?.complete(Unit)
             runCurrent()
 
             assertEquals(stage.name, TransferPhase.IDLE, f.transfers.state.value.phase)
@@ -899,6 +974,9 @@ class TransfersTest {
             }
             f.backend.offline = false
             assertTrue(stage.name, f.transfers.request(next))
+            for (gate in listOfNotNull(f.backend.ready, f.backend.planGate, f.backend.stagingGate, f.backend.finishGate)) {
+                assertFalse(stage.name, gate.isCompleted)
+            }
             if (stage == DownloadStage.QUEUED) {
                 assertEquals(TransferResult.Stopped, f.transfers.run(download))
                 assertEquals(next, f.transfers.state.value.request)
@@ -965,6 +1043,9 @@ class TransfersTest {
         var running = true
         var ready: CompletableDeferred<Unit>? = null
         var releaseGate: CompletableDeferred<Unit>? = null
+        var stagingGate: CompletableDeferred<Unit>? = null
+        var stagingReads = 0
+        var finishGate: CompletableDeferred<Unit>? = null
         var allowCompletion = true
         var preview = 0L
         var available = Long.MAX_VALUE
@@ -1020,7 +1101,11 @@ class TransfersTest {
             return read
         }
 
-        override suspend fun stagedBytes(folderId: String): Long = stage[folderId] ?: 0L
+        override suspend fun stagedBytes(folderId: String): Long {
+            stagingReads++
+            stagingGate?.await()
+            return stage[folderId] ?: 0L
+        }
 
         override suspend fun start(folderId: String, names: List<String>): String {
             current = names.map { FileRef(folderId, it) }
@@ -1079,6 +1164,7 @@ class TransfersTest {
         override suspend fun finish(request: TransferRequest) {
             finished += request
             onFinish?.invoke()
+            finishGate?.await()
         }
     }
 
