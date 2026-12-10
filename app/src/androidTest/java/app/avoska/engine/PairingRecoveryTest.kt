@@ -37,6 +37,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -62,9 +64,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.ClassRule
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TestRule
 import org.junit.rules.TemporaryFolder
+import org.junit.runners.model.Statement
 import org.junit.runner.RunWith
 import java.io.File
 import java.io.IOException
@@ -112,7 +117,7 @@ class PairingRecoveryTest {
     fun restoredOfflineWaitOpensFilesAfterTurningSyncBackOn() =
         checkRestoredWait(offline = true)
 
-    private fun checkRestoredWait(offline: Boolean) = withAppEngineOffline {
+    private fun checkRestoredWait(offline: Boolean) {
         val peer = DemoData.SCANNED_DEVICE_ID
         seedFolderMissingFromCache(cachedPeer = true)
         val allowStart = CountDownLatch(1)
@@ -152,7 +157,7 @@ class PairingRecoveryTest {
     }
 
     @Test
-    fun coldRecoveryKeepsTheEmptyDeviceIdFieldFocusedAndAddsABackArrow() = withAppEngineOffline {
+    fun coldRecoveryKeepsTheEmptyDeviceIdFieldFocusedAndAddsABackArrow() {
         seedFolderMissingFromCache(cachedPeer = false)
         val allowStart = CountDownLatch(1)
         withEngine(process = delayStartUntil(allowStart)) { engine ->
@@ -183,7 +188,7 @@ class PairingRecoveryTest {
     }
 
     @Test
-    fun useAnotherIdIsDisabledDuringStartupThenRemovesTheDevice() = withAppEngineOffline {
+    fun useAnotherIdIsDisabledDuringStartupThenRemovesTheDevice() {
         val peer = DemoData.SCANNED_DEVICE_ID
         val phone = prepareSyncthing { configurePeer(it, peer) }
         cache.save(CachedStatus(phone, listOf(Device(peer, "Computer", connected = false)), emptyList()))
@@ -297,7 +302,7 @@ class PairingRecoveryTest {
     }
 
     @Test
-    fun offlineFolderSheetAndConfirmationCountAPublishedCopyWithoutACatalogueRow() = withAppEngineOffline {
+    fun offlineFolderSheetAndConfirmationCountAPublishedCopyWithoutACatalogueRow() {
         cache.save(CachedStatus("phone", emptyList(), listOf(SharedFolder(FOLDER, "Media", 0))))
         val selection = SelectionStore(File(temporary.root, "selection.json"))
         val copy = File(File(temporary.root, "library/${folderDirName(FOLDER)}"), "video.mkv")
@@ -331,7 +336,7 @@ class PairingRecoveryTest {
     }
 
     @Test
-    fun openRemovalConfirmationUpdatesWhenADownloadFinishes() = withAppEngineOffline {
+    fun openRemovalConfirmationUpdatesWhenADownloadFinishes() {
         val peer = DemoData.SCANNED_DEVICE_ID
         val name = "video.mkv"
         val ref = FileRef(FOLDER, name)
@@ -417,7 +422,7 @@ class PairingRecoveryTest {
     }
 
     @Test
-    fun publicationBetweenStagingAndLibraryReadsShowsAnUnknownSize() = withAppEngineOffline {
+    fun publicationBetweenStagingAndLibraryReadsShowsAnUnknownSize() {
         cache.save(CachedStatus("phone", emptyList(), listOf(SharedFolder(FOLDER, "Media", 0))))
         val part = File(temporary.root, "video.part")
         part.writeBytes(ByteArray(MB.toInt()))
@@ -596,7 +601,13 @@ class PairingRecoveryTest {
             SharedFolder(FOLDER, "Media", 0), SharedFolder(unread, "Unread", 0), SharedFolder(empty, "Empty", 0),
         )))
         val staged = 256L * 1024 * 1024
+        val attemptedStart = AtomicBoolean()
         val process = object : SyncthingProcess by BridgeProcess {
+            override fun start(home: File, networkJson: String, deviceName: String): SyncthingSession {
+                attemptedStart.set(true)
+                throw IOException("the offline fixture must not start a session")
+            }
+
             override fun stagedBytes(target: File): Long = when (target.name) {
                 folderDirName(FOLDER) -> staged
                 folderDirName(unread) -> throw IOException("unreadable staging")
@@ -605,10 +616,12 @@ class PairingRecoveryTest {
         }
         withEngine(process = process) { engine ->
             engine.setOffline(true)
+            engine.setAppVisible(true)
+            withTimeout(30_000) { engine.status.first { it.connection == Connection.Disabled } }
             assertEquals(staged, withTimeout(30_000) { engine.folderRemovalBytes(FOLDER).first() })
             assertEquals(0L, engine.folderRemovalBytes(empty).first())
             assertNull(engine.folderRemovalBytes(unread).first())
-            assertFalse(Bridge.running())
+            assertFalse(attemptedStart.get())
         }
     }
 
@@ -988,33 +1001,6 @@ class PairingRecoveryTest {
         }
     }
 
-    /** A Compose test activity also wakes the app's process-lifecycle engine from AppStartTest. */
-    private inline fun withAppEngineOffline(test: () -> Unit) {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val app = instrumentation.targetContext.applicationContext as AvoskaApp
-        val container = app.container()
-        val wasOffline = container.settings.preferences.value.offlineMode
-        container.settings.setOfflineMode(true)
-        try {
-            waitUntil("the app's engine is offline", 60_000) {
-                container.engine.status.value.connection == Connection.Disabled && !Bridge.running()
-            }
-            test()
-        } finally {
-            try {
-                waitUntil("the Compose test activity leaves the foreground", 10_000) {
-                    var visible = true
-                    instrumentation.runOnMainSync {
-                        visible = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-                    }
-                    !visible
-                }
-            } finally {
-                container.settings.setOfflineMode(wasOffline)
-            }
-        }
-    }
-
     private inline fun withEngine(
         process: SyncthingProcess = BridgeProcess,
         selection: SelectionStore = SelectionStore(File(temporary.root, "selection.json")),
@@ -1039,13 +1025,47 @@ class PairingRecoveryTest {
         try {
             test(engine)
         } finally {
-            scope.cancel()
-            waitUntil("test Syncthing stops", 60_000) { !Bridge.running() }
+            runBlocking { withTimeout(60_000) { scope.coroutineContext.job.cancelAndJoin() } }
         }
     }
 
-    private companion object {
-        const val FOLDER = "test-media"
-        const val NETWORK = """{"listenAddresses":["tcp://127.0.0.1:0"],"discoveryServers":[],"relayServers":[],"stunServers":[]}"""
+    companion object {
+        // Compose test activities wake the app container from AppStartTest. Keep it
+        // offline across the whole class, including gaps between fixture methods.
+        @ClassRule @JvmField
+        val appBridgeIsolation = TestRule { suite, _ ->
+            object : Statement() {
+                override fun evaluate() = withAppEngineOffline { suite.evaluate() }
+            }
+        }
+
+        private inline fun withAppEngineOffline(test: () -> Unit) {
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+            val app = instrumentation.targetContext.applicationContext as AvoskaApp
+            val container = app.container()
+            val wasOffline = container.settings.preferences.value.offlineMode
+            container.settings.setOfflineMode(true)
+            try {
+                waitUntil("the app's engine is offline", 60_000) {
+                    container.engine.status.value.connection == Connection.Disabled && !Bridge.running()
+                }
+                test()
+            } finally {
+                try {
+                    waitUntil("the Compose test activity leaves the foreground", 10_000) {
+                        var visible = true
+                        instrumentation.runOnMainSync {
+                            visible = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                        }
+                        !visible
+                    }
+                } finally {
+                    container.settings.setOfflineMode(wasOffline)
+                }
+            }
+        }
+
+        private const val FOLDER = "test-media"
+        private const val NETWORK = """{"listenAddresses":["tcp://127.0.0.1:0"],"discoveryServers":[],"relayServers":[],"stunServers":[]}"""
     }
 }
