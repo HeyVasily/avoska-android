@@ -39,7 +39,7 @@ internal fun transferNetworkRequest(setting: SyncNetwork): NetworkRequest {
 /** Watches the default network, which carries the engine's unbound sockets. */
 class TransferNetwork(context: Context) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
-    private val mutable = MutableStateFlow(connectivity.activeNetwork?.let(connectivity::getNetworkCapabilities)?.snapshot())
+    private val mutable = MutableStateFlow(currentState())
     val state: StateFlow<NetworkState?> = mutable.asStateFlow()
 
     init {
@@ -65,6 +65,12 @@ class TransferNetwork(context: Context) {
                 }
             },
         )
+    }
+
+    fun currentState(): NetworkState? {
+        val active = connectivity.activeNetwork ?: return null
+        val capabilities = connectivity.getNetworkCapabilities(active) ?: return null
+        return capabilities.snapshot().takeIf { connectivity.activeNetwork == active }
     }
 
     private fun NetworkCapabilities.snapshot() = NetworkState(

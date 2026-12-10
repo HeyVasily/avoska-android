@@ -18,6 +18,13 @@ fun formatProgress(done: Long, total: Long, locale: Locale = Locale.getDefault()
     return formatNumber(done, unit, locale) to "${formatNumber(total, unit, locale)} ${UNITS[unit]}"
 }
 
+/** Keeps a positive selection visible when rounding in the total's unit would show zero. */
+fun formatSelection(selected: Long, total: Long, locale: Locale = Locale.getDefault()): Pair<String, String> {
+    val (amount, fullSize) = formatProgress(selected, total, locale)
+    val subtotal = if (selected > 0 && amount == formatNumber(0, 0, locale)) formatSize(selected, locale) else amount
+    return subtotal to fullSize
+}
+
 /** Nearest whole percent, never 100 until [done] reaches [total]. */
 fun percent(done: Long, total: Long): Int =
     if (total <= 0) 0 else if (done >= total) 100 else ((done * 100 + total / 2) / total).toInt().coerceAtMost(99)

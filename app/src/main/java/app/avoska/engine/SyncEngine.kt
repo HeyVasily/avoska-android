@@ -119,7 +119,7 @@ sealed interface EntryState {
 data class Entry(
     val ref: FileRef,
     val kind: FileKind,
-    /** Files: their size. Folders: the size of their selected content (flow 3), 0 when nothing is selected. */
+    /** Files: their size. Folders: the total size of their content (flow 3). */
     val sizeBytes: Long,
     val modifiedMillis: Long,
     /** The keep switch: for a folder, true when everything inside is selected. */
@@ -127,6 +127,9 @@ data class Entry(
     val state: EntryState,
     /** Bytes of local copies; what removing it would free. */
     val localBytes: Long,
+    /** A published local copy exists, including an empty copy while an update downloads. */
+    val hasLocalCopy: Boolean,
+    val selectedBytes: Long = if (keep) sizeBytes else 0L,
 ) {
     val name: String get() = ref.name
     val isFolder: Boolean get() = kind == FileKind.FOLDER

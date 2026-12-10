@@ -43,12 +43,16 @@ class AppContainer(context: Context, demo: Boolean) {
 
     // Demo scenes start from defaults every time; the real app keeps the user's settings.
     val settings = if (demo) AppSettings() else AppSettings(File(context.filesDir, "settings.properties"))
+    // Activity starts, stops and user transfer results are handled on the main thread.
+    internal var visibleActivities = 0
     internal var requestNotificationPermission: () -> Unit = {}
     private val notice = Channel<Unit>(Channel.CONFLATED)
     internal val notificationDenials = notice.receiveAsFlow()
     internal fun notificationsDenied() { notice.trySend(Unit) }
-    internal val networkBlock: StateFlow<SyncNetworkBlock?> = if (demo) MutableStateFlow(null) else {
-        val network = TransferNetwork(context).state
+    private val transferNetwork = if (demo) null else TransferNetwork(context)
+    internal fun isNetworkMetered(): Boolean? = if (transferNetwork == null) false else transferNetwork.currentState()?.metered
+    private val network = transferNetwork?.state
+    internal val networkBlock: StateFlow<SyncNetworkBlock?> = if (network == null) MutableStateFlow(null) else {
         combine(network, settings.preferences) { state, prefs -> state.block(prefs.syncNetwork) }
             .stateIn(appScope, SharingStarted.Eagerly, network.value.block(settings.preferences.value.syncNetwork))
     }

@@ -24,7 +24,8 @@ class FolderViewTest {
         val series = rows.getValue("Series")
         assertEquals(FileKind.FOLDER, series.kind)
         assertEquals(EntryState.NotSelected, series.state)
-        assertEquals(0L, series.sizeBytes) // nothing selected
+        assertEquals(5_000L, series.sizeBytes)
+        assertEquals(0L, series.selectedBytes)
         assertEquals(30L, series.modifiedMillis) // newest content
         assertEquals(FileKind.DOCUMENT, rows.getValue("Notes.pdf").kind)
         assertEquals(setOf("Series/Episode 01.mkv", "Series/Episode 02.mkv"), view().entriesAt("Series").byPath().keys)
@@ -36,7 +37,8 @@ class FolderViewTest {
         val partly = view(rules = mapOf("Series/Episode 02.mkv" to true))
         val series = partly.entriesAt("").byPath().getValue("Series")
         assertEquals(EntryState.SomeSelected, series.state)
-        assertEquals(3_000L, series.sizeBytes)
+        assertEquals(5_000L, series.sizeBytes)
+        assertEquals(3_000L, series.selectedBytes)
         assertEquals(false, series.keep)
         assertEquals(EntryState.Waiting(queued = false), partly.entriesAt("Series").byPath().getValue("Series/Episode 02.mkv").state)
         assertEquals(3_000L, partly.pendingBytes)
@@ -46,6 +48,29 @@ class FolderViewTest {
         assertEquals(true, whole.keep)
         assertEquals(EntryState.Waiting(queued = false), whole.state)
         assertEquals(5_000L, all.pendingBytes)
+    }
+
+    @Test
+    fun emptyLocalCopyPresenceIsIndependentOfTransferProgress() {
+        val path = "Series/empty.mkv"
+        val tree = listOf(
+            RemoteEntry("Series", isDirectory = true, sizeBytes = 0, modifiedMillis = 0),
+            RemoteEntry(path, isDirectory = false, sizeBytes = 0, modifiedMillis = 0),
+        )
+        val progress = TransferFileProgress(path, 1, 10, false, "hash", "time", "version")
+        for (copy in LocalCopy.entries) {
+            for (fileProgress in listOf(emptyMap(), mapOf(path to progress))) {
+                val view = FolderView("media", tree, emptyMap(), mapOf(path to copy), progress = fileProgress)
+                val file = view.entriesAt("Series").single()
+                val folder = view.entriesAt("").single()
+                val present = copy != LocalCopy.NONE
+                assertEquals(0L, file.localBytes)
+                assertEquals(present, file.hasLocalCopy)
+                assertEquals(present, folder.hasLocalCopy)
+                assertEquals(present, view.onDevice().any { it.ref.path == path && it.hasLocalCopy })
+                if (fileProgress.isNotEmpty()) assertEquals(EntryState.Downloading(1, 10), file.state)
+            }
+        }
     }
 
     @Test

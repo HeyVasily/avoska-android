@@ -11,6 +11,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
@@ -101,6 +102,7 @@ internal interface TransferBackend {
 
 internal interface TransferHost {
     fun schedule(request: TransferRequest, estimatedBytes: Long): Boolean
+    fun cancelScheduledDownload() = Unit
     fun enqueueUpdate(expediteRetry: Boolean)
     fun resumeUpdate(): Boolean
 }
@@ -114,6 +116,7 @@ internal class Transfers(
 ) {
     private val lock = Any()
     private val mutable = MutableStateFlow(TransferState())
+    private val selectionChanges = MutableStateFlow(0L)
     val state: StateFlow<TransferState> = mutable.asStateFlow()
 
     private var running: Run? = null
@@ -204,7 +207,7 @@ internal class Transfers(
             false
         }
         if (accepted) {
-            cancelledStart = null
+            if (cancelledStart?.first == request) cancelledStart = null
             suppressUpdates = false
             if (select && request.kind == SyncKind.SINGLE_DOWNLOAD) request.refs.forEach(backend::select)
             if (replaceSync) {
@@ -226,14 +229,23 @@ internal class Transfers(
         submit(checkNotNull(paused.request), select = false) != null
     }
 
-    /** Ends a paused Download now once none of its files or folders is selected any more. */
+    private fun orphaned(request: TransferRequest): Boolean =
+        request.kind == SyncKind.SINGLE_DOWNLOAD && request.refs.none(backend::isKept)
+
+    /** Ends a pending or paused Download now when all of its targets are deselected. */
     fun selectionChanged() = synchronized(lock) {
-        val current = mutable.value
-        val request = current.request ?: return@synchronized
-        if (current.phase == TransferPhase.PAUSED && running == null && scheduled == null &&
-            request.kind == SyncKind.SINGLE_DOWNLOAD && request.refs.none(backend::isKept)) {
-            setOutcome(request, TransferResult.Stopped)
+        val pending = scheduled
+        if (pending != null && orphaned(pending)) {
+            systemStopped(pending, cancelledByApp = true)
+            host.cancelScheduledDownload()
         }
+        val current = mutable.value
+        if (current.phase == TransferPhase.PAUSED && running == null && scheduled == null &&
+            current.request?.let(::orphaned) == true) {
+            setOutcome(current.request, TransferResult.Stopped)
+        }
+        selectionChanges.value++
+        running?.wake?.trySend(Unit)
     }
 
     fun appOpened() = synchronized(lock) {
@@ -322,7 +334,7 @@ internal class Transfers(
                 cancelledStart?.let { (cancelled, result) ->
                     if (cancelled == request) {
                         cancelledStart = null
-                        return result
+                        return if (orphaned(request)) TransferResult.Stopped else result
                     }
                 }
                 val active = running
@@ -361,7 +373,7 @@ internal class Transfers(
                 active
             }
             if (previous == null) break
-            previous.ended.await()
+            awaitSelected(request) { previous.ended.await() } ?: return TransferResult.Stopped
         }
         val run = checkNotNull(started)
 
@@ -369,12 +381,7 @@ internal class Transfers(
         // deselect since the request wins, and the plan below skips what is no longer selected.
         var result: TransferResult = TransferResult.Failed(SyncFailure.OTHER)
         try {
-            val gate = backend.gate(request)
-            result = if (gate != null) {
-                TransferResult.Paused(gate)
-            } else {
-                awaitStartup(run) ?: execute(run)
-            }
+            result = interruption(run, starting = true) ?: awaitStartup(run) ?: execute(run)
         } catch (e: CancellationException) {
             result = instruction(run) ?: systemResult(request, stoppedForConnectivity())
             throw e
@@ -402,7 +409,7 @@ internal class Transfers(
                         if (result is TransferResult.Finished) result = TransferResult.Failed(SyncFailure.OTHER)
                     } finally {
                         synchronized(lock) {
-                            result = instruction(run) ?: result
+                            result = if (orphaned(request)) TransferResult.Stopped else run.instruction ?: result
                             running = null
                             if (scheduled == null) {
                                 setOutcome(request, result)
@@ -422,6 +429,25 @@ internal class Transfers(
             }
         }
         return result
+    }
+
+    /** Cancel a single download's suspended preparation and join it before releasing its hold. */
+    private suspend fun <T : Any> awaitSelected(request: TransferRequest, work: suspend () -> T): T? {
+        if (request.kind != SyncKind.SINGLE_DOWNLOAD) return work()
+        if (orphaned(request)) return null
+        return coroutineScope {
+            val deselected = async(start = CoroutineStart.UNDISPATCHED) { selectionChanges.first { orphaned(request) } }
+            val operation = async(start = CoroutineStart.UNDISPATCHED) { work() }
+            try {
+                select {
+                    deselected.onAwait { null }
+                    operation.onAwait { value -> value.takeUnless { orphaned(request) } }
+                }
+            } finally {
+                operation.cancel()
+                deselected.cancel()
+            }
+        }
     }
 
     private suspend fun awaitStartup(run: Run): TransferResult? = coroutineScope {
@@ -451,7 +477,7 @@ internal class Transfers(
             interruption(run)?.let { return it }
             val connected = backend.connected()
             val priorities = synchronized(lock) { run.priorities }
-            val read = backend.plan(run.request)
+            val read = awaitSelected(run.request) { backend.plan(run.request) } ?: return TransferResult.Stopped
             // A Download now plans its refs whether selected or not; deselected files are dropped here.
             val plan = read.files.filter { backend.isKept(it.ref) }.sortedBy { file ->
                 priorities.indexOfFirst { inside(file.ref, it) }.takeIf { it >= 0 } ?: priorities.size
@@ -459,7 +485,7 @@ internal class Transfers(
             interruption(run)?.let { return it }
             if (plan.isEmpty() && (connected || read.complete)) {
                 if (!close(run)) continue
-                backend.finish(run.request)
+                awaitSelected(run.request) { backend.finish(run.request) } ?: return TransferResult.Stopped
                 return TransferResult.Finished(run.filesDone)
             }
             publish(run, plan)
@@ -467,9 +493,11 @@ internal class Transfers(
                 awaitDevice(run)?.let { return it }
                 continue
             }
-            val bytesRequired = plan.groupBy { it.ref.folderId }.entries.sumOf { (folder, files) ->
-                (files.sumOf { it.size } - backend.stagedBytes(folder)).coerceAtLeast(0)
-            }
+            val bytesRequired = awaitSelected(run.request) {
+                plan.groupBy { it.ref.folderId }.entries.sumOf { (folder, files) ->
+                    (files.sumOf { it.size } - backend.stagedBytes(folder)).coerceAtLeast(0)
+                }
+            } ?: return TransferResult.Stopped
             if (bytesRequired > backend.freeBytes()) return TransferResult.Failed(SyncFailure.OUT_OF_SPACE)
 
             val folder = plan.first().ref.folderId
@@ -576,6 +604,8 @@ internal class Transfers(
     private fun interruption(run: Run, starting: Boolean = false): TransferResult? {
         trace.transferChecked()
         instruction(run)?.let { return it }
+        // An active batch must replan and discard deselected parts before the request can end.
+        if (run.batch == null && orphaned(run.request)) return TransferResult.Stopped
         backend.gate(run.request)?.let { return TransferResult.Paused(it) }
         if (!starting && !backend.alive()) return TransferResult.Failed(SyncFailure.OTHER)
         val connected = backend.connected()

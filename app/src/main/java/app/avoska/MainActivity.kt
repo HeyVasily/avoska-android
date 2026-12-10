@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import app.avoska.transfer.TransferIntents
+import app.avoska.transfer.TransferNotifications
 import app.avoska.ui.AppNavigation
 import app.avoska.ui.startStack
 import app.avoska.ui.reconcileStack
@@ -33,6 +34,17 @@ class MainActivity : ComponentActivity() {
                 AppNavigation(container, startStack = start, onExit = ::finish)
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        container.visibleActivities++
+        TransferNotifications(this).clear(TransferNotifications.BACKGROUND_FINISHED_ID)
+    }
+
+    override fun onStop() {
+        container.visibleActivities--
+        super.onStop()
     }
 
     override fun onPostResume() {

@@ -98,6 +98,145 @@ class FilesViewModelTest {
     }
 
     @Test
+    fun cancellingTapDownloadStopsItAndClearsSelection() = runBlocking {
+        viewModel.openFile(row("Drone footage raw.mov"))
+        val download = withTimeout(TIMEOUT) { viewModel.uiState.first { it.tapDownload != null } }.tapDownload!!
+        assertEquals(drone, download.ref)
+        assertTrue(engine.status.value.sync != null)
+        viewModel.cancelTapDownload(download)
+        val state = withTimeout(TIMEOUT) {
+            viewModel.uiState.first { it.tapDownload == null && it.rows.orEmpty().any { row ->
+                row.entry.ref == drone && !row.entry.keep
+            } }
+        }
+        assertNull(state.open)
+        assertNull(engine.status.value.sync)
+    }
+
+    @Test
+    fun meteredTapWaitsForConfirmationAndMenuDownloadStartsDirectly() = runBlocking {
+        val file = row("Drone footage raw.mov")
+        viewModel.openFile(file, metered = true)
+        val confirmation = withTimeout(TIMEOUT) {
+            viewModel.uiState.first { it.confirmDownload != null }
+        }.confirmDownload
+        assertEquals(file.entry.sizeBytes, confirmation?.sizeBytes)
+        assertNull(engine.status.value.sync)
+        viewModel.dismissDownload()
+        withTimeout(TIMEOUT) { viewModel.uiState.first { it.confirmDownload == null } }
+        assertNull(engine.status.value.sync)
+
+        viewModel.openFile(file, metered = true)
+        viewModel.confirmDownload(file.entry)
+        val download = withTimeout(TIMEOUT) { viewModel.uiState.first { it.tapDownload != null } }.tapDownload!!
+        viewModel.cancelTapDownload(download)
+        viewModel.onMenuAction(file, MenuAction.DOWNLOAD_NOW)
+        assertTrue(engine.status.value.sync != null)
+    }
+
+    @Test
+    fun unknownDefaultNetworkRequiresConfirmationBeforeScheduling() = runBlocking {
+        val model = FilesViewModel(engine, AppSettings(), DemoData.FOLDER_ID, "", isNetworkMetered = { null })
+            .also(models::add)
+        model.openFile(row(drone.name))
+        assertEquals(drone, withTimeout(TIMEOUT) {
+            model.uiState.first { it.confirmDownload != null }
+        }.confirmDownload?.ref)
+        assertNull(engine.status.value.sync)
+        assertFalse(engine.fileList(drone.folderId, drone.parent).first().entries.single { it.ref == drone }.keep)
+    }
+
+    @Test
+    fun meteredConfirmationUsesTheCurrentSizeAndAsksAgainWhenItChanges() = runBlocking {
+        val file = row(drone.name)
+        val listing = MutableStateFlow(listOf(file.entry))
+        val model = modelWithListing(listing)
+        model.openFile(file, metered = true)
+        val updatedSize = file.entry.sizeBytes + 1_000 * MB
+        listing.value = listOf(file.entry.copy(sizeBytes = updatedSize))
+        model.confirmDownload(file.entry)
+
+        val updated = withTimeout(TIMEOUT) { model.uiState.first { it.confirmDownload?.sizeBytes == updatedSize } }
+            .confirmDownload!!
+        model.confirmDownload(file.entry)
+        assertNull(engine.status.value.sync)
+        model.confirmDownload(updated)
+        withTimeout(TIMEOUT) { model.uiState.first { it.tapDownload != null } }
+        assertEquals(SyncKind.SINGLE_DOWNLOAD, engine.status.value.sync?.kind)
+    }
+
+    @Test
+    fun meteredConfirmationClosesWhenTheFileDisappearsOrBecomesAFolder() = runBlocking {
+        val file = row(drone.name)
+        val listing = MutableStateFlow(listOf(file.entry))
+        val model = modelWithListing(listing)
+        for (replacement in listOf(emptyList(), listOf(file.entry.copy(kind = FileKind.FOLDER)))) {
+            listing.value = listOf(file.entry)
+            model.openFile(file, metered = true)
+            withTimeout(TIMEOUT) { model.uiState.first { it.confirmDownload != null } }
+            listing.value = replacement
+            model.confirmDownload(file.entry)
+            withTimeout(TIMEOUT) { model.uiState.first { it.confirmDownload == null } }
+            assertNull(engine.status.value.sync)
+        }
+    }
+
+    @Test
+    fun meteredTapOpensAnOutdatedEmptyLocalCopy() = runBlocking {
+        val original = row("Conference talk.mp4")
+        val file = original.copy(entry = original.entry.copy(localBytes = 0))
+        assertEquals(EntryState.Outdated, file.entry.state)
+        val target = OpenTarget(java.io.File("/library/empty.mp4"), file.entry.name)
+        val model = modelFor(object : SyncEngine by engine {
+            override fun openTarget(ref: FileRef): OpenTarget? = target.takeIf { ref == file.entry.ref }
+        }, AppSettings(), DemoData.FOLDER_ID, "")
+        model.openFile(file, metered = true)
+        val state = withTimeout(TIMEOUT) { model.uiState.first { it.open != null } }
+        assertEquals(OpenRequest(file.entry.ref, target), state.open)
+        assertNull(state.confirmDownload)
+        assertNull(engine.status.value.sync)
+    }
+
+    @Test
+    fun meteredTapOpensAnEmptyCopyDuringAnUpdateAndDeselectAsksBeforeRemoval() = runBlocking {
+        val original = row("Conference talk.mp4")
+        val updating = original.entry.copy(localBytes = 0, state = EntryState.Downloading(10, original.entry.sizeBytes))
+        val target = OpenTarget(java.io.File("/library/empty.mp4"), updating.name)
+        var deselected = false
+        val model = modelFor(object : SyncEngine by engine {
+            override fun fileList(folderId: String, dir: String): Flow<FileList> =
+                MutableStateFlow(FileList(Listing.INDEXED, listOf(updating), listOf(updating)))
+
+            override fun openTarget(ref: FileRef): OpenTarget? = target.takeIf { ref == updating.ref }
+
+            override fun setKeep(ref: FileRef, keep: Boolean): Boolean {
+                if (ref == updating.ref && !keep) deselected = true
+                return true
+            }
+        }, AppSettings(), DemoData.FOLDER_ID, "")
+        val row = withTimeout(TIMEOUT) { model.uiState.first { !it.rows.isNullOrEmpty() } }.rows!!.single()
+
+        model.openFile(row, metered = true)
+        val opened = withTimeout(TIMEOUT) { model.uiState.first { it.open != null } }
+        assertEquals(OpenRequest(updating.ref, target), opened.open)
+        assertNull(opened.confirmDownload)
+        model.toggleKeep(row, false)
+        val removal = withTimeout(TIMEOUT) { model.uiState.first { it.confirmRemove != null } }
+        assertEquals(row, removal.confirmRemove)
+        assertFalse(deselected)
+        model.confirmRemove()
+        assertTrue(deselected)
+    }
+
+    private fun modelWithListing(entries: MutableStateFlow<List<Entry>>): FilesViewModel = modelFor(
+        object : SyncEngine by engine {
+            override fun fileList(folderId: String, dir: String): Flow<FileList> =
+                entries.map { FileList(Listing.INDEXED, it, emptyList()) }
+        },
+        AppSettings(), DemoData.FOLDER_ID, "",
+    )
+
+    @Test
     fun leavingTheScreenCancelsTheOpen() = runBlocking {
         val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
         viewModel.openFile(row("Drone footage raw.mov"))
@@ -351,7 +490,7 @@ class FilesViewModelTest {
         // A real engine selects and queues the file after downloadNow returns, so the first state
         // the view model reads is still "not selected".
         val clip = FileRef(DemoData.FOLDER_ID, "Clip.avi")
-        fun entry(state: EntryState, local: Long = 0) = Entry(clip, FileKind.VIDEO, 100, 0, state != EntryState.NotSelected, state, local)
+        fun entry(state: EntryState, local: Long = 0) = Entry(clip, FileKind.VIDEO, 100, 0, state != EntryState.NotSelected, state, local, hasLocalCopy = local > 0)
         val rows = MutableStateFlow(listOf(entry(EntryState.NotSelected)))
         val target = OpenTarget(java.io.File("/library/Clip.avi"), "Clip.avi")
         val model = modelFor(
@@ -381,7 +520,7 @@ class FilesViewModelTest {
         // The Download now ends before the file is ever queued (Syncthing failed to start, Stop
         // during start, nothing to fetch). A later Sync must not open the file without a tap.
         val clip = FileRef(DemoData.FOLDER_ID, "Clip.avi")
-        fun entry(state: EntryState, local: Long = 0) = Entry(clip, FileKind.VIDEO, 100, 0, true, state, local)
+        fun entry(state: EntryState, local: Long = 0) = Entry(clip, FileKind.VIDEO, 100, 0, true, state, local, hasLocalCopy = local > 0)
         val rows = MutableStateFlow(listOf(entry(EntryState.Waiting(queued = false))))
         val running = SyncStatus(SyncKind.SINGLE_DOWNLOAD, 0, 100, 0, 1, paused = false, starting = true, id = TRANSFER)
         val status = MutableStateFlow(engine.status.value.copy(sync = null))
@@ -416,7 +555,7 @@ class FilesViewModelTest {
     fun theTransferEndingBeforeItsFileShowsOnTheDeviceStillOpensIt() = runBlocking {
         // The status and the file list arrive independently; the file was marked first.
         val clip = FileRef(DemoData.FOLDER_ID, "Clip.avi")
-        fun entry(state: EntryState, local: Long = 0) = Entry(clip, FileKind.VIDEO, 100, 0, true, state, local)
+        fun entry(state: EntryState, local: Long = 0) = Entry(clip, FileKind.VIDEO, 100, 0, true, state, local, hasLocalCopy = local > 0)
         val current = MutableStateFlow(listOf(entry(EntryState.Downloading(50, 100))))
         var calls = 0
         var collections = 0

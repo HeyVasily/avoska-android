@@ -69,7 +69,7 @@ Accept opens that folder once it is configured.
 - The folder list and Files show the same global Sync bar.
 - Two tabs: "All files" and "On device". "On device" lists only the files kept on the device, across subfolders, with their total size in the tab label.
 - Sort by name, size or modification date. The default is name. There is no search.
-- Each row shows name, size and state. Folders show the total size of their selected content.
+- Each row shows name, size and state. Folders show their total size. A partly selected folder shows how much of the total is selected.
 - Each row has a "keep on device" toggle. Toggling a folder applies to everything inside it, including files added to it later.
 - File states: not selected, selected and waiting for sync, downloading, on device, on device but outdated.
 - A bar at the bottom shows how much is waiting for download, the free space on the device and the Sync button.
@@ -91,7 +91,7 @@ Sync uses a user-initiated data transfer (UIDT) job and downloads everything sel
 2. If the pending download exceeds free space after counting staged bytes, sync does not start and the app says how much is missing.
 3. The bottom bar becomes a progress bar with downloaded and total size, plus Pause and Stop. Rows show per-file progress.
 4. The user may leave the app. Sync continues.
-5. On completion the bar returns to idle. The notification shows "Sync finished" for about 3 seconds and then disappears.
+5. On completion the bar returns to idle. The notification shows “Sync finished” for about 3 seconds while the app is visible. If Sync finishes in the background, the notification disappears after 30 seconds or when Avoska opens.
 
 If the network changes to one the setting does not allow, Sync pauses. The bar and notification show the applicable network reason. Sync continues only after the user presses Resume on an allowed network.
 
@@ -112,8 +112,9 @@ Checking for changes without opening the app comes after the first release.
 ### 6. Downloading one file
 
 - Download on a file selects it and downloads it at once, on any network and with any sync network setting.
-- Tapping a file that is not on the device does the same and opens the file when the download finishes, if the app is still on screen.
+- Tapping a file that is not on the device starts its download on an unmetered network. On a metered network or when the network type is unknown, a dialog shows the size and asks first. If the file size changes, the dialog asks again with the updated size. While it downloads, “Downloading… opens when ready” offers Cancel, which stops that file’s download and clears its selection. The file opens when the download finishes while its Files screen is still visible.
 - Download now also uses a UIDT job: same progress bar, notification, Pause and Stop, and it continues after the app is minimized.
+- A completed Download now shows the same “Sync finished” notification as Sync.
 - Nothing else that is selected is downloaded.
 
 ### 7. Notification
@@ -122,7 +123,7 @@ Checking for changes without opening the app comes after the first release.
 |---|---|---|
 | Running | Progress bar, downloaded and total size | Pause, Stop |
 | Paused | “Sync paused” or “File update paused”, with progress. An automatic update paused by the network says “Waiting for an allowed network”. | Resume for a user-started transfer, Stop |
-| Finished | "Sync finished", number of files. Disappears after about 3 seconds | None |
+| Finished | “Sync finished” and the number of files. Visible for about 3 seconds when Avoska is on screen. A background notification disappears after 30 seconds or when the app opens. | Tap opens the app |
 | Failed | Connection lost, out of space, or “Sync failed” | Tap opens the app |
 
 Tapping the notification opens Files. Stop removes the notification. Pause and Stop keep partial downloads.

@@ -47,8 +47,7 @@
     <string name="state_outdated_short">Outdated</string>
     <string name="state_downloading">Downloading</string>
     <string name="state_some_selected">Some files selected</string>
-    <string name="folder_not_selected">Not selected</string>
-    <string name="size_selected">%1$s selected</string>
+    <string name="size_selected">%1$s of %2$s selected</string>
     <string name="keep_on_device">Keep on device</string>
     <string name="more_actions">More actions for %1$s</string>
 
@@ -61,6 +60,9 @@
 
     <!-- Files: menu and dialogs -->
     <string name="action_open">Open</string>
+    <string name="tap_downloading">Downloading… opens when ready</string>
+    <string name="metered_download_title">Download on this network?</string>
+    <string name="metered_download_text">Downloading %1$s uses %2$s of data.</string>
     <string name="action_download_now">Download now</string>
     <string name="action_download_now_hint">Downloads it now, on any network</string>
     <string name="action_download_new_version_hint">Gets the new version, on any network</string>
@@ -212,7 +214,7 @@
     <!-- Description of that notification category in the system settings of the app. -->
     <string name="notification_channel_transfers_description">Progress while files download, and a note when a sync finishes, pauses or stops.</string>
 
-    <!-- Notification title when a sync or a single download completed. Shown for about 3 seconds. One line: keep under 30 characters. -->
+    <!-- Notification title when a sync or a single download completed. Shown for about 3 seconds in the foreground or 30 seconds in the background. Keep under 30 characters. -->
     <string name="sync_finished">Sync finished</string>
 
     <!-- Notification text under "Sync finished" or "Files updated". %1$d is the number of downloaded files, never zero. File names are never shown. Keep the number in every plural form. -->

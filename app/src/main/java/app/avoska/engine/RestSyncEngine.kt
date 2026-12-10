@@ -283,7 +283,6 @@ internal class RestSyncEngine(
                 local = data.local.filterKeys { !removed(it) },
             ))
         }
-        transfers.wake()
         transfers.selectionChanged()
         scope.launch(Dispatchers.IO) {
             val complete = catalogueLock.withLock {
@@ -373,7 +372,6 @@ internal class RestSyncEngine(
         if (!visibleFolder(folderId) || !selection.beginFolderRemoval(folderId)) return false
         live.update { it.copy(removing = it.removing + folderId) }
         folders.update { it - folderId }
-        transfers.wake()
         transfers.selectionChanged()
         scope.launch(Dispatchers.IO) {
             val reconnect = configLock.withLock {

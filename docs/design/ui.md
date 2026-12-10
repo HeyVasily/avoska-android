@@ -42,7 +42,13 @@ shows "This folder is empty" after an index arrives or 30 seconds with a connect
 
 Row menu: Download now, Open, Remove from device, Details.
 
+Folder rows show the full size. A partly selected folder shows “2.9 of 8.4 GB selected”.
+
+Tapping a remote file starts its download on an unmetered network. On a metered or unknown network, the confirmation dialog shows the file size. A change in size requires confirmation again. The download message offers Cancel until the file is ready to open.
+
 Tapping a row opens the file, or downloads and then opens it if it is not on the device.
+
+“Sync finished” shows for about 3 seconds when Avoska is on screen. A background completion disappears after 30 seconds or when Avoska opens. Tapping the notification opens Avoska.
 
 ## Other screens
 

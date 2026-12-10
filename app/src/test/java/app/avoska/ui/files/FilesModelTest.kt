@@ -55,15 +55,22 @@ class FilesModelTest {
     }
 
     @Test
-    fun folderRowsShowTheirSelectedContent() {
+    fun menuCanOpenOrRemoveAnEmptyCopyDuringAnUpdate() {
+        val file = rootRows().single { it.entry.name == "Conference talk.mp4" }.entry
+        val updating = file.copy(localBytes = 0, state = EntryState.Downloading(10, file.sizeBytes))
+        assertEquals(listOf(MenuAction.OPEN, MenuAction.REMOVE, MenuAction.DETAILS), FileRow(updating, null).menuActions)
+    }
+
+    @Test
+    fun folderRowsShowFullSizeAndPartialSelection() {
         fun label(name: String) = sizeLabel(rootRows().single { it.entry.name == name }.entry)
         assertEquals(SizeLabel.Size(14_200 * MB), label("Series"))
-        assertEquals(SizeLabel.NotSelected, label("Courses"))
+        assertEquals(SizeLabel.Size(8_400 * MB), label("Courses"))
         // Files show their own size whether selected or not.
         assertEquals(SizeLabel.Size(12_800 * MB), label("Drone footage raw.mov"))
 
         engine.setKeep(FileRef(DemoData.FOLDER_ID, "Courses/Kotlin basics.mp4"), true)
-        assertEquals(SizeLabel.Selected(2_900 * MB), label("Courses"))
+        assertEquals(SizeLabel.Selected(2_900 * MB, 8_400 * MB), label("Courses"))
 
         // Fully selected but not downloaded yet: the selected size with "Waiting for sync".
         engine.setKeep(FileRef(DemoData.FOLDER_ID, "Courses"), true)

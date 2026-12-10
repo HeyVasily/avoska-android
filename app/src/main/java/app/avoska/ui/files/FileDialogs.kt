@@ -26,6 +26,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.avoska.R
+import app.avoska.engine.Entry
 import app.avoska.engine.EntryState
 import app.avoska.open.FileOpener
 import app.avoska.ui.common.MenuLine
@@ -84,7 +85,7 @@ fun FileMenuSheet(
 
 @Composable
 private fun stateSuffix(state: EntryState): String {
-    // A partly selected folder already says so in its size ("2.9 GB selected").
+    // A partly selected folder already says so in its size ("2.9 of 8.4 GB selected").
     if (state == EntryState.SomeSelected) return ""
     val text = stateText(state) ?: return ""
     return stringResource(R.string.separator) + text
@@ -98,6 +99,17 @@ private fun stateText(state: EntryState): String? = when (state) {
     is EntryState.Downloading -> stringResource(R.string.state_downloading)
     EntryState.OnDevice -> stringResource(R.string.state_on_device)
     EntryState.Outdated -> stringResource(R.string.state_outdated)
+}
+
+@Composable
+fun MeteredDownloadDialog(entry: Entry, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.metered_download_title)) },
+        text = { Text(stringResource(R.string.metered_download_text, entry.name, formatSize(entry.sizeBytes))) },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(stringResource(R.string.action_download_now)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
 }
 
 /** Flow 4: deleting the local copy asks first and shows the size it frees. */

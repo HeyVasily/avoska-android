@@ -28,6 +28,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -36,6 +38,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.DisposableEffect
@@ -75,6 +78,7 @@ import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AccentOutlinedButton
 import app.avoska.ui.common.ThinProgress
 import app.avoska.ui.common.formatProgress
+import app.avoska.ui.common.formatSelection
 import app.avoska.ui.common.formatSize
 import app.avoska.ui.common.percent
 import app.avoska.ui.theme.LocalStatusColors
@@ -167,7 +171,21 @@ fun FilesScreen(
                 onStop = viewModel::stop,
             )
         },
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = {
+            Column {
+                SnackbarHost(snackbar)
+                state.tapDownload?.takeIf { active }?.let { download ->
+                    Snackbar(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        action = {
+                            TextButton(onClick = { viewModel.cancelTapDownload(download) }) {
+                                Text(stringResource(R.string.cancel), color = SnackbarDefaults.actionContentColor)
+                            }
+                        },
+                    ) { Text(stringResource(R.string.tap_downloading)) }
+                }
+            }
+        },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         when (val list = state.list) {
@@ -212,6 +230,9 @@ fun FilesScreen(
             onAction = { viewModel.onMenuAction(row, it) },
             onDismiss = viewModel::dismissMenu,
         )
+    }
+    state.confirmDownload?.let {
+        MeteredDownloadDialog(it, { viewModel.confirmDownload(it) }, viewModel::dismissDownload)
     }
     state.confirmRemove?.let { RemoveDialog(it, onConfirm = viewModel::confirmRemove, onDismiss = viewModel::dismissRemove) }
     state.details?.let { DetailsDialog(it, onDismiss = viewModel::dismissDetails) }
@@ -482,8 +503,10 @@ private fun RunningBar(bar: SyncBar.Running, onPause: () -> Unit, onResume: () -
 @Composable
 internal fun sizeText(entry: Entry): String = when (val label = sizeLabel(entry)) {
     is SizeLabel.Size -> formatSize(label.bytes)
-    is SizeLabel.Selected -> stringResource(R.string.size_selected, formatSize(label.bytes))
-    SizeLabel.NotSelected -> stringResource(R.string.folder_not_selected)
+    is SizeLabel.Selected -> {
+        val (selected, total) = formatSelection(label.bytes, label.totalBytes)
+        stringResource(R.string.size_selected, selected, total)
+    }
 }
 
 @Composable

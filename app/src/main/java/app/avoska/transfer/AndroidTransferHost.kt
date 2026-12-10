@@ -41,6 +41,10 @@ internal class AndroidTransferHost(
         return scheduled
     }
 
+    override fun cancelScheduledDownload() {
+        context.getSystemService(JobScheduler::class.java).cancel(SyncJobService.JOB_ID)
+    }
+
     @Synchronized
     fun updateConstraints(setting: SyncNetwork) {
         val previous = this.setting
