@@ -214,7 +214,7 @@
     <!-- Description of that notification category in the system settings of the app. -->
     <string name="notification_channel_transfers_description">Progress while files download, and a note when a sync finishes, pauses or stops.</string>
 
-    <!-- Notification title when a sync or a single download completed. Shown for about 3 seconds. One line: keep under 30 characters. -->
+    <!-- Notification title when a sync or a single download completed. Shown for about 3 seconds in the foreground or 30 seconds in the background. Keep under 30 characters. -->
     <string name="sync_finished">Sync finished</string>
 
     <!-- Notification text under "Sync finished" or "Files updated". %1$d is the number of downloaded files, never zero. File names are never shown. Keep the number in every plural form. -->

@@ -82,7 +82,7 @@ internal class TransferNotifications(private val context: Context) {
                 if (background) id = BACKGROUND_FINISHED_ID
                 builder(title).apply {
                     setContentText(context.resources.getQuantityString(R.plurals.files_downloaded, result.files, result.files))
-                    if (!background) setTimeoutAfter(3000)
+                    setTimeoutAfter(if (background) 30_000 else 3_000)
                     setAutoCancel(true)
                 }
             }

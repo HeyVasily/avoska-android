@@ -48,7 +48,7 @@ Tapping a remote file starts its download on an unmetered network. On a metered 
 
 Tapping a row opens the file, or downloads and then opens it if it is not on the device.
 
-“Sync finished” shows for about 3 seconds when Avoska is on screen. Avoska leaves a background completion in the notification shade until the user taps it or opens Avoska, subject to Android’s notification lifetime.
+“Sync finished” shows for about 3 seconds when Avoska is on screen. A background completion disappears after 30 seconds or when Avoska opens. Tapping the notification opens Avoska.
 
 ## Other screens
 

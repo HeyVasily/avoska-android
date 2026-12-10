@@ -55,15 +55,13 @@ class TransferCompletionTest {
     }
 
     @Test
-    fun backgroundSyncAndDownloadNowStayUntilAppOpens() {
+    fun backgroundSyncAndDownloadNowHaveAThirtySecondTimeoutAndClearOnOpen() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             for (request in requests) {
                 scenario.moveToState(Lifecycle.State.CREATED)
                 finish(request)
                 val id = TransferNotifications.BACKGROUND_FINISHED_ID
-                awaitNotification(id)
-                SystemClock.sleep(3200)
-                assertNotNull(notification(id))
+                assertEquals(30_000L, awaitNotification(id).timeoutAfter)
                 scenario.moveToState(Lifecycle.State.RESUMED)
                 await { notification(id) == null }
             }
