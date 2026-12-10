@@ -3,7 +3,6 @@ package app.avoska.ui.pairing
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.avoska.engine.AddDeviceResult
-import app.avoska.engine.DemoData
 import app.avoska.engine.Device
 import app.avoska.engine.DeviceIds
 import app.avoska.engine.EngineStatus
@@ -23,7 +22,6 @@ import kotlinx.coroutines.launch
 data class AddDeviceUiState(
     val input: String = "",
     val invalid: Boolean = false,
-    val scannedDemo: Boolean = false,
     val adding: Boolean = false,
     val addedId: String? = null,
     val refusal: AddDeviceResult? = null,
@@ -38,12 +36,12 @@ class AddDeviceViewModel(private val engine: SyncEngine) : ViewModel() {
 
     fun onInput(text: String) = state.update { it.copy(input = text, invalid = false, refusal = null) }
 
-    /** There is no camera scanner yet: the demo fills in an example ID instead. */
-    fun scan() = state.update { it.copy(input = DemoData.SCANNED_DEVICE_ID, invalid = false, scannedDemo = true, refusal = null) }
+    fun onScannedId(id: String) {
+        onInput(id)
+        add()
+    }
 
     fun setUntrusted(untrusted: Boolean) = state.update { it.copy(untrusted = untrusted, refusal = null) }
-
-    fun scanMessageShown() = state.update { it.copy(scannedDemo = false) }
 
     fun add() {
         val submission = state.value

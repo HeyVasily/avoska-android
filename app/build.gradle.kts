@@ -82,6 +82,7 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)
     implementation(libs.qrcodegen)
+    implementation(libs.zxing.core)
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.okhttp)
     implementation(libs.androidx.work.runtime.ktx)

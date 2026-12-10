@@ -30,7 +30,7 @@ The app follows the Syncthing model. It can be connected to any number of device
 
 ### 1. Pairing (first launch)
 
-1. The user adds a device: scans the QR code of its device ID, or pastes the ID. Syncthing on a computer shows this QR code under Actions > Show ID. The camera permission is requested when the user taps Scan; if it is refused, pasting still works.
+1. The user adds a device: scans the QR code of its device ID, or pastes the ID. Syncthing on a computer shows this QR code under Actions > Show ID. The camera permission is requested when the user taps Scan; if it is refused, pasting still works. A valid scan adds the device and opens the confirmation screen.
 2. After Syncthing accepts the device, the app shows "Confirm on your computer". In Syncthing's New Device notice, match the phone's name and full device ID, then choose Add Device, tick the folder on Sharing and click Save. Keep the wait screen open while the devices connect. The phone's own ID is available as QR code and text behind "Show my device ID".
 3. When a device shares a folder, the app shows the offer with the folder name and the offering device. The user accepts it. The folder is added as receive-only with nothing selected.
    - The device was added with the Untrusted device switch on, or it holds the folder encrypted: Accept opens Folder password first. The password is saved with the folder in one step.

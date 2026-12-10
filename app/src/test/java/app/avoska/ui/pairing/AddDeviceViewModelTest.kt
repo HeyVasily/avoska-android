@@ -24,15 +24,13 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class AddDeviceViewModelTest {
     @Test
-    fun anUntrustedDeviceIsAddedAsUntrusted() = runTest {
+    fun scanningAddsTheDeviceWithTheSelectedTrust() = runTest {
         val engine = DemoSyncEngine(backgroundScope, autoAdvance = false)
         val model = AddDeviceViewModel(engine)
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {
             model.setUntrusted(true)
-            model.scan()
-            assertTrue("scanning keeps the switch", model.uiState.value.untrusted)
-            model.add()
+            model.onScannedId(DemoData.SCANNED_DEVICE_ID)
             runCurrent()
             assertEquals(DemoData.SCANNED_DEVICE_ID, model.consumeAdded())
             assertTrue(engine.status.value.devices.single { it.id == DemoData.SCANNED_DEVICE_ID }.untrusted)

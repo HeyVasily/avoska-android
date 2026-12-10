@@ -147,7 +147,9 @@
     <string name="folder_offer_unavailable">The folder offer is unavailable. Share the folder again from the computer.</string>
     <string name="pairing_save_failed">Could not save this device. Try again.</string>
     <string name="invalid_device_id">This is not a valid device ID</string>
-    <string name="scan_demo">Demo: the camera is not used, an example ID was filled in</string>
+    <string name="scan_camera_permission">Allow camera access to scan, or paste the device ID.</string>
+    <string name="scan_camera_unavailable">Camera unavailable. Paste the device ID to continue.</string>
+    <string name="scan_aim">Point the camera at the device ID QR code.</string>
     <string name="connect_a_folder">Connect a folder</string>
     <string name="waiting_for_device">Waiting for the device</string>
     <string name="confirm_on_computer">Confirm on your computer</string>

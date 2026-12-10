@@ -1,5 +1,8 @@
 package app.avoska.ui.pairing
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,7 +33,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,12 +76,25 @@ fun AddDeviceScreen(
         val id = state.addedId
         if (active && id != null && onAdded(id)) viewModel.consumeAdded()
     }
-    val scanMessage = stringResource(R.string.scan_demo)
-    LaunchedEffect(state.scannedDemo) {
-        if (state.scannedDemo) {
-            viewModel.scanMessageShown()
-            scope.launch { snackbar.showSnackbar(scanMessage) }
-        }
+    var scanning by rememberSaveable { mutableStateOf(false) }
+    val permissionMessage = stringResource(R.string.scan_camera_permission)
+    val cameraUnavailable = stringResource(R.string.scan_camera_unavailable)
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) scanning = true
+        else scope.launch { snackbar.showSnackbar(permissionMessage) }
+    }
+    if (active && scanning) {
+        DeviceQrScanner(
+            onDismiss = { scanning = false },
+            onUnavailable = {
+                scanning = false
+                scope.launch { snackbar.showSnackbar(cameraUnavailable) }
+            },
+            onScanned = {
+                scanning = false
+                viewModel.onScannedId(it)
+            },
+        )
     }
     Scaffold(
         topBar = { AppTopBar(stringResource(R.string.add_a_device), onBack = onBack.takeUnless { firstLaunch }) },
@@ -99,7 +118,11 @@ fun AddDeviceScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
                 )
-                Button(onClick = { viewModel.scan() }, enabled = !state.adding, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+                Button(
+                    onClick = { cameraPermission.launch(Manifest.permission.CAMERA) },
+                    enabled = !state.adding,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                ) {
                     AppIcon(R.drawable.ic_qr, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onPrimary)
                     Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.scan_qr_code), fontSize = 16.sp)

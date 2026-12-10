@@ -8,6 +8,7 @@ core = "1.19.0"
 lifecycle = "2.10.0"
 navigation3 = "1.2.1"
 qrcodegen = "1.8.0"
+zxing = "3.5.4"
 okhttp = "5.5.1"
 serialization = "1.13.0"
 work = "2.12.0"
@@ -31,6 +32,7 @@ androidx-compose-bom = { module = "androidx.compose:compose-bom", version.ref = 
 androidx-compose-ui = { module = "androidx.compose.ui:ui" }
 androidx-compose-material3 = { module = "androidx.compose.material3:material3" }
 qrcodegen = { module = "io.nayuki:qrcodegen", version.ref = "qrcodegen" }
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
 androidx-work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version.ref = "work" }
 # JSON trees only (parseToJsonElement), so no serialization compiler plugin is needed.
