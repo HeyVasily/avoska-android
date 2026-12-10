@@ -197,6 +197,37 @@ class FilesViewModelTest {
         assertNull(engine.status.value.sync)
     }
 
+    @Test
+    fun meteredTapOpensAnEmptyCopyDuringAnUpdateAndDeselectAsksBeforeRemoval() = runBlocking {
+        val original = row("Conference talk.mp4")
+        val updating = original.entry.copy(localBytes = 0, state = EntryState.Downloading(10, original.entry.sizeBytes))
+        val target = OpenTarget(java.io.File("/library/empty.mp4"), updating.name)
+        var deselected = false
+        val model = modelFor(object : SyncEngine by engine {
+            override fun fileList(folderId: String, dir: String): Flow<FileList> =
+                MutableStateFlow(FileList(Listing.INDEXED, listOf(updating), listOf(updating)))
+
+            override fun openTarget(ref: FileRef): OpenTarget? = target.takeIf { ref == updating.ref }
+
+            override fun setKeep(ref: FileRef, keep: Boolean): Boolean {
+                if (ref == updating.ref && !keep) deselected = true
+                return true
+            }
+        }, AppSettings(), DemoData.FOLDER_ID, "")
+        val row = withTimeout(TIMEOUT) { model.uiState.first { !it.rows.isNullOrEmpty() } }.rows!!.single()
+
+        model.openFile(row, metered = true)
+        val opened = withTimeout(TIMEOUT) { model.uiState.first { it.open != null } }
+        assertEquals(OpenRequest(updating.ref, target), opened.open)
+        assertNull(opened.confirmDownload)
+        model.toggleKeep(row, false)
+        val removal = withTimeout(TIMEOUT) { model.uiState.first { it.confirmRemove != null } }
+        assertEquals(row, removal.confirmRemove)
+        assertFalse(deselected)
+        model.confirmRemove()
+        assertTrue(deselected)
+    }
+
     private fun modelWithListing(entries: MutableStateFlow<List<Entry>>): FilesViewModel = modelFor(
         object : SyncEngine by engine {
             override fun fileList(folderId: String, dir: String): Flow<FileList> =
@@ -459,7 +490,7 @@ class FilesViewModelTest {
         // A real engine selects and queues the file after downloadNow returns, so the first state
         // the view model reads is still "not selected".
         val clip = FileRef(DemoData.FOLDER_ID, "Clip.avi")
-        fun entry(state: EntryState, local: Long = 0) = Entry(clip, FileKind.VIDEO, 100, 0, state != EntryState.NotSelected, state, local)
+        fun entry(state: EntryState, local: Long = 0) = Entry(clip, FileKind.VIDEO, 100, 0, state != EntryState.NotSelected, state, local, hasLocalCopy = local > 0)
         val rows = MutableStateFlow(listOf(entry(EntryState.NotSelected)))
         val target = OpenTarget(java.io.File("/library/Clip.avi"), "Clip.avi")
         val model = modelFor(
@@ -489,7 +520,7 @@ class FilesViewModelTest {
         // The Download now ends before the file is ever queued (Syncthing failed to start, Stop
         // during start, nothing to fetch). A later Sync must not open the file without a tap.
         val clip = FileRef(DemoData.FOLDER_ID, "Clip.avi")
-        fun entry(state: EntryState, local: Long = 0) = Entry(clip, FileKind.VIDEO, 100, 0, true, state, local)
+        fun entry(state: EntryState, local: Long = 0) = Entry(clip, FileKind.VIDEO, 100, 0, true, state, local, hasLocalCopy = local > 0)
         val rows = MutableStateFlow(listOf(entry(EntryState.Waiting(queued = false))))
         val running = SyncStatus(SyncKind.SINGLE_DOWNLOAD, 0, 100, 0, 1, paused = false, starting = true, id = TRANSFER)
         val status = MutableStateFlow(engine.status.value.copy(sync = null))
@@ -524,7 +555,7 @@ class FilesViewModelTest {
     fun theTransferEndingBeforeItsFileShowsOnTheDeviceStillOpensIt() = runBlocking {
         // The status and the file list arrive independently; the file was marked first.
         val clip = FileRef(DemoData.FOLDER_ID, "Clip.avi")
-        fun entry(state: EntryState, local: Long = 0) = Entry(clip, FileKind.VIDEO, 100, 0, true, state, local)
+        fun entry(state: EntryState, local: Long = 0) = Entry(clip, FileKind.VIDEO, 100, 0, true, state, local, hasLocalCopy = local > 0)
         val current = MutableStateFlow(listOf(entry(EntryState.Downloading(50, 100))))
         var calls = 0
         var collections = 0

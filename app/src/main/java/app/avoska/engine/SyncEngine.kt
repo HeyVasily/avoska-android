@@ -127,11 +127,12 @@ data class Entry(
     val state: EntryState,
     /** Bytes of local copies; what removing it would free. */
     val localBytes: Long,
+    /** A published local copy exists, including an empty copy while an update downloads. */
+    val hasLocalCopy: Boolean,
     val selectedBytes: Long = if (keep) sizeBytes else 0L,
 ) {
     val name: String get() = ref.name
     val isFolder: Boolean get() = kind == FileKind.FOLDER
-    val hasLocalCopy: Boolean get() = localBytes > 0 || !isFolder && (state == EntryState.OnDevice || state == EntryState.Outdated)
 }
 
 data class Device(

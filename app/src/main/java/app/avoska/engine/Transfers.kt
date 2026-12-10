@@ -227,17 +227,20 @@ internal class Transfers(
         submit(checkNotNull(paused.request), select = false) != null
     }
 
+    private fun orphaned(request: TransferRequest): Boolean =
+        request.kind == SyncKind.SINGLE_DOWNLOAD && request.refs.none(backend::isKept)
+
     /** Ends a pending or paused Download now when all of its targets are deselected. */
     fun selectionChanged() = synchronized(lock) {
         val pending = scheduled
-        if (pending?.kind == SyncKind.SINGLE_DOWNLOAD && pending.refs.none(backend::isKept)) {
+        if (pending != null && orphaned(pending)) {
             systemStopped(pending, cancelledByApp = true)
             host.cancelScheduledDownload()
         }
         val current = mutable.value
         val request = current.request ?: return@synchronized
         if (current.phase == TransferPhase.PAUSED && running == null && scheduled == null &&
-            request.kind == SyncKind.SINGLE_DOWNLOAD && request.refs.none(backend::isKept)) {
+            orphaned(request)) {
             setOutcome(request, TransferResult.Stopped)
         }
     }
@@ -375,12 +378,7 @@ internal class Transfers(
         // deselect since the request wins, and the plan below skips what is no longer selected.
         var result: TransferResult = TransferResult.Failed(SyncFailure.OTHER)
         try {
-            val gate = backend.gate(request)
-            result = if (gate != null) {
-                TransferResult.Paused(gate)
-            } else {
-                awaitStartup(run) ?: execute(run)
-            }
+            result = interruption(run, starting = true) ?: awaitStartup(run) ?: execute(run)
         } catch (e: CancellationException) {
             result = instruction(run) ?: systemResult(request, stoppedForConnectivity())
             throw e
@@ -582,6 +580,8 @@ internal class Transfers(
     private fun interruption(run: Run, starting: Boolean = false): TransferResult? {
         trace.transferChecked()
         instruction(run)?.let { return it }
+        // An active batch must replan and discard deselected parts before the request can end.
+        if (run.batch == null && orphaned(run.request)) return TransferResult.Stopped
         backend.gate(run.request)?.let { return TransferResult.Paused(it) }
         if (!starting && !backend.alive()) return TransferResult.Failed(SyncFailure.OTHER)
         val connected = backend.connected()

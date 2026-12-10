@@ -55,6 +55,13 @@ class FilesModelTest {
     }
 
     @Test
+    fun menuCanOpenOrRemoveAnEmptyCopyDuringAnUpdate() {
+        val file = rootRows().single { it.entry.name == "Conference talk.mp4" }.entry
+        val updating = file.copy(localBytes = 0, state = EntryState.Downloading(10, file.sizeBytes))
+        assertEquals(listOf(MenuAction.OPEN, MenuAction.REMOVE, MenuAction.DETAILS), FileRow(updating, null).menuActions)
+    }
+
+    @Test
     fun folderRowsShowFullSizeAndPartialSelection() {
         fun label(name: String) = sizeLabel(rootRows().single { it.entry.name == name }.entry)
         assertEquals(SizeLabel.Size(14_200 * MB), label("Series"))

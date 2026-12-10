@@ -51,6 +51,29 @@ class FolderViewTest {
     }
 
     @Test
+    fun emptyLocalCopyPresenceIsIndependentOfTransferProgress() {
+        val path = "Series/empty.mkv"
+        val tree = listOf(
+            RemoteEntry("Series", isDirectory = true, sizeBytes = 0, modifiedMillis = 0),
+            RemoteEntry(path, isDirectory = false, sizeBytes = 0, modifiedMillis = 0),
+        )
+        val progress = TransferFileProgress(path, 1, 10, false, "hash", "time", "version")
+        for (copy in LocalCopy.entries) {
+            for (fileProgress in listOf(emptyMap(), mapOf(path to progress))) {
+                val view = FolderView("media", tree, emptyMap(), mapOf(path to copy), progress = fileProgress)
+                val file = view.entriesAt("Series").single()
+                val folder = view.entriesAt("").single()
+                val present = copy != LocalCopy.NONE
+                assertEquals(0L, file.localBytes)
+                assertEquals(present, file.hasLocalCopy)
+                assertEquals(present, folder.hasLocalCopy)
+                assertEquals(present, view.onDevice().any { it.ref.path == path && it.hasLocalCopy })
+                if (fileProgress.isNotEmpty()) assertEquals(EntryState.Downloading(1, 10), file.state)
+            }
+        }
+    }
+
+    @Test
     fun localCopiesShowOnDeviceAndOutdated() {
         val v = view(
             rules = mapOf("Series" to true, "Notes.pdf" to true),

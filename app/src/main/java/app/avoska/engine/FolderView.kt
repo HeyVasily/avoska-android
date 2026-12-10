@@ -65,6 +65,7 @@ internal class FolderView(
         keep = isKept(f.path),
         state = fileState(f),
         localBytes = localBytes(f),
+        hasLocalCopy = localOf(f) != LocalCopy.NONE,
     )
 
     private fun folderEntry(d: RemoteEntry): Entry {
@@ -92,6 +93,7 @@ internal class FolderView(
             keep = if (content.isEmpty()) isKept(d.path) else kept.size == content.size,
             state = state,
             localBytes = content.sumOf(::localBytes),
+            hasLocalCopy = content.any { localOf(it) != LocalCopy.NONE },
         )
     }
 

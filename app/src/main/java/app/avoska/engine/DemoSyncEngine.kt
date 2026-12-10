@@ -482,6 +482,7 @@ private fun DemoState.fileEntry(f: DemoFile) = Entry(
     keep = f.keep,
     state = fileState(f),
     localBytes = if (f.local != LocalCopy.NONE) f.sizeBytes else 0L,
+    hasLocalCopy = f.local != LocalCopy.NONE,
 )
 
 private fun DemoState.entriesAt(folderId: String, dir: String): List<Entry> {
@@ -517,5 +518,6 @@ private fun DemoState.folderEntry(ref: FileRef, content: List<DemoFile>): Entry 
         keep = kept == content.size,
         state = state,
         localBytes = content.filter { it.local != LocalCopy.NONE }.sumOf { it.sizeBytes },
+        hasLocalCopy = content.any { it.local != LocalCopy.NONE },
     )
 }
