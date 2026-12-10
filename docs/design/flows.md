@@ -91,7 +91,7 @@ Sync uses a user-initiated data transfer (UIDT) job and downloads everything sel
 2. If the pending download exceeds free space after counting staged bytes, sync does not start and the app says how much is missing.
 3. The bottom bar becomes a progress bar with downloaded and total size, plus Pause and Stop. Rows show per-file progress.
 4. The user may leave the app. Sync continues.
-5. On completion the bar returns to idle. The notification shows “Sync finished” for about 3 seconds while the app is visible. If Sync finishes in the background, the notification stays until the user taps it or opens Avoska.
+5. On completion the bar returns to idle. The notification shows “Sync finished” for about 3 seconds while the app is visible. If Sync finishes in the background, Avoska leaves the notification in the shade until the user taps it or opens Avoska, subject to Android’s notification lifetime.
 
 If the network changes to one the setting does not allow, Sync pauses. The bar and notification show the applicable network reason. Sync continues only after the user presses Resume on an allowed network.
 
@@ -123,7 +123,7 @@ Checking for changes without opening the app comes after the first release.
 |---|---|---|
 | Running | Progress bar, downloaded and total size | Pause, Stop |
 | Paused | “Sync paused” or “File update paused”, with progress. An automatic update paused by the network says “Waiting for an allowed network”. | Resume for a user-started transfer, Stop |
-| Finished | “Sync finished” and the number of files. Visible for about 3 seconds when Avoska is on screen. When posted in the background, it stays until Avoska opens. | Tap opens the app |
+| Finished | “Sync finished” and the number of files. Visible for about 3 seconds when Avoska is on screen. When posted in the background, Avoska leaves it in the shade until the app opens. | Tap opens the app |
 | Failed | Connection lost, out of space, or “Sync failed” | Tap opens the app |
 
 Tapping the notification opens Files. Stop removes the notification. Pause and Stop keep partial downloads.

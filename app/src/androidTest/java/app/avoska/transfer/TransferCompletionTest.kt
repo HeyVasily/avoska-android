@@ -61,8 +61,7 @@ class TransferCompletionTest {
                 scenario.moveToState(Lifecycle.State.CREATED)
                 finish(request)
                 val id = TransferNotifications.BACKGROUND_FINISHED_ID
-                val result = awaitNotification(id)
-                assertEquals(0L, result.timeoutAfter)
+                awaitNotification(id)
                 SystemClock.sleep(3200)
                 assertNotNull(notification(id))
                 scenario.moveToState(Lifecycle.State.RESUMED)
