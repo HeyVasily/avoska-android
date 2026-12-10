@@ -3,6 +3,7 @@ package app.avoska.ui.pairing
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.avoska.engine.AddDeviceResult
+import app.avoska.engine.AutomaticFolderAcceptResult
 import app.avoska.engine.Device
 import app.avoska.engine.DeviceIds
 import app.avoska.engine.EngineStatus
@@ -105,13 +106,23 @@ class ConnectFolderViewModel(
     val uiState: StateFlow<ConnectFolderUiState> = combine(engine.status, acceptance, removal, ::stateFor)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), stateFor(engine.status.value, acceptance.value, removal.value))
 
+    init {
+        viewModelScope.launch {
+            engine.status.collect { status -> acceptance.update { it.withCurrentFailure(status) } }
+        }
+    }
+
+    private fun OfferAcceptance.withCurrentFailure(status: EngineStatus): OfferAcceptance =
+        if (failed != null && status.listSource == ListSource.LIVE && failed !in status.pendingOffers) copy(failed = null)
+        else this
+
     private fun stateFor(status: EngineStatus, attempt: OfferAcceptance, removal: DeviceRemoval) = ConnectFolderUiState(
         device = status.devices.firstOrNull { it.id == deviceId },
         offers = status.pendingOffers,
         devices = status.devices,
         phoneName = status.thisDeviceName,
         phoneId = status.thisDeviceId,
-        acceptance = attempt,
+        acceptance = attempt.withCurrentFailure(status),
         removal = removal,
         canUseAnotherId = canRemove(status, attempt, removal),
     )
@@ -123,15 +134,15 @@ class ConnectFolderViewModel(
         combine(engine.status, acceptance, removal, ::automaticOffer).distinctUntilChanged().collectLatest { offer ->
             if (offer == null) return@collectLatest
             delay(1_000L)
-            if (offer == automaticOffer(engine.status.value, acceptance.value, removal.value)) accept(offer)
+            if (offer == automaticOffer(engine.status.value, acceptance.value, removal.value)) startAccept(offer, automatic = true)
         }
     }
 
     private fun automaticOffer(status: EngineStatus, attempt: OfferAcceptance, removal: DeviceRemoval): FolderOffer? {
-        if (!canRemove(status, attempt, removal) || attempt.failed != null || removal.failed || status.folders.isNotEmpty()) return null
+        if (!canRemove(status, attempt, removal) || removal.failed || status.folders.isNotEmpty()) return null
         if (status.devices.none { it.id == deviceId && it.connected && !it.untrusted }) return null
         return status.pendingOffers.singleOrNull { it.deviceId == deviceId }?.takeIf {
-            !it.remoteEncrypted && !it.receiveEncrypted && it.folderId !in status.removedFolders &&
+            it != attempt.failed && !it.remoteEncrypted && !it.receiveEncrypted && it.folderId !in status.removedFolders &&
                 (it.folderId to it.deviceId) !in ignoredOffers
         }
     }
@@ -145,16 +156,25 @@ class ConnectFolderViewModel(
         }
     }
 
-    fun accept(offer: FolderOffer) {
+    fun accept(offer: FolderOffer) = startAccept(offer, automatic = false)
+
+    private fun startAccept(offer: FolderOffer, automatic: Boolean) {
         if (acceptance.value.accepting || removal.value.running || removal.value.removed) return
         acceptance.value = OfferAcceptance(accepting = true)
         viewModelScope.launch {
-            if (!engine.acceptFolder(offer)) acceptance.value = OfferAcceptance(failed = offer)
+            val result = if (automatic) engine.acceptFolderAutomatically(offer)
+            else if (engine.acceptFolder(offer)) AutomaticFolderAcceptResult.Accepted
+            else AutomaticFolderAcceptResult.Failed
+            acceptance.value = when (result) {
+                AutomaticFolderAcceptResult.Accepted -> OfferAcceptance(accepting = true)
+                AutomaticFolderAcceptResult.Failed -> OfferAcceptance(failed = offer).withCurrentFailure(engine.status.value)
+                AutomaticFolderAcceptResult.OfferChanged -> OfferAcceptance()
+            }
         }
     }
 
     fun retryAcceptance() {
-        acceptance.value.failed?.let(::accept)
+        acceptance.value.withCurrentFailure(engine.status.value).failed?.let(::accept)
     }
 
     fun ignore(offer: FolderOffer) {

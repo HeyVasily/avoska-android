@@ -231,6 +231,16 @@ class DemoSyncEngine(
 
     override fun retryEngineStart() = Unit
 
+    override suspend fun acceptFolderAutomatically(offer: FolderOffer): AutomaticFolderAcceptResult {
+        val s = state.value
+        if (s.offline || s.folders.isNotEmpty() || offer.folderId in s.removedFolders ||
+            s.devices.none { it.id == offer.deviceId && it.connected && !it.untrusted } ||
+            offer.remoteEncrypted || offer.receiveEncrypted || s.offers.singleOrNull { it.deviceId == offer.deviceId } != offer
+        ) return AutomaticFolderAcceptResult.OfferChanged
+        acceptFolder(offer)
+        return AutomaticFolderAcceptResult.Accepted
+    }
+
     override suspend fun acceptFolder(offer: FolderOffer, password: String?): Boolean {
         mutate { s ->
             val folders = if (s.folders.any { it.id == offer.folderId }) {

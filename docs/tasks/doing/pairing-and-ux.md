@@ -118,4 +118,4 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
   ignores `*` and Syncthing's Auto Accept flag off.
 
 ## Next
-- Automatic accept, then Batch 1 close.
+- Batch 1 close.

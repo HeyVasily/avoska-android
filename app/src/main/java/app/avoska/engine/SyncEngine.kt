@@ -87,10 +87,15 @@ interface SyncEngine {
     /** Accepts [offer]; [password] is the folder password, for an untrusted or encrypting device. */
     suspend fun acceptFolder(offer: FolderOffer, password: String? = null): Boolean
 
+    /** Rechecks first-run eligibility before applying the normal folder acceptance sequence. */
+    suspend fun acceptFolderAutomatically(offer: FolderOffer): AutomaticFolderAcceptResult
+
     /** Flow 9: replaces the folder password of [folderId] for [deviceId], then marks the device untrusted. */
     fun setFolderPassword(folderId: String, deviceId: String, password: String)
     fun ignoreFolder(offer: FolderOffer)
 }
+
+enum class AutomaticFolderAcceptResult { Accepted, Failed, OfferChanged }
 
 /** A file to open in another app; [name] is its indexed name, for the MIME type. */
 data class OpenTarget(val file: java.io.File, val name: String, val subtitles: List<java.io.File> = emptyList())

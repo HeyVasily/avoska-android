@@ -1,6 +1,7 @@
 package app.avoska.ui.pairing
 
 import androidx.lifecycle.viewModelScope
+import app.avoska.engine.AutomaticFolderAcceptResult
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.Device
@@ -97,6 +98,42 @@ class ConnectFolderViewModelTest {
     }
 
     @Test
+    fun liveReplacementClearsRetryAndWaitsForTheReplacementToStabilize() = runTest {
+        withAutomaticAcceptance { engine, model ->
+            engine.accepts = false
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertEquals(offer, model.uiState.value.acceptance.failed)
+
+            engine.accepts = true
+            engine.status.value = engine.status.value.copy(pendingOffers = listOf(other))
+            model.retryAcceptance()
+            runCurrent()
+            assertEquals(OfferAcceptance(), model.uiState.value.acceptance)
+            advanceTimeBy(999)
+            runCurrent()
+            assertEquals(listOf(offer), engine.attempts)
+            advanceTimeBy(1)
+            runCurrent()
+            assertEquals(listOf(offer, other), engine.attempts)
+            assertEquals(other.folderId, engine.status.value.folders.single().id)
+        }
+    }
+
+    @Test
+    fun changedOfferSetReturnsToObservingWithoutRetry() = runTest {
+        withAutomaticAcceptance { engine, model ->
+            engine.offersAtAccept = listOf(offer, other)
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertEquals(OfferAcceptance(), model.uiState.value.acceptance)
+            assertEquals(listOf(offer, other), model.uiState.value.offers)
+            advanceTimeBy(1_000)
+            assertEquals(listOf(offer), engine.attempts)
+        }
+    }
+
+    @Test
     fun ignoringAnOfferDuringTheDelayPreventsAutomaticAcceptance() = runTest {
         withAutomaticAcceptance { engine, model ->
             advanceTimeBy(900)
@@ -136,6 +173,16 @@ class ConnectFolderViewModelTest {
         override val status: MutableStateFlow<EngineStatus> = MutableStateFlow(demo.status.value)
         val attempts = mutableListOf<FolderOffer>()
         var accepts = true
+        var offersAtAccept: List<FolderOffer>? = null
+
+        override suspend fun acceptFolderAutomatically(offer: FolderOffer): AutomaticFolderAcceptResult {
+            offersAtAccept?.let {
+                attempts += offer
+                status.value = status.value.copy(pendingOffers = it)
+                return AutomaticFolderAcceptResult.OfferChanged
+            }
+            return if (acceptFolder(offer)) AutomaticFolderAcceptResult.Accepted else AutomaticFolderAcceptResult.Failed
+        }
 
         override suspend fun acceptFolder(offer: FolderOffer, password: String?): Boolean {
             assertEquals(null, password)
