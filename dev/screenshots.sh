@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # Keep in sync with DebugHooks.scenes.
-all_scenes=(folders files files-first files-getting-list files-empty files-on-device files-syncing files-menu files-remove files-offline files-no-player
+all_scenes=(files-tap-download files-metered-download folders files files-first files-getting-list files-empty files-on-device files-syncing files-menu files-remove files-offline files-no-player
   settings sync-network network-servers network-servers-addresses network-servers-custom device-id add-device pairing-waiting folder-offer
   folder-password folder-password-wrong)
 

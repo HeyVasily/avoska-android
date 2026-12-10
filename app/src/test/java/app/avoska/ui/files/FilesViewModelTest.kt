@@ -98,6 +98,43 @@ class FilesViewModelTest {
     }
 
     @Test
+    fun cancellingTapDownloadStopsItAndClearsSelection() = runBlocking {
+        viewModel.openFile(row("Drone footage raw.mov"))
+        val download = withTimeout(TIMEOUT) { viewModel.uiState.first { it.tapDownload != null } }.tapDownload!!
+        assertEquals(drone, download.ref)
+        assertTrue(engine.status.value.sync != null)
+        viewModel.cancelTapDownload(download)
+        val state = withTimeout(TIMEOUT) {
+            viewModel.uiState.first { it.tapDownload == null && it.rows.orEmpty().any { row ->
+                row.entry.ref == drone && !row.entry.keep
+            } }
+        }
+        assertNull(state.open)
+        assertNull(engine.status.value.sync)
+    }
+
+    @Test
+    fun meteredTapWaitsForConfirmationAndMenuDownloadStartsDirectly() = runBlocking {
+        val file = row("Drone footage raw.mov")
+        viewModel.openFile(file, metered = true)
+        val confirmation = withTimeout(TIMEOUT) {
+            viewModel.uiState.first { it.confirmDownload != null }
+        }.confirmDownload
+        assertEquals(file.entry.sizeBytes, confirmation?.sizeBytes)
+        assertNull(engine.status.value.sync)
+        viewModel.dismissDownload()
+        withTimeout(TIMEOUT) { viewModel.uiState.first { it.confirmDownload == null } }
+        assertNull(engine.status.value.sync)
+
+        viewModel.openFile(file, metered = true)
+        viewModel.confirmDownload()
+        val download = withTimeout(TIMEOUT) { viewModel.uiState.first { it.tapDownload != null } }.tapDownload!!
+        viewModel.cancelTapDownload(download)
+        viewModel.onMenuAction(file, MenuAction.DOWNLOAD_NOW)
+        assertTrue(engine.status.value.sync != null)
+    }
+
+    @Test
     fun leavingTheScreenCancelsTheOpen() = runBlocking {
         val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
         viewModel.openFile(row("Drone footage raw.mov"))

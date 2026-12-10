@@ -112,7 +112,7 @@ Checking for changes without opening the app comes after the first release.
 ### 6. Downloading one file
 
 - Download on a file selects it and downloads it at once, on any network and with any sync network setting.
-- Tapping a file that is not on the device does the same and opens the file when the download finishes, if the app is still on screen.
+- Tapping a file that is not on the device starts its download on an unmetered network. On a metered network, a dialog shows the size and asks first. While it downloads, “Downloading… opens when ready” offers Cancel, which stops that file’s download and clears its selection. The file opens when the download finishes while its Files screen is still visible.
 - Download now also uses a UIDT job: same progress bar, notification, Pause and Stop, and it continues after the app is minimized.
 - Nothing else that is selected is downloaded.
 

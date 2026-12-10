@@ -154,7 +154,7 @@ private fun backStackSaver(
  */
 @Composable
 fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () -> Unit) {
-    AppNavigation(container.engine, container.settings, startStack, onExit, container.notificationDenials)
+    AppNavigation(container.engine, container.settings, startStack, onExit, container.notificationDenials, container::isNetworkMetered)
 }
 
 @Composable
@@ -164,6 +164,7 @@ internal fun AppNavigation(
     startStack: List<Screen>,
     onExit: () -> Unit,
     notificationDenials: Flow<Unit> = emptyFlow(),
+    isNetworkMetered: () -> Boolean = { false },
 ) {
     val status by engine.status.collectAsStateWithLifecycle()
     fun reconcile(stack: List<Screen>) = reconcileStack(stack, engine.status.value)
@@ -230,7 +231,7 @@ internal fun AppNavigation(
                     )
                     is Screen.Files -> FilesScreen(
                         viewModel = viewModel {
-                            FilesViewModel(engine, settings, key.folderId, key.dir).also(DebugHooks::onFilesViewModel)
+                            FilesViewModel(engine, settings, key.folderId, key.dir, isNetworkMetered).also(DebugHooks::onFilesViewModel)
                         },
                         onBack = if (key.dir.isEmpty() && backStack.firstOrNull() == key) null else { { pop() } },
                         onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },

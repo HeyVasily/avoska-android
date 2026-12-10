@@ -47,8 +47,9 @@ class AppContainer(context: Context, demo: Boolean) {
     private val notice = Channel<Unit>(Channel.CONFLATED)
     internal val notificationDenials = notice.receiveAsFlow()
     internal fun notificationsDenied() { notice.trySend(Unit) }
-    internal val networkBlock: StateFlow<SyncNetworkBlock?> = if (demo) MutableStateFlow(null) else {
-        val network = TransferNetwork(context).state
+    private val network = if (demo) null else TransferNetwork(context).state
+    internal fun isNetworkMetered(): Boolean = network?.value?.metered == true
+    internal val networkBlock: StateFlow<SyncNetworkBlock?> = if (network == null) MutableStateFlow(null) else {
         combine(network, settings.preferences) { state, prefs -> state.block(prefs.syncNetwork) }
             .stateIn(appScope, SharingStarted.Eagerly, network.value.block(settings.preferences.value.syncNetwork))
     }

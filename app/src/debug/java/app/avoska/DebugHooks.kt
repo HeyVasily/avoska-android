@@ -14,10 +14,12 @@ import app.avoska.engine.ServerList
 import app.avoska.probe.EngineProbe
 import app.avoska.ui.Screen
 import app.avoska.ui.startStack
+import app.avoska.ui.files.FileRow
 import app.avoska.ui.files.FilesTab
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.settings.NetworkServersViewModel
 import java.io.File
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 
 /**
@@ -39,6 +41,7 @@ object DebugHooks {
     private var networkAction: ((NetworkServersViewModel) -> Unit)? = null
 
     val scenes = listOf(
+        "files-tap-download", "files-metered-download",
         "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-remove", "files-offline", "files-no-player",
         "settings", "sync-network", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer",
         "folder-password", "folder-password-wrong",
@@ -77,6 +80,12 @@ object DebugHooks {
             "files-syncing" -> files.also {
                 engine.startSync()
                 engine.advance(2_300 * MB)
+            }
+            "files-tap-download", "files-metered-download" -> files.also {
+                val entry = runBlocking {
+                    engine.fileList(DemoData.FOLDER_ID, "").first().entries.single { it.name == "Drone footage raw.mov" }
+                }
+                filesAction = { it.openFile(FileRow(entry, null), metered = name == "files-metered-download") }
             }
             "files-menu" -> files.also { filesAction = { it.showMenu(ref("Conference talk.mp4")) } }
             "files-remove" -> files.also { filesAction = { it.requestRemove(ref("Altai trip 2024.mp4")) } }

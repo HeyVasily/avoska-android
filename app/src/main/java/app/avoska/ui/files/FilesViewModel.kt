@@ -9,6 +9,7 @@ import app.avoska.SyncNetwork
 import app.avoska.engine.Connection
 import app.avoska.engine.FileList
 import app.avoska.engine.EngineStatus
+import app.avoska.engine.Entry
 import app.avoska.engine.EntryState
 import app.avoska.engine.FileRef
 import app.avoska.engine.FolderOffer
@@ -108,6 +109,8 @@ data class FilesUiState(
     val confirmRemove: FileRow? = null,
     val details: FileRow? = null,
     val message: FilesMessage? = null,
+    val confirmDownload: Entry? = null,
+    val tapDownload: TapDownload? = null,
     /**
      * One-shot: the screen opens this file in another app at once from its current activity,
      * after calling [FilesViewModel.openConsumed]. The view model has already looked it up.
@@ -118,6 +121,8 @@ data class FilesUiState(
 ) {
     val rows: List<FileRow>? get() = (list as? FilesList.Rows)?.entries
 }
+
+class TapDownload(val ref: FileRef)
 
 /** A file to open and what the engine found for it: null when no copy is on the device. */
 data class OpenRequest(val ref: FileRef, val target: OpenTarget?)
@@ -133,6 +138,8 @@ private data class LocalUi(
     val remove: FileRef? = null,
     val details: FileRef? = null,
     val message: FilesMessage? = null,
+    val confirmDownload: Entry? = null,
+    val tapDownload: TapDownload? = null,
     val open: OpenRequest? = null,
     val noPlayer: NoPlayer? = null,
 )
@@ -143,6 +150,7 @@ class FilesViewModel(
     private val settings: AppSettings,
     private val folderId: String,
     private val dir: String,
+    private val isNetworkMetered: () -> Boolean = { false },
 ) : ViewModel() {
     private val local = MutableStateFlow(LocalUi())
     private val offerRetries = mutableMapOf<Pair<String, String>, FilesMessage.FolderAcceptFailed>()
@@ -213,33 +221,55 @@ class FilesViewModel(
      * Flows 6 and 8: a file on the device opens; otherwise it downloads and then opens, if this
      * screen is still shown. Folders are opened by the screen.
      */
-    fun openFile(row: FileRow) {
+    fun openFile(row: FileRow, metered: Boolean = isNetworkMetered()) {
         val entry = row.entry
-        // An outdated copy opens as it is, without a download.
-        val onDevice = entry.localBytes > 0
+        if (local.value.tapDownload?.ref == entry.ref) return
+        if (entry.localBytes == 0L && entry.state != EntryState.OnDevice && metered) {
+            local.update { it.copy(confirmDownload = entry) }
+        } else {
+            openFile(entry)
+        }
+    }
+
+    fun confirmDownload() {
+        local.getAndUpdate { it.copy(confirmDownload = null) }.confirmDownload?.let(::openFile)
+    }
+
+    fun dismissDownload() = local.update { it.copy(confirmDownload = null) }
+
+    fun cancelTapDownload(download: TapDownload) {
+        if (local.value.tapDownload === download) setKeep(download.ref, false)
+    }
+
+    private fun openFile(entry: Entry) {
+        // An outdated copy opens as it is.
+        val onDevice = entry.localBytes > 0 || entry.state == EntryState.OnDevice
         val transfer = if (onDevice) null else engine.downloadNow(entry.ref) ?: run {
             downloadFailed(entry.ref)
             return
         }
-        pendingOpen?.cancel()
+        cancelPendingOpen()
+        val download = transfer?.let { TapDownload(entry.ref) }
         pendingRef = entry.ref
+        local.update { it.copy(tapDownload = download) }
         pendingOpen = viewModelScope.launch {
-            if (transfer != null) {
-                // Ends when the file is on the device, or when the transfer that fetches it is gone
-                // (finished, stopped, failed, or replaced). A paused transfer still counts: resuming
-                // it opens the file.
-                val state = engine.fileList(folderId, entry.ref.parent).map { list -> list.entries.firstOrNull { it.ref == entry.ref }?.state }
-                val final = combine(state, engine.transferPresent(transfer), ::Pair).first { (s, present) ->
-                    s == null || s == EntryState.OnDevice || !present
-                }.first
-                // The two flows arrive independently: a transfer that just ended may be seen before
-                // the file it published. The engine marks the file before it ends the transfer, so a
-                // fresh read shows it.
-                if (final != EntryState.OnDevice && state.first() != EntryState.OnDevice) return@launch
+            try {
+                if (transfer != null) {
+                    // A paused transfer can still finish when resumed.
+                    val state = engine.fileList(folderId, entry.ref.parent)
+                        .map { list -> list.entries.firstOrNull { it.ref == entry.ref }?.state }
+                    val final = combine(state, engine.transferPresent(transfer), ::Pair).first { (s, present) ->
+                        s == null || s == EntryState.OnDevice || !present
+                    }.first
+                    // The file list and transfer arrive independently. A fresh read sees a file
+                    // published just before the transfer ended.
+                    if (final != EntryState.OnDevice && state.first() != EntryState.OnDevice) return@launch
+                }
+                val target = withContext(Dispatchers.IO) { engine.openTarget(entry.ref) }
+                local.update { it.copy(open = OpenRequest(entry.ref, target)) }
+            } finally {
+                if (download != null) local.update { if (it.tapDownload === download) it.copy(tapDownload = null) else it }
             }
-            // The lookup reads the catalogue and the disk; leaving the screen cancels it like the wait.
-            val target = withContext(Dispatchers.IO) { engine.openTarget(entry.ref) }
-            local.update { it.copy(open = OpenRequest(entry.ref, target)) }
         }
     }
 
@@ -272,7 +302,7 @@ class FilesViewModel(
         pendingOpen = null
         pendingRef = null
         // A file found just before the user left is not opened on return.
-        openConsumed()
+        local.update { it.copy(open = null, tapDownload = null, confirmDownload = null) }
     }
 
     fun showMenu(ref: FileRef) = local.update { it.copy(menu = ref) }
@@ -396,6 +426,8 @@ class FilesViewModel(
             confirmRemove = ui.remove?.let(byRef::get),
             details = ui.details?.let(byRef::get),
             message = ui.message,
+            confirmDownload = ui.confirmDownload,
+            tapDownload = ui.tapDownload,
             open = ui.open,
             noPlayer = ui.noPlayer,
         )

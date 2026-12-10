@@ -10,6 +10,8 @@ Screenshots of the demo app on the emulator, one per screen and state, in the li
 | Files, getting the first list | `files-getting-list-light.png` | `files-getting-list-dark.png` | none |
 | Files, empty folder | `files-empty-light.png` | `files-empty-dark.png` | none |
 | Files, On device tab | `files-on-device-light.png` | `files-on-device-dark.png` | `files.html` |
+| Tap to open, downloading | `files-tap-download-light.png` | `files-tap-download-dark.png` | none |
+| Tap to open, metered confirmation | `files-metered-download-light.png` | `files-metered-download-dark.png` | none |
 | Files, syncing | `files-syncing-light.png` | `files-syncing-dark.png` | `files.html` |
 | File menu, file on device and outdated | `files-menu-light.png` | `files-menu-dark.png` | `files-states.html` |
 | Remove confirmation | `files-remove-light.png` | `files-remove-dark.png` | `files-states.html` |
