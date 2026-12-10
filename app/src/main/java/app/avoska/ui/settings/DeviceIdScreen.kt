@@ -44,7 +44,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.avoska.R
 import app.avoska.ui.common.AccentOutlinedButton
 import app.avoska.ui.common.AppTopBar
-import io.nayuki.qrcodegen.QrCode
+import app.avoska.ui.pairing.encodeDeviceQrCode
 import kotlinx.coroutines.launch
 
 /** This phone's device ID as QR code and text (flow 9). */
@@ -119,7 +119,7 @@ fun DeviceIdScreen(viewModel: DeviceIdViewModel, onBack: () -> Unit) {
 
 @Composable
 private fun QrImage(text: String, modifier: Modifier = Modifier) {
-    val qr = remember(text) { QrCode.encodeText(text, QrCode.Ecc.MEDIUM) }
+    val qr = remember(text) { encodeDeviceQrCode(text) }
     Canvas(modifier) {
         val cell = size.minDimension / qr.size
         for (y in 0 until qr.size) {

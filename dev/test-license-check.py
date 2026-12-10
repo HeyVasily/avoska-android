@@ -120,6 +120,14 @@ class BundledNoticeTest(unittest.TestCase):
                 with self.subTest(component=component, name=name):
                     self.assertIn(name, self.entries[component]["text"])
 
+    def test_camera_core_upgrade_and_notice_removal_require_review(self):
+        entry = self.entries["androidx.camera:camera-core"]
+        self.assertEqual(self.validate_same_bytes(entry), 1)
+        with self.assertRaisesRegex(ValueError, "version differs from the reviewed record"):
+            self.validate_same_bytes(dict(entry, version="1.6.0"))
+        with self.assertRaisesRegex(ValueError, "notice text differs from the reviewed record"):
+            self.validate_same_bytes(dict(entry, text=entry["text"].split("\n\nlibyuv", 1)[0]))
+
     def test_replaced_psl_notice_and_license(self):
         entry = self.entries[PSL_ID]
         self.assertEqual(self.validate_same_bytes(entry), 1)

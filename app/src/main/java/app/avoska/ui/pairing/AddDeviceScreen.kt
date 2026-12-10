@@ -1,5 +1,10 @@
 package app.avoska.ui.pairing
 
+import android.Manifest
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,13 +35,20 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -53,7 +65,7 @@ import kotlinx.coroutines.launch
 
 /** Flow 1, step 1. On first launch there is no back arrow. */
 @Composable
-fun AddDeviceScreen(
+internal fun AddDeviceScreen(
     viewModel: AddDeviceViewModel,
     firstLaunch: Boolean,
     onBack: () -> Unit,
@@ -61,21 +73,42 @@ fun AddDeviceScreen(
     onShowDeviceId: () -> Unit,
     active: Boolean = true,
     onTurnOffOffline: (() -> Unit)? = null,
+    scanner: @Composable (onDismiss: () -> Unit, onUnavailable: () -> Unit, onScanned: (String) -> Unit) -> Unit =
+        { onDismiss, onUnavailable, onScanned -> DeviceQrScanner(onDismiss, onUnavailable, onScanned) },
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val clipboard = LocalClipboard.current
+    val context = LocalContext.current
+    var advanced by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(state.addedId, active) {
         val id = state.addedId
         if (active && id != null && onAdded(id)) viewModel.consumeAdded()
     }
-    val scanMessage = stringResource(R.string.scan_demo)
-    LaunchedEffect(state.scannedDemo) {
-        if (state.scannedDemo) {
-            viewModel.scanMessageShown()
-            scope.launch { snackbar.showSnackbar(scanMessage) }
-        }
+    var scanning by rememberSaveable { mutableStateOf(false) }
+    val permissionMessage = stringResource(R.string.scan_camera_permission)
+    val cameraUnavailable = stringResource(R.string.scan_camera_unavailable)
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) scanning = true
+        else scope.launch { snackbar.showSnackbar(permissionMessage) }
+    }
+    if (active && scanning) {
+        scanner(
+            { scanning = false },
+            {
+                if (scanning) {
+                    scanning = false
+                    scope.launch { snackbar.showSnackbar(cameraUnavailable) }
+                }
+            },
+            {
+                if (scanning) {
+                    scanning = false
+                    viewModel.onScannedId(it)
+                }
+            },
+        )
     }
     Scaffold(
         topBar = { AppTopBar(stringResource(R.string.add_a_device), onBack = onBack.takeUnless { firstLaunch }) },
@@ -99,7 +132,11 @@ fun AddDeviceScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
                 )
-                Button(onClick = { viewModel.scan() }, enabled = !state.adding, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+                Button(
+                    onClick = { cameraPermission.launch(Manifest.permission.CAMERA) },
+                    enabled = !state.adding,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                ) {
                     AppIcon(R.drawable.ic_qr, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onPrimary)
                     Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.scan_qr_code), fontSize = 16.sp)
@@ -159,28 +196,50 @@ fun AddDeviceScreen(
                         fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp),
                     )
                 }
+                val advancedState = stringResource(
+                    if (advanced) R.string.pairing_advanced_expanded else R.string.pairing_advanced_collapsed,
+                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp)
-                        .toggleable(value = state.untrusted, enabled = !state.adding, role = Role.Switch, onValueChange = { viewModel.setUntrusted(it) }),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClick = { advanced = !advanced })
+                        .semantics { stateDescription = advancedState },
                 ) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(stringResource(R.string.untrusted_device), fontSize = 16.sp, lineHeight = 22.sp)
-                        Text(
-                            stringResource(R.string.untrusted_device_hint),
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    Text(
+                        stringResource(R.string.pairing_advanced),
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 14.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AppIcon(
+                        R.drawable.ic_next,
+                        modifier = Modifier.size(20.dp).rotate(if (advanced) 90f else 0f),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (advanced) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .toggleable(value = state.untrusted, enabled = !state.adding, role = Role.Switch, onValueChange = { viewModel.setUntrusted(it) }),
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(stringResource(R.string.untrusted_device), fontSize = 16.sp, lineHeight = 22.sp)
+                            Text(
+                                stringResource(R.string.untrusted_device_hint),
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(checked = state.untrusted, enabled = !state.adding, onCheckedChange = null)
                     }
-                    Switch(checked = state.untrusted, enabled = !state.adding, onCheckedChange = null)
                 }
                 AccentOutlinedButton(
                     onClick = viewModel::add,
                     enabled = !state.adding,
-                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 48.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
                 ) {
                     if (state.adding) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -192,6 +251,23 @@ fun AddDeviceScreen(
                         else -> R.string.add_device
                     }
                     Text(stringResource(label), fontSize = 16.sp)
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.pairing_needs_syncthing),
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = {
+                        val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                            .putExtra(Intent.EXTRA_TEXT, "https://syncthing.net/downloads/")
+                        context.startActivity(Intent.createChooser(send, null))
+                    }) { Text(stringResource(R.string.share)) }
                 }
             }
             TextButton(

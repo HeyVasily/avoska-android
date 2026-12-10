@@ -34,6 +34,8 @@ def validate(expected, generated, packaged, reviewed=None, scanned=None):
             if records is None or component not in records:
                 continue
             record = records[component]
+            if "version" in record and item["version"] != record["version"]:
+                raise ValueError(f"{component}: version differs from the {label}")
             if item["license"] != record["license"]:
                 raise ValueError(f"{component}: license differs from the {label}")
             if sha256(item["text"].encode("utf-8")).hexdigest() != record["sha256"]:
@@ -89,13 +91,21 @@ def main():
         raise ValueError("packaged Public Suffix List differs from the resolved artifacts")
     for _, version in psl:
         expected[PSL_ID] = version
-    expected_native = {name.removeprefix("jni/"): version for (_, name), version in native.items()}
+    # The app packages the ABIs built by its Syncthing bridge.
+    bridge_abis = {abi for abi, _, _ in build}
+    expected_native = {
+        name.removeprefix("jni/"): version
+        for (_, name), version in native.items()
+        if name.split("/")[1] in bridge_abis
+    }
     if expected_native != {name.removeprefix("lib/"): version for name, version in actual_native.items()}:
         raise ValueError("packaged native libraries differ from the resolved Android artifacts")
     if actual_native:
         expected[NDK_ID] = ", ".join(sorted(set(actual_native.values())))
 
     required = {"go", NDK_ID, *unicode_go, *unicode_tables}
+    if "androidx.camera:camera-core" in expected:
+        required.add("androidx.camera:camera-core")
     if psl:
         required.add(PSL_ID)
     reviewed = json.loads((DATA / "reviewed-notices.json").read_text())

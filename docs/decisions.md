@@ -59,6 +59,14 @@ All decided on 2026-11-02.
 
 - **Device changes follow Syncthing (2026-12-10).** Add checks the running configuration and writes once. It uses PUT for a new computer and an empty PATCH for a computer with matching trust. Remove sends one DELETE in an active session. Only HTTP 200 confirms a save. Other responses show an error, and the device list follows the running configuration. On restart the app shows the devices Syncthing loaded. Device changes have no app journal.
 
+- **Pairing QR scanner (2026-12-10):** CameraX provides the preview, lifecycle binding and
+  autofocus. ImageAnalysis keeps the latest frame and passes its luminance to ZXing Core
+  for QR decoding on the phone. Android asks for permission when the user taps Scan. CameraX
+  1.5.3 avoids the MIT-licensed Checker Framework annotations pulled in by later CameraX
+  versions. About includes the BSD-3-Clause notice for libyuv bundled in Camera Core.
+  Paste covers cameras that may struggle to focus on a nearby code because they support
+  only continuous-video autofocus or single-shot autofocus without focus regions.
+
 - **Removing a shared folder (2026-12-09):** after confirmation, one atomic selection write
   records the folder ID and drops its selection rules and pending deselections. The folder
   disappears at once. The engine ends its active batch, deletes library files, catalogue rows

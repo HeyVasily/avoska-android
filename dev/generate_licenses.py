@@ -120,6 +120,8 @@ def bridge_licenses(build, modules, cache, goroot, app_version):
 def embedded_licenses(psl, native, mpl):
     reviewed = {
         ("bridge", "libgojni.so"): "r30 (16248370)",
+        ("androidx.camera:camera-core", "libimage_processing_util_jni.so"): "r27 (12077973)",
+        ("androidx.camera:camera-core", "libsurface_util_jni.so"): "r27 (12077973)",
         ("androidx.graphics:graphics-path", "libandroidx.graphics.path.so"): "r27 (12077973)",
     }
     for (owner, filename), version in native.items():
@@ -170,8 +172,12 @@ def maven_licenses(components, unicode):
             texts.append((DATA / "qrcodegen-1.8.0.txt").read_text())
         else:
             raise ValueError(f"{coordinate}: provide the full license text")
+        license_ids = {license_id}
+        if coordinate == "androidx.camera:camera-core:1.5.3":
+            license_ids.add("BSD-3-Clause")
+            texts.append((DATA / "libyuv.txt").read_text())
         versions = [unicode[component]["version"]] if component in unicode else []
-        yield entry(component, version, *with_unicode({license_id}, texts, versions))
+        yield entry(component, version, *with_unicode(license_ids, texts, versions))
 
 
 def main():
