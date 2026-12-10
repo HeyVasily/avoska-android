@@ -12,10 +12,15 @@ if [ ! -f gradlew ]; then
 fi
 status=0
 # Lint reads sources lazily, so a source change during the build can crash its Kotlin analysis
-# (docs/ci.md). The SHA-256 of every file under the source roots, by path, before and after Gradle.
-# Kept in variables, so each invocation has its own and nothing is left behind.
+# (docs/ci.md). Every file under the source roots before and after Gradle: its change time
+# (ctime, which any write updates), SHA-256 and quoted path. Kept in variables, so each
+# invocation has its own and nothing is left behind.
 inventory() {
-  find app/src engine -type f -print0 | sort -z | xargs -0 -r sha256sum --
+  local record hash
+  find app/src engine -type f -printf '%C@ %p\0' | while IFS= read -r -d '' record; do
+    hash="$(sha256sum < "${record#* }")" || exit 1
+    printf '%s %s %q\n' "${record%% *}" "${hash%% *}" "${record#* }"
+  done
 }
 if ! before="$(inventory)"; then
   printf 'source inventory before the build failed\n' >&2
@@ -27,13 +32,13 @@ bash gradlew --no-daemon --continue --stacktrace --dependency-verification stric
   ${AVOSKA_GRADLE_OFFLINE:+"--offline"} ${AVOSKA_GRADLE_INFO:+"$AVOSKA_GRADLE_INFO"} \
   lint testDebugUnitTest assembleDebug bundleRelease assembleDebugAndroidTest \
   checkDebugOpenSourceLicenses checkReleaseOpenSourceLicenses || status=1
-# sha256sum prefixes the line with a backslash for a name it escapes; the path follows the hash.
+# A record is "ctime hash path"; a different ctime or hash means the file was written.
 if after="$(inventory)" && changes="$(awk '
     $0 == "" { next }
-    { hash = $1; path = substr($0, length($1) + 3) }
-    NR == FNR { old[path] = hash; next }
+    { state = $1 " " $2; path = substr($0, length(state) + 2) }
+    NR == FNR { old[path] = state; next }
     !(path in old) { print "added " path; next }
-    old[path] != hash { print "changed " path }
+    old[path] != state { print "changed " path }
     { delete old[path] }
     END { for (path in old) print "removed " path }
   ' <(printf '%s\n' "$before") <(printf '%s\n' "$after") | sort)"; then
