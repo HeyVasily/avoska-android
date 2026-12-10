@@ -8,6 +8,9 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.hardware.Camera
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
 import android.util.Log
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -44,7 +47,6 @@ import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @Composable
 internal fun DeviceQrScanner(
@@ -52,10 +54,15 @@ internal fun DeviceQrScanner(
     onUnavailable: () -> Unit,
     onScanned: (String) -> Unit,
 ) {
-    Dialog(onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    var preview by remember { mutableStateOf<QrPreview?>(null) }
+    val dismiss = {
+        preview?.dispose()
+        onDismiss()
+    }
+    Dialog(dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
-            topBar = { AppTopBar(stringResource(R.string.scan_qr_code), onBack = onDismiss) },
+            topBar = { AppTopBar(stringResource(R.string.scan_qr_code), onBack = dismiss) },
             containerColor = MaterialTheme.colorScheme.background,
         ) { padding ->
             var resumed by remember { mutableStateOf(false) }
@@ -74,9 +81,13 @@ internal fun DeviceQrScanner(
                         AndroidView(
                             factory = { context ->
                                 QrPreview(context, scope, { ratio = it }, { unavailable() }, { scanned(it) })
+                                    .also { preview = it }
                             },
                             modifier = Modifier.aspectRatio(ratio),
-                            onRelease = { it.close() },
+                            onRelease = {
+                                it.dispose()
+                                if (preview === it) preview = null
+                            },
                             update = {},
                         )
                     }
@@ -85,6 +96,13 @@ internal fun DeviceQrScanner(
         }
     }
 }
+
+// A new preview waits for the previous one to finish releasing its camera.
+private val cameraHandler by lazy {
+    Handler(HandlerThread("DeviceQrCamera").apply { start() }.looper)
+}
+private val mainHandler = Handler(Looper.getMainLooper())
+private const val REFOCUS_INTERVAL_MS = 1_500L
 
 @SuppressLint("ViewConstructor") // AndroidView constructs the preview with its camera callbacks.
 private class QrPreview(
@@ -95,7 +113,9 @@ private class QrPreview(
     private val onScanned: (String) -> Unit,
 ) : SurfaceView(context), SurfaceHolder.Callback {
 
-    private var camera: Camera? = null
+    // Surface callbacks invalidate the session on the UI thread, even while Camera.open blocks.
+    @Volatile private var session: Any? = null
+    private var camera: Camera? = null // Accessed only on the camera thread.
 
     init {
         holder.addCallback(this)
@@ -106,6 +126,19 @@ private class QrPreview(
             onUnavailable()
             return
         }
+        val token = Any()
+        session = token
+        val degrees = when (display?.rotation) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+        cameraHandler.post { openCamera(holder, degrees, token) }
+    }
+
+    private fun openCamera(holder: SurfaceHolder, degrees: Int, token: Any) {
+        if (session !== token) return
         val info = Camera.CameraInfo()
         try {
             val cameras = 0 until Camera.getNumberOfCameras()
@@ -114,17 +147,15 @@ private class QrPreview(
                 info.facing == Camera.CameraInfo.CAMERA_FACING_BACK
             } ?: cameras.firstOrNull()
             if (id == null) {
-                onUnavailable()
+                cameraUnavailable(token)
                 return
             }
             Camera.getCameraInfo(id, info)
             val opened = Camera.open(id)
             camera = opened
-            val degrees = when (display?.rotation) {
-                Surface.ROTATION_90 -> 90
-                Surface.ROTATION_180 -> 180
-                Surface.ROTATION_270 -> 270
-                else -> 0
+            if (session !== token) {
+                releaseCamera(token)
+                return
             }
             val orientation = if (info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT) {
                 (360 - (info.orientation + degrees) % 360) % 360
@@ -134,20 +165,32 @@ private class QrPreview(
             opened.setDisplayOrientation(orientation)
             val parameters = opened.parameters
             parameters.previewFormat = ImageFormat.NV21
-            if (Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE in parameters.supportedFocusModes.orEmpty()) {
-                parameters.focusMode = Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
-            }
+            val supportedFocus = parameters.supportedFocusModes.orEmpty()
+            val focusMode = listOf(
+                Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE,
+                Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO,
+                Camera.Parameters.FOCUS_MODE_AUTO,
+            ).firstOrNull { it in supportedFocus }
+            if (focusMode != null) parameters.focusMode = focusMode
             opened.parameters = parameters
             val size = opened.parameters.previewSize
-            onRatio(if (orientation % 180 == 0) size.width.toFloat() / size.height else size.height.toFloat() / size.width)
-            opened.setErrorCallback { _, _ -> cameraUnavailable() }
+            val ratio = if (orientation % 180 == 0) size.width.toFloat() / size.height else size.height.toFloat() / size.width
+            opened.setErrorCallback { _, _ ->
+                if (ownsCamera(opened, token)) cameraUnavailable(token)
+            }
+            if (session !== token) {
+                releaseCamera(token)
+                return
+            }
             opened.setPreviewDisplay(holder)
             opened.startPreview()
-            readFrame(opened, size)
+            deliver(token) { onRatio(ratio) }
+            if (focusMode == Camera.Parameters.FOCUS_MODE_AUTO) refocus(opened, token)
+            readFrame(opened, size, token)
         } catch (error: RuntimeException) {
-            cameraUnavailable(error)
+            cameraUnavailable(token, error)
         } catch (error: IOException) {
-            cameraUnavailable(error)
+            cameraUnavailable(token, error)
         }
     }
 
@@ -155,35 +198,73 @@ private class QrPreview(
 
     override fun surfaceDestroyed(holder: SurfaceHolder) = close()
 
-    private fun readFrame(opened: Camera, size: Camera.Size) {
+    private fun ownsCamera(opened: Camera, token: Any): Boolean = session === token && camera === opened
+
+    private fun refocus(opened: Camera, token: Any) {
+        if (!ownsCamera(opened, token)) return
+        try {
+            opened.cancelAutoFocus()
+            opened.autoFocus { _, _ -> }
+        } catch (error: RuntimeException) {
+            Log.w("DeviceQrScanner", "Camera autofocus unavailable", error)
+        }
+        cameraHandler.postDelayed({ refocus(opened, token) }, token, REFOCUS_INTERVAL_MS)
+    }
+
+    private fun readFrame(opened: Camera, size: Camera.Size, token: Any) {
+        if (!ownsCamera(opened, token)) return
         // Request the next frame after decoding so the preview never queues work.
         try {
             opened.setOneShotPreviewCallback { frame, _ ->
-                scope.launch {
-                    val id = withContext(Dispatchers.Default) { decodeDeviceQrCode(frame, size.width, size.height) }
-                    if (camera === opened) {
-                        if (id == null) readFrame(opened, size)
-                        else {
-                            close()
-                            onScanned(id)
+                if (ownsCamera(opened, token)) {
+                    scope.launch(Dispatchers.Default) {
+                        val id = decodeDeviceQrCode(frame, size.width, size.height)
+                        cameraHandler.post {
+                            if (ownsCamera(opened, token)) {
+                                if (id == null) readFrame(opened, size, token)
+                                else {
+                                    releaseCamera(token)
+                                    deliver(token) { onScanned(id) }
+                                }
+                            }
                         }
                     }
                 }
             }
         } catch (error: RuntimeException) {
-            cameraUnavailable(error)
+            cameraUnavailable(token, error)
         }
     }
 
-    private fun cameraUnavailable(error: Exception? = null) {
-        Log.w("DeviceQrScanner", "Camera preview unavailable", error)
-        close()
-        onUnavailable()
+    private fun deliver(token: Any, action: () -> Unit) {
+        mainHandler.post { if (session === token) action() }
     }
 
-    fun close() {
+    private fun cameraUnavailable(token: Any, error: Exception? = null) {
+        Log.w("DeviceQrScanner", "Camera preview unavailable", error)
+        releaseCamera(token)
+        deliver(token, onUnavailable)
+    }
+
+    fun dispose() {
+        holder.removeCallback(this)
+        close()
+    }
+
+    private fun close() {
+        val token = session ?: return
+        session = null
+        cameraHandler.post { releaseCamera(token) }
+    }
+
+    private fun releaseCamera(token: Any) {
+        cameraHandler.removeCallbacksAndMessages(token)
         val opened = camera ?: return
         camera = null
-        opened.release()
+        try {
+            opened.release()
+        } catch (error: RuntimeException) {
+            Log.w("DeviceQrScanner", "Camera release failed", error)
+        }
     }
 }

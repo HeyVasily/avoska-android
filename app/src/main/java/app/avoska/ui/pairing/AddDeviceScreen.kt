@@ -63,7 +63,7 @@ import kotlinx.coroutines.launch
 
 /** Flow 1, step 1. On first launch there is no back arrow. */
 @Composable
-fun AddDeviceScreen(
+internal fun AddDeviceScreen(
     viewModel: AddDeviceViewModel,
     firstLaunch: Boolean,
     onBack: () -> Unit,
@@ -71,6 +71,8 @@ fun AddDeviceScreen(
     onShowDeviceId: () -> Unit,
     active: Boolean = true,
     onTurnOffOffline: (() -> Unit)? = null,
+    scanner: @Composable (onDismiss: () -> Unit, onUnavailable: () -> Unit, onScanned: (String) -> Unit) -> Unit =
+        { onDismiss, onUnavailable, onScanned -> DeviceQrScanner(onDismiss, onUnavailable, onScanned) },
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val clipboard = LocalClipboard.current
@@ -90,15 +92,19 @@ fun AddDeviceScreen(
         else scope.launch { snackbar.showSnackbar(permissionMessage) }
     }
     if (active && scanning) {
-        DeviceQrScanner(
-            onDismiss = { scanning = false },
-            onUnavailable = {
-                scanning = false
-                scope.launch { snackbar.showSnackbar(cameraUnavailable) }
+        scanner(
+            { scanning = false },
+            {
+                if (scanning) {
+                    scanning = false
+                    scope.launch { snackbar.showSnackbar(cameraUnavailable) }
+                }
             },
-            onScanned = {
-                scanning = false
-                viewModel.onScannedId(it)
+            {
+                if (scanning) {
+                    scanning = false
+                    viewModel.onScannedId(it)
+                }
             },
         )
     }
