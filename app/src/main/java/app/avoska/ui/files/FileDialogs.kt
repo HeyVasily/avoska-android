@@ -85,7 +85,7 @@ fun FileMenuSheet(
 
 @Composable
 private fun stateSuffix(state: EntryState): String {
-    // A partly selected folder already says so in its size ("2.9 GB selected").
+    // A partly selected folder already says so in its size ("2.9 of 8.4 GB selected").
     if (state == EntryState.SomeSelected) return ""
     val text = stateText(state) ?: return ""
     return stringResource(R.string.separator) + text

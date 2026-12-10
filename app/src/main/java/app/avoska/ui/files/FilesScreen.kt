@@ -502,8 +502,10 @@ private fun RunningBar(bar: SyncBar.Running, onPause: () -> Unit, onResume: () -
 @Composable
 internal fun sizeText(entry: Entry): String = when (val label = sizeLabel(entry)) {
     is SizeLabel.Size -> formatSize(label.bytes)
-    is SizeLabel.Selected -> stringResource(R.string.size_selected, formatSize(label.bytes))
-    SizeLabel.NotSelected -> stringResource(R.string.folder_not_selected)
+    is SizeLabel.Selected -> {
+        val (selected, total) = formatProgress(label.bytes, label.totalBytes)
+        stringResource(R.string.size_selected, selected, total)
+    }
 }
 
 @Composable

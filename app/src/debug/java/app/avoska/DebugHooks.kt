@@ -41,7 +41,7 @@ object DebugHooks {
     private var networkAction: ((NetworkServersViewModel) -> Unit)? = null
 
     val scenes = listOf(
-        "files-tap-download", "files-metered-download",
+        "files-tap-download", "files-metered-download", "files-partly-selected",
         "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-remove", "files-offline", "files-no-player",
         "settings", "sync-network", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer",
         "folder-password", "folder-password-wrong",
@@ -76,6 +76,7 @@ object DebugHooks {
                 if (name == "files-empty") engine.receiveIndex(DemoData.OFFERED_FOLDER_ID)
                 startStack(engine.status.value)
             }
+            "files-partly-selected" -> files.also { engine.setKeep(ref("Courses/Kotlin basics.mp4"), true) }
             "files-on-device" -> files.also { filesAction = { it.selectTab(FilesTab.ON_DEVICE) } }
             "files-syncing" -> files.also {
                 engine.startSync()

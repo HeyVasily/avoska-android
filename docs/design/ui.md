@@ -42,6 +42,8 @@ shows "This folder is empty" after an index arrives or 30 seconds with a connect
 
 Row menu: Download now, Open, Remove from device, Details.
 
+Folder rows show the full size. A partly selected folder shows “2.9 of 8.4 GB selected”.
+
 Tapping a remote file starts its download on an unmetered network. On a metered network, the confirmation dialog shows the file size. The download message offers Cancel until the file is ready to open.
 
 Tapping a row opens the file, or downloads and then opens it if it is not on the device.

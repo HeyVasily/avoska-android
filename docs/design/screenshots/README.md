@@ -6,6 +6,7 @@ Screenshots of the demo app on the emulator, one per screen and state, in the li
 |---|---|---|---|
 | Folder list | `folders-light.png` | `folders-dark.png` | none |
 | Files, All files | `files-light.png` | `files-dark.png` | `files.html` |
+| Files, partly selected folder | `files-partly-selected-light.png` | `files-partly-selected-dark.png` | none |
 | Files, first selection | `files-first-light.png` | `files-first-dark.png` | none |
 | Files, getting the first list | `files-getting-list-light.png` | `files-getting-list-dark.png` | none |
 | Files, empty folder | `files-empty-light.png` | `files-empty-dark.png` | none |
@@ -52,7 +53,6 @@ Run `bash dev/screenshots.sh` (or `bash dev/screenshots.sh <scene>...` for some 
 ## Differences from the mockups
 
 - Sizes and counts are computed from the demo data instead of copied from the mockups. The On device tab and Storage show 18.5 GB (the mockups say 17.3 GB), because the outdated local copy and all eight episodes inside Series count. "6.8 GB to download", "2.3 of 6.8 GB" and "34%" match.
-- Folder rows show the size of their selected content, as flows.md says, not the full content size as in the mockup: Series reads "14.2 GB · On device", and Courses, with nothing selected, reads "Not selected" (the mockup: "8.4 GB"). A partly selected folder would read "2.9 GB selected".
 - Rows are sorted: folders first, then by the chosen order. The mockups list Series before Courses and the files in no particular order.
 - The On device tab lists every kept file across subfolders, so it shows Episode 01 to 08 where the mockup shows two.
 - The waiting step of pairing shows the phone's name and full device ID with steps to confirm the request in Syncthing on the computer.

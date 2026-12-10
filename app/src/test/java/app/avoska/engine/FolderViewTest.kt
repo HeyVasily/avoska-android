@@ -24,7 +24,8 @@ class FolderViewTest {
         val series = rows.getValue("Series")
         assertEquals(FileKind.FOLDER, series.kind)
         assertEquals(EntryState.NotSelected, series.state)
-        assertEquals(0L, series.sizeBytes) // nothing selected
+        assertEquals(5_000L, series.sizeBytes)
+        assertEquals(0L, series.selectedBytes)
         assertEquals(30L, series.modifiedMillis) // newest content
         assertEquals(FileKind.DOCUMENT, rows.getValue("Notes.pdf").kind)
         assertEquals(setOf("Series/Episode 01.mkv", "Series/Episode 02.mkv"), view().entriesAt("Series").byPath().keys)
@@ -36,7 +37,8 @@ class FolderViewTest {
         val partly = view(rules = mapOf("Series/Episode 02.mkv" to true))
         val series = partly.entriesAt("").byPath().getValue("Series")
         assertEquals(EntryState.SomeSelected, series.state)
-        assertEquals(3_000L, series.sizeBytes)
+        assertEquals(5_000L, series.sizeBytes)
+        assertEquals(3_000L, series.selectedBytes)
         assertEquals(false, series.keep)
         assertEquals(EntryState.Waiting(queued = false), partly.entriesAt("Series").byPath().getValue("Series/Episode 02.mkv").state)
         assertEquals(3_000L, partly.pendingBytes)

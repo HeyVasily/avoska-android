@@ -69,7 +69,7 @@ Accept opens that folder once it is configured.
 - The folder list and Files show the same global Sync bar.
 - Two tabs: "All files" and "On device". "On device" lists only the files kept on the device, across subfolders, with their total size in the tab label.
 - Sort by name, size or modification date. The default is name. There is no search.
-- Each row shows name, size and state. Folders show the total size of their selected content.
+- Each row shows name, size and state. Folders show their total size. A partly selected folder shows how much of the total is selected.
 - Each row has a "keep on device" toggle. Toggling a folder applies to everything inside it, including files added to it later.
 - File states: not selected, selected and waiting for sync, downloading, on device, on device but outdated.
 - A bar at the bottom shows how much is waiting for download, the free space on the device and the Sync button.
