@@ -33,16 +33,16 @@ class AddDeviceScreenTest {
     fun refusingCameraAccessKeepsPastingAvailable() {
         showForm()
         assertCameraPermissionDenied()
-        compose.onNodeWithText(label(R.string.scan_qr_code)).performClick()
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         val originalFlags = automation.serviceInfo.flags
         automation.serviceInfo = automation.serviceInfo.apply {
             flags = originalFlags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
         }
         try {
+            compose.onNodeWithText(label(R.string.scan_qr_code)).performClick()
             compose.waitUntil(10_000) {
                 val window = automation.rootInActiveWindow ?: return@waitUntil false
-                window.findAccessibilityNodeInfosByViewId("${window.packageName}:id/permission_deny_button")
+                window.findAccessibilityNodeInfosByViewId("com.android.permissioncontroller:id/permission_deny_button")
                     .any { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
             }
         } finally {
