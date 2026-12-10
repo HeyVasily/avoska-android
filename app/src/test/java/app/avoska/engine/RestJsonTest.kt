@@ -106,19 +106,20 @@ class RestJsonTest {
                 """
                 [{"id":7,"type":"DeviceConnected","data":{"id":"$peer"}},
                  {"id":8,"type":"RemoteIndexUpdated","data":{"device":"$peer","folder":"e2e-media","items":5}},
-                 {"id":9,"type":"FolderSummary","data":{"folder":"other","summary":{}}}]
+                 {"id":9,"type":"FolderSummary","data":{"folder":"other","summary":{}}},
+                 {"id":10,"type":"RemoteIndexUpdated","data":{"device":"$peer","folder":"e2e-media","items":0}}]
                 """,
             ),
             since = 6,
         )
         assertEquals(
             EventBatch(
-                lastId = 9,
-                count = 3,
+                lastId = 10,
+                count = 4,
                 changedFolders = setOf("e2e-media", "other"),
                 configChanged = false,
                 encryption = listOf(SyncthingEvent("DeviceConnected", device = peer)),
-                remoteIndexes = setOf("e2e-media"),
+                remoteIndexes = mapOf("e2e-media" to 10L),
             ),
             batch,
         )

@@ -56,6 +56,7 @@ data class ItemSheet(
     val confirming: Boolean = false,
     val busy: Boolean = false,
     val error: Int? = null,
+    val removalBytes: Long? = null,
 )
 
 class SettingsViewModel(private val engine: SyncEngine, private val settings: AppSettings) : ViewModel() {
@@ -73,7 +74,23 @@ class SettingsViewModel(private val engine: SyncEngine, private val settings: Ap
 
     fun openItem(item: SettingsItem) { itemSheet.value = ItemSheet(item) }
     fun closeItem() { itemSheet.value = null }
-    fun askRemove() { itemSheet.value = itemSheet.value?.copy(confirming = true, error = null) }
+    fun askRemove() {
+        val current = itemSheet.value ?: return
+        if (current.busy) return
+        val folder = current.item as? SettingsItem.Folder
+        if (folder == null) {
+            itemSheet.value = current.copy(confirming = true, error = null)
+            return
+        }
+        val measuring = current.copy(busy = true, error = null)
+        itemSheet.value = measuring
+        viewModelScope.launch {
+            val bytes = engine.folderRemovalBytes(folder.id)
+            if (itemSheet.value === measuring) {
+                itemSheet.value = measuring.copy(busy = false, confirming = true, removalBytes = bytes)
+            }
+        }
+    }
     fun cancelRemove() { itemSheet.value = itemSheet.value?.copy(confirming = false) }
 
     fun confirmRemove() {

@@ -94,9 +94,9 @@ internal fun SettingsItemSheet(
                 Text(
                     when {
                         folder == null -> stringResource(R.string.remove_device_confirm, title)
-                        folder.localBytes == null -> stringResource(R.string.remove_folder_confirm_unknown, title)
-                        folder.localBytes == 0L -> stringResource(R.string.remove_folder_confirm_empty, title)
-                        else -> stringResource(R.string.remove_folder_confirm, title, formatSize(folder.localBytes))
+                        sheet.removalBytes == null -> stringResource(R.string.remove_folder_confirm_unknown, title)
+                        sheet.removalBytes == 0L -> stringResource(R.string.remove_folder_confirm_empty, title)
+                        else -> stringResource(R.string.remove_folder_confirm, title, formatSize(sheet.removalBytes))
                     },
                 )
             },

@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -11,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -24,6 +26,8 @@ import app.avoska.engine.FolderOffer
 import app.avoska.engine.SyncEngine
 import app.avoska.ui.theme.AvoskaTheme
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -34,6 +38,26 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class AppNavigationTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun configuredFoldersRemainReachableBelowAScreenfulOfOffers() {
+        val offers = (1..24).map {
+            FolderOffer("offered-$it", "Offered folder $it", DemoData.HOME_PC_ID)
+        }
+        val engine = DemoSyncEngine(
+            CoroutineScope(Dispatchers.Main), initial = DemoData.initialState().copy(offers = offers), autoAdvance = false,
+        )
+        val settings = AppSettings()
+        compose.setContent { AvoskaTheme { AppNavigation(engine, settings, listOf(Screen.Folders), onExit = {}) } }
+        val books = compose.onNodeWithText("Books")
+        val top = compose.onNodeWithContentDescription(label(R.string.settings))
+        top.assertIsDisplayed()
+        books.assertDoesNotExist()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Books"))
+        top.assertIsDisplayed()
+        books.assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription(label(R.string.back)).assertIsDisplayed()
+    }
 
     @Test
     fun lastFolderRemovedOfflineLeavesPairingWithAWorkingTurnOffAction() {

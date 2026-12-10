@@ -79,8 +79,8 @@ internal class RestSyncEngine(
         val offers: List<FolderOffer> = emptyList(),
         /** Folder password results of this session. */
         val removing: Set<String> = emptySet(),
-        /** Queued events from before a DELETE may still arrive until this session ends. */
-        val removedThisSession: Set<String> = emptySet(),
+        /** Ignore index events through this ID for folders deleted in this session. */
+        val removedThisSession: Map<String, Long> = emptyMap(),
         val encryption: EncryptionWatch = EncryptionWatch(),
     )
 
@@ -331,6 +331,18 @@ internal class RestSyncEngine(
     override fun resumeSync(): Boolean = transfers.resume()
     override fun stopSync() { transfers.stop() }
 
+    override suspend fun folderRemovalBytes(folderId: String): Long? = withContext(Dispatchers.IO) {
+        catalogueLock.withLock {
+            val staged = readStagedBytes(folderId) ?: return@withLock null
+            try {
+                staged + catalogue.libraryBytes(folderId)
+            } catch (e: IOException) {
+                Log.w(TAG, "read library bytes for $folderId", e)
+                null
+            }
+        }
+    }
+
     override fun removeFolder(folderId: String): Boolean {
         if (!visibleFolder(folderId) || !selection.beginFolderRemoval(folderId)) return false
         live.update { it.copy(removing = it.removing + folderId) }
@@ -367,7 +379,7 @@ internal class RestSyncEngine(
                     it.copy(
                         config = config.copy(folders = config.folders.filterNot { f -> f.id == id }),
                         indexedFolders = it.indexedFolders - id,
-                        removedThisSession = it.removedThisSession + id,
+                        removedThisSession = it.removedThisSession + (id to Long.MAX_VALUE),
                         folderConnections = it.folderConnections - id,
                         failedAccepts = it.failedAccepts - id,
                     )
@@ -492,7 +504,7 @@ internal class RestSyncEngine(
 
         override fun add(id: String, untrusted: Boolean) {
             val defaults = newDeviceConfig(rest.get("rest", "config", "defaults", "device"), id)
-            val device = if (untrusted) JsonObject(defaults + untrustedDevicePatch()) else defaults
+            val device = JsonObject(defaults + ("untrusted" to JsonPrimitive(untrusted)))
             rest.put("rest", "config", "devices", id, body = device)
         }
 
@@ -513,6 +525,12 @@ internal class RestSyncEngine(
             try {
                 reconnect = recoverFolderRemovals(current)
                 if (offer.folderId in selection.folderRemovals()) return@withLock false
+                if (live.value.removedThisSession[offer.folderId] == Long.MAX_VALUE) {
+                    // The watcher may still be delivering an old batch. Take the boundary from
+                    // Syncthing's buffer before creating the new folder.
+                    val boundary = current.latestEventId()
+                    live.update { it.copy(removedThisSession = it.removedThisSession + (offer.folderId to boundary)) }
+                }
                 acceptFolder(current, offer, password)
                 val config = readConfig(current)
                 val accepted = config.folders.any { it.id == offer.folderId && offer.deviceId in it.deviceIds && !it.paused }
@@ -638,7 +656,7 @@ internal class RestSyncEngine(
         val t0 = System.nanoTime()
         ready.value = false
         sessionNetwork.value = networkJson
-        live.update { it.copy(failure = null, listed = null, encryption = EncryptionWatch(), removedThisSession = emptySet()) }
+        live.update { it.copy(failure = null, listed = null, encryption = EncryptionWatch(), removedThisSession = emptyMap()) }
         val session = try {
             process.start(home, networkJson, deviceName)
         } catch (e: Exception) {
@@ -720,7 +738,9 @@ internal class RestSyncEngine(
                     live.update { current ->
                         current.copy(
                             encryption = current.encryption.reduce(batch.encryption),
-                            indexedFolders = current.indexedFolders + (batch.remoteIndexes - current.removing - current.removedThisSession),
+                            indexedFolders = current.indexedFolders + batch.remoteIndexes.filter { (folder, eventId) ->
+                                folder !in current.removing && eventId > (current.removedThisSession[folder] ?: 0L)
+                            }.keys,
                             folderConnections = folderTimesAfterEvents(
                                 current.config?.folders.orEmpty().associate { it.id to it.deviceIds },
                                 current.encryption.connected,

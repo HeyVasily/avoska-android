@@ -49,6 +49,9 @@ class RestApi(private val session: SyncthingSession, private val client: OkHttpC
     fun post(vararg segments: String, query: Map<String, String> = emptyMap(), body: JsonObject): JsonElement =
         call("POST", url(segments, query), body.toBody())
 
+    fun latestEventId(): Long =
+        parseEvents(get("rest", "events", query = mapOf("limit" to "1", "timeout" to "0")), since = 0).lastId
+
     /**
      * Long-polls /rest/events; returns an empty array when nothing happened within the timeout.
      * Cancelling the coroutine cancels the HTTP call at once, so stopping a session never waits

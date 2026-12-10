@@ -317,7 +317,7 @@ class FilesViewModel(
 
     fun acceptOffer(offer: FolderOffer) {
         val failure = FilesMessage.FolderAcceptFailed(offer)
-        val key = offer.folderId to offer.deviceId
+        val key = offer.offerKey
         offerRetries[key] = failure
         viewModelScope.launch {
             val accepted = engine.acceptFolder(offer)
@@ -333,14 +333,14 @@ class FilesViewModel(
 
     fun finishOfferRetry(failure: FilesMessage.FolderAcceptFailed, retry: Boolean) {
         val offer = failure.offer
-        val key = offer.folderId to offer.deviceId
+        val key = offer.offerKey
         if (offerRetries[key] !== failure) return
         offerRetries.remove(key)
         if (retry) acceptOffer(offer)
     }
 
     fun ignoreOffer(offer: FolderOffer) {
-        offerRetries.remove(offer.folderId to offer.deviceId)
+        offerRetries.remove(offer.offerKey)
         engine.ignoreFolder(offer)
     }
 
@@ -455,6 +455,8 @@ internal fun syncBar(status: EngineStatus, prefs: Preferences): SyncBar {
         showSelectionHint = !status.hasSelectionOrCopies,
     )
 }
+
+internal val FolderOffer.offerKey: Pair<String, String> get() = folderId to deviceId
 
 internal fun EngineStatus.offerItems(): List<OfferItem> = pendingOffers.map { offer ->
     val device = devices.firstOrNull { it.id == offer.deviceId }

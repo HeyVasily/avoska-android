@@ -74,6 +74,10 @@ interface SyncEngine {
      * Waits for the session to determine whether the device can be added.
      */
     suspend fun addDevice(deviceId: String, untrusted: Boolean = false): AddDeviceResult
+    /** Bytes covered by folder removal. Null if the amount could not be measured. */
+    suspend fun folderRemovalBytes(folderId: String): Long? =
+        status.value.folders.firstOrNull { it.id == folderId }?.localBytes
+
     fun removeFolder(folderId: String): Boolean = false
 
     suspend fun removeDevice(deviceId: String): Boolean = false

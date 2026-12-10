@@ -76,30 +76,35 @@ internal fun FolderBanners(
             },
         )
     }
-    offers.forEach { item ->
-        val offer = item.offer
-        OfferBanner(
-            text = if (offer.receiveEncrypted) {
-                stringResource(R.string.offer_banner_untrusted_phone, item.deviceName, offer.label)
-            } else {
-                stringResource(R.string.offer_banner, item.deviceName, offer.label)
-            },
-            actions = {
-                TextButton(onClick = { onIgnore(offer) }) { Text(stringResource(R.string.ignore), fontSize = 15.sp) }
-                if (!offer.receiveEncrypted) {
-                    TextButton(
-                        onClick = {
-                            if (item.needsPassword) {
-                                onFolderPassword(offer.folderId, offer.deviceId, true)
-                            } else {
-                                onAccept(offer)
-                            }
-                        },
-                    ) { Text(stringResource(R.string.accept), fontSize = 15.sp) }
-                }
-            },
-        )
-    }
+    offers.forEach { PendingFolderBanner(it, onAccept, onIgnore, onFolderPassword) }
+}
+
+@Composable
+internal fun PendingFolderBanner(
+    item: OfferItem,
+    onAccept: (FolderOffer) -> Unit,
+    onIgnore: (FolderOffer) -> Unit,
+    onFolderPassword: (String, String, Boolean) -> Unit,
+) {
+    val offer = item.offer
+    OfferBanner(
+        text = if (offer.receiveEncrypted) {
+            stringResource(R.string.offer_banner_untrusted_phone, item.deviceName, offer.label)
+        } else {
+            stringResource(R.string.offer_banner, item.deviceName, offer.label)
+        },
+        actions = {
+            TextButton(onClick = { onIgnore(offer) }) { Text(stringResource(R.string.ignore), fontSize = 15.sp) }
+            if (!offer.receiveEncrypted) {
+                TextButton(
+                    onClick = {
+                        if (item.needsPassword) onFolderPassword(offer.folderId, offer.deviceId, true)
+                        else onAccept(offer)
+                    },
+                ) { Text(stringResource(R.string.accept), fontSize = 15.sp) }
+            }
+        },
+    )
 }
 
 @Composable

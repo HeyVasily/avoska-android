@@ -32,6 +32,7 @@ class SettingsViewModelTest {
             val item = SettingsItem.Folder(DemoData.FOLDER_ID)
             model.openItem(item)
             model.askRemove()
+            runCurrent()
             model.confirmRemove()
             assertEquals(item, model.sheet.value!!.item)
             assertEquals(R.string.remove_folder_not_saved, model.sheet.value!!.error)

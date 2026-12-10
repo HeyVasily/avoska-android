@@ -1,6 +1,5 @@
 package app.avoska.ui.files
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
@@ -19,6 +18,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import app.avoska.AppSettings
 import app.avoska.R
+import app.avoska.engine.Connection
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.SyncEngine
 import app.avoska.ui.pairing.OfferAcceptance
@@ -35,20 +35,27 @@ class FoldersViewModel(private val engine: SyncEngine, private val settings: App
     val preferences = settings.preferences
     private val attempt = MutableStateFlow(OfferAcceptance())
     val acceptance = attempt.asStateFlow()
+    private var acceptingOffer: FolderOffer? = null
 
     fun accept(offer: FolderOffer) {
         if (attempt.value.accepting || attempt.value.accepted != null) return
-        attempt.value = OfferAcceptance(accepting = true)
+        val pending = OfferAcceptance(accepting = true)
+        acceptingOffer = offer
+        attempt.value = pending
         viewModelScope.launch {
             val accepted = engine.acceptFolder(offer)
-            if (attempt.value.accepting) {
-                attempt.value = if (accepted) OfferAcceptance(accepted = offer) else OfferAcceptance(failed = offer)
-            }
+            if (attempt.value !== pending) return@launch
+            acceptingOffer = null
+            attempt.value = if (accepted) OfferAcceptance(accepted = offer) else OfferAcceptance(failed = offer)
         }
     }
 
     fun ignore(offer: FolderOffer) {
-        if (attempt.value.failed == offer) attempt.value = OfferAcceptance()
+        val current = acceptingOffer ?: attempt.value.failed
+        if (current?.offerKey == offer.offerKey) {
+            acceptingOffer = null
+            attempt.value = OfferAcceptance()
+        }
         engine.ignoreFolder(offer)
     }
 
@@ -95,15 +102,7 @@ fun FoldersScreen(
         if (active && acceptance.accepted != null) viewModel.consumeAccepted()?.let(onAccepted)
     }
     Scaffold(
-        topBar = {
-            Column {
-                FilesTopBar(stringResource(R.string.app_name), status.connection, null, onOpenSettings)
-                FolderBanners(
-                    status.connection, status.offerItems(), null, viewModel::turnOffOffline,
-                    viewModel::accept, viewModel::ignore, onFolderPassword,
-                )
-            }
-        },
+        topBar = { FilesTopBar(stringResource(R.string.app_name), status.connection, null, onOpenSettings) },
         bottomBar = {
             SyncBottomBar(syncBar(status, prefs), viewModel::sync, viewModel::pause, viewModel::resume, viewModel::stop)
         },
@@ -111,6 +110,10 @@ fun FoldersScreen(
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         LazyColumn(contentPadding = padding) {
+            if (status.connection == Connection.Disabled) item { OfflineBanner(viewModel::turnOffOffline) }
+            items(status.offerItems()) { offer ->
+                PendingFolderBanner(offer, viewModel::accept, viewModel::ignore, onFolderPassword)
+            }
             items(status.folders, key = { it.id }) { folder ->
                 SettingsRow(
                     title = folder.label,
