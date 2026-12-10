@@ -1,8 +1,10 @@
 package app.avoska.ui.pairing
 
 import android.Manifest
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -40,7 +42,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
@@ -70,6 +74,8 @@ fun AddDeviceScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val clipboard = LocalClipboard.current
+    val context = LocalContext.current
+    var advanced by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(state.addedId, active) {
@@ -184,26 +190,44 @@ fun AddDeviceScreen(
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp)
-                        .toggleable(value = state.untrusted, enabled = !state.adding, role = Role.Switch, onValueChange = { viewModel.setUntrusted(it) }),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClick = { advanced = !advanced }),
                 ) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(stringResource(R.string.untrusted_device), fontSize = 16.sp, lineHeight = 22.sp)
-                        Text(
-                            stringResource(R.string.untrusted_device_hint),
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    Text(
+                        stringResource(R.string.pairing_advanced),
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 14.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AppIcon(
+                        R.drawable.ic_next,
+                        modifier = Modifier.size(20.dp).rotate(if (advanced) 90f else 0f),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (advanced) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .toggleable(value = state.untrusted, enabled = !state.adding, role = Role.Switch, onValueChange = { viewModel.setUntrusted(it) }),
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(stringResource(R.string.untrusted_device), fontSize = 16.sp, lineHeight = 22.sp)
+                            Text(
+                                stringResource(R.string.untrusted_device_hint),
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(checked = state.untrusted, enabled = !state.adding, onCheckedChange = null)
                     }
-                    Switch(checked = state.untrusted, enabled = !state.adding, onCheckedChange = null)
                 }
                 AccentOutlinedButton(
                     onClick = viewModel::add,
                     enabled = !state.adding,
-                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 48.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
                 ) {
                     if (state.adding) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -215,6 +239,23 @@ fun AddDeviceScreen(
                         else -> R.string.add_device
                     }
                     Text(stringResource(label), fontSize = 16.sp)
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.pairing_needs_syncthing),
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = {
+                        val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                            .putExtra(Intent.EXTRA_TEXT, "https://syncthing.net/downloads/")
+                        context.startActivity(Intent.createChooser(send, null))
+                    }) { Text(stringResource(R.string.share)) }
                 }
             }
             TextButton(

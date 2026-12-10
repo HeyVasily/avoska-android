@@ -37,6 +37,8 @@ The app follows the Syncthing model. It can be connected to any number of device
    - The device would store the phone's copy encrypted, so it treats the phone as untrusted: the offer explains that the app cannot show such a folder and offers only Ignore.
 4. The app opens Files once the accepted folder is in Syncthing's configuration.
 
+Advanced expands to show the Untrusted device switch. Share next to “Needs Syncthing on your computer” opens the system share sheet with the Syncthing downloads link.
+
 Add a device stays open with an explanation if the ID is invalid, belongs to this phone, or belongs to a configured computer with a different trust setting. When Offline mode is on, turn it off before adding a device. If no folder offer appears, the wait screen asks the user to check both computers' connection and the folder share.
 
 The wait screen lists offers from every configured computer and names the source on each card.

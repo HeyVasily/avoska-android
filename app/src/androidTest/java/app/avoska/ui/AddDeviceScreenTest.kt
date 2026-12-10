@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -55,6 +56,21 @@ class AddDeviceScreenTest {
         }
         compose.onNodeWithText(label(R.string.paste)).performClick()
         compose.onNodeWithText(DemoData.SCANNED_DEVICE_ID).assertIsDisplayed()
+    }
+
+    @Test
+    fun advancedStartsCollapsedAndKeepsTheTrustChoice() {
+        showForm()
+        val advanced = compose.onNodeWithText(label(R.string.pairing_advanced))
+        val untrusted = compose.onNodeWithText(label(R.string.untrusted_device))
+        untrusted.assertDoesNotExist()
+        advanced.performClick()
+        untrusted.assertIsDisplayed().performClick()
+        untrusted.assertIsOn()
+        advanced.performClick()
+        untrusted.assertDoesNotExist()
+        advanced.performClick()
+        untrusted.assertIsOn()
     }
 
     private fun showForm() {

@@ -128,6 +128,8 @@
 
     <!-- Pairing -->
     <string name="add_a_device">Add a device</string>
+    <string name="pairing_advanced">Advanced</string>
+    <string name="pairing_needs_syncthing">Needs Syncthing on your computer</string>
     <string name="add_device_intro">Open Syncthing on the computer, choose Actions, then Show ID. Scan the QR code shown there or paste the device ID.</string>
     <string name="scan_qr_code">Scan QR code</string>
     <string name="or">or</string>

@@ -30,7 +30,7 @@ body{margin:0}
 .pg i{display:block;height:6px;border-radius:3px;background:var(--pri)}
 .card{background:var(--card);border-radius:16px;padding:16px;margin:0 12px}
 .fl{flex:1}
-.ph input{font:inherit;color:inherit;height:56px;box-sizing:border-box;width:100%;padding:0 16px;border-radius:8px;border:1px solid var(--out);background:none}
+.ph input[type="text"]{font:inherit;color:inherit;height:56px;box-sizing:border-box;width:100%;padding:0 16px;border-radius:8px;border:1px solid var(--out);background:none}
 .ph label{font-size:13px;line-height:18px;color:var(--dim)}
 </style>
 </head>
@@ -53,7 +53,9 @@ body{margin:0}
 <button class="bt f" style="height: 56px"><svg class="ic" aria-hidden="true"><use href="#qr"/></svg>Scan QR code</button>
 <div class="sub" style="text-align: center">or</div>
 <div style="display: flex; flex-direction: column; gap: 4px"><label for="light-id">Device ID</label><div style="display: flex; gap: 8px; align-items: center"><input id="light-id" type="text" placeholder="XXXXXXX-XXXXXXX-…"><button class="bt t">Paste</button></div></div>
+<details><summary>Advanced</summary><label><input type="checkbox"> Untrusted device</label></details>
 <button class="bt o">Add device</button>
+<div style="display: flex; justify-content: space-between; align-items: center"><span class="sub">Needs Syncthing on your computer</span><button class="bt t">Share</button></div>
 </div>
 <div class="fl"></div>
 <div style="display: flex; justify-content: center; padding: 16px 16px 28px 16px"><button class="bt t">Show my device ID</button></div>
@@ -96,7 +98,9 @@ body{margin:0}
 <button class="bt f" style="height: 56px"><svg class="ic" aria-hidden="true"><use href="#qr"/></svg>Scan QR code</button>
 <div class="sub" style="text-align: center">or</div>
 <div style="display: flex; flex-direction: column; gap: 4px"><label for="dark-id">Device ID</label><div style="display: flex; gap: 8px; align-items: center"><input id="dark-id" type="text" placeholder="XXXXXXX-XXXXXXX-…"><button class="bt t">Paste</button></div></div>
+<details><summary>Advanced</summary><label><input type="checkbox"> Untrusted device</label></details>
 <button class="bt o">Add device</button>
+<div style="display: flex; justify-content: space-between; align-items: center"><span class="sub">Needs Syncthing on your computer</span><button class="bt t">Share</button></div>
 </div>
 <div class="fl"></div>
 <div style="display: flex; justify-content: center; padding: 16px 16px 28px 16px"><button class="bt t">Show my device ID</button></div>
