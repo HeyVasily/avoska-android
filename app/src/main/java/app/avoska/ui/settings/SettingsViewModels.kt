@@ -75,16 +75,22 @@ class SettingsViewModel(private val engine: SyncEngine, private val settings: Ap
     private val removalErrors = Channel<Int>(Channel.BUFFERED)
     val removalMessages = removalErrors.receiveAsFlow()
 
+    private class RemovalCheck(var liveSizeChanged: Boolean = false)
+
     private var measurement: Job? = null
+    private var removalCheck: RemovalCheck? = null
 
     fun openItem(item: SettingsItem) {
+        removalCheck = null
         measurement?.cancel()
         itemSheet.value = ItemSheet(item)
         measurement = if (item is SettingsItem.Folder) {
             viewModelScope.launch {
                 engine.folderRemovalBytes(item.id).collect { bytes ->
-                    itemSheet.update { current ->
-                        if (current?.item == item && !current.busy) current.copy(removalBytes = bytes) else current
+                    val current = itemSheet.value
+                    if (current?.item == item && current.removalBytes != bytes) {
+                        removalCheck?.liveSizeChanged = true
+                        itemSheet.value = current.copy(removalBytes = bytes)
                     }
                 }
             }
@@ -92,6 +98,7 @@ class SettingsViewModel(private val engine: SyncEngine, private val settings: Ap
     }
 
     fun closeItem() {
+        removalCheck = null
         measurement?.cancel()
         measurement = null
         itemSheet.value = null
@@ -104,9 +111,9 @@ class SettingsViewModel(private val engine: SyncEngine, private val settings: Ap
     }
 
     fun cancelRemove() {
-        itemSheet.update { current ->
-            if (current?.confirming == true) current.copy(confirming = false, busy = false) else current
-        }
+        val current = itemSheet.value?.takeIf { it.confirming } ?: return
+        removalCheck = null
+        itemSheet.value = current.copy(confirming = false, busy = false)
     }
 
     fun confirmRemove(displayedBytes: Long?) {
@@ -116,13 +123,20 @@ class SettingsViewModel(private val engine: SyncEngine, private val settings: Ap
             remove(current)
             return
         }
-        val checking = current.copy(busy = true)
-        itemSheet.value = checking
+        val check = RemovalCheck()
+        removalCheck = check
+        itemSheet.value = current.copy(busy = true)
         viewModelScope.launch {
             val bytes = engine.folderRemovalBytes(folder.id).first()
-            if (itemSheet.value !== checking) return@launch
-            val checked = current.copy(removalBytes = bytes)
-            if (bytes == displayedBytes) remove(checked) else itemSheet.value = checked
+            if (removalCheck !== check) return@launch
+            removalCheck = null
+            val latest = checkNotNull(itemSheet.value)
+            val checked = latest.copy(
+                busy = false,
+                removalBytes = if (check.liveSizeChanged) latest.removalBytes else bytes,
+            )
+            if (bytes == displayedBytes && checked.removalBytes == displayedBytes) remove(checked)
+            else itemSheet.value = checked
         }
     }
 
