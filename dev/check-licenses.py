@@ -34,6 +34,8 @@ def validate(expected, generated, packaged, reviewed=None, scanned=None):
             if records is None or component not in records:
                 continue
             record = records[component]
+            if "version" in record and item["version"] != record["version"]:
+                raise ValueError(f"{component}: version differs from the {label}")
             if item["license"] != record["license"]:
                 raise ValueError(f"{component}: license differs from the {label}")
             if sha256(item["text"].encode("utf-8")).hexdigest() != record["sha256"]:
@@ -102,6 +104,8 @@ def main():
         expected[NDK_ID] = ", ".join(sorted(set(actual_native.values())))
 
     required = {"go", NDK_ID, *unicode_go, *unicode_tables}
+    if "androidx.camera:camera-core" in expected:
+        required.add("androidx.camera:camera-core")
     if psl:
         required.add(PSL_ID)
     reviewed = json.loads((DATA / "reviewed-notices.json").read_text())

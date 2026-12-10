@@ -47,6 +47,8 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -194,10 +196,14 @@ internal fun AddDeviceScreen(
                         fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp),
                     )
                 }
+                val advancedState = stringResource(
+                    if (advanced) R.string.pairing_advanced_expanded else R.string.pairing_advanced_collapsed,
+                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .clickable(role = Role.Button, onClick = { advanced = !advanced }),
+                        .clickable(role = Role.Button, onClick = { advanced = !advanced })
+                        .semantics { stateDescription = advancedState },
                 ) {
                     Text(
                         stringResource(R.string.pairing_advanced),

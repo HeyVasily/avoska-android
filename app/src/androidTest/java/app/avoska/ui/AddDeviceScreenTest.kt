@@ -16,6 +16,9 @@ import androidx.core.app.ActivityOptionsCompat
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -115,13 +118,21 @@ class AddDeviceScreenTest {
         showForm()
         val advanced = compose.onNodeWithText(label(R.string.pairing_advanced))
         val untrusted = compose.onNodeWithText(label(R.string.untrusted_device))
+        val collapsed = SemanticsMatcher.expectValue(
+            SemanticsProperties.StateDescription, label(R.string.pairing_advanced_collapsed),
+        )
+        val expanded = SemanticsMatcher.expectValue(
+            SemanticsProperties.StateDescription, label(R.string.pairing_advanced_expanded),
+        )
+
+        advanced.assert(collapsed)
         untrusted.assertDoesNotExist()
-        advanced.performClick()
+        advanced.performClick().assert(expanded)
         untrusted.assertIsDisplayed().performClick()
         untrusted.assertIsOn()
-        advanced.performClick()
+        advanced.performClick().assert(collapsed)
         untrusted.assertDoesNotExist()
-        advanced.performClick()
+        advanced.performClick().assert(expanded)
         untrusted.assertIsOn()
     }
 

@@ -2,9 +2,16 @@ package app.avoska.ui.pairing
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
 import android.util.Log
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -29,15 +36,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.concurrent.futures.await
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.Observer
+import androidx.lifecycle.asFlow
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import app.avoska.R
 import app.avoska.ui.common.AppTopBar
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun DeviceQrScanner(
@@ -77,7 +92,7 @@ internal fun DeviceQrScanner(
 }
 
 /** Owns the scanner's two CameraX use cases. Binding, closing and result delivery run on Main. */
-private class ScannerCamera(view: PreviewView, private val owner: LifecycleOwner) {
+private class ScannerCamera(private val view: PreviewView, private val owner: LifecycleOwner) {
     private val context = view.context
     private val main = ContextCompat.getMainExecutor(context)
     private val preview = Preview.Builder().build().apply { setSurfaceProvider(view.surfaceProvider) }
@@ -86,6 +101,7 @@ private class ScannerCamera(view: PreviewView, private val owner: LifecycleOwner
         .build()
     private var provider: ProcessCameraProvider? = null
     private var removeCameraObserver: (() -> Unit)? = null
+    private var focusJob: Job? = null
     private var closed = false
 
     fun start(onUnavailable: () -> Unit, onScanned: (String) -> Unit) {
@@ -104,13 +120,10 @@ private class ScannerCamera(view: PreviewView, private val owner: LifecycleOwner
             if (closed) return@addListener
             try {
                 val initialized = initialization.get()
-                val selector = when {
-                    initialized.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
-                    initialized.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
-                    else -> {
-                        unavailable()
-                        return@addListener
-                    }
+                val selector = scannerCameraSelector(initialized.availableCameraInfos)
+                if (selector == null) {
+                    unavailable()
+                    return@addListener
                 }
                 analysis.setAnalyzer(Dispatchers.Default.asExecutor()) { image ->
                     val id = image.use {
@@ -125,24 +138,72 @@ private class ScannerCamera(view: PreviewView, private val owner: LifecycleOwner
                     }
                 }
                 provider = initialized
-                val state = initialized.bindToLifecycle(owner, selector, preview, analysis).cameraInfo.cameraState
+                val camera = initialized.bindToLifecycle(owner, selector, preview, analysis)
+                val state = camera.cameraInfo.cameraState
                 val observer = Observer<CameraState> {
                     val error = it.error
                     if (error?.type == CameraState.ErrorType.CRITICAL) unavailable(error.cause)
                 }
                 removeCameraObserver = { state.removeObserver(observer) }
                 state.observe(owner, observer)
+                if (!closed && camera.cameraInfo.needsScannerFocusTrigger()) {
+                    focusJob = owner.lifecycleScope.launch { focusAtCenter(camera) }
+                }
             } catch (error: Exception) {
                 unavailable(error)
             }
         }, main)
     }
 
+    private suspend fun focusAtCenter(camera: Camera) {
+        val streamState = view.previewStreamState.asFlow()
+        repeatScannerFocus {
+            // The preview supplies valid metering coordinates only once it is streaming.
+            streamState.first { it == PreviewView.StreamState.STREAMING }
+            val center = view.meteringPointFactory.createPoint(view.width / 2f, view.height / 2f)
+            val action = FocusMeteringAction.Builder(center, FocusMeteringAction.FLAG_AF)
+                .disableAutoCancel()
+                .build()
+            if (camera.cameraInfo.isFocusMeteringSupported(action)) {
+                try {
+                    camera.cameraControl.startFocusAndMetering(action).await()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Log.w("DeviceQrScanner", "Camera autofocus request failed", error)
+                }
+            }
+        }
+    }
+
     fun close() {
         if (closed) return
         closed = true
+        focusJob?.cancel()
         removeCameraObserver?.invoke()
         analysis.clearAnalyzer()
         provider?.unbind(preview, analysis)
+    }
+}
+
+internal fun scannerCameraSelector(cameras: List<CameraInfo>): CameraSelector? =
+    (cameras.firstOrNull { it.lensFacing == CameraSelector.LENS_FACING_BACK }
+        ?: cameras.firstOrNull { it.lensFacing == CameraSelector.LENS_FACING_FRONT }
+        ?: cameras.firstOrNull())?.cameraSelector
+
+@OptIn(ExperimentalCamera2Interop::class)
+private fun CameraInfo.needsScannerFocusTrigger(): Boolean {
+    val modes = Camera2CameraInfo.from(this)
+        .getCameraCharacteristic(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+        ?: return false
+    return CameraCharacteristics.CONTROL_AF_MODE_AUTO in modes &&
+        CameraCharacteristics.CONTROL_AF_MODE_CONTINUOUS_PICTURE !in modes &&
+        CameraCharacteristics.CONTROL_AF_MODE_CONTINUOUS_VIDEO !in modes
+}
+
+internal suspend fun repeatScannerFocus(focusOnce: suspend () -> Unit): Nothing {
+    while (true) {
+        focusOnce()
+        delay(1_500)
     }
 }

@@ -3,6 +3,11 @@
     "license": "BSD-2-Clause",
     "sha256": "943dd5f9945d117fc631760545f49f369ea7a22e2bb217b60d87d80edce34be3"
   },
+  "androidx.camera:camera-core": {
+    "version": "1.5.3",
+    "license": "Apache-2.0 / BSD-3-Clause",
+    "sha256": "0d51d50d92a4374d7ec8c7685d270f7962d8970895ab4b4107b6c20d5bfd3705"
+  },
   "com.squareup.okhttp3:okhttp-android": {
     "license": "Apache-2.0 / Unicode-3.0",
     "sha256": "aed37e3c87f2ca47eb1b260ade1d08d48d4b16fa92b9287f9e3fda8640adbc64"
