@@ -131,6 +131,7 @@ data class Entry(
 ) {
     val name: String get() = ref.name
     val isFolder: Boolean get() = kind == FileKind.FOLDER
+    val hasLocalCopy: Boolean get() = localBytes > 0 || !isFolder && (state == EntryState.OnDevice || state == EntryState.Outdated)
 }
 
 data class Device(

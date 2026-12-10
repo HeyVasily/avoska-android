@@ -14,7 +14,7 @@ data class FileRow(val entry: Entry, val location: String?) {
     /** Only the actions that apply to the entry's state (ui.md, flow 3). */
     val menuActions: List<MenuAction>
         get() = buildList {
-            val onDevice = entry.localBytes > 0
+            val onDevice = entry.hasLocalCopy
             if (onDevice && !entry.isFolder) add(MenuAction.OPEN)
             if (entry.state != EntryState.OnDevice && entry.state !is EntryState.Downloading) add(MenuAction.DOWNLOAD_NOW)
             if (onDevice) add(MenuAction.REMOVE)

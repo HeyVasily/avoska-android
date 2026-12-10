@@ -315,8 +315,10 @@ class TransfersTest {
         runCurrent()
         assertEquals(listOf(TWO), f.backend.starts.last())
         f.backend.kept -= TWO
+        f.transfers.selectionChanged()
         f.transfers.wake()
         runCurrent()
+        assertEquals(0, f.host.cancelledDownloads)
         assertEquals(listOf(ONE), f.backend.starts.last())
         assertFalse(f.transfers.state.value.queued.contains(TWO))
         f.backend.allowCompletion = true
@@ -850,6 +852,25 @@ class TransfersTest {
     }
 
     @Test
+    fun deselectingAPendingSingleDownloadCancelsTheHostJobAndFreesTheSlot() = runTest {
+        val f = fixture(ONE, TWO)
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ONE))
+        val id = checkNotNull(f.transfers.submit(download))
+        assertEquals(TransferPhase.STARTING, f.transfers.state.value.phase)
+
+        f.backend.kept -= ONE
+        f.transfers.selectionChanged()
+        assertEquals(1, f.host.cancelledDownloads)
+        assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
+        assertFalse(f.transfers.state.value.has(id))
+        val next = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO))
+        assertTrue(f.transfers.request(next))
+        assertEquals(TransferResult.Stopped, f.transfers.run(download))
+        assertTrue(f.backend.starts.isEmpty())
+        assertEquals(next, f.transfers.state.value.request)
+    }
+
+    @Test
     fun aPausedDownloadNowEndsWhenItsFilesAreDeselected() = runTest {
         val f = fixture(ONE)
         f.backend.offline = true
@@ -885,12 +906,15 @@ class TransfersTest {
         var accept = true
         var updates = 0
         var resumedUpdates = 0
+        var cancelledDownloads = 0
         val scheduled = mutableListOf<TransferRequest>()
         val expediteRequests = mutableListOf<Boolean>()
         override fun schedule(request: TransferRequest, estimatedBytes: Long): Boolean {
             scheduled += request
             return accept
         }
+
+        override fun cancelScheduledDownload() { cancelledDownloads++ }
 
         override fun enqueueUpdate(expediteRetry: Boolean) {
             updates++

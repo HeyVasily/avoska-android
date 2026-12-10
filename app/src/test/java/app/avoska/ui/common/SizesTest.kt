@@ -8,6 +8,12 @@ class SizesTest {
     private val en = Locale.US
 
     @Test
+    fun aSmallSelectionKeepsItsOwnUnitWhenItWouldRoundToZero() {
+        assertEquals("10 MB" to "8.4 GB", formatSelection(10_000_000, 8_400_000_000, en))
+        assertEquals("2.9" to "8.4 GB", formatSelection(2_900_000_000, 8_400_000_000, en))
+    }
+
+    @Test
     fun formatsWithOneDecimalDroppedWhenZero() {
         assertEquals("2 MB", formatSize(2_000_000, en))
         assertEquals("14.2 GB", formatSize(14_200_000_000, en))

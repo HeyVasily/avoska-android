@@ -164,7 +164,7 @@ internal fun AppNavigation(
     startStack: List<Screen>,
     onExit: () -> Unit,
     notificationDenials: Flow<Unit> = emptyFlow(),
-    isNetworkMetered: () -> Boolean = { false },
+    isNetworkMetered: () -> Boolean? = { false },
 ) {
     val status by engine.status.collectAsStateWithLifecycle()
     fun reconcile(stack: List<Screen>) = reconcileStack(stack, engine.status.value)

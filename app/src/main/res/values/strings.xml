@@ -62,7 +62,7 @@
     <string name="action_open">Open</string>
     <string name="tap_downloading">Downloading… opens when ready</string>
     <string name="metered_download_title">Download on this network?</string>
-    <string name="metered_download_text">Downloading %1$s uses %2$s of data on this metered network.</string>
+    <string name="metered_download_text">Downloading %1$s uses %2$s of data.</string>
     <string name="action_download_now">Download now</string>
     <string name="action_download_now_hint">Downloads it now, on any network</string>
     <string name="action_download_new_version_hint">Gets the new version, on any network</string>

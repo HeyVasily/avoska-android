@@ -150,7 +150,7 @@ class FilesViewModel(
     private val settings: AppSettings,
     private val folderId: String,
     private val dir: String,
-    private val isNetworkMetered: () -> Boolean = { false },
+    private val isNetworkMetered: () -> Boolean? = { false },
 ) : ViewModel() {
     private val local = MutableStateFlow(LocalUi())
     private val offerRetries = mutableMapOf<Pair<String, String>, FilesMessage.FolderAcceptFailed>()
@@ -201,7 +201,7 @@ class FilesViewModel(
     fun toggleKeep(row: FileRow, keep: Boolean) {
         when {
             keep -> setKeep(row.entry.ref, true)
-            row.entry.localBytes > 0 -> requestRemove(row.entry.ref)
+            row.entry.hasLocalCopy -> requestRemove(row.entry.ref)
             // Flow 4: nothing on the device, at most a partial download, so no confirmation.
             else -> setKeep(row.entry.ref, false)
         }
@@ -221,18 +221,29 @@ class FilesViewModel(
      * Flows 6 and 8: a file on the device opens; otherwise it downloads and then opens, if this
      * screen is still shown. Folders are opened by the screen.
      */
-    fun openFile(row: FileRow, metered: Boolean = isNetworkMetered()) {
+    fun openFile(row: FileRow, metered: Boolean? = isNetworkMetered()) {
         val entry = row.entry
         if (local.value.tapDownload?.ref == entry.ref) return
-        if (entry.localBytes == 0L && entry.state != EntryState.OnDevice && metered) {
+        if (!entry.hasLocalCopy && metered != false) {
             local.update { it.copy(confirmDownload = entry) }
         } else {
             openFile(entry)
         }
     }
 
-    fun confirmDownload() {
-        local.getAndUpdate { it.copy(confirmDownload = null) }.confirmDownload?.let(::openFile)
+    fun confirmDownload(shown: Entry) {
+        if (local.value.confirmDownload !== shown) return
+        viewModelScope.launch {
+            val current = engine.fileList(shown.ref.folderId, shown.ref.parent).first().entries
+                .firstOrNull { it.ref == shown.ref && !it.isFolder }
+            if (local.value.confirmDownload !== shown) return@launch
+            if (current != null && !current.hasLocalCopy && current.sizeBytes != shown.sizeBytes) {
+                local.update { it.copy(confirmDownload = current) }
+            } else {
+                dismissDownload()
+                if (current != null) openFile(current)
+            }
+        }
     }
 
     fun dismissDownload() = local.update { it.copy(confirmDownload = null) }
@@ -243,7 +254,7 @@ class FilesViewModel(
 
     private fun openFile(entry: Entry) {
         // An outdated copy opens as it is.
-        val onDevice = entry.localBytes > 0 || entry.state == EntryState.OnDevice
+        val onDevice = entry.hasLocalCopy
         val transfer = if (onDevice) null else engine.downloadNow(entry.ref) ?: run {
             downloadFailed(entry.ref)
             return

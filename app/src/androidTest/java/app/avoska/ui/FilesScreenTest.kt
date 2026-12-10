@@ -17,6 +17,7 @@ import app.avoska.R
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FolderOffer
+import app.avoska.engine.MB
 import app.avoska.engine.SyncEngine
 import app.avoska.ui.files.FilesScreen
 import app.avoska.ui.files.FilesViewModel
@@ -56,6 +57,29 @@ class FilesScreenTest {
         }
         compose.onNode(hasText("Episode 01.mkv") and hasText("1.8 GB", substring = true)).assertIsDisplayed()
         compose.onNodeWithText(compose.activity.getString(R.string.free_on_device, "41 GB")).assertIsDisplayed()
+    }
+
+    @Test
+    fun rendersAMinoritySelectionInItsOwnUnit() {
+        val files = DemoData.files().filter { it.ref.path.startsWith("Courses/") }.map {
+            when (it.ref.name) {
+                "Kotlin basics.mp4" -> it.copy(sizeBytes = 10 * MB, keep = true)
+                "Compose layouts.mp4" -> it.copy(sizeBytes = 5_990 * MB)
+                else -> it
+            }
+        }
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            val engine = remember {
+                val state = DemoData.initialState().copy(connecting = false, files = files.associateBy { it.ref })
+                DemoSyncEngine(scope, state, autoAdvance = false)
+            }
+            val model = viewModel { FilesViewModel(engine, AppSettings(), DemoData.FOLDER_ID, dir = "") }
+            AvoskaTheme { FilesScreen(model, onBack = {}, onOpenFolder = {}, onOpenSettings = {}) }
+        }
+
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Courses").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(hasText("Courses") and hasText("10 MB of 8.4 GB selected", substring = true)).assertIsDisplayed()
     }
 
     @Test

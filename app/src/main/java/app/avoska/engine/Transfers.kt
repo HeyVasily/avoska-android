@@ -101,6 +101,7 @@ internal interface TransferBackend {
 
 internal interface TransferHost {
     fun schedule(request: TransferRequest, estimatedBytes: Long): Boolean
+    fun cancelScheduledDownload() = Unit
     fun enqueueUpdate(expediteRetry: Boolean)
     fun resumeUpdate(): Boolean
 }
@@ -204,7 +205,7 @@ internal class Transfers(
             false
         }
         if (accepted) {
-            cancelledStart = null
+            if (cancelledStart?.first == request) cancelledStart = null
             suppressUpdates = false
             if (select && request.kind == SyncKind.SINGLE_DOWNLOAD) request.refs.forEach(backend::select)
             if (replaceSync) {
@@ -226,8 +227,13 @@ internal class Transfers(
         submit(checkNotNull(paused.request), select = false) != null
     }
 
-    /** Ends a paused Download now once none of its files or folders is selected any more. */
+    /** Ends a pending or paused Download now when all of its targets are deselected. */
     fun selectionChanged() = synchronized(lock) {
+        val pending = scheduled
+        if (pending?.kind == SyncKind.SINGLE_DOWNLOAD && pending.refs.none(backend::isKept)) {
+            systemStopped(pending, cancelledByApp = true)
+            host.cancelScheduledDownload()
+        }
         val current = mutable.value
         val request = current.request ?: return@synchronized
         if (current.phase == TransferPhase.PAUSED && running == null && scheduled == null &&

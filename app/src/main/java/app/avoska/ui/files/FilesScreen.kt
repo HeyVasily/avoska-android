@@ -78,6 +78,7 @@ import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AccentOutlinedButton
 import app.avoska.ui.common.ThinProgress
 import app.avoska.ui.common.formatProgress
+import app.avoska.ui.common.formatSelection
 import app.avoska.ui.common.formatSize
 import app.avoska.ui.common.percent
 import app.avoska.ui.theme.LocalStatusColors
@@ -231,7 +232,7 @@ fun FilesScreen(
         )
     }
     state.confirmDownload?.let {
-        MeteredDownloadDialog(it, viewModel::confirmDownload, viewModel::dismissDownload)
+        MeteredDownloadDialog(it, { viewModel.confirmDownload(it) }, viewModel::dismissDownload)
     }
     state.confirmRemove?.let { RemoveDialog(it, onConfirm = viewModel::confirmRemove, onDismiss = viewModel::dismissRemove) }
     state.details?.let { DetailsDialog(it, onDismiss = viewModel::dismissDetails) }
@@ -503,7 +504,7 @@ private fun RunningBar(bar: SyncBar.Running, onPause: () -> Unit, onResume: () -
 internal fun sizeText(entry: Entry): String = when (val label = sizeLabel(entry)) {
     is SizeLabel.Size -> formatSize(label.bytes)
     is SizeLabel.Selected -> {
-        val (selected, total) = formatProgress(label.bytes, label.totalBytes)
+        val (selected, total) = formatSelection(label.bytes, label.totalBytes)
         stringResource(R.string.size_selected, selected, total)
     }
 }

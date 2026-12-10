@@ -127,12 +127,83 @@ class FilesViewModelTest {
         assertNull(engine.status.value.sync)
 
         viewModel.openFile(file, metered = true)
-        viewModel.confirmDownload()
+        viewModel.confirmDownload(file.entry)
         val download = withTimeout(TIMEOUT) { viewModel.uiState.first { it.tapDownload != null } }.tapDownload!!
         viewModel.cancelTapDownload(download)
         viewModel.onMenuAction(file, MenuAction.DOWNLOAD_NOW)
         assertTrue(engine.status.value.sync != null)
     }
+
+    @Test
+    fun unknownDefaultNetworkRequiresConfirmationBeforeScheduling() = runBlocking {
+        val model = FilesViewModel(engine, AppSettings(), DemoData.FOLDER_ID, "", isNetworkMetered = { null })
+            .also(models::add)
+        model.openFile(row(drone.name))
+        assertEquals(drone, withTimeout(TIMEOUT) {
+            model.uiState.first { it.confirmDownload != null }
+        }.confirmDownload?.ref)
+        assertNull(engine.status.value.sync)
+        assertFalse(engine.fileList(drone.folderId, drone.parent).first().entries.single { it.ref == drone }.keep)
+    }
+
+    @Test
+    fun meteredConfirmationUsesTheCurrentSizeAndAsksAgainWhenItChanges() = runBlocking {
+        val file = row(drone.name)
+        val listing = MutableStateFlow(listOf(file.entry))
+        val model = modelWithListing(listing)
+        model.openFile(file, metered = true)
+        val updatedSize = file.entry.sizeBytes + 1_000 * MB
+        listing.value = listOf(file.entry.copy(sizeBytes = updatedSize))
+        model.confirmDownload(file.entry)
+
+        val updated = withTimeout(TIMEOUT) { model.uiState.first { it.confirmDownload?.sizeBytes == updatedSize } }
+            .confirmDownload!!
+        model.confirmDownload(file.entry)
+        assertNull(engine.status.value.sync)
+        model.confirmDownload(updated)
+        withTimeout(TIMEOUT) { model.uiState.first { it.tapDownload != null } }
+        assertEquals(SyncKind.SINGLE_DOWNLOAD, engine.status.value.sync?.kind)
+    }
+
+    @Test
+    fun meteredConfirmationClosesWhenTheFileDisappearsOrBecomesAFolder() = runBlocking {
+        val file = row(drone.name)
+        val listing = MutableStateFlow(listOf(file.entry))
+        val model = modelWithListing(listing)
+        for (replacement in listOf(emptyList(), listOf(file.entry.copy(kind = FileKind.FOLDER)))) {
+            listing.value = listOf(file.entry)
+            model.openFile(file, metered = true)
+            withTimeout(TIMEOUT) { model.uiState.first { it.confirmDownload != null } }
+            listing.value = replacement
+            model.confirmDownload(file.entry)
+            withTimeout(TIMEOUT) { model.uiState.first { it.confirmDownload == null } }
+            assertNull(engine.status.value.sync)
+        }
+    }
+
+    @Test
+    fun meteredTapOpensAnOutdatedEmptyLocalCopy() = runBlocking {
+        val original = row("Conference talk.mp4")
+        val file = original.copy(entry = original.entry.copy(localBytes = 0))
+        assertEquals(EntryState.Outdated, file.entry.state)
+        val target = OpenTarget(java.io.File("/library/empty.mp4"), file.entry.name)
+        val model = modelFor(object : SyncEngine by engine {
+            override fun openTarget(ref: FileRef): OpenTarget? = target.takeIf { ref == file.entry.ref }
+        }, AppSettings(), DemoData.FOLDER_ID, "")
+        model.openFile(file, metered = true)
+        val state = withTimeout(TIMEOUT) { model.uiState.first { it.open != null } }
+        assertEquals(OpenRequest(file.entry.ref, target), state.open)
+        assertNull(state.confirmDownload)
+        assertNull(engine.status.value.sync)
+    }
+
+    private fun modelWithListing(entries: MutableStateFlow<List<Entry>>): FilesViewModel = modelFor(
+        object : SyncEngine by engine {
+            override fun fileList(folderId: String, dir: String): Flow<FileList> =
+                entries.map { FileList(Listing.INDEXED, it, emptyList()) }
+        },
+        AppSettings(), DemoData.FOLDER_ID, "",
+    )
 
     @Test
     fun leavingTheScreenCancelsTheOpen() = runBlocking {
