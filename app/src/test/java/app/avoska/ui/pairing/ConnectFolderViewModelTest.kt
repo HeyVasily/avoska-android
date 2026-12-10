@@ -4,11 +4,13 @@ import androidx.lifecycle.viewModelScope
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FolderOffer
+import app.avoska.engine.ListSource
 import app.avoska.engine.SyncEngine
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -23,28 +25,87 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class ConnectFolderViewModelTest {
     @Test
-    fun onlyTheAwaitedComputerCanOfferAFolder() = runTest {
+    fun showsEveryOfferAndKeepsAcceptanceBusyAfterSuccess() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        var model: ConnectFolderViewModel? = null
+        val engine = DemoSyncEngine(backgroundScope, autoAdvance = false)
+        val first = DemoData.SCANNED_DEVICE_ID
+        val second = DemoData.THIS_DEVICE_ID.replaceFirstChar { 'Z' }
+        engine.addDevice(first)
+        engine.connectPendingDevices()
+        engine.addDevice(second)
+        engine.connectPendingDevices()
+        val model = ConnectFolderViewModel(engine, second)
         try {
-            val engine = DemoSyncEngine(backgroundScope, autoAdvance = false)
-            engine.addDevice(DemoData.SCANNED_DEVICE_ID)
-            engine.connectPendingDevices()
-            engine.addDevice(DemoData.THIS_DEVICE_ID.replaceFirstChar { 'Z' })
-            val awaited = engine.status.value.awaitedDeviceId!!
-            val restored = ConnectFolderViewModel(engine, awaited).also { model = it }
-            assertFalse(restored.uiState.value.device!!.connected)
-            assertTrue(engine.status.value.pendingOffers.isNotEmpty())
-            assertTrue(restored.uiState.value.offers.isEmpty())
-            assertEquals("Pixel 8", restored.uiState.value.phoneName)
-            assertEquals(engine.status.value.thisDeviceId, restored.uiState.value.phoneId)
+            backgroundScope.launch { model.uiState.collect {} }
+            val state = model.uiState.value
+            assertEquals(second, state.device!!.id)
+            assertEquals(setOf(first, second), state.offers.map { it.deviceId }.toSet())
+            assertEquals("Pixel 8", state.phoneName)
+            assertEquals(engine.status.value.thisDeviceId, state.phoneId)
 
-            engine.connectPendingDevices()
-            val connected = restored.uiState.first { it.offers.isNotEmpty() }
-            assertTrue(connected.device!!.connected)
-            assertEquals(setOf(awaited), connected.offers.map { it.deviceId }.toSet())
+            val offer = state.offers.first { it.deviceId == first }
+            model.accept(offer)
+            runCurrent()
+            assertTrue(engine.status.value.folders.any { it.id == offer.folderId })
+            assertEquals(OfferAcceptance(accepting = true), model.uiState.value.acceptance)
+            assertFalse(model.uiState.value.canUseAnotherId)
         } finally {
-            model?.viewModelScope?.cancel()
+            model.viewModelScope.cancel()
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun onlyLiveIdleRemovalRunsAndFailureAllowsAnotherAttempt() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val demo = DemoSyncEngine(backgroundScope, autoAdvance = false)
+        val peer = DemoData.SCANNED_DEVICE_ID
+        var result = CompletableDeferred<Boolean>()
+        val engine = object : SyncEngine by demo {
+            override val status = MutableStateFlow(demo.status.value)
+            var attempts = 0
+            override suspend fun removeDevice(deviceId: String): Boolean {
+                assertEquals(peer, deviceId)
+                attempts++
+                return result.await()
+            }
+        }
+        val model = ConnectFolderViewModel(engine, peer)
+        try {
+            backgroundScope.launch { model.uiState.collect {} }
+            for (source in listOf(ListSource.STARTING, ListSource.OFFLINE, ListSource.FAILED)) {
+                engine.status.value = engine.status.value.copy(listSource = source)
+                runCurrent()
+                assertFalse(model.uiState.value.canUseAnotherId)
+                model.useAnotherId()
+            }
+            assertEquals(0, engine.attempts)
+
+            engine.status.value = engine.status.value.copy(listSource = ListSource.LIVE)
+            runCurrent()
+            assertTrue(model.uiState.value.canUseAnotherId)
+            model.useAnotherId()
+            model.useAnotherId()
+            runCurrent()
+            assertEquals(1, engine.attempts)
+            assertFalse(model.uiState.value.canUseAnotherId)
+            assertEquals(DeviceRemoval(running = true), model.uiState.value.removal)
+
+            result.complete(false)
+            runCurrent()
+            assertTrue(model.uiState.value.canUseAnotherId)
+            assertEquals(DeviceRemoval(failed = true), model.uiState.value.removal)
+
+            result = CompletableDeferred()
+            model.useAnotherId()
+            runCurrent()
+            result.complete(true)
+            runCurrent()
+            assertEquals(2, engine.attempts)
+            assertEquals(DeviceRemoval(removed = true), model.uiState.value.removal)
+        } finally {
+            model.viewModelScope.cancel()
             runCurrent()
             Dispatchers.resetMain()
         }

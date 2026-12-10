@@ -28,6 +28,41 @@ class DemoSyncEngineTest {
     private val drone = ref("Drone footage raw.mov")
 
     @Test
+    fun removingAFolderEndsItsRunAndFreesItsCopiesAndParts() = runBlocking {
+        assertTrue(engine.startSync())
+        engine.advance(MB)
+        val before = status
+        val removed = DemoData.FOLDER_ID
+        assertNull(engine.folderRemovalBytes(removed).first())
+        engine.pauseSync()
+        val bytes = requireNotNull(engine.folderRemovalBytes(removed).first())
+        assertTrue(engine.removeFolder(removed))
+        assertEquals(listOf("books"), status.folders.map { it.id })
+        assertNull(status.sync)
+        assertEquals(before.freeBytes + bytes, status.freeBytes)
+        assertTrue(engine.fileList(removed, "").first().entries.isEmpty())
+    }
+
+    @Test
+    fun removingADeviceKeepsItsFoldersAndLocalData() = runBlocking {
+        val before = status
+        val sizes = before.folders.associate { it.id to engine.folderRemovalBytes(it.id).first() }
+        assertTrue(engine.removeDevice(DemoData.HOME_PC_ID))
+        assertFalse(status.devices.any { it.id == DemoData.HOME_PC_ID })
+        assertEquals(sizes, status.folders.associate { it.id to engine.folderRemovalBytes(it.id).first() })
+        assertTrue(status.folders.single { it.id == "books" }.deviceIds.isEmpty())
+        assertEquals(before.onDeviceBytes, status.onDeviceBytes)
+    }
+
+    @Test
+    fun offlineDeviceRemovalLeavesTheConfigurationAlone() = runBlocking {
+        engine.setOffline(true)
+        val before = status
+        assertFalse(engine.removeDevice(DemoData.HOME_PC_ID))
+        assertEquals(before, status)
+    }
+
+    @Test
     fun demoDataMatchesTheMockups() {
         assertEquals(6_800 * MB, status.pendingBytes)
         assertEquals(14_200 * MB, entry("Series").sizeBytes)

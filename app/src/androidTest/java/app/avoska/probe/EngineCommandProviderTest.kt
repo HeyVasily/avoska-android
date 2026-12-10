@@ -4,8 +4,13 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import app.avoska.AvoskaApp
+import app.avoska.MainActivity
+import app.avoska.engine.addLocalIndexFolder
+import app.avoska.engine.waitUntil
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -46,12 +51,26 @@ class EngineCommandProviderTest {
 
     @Test
     fun theShellSelectsAndDeselectsThroughTheEngine() {
+        val app = context.applicationContext as AvoskaApp
+        val engine = app.container().engine
         val selection = File(context.filesDir, "selection.json")
-        val file = "--extra folder:s:command-test --extra path:s:probe.bin"
-        assertTrue(shellCall("--method select $file").contains("ok=true"))
-        assertTrue(selection.readText().contains("\"probe.bin\":true"))
-        assertTrue(shellCall("--method deselect $file").contains("ok=true"))
-        assertFalse(selection.readText().contains("\"probe.bin\":true"))
+        val folderId = "command-test"
+        val file = "--extra folder:s:$folderId --extra path:s:probe.bin"
+        assertTrue(shellCall("--method select $file").contains("ok=false"))
+        ActivityScenario.launch(MainActivity::class.java).use {
+            val api = addLocalIndexFolder(engine, folderId, File(context.filesDir, "command-index-fixture"))
+            try {
+                assertTrue(shellCall("--method select $file").contains("ok=true"))
+                assertTrue(selection.readText().contains("\"probe.bin\":true"))
+                assertTrue(shellCall("--method deselect $file").contains("ok=true"))
+                assertFalse(selection.readText().contains("\"probe.bin\":true"))
+            } finally {
+                api.delete("rest", "config", "folders", folderId)
+                waitUntil("the command fixture disappears", 30_000) {
+                    engine.status.value.folders.none { it.id == folderId }
+                }
+            }
+        }
     }
 
     @Test

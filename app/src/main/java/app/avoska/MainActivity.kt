@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import app.avoska.transfer.TransferIntents
 import app.avoska.ui.AppNavigation
 import app.avoska.ui.startStack
+import app.avoska.ui.reconcileStack
 import app.avoska.ui.theme.AvoskaTheme
 
 class MainActivity : ComponentActivity() {
@@ -25,7 +26,8 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState != null) TransferIntents.discardResume(intent)
         container = (application as AvoskaApp).container(demo = DebugHooks.wantsDemo(intent))
         val debugStack = if (savedInstanceState == null) DebugHooks.startStack(container, intent) else null
-        val start = debugStack ?: startStack(container.engine.status.value)
+        val status = container.engine.status.value
+        val start = debugStack?.let { reconcileStack(it, status) } ?: startStack(status)
         setContent {
             AvoskaTheme {
                 AppNavigation(container, startStack = start, onExit = ::finish)

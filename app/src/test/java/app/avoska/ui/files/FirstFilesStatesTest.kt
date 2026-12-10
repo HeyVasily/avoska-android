@@ -112,7 +112,7 @@ class FirstFilesStatesTest {
         val model = model()
         demo.receiveIndex(folderId)
         model.await(FilesList.Empty)
-        demo.dropFolder(folderId)
+        demo.removeFolder(folderId)
         model.await(FilesList.Removed)
         runBlocking { demo.acceptFolder(offer) }
         model.await(FilesList.Getting(DemoData.NEW_DEVICE_NAME))
@@ -123,7 +123,7 @@ class FirstFilesStatesTest {
         acceptFolder()
         val open = model()
         open.await(FilesList.Getting(DemoData.NEW_DEVICE_NAME))
-        demo.dropFolder(folderId)
+        demo.removeFolder(folderId)
         assertEquals(emptyList<FileRow>(), open.await(FilesList.Removed).rows.orEmpty())
         model().await(FilesList.Removed)
         demo.setOffline(true)

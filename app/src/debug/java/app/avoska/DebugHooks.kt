@@ -39,7 +39,7 @@ object DebugHooks {
     private var networkAction: ((NetworkServersViewModel) -> Unit)? = null
 
     val scenes = listOf(
-        "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-remove", "files-offline", "files-no-player",
+        "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-remove", "files-offline", "files-no-player",
         "settings", "sync-network", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer",
         "folder-password", "folder-password-wrong",
     )
@@ -51,16 +51,20 @@ object DebugHooks {
         val name = intent.getStringExtra(EXTRA)?.takeIf { it in scenes } ?: return null
         val engine = container.engine as? DemoSyncEngine ?: return null
         engine.autoAdvance = false
+        if (name in listOf("add-device", "folder-password", "pairing-waiting", "folder-offer")) {
+            engine.status.value.folders.forEach { engine.removeFolder(it.id) }
+        }
         engine.connectPendingDevices()
         val files = listOf(Screen.Files(DemoData.FOLDER_ID))
         val settings = files + Screen.Settings
         fun ref(path: String) = FileRef(DemoData.FOLDER_ID, path)
         return when (name) {
+            "folders" -> listOf(Screen.Folders)
             "files-first" -> files.also {
                 DemoData.files().filter { it.keep }.forEach { engine.setKeep(it.ref, false) }
             }
             "files-getting-list", "files-empty" -> {
-                engine.status.value.folders.forEach { engine.dropFolder(it.id) }
+                engine.status.value.folders.forEach { engine.removeFolder(it.id) }
                 runBlocking {
                     engine.addDevice(DemoData.SCANNED_DEVICE_ID)
                     engine.connectPendingDevices()
@@ -97,13 +101,13 @@ object DebugHooks {
                 }
             }
             "device-id" -> settings + Screen.DeviceId
-            "add-device" -> listOf(Screen.AddDevice(firstLaunch = true))
+            "add-device" -> listOf(Screen.AddDevice)
             "folder-password" -> {
                 runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID, untrusted = true) }
                 engine.connectPendingDevices()
                 listOf(
-                    Screen.AddDevice(firstLaunch = true),
-                    Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID, firstLaunch = true),
+                    Screen.AddDevice,
+                    Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID),
                     Screen.FolderPassword(DemoData.OFFERED_FOLDER_ID, DemoData.SCANNED_DEVICE_ID, forOffer = true),
                 )
             }
@@ -114,7 +118,7 @@ object DebugHooks {
             "pairing-waiting", "folder-offer" -> {
                 runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID) }
                 if (name == "folder-offer") engine.connectPendingDevices()
-                startStack(engine.status.value.copy(folders = emptyList()))
+                listOf(Screen.AddDevice, Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID))
             }
             else -> files
         }

@@ -36,7 +36,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.DisposableEffect
@@ -48,7 +47,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -64,10 +62,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.avoska.R
-import app.avoska.engine.Connection
 import app.avoska.engine.Entry
 import app.avoska.engine.EntryState
 import app.avoska.engine.FileKind
+import app.avoska.engine.FolderOffer
 import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncNetworkBlock
@@ -75,8 +73,6 @@ import app.avoska.engine.TransferPause
 import app.avoska.open.FileOpener
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AccentOutlinedButton
-import app.avoska.ui.common.AppTopBar
-import app.avoska.ui.settings.passwordProblem
 import app.avoska.ui.common.ThinProgress
 import app.avoska.ui.common.formatProgress
 import app.avoska.ui.common.formatSize
@@ -89,14 +85,19 @@ import kotlinx.coroutines.flow.emptyFlow
 @Composable
 fun FilesScreen(
     viewModel: FilesViewModel,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     onOpenFolder: (String) -> Unit,
     onOpenSettings: () -> Unit,
     notificationDenials: Flow<Unit> = emptyFlow(),
     /** Opens the Folder password screen for a folder and device; true to accept the device's offer. */
     onFolderPassword: (folderId: String, deviceId: String, forOffer: Boolean) -> Unit = { _, _, _ -> },
+    onAccepted: (FolderOffer) -> Unit = {},
+    active: Boolean = true,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(state.accepted, active) {
+        if (active && state.accepted != null) viewModel.consumeAccepted()?.let(onAccepted)
+    }
     val snackbar = remember { SnackbarHostState() }
     val message = state.message?.let {
         when (it) {
@@ -106,15 +107,11 @@ fun FilesScreen(
             FilesMessage.SyncNotStarted -> stringResource(R.string.message_sync_not_started)
             is FilesMessage.DownloadNeedsSpace -> stringResource(R.string.block_not_enough_space, formatSize(it.bytes))
             FilesMessage.SelectionNotSaved -> stringResource(R.string.message_selection_not_saved)
-            FilesMessage.RemoveFailed -> stringResource(R.string.message_remove_failed)
             is FilesMessage.FolderAcceptFailed -> stringResource(R.string.folder_accept_failed, it.offer.label)
         }
     }
     val scope = rememberCoroutineScope()
-    val notificationMessage = stringResource(R.string.message_notifications_off)
-    LaunchedEffect(notificationDenials, notificationMessage) {
-        notificationDenials.collect { snackbar.showSnackbar(notificationMessage) }
-    }
+    NotificationDenialSnackbar(notificationDenials, snackbar, active)
     val retry = stringResource(R.string.retry)
     LaunchedEffect(state.message) {
         if (message != null) {
@@ -150,67 +147,11 @@ fun FilesScreen(
     Scaffold(
         topBar = {
             Column {
-                AppTopBar(
-                    title = state.title,
-                    onBack = onBack,
-                    subtitle = connectionText(state.connection),
-                    subtitleColor = if (state.connection is Connection.Online) {
-                        LocalStatusColors.current.ok
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    actions = {
-                        IconButton(onClick = onOpenSettings) {
-                            Icon(
-                                painterResource(R.drawable.ic_gear),
-                                contentDescription = stringResource(R.string.settings),
-                                tint = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    },
+                FilesTopBar(state.title, state.connection, onBack, onOpenSettings)
+                FolderBanners(
+                    state.connection, state.offers, state.passwordProblem, viewModel::turnOffOfflineMode,
+                    viewModel::acceptOffer, viewModel::ignoreOffer, onFolderPassword,
                 )
-                if (state.connection == Connection.Disabled) {
-                    OfflineBanner(onTurnOff = viewModel::turnOffOfflineMode)
-                }
-                state.passwordProblem?.let { problem ->
-                    OfferBanner(
-                        text = stringResource(
-                            R.string.password_banner,
-                            problem.deviceName,
-                            stringResource(checkNotNull(passwordProblem(problem.check))),
-                        ),
-                        actions = {
-                            // The problem is the device's, not necessarily this folder's: the screen lets the user pick.
-                            TextButton(onClick = { onFolderPassword("", problem.deviceId, false) }) {
-                                Text(stringResource(R.string.password_banner_action), fontSize = 15.sp)
-                            }
-                        },
-                    )
-                }
-                state.offers.forEach { item ->
-                    val offer = item.offer
-                    OfferBanner(
-                        text = if (offer.receiveEncrypted) {
-                            stringResource(R.string.offer_banner_untrusted_phone, item.deviceName, offer.label)
-                        } else {
-                            stringResource(R.string.offer_banner, item.deviceName, offer.label)
-                        },
-                        actions = {
-                            TextButton(onClick = { viewModel.ignoreOffer(offer) }) { Text(stringResource(R.string.ignore), fontSize = 15.sp) }
-                            if (!offer.receiveEncrypted) {
-                                TextButton(
-                                    onClick = {
-                                        if (item.needsPassword) {
-                                            onFolderPassword(offer.folderId, offer.deviceId, true)
-                                        } else {
-                                            viewModel.acceptOffer(offer)
-                                        }
-                                    },
-                                ) { Text(stringResource(R.string.accept), fontSize = 15.sp) }
-                            }
-                        },
-                    )
-                }
                 Tabs(state, viewModel::selectTab)
                 SortRow(state.sort, viewModel::selectSort)
             }
@@ -280,55 +221,6 @@ fun FilesScreen(
             onGetVlc = { viewModel.vlcPageOpened(FileOpener.getVlc(activity ?: context)) },
             onDismiss = viewModel::dismissNoPlayer,
         )
-    }
-}
-
-@Composable
-private fun connectionText(status: Connection): String = when (status) {
-    Connection.Connecting -> stringResource(R.string.status_connecting)
-    is Connection.Online -> pluralStringResource(R.plurals.status_connected, status.total, status.connected, status.total)
-    Connection.NoDevice -> stringResource(R.string.status_offline)
-    Connection.Disabled -> stringResource(R.string.status_offline_mode)
-    is Connection.Failed -> stringResource(R.string.status_engine_failed)
-}
-
-@Composable
-private fun OfflineBanner(onTurnOff: () -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp, end = 4.dp)) {
-            Text(
-                stringResource(R.string.offline_banner),
-                modifier = Modifier.weight(1f).padding(vertical = 10.dp),
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            TextButton(onClick = onTurnOff) { Text(stringResource(R.string.turn_off), fontSize = 15.sp) }
-        }
-    }
-}
-
-@Composable
-private fun OfferBanner(text: String, actions: @Composable () -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp, end = 4.dp)) {
-            Text(
-                text,
-                modifier = Modifier.weight(1f).padding(vertical = 10.dp),
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            actions()
-        }
     }
 }
 
@@ -484,7 +376,7 @@ private fun secondLine(row: FileRow) = buildAnnotatedString {
 }
 
 @Composable
-private fun SyncBottomBar(
+internal fun SyncBottomBar(
     bar: SyncBar,
     onSync: () -> Unit,
     onPause: () -> Unit,
@@ -617,4 +509,13 @@ private fun blockText(block: SyncBlock, network: SyncNetworkBlock?): String = wh
     SyncBlock.CONNECTING -> stringResource(R.string.status_connecting)
     SyncBlock.NOTHING_TO_DOWNLOAD -> stringResource(R.string.nothing_to_download)
     SyncBlock.NOT_ENOUGH_SPACE -> stringResource(R.string.block_not_enough_space_short)
+}
+
+
+@Composable
+internal fun NotificationDenialSnackbar(denials: Flow<Unit>, snackbar: SnackbarHostState, active: Boolean) {
+    val message = stringResource(R.string.message_notifications_off)
+    LaunchedEffect(denials, message, active) {
+        if (active) denials.collect { snackbar.showSnackbar(message) }
+    }
 }

@@ -80,7 +80,15 @@ class SelectionStoreTest {
         val s = store(file)
         s.set("media", "a.mkv", true)
         s.set("photos", "b.jpg", true)
-        s.removeFolder("media")
+        assertTrue(s.beginFolderRemoval("media"))
+        val recovered = store(file)
+        assertEquals(setOf("media"), recovered.folderRemovals())
+        recovered.set("media", "a.mkv", true)
+        assertFalse(recovered.beginRemoval("media", ""))
+        recovered.followMove("media", "new.mkv")
+        assertTrue(recovered.snapshot("media").rules.isEmpty())
+        recovered.endFolderRemoval("media")
+        assertTrue(store(file).folderRemovals().isEmpty())
         assertEquals(setOf("photos"), store(file).rules.value.keys)
     }
 

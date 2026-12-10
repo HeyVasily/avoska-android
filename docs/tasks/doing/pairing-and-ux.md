@@ -22,11 +22,11 @@ A user pairs the phone with a computer in two taps on the phone and one pass on 
 Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` version for tests and screenshot scenes. Syncthing behaviour that a step relies on gets a host test (`bash dev/test-engine.sh`).
 
 ### Batch 1, first-run pairing
-- [x] **Wait screen.** Title "Confirm on your computer", then numbered steps in Syncthing's own labels, with this phone's name and full device ID as the computer shows them. In the New Device notice, match the name and compare the ID, starting with its first seven characters, then click Add Device; open the Sharing tab and tick the folder; click Save. A line says to keep the screen open and that connecting can take half a minute. The screen stays on while it waits, for up to 10 minutes. The awaited device is remembered, so a start with a device and an empty folder list opens this screen. "No offer yet?" shows only while the offer list is empty. Translator comments point to Syncthing's translations of the labels. Check: tests of the start stack and the view model; the `pairing-waiting` scene.
+- [x] **Wait screen.** Title "Confirm on your computer", then numbered steps in Syncthing's own labels, with this phone's name and full device ID as the computer shows them. In the New Device notice, match the name and compare the ID, starting with its first seven characters, then click Add Device; open the Sharing tab and tick the folder; click Save. A line says to keep the screen open and that connecting can take half a minute. The screen stays on while it waits, for up to 10 minutes. A start with a configured device and an empty folder list opens this screen. "No offer yet?" shows only while the offer list is empty. Translator comments point to Syncthing's translations of the labels. Check: tests of the start stack and the view model; the `pairing-waiting` scene.
 - [x] **Device name.** When Syncthing starts with its own device name empty or equal to the hostname default, the app sets it to Android's device name (`Settings.Global.DEVICE_NAME`), or to the model. Check: a unit test of the choice; a host test that a peer's pending device shows the name.
 - [x] **First Files states.** With nothing selected and nothing on the device, the bar reads "Turn on what you want on this phone, then press Sync". Files distinguishes a first index wait from being offline, having no connected folder peer, an unavailable list, and a removed folder. A successful empty browse shows "This folder is empty" once an index is confirmed, or after about 30 seconds with a connected folder peer. The app remembers the first `RemoteIndexUpdated` per configured folder. Check: view model and decision table tests.
-- [ ] **Folder list.** With several folders the app opens on the list from flow 3, and the back arrow at a folder root leads to it. With one folder the app opens straight into it and the root shows the title alone. A folder accepted from a banner opens. Check: tests of the start stack and the back stack; a `folders` scene.
-- [ ] **Remove.** Device and folder rows in Settings open a sheet with name, ID, state and Remove; a folder's sheet also has Open. Removing a folder asks first and shows the size it frees, ends a transfer in that folder, then removes its library files, staged parts, catalogue entries, selection rules, Syncthing folder and folder directory, through the removal journal, so a start finishes an interrupted removal. Removing the last folder leads to the wait screen. Removing a device keeps its folders. On first run the wait screen's second action reads "Use another ID" and removes the awaited device. Check: JVM tests of the order and of recovery; a host test that Syncthing drops the folder's index and offers the folder again.
+- [x] **Folder list.** With several folders the app opens on the list from flow 3, and the back arrow at a folder root leads to it. With one folder the app opens straight into it and the root shows the title alone. A folder accepted from a banner opens. Check: tests of the start stack and the back stack; a `folders` scene.
+- [x] **Remove.** Device and folder rows in Settings open a sheet with name, ID, state and Remove; a folder's sheet also has Open. Removing a folder asks first and shows the size it frees, ends a transfer in that folder, then removes its library files, staged parts, catalogue entries, selection rules, Syncthing folder and folder directory, through the removal journal, so a start finishes an interrupted removal. Removing the last folder leads to the wait screen. Removing a device keeps its folders. Adding and removing a device are single calls to the running Syncthing, as in Syncthing's own interface: the app keeps no record of them, shows an error when Syncthing does not answer 200 so the user can repeat the action, and after a restart shows the devices Syncthing loaded. On first run the wait screen's second action reads "Use another ID": it is enabled while Syncthing runs, removes the screen's device and returns to the form once Syncthing has saved the removal. Check: JVM tests of the order and of recovery; a host test that Syncthing drops the folder's index and offers the folder again; a host test that a configuration write Syncthing cannot save stays in the running configuration and is gone after a restart.
 - [ ] **Scanner.** Scan asks for the camera permission at that moment and opens a preview; a valid device ID adds the device and opens the wait screen at once. After a refusal, pasting works as before. ZXing core (pure Java, QR reader only) decodes; the preview uses the platform camera API or a library whose native code passes `dev/check-16kb.sh`. The manifest declares the camera permission and the camera as an optional feature. New dependencies are Apache-licensed, are recorded in `gradle/verification-metadata.xml` and appear in About. The scanner replaces the demo fill-in and its message. Check: a JVM test decodes a code made by the app's QR generator; an instrumented test covers the refusal; the F-Droid scanner workflow passes on the branch.
 - [ ] **Add a device screen.** Untrusted device moves under a collapsed Advanced. A line reads "Needs Syncthing on your computer", with a Share action that sends `https://syncthing.net/downloads/` through the share sheet. Check: a Compose test of Advanced; the `add-device` scene.
 - [ ] **Automatic accept**, after Remove is merged. On the first-run wait screen, once the awaited computer's offers have been unchanged for one second: exactly one offer, free of a folder password on both sides and from a trusted device, is accepted through the app's own sequence (`acceptFolder`: receive-only, paused, ignores `*`, then resumed), and Files opens. Syncthing's Auto Accept flag stays off. Cards remain for several offers, for an offer that needs a password, and for a folder the user removed earlier. `dev/e2e-emulator.sh` expects Files straight after the device connects. Check: view model tests of each case; `bash dev/e2e-emulator.sh`.
@@ -60,10 +60,13 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
 - Batch 3: Settings order, status and folder password; sort and tab, time remaining and On device groups; long texts and wording.
 
 ## Design
-- `Pairing` owns one awaited-device record. A suspending Add settles the previous record and
-  checks the new ID and trust against fresh Syncthing configuration through `DeviceConfig`.
-  Offline, own-ID and trust refusals leave the form open with an explanation. The continuation
-  uses the record at startup. Tests interrupt Add before and after the write and verify recovery.
+- Syncthing's running configuration is the only record of devices. A suspending Add checks the
+  new ID and trust against a fresh read through `DeviceConfig`, then makes one write: a PUT
+  for a new device, an empty PATCH for one already there, so `Added` means Syncthing answered
+  200 after saving. Offline, own-ID, trust and save refusals leave the form open with an
+  explanation. Removing a device is one DELETE that runs only in a session. The app keeps no
+  journal of either and replays nothing at startup. Tests cover each refusal, a write that
+  Syncthing applies but cannot save, and a restart after it.
 - `SyncEngine` publishes whether the session has completed its first refresh. Its file-list flow
   publishes one browse result with the entries and local copies. Only a successful remote browse
   can confirm an empty list. A saved index receipt is pruned when its configured folder disappears.
@@ -76,9 +79,9 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
 
 ## Done
 - The wait screen restores the configured computer, shows the phone's name and full device ID
-  as in Syncthing's New Device notice, and stays on for at most 10 minutes. Add preserves a
-  pending write through a restart, keeps the navigation result through rotation, and can retry
-  a failed session start. Start-stack, view-model, engine and Compose tests cover these paths.
+  as in Syncthing's New Device notice, and stays on for at most 10 minutes. Add keeps the
+  navigation result through rotation and can retry a failed session start. Start-stack,
+  view-model, engine and Compose tests cover these paths.
 - Syncthing uses the Android device name, with the model as fallback, before sending Hello.
   A JVM test covers name selection and a host test verifies the peer sees the advertised name.
 - Files opens after the offering computer is configured for the folder. It shows selection
@@ -90,10 +93,23 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
   and Files screens, including a queued Files snackbar. The Files Retry snackbar is dismissible.
 - The first three steps passed the local checks and the Emulator workflow, including both
   end-to-end runs. Light and dark screenshots cover the wait screen and first Files states.
+- The folder list is the start screen with several folders. With one folder the root Files
+  screen has no back arrow. Accepting an offer banner opens the configured folder.
+- Settings sheets open folders or confirm removal. Folder removals clear selection in the
+  journal write and retry the Syncthing DELETE until HTTP 200. Device removal keeps local
+  files and selection. Use another ID is disabled until Syncthing runs, removes the screen's
+  device and returns to the form once Syncthing confirms.
+- A newly configured folder replaces the first-run wait screen. The Add a device form and
+  My device ID stay open, with home inserted beneath them. A device Add or Remove that
+  Syncthing does not answer with 200 shows an error and can be repeated. The app keeps no
+  record of it and after a restart shows the devices Syncthing loaded. JVM, host and emulator
+  tests cover both transitions and a write that Syncthing cannot save.
+- The host test confirms the removed index is gone, the offer returns after reconnect, and
+  accepting it again receives a full index. The local checks passed. Light and dark
+  screenshots cover the folder list, single-folder roots, Settings and the wait screen.
 
 ## Next
-- Finish Batch 1. Implement the folder list and removal together, starting with the start stack
-  and folder-root Back behaviour in flow 3. Then implement the scanner and Add a device updates.
-  Follow with automatic accept after removal is merged, then complete the Batch 1 checks.
+- Implement Scanner and the Add a device updates together. Follow with automatic accept
+  after removal is merged, then complete the Batch 1 checks.
 - Continue with the everyday use and further computers work in Batch 2, using the pull request
   groups above. Finish with the polish and close checks in Batch 3.

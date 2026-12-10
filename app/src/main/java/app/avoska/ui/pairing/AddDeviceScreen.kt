@@ -48,6 +48,7 @@ import app.avoska.engine.AddDeviceResult
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AccentOutlinedButton
 import app.avoska.ui.common.AppTopBar
+import app.avoska.ui.files.OfflineBanner
 import kotlinx.coroutines.launch
 
 /** Flow 1, step 1. On first launch there is no back arrow. */
@@ -59,6 +60,7 @@ fun AddDeviceScreen(
     onAdded: (deviceId: String) -> Boolean,
     onShowDeviceId: () -> Unit,
     active: Boolean = true,
+    onTurnOffOffline: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val clipboard = LocalClipboard.current
@@ -89,6 +91,7 @@ fun AddDeviceScreen(
                 .padding(horizontal = 16.dp),
         ) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                onTurnOffOffline?.let { OfflineBanner(it, R.string.pairing_offline_banner) }
                 Text(
                     stringResource(R.string.add_device_intro),
                     fontSize = 13.sp,
@@ -96,7 +99,7 @@ fun AddDeviceScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
                 )
-                Button(onClick = viewModel::scan, enabled = !state.adding, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+                Button(onClick = { viewModel.scan() }, enabled = !state.adding, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
                     AppIcon(R.drawable.ic_qr, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onPrimary)
                     Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.scan_qr_code), fontSize = 16.sp)
@@ -117,7 +120,7 @@ fun AddDeviceScreen(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = state.input,
-                        onValueChange = viewModel::onInput,
+                        onValueChange = { viewModel.onInput(it) },
                         placeholder = { Text(stringResource(R.string.device_id_placeholder)) },
                         isError = state.invalid || state.refusal == AddDeviceResult.OwnId,
                         enabled = !state.adding,
@@ -145,7 +148,7 @@ fun AddDeviceScreen(
                     AddDeviceResult.OwnId -> R.string.pairing_own_id
                     is AddDeviceResult.TrustConflict ->
                         if (refusal.existingUntrusted) R.string.pairing_already_untrusted else R.string.pairing_already_trusted
-                    AddDeviceResult.Offline -> R.string.pairing_offline
+                    AddDeviceResult.Offline -> R.string.pairing_offline.takeIf { onTurnOffOffline == null && !firstLaunch }
                     AddDeviceResult.EngineUnavailable -> R.string.pairing_engine_unavailable
                     AddDeviceResult.Failed -> R.string.pairing_save_failed
                     else -> null
@@ -161,7 +164,7 @@ fun AddDeviceScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 12.dp)
-                        .toggleable(value = state.untrusted, enabled = !state.adding, role = Role.Switch, onValueChange = viewModel::setUntrusted),
+                        .toggleable(value = state.untrusted, enabled = !state.adding, role = Role.Switch, onValueChange = { viewModel.setUntrusted(it) }),
                 ) {
                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
                         Text(stringResource(R.string.untrusted_device), fontSize = 16.sp, lineHeight = 22.sp)
@@ -192,7 +195,7 @@ fun AddDeviceScreen(
                 }
             }
             TextButton(
-                onClick = onShowDeviceId,
+                onClick = { onShowDeviceId() },
                 enabled = !state.adding,
                 modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 16.dp),
             ) { Text(stringResource(R.string.show_my_device_id), fontSize = 16.sp) }

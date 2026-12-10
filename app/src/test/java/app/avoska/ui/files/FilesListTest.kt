@@ -19,6 +19,15 @@ class FilesListTest {
     private val row = FileRow(Entry(FileRef("media", "video.mkv"), FileKind.VIDEO, 1, 0, false, EntryState.NotSelected, 0), null)
 
     @Test
+    fun anIndexedFolderWithNoSharingDevicePointsToPairingWhenEmpty() {
+        fun list(rows: List<FileRow>, source: ListSource = ListSource.LIVE, listing: Listing? = Listing.INDEXED) =
+            filesList(FilesTab.ALL, source, true, listing, rows, null, false, withoutSharingDevice = true)
+        assertEquals(FilesList.NoPeer(null), list(emptyList()))
+        assertEquals(FilesList.Rows(listOf(row), selectHint = false), list(listOf(row)))
+        assertEquals(FilesList.Offline, list(emptyList(), ListSource.OFFLINE, listing = null))
+    }
+
+    @Test
     fun tableUsesTheFirstMatchingRow() {
         assertEquals(FilesList.Removed, list(ListSource.LIVE, configured = false, rows = listOf(row)))
         assertEquals(FilesList.Rows(listOf(row), true), list(ListSource.OFFLINE, rows = listOf(row), nothingChosen = true))

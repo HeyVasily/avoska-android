@@ -27,10 +27,12 @@ internal fun filesList(
     connectedFor: Duration?,
     nothingChosen: Boolean,
     device: String? = null,
+    withoutSharingDevice: Boolean = false,
 ): FilesList = when {
     listSource == ListSource.LIVE && !configured -> FilesList.Removed
     !rows.isNullOrEmpty() -> FilesList.Rows(rows, selectHint = nothingChosen)
     tab == FilesTab.ON_DEVICE && rows != null -> FilesList.NothingKept
+    tab == FilesTab.ALL && listSource == ListSource.LIVE && withoutSharingDevice -> FilesList.NoPeer(null)
     listing == Listing.INDEXED -> FilesList.Empty
     listSource == ListSource.OFFLINE -> FilesList.Offline
     listSource == ListSource.FAILED -> FilesList.Unavailable

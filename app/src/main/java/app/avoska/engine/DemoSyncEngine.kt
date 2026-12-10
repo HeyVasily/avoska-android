@@ -34,7 +34,6 @@ data class DemoFile(
 data class DemoRun(val kind: SyncKind, val queue: List<FileRef>, val paused: Boolean, val id: Long)
 
 data class DemoState(
-    val awaitedDeviceId: String? = null,
     val thisDeviceId: String,
     val files: Map<FileRef, DemoFile>,
     val devices: List<Device>,
@@ -219,7 +218,6 @@ class DemoSyncEngine(
             checkNewDevice(deviceId, untrusted, current.thisDeviceId, existing?.untrusted)?.let { return@synchronized it }
             mutate { s ->
                 s.copy(
-                    awaitedDeviceId = deviceId,
                     devices = if (existing != null) s.devices
                         else s.devices + Device(deviceId, null, connected = false, untrusted = untrusted),
                 )
@@ -291,13 +289,45 @@ class DemoSyncEngine(
         s.copy(indexedFolders = s.indexedFolders + folderId, files = s.files + files.associateBy { it.ref })
     }
 
-    /** Simulation: the configured folder disappears while its Files screen is open. */
-    fun dropFolder(folderId: String) = mutate { s ->
-        s.copy(
-            folders = s.folders.filterNot { it.id == folderId },
-            indexedFolders = s.indexedFolders - folderId,
-            files = s.files.filterKeys { it.folderId != folderId },
-        )
+    override fun folderRemovalBytes(folderId: String): Flow<Long?> = state.map { snapshot ->
+        val active = snapshot.active?.takeUnless { it.paused }?.let(snapshot::currentOf)
+        if (active?.ref?.folderId == folderId || snapshot.folders.none { it.id == folderId }) {
+            null
+        } else {
+            val published = snapshot.files.values.filter { it.ref.folderId == folderId && it.local != LocalCopy.NONE }
+            published.sumOf { it.sizeBytes } + snapshot.partial.filterKeys { it.folderId == folderId }.values.sum()
+        }
+    }.distinctUntilChanged()
+
+    override fun removeFolder(folderId: String): Boolean {
+        mutate { s ->
+            val freed = s.files.values.filter { it.ref.folderId == folderId && it.local != LocalCopy.NONE }.sumOf { it.sizeBytes }
+            s.copy(
+                folders = s.folders.filterNot { it.id == folderId },
+                indexedFolders = s.indexedFolders - folderId,
+                folderConnections = s.folderConnections - folderId,
+                files = s.files.filterKeys { it.folderId != folderId },
+                partial = s.partial.filterKeys { it.folderId != folderId },
+                offers = s.offers.filterNot { it.folderId == folderId },
+                freeBytes = s.freeBytes + freed + s.partial.filterKeys { it.folderId == folderId }.values.sum(),
+            ).finishRunsWithoutWork()
+        }
+        return true
+    }
+
+    override suspend fun removeDevice(deviceId: String): Boolean = synchronized(lock) {
+        if (state.value.offline) return@synchronized false
+        mutate { s ->
+            s.copy(
+                devices = s.devices.filterNot { it.id == deviceId },
+                offers = s.offers.filterNot { it.deviceId == deviceId },
+                folders = s.folders.map { folder ->
+                    val ids = folder.deviceIds - deviceId
+                    folder.copy(deviceIds = ids, deviceCount = ids.size, passwordDeviceIds = folder.passwordDeviceIds - deviceId)
+                },
+            )
+        }
+        true
     }
 
     /** Simulation: the running download receives [bytes]. */
@@ -394,7 +424,6 @@ private fun DemoState.toStatus(): EngineStatus {
     return EngineStatus(
         thisDeviceId = thisDeviceId,
         thisDeviceName = "Pixel 8",
-        awaitedDeviceId = awaitedDeviceId,
         listSource = when {
             offline -> ListSource.OFFLINE
             connecting -> ListSource.STARTING

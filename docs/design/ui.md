@@ -19,11 +19,17 @@ Standalone HTML files in [mockups/](mockups/), each showing three screens in the
 - Light and dark themes, both required on every screen. The app follows the system theme.
 - One accent colour (blue in the mockups). File state is shown by text under the file name, with colour as a second cue.
 
+## Folder list
+
+With several shared folders, Avoska opens a list with a folder icon, name and device count on
+each row. Its top bar shows the app name, connection state and Settings. The list shares
+the offline and offer banners and the global Sync bar with Files.
+
 ## Files screen
 
 From top to bottom:
 
-1. Top bar: back, folder name, connection status under the name, settings (gear icon).
+1. Top bar: folder name, connection status and Settings. The back arrow appears in a subfolder or when the folder list is beneath Files.
 2. Tabs: "All files" and "On device" with the size kept on the device.
 3. Sort row: Name, Size, Date as chips.
 4. File rows: type icon, name, size and state, a "keep on device" switch, a menu button.
@@ -40,7 +46,13 @@ Tapping a row opens the file, or downloads and then opens it if it is not on the
 
 ## Other screens
 
-Settings, adding a device, the folder offer and the notification are as drawn in the mockups. Devices and folders are managed in Settings.
+Tapping a device or folder in Settings opens a bottom sheet with the item name, icon, ID and
+state. The device ID is selectable. Folder sheets show how much data is on the phone and
+have an Open action. Remove opens a confirmation dialog. For a folder with local data the
+dialog shows the amount to delete. A device confirmation says its folders stay on the phone.
+
+The pairing wait screen shows the source on each offer card and a Use another ID action.
+The wait screen and Add a device offer Turn off when Offline mode is on.
 
 Screens without a mockup follow the Sync network screen:
 

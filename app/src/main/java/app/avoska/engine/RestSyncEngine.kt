@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -70,7 +71,6 @@ internal class RestSyncEngine(
         val failure: String? = null,
         val deviceId: String,
         val config: ConfigSnapshot? = null,
-        val awaited: Awaited? = null,
         val listed: Boolean? = null,
         val failedAccepts: Set<String> = emptySet(),
         val indexedFolders: Set<String> = emptySet(),
@@ -78,6 +78,9 @@ internal class RestSyncEngine(
         val connected: Set<String> = emptySet(),
         val offers: List<FolderOffer> = emptyList(),
         /** Folder password results of this session. */
+        val removing: Set<String> = emptySet(),
+        /** Ignore index events through this ID for folders deleted in this session. */
+        val removedThisSession: Map<String, Long> = emptyMap(),
         val encryption: EncryptionWatch = EncryptionWatch(),
     )
 
@@ -88,27 +91,27 @@ internal class RestSyncEngine(
         val held: Map<String, FileIdentity>,
         val manual: List<RemoteEntry>,
         val auto: List<RemoteEntry>,
-        val staged: Long,
+        val staged: Long?,
         /** Null for data read from the catalogue alone. */
         val listing: Listing? = null,
     )
 
     private val cached = cache.load()
     private var lastCached = cached
-    private val pairing = Pairing(File(home.parentFile, "awaited-device.json"))
     private val visible = MutableStateFlow(false)
     private val offline = MutableStateFlow(false)
     private val restart = MutableStateFlow(0)
     private val cataloguePublished = MutableStateFlow(false)
     private val live = MutableStateFlow(Live(
         deviceId = cached?.thisDeviceId.orEmpty(),
-        awaited = pairing.record,
+        removing = selection.folderRemovals(),
         indexedFolders = cached?.indexedFolders.orEmpty(),
     ))
     private val folders = MutableStateFlow<Map<String, FolderData>>(emptyMap())
     private val holds = MutableStateFlow(0)
     private val ready = MutableStateFlow(false)
     private val catalogueLock = Mutex()
+    private val localRemovalRevision = MutableStateFlow(0L)
     private val removals = Removals(selection, catalogue, process) { message, error -> Log.w(TAG, message, error) }
     private val removalFailed = MutableStateFlow(false)
 
@@ -129,6 +132,19 @@ internal class RestSyncEngine(
 
     /** Holds and the applied options change together, so a new hold never meets a pending restart. */
     private val holdLock = Any()
+    private var reconnectPending = false
+
+    private fun reconnectAfterRemoval() = synchronized(holdLock) {
+        reconnectPending = true
+        reconnectIfIdle()
+    }
+
+    private fun reconnectIfIdle() {
+        if (reconnectPending && holds.value == 0) {
+            reconnectPending = false
+            restart.update { it + 1 }
+        }
+    }
 
     private fun applyNetwork() = synchronized(holdLock) {
         appliedNetwork.value = appliedOptions(network.value, holds.value, appliedNetwork.value)
@@ -168,11 +184,14 @@ internal class RestSyncEngine(
     init {
         scope.launch(Dispatchers.IO) {
             catalogueLock.withLock {
+                for (id in selection.folderRemovals()) {
+                    removalDone(id, "", removals.removeFolderData(id))
+                }
                 runCatching { catalogue.recoverMoves(selection) }
                     .onFailure { Log.w(TAG, "replay catalogue journal", it) }
                 // Deselects that a stop interrupted finish before anything lists the library.
                 val known = cached?.folders.orEmpty().map { it.id } + selection.rules.value.keys
-                runCatching { removals.recover(known.distinct()) }
+                runCatching { removals.recover(known.distinct() - selection.folderRemovals()) }
                     .onSuccess { swept ->
                         synchronized(failedRemovals) {
                             selection.removals().forEach { (folderId, roots) -> roots.forEach { failedRemovals += folderId to it } }
@@ -181,7 +200,7 @@ internal class RestSyncEngine(
                     }
                     .onFailure { Log.w(TAG, "finish interrupted removals", it) }
             }
-            folders.value = cached?.folders.orEmpty().associate { folder -> folder.id to catalogueData(folder.id) }
+            folders.value = buildFolders(live.value).associate { folder -> folder.id to catalogueData(folder.id) }
             cataloguePublished.value = true
             // A change of network servers or an explicit retry starts a new session.
             combine(visible, offline, holds, appliedNetwork) { v, o, h, a -> trace.decideSession(v, o, h, a) }
@@ -230,11 +249,22 @@ internal class RestSyncEngine(
         val held = catalogue.entries(folderId)
         return FolderData(
             held.values.map { RemoteEntry(it.name, false, it.size, it.modifiedMillis) },
-            held.mapValues { LocalCopy.CURRENT }, held, emptyList(), emptyList(), 0L,
+            held.mapValues { LocalCopy.CURRENT }, held, emptyList(), emptyList(), readStagedBytes(folderId),
         )
     }
 
+    private fun readStagedBytes(folderId: String): Long? = try {
+        process.stagedBytes(catalogue.targetDirectory(folderId))
+    } catch (e: Exception) {
+        Log.w(TAG, "read staged bytes for $folderId", e)
+        null
+    }
+
+    private fun visibleFolder(id: String): Boolean =
+        id !in selection.folderRemovals() && buildFolders(live.value).any { it.id == id }
+
     override fun setKeep(ref: FileRef, keep: Boolean): Boolean {
+        if (!visibleFolder(ref.folderId)) return false
         if (keep) {
             selection.set(ref.folderId, ref.path, true)
             transfers.wake()
@@ -256,7 +286,10 @@ internal class RestSyncEngine(
         transfers.wake()
         transfers.selectionChanged()
         scope.launch(Dispatchers.IO) {
-            val complete = catalogueLock.withLock { removals.finish(ref.folderId, ref.path) }
+            val complete = catalogueLock.withLock {
+                if (ref.folderId in selection.folderRemovals()) return@launch
+                removals.finish(ref.folderId, ref.path).also { localRemovalRevision.update { it + 1 } }
+            }
             // A root that failed earlier keeps the warning until its own removal succeeds.
             removalDone(ref.folderId, ref.path, complete)
             val requests = refreshRequests
@@ -278,7 +311,8 @@ internal class RestSyncEngine(
 
     override fun validateNetwork(networkJson: String): String? = process.validateNetwork(networkJson)
 
-    override fun downloadNow(ref: FileRef): Long? = transfers.submit(TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ref)))
+    override fun downloadNow(ref: FileRef): Long? =
+        if (visibleFolder(ref.folderId)) transfers.submit(TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ref))) else null
     override fun transferPresent(id: Long): Flow<Boolean> = transfers.state.map { it.has(id) }.distinctUntilChanged()
     override fun downloadSpaceMissing(ref: FileRef): Long {
         val snapshot = folders.value
@@ -286,6 +320,7 @@ internal class RestSyncEngine(
         return (neededBytes(files, snapshot) - freeSpace()).coerceAtLeast(0)
     }
     override fun openTarget(ref: FileRef): OpenTarget? {
+        if (!visibleFolder(ref.folderId)) return null
         val (file, subtitles) = catalogue.copyWithSiblings(ref) { path ->
             path.parentPath() == ref.parent && MimeTypes.isSubtitleFor(ref.name, path.substringAfterLast('/'))
         } ?: return null
@@ -296,6 +331,154 @@ internal class RestSyncEngine(
     override fun pauseSync() { transfers.pause() }
     override fun resumeSync(): Boolean = transfers.resume()
     override fun stopSync() { transfers.stop() }
+
+    override fun folderRemovalBytes(folderId: String): Flow<Long?> = flow {
+        cataloguePublished.first { it }
+        emitAll(
+            combine(
+                status.map { Triple(it.folders.firstOrNull { f -> f.id == folderId }, it.listSource, it.connection) }
+                    .distinctUntilChanged(),
+                folders.map { data -> data[folderId]?.let { it.held to it.staged } }.distinctUntilChanged(),
+                transfers.state.map { state -> state.active.any { it.folderId == folderId } }.distinctUntilChanged(),
+                localRemovalRevision,
+            ) { _, _, _, _ -> measureFolderRemovalBytes(folderId) },
+        )
+    }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    private data class StagingSnapshot(val bytes: Long, val parts: List<StagedFile>)
+
+    private suspend fun measureFolderRemovalBytes(folderId: String): Long? {
+        fun transferring() = transfers.state.value.active.any { it.folderId == folderId }
+        if (transferring()) return null
+        return catalogueLock.withLock {
+            if (transferring()) return@withLock null
+            val target = catalogue.targetDirectory(folderId)
+            fun staged() = StagingSnapshot(process.stagedBytes(target), process.stagedFiles(target))
+            try {
+                val before = staged()
+                if (before.parts.any { it.busy }) return@withLock null
+                val published = catalogue.libraryBytes(folderId)
+                // The native downloader can move a part to the library outside catalogueLock.
+                if (before != staged() || transferring()) null else published + before.bytes
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "measure folder removal for $folderId", e)
+                null
+            }
+        }
+    }
+
+    override fun removeFolder(folderId: String): Boolean {
+        if (!visibleFolder(folderId) || !selection.beginFolderRemoval(folderId)) return false
+        live.update { it.copy(removing = it.removing + folderId) }
+        folders.update { it - folderId }
+        transfers.wake()
+        transfers.selectionChanged()
+        scope.launch(Dispatchers.IO) {
+            val reconnect = configLock.withLock {
+                removeJournalledFolder(folderId, api.value.takeUnless { offline.value })
+            }
+            if (reconnect) reconnectAfterRemoval()
+        }
+        return true
+    }
+
+    /** Called under configLock. A false result leaves the durable intent for the next session. */
+    private suspend fun removeJournalledFolder(id: String, rest: RestApi?): Boolean {
+        if (id !in selection.folderRemovals()) return false
+        try {
+            check(withTimeoutOrNull(30_000) {
+                transfers.state.first { state -> state.active.none { it.folderId == id } }
+            } != null) { "Folder download did not stop" }
+            catalogueLock.withLock {
+                check(removals.removeFolderData(id)) { "Could not delete local folder data" }
+                folders.update { it - id }
+            }
+            if (rest == null) {
+                removalDone(id, "", true)
+                return false
+            }
+            finishFolderRemoval(rest, File(dataRoot, folderDirName(id)), selection, id) {
+                val config = live.value.config ?: readConfig(rest)
+                live.update {
+                    it.copy(
+                        config = config.copy(folders = config.folders.filterNot { f -> f.id == id }),
+                        indexedFolders = it.indexedFolders - id,
+                        removedThisSession = it.removedThisSession + (id to Long.MAX_VALUE),
+                        folderConnections = it.folderConnections - id,
+                        failedAccepts = it.failedAccepts - id,
+                    )
+                }
+                saveCache()
+            }
+            live.update { it.copy(removing = it.removing - id) }
+            removalDone(id, "", true)
+            return true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "remove folder ${id}", e)
+            removalDone(id, "", false)
+            return false
+        }
+    }
+
+    private suspend fun recoverFolderRemovals(rest: RestApi): Boolean =
+        selection.folderRemovals().fold(false) { changed, id -> removeJournalledFolder(id, rest) || changed }
+
+    override suspend fun removeDevice(deviceId: String): Boolean {
+        val rest = api.value?.takeUnless { offline.value } ?: return false
+        return withContext(Dispatchers.IO) {
+            configLock.withLock {
+                if (offline.value || rest !== api.value) return@withLock false
+                val removed = try {
+                    rest.delete("rest", "config", "devices", deviceId)
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "remove device", e)
+                    false
+                }
+
+                val config = readAfterDeviceChange(rest) ?: if (removed) {
+                    live.value.config?.let { previous ->
+                        previous.copy(
+                            devices = previous.devices.filterNot { it.id == deviceId },
+                            folders = previous.folders.map {
+                                it.copy(deviceIds = it.deviceIds - deviceId, passwordDevices = it.passwordDevices - deviceId)
+                            },
+                        )
+                    }
+                } else null
+                live.update {
+                    it.copy(
+                        config = config ?: it.config,
+                        offers = if (removed || config?.devices?.none { device -> device.id == deviceId } == true) {
+                            it.offers.filterNot { offer -> offer.deviceId == deviceId }
+                        } else it.offers,
+                    )
+                }
+                if (removed) saveCache()
+                refreshRequests?.trySend(null)
+                removed
+            }
+        }
+    }
+
+    private fun readAfterDeviceChange(rest: RestApi): ConfigSnapshot? = try {
+        readConfig(rest)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "refresh after device change", e)
+        null
+    }
+
+    private suspend fun awaitConfigSession() = combine(api, offline, live) { rest, disabled, state ->
+        Triple(rest.takeIf { state.listed != null }, disabled, state.failure != null)
+    }.first { (rest, disabled, failed) -> rest != null || disabled || failed }
 
     override suspend fun addDevice(deviceId: String, untrusted: Boolean): AddDeviceResult = withContext(Dispatchers.IO) {
         addWhenReady(deviceId, untrusted)
@@ -310,47 +493,45 @@ internal class RestSyncEngine(
 
     private suspend fun addWhenReady(deviceId: String, untrusted: Boolean): AddDeviceResult {
         while (true) {
-            val (rest, disabled, failed) = combine(api, offline, live) { rest, disabled, state ->
-                Triple(rest.takeIf { state.listed != null }, disabled, state.failure != null)
-            }.first { (rest, disabled, failed) -> rest != null || disabled || failed }
+            val (rest, disabled, failed) = awaitConfigSession()
             if (disabled) return AddDeviceResult.Offline
             if (failed) return AddDeviceResult.EngineUnavailable
             val result = configLock.withLock {
                 if (offline.value) return@withLock AddDeviceResult.Offline
                 if (rest !== api.value) return@withLock null
-                val devices = deviceConfig(checkNotNull(rest))
-                try {
-                    val result = pairing.add(deviceId, untrusted, live.value.deviceId, devices)
-                    // The durable intent remains authoritative if the session closes before the read.
-                    val config = if (result == AddDeviceResult.Added) {
-                        try { devices.read() } catch (_: IOException) { null }
-                    } else null
-                    live.update { it.copy(config = config ?: it.config, awaited = pairing.record) }
-                    result
+                checkNotNull(rest)
+                val result = try {
+                    addDevice(deviceConfig(rest), deviceId, untrusted, live.value.deviceId)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    if (e is CancellationException) throw e
                     Log.w(TAG, "add device", e)
                     AddDeviceResult.Failed
-                } finally {
+                }
+                if (result == AddDeviceResult.Added || result == AddDeviceResult.Failed) {
+                    readAfterDeviceChange(rest)?.let { config -> live.update { it.copy(config = config) } }
+                    if (result == AddDeviceResult.Added) saveCache()
                     refreshRequests?.trySend(null)
                 }
+                result
             }
             if (result != null) return result
         }
     }
 
+    private fun readConfig(rest: RestApi): ConfigSnapshot {
+        val config = parseConfig(rest.get("rest", "config"))
+        val removing = selection.folderRemovals()
+        return config.copy(folders = config.folders.filterNot { it.id in removing })
+    }
+
     private fun deviceConfig(rest: RestApi): DeviceConfig = object : DeviceConfig {
-        override fun read() = parseConfig(rest.get("rest", "config"))
+        override fun read() = readConfig(rest)
 
         override fun add(id: String, untrusted: Boolean) {
             val defaults = newDeviceConfig(rest.get("rest", "config", "defaults", "device"), id)
-            val device = if (untrusted) JsonObject(defaults + untrustedDevicePatch()) else defaults
-            try {
-                rest.put("rest", "config", "devices", id, body = device)
-            } catch (e: RestHttpError) {
-                if (e.status in 400..499) throw DeviceAddRejected(e.message.orEmpty())
-                throw e
-            }
+            val device = JsonObject(defaults + ("untrusted" to JsonPrimitive(untrusted)))
+            rest.put("rest", "config", "devices", id, body = device)
         }
 
         // Syncthing saves the current config even for this empty patch.
@@ -363,12 +544,21 @@ internal class RestSyncEngine(
      * folder already exists (offered by another device too), the offering device is added to it.
      */
     override suspend fun acceptFolder(offer: FolderOffer, password: String?): Boolean = withContext(Dispatchers.IO) {
-        configLock.withLock {
+        var reconnect = false
+        val result = configLock.withLock {
             val current = api.value ?: return@withLock false
             if (offline.value) return@withLock false
             try {
+                reconnect = recoverFolderRemovals(current)
+                if (offer.folderId in selection.folderRemovals()) return@withLock false
+                if (live.value.removedThisSession[offer.folderId] == Long.MAX_VALUE) {
+                    // The watcher may still be delivering an old batch. Take the boundary from
+                    // Syncthing's buffer before creating the new folder.
+                    val boundary = current.latestEventId()
+                    live.update { it.copy(removedThisSession = it.removedThisSession + (offer.folderId to boundary)) }
+                }
                 acceptFolder(current, offer, password)
-                val config = parseConfig(current.get("rest", "config"))
+                val config = readConfig(current)
                 val accepted = config.folders.any { it.id == offer.folderId && offer.deviceId in it.deviceIds && !it.paused }
                 if (accepted) {
                     live.update { it.copy(config = config) }
@@ -384,13 +574,15 @@ internal class RestSyncEngine(
                 refreshRequests?.trySend(null)
             }
         }
+        if (reconnect) reconnectAfterRemoval()
+        result
     }
 
     private fun acceptFolder(api: RestApi, offer: FolderOffer, password: String?) {
-        var before = parseConfig(api.get("rest", "config"))
+        var before = readConfig(api)
         before.folders.firstOrNull { it.id == offer.folderId && needsAcceptRecovery(it) }?.let {
             finishFolderAccept(api, before, it)
-            before = parseConfig(api.get("rest", "config"))
+            before = readConfig(api)
         }
         val existing = before.folders.firstOrNull { it.id == offer.folderId }
         if (existing == null) {
@@ -411,7 +603,7 @@ internal class RestSyncEngine(
             // A previous attempt can have changed the running config before its save failed.
             api.patch("rest", "config", "folders", offer.folderId, body = JsonObject(emptyMap()))
         }
-        val config = parseConfig(api.get("rest", "config"))
+        val config = readConfig(api)
         val folder = config.folders.firstOrNull { it.id == offer.folderId && offer.deviceId in it.deviceIds }
             ?: throw IOException("the accepted folder is missing from the config")
         if (folder.paused && isManagedFolder(folder)) {
@@ -490,7 +682,7 @@ internal class RestSyncEngine(
         val t0 = System.nanoTime()
         ready.value = false
         sessionNetwork.value = networkJson
-        live.update { it.copy(failure = null, listed = null, encryption = EncryptionWatch()) }
+        live.update { it.copy(failure = null, listed = null, encryption = EncryptionWatch(), removedThisSession = emptyMap()) }
         val session = try {
             process.start(home, networkJson, deviceName)
         } catch (e: Exception) {
@@ -537,13 +729,13 @@ internal class RestSyncEngine(
             withContext(NonCancellable + Dispatchers.IO) {
                 if (offline.value) holds.first { it == 0 }
                 refreshRequests = null
-                api.value = null
+                configLock.withLock { api.value = null }
                 val t1 = System.nanoTime()
                 try {
                     if (process.isRunning()) catalogueLock.withLock {
-                        val known = live.value.config?.folders.orEmpty()
+                        val known = live.value.config?.folders.orEmpty().filterNot { it.id in selection.folderRemovals() }
                         val updates = known.mapNotNull { folder -> readFolder(folder, cleanup = true)?.let { folder.id to it } }
-                        folders.update { it + updates }
+                        folders.update { (it + updates) - selection.folderRemovals() }
                         for (folder in known) {
                             removals.sweep(folder.id) { names ->
                                 process.globalFiles(folder.id, names).filter { it.state == IndexState.DELETED }.map { it.name }.toSet()
@@ -572,7 +764,9 @@ internal class RestSyncEngine(
                     live.update { current ->
                         current.copy(
                             encryption = current.encryption.reduce(batch.encryption),
-                            indexedFolders = current.indexedFolders + batch.remoteIndexes,
+                            indexedFolders = current.indexedFolders + batch.remoteIndexes.filter { (folder, eventId) ->
+                                folder !in current.removing && eventId > (current.removedThisSession[folder] ?: 0L)
+                            }.keys,
                             folderConnections = folderTimesAfterEvents(
                                 current.config?.folders.orEmpty().associate { it.id to it.deviceIds },
                                 current.encryption.connected,
@@ -602,9 +796,11 @@ internal class RestSyncEngine(
 
     /** Reads devices, connections and offers, then the file lists of [changed] folders (null: all). */
     private suspend fun refresh(rest: RestApi, changed: Set<String>?): Boolean = withContext(Dispatchers.IO) {
+        var reconnect = false
         try {
             val complete = configLock.withLock {
-                val config = pairing.settle(live.value.deviceId, deviceConfig(rest))
+                if (live.value.listed == null) reconnect = recoverFolderRemovals(rest)
+                val config = readConfig(rest)
                 val connected = parseConnectedDevices(rest.get("rest", "system", "connections"))
                 val offers = parsePendingFolders(rest.get("rest", "cluster", "pending", "folders"))
                 val now = TimeSource.Monotonic.markNow()
@@ -615,8 +811,7 @@ internal class RestSyncEngine(
                         connected = connected,
                         offers = offers,
                         folderConnections = connectedFolderTimes(folderPeers, current.encryption.connected, current.folderConnections, now),
-                        indexedFolders = current.indexedFolders intersect folderPeers.keys,
-                        awaited = pairing.record,
+                        indexedFolders = current.indexedFolders intersect (folderPeers.keys + current.removing),
                     )
                 }
                 saveCache()
@@ -626,9 +821,12 @@ internal class RestSyncEngine(
                 val firstPass = live.value.listed != true
                 val complete = catalogueLock.withLock {
                     val current = folders.value
-                    val requested = known.values.filter { firstPass || changed == null || it.id in changed || current[it.id]?.listing == null }
+                    val removing = selection.folderRemovals()
+                    val requested = known.values.filter {
+                        it.id !in removing && (firstPass || changed == null || it.id in changed || current[it.id]?.listing == null)
+                    }
                     val updates = requested.mapNotNull { f -> readFolder(f)?.let { f.id to it } }.toMap()
-                    folders.update { data -> data.filterKeys { it in known } + updates }
+                    folders.update { data -> (data.filterKeys { it in known } + updates) - selection.folderRemovals() }
                     requested.size == updates.size
                 }
                 if (firstPass) live.update { it.copy(listed = complete) }
@@ -644,12 +842,14 @@ internal class RestSyncEngine(
             live.update { current -> if (current.listed == null) current.copy(listed = false) else current }
             Log.w(TAG, "refresh: $e")
             false
+        } finally {
+            if (reconnect) reconnectAfterRemoval()
         }
     }
 
     /** Finishes interrupted accepts and reports which folders need another recovery attempt. */
     private fun resumeInterruptedAccepts(rest: RestApi, config: ConfigSnapshot): Set<String> = buildSet {
-        config.folders.filter(::needsAcceptRecovery).forEach { f ->
+        config.folders.filter { it.id !in selection.folderRemovals() && needsAcceptRecovery(it) }.forEach { f ->
             Log.i(TAG, "folder ${f.id}: finishing an interrupted accept")
             try {
                 finishFolderAccept(rest, config, f)
@@ -690,7 +890,7 @@ internal class RestSyncEngine(
             visibleTree.add(RemoteEntry(entry.name, false, entry.size, entry.modifiedMillis))
         }
         FolderData(visibleTree, result.local.filterKeys { it in current }, current, result.manual, result.auto,
-            process.stagedBytes(catalogue.targetDirectory(id)), listing = listingForBrowse(indexReceived, tree))
+            readStagedBytes(id), listing = listingForBrowse(indexReceived, tree))
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -729,6 +929,7 @@ internal class RestSyncEngine(
 
     internal suspend fun startDownload(folderId: String, names: List<String>): String = withContext(Dispatchers.IO) {
         catalogueLock.withLock {
+            check(folderId !in selection.folderRemovals()) { "Folder is being removed" }
             trace.requested(names)
             process.startDownload(folderId, names, catalogue.targetDirectory(folderId))
         }
@@ -766,6 +967,7 @@ internal class RestSyncEngine(
             synchronized(holdLock) {
                 holds.update { it - 1 }
                 applyNetwork()
+                reconnectIfIdle()
             }
             combine(live, visible, offline) { session, foreground, disabled ->
                 !session.running || (foreground && !disabled)
@@ -773,6 +975,9 @@ internal class RestSyncEngine(
         }
 
         override suspend fun plan(request: TransferRequest): TransferPlan = withContext(Dispatchers.IO) {
+            if (request.kind == SyncKind.SINGLE_DOWNLOAD && request.refs.none { visibleFolder(it.folderId) }) {
+                return@withContext TransferPlan(emptyList(), complete = true)
+            }
             val rest = checkNotNull(api.value) { "Syncthing stopped" }
             val complete = refresh(rest, null)
             TransferPlan(plannedFiles(request, folders.value), complete)
@@ -826,7 +1031,7 @@ internal class RestSyncEngine(
         }
     }
 
-    private fun saveCache() {
+    private fun saveCache(): Boolean {
         val l = live.value
         val next = CachedStatus(
             l.deviceId,
@@ -835,12 +1040,14 @@ internal class RestSyncEngine(
             ownName(l),
             l.indexedFolders,
         )
-        if (next == lastCached) return
-        try {
+        if (next == lastCached) return true
+        return try {
             cache.save(next)
             lastCached = next
+            true
         } catch (e: IOException) {
             Log.w(TAG, "status cache", e)
+            false
         }
     }
 
@@ -860,20 +1067,21 @@ internal class RestSyncEngine(
         }
     } ?: cached?.devices.orEmpty()
 
-    private fun buildFolders(l: Live): List<SharedFolder> = l.config?.folders
+    private fun buildFolders(l: Live): List<SharedFolder> = (l.config?.folders
         ?.map { f ->
             f.deviceIds.filter { it != l.deviceId }.let { ids -> SharedFolder(f.id, f.label, ids.size, ids, f.passwordDevices) }
         }
-        ?: cached?.folders.orEmpty()
+        ?: cached?.folders.orEmpty()).filterNot { it.id in l.removing }
 
     private fun buildStatus(
         l: Live,
-        data: Map<String, FolderData>,
+        allData: Map<String, FolderData>,
         rules: Map<String, Map<String, Boolean>>,
         state: TransferState,
         availability: Availability,
     ): EngineStatus {
         val (offline, block, removalFailed, networkPending) = availability
+        val data = allData - l.removing
         val devices = buildDevices(l)
         val connected = devices.count { it.connected }
         val views = data.map { (id, d) -> folderView(id, d, rules[id].orEmpty(), state) }
@@ -881,7 +1089,6 @@ internal class RestSyncEngine(
         return EngineStatus(
             thisDeviceId = l.deviceId,
             thisDeviceName = ownName(l),
-            awaitedDeviceId = l.awaited?.peerId(l.deviceId),
             listSource = when {
                 offline -> ListSource.OFFLINE
                 l.failure != null || l.listed == false -> ListSource.FAILED
@@ -900,7 +1107,7 @@ internal class RestSyncEngine(
             },
             devices = devices,
             folders = buildFolders(l),
-            pendingOffers = if (l.running) l.offers else emptyList(),
+            pendingOffers = if (l.running) l.offers.filterNot { it.folderId in l.removing } else emptyList(),
             sync = state.status,
             failure = state.failure,
             pendingBytes = views.sumOf { it.pendingBytes },

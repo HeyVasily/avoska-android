@@ -8,6 +8,7 @@ import app.avoska.engine.Device
 import app.avoska.engine.DeviceIds
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.FolderOffer
+import app.avoska.engine.ListSource
 import app.avoska.engine.SyncEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -75,6 +76,15 @@ data class ConnectFolderUiState(
     val phoneName: String,
     val phoneId: String,
     val acceptance: OfferAcceptance = OfferAcceptance(),
+    val devices: List<Device> = emptyList(),
+    val removal: DeviceRemoval = DeviceRemoval(),
+    val canUseAnotherId: Boolean = false,
+)
+
+data class DeviceRemoval(
+    val running: Boolean = false,
+    val failed: Boolean = false,
+    val removed: Boolean = false,
 )
 
 data class OfferAcceptance(
@@ -84,35 +94,52 @@ data class OfferAcceptance(
 )
 
 /** Flow 1, steps 2 and 3: wait for the device [deviceId], then accept a folder it offers. */
-class ConnectFolderViewModel(private val engine: SyncEngine, private val deviceId: String) : ViewModel() {
+class ConnectFolderViewModel(
+    private val engine: SyncEngine,
+    private val deviceId: String,
+) : ViewModel() {
     private val acceptance = MutableStateFlow(OfferAcceptance())
-    val uiState: StateFlow<ConnectFolderUiState> = combine(engine.status, acceptance, ::stateFor)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), stateFor(engine.status.value, acceptance.value))
+    private val removal = MutableStateFlow(DeviceRemoval())
+    val uiState: StateFlow<ConnectFolderUiState> = combine(engine.status, acceptance, removal, ::stateFor)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), stateFor(engine.status.value, acceptance.value, removal.value))
 
-    private fun stateFor(status: EngineStatus, attempt: OfferAcceptance) = ConnectFolderUiState(
+    private fun stateFor(status: EngineStatus, attempt: OfferAcceptance, removal: DeviceRemoval) = ConnectFolderUiState(
         device = status.devices.firstOrNull { it.id == deviceId },
-        offers = status.pendingOffers.filter { it.deviceId == deviceId },
+        offers = status.pendingOffers,
+        devices = status.devices,
         phoneName = status.thisDeviceName,
         phoneId = status.thisDeviceId,
         acceptance = attempt,
+        removal = removal,
+        canUseAnotherId = canRemove(status, attempt, removal),
     )
 
-    fun accept(offer: FolderOffer) {
-        if (acceptance.value.accepting || acceptance.value.accepted != null) return
-        acceptance.value = OfferAcceptance(accepting = true)
+    private fun canRemove(status: EngineStatus, attempt: OfferAcceptance, removal: DeviceRemoval): Boolean =
+        status.listSource == ListSource.LIVE && !attempt.accepting && !removal.running && !removal.removed
+
+    fun useAnotherId() {
+        if (!canRemove(engine.status.value, acceptance.value, removal.value)) return
+        removal.value = DeviceRemoval(running = true)
         viewModelScope.launch {
-            acceptance.value = if (engine.acceptFolder(offer)) OfferAcceptance(accepted = offer)
-                else OfferAcceptance(failed = offer)
+            val removed = engine.removeDevice(deviceId)
+            removal.value = DeviceRemoval(failed = !removed, removed = removed)
         }
     }
 
-    fun consumeAccepted(): FolderOffer? = acceptance.getAndUpdate { it.copy(accepted = null) }.accepted
+    fun accept(offer: FolderOffer) {
+        if (acceptance.value.accepting || removal.value.running || removal.value.removed) return
+        acceptance.value = OfferAcceptance(accepting = true)
+        viewModelScope.launch {
+            if (!engine.acceptFolder(offer)) acceptance.value = OfferAcceptance(failed = offer)
+        }
+    }
 
     fun retryAcceptance() {
         acceptance.value.failed?.let(::accept)
     }
 
     fun ignore(offer: FolderOffer) {
+        if (removal.value.running || removal.value.removed) return
         acceptance.update { attempt ->
             val failed = attempt.failed
             if (failed?.folderId == offer.folderId && failed.deviceId == offer.deviceId) attempt.copy(failed = null)

@@ -12,7 +12,6 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.avoska.AppContainer
-import app.avoska.AvoskaApp
 import app.avoska.R
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.PublicServers
@@ -46,7 +45,7 @@ class NetworkServersScreenTest {
 
     @Before
     fun openScreen() {
-        container = (compose.activity.application as AvoskaApp).container()
+        container = AppContainer(compose.activity.applicationContext, demo = true)
         compose.setContent {
             AvoskaTheme { AppNavigation(container, listOf(Screen.Settings, Screen.NetworkServers), onExit = {}) }
         }

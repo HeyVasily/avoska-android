@@ -1,6 +1,7 @@
 package app.avoska.engine
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.time.TimeMark
 
@@ -74,6 +75,13 @@ interface SyncEngine {
      * Waits for the session to determine whether the device can be added.
      */
     suspend fun addDevice(deviceId: String, untrusted: Boolean = false): AddDeviceResult
+    /** Measures bytes covered by removal when collected and whenever its inputs change. */
+    fun folderRemovalBytes(folderId: String): Flow<Long?> = flowOf(null)
+
+    fun removeFolder(folderId: String): Boolean = false
+
+    suspend fun removeDevice(deviceId: String): Boolean = false
+
     fun retryEngineStart()
 
     /** Accepts [offer]; [password] is the folder password, for an untrusted or encrypting device. */
@@ -209,7 +217,6 @@ data class EngineStatus(
     /** Saved network servers wait for the running transfer to end before Syncthing restarts with them. */
     val networkPending: Boolean = false,
     val thisDeviceName: String = "",
-    val awaitedDeviceId: String? = null,
     val listSource: ListSource = ListSource.STARTING,
     /** Start of the current uninterrupted connection to at least one peer of each folder. */
     val folderConnections: Map<String, TimeMark> = emptyMap(),

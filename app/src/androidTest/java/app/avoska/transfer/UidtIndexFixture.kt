@@ -6,14 +6,10 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.avoska.AvoskaApp
 import app.avoska.MainActivity
 import app.avoska.engine.FileRef
-import app.avoska.engine.RestApi
-import app.avoska.engine.SyncthingSession
+import app.avoska.engine.addLocalIndexFolder
 import app.avoska.engine.parseConnectedDevices
 import app.avoska.engine.waitUntil
 import app.avoska.syncthing.bridge.Bridge
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -29,33 +25,14 @@ class UidtIndexFixture {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as AvoskaApp
         val engine = app.container().engine
         val directory = File(app.filesDir, "uidt-index-fixture")
-        val marker = File(directory, ".stfolder")
-        check(marker.isDirectory || marker.mkdirs())
+        check(directory.isDirectory || directory.mkdirs())
         val file = File(directory, "file.txt").apply {
             if (!exists()) writeText("Pending UIDT fixture")
         }
         val ref = FileRef("uidt-handoff", file.name)
 
         ActivityScenario.launch(MainActivity::class.java).use {
-            waitUntil("Syncthing serves the local index", 60_000) {
-                Bridge.running() && Bridge.apiAddress().isNotEmpty()
-            }
-            val device = Bridge.deviceID()
-            val api = RestApi(SyncthingSession(Bridge.apiAddress(), Bridge.apiKey(), device))
-            val defaults = api.get("rest", "config", "defaults", "folder").jsonObject
-            api.put(
-                "rest", "config", "folders", ref.folderId,
-                body = JsonObject(
-                    defaults + mapOf(
-                        "id" to JsonPrimitive(ref.folderId),
-                        "path" to JsonPrimitive(directory.absolutePath),
-                        "type" to JsonPrimitive("sendonly"),
-                        "devices" to JsonArray(listOf(JsonObject(mapOf("deviceID" to JsonPrimitive(device))))),
-                        "fsWatcherEnabled" to JsonPrimitive(false),
-                        "rescanIntervalS" to JsonPrimitive(0),
-                    ),
-                ),
-            )
+            val api = addLocalIndexFolder(engine, ref.folderId, directory)
             waitUntil("Syncthing indexes the fixture file", 30_000) {
                 runCatching {
                     val status = api.get("rest", "db", "status", query = mapOf("folder" to ref.folderId)).jsonObject

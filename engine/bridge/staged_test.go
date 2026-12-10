@@ -10,7 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
+
+	"github.com/syncthing/syncthing/lib/config"
+	"github.com/syncthing/syncthing/lib/events"
+	"github.com/syncthing/syncthing/lib/protocol"
 )
 
 func stagedTestPart(t *testing.T, target, folder, name string, data []byte) {
@@ -102,6 +107,15 @@ func TestStagedFilesAndDiscardWhileStopped(t *testing.T) {
 	orphan := filepath.Join(stagingDir(target), "0000000000000000000000000000000000000000000000000000000000000000.part")
 	if err := os.WriteFile(orphan, []byte("orphan"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+
+	allocated, err := StagedBytes(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size, err := strconv.ParseInt(allocated, 10, 64)
+	if err != nil || size <= 0 {
+		t.Fatalf("allocated bytes while stopped = %q, %v", allocated, err)
 	}
 
 	files := listStaged(t, target)
@@ -214,5 +228,39 @@ func TestOrphanSweepDiscardsUnnamedBitmaps(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(stagingDir(target), name)); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("%s of an unnamed bitmap survived the orphan sweep: %v", name, err)
 		}
+	}
+	if _, err := os.Lstat(stagingDir(target)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("empty staging directory survived: %v", err)
+	}
+}
+
+func TestDiscardKeepsEmptyStageWhileJobOwnsIt(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "library")
+	stage := stagingDir(target)
+	if err := os.Mkdir(stage, 0700); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(root, "home")
+	id := protocol.EmptyDeviceID
+	cfg := config.Wrap(filepath.Join(home, "config.xml"), config.New(id), id, events.NoopLogger)
+	job := &downloadJob{stage: stage, done: make(chan struct{}), parts: make(map[string]bool)}
+	mu.Lock()
+	instance = &running{cfg: cfg, homeDir: home, job: job}
+	mu.Unlock()
+	t.Cleanup(func() {
+		mu.Lock()
+		instance = nil
+		mu.Unlock()
+	})
+
+	discardStaged(t, target, "f", nil, true)
+	if _, err := os.Stat(stage); err != nil {
+		t.Fatalf("active job lost its empty staging directory: %v", err)
+	}
+	close(job.done)
+	discardStaged(t, target, "f", nil, true)
+	if _, err := os.Lstat(stage); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("inactive job's empty staging directory survived: %v", err)
 	}
 }

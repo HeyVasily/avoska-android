@@ -10,7 +10,6 @@ import app.avoska.engine.MB
 import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferPause
 import app.avoska.ui.Screen
-import app.avoska.ui.startStack
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -98,19 +97,6 @@ class FilesModelTest {
         engine.pauseSync()
         val single = syncBar(engine.status.value, prefs.copy(syncNetwork = SyncNetwork.OFF)) as SyncBar.Running
         assertEquals(null, single.resumeBlock)
-    }
-
-    @Test
-    fun firstLaunchStartsAtPairingWhenNoFolderIsShared() {
-        val status = engine.status.value
-        assertEquals(listOf(Screen.Files(DemoData.FOLDER_ID)), startStack(status))
-        assertEquals(listOf(Screen.AddDevice(firstLaunch = true)), startStack(status.copy(folders = emptyList(), devices = emptyList())))
-        val awaited = status.devices.last().id
-        val pairing = status.copy(folders = emptyList(), awaitedDeviceId = awaited)
-        val waiting = Screen.ConnectFolder(awaited, firstLaunch = true)
-        assertEquals(listOf(Screen.AddDevice(firstLaunch = true), waiting), startStack(pairing))
-        assertEquals(waiting, Screen.fromRoute(waiting.route))
-        assertFalse(startStack(status).isEmpty())
     }
 
     @Test

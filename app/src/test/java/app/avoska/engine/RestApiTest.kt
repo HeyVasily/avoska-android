@@ -25,6 +25,7 @@ class RestApiTest {
             api.patch("rest", "config", "folders", "media", body = buildJsonObject {})
         }
         assertEquals(202, error.status)
+        assertEquals(202, assertThrows(RestHttpError::class.java) { api.delete("rest", "config", "folders", "media") }.status)
     }
 
     @Test
@@ -46,6 +47,7 @@ class RestApiTest {
         val body = buildJsonObject {}
         assertEquals(RestApi.CONFIG_TIMEOUT_SECONDS.toString(), api.put("rest", "config", "folders", "media", body = body).toString())
         assertEquals(RestApi.CONFIG_TIMEOUT_SECONDS.toString(), api.patch("rest", "config", "devices", "peer", body = body).toString())
+        assertEquals(RestApi.CONFIG_TIMEOUT_SECONDS.toString(), api.delete("rest", "config", "devices", "peer").toString())
         assertEquals("5", api.post("rest", "db", "ignores", body = body).toString())
         assertEquals((RestApi.EVENT_TIMEOUT_SECONDS + 30).toString(), api.events(0).toString())
     }

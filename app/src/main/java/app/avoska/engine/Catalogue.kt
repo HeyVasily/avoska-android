@@ -17,6 +17,10 @@ import java.io.UncheckedIOException
 import java.nio.channels.FileChannel
 import java.nio.file.DirectoryNotEmptyException
 import java.nio.file.Files
+import java.nio.file.FileVisitResult
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
@@ -59,6 +63,21 @@ class Catalogue(
         val path = file.toPath()
         return !Files.isSymbolicLink(path) &&
             (!Files.exists(path, NOFOLLOW_LINKS) || Files.isDirectory(path, NOFOLLOW_LINKS))
+    }
+
+    /** Counts every published file, including copies that have no catalogue row yet. */
+    internal fun libraryBytes(folderId: String): Long {
+        if (!directoryCandidate(root)) throw IOException("Could not read the library directory")
+        val target = targetDirectory(folderId).toPath()
+        if (Files.notExists(target, NOFOLLOW_LINKS)) return 0L
+        var bytes = 0L
+        Files.walkFileTree(target, object : SimpleFileVisitor<Path>() {
+            override fun visitFile(file: Path, attributes: BasicFileAttributes): FileVisitResult {
+                if (attributes.isRegularFile) bytes += attributes.size()
+                return FileVisitResult.CONTINUE
+            }
+        })
+        return bytes
     }
 
     fun entries(folderId: String): Map<String, FileIdentity> = synchronized(lock) {
@@ -221,6 +240,12 @@ class Catalogue(
             if (!isKept(name) && !delete(path)) complete = false
         }
         return complete
+    }
+
+    fun dropFolder(folderId: String) = synchronized(lock) {
+        deleteFolderDirectory(targetDirectory(folderId))
+        if (folders.remove(folderId) != null) dirty = true
+        flush()
     }
 
     fun flush() = synchronized(lock) {

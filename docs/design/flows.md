@@ -39,21 +39,34 @@ The app follows the Syncthing model. It can be connected to any number of device
 
 Add a device stays open with an explanation if the ID is invalid, belongs to this phone, or belongs to a configured computer with a different trust setting. When Offline mode is on, turn it off before adding a device. If no folder offer appears, the wait screen asks the user to check both computers' connection and the folder share.
 
+The wait screen lists offers from every configured computer and names the source on each card.
+Use another ID is available while Syncthing runs. It removes the computer shown on the wait
+screen and returns to the form after Syncthing saves the removal. The back arrow keeps the device.
+In Offline mode, both pairing screens offer to turn it off. When the live configuration first
+shows a folder, the wait screen and its Folder password screen give way to Files, or to the
+folder list if there are several. If Add a device or My device ID is open, it stays open and
+Back leads to Files or the folder list.
+
 More devices are added later in Settings with the same steps 1 and 2.
 
 ### 2. Opening the app
 
-1. Files opens at once with any local copies and a "Connecting" status. A spinner shows while Syncthing starts and reads the list.
+1. The folder list or Files opens at once according to the folder count. Files shows any local copies and a "Connecting" status. A spinner shows while Syncthing starts and reads the list.
 2. When at least one device connects, the list refreshes and the status shows how many devices are connected.
 3. With no device connected the status is "Offline". Downloaded files stay usable, selection stays editable, and Sync and Download are disabled.
 4. In offline mode the app does not connect. The status is "Offline mode" with an action to turn it off, and the screen behaves as in step 3.
 5. For an empty listing still waiting for its first index, Files asks the user to connect a computer that shares the folder. With a folder peer connected, it shows progress for up to 30 seconds. After that it shows an empty folder if a browse succeeded, or "The file list is unavailable" if it could not read the list. A failed start or first refresh also shows the unavailable message when there is no listing to show.
 
-A folder offered later by any device appears as a banner on Files with an accept action.
+A folder offered later by any device appears as a banner on Files and on the folder list.
+Accept opens that folder once it is configured.
 
 ### 3. Browsing and selecting
 
-- Top level lists the shared folders. With one folder the app opens straight into it.
+- With several shared folders the app opens on the folder list. Each row shows the folder name
+  and device count. Tap a row to open its Files screen. Back at the folder root returns to the list.
+- With one folder the app opens straight into Files and the folder root has no back arrow.
+  With no folders the app opens pairing, or the wait screen if a computer is configured.
+- The folder list and Files show the same global Sync bar.
 - Two tabs: "All files" and "On device". "On device" lists only the files kept on the device, across subfolders, with their total size in the tab label.
 - Sort by name, size or modification date. The default is name. There is no search.
 - Each row shows name, size and state. Folders show the total size of their selected content.
@@ -126,12 +139,20 @@ If every device stays disconnected for five minutes, the transfer stops and the 
 
 ### 9. Settings
 
-- Devices: list with name and connection state, an action to add a device, and an action to remove one.
-- Folders: list with the devices each is shared with, and an action to remove a folder. Removing it asks to confirm deleting its downloaded files.
+- Tap a device row to see its full selectable ID, connection or password state, and Remove
+  device. Confirming keeps its folders and their data on the phone. Device removal requires
+  a running Syncthing session. If Syncthing cannot save the removal, the app says so and
+  the list shows Syncthing's running configuration.
+- Tap a folder row to see its ID, connected and total device counts, and the space its copies
+  and staged parts use. Open goes to the folder. Remove folder asks for confirmation with
+  the amount to delete, then hides the folder and deletes its local data even in Offline mode.
+  A journal finishes interrupted cleanup, including the configuration DELETE when a session
+  starts again. The last removal returns to pairing. The computer can offer the folder again
+  when it reconnects.
 - This phone's device ID: QR code and text.
 - Sync network: off; Wi-Fi (default, any unmetered network); Wi-Fi and mobile data except roaming; any network. It applies to Sync and automatic updates. Off means there is no Sync and no automatic updates, only single-file downloads. Periodic background sync, when it is added after the first release, will obey the same setting.
 - Discovery and relays: Public servers (default), Off, or Your servers with lists of discovery, relay and STUN servers, up to eight each; redirects from your servers are followed. Public servers can show the addresses it uses, collapsed by default, to select, copy or open in the browser. Save checks them and confirms with "Saved"; with a transfer running the change waits for it to end. Leaving with changes not saved asks whether to discard them.
-- Untrusted devices: the row says Untrusted device and opens Folder password for a folder shared with it. A password problem shows in the row and as a banner on Files: Wrong folder password, Folder password needed, or Holds no encrypted data. Folder password never shows the stored password; typing replaces it, and a Show button reveals what is typed. After Save it shows Checking, Password accepted, the problem, or that the password is checked when the device connects.
+- Untrusted devices: the row says Untrusted device. Its sheet provides Folder password when a shared folder uses or needs it. A password problem shows in the row and as a banner on Files: Wrong folder password, Folder password needed, or Holds no encrypted data. Folder password never shows the stored password; typing replaces it, and a Show button reveals what is typed. After Save it shows Checking, Password accepted, the problem, or that the password is checked when the device connects.
 - Offline mode: a toggle. When on, the app uses no network.
 - Storage: space used by downloaded files, free space.
 - About: version, open-source licences.

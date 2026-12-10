@@ -1,0 +1,127 @@
+package app.avoska.ui.files
+
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import app.avoska.AppSettings
+import app.avoska.R
+import app.avoska.engine.Connection
+import app.avoska.engine.FolderOffer
+import app.avoska.engine.SyncEngine
+import app.avoska.ui.pairing.OfferAcceptance
+import app.avoska.ui.settings.SettingsRow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.launch
+
+class FoldersViewModel(private val engine: SyncEngine, private val settings: AppSettings) : ViewModel() {
+    val status = engine.status
+    val preferences = settings.preferences
+    private val attempt = MutableStateFlow(OfferAcceptance())
+    val acceptance = attempt.asStateFlow()
+    private var acceptingOffer: FolderOffer? = null
+
+    fun accept(offer: FolderOffer) {
+        if (attempt.value.accepting || attempt.value.accepted != null) return
+        val pending = OfferAcceptance(accepting = true)
+        acceptingOffer = offer
+        attempt.value = pending
+        viewModelScope.launch {
+            val accepted = engine.acceptFolder(offer)
+            if (attempt.value !== pending) return@launch
+            acceptingOffer = null
+            attempt.value = if (accepted) OfferAcceptance(accepted = offer) else OfferAcceptance(failed = offer)
+        }
+    }
+
+    fun ignore(offer: FolderOffer) {
+        val current = acceptingOffer ?: attempt.value.failed
+        if (current?.offerKey == offer.offerKey) {
+            acceptingOffer = null
+            attempt.value = OfferAcceptance()
+        }
+        engine.ignoreFolder(offer)
+    }
+
+    fun consumeAccepted() = attempt.getAndUpdate { it.copy(accepted = null) }.accepted
+
+    fun finishRetry(offer: FolderOffer, retry: Boolean) {
+        if (attempt.value.failed != offer) return
+        attempt.value = OfferAcceptance()
+        if (retry) accept(offer)
+    }
+
+    fun turnOffOffline() = settings.setOfflineMode(false)
+    fun sync() { engine.startSync() }
+    fun pause() = engine.pauseSync()
+    fun resume() { engine.resumeSync() }
+    fun stop() = engine.stopSync()
+}
+
+@Composable
+fun FoldersScreen(
+    viewModel: FoldersViewModel,
+    onOpenFolder: (String) -> Unit,
+    onOpenSettings: () -> Unit,
+    onAccepted: (FolderOffer) -> Unit,
+    onFolderPassword: (String, String, Boolean) -> Unit,
+    active: Boolean,
+    notificationDenials: Flow<Unit> = emptyFlow(),
+) {
+    val status by viewModel.status.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val acceptance by viewModel.acceptance.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
+    NotificationDenialSnackbar(notificationDenials, snackbar, active)
+    val retry = stringResource(R.string.retry)
+    val failure = acceptance.failed
+    val failureText = failure?.let { stringResource(R.string.folder_accept_failed, it.label) }
+    LaunchedEffect(failure, active) {
+        if (active && failure != null && failureText != null) {
+            val result = snackbar.showSnackbar(failureText, actionLabel = retry, withDismissAction = true)
+            viewModel.finishRetry(failure, result == SnackbarResult.ActionPerformed)
+        }
+    }
+    LaunchedEffect(acceptance.accepted, active) {
+        if (active && acceptance.accepted != null) viewModel.consumeAccepted()?.let(onAccepted)
+    }
+    Scaffold(
+        topBar = { FilesTopBar(stringResource(R.string.app_name), status.connection, null, onOpenSettings) },
+        bottomBar = {
+            SyncBottomBar(syncBar(status, prefs), viewModel::sync, viewModel::pause, viewModel::resume, viewModel::stop)
+        },
+        snackbarHost = { SnackbarHost(snackbar) },
+        containerColor = MaterialTheme.colorScheme.background,
+    ) { padding ->
+        LazyColumn(contentPadding = padding) {
+            if (status.connection == Connection.Disabled) item { OfflineBanner(viewModel::turnOffOffline) }
+            items(status.offerItems()) { offer ->
+                PendingFolderBanner(offer, viewModel::accept, viewModel::ignore, onFolderPassword)
+            }
+            items(status.folders, key = { it.id }) { folder ->
+                SettingsRow(
+                    title = folder.label,
+                    icon = R.drawable.ic_folder,
+                    value = pluralStringResource(R.plurals.folder_devices, folder.deviceCount, folder.deviceCount),
+                    onClick = { onOpenFolder(folder.id) },
+                )
+            }
+        }
+    }
+}
