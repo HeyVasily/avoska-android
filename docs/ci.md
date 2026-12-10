@@ -26,6 +26,8 @@ Tools (actionlint, zizmor, gitleaks, OSV-Scanner, yq, bundletool) are official r
 
 `dev/check-android.sh` does nothing until `gradlew` exists. From then on it runs `lint`, `testDebugUnitTest`, `assembleDebug`, `bundleRelease` and `assembleDebugAndroidTest` for all modules, and needs a JDK and `ANDROID_HOME`. CI also validates the Gradle wrapper and keeps the reports of a failed build for 7 days.
 
+Android Lint reads Kotlin sources while it analyses them, so a source edit during a Gradle build can crash its Kotlin analysis (PSI, FIR or UAST errors such as `AsyncExecutionService.getService` returning null). `dev/check-android.sh` therefore fails when a file under `app/src` or `engine` changed during its build and names the files.
+
 The app build compiles the Syncthing bridge from `engine/` (`dev/build-bridge.sh`), so it also needs Go and NDK 30.0.16248370 in `ANDROID_NDK_HOME`. GitHub runners ship an older NDK; in CI `dev/install-ndk.sh` installs the expected one with `sdkmanager`.
 
 For pull requests that change `app/`, `engine/`, `gradle/`, the Gradle build files, or the bridge build script, gomobile patch or NDK setup script, the `android` job keeps the debug APK from a successful build as the `avoska-debug-apk` artifact for 7 days. Downloading the artifact requires signing in to GitHub.

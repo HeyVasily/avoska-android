@@ -11,12 +11,19 @@ if [ ! -f gradlew ]; then
   exit 0
 fi
 status=0
+# Lint reads sources lazily, so an edit during the build can crash its Kotlin analysis (docs/ci.md).
+mkdir -p .build && touch .build/check-android-start
 # --continue runs every task that can still run, so one failure does not hide the others.
 # Strict verification overrides a lenient or off setting in gradle.properties.
 bash gradlew --no-daemon --continue --stacktrace --dependency-verification strict \
   ${AVOSKA_GRADLE_OFFLINE:+"--offline"} ${AVOSKA_GRADLE_INFO:+"$AVOSKA_GRADLE_INFO"} \
   lint testDebugUnitTest assembleDebug bundleRelease assembleDebugAndroidTest \
   checkDebugOpenSourceLicenses checkReleaseOpenSourceLicenses || status=1
+changed="$(find app/src engine -type f -newer .build/check-android-start | sort | paste -sd ' ')"
+if [ -n "$changed" ]; then
+  printf 'sources changed during the build: %s; rerun on unchanged sources\n' "$changed" >&2
+  status=1
+fi
 # The expected outputs by name, so a missing one fails instead of being skipped.
 bash dev/check-16kb.sh app/build/outputs/apk/debug/app-debug.apk \
   app/build/outputs/bundle/release/app-release.aab || status=1

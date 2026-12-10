@@ -4,3 +4,4 @@ Decisions and requirements are in `docs/`. Task format and working rules are in 
 Before handing work over, run `bash dev/check.sh` (see `docs/ci.md`).
 A pull request that changes the app links, after its screenshots, to the `avoska-debug-apk` artifact of its CI run and notes that the artifact is kept for 7 days.
 Zero tolerance for flaky or failing tests: find the root cause of every failure, including one that passes on rerun. A failing or flaky check on master or in a scheduled run takes priority over feature work: propose a priority task to the operator and fix the root cause in the app, the test harness or the environment. Any other defect you find: fix it in the current task if it is small, otherwise propose a task.
+Edit no sources and start no other Gradle build in a worktree while a Gradle build runs there; run checks on a frozen candidate.
