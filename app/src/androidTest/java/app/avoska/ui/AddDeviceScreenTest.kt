@@ -13,6 +13,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.core.app.ActivityOptionsCompat
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.Clipboard
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -42,18 +45,28 @@ class AddDeviceScreenTest {
     @Test
     fun refusingCameraAccessKeepsPastingAvailable() {
         var requestedPermission: Any? = null
-        showForm(cameraRegistry {
-            requestedPermission = it
-            Activity.RESULT_CANCELED
-        })
+        val clipboard = object : Clipboard {
+            override val nativeClipboard = compose.activity.getSystemService(ClipboardManager::class.java)
+            private var entry: ClipEntry? =
+                ClipEntry(ClipData.newPlainText(label(R.string.device_id), DemoData.SCANNED_DEVICE_ID))
+
+            override suspend fun getClipEntry(): ClipEntry? = entry
+
+            override suspend fun setClipEntry(clipEntry: ClipEntry?) {
+                entry = clipEntry
+            }
+        }
+        showForm(
+            registryOwner = cameraRegistry {
+                requestedPermission = it
+                Activity.RESULT_CANCELED
+            },
+            clipboard = clipboard,
+        )
         compose.runOnIdle { assertNull(requestedPermission) }
         compose.onNodeWithText(label(R.string.scan_qr_code)).performClick()
         compose.runOnIdle { assertEquals(Manifest.permission.CAMERA, requestedPermission) }
         compose.onNodeWithText(label(R.string.scan_camera_permission)).assertIsDisplayed()
-        compose.runOnIdle {
-            val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
-            clipboard.setPrimaryClip(ClipData.newPlainText(label(R.string.device_id), DemoData.SCANNED_DEVICE_ID))
-        }
         compose.onNodeWithText(label(R.string.paste)).performClick()
         compose.onNodeWithText(DemoData.SCANNED_DEVICE_ID).assertIsDisplayed()
     }
@@ -112,11 +125,17 @@ class AddDeviceScreenTest {
         untrusted.assertIsOn()
     }
 
-    private fun showForm(registryOwner: ActivityResultRegistryOwner = compose.activity) {
+    private fun showForm(
+        registryOwner: ActivityResultRegistryOwner = compose.activity,
+        clipboard: Clipboard? = null,
+    ) {
         val model = AddDeviceViewModel(AppContainer(compose.activity.applicationContext, demo = true).engine)
         compose.setContent {
             AvoskaTheme {
-                CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner) {
+                CompositionLocalProvider(
+                    LocalActivityResultRegistryOwner provides registryOwner,
+                    LocalClipboard provides (clipboard ?: LocalClipboard.current),
+                ) {
                     AddDeviceScreen(model, firstLaunch = true, onBack = {}, onAdded = { true }, onShowDeviceId = {})
                 }
             }

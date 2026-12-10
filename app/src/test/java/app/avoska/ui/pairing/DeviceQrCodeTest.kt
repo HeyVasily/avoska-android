@@ -1,6 +1,7 @@
 package app.avoska.ui.pairing
 
 import app.avoska.engine.DemoData
+import java.nio.ByteBuffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -16,16 +17,22 @@ class DeviceQrCodeTest {
         assertNull(roundTrip("https://syncthing.net/"))
     }
 
-    private fun roundTrip(text: String): String? {
+    @Test
+    fun readsCameraLuminanceWithPaddedRows() {
+        assertEquals(DemoData.THIS_DEVICE_ID, roundTrip(DemoData.THIS_DEVICE_ID, rowPadding = 7))
+    }
+
+    private fun roundTrip(text: String, rowPadding: Int = 0): String? {
         val qr = encodeDeviceQrCode(text)
         val quietZone = 4
         val scale = 5
         val side = (qr.size + 2 * quietZone) * scale
-        val frame = ByteArray(side * side) { index ->
-            val x = index % side / scale - quietZone
-            val y = index / side / scale - quietZone
+        val stride = side + rowPadding
+        val frame = ByteArray(stride * side - rowPadding) { index ->
+            val x = index % stride / scale - quietZone
+            val y = index / stride / scale - quietZone
             if (qr.getModule(x, y)) 0 else 255.toByte()
         }
-        return decodeDeviceQrCode(frame, side, side)
+        return decodeDeviceQrCode(ByteBuffer.wrap(frame), side, side, stride)
     }
 }

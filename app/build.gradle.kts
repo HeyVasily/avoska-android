@@ -23,6 +23,8 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // The Syncthing bridge is available for these ABIs.
+        ndk.abiFilters += setOf("arm64-v8a", "x86_64")
     }
 
     buildTypes {
@@ -73,6 +75,9 @@ val buildBridge = tasks.register<Exec>("buildBridge") {
 dependencies {
     implementation(libs.androidx.core)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.viewmodel.navigation3)

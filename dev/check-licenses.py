@@ -89,7 +89,13 @@ def main():
         raise ValueError("packaged Public Suffix List differs from the resolved artifacts")
     for _, version in psl:
         expected[PSL_ID] = version
-    expected_native = {name.removeprefix("jni/"): version for (_, name), version in native.items()}
+    # The app packages the ABIs built by its Syncthing bridge.
+    bridge_abis = {abi for abi, _, _ in build}
+    expected_native = {
+        name.removeprefix("jni/"): version
+        for (_, name), version in native.items()
+        if name.split("/")[1] in bridge_abis
+    }
     if expected_native != {name.removeprefix("lib/"): version for name, version in actual_native.items()}:
         raise ValueError("packaged native libraries differ from the resolved Android artifacts")
     if actual_native:
