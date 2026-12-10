@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -33,10 +34,49 @@ class SettingsViewModelTest {
             model.openItem(item)
             model.askRemove()
             runCurrent()
-            model.confirmRemove()
+            model.confirmRemove(model.sheet.value?.removalBytes)
+            runCurrent()
             assertEquals(item, model.sheet.value!!.item)
             assertEquals(R.string.remove_folder_not_saved, model.sheet.value!!.error)
             assertTrue(engine.status.value.folders.any { it.id == item.id })
+        } finally {
+            model.viewModelScope.cancel()
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun confirmationWithAChangedAmountMustBeConfirmedAgain() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val demo = DemoSyncEngine(backgroundScope, autoAdvance = false)
+        val engine = object : SyncEngine by demo {
+            var bytes = 0L
+            var removals = 0
+            override fun folderRemovalBytes(folderId: String) = flow { emit(bytes) }
+            override fun removeFolder(folderId: String): Boolean {
+                removals++
+                return true
+            }
+        }
+        val model = SettingsViewModel(engine, AppSettings())
+        try {
+            model.openItem(SettingsItem.Folder(DemoData.FOLDER_ID))
+            runCurrent()
+            model.askRemove()
+            val displayed = model.sheet.value!!.removalBytes
+            assertEquals(0L, displayed)
+            engine.bytes = 1024L
+            model.confirmRemove(displayed)
+            runCurrent()
+            assertEquals(0, engine.removals)
+            assertTrue(model.sheet.value!!.confirming)
+            assertEquals(1024L, model.sheet.value!!.removalBytes)
+
+            model.confirmRemove(1024L)
+            runCurrent()
+            assertEquals(1, engine.removals)
+            assertNull(model.sheet.value)
         } finally {
             model.viewModelScope.cancel()
             runCurrent()
@@ -60,24 +100,24 @@ class SettingsViewModelTest {
         val model = SettingsViewModel(engine, AppSettings())
         try {
             model.openItem(device)
-            model.confirmRemove()
+            model.confirmRemove(model.sheet.value?.removalBytes)
             runCurrent()
             assertEquals(0, engine.attempts)
             model.askRemove()
             model.cancelRemove()
             assertFalse(model.sheet.value!!.confirming)
             model.askRemove()
-            model.confirmRemove()
+            model.confirmRemove(model.sheet.value?.removalBytes)
             runCurrent()
             assertEquals(device, model.sheet.value!!.item)
             assertEquals(R.string.remove_device_failed, model.removalMessages.first())
             assertFalse(model.sheet.value!!.confirming)
-            model.confirmRemove()
+            model.confirmRemove(model.sheet.value?.removalBytes)
             runCurrent()
             assertEquals(1, engine.attempts)
             model.askRemove()
             assertTrue(model.sheet.value!!.confirming)
-            model.confirmRemove()
+            model.confirmRemove(model.sheet.value?.removalBytes)
             runCurrent()
             assertEquals(2, engine.attempts)
             assertNull(model.sheet.value)

@@ -63,7 +63,7 @@ internal fun SettingsItemSheet(
                         else pluralStringResource(R.plurals.status_connected, folder.deviceCount, connected, folder.deviceCount),
                     )
                     Text(
-                        folder.localBytes?.let { stringResource(R.string.folder_local_size, formatSize(it)) }
+                        sheet.removalBytes?.let { stringResource(R.string.folder_local_size, formatSize(it)) }
                             ?: stringResource(R.string.folder_local_size_unknown),
                     )
                 }
@@ -100,7 +100,9 @@ internal fun SettingsItemSheet(
                     },
                 )
             },
-            confirmButton = { TextButton(onClick = viewModel::confirmRemove) { Text(removal) } },
+            confirmButton = {
+                TextButton(onClick = { viewModel.confirmRemove(sheet.removalBytes) }, enabled = !sheet.busy) { Text(removal) }
+            },
             dismissButton = { TextButton(onClick = viewModel::cancelRemove) { Text(stringResource(R.string.cancel)) } },
         )
     }

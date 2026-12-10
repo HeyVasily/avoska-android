@@ -31,6 +31,7 @@ import app.avoska.ui.common.formatSize
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.files.FilesList
 import app.avoska.ui.startStack
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -67,6 +69,7 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -294,53 +297,184 @@ class PairingRecoveryTest {
     }
 
     @Test
-    fun offlineRemovalConfirmationCountsAPublishedCopyWithoutACatalogueRow() = withAppEngineOffline {
+    fun offlineFolderSheetAndConfirmationCountAPublishedCopyWithoutACatalogueRow() = withAppEngineOffline {
         cache.save(CachedStatus("phone", emptyList(), listOf(SharedFolder(FOLDER, "Media", 0))))
         val selection = SelectionStore(File(temporary.root, "selection.json"))
-        val library = File(temporary.root, "library")
-        val copy = File(File(library, folderDirName(FOLDER)), "video.mkv")
+        val copy = File(File(temporary.root, "library/${folderDirName(FOLDER)}"), "video.mkv")
         assertTrue(copy.parentFile!!.mkdirs())
         copy.writeBytes(ByteArray(MB.toInt()))
         selection.set(FOLDER, copy.name, true)
-        val staged = AtomicLong()
         val process = object : SyncthingProcess by BridgeProcess {
-            override fun stagedBytes(target: File): Long {
-                val bytes = staged.get()
-                if (bytes < 0) throw IOException("staging unavailable")
-                return bytes
-            }
+            override fun stagedBytes(target: File): Long = MB
         }
         withEngine(process = process, selection = selection) { engine ->
             engine.setOffline(true)
-            waitUntil("the cached folder has its original zero size", 60_000) {
-                val status = engine.status.value
-                status.listSource == ListSource.OFFLINE && status.folders.single().localBytes == 0L
-            }
+            runBlocking { withTimeout(60_000) { engine.fileList(FOLDER, "").first() } }
             assertTrue(copy.isFile)
-            val settings = AppSettings()
             runAndroidComposeUiTest<ComponentActivity> {
                 setContent {
                     AvoskaTheme {
-                        AppNavigation(engine, settings, listOf(Screen.Files(FOLDER), Screen.Settings), onExit = {})
+                        AppNavigation(engine, AppSettings(), listOf(Screen.Files(FOLDER), Screen.Settings), onExit = {})
                     }
                 }
                 val resources = checkNotNull(activity).resources
                 onNodeWithText("Media").performClick()
-                val remove = onNodeWithText(resources.getString(R.string.remove_folder))
-                val cancel = onNodeWithText(resources.getString(R.string.cancel))
-                for (bytes in listOf(0L, MB, -1L)) {
-                    staged.set(bytes)
-                    remove.performClick()
-                    val wording = if (bytes < 0) {
-                        resources.getString(R.string.remove_folder_confirm_unknown, "Media")
-                    } else {
-                        resources.getString(R.string.remove_folder_confirm, "Media", formatSize(MB + bytes))
-                    }
-                    val message = hasText(wording)
-                    waitUntil(timeoutMillis = 10_000) { onAllNodes(message).fetchSemanticsNodes().isNotEmpty() }
-                    onNode(message).assertIsDisplayed()
-                    cancel.performClick()
+                val size = formatSize(2 * MB)
+                val details = hasText(resources.getString(R.string.folder_local_size, size))
+                waitUntil(timeoutMillis = 10_000) { onAllNodes(details).fetchSemanticsNodes().isNotEmpty() }
+                onNode(details).assertIsDisplayed()
+
+                onNodeWithText(resources.getString(R.string.remove_folder)).performClick()
+                onNodeWithText(resources.getString(R.string.remove_folder_confirm, "Media", size)).assertIsDisplayed()
+            }
+        }
+    }
+
+    @Test
+    fun openRemovalConfirmationUpdatesWhenADownloadFinishes() = withAppEngineOffline {
+        val peer = DemoData.SCANNED_DEVICE_ID
+        val name = "video.mkv"
+        val ref = FileRef(FOLDER, name)
+        val modTime = "2026-01-01T00:00:00Z"
+        val identity = FileIdentity(name, MB, modTime, "version", "hash")
+        val allowPublication = AtomicBoolean()
+        val published = AtomicBoolean()
+        val selection = SelectionStore(File(temporary.root, "selection.json"))
+        selection.set(FOLDER, name, true)
+        prepareSyncthing { api ->
+            configurePeer(api, peer)
+            acceptNewFolder(api, FolderOffer(FOLDER, "Media", peer), File(dataRoot, folderDirName(FOLDER)), null) {}
+        }
+        val process = object : SyncthingProcess by BridgeProcess {
+            override fun globalTree(folderId: String) = listOf(RemoteEntry(name, false, MB, identity.modifiedMillis))
+            override fun globalFiles(folderId: String, names: List<String>) =
+                names.map { IndexedFile(it, IndexState.FILE, identity) }
+
+            override fun startDownload(folderId: String, names: List<String>, target: File) = "gated-download"
+            override fun downloadProgress(id: String): TransferProgress {
+                if (!allowPublication.get()) return TransferProgress("running", files = emptyList())
+                if (published.compareAndSet(false, true)) {
+                    val copy = File(File(temporary.root, "library/${folderDirName(FOLDER)}"), name)
+                    check(copy.parentFile!!.mkdirs() || copy.parentFile!!.isDirectory)
+                    copy.writeBytes(ByteArray(MB.toInt()))
                 }
+                return TransferProgress("completed", files = listOf(TransferFileProgress(name, MB, MB, true, "hash", modTime, "version")))
+            }
+
+            override fun cancelDownload(id: String) = Unit
+        }
+        val api = restWithInterceptor { call ->
+            val request = call.request()
+            if (request.url.encodedPath != "/rest/system/connections") return@restWithInterceptor call.proceed(request)
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("""{"connections":{"$peer":{"connected":true}}}""".toResponseBody()).build()
+        }
+        withEngine(process = process, selection = selection, restApi = api) { engine ->
+            engine.setAppVisible(true)
+            runBlocking { withTimeout(60_000) { engine.status.first { it.listSource == ListSource.LIVE } } }
+            runBlocking {
+                val begin = CompletableDeferred<Unit>()
+                val transfer = async(Dispatchers.Default) {
+                    begin.await()
+                    engine.transfers.run(TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ref)))
+                }
+                try {
+                    val settings = AppSettings()
+                    runAndroidComposeUiTest<ComponentActivity> {
+                        setContent {
+                            AvoskaTheme {
+                                AppNavigation(engine, settings, listOf(Screen.Files(FOLDER), Screen.Settings), onExit = {})
+                            }
+                        }
+                        val resources = checkNotNull(activity).resources
+                        onNodeWithText("Media").performClick()
+                        onNodeWithText(resources.getString(R.string.remove_folder)).performClick()
+                        val empty = hasText(resources.getString(R.string.remove_folder_confirm_empty, "Media"))
+                        waitUntil(timeoutMillis = 10_000) { onAllNodes(empty).fetchSemanticsNodes().isNotEmpty() }
+                        onNode(empty).assertIsDisplayed()
+
+                        begin.complete(Unit)
+                        val unknown = hasText(resources.getString(R.string.remove_folder_confirm_unknown, "Media"))
+                        waitUntil(timeoutMillis = 15_000) {
+                            ref in engine.transfers.state.value.active && onAllNodes(unknown).fetchSemanticsNodes().isNotEmpty()
+                        }
+                        onNode(unknown).assertIsDisplayed()
+
+                        allowPublication.set(true)
+                        val updated = hasText(resources.getString(R.string.remove_folder_confirm, "Media", formatSize(MB)))
+                        waitUntil(timeoutMillis = 20_000) { onAllNodes(updated).fetchSemanticsNodes().isNotEmpty() }
+                        onNode(updated).assertIsDisplayed()
+                        assertTrue(published.get())
+                    }
+                } finally {
+                    if (begin.isCompleted) {
+                        engine.stopSync()
+                        withTimeout(60_000) { transfer.await() }
+                    } else transfer.cancel()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun publicationBetweenStagingAndLibraryReadsShowsAnUnknownSize() = withAppEngineOffline {
+        cache.save(CachedStatus("phone", emptyList(), listOf(SharedFolder(FOLDER, "Media", 0))))
+        val part = File(temporary.root, "video.part")
+        part.writeBytes(ByteArray(MB.toInt()))
+        val copy = File(File(temporary.root, "library/${folderDirName(FOLDER)}"), "video.mkv")
+        assertTrue(copy.parentFile!!.mkdirs())
+        val firstRead = CountDownLatch(1)
+        val moved = CountDownLatch(1)
+        val gate = AtomicBoolean()
+        val measured = AtomicLong(-2)
+        val process = object : SyncthingProcess by BridgeProcess {
+            override fun stagedBytes(target: File): Long {
+                val bytes = part.length()
+                if (gate.compareAndSet(true, false)) {
+                    firstRead.countDown()
+                    check(moved.await(20, TimeUnit.SECONDS))
+                }
+                return bytes
+            }
+
+            override fun stagedFiles(target: File): List<StagedFile> =
+                if (part.isFile) listOf(StagedFile(FOLDER, "video.mkv", MB, false)) else emptyList()
+        }
+        withEngine(process = process) { engine ->
+            engine.setOffline(true)
+            runBlocking {
+                withTimeout(60_000) {
+                    engine.fileList(FOLDER, "").first()
+                    engine.status.first { it.listSource == ListSource.OFFLINE }
+                }
+            }
+            val observed = object : SyncEngine by engine {
+                override fun folderRemovalBytes(folderId: String) =
+                    engine.folderRemovalBytes(folderId).onEach { measured.compareAndSet(-2L, it ?: -1L) }
+            }
+            try {
+                runAndroidComposeUiTest<ComponentActivity> {
+                    setContent {
+                        AvoskaTheme {
+                            AppNavigation(observed, AppSettings(), listOf(Screen.Files(FOLDER), Screen.Settings), onExit = {})
+                        }
+                    }
+                    val resources = checkNotNull(activity).resources
+                    gate.set(true)
+                    onNodeWithText("Media").performClick()
+                    waitUntil(timeoutMillis = 10_000) { firstRead.count == 0L }
+                    Files.move(part.toPath(), copy.toPath())
+                    moved.countDown()
+                    waitUntil(timeoutMillis = 10_000) { measured.get() != -2L }
+                    assertEquals(-1L, measured.get())
+                    onNodeWithText(resources.getString(R.string.folder_local_size_unknown)).assertIsDisplayed()
+
+                    onNodeWithText(resources.getString(R.string.remove_folder)).performClick()
+                    onNodeWithText(resources.getString(R.string.remove_folder_confirm_unknown, "Media")).assertIsDisplayed()
+                    onNodeWithText(resources.getString(R.string.remove_folder_confirm, "Media", formatSize(2 * MB))).assertDoesNotExist()
+                }
+            } finally {
+                moved.countDown()
             }
         }
     }
@@ -455,7 +589,7 @@ class PairingRecoveryTest {
     }
 
     @Test
-    fun coldOfflineCatalogueReadsAllocatedStagingAndKeepsUnknownDistinctFromZero() {
+    fun coldOfflineCatalogueReadsAllocatedStagingAndKeepsUnknownDistinctFromZero() = runBlocking {
         val unread = "unread"
         val empty = "empty"
         cache.save(CachedStatus("phone", emptyList(), listOf(
@@ -471,12 +605,9 @@ class PairingRecoveryTest {
         }
         withEngine(process = process) { engine ->
             engine.setOffline(true)
-            waitUntil("offline staged size is read without a live session", 30_000) {
-                val status = engine.status.value
-                status.connection == Connection.Disabled && status.folders.find { it.id == FOLDER }?.localBytes == staged
-            }
-            assertEquals(0L, engine.status.value.folders.single { it.id == empty }.localBytes)
-            assertNull(engine.status.value.folders.single { it.id == unread }.localBytes)
+            assertEquals(staged, withTimeout(30_000) { engine.folderRemovalBytes(FOLDER).first() })
+            assertEquals(0L, engine.folderRemovalBytes(empty).first())
+            assertNull(engine.folderRemovalBytes(unread).first())
             assertFalse(Bridge.running())
         }
     }

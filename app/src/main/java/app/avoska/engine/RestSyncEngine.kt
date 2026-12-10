@@ -111,6 +111,7 @@ internal class RestSyncEngine(
     private val holds = MutableStateFlow(0)
     private val ready = MutableStateFlow(false)
     private val catalogueLock = Mutex()
+    private val localRemovalRevision = MutableStateFlow(0L)
     private val removals = Removals(selection, catalogue, process) { message, error -> Log.w(TAG, message, error) }
     private val removalFailed = MutableStateFlow(false)
 
@@ -287,7 +288,7 @@ internal class RestSyncEngine(
         scope.launch(Dispatchers.IO) {
             val complete = catalogueLock.withLock {
                 if (ref.folderId in selection.folderRemovals()) return@launch
-                removals.finish(ref.folderId, ref.path)
+                removals.finish(ref.folderId, ref.path).also { localRemovalRevision.update { it + 1 } }
             }
             // A root that failed earlier keeps the warning until its own removal succeeds.
             removalDone(ref.folderId, ref.path, complete)
@@ -331,13 +332,38 @@ internal class RestSyncEngine(
     override fun resumeSync(): Boolean = transfers.resume()
     override fun stopSync() { transfers.stop() }
 
-    override suspend fun folderRemovalBytes(folderId: String): Long? = withContext(Dispatchers.IO) {
-        catalogueLock.withLock {
-            val staged = readStagedBytes(folderId) ?: return@withLock null
+    override fun folderRemovalBytes(folderId: String): Flow<Long?> = flow {
+        cataloguePublished.first { it }
+        emitAll(
+            combine(
+                status.map { Triple(it.folders.firstOrNull { f -> f.id == folderId }, it.listSource, it.connection) }
+                    .distinctUntilChanged(),
+                folders.map { data -> data[folderId]?.let { it.held to it.staged } }.distinctUntilChanged(),
+                transfers.state.map { state -> state.active.any { it.folderId == folderId } }.distinctUntilChanged(),
+                localRemovalRevision,
+            ) { _, _, _, _ -> measureFolderRemovalBytes(folderId) },
+        )
+    }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    private data class StagingSnapshot(val bytes: Long, val parts: List<StagedFile>)
+
+    private suspend fun measureFolderRemovalBytes(folderId: String): Long? {
+        fun transferring() = transfers.state.value.active.any { it.folderId == folderId }
+        if (transferring()) return null
+        return catalogueLock.withLock {
+            if (transferring()) return@withLock null
+            val target = catalogue.targetDirectory(folderId)
+            fun staged() = StagingSnapshot(process.stagedBytes(target), process.stagedFiles(target))
             try {
-                staged + catalogue.libraryBytes(folderId)
-            } catch (e: IOException) {
-                Log.w(TAG, "read library bytes for $folderId", e)
+                val before = staged()
+                if (before.parts.any { it.busy }) return@withLock null
+                val published = catalogue.libraryBytes(folderId)
+                // The native downloader can move a part to the library outside catalogueLock.
+                if (before != staged() || transferring()) null else published + before.bytes
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "measure folder removal for $folderId", e)
                 null
             }
         }
@@ -1080,10 +1106,7 @@ internal class RestSyncEngine(
                 else -> Connection.NoDevice
             },
             devices = devices,
-            folders = buildFolders(l).map { folder ->
-                val local = data[folder.id]
-                folder.copy(localBytes = local?.staged?.let { it + local.held.values.sumOf { file -> file.size } })
-            },
+            folders = buildFolders(l),
             pendingOffers = if (l.running) l.offers.filterNot { it.folderId in l.removing } else emptyList(),
             sync = state.status,
             failure = state.failure,

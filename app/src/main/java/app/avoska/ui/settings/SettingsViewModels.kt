@@ -11,6 +11,7 @@ import app.avoska.engine.EngineStatus
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.SharedFolder
 import app.avoska.engine.SyncEngine
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +20,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
@@ -72,30 +75,55 @@ class SettingsViewModel(private val engine: SyncEngine, private val settings: Ap
     private val removalErrors = Channel<Int>(Channel.BUFFERED)
     val removalMessages = removalErrors.receiveAsFlow()
 
-    fun openItem(item: SettingsItem) { itemSheet.value = ItemSheet(item) }
-    fun closeItem() { itemSheet.value = null }
-    fun askRemove() {
-        val current = itemSheet.value ?: return
-        if (current.busy) return
-        val folder = current.item as? SettingsItem.Folder
-        if (folder == null) {
-            itemSheet.value = current.copy(confirming = true, error = null)
-            return
-        }
-        val measuring = current.copy(busy = true, error = null)
-        itemSheet.value = measuring
-        viewModelScope.launch {
-            val bytes = engine.folderRemovalBytes(folder.id)
-            if (itemSheet.value === measuring) {
-                itemSheet.value = measuring.copy(busy = false, confirming = true, removalBytes = bytes)
+    private var measurement: Job? = null
+
+    fun openItem(item: SettingsItem) {
+        measurement?.cancel()
+        itemSheet.value = ItemSheet(item)
+        measurement = if (item is SettingsItem.Folder) {
+            viewModelScope.launch {
+                engine.folderRemovalBytes(item.id).collect { bytes ->
+                    itemSheet.update { current ->
+                        if (current?.item == item && !current.busy) current.copy(removalBytes = bytes) else current
+                    }
+                }
             }
+        } else null
+    }
+
+    fun closeItem() {
+        measurement?.cancel()
+        measurement = null
+        itemSheet.value = null
+    }
+
+    fun askRemove() {
+        itemSheet.update { current ->
+            if (current != null && !current.busy) current.copy(confirming = true, error = null) else current
         }
     }
-    fun cancelRemove() { itemSheet.value = itemSheet.value?.copy(confirming = false) }
 
-    fun confirmRemove() {
-        val current = itemSheet.value?.takeIf { it.confirming } ?: return
-        remove(current)
+    fun cancelRemove() {
+        itemSheet.update { current ->
+            if (current?.confirming == true) current.copy(confirming = false, busy = false) else current
+        }
+    }
+
+    fun confirmRemove(displayedBytes: Long?) {
+        val current = itemSheet.value?.takeIf { it.confirming && !it.busy } ?: return
+        val folder = current.item as? SettingsItem.Folder
+        if (folder == null) {
+            remove(current)
+            return
+        }
+        val checking = current.copy(busy = true)
+        itemSheet.value = checking
+        viewModelScope.launch {
+            val bytes = engine.folderRemovalBytes(folder.id).first()
+            if (itemSheet.value !== checking) return@launch
+            val checked = current.copy(removalBytes = bytes)
+            if (bytes == displayedBytes) remove(checked) else itemSheet.value = checked
+        }
     }
 
     private fun remove(current: ItemSheet) {
@@ -104,8 +132,8 @@ class SettingsViewModel(private val engine: SyncEngine, private val settings: Ap
         itemSheet.value = removing
         when (val item = current.item) {
             is SettingsItem.Folder -> {
-                itemSheet.value = if (engine.removeFolder(item.id)) null
-                    else current.copy(confirming = false, error = R.string.remove_folder_not_saved)
+                if (engine.removeFolder(item.id)) closeItem()
+                else itemSheet.value = current.copy(confirming = false, error = R.string.remove_folder_not_saved)
             }
             is SettingsItem.Device -> viewModelScope.launch {
                 val removed = engine.removeDevice(item.id)

@@ -1,6 +1,7 @@
 package app.avoska.engine
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.time.TimeMark
 
@@ -74,9 +75,8 @@ interface SyncEngine {
      * Waits for the session to determine whether the device can be added.
      */
     suspend fun addDevice(deviceId: String, untrusted: Boolean = false): AddDeviceResult
-    /** Bytes covered by folder removal. Null if the amount could not be measured. */
-    suspend fun folderRemovalBytes(folderId: String): Long? =
-        status.value.folders.firstOrNull { it.id == folderId }?.localBytes
+    /** Measures bytes covered by removal when collected and whenever its inputs change. */
+    fun folderRemovalBytes(folderId: String): Flow<Long?> = flowOf(null)
 
     fun removeFolder(folderId: String): Boolean = false
 
@@ -149,8 +149,6 @@ data class SharedFolder(
     val deviceIds: List<String> = emptyList(),
     /** Devices this folder is shared with under a folder password. */
     val passwordDeviceIds: Set<String> = emptySet(),
-    /** Copies and staged data. Null until their size can be read. */
-    val localBytes: Long? = null,
 )
 
 /** A folder a connected device wants to share with this phone. */

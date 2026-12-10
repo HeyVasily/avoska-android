@@ -289,6 +289,16 @@ class DemoSyncEngine(
         s.copy(indexedFolders = s.indexedFolders + folderId, files = s.files + files.associateBy { it.ref })
     }
 
+    override fun folderRemovalBytes(folderId: String): Flow<Long?> = state.map { snapshot ->
+        val active = snapshot.active?.takeUnless { it.paused }?.let(snapshot::currentOf)
+        if (active?.ref?.folderId == folderId || snapshot.folders.none { it.id == folderId }) {
+            null
+        } else {
+            val published = snapshot.files.values.filter { it.ref.folderId == folderId && it.local != LocalCopy.NONE }
+            published.sumOf { it.sizeBytes } + snapshot.partial.filterKeys { it.folderId == folderId }.values.sum()
+        }
+    }.distinctUntilChanged()
+
     override fun removeFolder(folderId: String): Boolean {
         mutate { s ->
             val freed = s.files.values.filter { it.ref.folderId == folderId && it.local != LocalCopy.NONE }.sumOf { it.sizeBytes }
@@ -428,10 +438,7 @@ private fun DemoState.toStatus(): EngineStatus {
             else -> Connection.Online(connected, devices.size)
         },
         devices = if (offline) devices.map { it.copy(connected = false) } else devices,
-        folders = folders.map { folder ->
-            val local = files.values.filter { it.ref.folderId == folder.id && it.local != LocalCopy.NONE }.sumOf { it.sizeBytes }
-            folder.copy(localBytes = local + partial.filterKeys { it.folderId == folder.id }.values.sum())
-        },
+        folders = folders,
         pendingOffers = offers,
         sync = shownRun?.let { run ->
             val queued = run.queue.mapNotNull { files[it] }
