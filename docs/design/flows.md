@@ -91,7 +91,7 @@ Sync uses a user-initiated data transfer (UIDT) job and downloads everything sel
 2. If the pending download exceeds free space after counting staged bytes, sync does not start and the app says how much is missing.
 3. The bottom bar becomes a progress bar with downloaded and total size, plus Pause and Stop. Rows show per-file progress.
 4. The user may leave the app. Sync continues.
-5. On completion the bar returns to idle. The notification shows "Sync finished" for about 3 seconds and then disappears.
+5. On completion the bar returns to idle. The notification shows “Sync finished” for about 3 seconds while the app is visible. If Sync finishes in the background, the notification stays until the user taps it or opens Avoska.
 
 If the network changes to one the setting does not allow, Sync pauses. The bar and notification show the applicable network reason. Sync continues only after the user presses Resume on an allowed network.
 
@@ -114,6 +114,7 @@ Checking for changes without opening the app comes after the first release.
 - Download on a file selects it and downloads it at once, on any network and with any sync network setting.
 - Tapping a file that is not on the device starts its download on an unmetered network. On a metered network, a dialog shows the size and asks first. While it downloads, “Downloading… opens when ready” offers Cancel, which stops that file’s download and clears its selection. The file opens when the download finishes while its Files screen is still visible.
 - Download now also uses a UIDT job: same progress bar, notification, Pause and Stop, and it continues after the app is minimized.
+- A completed Download now shows the same “Sync finished” notification as Sync.
 - Nothing else that is selected is downloaded.
 
 ### 7. Notification
@@ -122,7 +123,7 @@ Checking for changes without opening the app comes after the first release.
 |---|---|---|
 | Running | Progress bar, downloaded and total size | Pause, Stop |
 | Paused | “Sync paused” or “File update paused”, with progress. An automatic update paused by the network says “Waiting for an allowed network”. | Resume for a user-started transfer, Stop |
-| Finished | "Sync finished", number of files. Disappears after about 3 seconds | None |
+| Finished | “Sync finished” and the number of files. Visible for about 3 seconds when Avoska is on screen. When posted in the background, it stays until Avoska opens. | Tap opens the app |
 | Failed | Connection lost, out of space, or “Sync failed” | Tap opens the app |
 
 Tapping the notification opens Files. Stop removes the notification. Pause and Stop keep partial downloads.

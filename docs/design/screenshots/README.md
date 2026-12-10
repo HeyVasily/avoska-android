@@ -30,7 +30,7 @@ Screenshots of the demo app on the emulator, one per screen and state, in the li
 | Confirm on your computer | `pairing-waiting-light.png` | `pairing-waiting-dark.png` | `first-launch.html` |
 | Folder offer | `folder-offer-light.png` | `folder-offer-dark.png` | `first-launch.html` |
 
-The system notification in `first-launch.html` is not built yet. Screens without a mockup follow [ui.md](../ui.md#other-screens).
+The system notifications in `first-launch.html` show transfer states. Screens without a mockup follow [ui.md](../ui.md#other-screens).
 
 ## Real engine
 

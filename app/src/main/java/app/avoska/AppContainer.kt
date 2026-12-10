@@ -43,6 +43,8 @@ class AppContainer(context: Context, demo: Boolean) {
 
     // Demo scenes start from defaults every time; the real app keeps the user's settings.
     val settings = if (demo) AppSettings() else AppSettings(File(context.filesDir, "settings.properties"))
+    // Activity starts, stops and user transfer results are handled on the main thread.
+    internal var visibleActivities = 0
     internal var requestNotificationPermission: () -> Unit = {}
     private val notice = Channel<Unit>(Channel.CONFLATED)
     internal val notificationDenials = notice.receiveAsFlow()

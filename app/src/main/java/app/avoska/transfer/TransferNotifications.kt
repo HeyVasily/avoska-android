@@ -70,15 +70,19 @@ internal class TransferNotifications(private val context: Context) {
         status: SyncStatus?,
         networkBlock: SyncNetworkBlock?,
     ) {
+        var id = RESULT_ID
         val notification = when (result) {
             is TransferResult.Paused -> paused(request, result.reason, status, networkBlock)
 
             is TransferResult.Finished -> {
                 if (result.files == 0) return
                 val title = if (request.kind == SyncKind.UPDATE) R.string.update_finished else R.string.sync_finished
+                val background = request.kind != SyncKind.UPDATE &&
+                    (context.applicationContext as AvoskaApp).container().visibleActivities == 0
+                if (background) id = BACKGROUND_FINISHED_ID
                 builder(title).apply {
                     setContentText(context.resources.getQuantityString(R.plurals.files_downloaded, result.files, result.files))
-                    setTimeoutAfter(3000)
+                    if (!background) setTimeoutAfter(3000)
                     setAutoCancel(true)
                 }
             }
@@ -98,7 +102,7 @@ internal class TransferNotifications(private val context: Context) {
 
             TransferResult.Busy, TransferResult.Stopped -> return
         }
-        show(RESULT_ID, notification.build())
+        show(id, notification.build())
     }
 
     private fun paused(
@@ -168,6 +172,7 @@ internal class TransferNotifications(private val context: Context) {
         const val JOB_RUNNING_ID = 710
         const val WORKER_RUNNING_ID = 711
         const val RESULT_ID = 712
+        const val BACKGROUND_FINISHED_ID = 713
     }
 }
 
