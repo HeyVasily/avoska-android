@@ -18,6 +18,7 @@ Avoska's first release is published on GitHub Releases. The release flow also fi
 - [ ] The operator creates the signing key and protects the `release` environment.
 - [x] Keep F-Droid-readable version values in Gradle and reject a mismatched release tag.
 - [x] Build, check, sign and verify the release APK in CI, with GitHub publication gated on signing.
+- [x] Refuse to publish an APK whose signing certificate differs from the `RELEASE_CERT_SHA256` variable of the `release` environment.
 - [x] Compare unsigned APKs from different checkout paths byte for byte.
 - [x] Confirm the dry run and its unsigned APK reproducibility check in GitHub Actions.
 - [ ] Publish the first release.
@@ -28,4 +29,4 @@ Avoska's first release is published on GitHub Releases. The release flow also fi
 - Operator setup is documented in [CI](../../ci.md#one-time-operator-setup).
 
 ## Next
-Publish once Batch 1 of `pairing-and-ux` (first-run pairing) is merged: the operator creates the signing key and the protected `release` environment, then pushes `v0.1.0` from master and approves its signing job.
+Publish once `pairing-and-ux` is merged: the operator creates the signing key and the protected `release` environment, then pushes `v0.1.0` from master and approves its signing job.

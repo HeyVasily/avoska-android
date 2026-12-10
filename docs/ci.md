@@ -211,20 +211,24 @@ and **dry_run** disabled.
 ### One-time operator setup
 
 1. Generate the Android signing key on a trusted machine outside any checkout.
-   Keep the keystore and both passwords in a secure backup for future updates.
+   Keep the base64 keystore, the password and the certificate SHA-256 in a secure backup for future updates.
 
    ```sh
-   keytool -genkeypair -storetype JKS -keystore avoska-release.jks -alias avoska \
-     -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Avoska"
+   keytool -genkeypair -storetype PKCS12 -keystore avoska-release.p12 -alias avoska \
+     -keyalg RSA -keysize 4096 -sigalg SHA256withRSA -validity 10000 -dname "CN=Avoska"
+   keytool -exportcert -keystore avoska-release.p12 -alias avoska | sha256sum
    ```
 
 2. In **Settings → Environments**, create `release`, restrict deployments to
-   release tags (tag pattern `v*.*.*`), and configure **Required reviewers**.
-3. Add these environment secrets.
+   tags matching `v*`, and configure **Required reviewers**.
+3. Add these environment secrets and the environment variable.
 
-   | Secret | Value |
-   |---|---|
-   | `RELEASE_KEYSTORE_BASE64` | Base64 of `avoska-release.jks` on a single line (`base64 -w 0 avoska-release.jks` on Linux) |
-   | `RELEASE_KEYSTORE_PASSWORD` | Keystore password entered in keytool |
-   | `RELEASE_KEY_ALIAS` | `avoska` |
-   | `RELEASE_KEY_PASSWORD` | Key password entered in keytool (the keystore password if you accepted the default) |
+   | Name | Kind | Value |
+   |---|---|---|
+   | `RELEASE_KEYSTORE_BASE64` | secret | Base64 of `avoska-release.p12` on a single line (`base64 -w 0 avoska-release.p12` on Linux) |
+   | `RELEASE_KEYSTORE_PASSWORD` | secret | Keystore password entered in keytool |
+   | `RELEASE_KEY_ALIAS` | secret | `avoska` |
+   | `RELEASE_KEY_PASSWORD` | secret | The keystore password: PKCS12 uses one password |
+   | `RELEASE_CERT_SHA256` | variable | Certificate SHA-256 printed by `keytool -exportcert` above |
+
+   The signing job accepts the signed APK only when every signature carries the certificate with this SHA-256.
