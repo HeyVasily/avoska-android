@@ -51,6 +51,14 @@ class DemoSyncEngineTest {
     }
 
     @Test
+    fun offlineDeviceRemovalLeavesTheConfigurationAlone() = runBlocking {
+        engine.setOffline(true)
+        val before = status
+        assertFalse(engine.removeDevice(DemoData.HOME_PC_ID))
+        assertEquals(before, status)
+    }
+
+    @Test
     fun demoDataMatchesTheMockups() {
         assertEquals(6_800 * MB, status.pendingBytes)
         assertEquals(14_200 * MB, entry("Series").sizeBytes)

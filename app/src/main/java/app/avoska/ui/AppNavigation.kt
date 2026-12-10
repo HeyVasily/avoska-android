@@ -119,8 +119,8 @@ internal fun reconcileStack(stack: List<Screen>, status: EngineStatus): List<Scr
     val firstRun = stack.firstOrNull() == Screen.AddDevice
     if (ids.isEmpty()) {
         if (firstRun) return stack
-        val awaited = status.awaitedDeviceId ?: status.devices.firstOrNull()?.id
-        return if (awaited == null) listOf(Screen.AddDevice) else listOf(Screen.AddDevice, Screen.ConnectFolder(awaited))
+        val device = status.devices.firstOrNull()?.id
+        return if (device == null) listOf(Screen.AddDevice) else listOf(Screen.AddDevice, Screen.ConnectFolder(device))
     }
     val completedPairing = firstRun && stack.any { it is Screen.ConnectFolder }
     val remaining = (if (completedPairing) emptyList() else stack).filter { screen ->
@@ -173,13 +173,6 @@ internal fun AppNavigation(
     val context = LocalContext.current
     LaunchedEffect(status.removalFailed) {
         if (status.removalFailed) Toast.makeText(context, R.string.message_remove_failed, Toast.LENGTH_LONG).show()
-    }
-    val trustConflict = status.recoveredPairingTrustConflict
-    LaunchedEffect(trustConflict) {
-        if (trustConflict != null) {
-            val message = if (trustConflict.existingUntrusted) R.string.pairing_already_untrusted else R.string.pairing_already_trusted
-            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-        }
     }
     val preferences by settings.preferences.collectAsStateWithLifecycle()
     val turnOffOffline = { settings.setOfflineMode(false) }
@@ -293,12 +286,8 @@ internal fun AppNavigation(
                         viewModel = viewModel { ConnectFolderViewModel(engine, key.deviceId) },
                         firstLaunch = firstLaunch,
                         onBack = { pop() },
-                        onUseAnotherId = {
-                            if (backStack.lastOrNull() == key) {
-                                engine.requestDeviceRemoval(key.deviceId)
-                                pop()
-                            }
-                        },
+                        onUseAnotherId = { if (backStack.lastOrNull() == key) pop() },
+                        active = active,
                         onDone = {
                             // Back to where Add device was opened, normally Settings.
                             backStack.removeAll { it is Screen.ConnectFolder || it == Screen.AddDevice }

@@ -78,9 +78,6 @@ interface SyncEngine {
 
     suspend fun removeDevice(deviceId: String): Boolean = false
 
-    /** Requests the same removal from a screen that is about to leave the stack. */
-    fun requestDeviceRemoval(deviceId: String) = Unit
-
     fun retryEngineStart()
 
     /** Accepts [offer]; [password] is the folder password, for an untrusted or encrypting device. */
@@ -218,13 +215,10 @@ data class EngineStatus(
     /** Saved network servers wait for the running transfer to end before Syncthing restarts with them. */
     val networkPending: Boolean = false,
     val thisDeviceName: String = "",
-    val awaitedDeviceId: String? = null,
     val listSource: ListSource = ListSource.STARTING,
     /** Start of the current uninterrupted connection to at least one peer of each folder. */
     val folderConnections: Map<String, TimeMark> = emptyMap(),
     val hasSelectionOrCopies: Boolean = hasPendingFiles || onDeviceBytes > 0,
-    val failedDeviceRemovals: Set<String> = emptySet(),
-    val recoveredPairingTrustConflict: AddDeviceResult.TrustConflict? = null,
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
 }

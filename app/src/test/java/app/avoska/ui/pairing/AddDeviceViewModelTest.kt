@@ -60,14 +60,12 @@ class AddDeviceViewModelTest {
             runCurrent()
             assertNull(model.consumeAdded())
             assertEquals(AddDeviceResult.Offline, model.uiState.value.refusal)
-            assertNull(engine.status.value.awaitedDeviceId)
 
             engine.setOffline(false)
             model.add()
             runCurrent()
             assertNull(model.consumeAdded())
             assertEquals(AddDeviceResult.OwnId, model.uiState.value.refusal)
-            assertNull(engine.status.value.awaitedDeviceId)
         } finally {
             model.viewModelScope.cancel()
             runCurrent()

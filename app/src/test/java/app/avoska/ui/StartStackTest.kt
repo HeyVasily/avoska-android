@@ -22,7 +22,6 @@ class StartStackTest {
     @Test
     fun startsAtPairingFilesOrTheFolderList() {
         assertEquals(listOf(firstRun), startStack(noFolders))
-        assertEquals(listOf(firstRun, waiting), startStack(noFolders.copy(awaitedDeviceId = "peer")))
         assertEquals(listOf(firstRun, waiting), startStack(noFolders.copy(devices = listOf(Device("peer", null, false)))))
         assertEquals(listOf(files), startStack(single))
         assertEquals(listOf(Screen.Folders), startStack(several))
@@ -38,16 +37,16 @@ class StartStackTest {
         val password = Screen.FolderPassword(one.id, "peer", forOffer = false)
         val other = Screen.Files(two.id)
         assertEquals(listOf(other, Screen.Settings), reconcileStack(stack + password, single.copy(folders = listOf(two))))
-        assertEquals(listOf(firstRun, waiting), reconcileStack(stack, noFolders.copy(awaitedDeviceId = "peer")))
+        assertEquals(listOf(firstRun, waiting), reconcileStack(stack, noFolders.copy(devices = listOf(Device("peer", null, false)))))
     }
 
     @Test
     fun keepsAnExistingPairingStackWhenNoFoldersAreConfigured() {
         val password = Screen.FolderPassword(one.id, "peer", forOffer = true)
-        val awaitingOther = noFolders.copy(awaitedDeviceId = "other", devices = listOf(Device("peer", null, false)))
-        assertEquals(listOf(firstRun, Screen.ConnectFolder("other")), startStack(awaitingOther))
+        val configured = noFolders.copy(devices = listOf(Device("peer", null, false), Device("other", null, false)))
+        assertEquals(listOf(firstRun, waiting), startStack(configured))
         for (stack in listOf(listOf(firstRun), listOf(firstRun, Screen.DeviceId), listOf(firstRun, waiting, password))) {
-            assertEquals(stack, reconcileStack(stack, awaitingOther))
+            assertEquals(stack, reconcileStack(stack, configured))
         }
     }
 

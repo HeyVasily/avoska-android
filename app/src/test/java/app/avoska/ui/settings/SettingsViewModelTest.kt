@@ -9,7 +9,7 @@ import app.avoska.engine.SyncEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -44,17 +44,16 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun settingsRequiresConfirmationUntilTheEngineOffersRetry() = runTest {
+    fun failedRemovalEmitsAMessageAndRequiresAnotherConfirmation() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val demo = DemoSyncEngine(backgroundScope, autoAdvance = false)
         val device = SettingsItem.Device(DemoData.HOME_PC_ID)
         val engine = object : SyncEngine by demo {
-            override val status = MutableStateFlow(demo.status.value)
             var attempts = 0
 
             override suspend fun removeDevice(deviceId: String): Boolean {
                 attempts++
-                return deviceId in status.value.failedDeviceRemovals
+                return attempts == 2
             }
         }
         val model = SettingsViewModel(engine, AppSettings())
@@ -70,18 +69,14 @@ class SettingsViewModelTest {
             model.confirmRemove()
             runCurrent()
             assertEquals(device, model.sheet.value!!.item)
-            assertEquals(R.string.remove_device_failed, model.sheet.value!!.error)
-
-            model.retryDeviceRemoval()
+            assertEquals(R.string.remove_device_failed, model.removalMessages.first())
+            assertFalse(model.sheet.value!!.confirming)
+            model.confirmRemove()
             runCurrent()
             assertEquals(1, engine.attempts)
             model.askRemove()
             assertTrue(model.sheet.value!!.confirming)
-            assertNull(model.sheet.value!!.error)
-
-            model.openItem(device)
-            engine.status.value = engine.status.value.copy(failedDeviceRemovals = setOf(device.id))
-            model.retryDeviceRemoval()
+            model.confirmRemove()
             runCurrent()
             assertEquals(2, engine.attempts)
             assertNull(model.sheet.value)

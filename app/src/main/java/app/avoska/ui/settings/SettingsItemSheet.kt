@@ -38,7 +38,6 @@ internal fun SettingsItemSheet(
     }
     val title = folder?.label ?: device?.name ?: item.id.substringBefore('-')
     val removal = stringResource(if (folder == null) R.string.remove_device else R.string.remove_folder)
-    val retryDevice = device != null && device.id in state.failedDeviceRemovals
     ModalBottomSheet(
         onDismissRequest = viewModel::closeItem,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -68,8 +67,7 @@ internal fun SettingsItemSheet(
                             ?: stringResource(R.string.folder_local_size_unknown),
                     )
                 }
-                val error = sheet.error ?: R.string.remove_device_failed.takeIf { retryDevice && !sheet.busy }
-                error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+                sheet.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
             }
             if (folder != null) {
                 MenuLine(R.drawable.ic_play, stringResource(R.string.action_open)) { onOpenFolder(folder.id) }
@@ -82,9 +80,9 @@ internal fun SettingsItemSheet(
             }
             MenuLine(
                 R.drawable.ic_trash,
-                if (retryDevice) stringResource(R.string.retry) else removal,
+                removal,
                 enabled = !sheet.busy,
-                onClick = if (retryDevice) viewModel::retryDeviceRemoval else viewModel::askRemove,
+                onClick = viewModel::askRemove,
             )
         }
     }

@@ -118,7 +118,7 @@ object DebugHooks {
             "pairing-waiting", "folder-offer" -> {
                 runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID) }
                 if (name == "folder-offer") engine.connectPendingDevices()
-                startStack(engine.status.value)
+                listOf(Screen.AddDevice, Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID))
             }
             else -> files
         }

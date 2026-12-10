@@ -34,7 +34,6 @@ data class DemoFile(
 data class DemoRun(val kind: SyncKind, val queue: List<FileRef>, val paused: Boolean, val id: Long)
 
 data class DemoState(
-    val awaitedDeviceId: String? = null,
     val thisDeviceId: String,
     val files: Map<FileRef, DemoFile>,
     val devices: List<Device>,
@@ -219,7 +218,6 @@ class DemoSyncEngine(
             checkNewDevice(deviceId, untrusted, current.thisDeviceId, existing?.untrusted)?.let { return@synchronized it }
             mutate { s ->
                 s.copy(
-                    awaitedDeviceId = deviceId,
                     devices = if (existing != null) s.devices
                         else s.devices + Device(deviceId, null, connected = false, untrusted = untrusted),
                 )
@@ -307,14 +305,10 @@ class DemoSyncEngine(
         return true
     }
 
-    override fun requestDeviceRemoval(deviceId: String) {
-        scope.launch { removeDevice(deviceId) }
-    }
-
-    override suspend fun removeDevice(deviceId: String): Boolean {
+    override suspend fun removeDevice(deviceId: String): Boolean = synchronized(lock) {
+        if (state.value.offline) return@synchronized false
         mutate { s ->
-            val after = if (s.awaitedDeviceId == deviceId) s.copy(awaitedDeviceId = null) else s
-            if (s.offline) after else after.copy(
+            s.copy(
                 devices = s.devices.filterNot { it.id == deviceId },
                 offers = s.offers.filterNot { it.deviceId == deviceId },
                 folders = s.folders.map { folder ->
@@ -323,7 +317,7 @@ class DemoSyncEngine(
                 },
             )
         }
-        return !state.value.offline
+        true
     }
 
     /** Simulation: the running download receives [bytes]. */
@@ -420,7 +414,6 @@ private fun DemoState.toStatus(): EngineStatus {
     return EngineStatus(
         thisDeviceId = thisDeviceId,
         thisDeviceName = "Pixel 8",
-        awaitedDeviceId = awaitedDeviceId,
         listSource = when {
             offline -> ListSource.OFFLINE
             connecting -> ListSource.STARTING

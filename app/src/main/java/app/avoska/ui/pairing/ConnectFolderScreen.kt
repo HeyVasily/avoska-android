@@ -22,6 +22,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -51,6 +52,7 @@ fun ConnectFolderScreen(
     firstLaunch: Boolean,
     onBack: () -> Unit,
     onUseAnotherId: () -> Unit,
+    active: Boolean = true,
     onDone: () -> Unit,
     /** Opens the Folder password screen to accept an offer that needs the folder password. */
     onFolderPassword: (folderId: String) -> Unit = {},
@@ -58,6 +60,10 @@ fun ConnectFolderScreen(
     onTurnOffOffline: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(state.removal.removed, active) {
+        if (state.removal.removed && active) onUseAnotherId()
+    }
+    val removing = state.removal.running || state.removal.removed
     val device = state.device
     val connected = device?.connected == true
     val waiting = if (firstLaunch) state.offers.isEmpty() else !connected
@@ -83,7 +89,7 @@ fun ConnectFolderScreen(
                 }
                 state.acceptance.failed?.let { offer ->
                     Hint(stringResource(R.string.folder_accept_failed, offer.label))
-                    TextButton(onClick = { viewModel.retryAcceptance() }) { Text(stringResource(R.string.retry)) }
+                    TextButton(onClick = { viewModel.retryAcceptance() }, enabled = !removing) { Text(stringResource(R.string.retry)) }
                 }
                 if (state.acceptance.accepting) Hint(stringResource(R.string.folder_accepting))
                 when {
@@ -108,7 +114,7 @@ fun ConnectFolderScreen(
                                     else -> { { viewModel.accept(offer) } }
                                 },
                                 onIgnore = { viewModel.ignore(offer) },
-                                accepting = state.acceptance.accepting,
+                                accepting = state.acceptance.accepting || removing,
                             )
                         }
                     }
@@ -116,8 +122,10 @@ fun ConnectFolderScreen(
                 }
             }
             if (firstLaunch) {
+                if (state.removal.failed) Hint(stringResource(R.string.remove_device_failed))
                 TextButton(
-                    onClick = onUseAnotherId,
+                    onClick = viewModel::useAnotherId,
+                    enabled = state.canUseAnotherId,
                     modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 16.dp),
                 ) { Text(stringResource(R.string.use_another_id), fontSize = 16.sp) }
             } else {

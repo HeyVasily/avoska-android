@@ -71,10 +71,6 @@ internal class RestSyncEngine(
         val failure: String? = null,
         val deviceId: String,
         val config: ConfigSnapshot? = null,
-        /** A DELETE may take effect in memory without saving. Keep its retry target in Settings. */
-        val failedDeviceRemovals: Map<String, Device> = emptyMap(),
-        val awaited: Awaited? = null,
-        val recoveredPairingTrustConflict: AddDeviceResult.TrustConflict? = null,
         val listed: Boolean? = null,
         val failedAccepts: Set<String> = emptySet(),
         val indexedFolders: Set<String> = emptySet(),
@@ -102,16 +98,12 @@ internal class RestSyncEngine(
 
     private val cached = cache.load()
     private var lastCached = cached
-    /** Confirmations waiting for a fresh config read. Guarded by configLock. */
-    private val confirmedDevices = mutableSetOf<String>()
-    private val pairing = Pairing(File(home.parentFile, "awaited-device.json")) { confirmedDevices += it }
     private val visible = MutableStateFlow(false)
     private val offline = MutableStateFlow(false)
     private val restart = MutableStateFlow(0)
     private val cataloguePublished = MutableStateFlow(false)
     private val live = MutableStateFlow(Live(
         deviceId = cached?.thisDeviceId.orEmpty(),
-        awaited = pairing.record,
         removing = selection.folderRemovals(),
         indexedFolders = cached?.indexedFolders.orEmpty(),
     ))
@@ -397,55 +389,23 @@ internal class RestSyncEngine(
     private suspend fun recoverFolderRemovals(rest: RestApi): Boolean =
         selection.folderRemovals().fold(false) { changed, id -> removeJournalledFolder(id, rest) || changed }
 
-    override fun requestDeviceRemoval(deviceId: String) {
-        scope.launch { removeDevice(deviceId) }
-    }
-
-    override suspend fun removeDevice(deviceId: String): Boolean = withContext(Dispatchers.IO) {
-        try {
+    override suspend fun removeDevice(deviceId: String): Boolean {
+        val rest = api.value?.takeUnless { offline.value } ?: return false
+        return withContext(Dispatchers.IO) {
             configLock.withLock {
-                confirmedDevices.remove(deviceId)
-                if (pairing.record?.deviceId == deviceId) {
-                    pairing.save(null)
-                    live.update { it.copy(awaited = null) }
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: IOException) {
-            Log.w(TAG, "clear awaited device", e)
-            return@withContext false
-        }
-        removeDeviceWhenReady(deviceId)
-    }
-
-    private suspend fun removeDeviceWhenReady(deviceId: String): Boolean {
-        while (true) {
-            val (rest, disabled, failed) = awaitConfigSession()
-            if (disabled || failed || rest == null) return false
-            val result = configLock.withLock {
-                if (offline.value) return@withLock false
-                if (rest !== api.value) return@withLock null
-                confirmedDevices.remove(deviceId)
-                val before = live.value
-                val target = before.failedDeviceRemovals[deviceId] ?: buildDevices(before).find { it.id == deviceId }
-                try {
+                if (offline.value || rest !== api.value) return@withLock false
+                val removed = try {
                     rest.delete("rest", "config", "devices", deviceId)
+                    true
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     Log.w(TAG, "remove device", e)
-                    if (target != null) {
-                        live.update { it.copy(failedDeviceRemovals = it.failedDeviceRemovals + (deviceId to target)) }
-                    }
-                    refreshRequests?.trySend(null)
-                    return@withLock false
+                    false
                 }
 
-                val config = try { readConfig(rest) } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    Log.w(TAG, "refresh after device removal", e)
-                    before.config?.let { previous ->
+                val config = readAfterDeviceChange(rest) ?: if (removed) {
+                    live.value.config?.let { previous ->
                         previous.copy(
                             devices = previous.devices.filterNot { it.id == deviceId },
                             folders = previous.folders.map {
@@ -453,20 +413,29 @@ internal class RestSyncEngine(
                             },
                         )
                     }
-                }
+                } else null
                 live.update {
                     it.copy(
-                        config = config,
-                        offers = it.offers.filterNot { offer -> offer.deviceId == deviceId },
-                        failedDeviceRemovals = it.failedDeviceRemovals - deviceId,
+                        config = config ?: it.config,
+                        offers = if (removed || config?.devices?.none { device -> device.id == deviceId } == true) {
+                            it.offers.filterNot { offer -> offer.deviceId == deviceId }
+                        } else it.offers,
                     )
                 }
-                saveCache()
+                if (removed) saveCache()
                 refreshRequests?.trySend(null)
-                true
+                removed
             }
-            if (result != null) return result
         }
+    }
+
+    private fun readAfterDeviceChange(rest: RestApi): ConfigSnapshot? = try {
+        readConfig(rest)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "refresh after device change", e)
+        null
     }
 
     private suspend fun awaitConfigSession() = combine(api, offline, live) { rest, disabled, state ->
@@ -489,39 +458,25 @@ internal class RestSyncEngine(
             val (rest, disabled, failed) = awaitConfigSession()
             if (disabled) return AddDeviceResult.Offline
             if (failed) return AddDeviceResult.EngineUnavailable
-            var reconnect = false
             val result = configLock.withLock {
                 if (offline.value) return@withLock AddDeviceResult.Offline
                 if (rest !== api.value) return@withLock null
-                reconnect = recoverFolderRemovals(checkNotNull(rest))
-                val devices = deviceConfig(rest)
-                try {
-                    val result = pairing.add(deviceId, untrusted, live.value.deviceId, devices)
-                    // The durable intent remains authoritative if the session closes before the read.
-                    val config = if (result == AddDeviceResult.Added || confirmedDevices.isNotEmpty()) {
-                        try { devices.read() } catch (_: IOException) { null }
-                    } else null
-                    live.update {
-                        it.copy(
-                            config = config ?: it.config,
-                            awaited = pairing.record,
-                            recoveredPairingTrustConflict = pairing.recoveredTrustConflict,
-                            failedDeviceRemovals = if (config != null) {
-                                it.failedDeviceRemovals - confirmedDevices
-                            } else it.failedDeviceRemovals,
-                        )
-                    }
-                    if (config != null) confirmedDevices.clear()
-                    result
+                checkNotNull(rest)
+                val result = try {
+                    addDevice(deviceConfig(rest), deviceId, untrusted, live.value.deviceId)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    if (e is CancellationException) throw e
                     Log.w(TAG, "add device", e)
                     AddDeviceResult.Failed
-                } finally {
+                }
+                if (result == AddDeviceResult.Added || result == AddDeviceResult.Failed) {
+                    readAfterDeviceChange(rest)?.let { config -> live.update { it.copy(config = config) } }
+                    if (result == AddDeviceResult.Added) saveCache()
                     refreshRequests?.trySend(null)
                 }
+                result
             }
-            if (reconnect) reconnectAfterRemoval()
             if (result != null) return result
         }
     }
@@ -538,12 +493,7 @@ internal class RestSyncEngine(
         override fun add(id: String, untrusted: Boolean) {
             val defaults = newDeviceConfig(rest.get("rest", "config", "defaults", "device"), id)
             val device = if (untrusted) JsonObject(defaults + untrustedDevicePatch()) else defaults
-            try {
-                rest.put("rest", "config", "devices", id, body = device)
-            } catch (e: RestHttpError) {
-                if (e.status in 400..499) throw DeviceAddRejected(e.message.orEmpty())
-                throw e
-            }
+            rest.put("rest", "config", "devices", id, body = device)
         }
 
         // Syncthing saves the current config even for this empty patch.
@@ -804,7 +754,7 @@ internal class RestSyncEngine(
         try {
             val complete = configLock.withLock {
                 if (live.value.listed == null) reconnect = recoverFolderRemovals(rest)
-                val config = pairing.settle(live.value.deviceId, deviceConfig(rest))
+                val config = readConfig(rest)
                 val connected = parseConnectedDevices(rest.get("rest", "system", "connections"))
                 val offers = parsePendingFolders(rest.get("rest", "cluster", "pending", "folders"))
                 val now = TimeSource.Monotonic.markNow()
@@ -816,12 +766,8 @@ internal class RestSyncEngine(
                         offers = offers,
                         folderConnections = connectedFolderTimes(folderPeers, current.encryption.connected, current.folderConnections, now),
                         indexedFolders = current.indexedFolders intersect (folderPeers.keys + current.removing),
-                        awaited = pairing.record,
-                        recoveredPairingTrustConflict = pairing.recoveredTrustConflict,
-                        failedDeviceRemovals = current.failedDeviceRemovals - confirmedDevices,
                     )
                 }
-                confirmedDevices.clear()
                 saveCache()
                 val failedAccepts = resumeInterruptedAccepts(rest, config)
                 live.update { it.copy(failedAccepts = failedAccepts) }
@@ -1091,15 +1037,12 @@ internal class RestSyncEngine(
         val (offline, block, removalFailed, networkPending) = availability
         val data = allData - l.removing
         val devices = buildDevices(l)
-        val retryDevices = l.failedDeviceRemovals.values.filter { failed -> devices.none { it.id == failed.id } }
         val connected = devices.count { it.connected }
         val views = data.map { (id, d) -> folderView(id, d, rules[id].orEmpty(), state) }
         val pending = plannedFiles(TransferRequest(SyncKind.SYNC), data)
         return EngineStatus(
             thisDeviceId = l.deviceId,
             thisDeviceName = ownName(l),
-            awaitedDeviceId = l.awaited?.peerId(l.deviceId),
-            recoveredPairingTrustConflict = l.recoveredPairingTrustConflict,
             listSource = when {
                 offline -> ListSource.OFFLINE
                 l.failure != null || l.listed == false -> ListSource.FAILED
@@ -1116,8 +1059,7 @@ internal class RestSyncEngine(
                 !l.settled && devices.isNotEmpty() -> Connection.Connecting
                 else -> Connection.NoDevice
             },
-            devices = devices + retryDevices.map { it.copy(connected = false) },
-            failedDeviceRemovals = l.failedDeviceRemovals.keys,
+            devices = devices,
             folders = buildFolders(l).map { folder ->
                 val local = data[folder.id]
                 folder.copy(localBytes = local?.staged?.let { it + local.held.values.sumOf { file -> file.size } })

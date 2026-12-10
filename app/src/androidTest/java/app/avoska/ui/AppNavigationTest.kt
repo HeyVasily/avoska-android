@@ -2,6 +2,9 @@ package app.avoska.ui
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -130,6 +133,35 @@ class AppNavigationTest {
         }
     }
 
+    @Test
+    fun useAnotherIdStaysOnTheWaitScreenOnFailureAndReturnsOnSuccess() {
+        val demo = firstRunOffer()
+        val firstResult = CompletableDeferred<Boolean>()
+        val secondResult = CompletableDeferred<Boolean>()
+        var attempts = 0
+        val engine = object : SyncEngine by demo {
+            override suspend fun removeDevice(deviceId: String): Boolean {
+                check(deviceId == DemoData.SCANNED_DEVICE_ID)
+                return (if (attempts++ == 0) firstResult else secondResult).await()
+            }
+        }
+        openPairing(engine)
+        val button = compose.onNodeWithText(label(R.string.use_another_id))
+        val accept = compose.onNodeWithText(label(R.string.accept))
+        val error = compose.onNodeWithText(label(R.string.remove_device_failed))
+        button.assertIsEnabled().performClick()
+        button.assertIsNotEnabled()
+        accept.assertIsNotEnabled()
+        firstResult.complete(false)
+        error.assertIsDisplayed()
+        button.assertIsEnabled().performClick()
+        button.assertIsNotEnabled()
+        secondResult.complete(true)
+        val form = hasText(label(R.string.add_a_device))
+        compose.waitUntil(5_000) { compose.onAllNodes(form).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(form).assertIsDisplayed()
+    }
+
     private fun firstRunOffer(): DemoSyncEngine {
         val container = AppContainer(compose.activity.applicationContext, demo = true)
         val engine = container.engine as DemoSyncEngine
@@ -142,7 +174,7 @@ class AppNavigationTest {
 
     private fun openPairing(engine: SyncEngine) {
         val settings = AppSettings()
-        val stack = startStack(engine.status.value)
+        val stack = listOf(Screen.AddDevice, Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID))
         compose.setContent { AvoskaTheme { AppNavigation(engine, settings, stack, onExit = {}) } }
     }
 

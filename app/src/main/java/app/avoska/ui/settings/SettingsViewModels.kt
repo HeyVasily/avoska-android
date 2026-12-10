@@ -3,6 +3,7 @@ package app.avoska.ui.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.avoska.AppSettings
+import app.avoska.R
 import app.avoska.Preferences
 import app.avoska.SyncNetwork
 import app.avoska.engine.Device
@@ -10,6 +11,8 @@ import app.avoska.engine.EngineStatus
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.SharedFolder
 import app.avoska.engine.SyncEngine
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -28,7 +31,6 @@ private fun build(status: EngineStatus, prefs: Preferences) = SettingsUiState(
     networkMode = prefs.networkServers.mode.takeUnless { prefs.networkUnreadable },
     offlineMode = prefs.offlineMode,
     usedBytes = status.onDeviceBytes,
-    failedDeviceRemovals = status.failedDeviceRemovals,
     freeBytes = status.freeBytes,
 )
 
@@ -41,7 +43,6 @@ data class SettingsUiState(
     val offlineMode: Boolean,
     val usedBytes: Long,
     val freeBytes: Long,
-    val failedDeviceRemovals: Set<String> = emptySet(),
 )
 
 sealed interface SettingsItem {
@@ -67,6 +68,8 @@ class SettingsViewModel(private val engine: SyncEngine, private val settings: Ap
 
     private val itemSheet = MutableStateFlow<ItemSheet?>(null)
     val sheet = itemSheet.asStateFlow()
+    private val removalErrors = Channel<Int>(Channel.BUFFERED)
+    val removalMessages = removalErrors.receiveAsFlow()
 
     fun openItem(item: SettingsItem) { itemSheet.value = ItemSheet(item) }
     fun closeItem() { itemSheet.value = null }
@@ -78,13 +81,6 @@ class SettingsViewModel(private val engine: SyncEngine, private val settings: Ap
         remove(current)
     }
 
-    fun retryDeviceRemoval() {
-        val current = itemSheet.value ?: return
-        if (current.item is SettingsItem.Device &&
-            current.item.id in engine.status.value.failedDeviceRemovals
-        ) remove(current)
-    }
-
     private fun remove(current: ItemSheet) {
         if (current.busy) return
         val removing = current.copy(confirming = false, busy = true, error = null)
@@ -92,14 +88,14 @@ class SettingsViewModel(private val engine: SyncEngine, private val settings: Ap
         when (val item = current.item) {
             is SettingsItem.Folder -> {
                 itemSheet.value = if (engine.removeFolder(item.id)) null
-                    else current.copy(confirming = false, error = app.avoska.R.string.remove_folder_not_saved)
+                    else current.copy(confirming = false, error = R.string.remove_folder_not_saved)
             }
             is SettingsItem.Device -> viewModelScope.launch {
                 val removed = engine.removeDevice(item.id)
                 if (itemSheet.value === removing) {
-                    itemSheet.value = if (removed) null
-                        else current.copy(confirming = false, error = app.avoska.R.string.remove_device_failed)
+                    itemSheet.value = if (removed) null else current.copy(confirming = false)
                 }
+                if (!removed) removalErrors.send(R.string.remove_device_failed)
             }
         }
     }
