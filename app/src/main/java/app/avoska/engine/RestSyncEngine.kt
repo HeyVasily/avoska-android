@@ -1106,6 +1106,7 @@ internal class RestSyncEngine(
             devices = devices,
             folders = buildFolders(l),
             pendingOffers = if (l.running) l.offers.filterNot { it.folderId in l.removing } else emptyList(),
+            removedFolders = selection.removedFolders(),
             sync = state.status,
             failure = state.failure,
             pendingBytes = views.sumOf { it.pendingBytes },

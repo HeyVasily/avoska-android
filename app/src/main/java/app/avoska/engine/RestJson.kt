@@ -179,7 +179,7 @@ val WATCHED_EVENTS = listOf(
 
 /** PUT /rest/config/devices/{id}: a new device from the defaults, found through discovery. */
 fun newDeviceConfig(defaults: JsonElement, deviceId: String): JsonObject =
-    JsonObject(defaults.jsonObject + mapOf("deviceID" to JsonPrimitive(deviceId)))
+    JsonObject(defaults.jsonObject + mapOf("deviceID" to JsonPrimitive(deviceId), "autoAcceptFolders" to JsonPrimitive(false)))
 
 /**
  * PUT /rest/config/folders/{id} for an accepted offer: receive-only, shared with the offering

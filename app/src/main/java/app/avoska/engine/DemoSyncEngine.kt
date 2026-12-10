@@ -51,6 +51,7 @@ data class DemoState(
     val freeBytes: Long,
     val indexedFolders: Set<String> = folders.mapTo(mutableSetOf()) { it.id },
     val folderConnections: Map<String, TimeMark> = emptyMap(),
+    val removedFolders: Set<String> = emptySet(),
 )
 
 /**
@@ -304,6 +305,7 @@ class DemoSyncEngine(
             val freed = s.files.values.filter { it.ref.folderId == folderId && it.local != LocalCopy.NONE }.sumOf { it.sizeBytes }
             s.copy(
                 folders = s.folders.filterNot { it.id == folderId },
+                removedFolders = s.removedFolders + folderId,
                 indexedFolders = s.indexedFolders - folderId,
                 folderConnections = s.folderConnections - folderId,
                 files = s.files.filterKeys { it.folderId != folderId },
@@ -430,6 +432,7 @@ private fun DemoState.toStatus(): EngineStatus {
             else -> ListSource.LIVE
         },
         folderConnections = folderConnections,
+        removedFolders = removedFolders,
         hasSelectionOrCopies = files.values.any { it.keep || it.local != LocalCopy.NONE },
         connection = when {
             offline -> Connection.Disabled

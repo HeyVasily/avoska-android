@@ -9,11 +9,14 @@ import app.avoska.engine.EngineStatus
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.ListSource
 import app.avoska.engine.SyncEngine
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -98,6 +101,7 @@ class ConnectFolderViewModel(
 ) : ViewModel() {
     private val acceptance = MutableStateFlow(OfferAcceptance())
     private val removal = MutableStateFlow(DeviceRemoval())
+    private val ignoredOffers = mutableSetOf<Pair<String, String>>()
     val uiState: StateFlow<ConnectFolderUiState> = combine(engine.status, acceptance, removal, ::stateFor)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), stateFor(engine.status.value, acceptance.value, removal.value))
 
@@ -114,6 +118,23 @@ class ConnectFolderViewModel(
 
     private fun canRemove(status: EngineStatus, attempt: OfferAcceptance, removal: DeviceRemoval): Boolean =
         status.listSource == ListSource.LIVE && !attempt.accepting && !removal.running && !removal.removed
+
+    suspend fun autoAcceptWhileWaiting() {
+        combine(engine.status, acceptance, removal, ::automaticOffer).distinctUntilChanged().collectLatest { offer ->
+            if (offer == null) return@collectLatest
+            delay(1_000L)
+            if (offer == automaticOffer(engine.status.value, acceptance.value, removal.value)) accept(offer)
+        }
+    }
+
+    private fun automaticOffer(status: EngineStatus, attempt: OfferAcceptance, removal: DeviceRemoval): FolderOffer? {
+        if (!canRemove(status, attempt, removal) || attempt.failed != null || removal.failed || status.folders.isNotEmpty()) return null
+        if (status.devices.none { it.id == deviceId && it.connected && !it.untrusted }) return null
+        return status.pendingOffers.singleOrNull { it.deviceId == deviceId }?.takeIf {
+            !it.remoteEncrypted && !it.receiveEncrypted && it.folderId !in status.removedFolders &&
+                (it.folderId to it.deviceId) !in ignoredOffers
+        }
+    }
 
     fun useAnotherId() {
         if (!canRemove(engine.status.value, acceptance.value, removal.value)) return
@@ -137,7 +158,8 @@ class ConnectFolderViewModel(
     }
 
     fun ignore(offer: FolderOffer) {
-        if (removal.value.running || removal.value.removed) return
+        if (acceptance.value.accepting || removal.value.running || removal.value.removed) return
+        ignoredOffers += offer.folderId to offer.deviceId
         acceptance.update { attempt ->
             val failed = attempt.failed
             if (failed?.folderId == offer.folderId && failed.deviceId == offer.deviceId) attempt.copy(failed = null)

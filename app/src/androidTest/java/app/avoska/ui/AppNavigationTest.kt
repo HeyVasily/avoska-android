@@ -119,11 +119,12 @@ class AppNavigationTest {
     }
 
     @Test
-    fun firstAcceptOpensFiles() {
-        val engine = firstRunOffer()
+    fun firstAutomaticAcceptOpensFiles() {
+        val engine = firstRunOffer(previouslyRemoved = false)
         openPairing(engine)
-        compose.onNodeWithText(label(R.string.accept)).performClick()
-        compose.onNodeWithText(label(R.string.tab_all_files)).assertIsDisplayed()
+        val files = hasText(label(R.string.tab_all_files))
+        compose.waitUntil(5_000) { compose.onAllNodes(files).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(files).assertIsDisplayed()
     }
 
     @Test
@@ -186,10 +187,12 @@ class AppNavigationTest {
         compose.onNode(form).assertIsDisplayed()
     }
 
-    private fun firstRunOffer(): DemoSyncEngine {
-        val container = AppContainer(compose.activity.applicationContext, demo = true)
-        val engine = container.engine as DemoSyncEngine
-        engine.autoAdvance = false
+    private fun firstRunOffer(previouslyRemoved: Boolean = true): DemoSyncEngine {
+        val engine = DemoSyncEngine(
+            CoroutineScope(Dispatchers.Main),
+            initial = DemoData.initialState().copy(removedFolders = setOf(DemoData.OFFERED_FOLDER_ID).takeIf { previouslyRemoved }.orEmpty()),
+            autoAdvance = false,
+        )
         engine.status.value.folders.forEach { engine.removeFolder(it.id) }
         runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID) }
         engine.connectPendingDevices()

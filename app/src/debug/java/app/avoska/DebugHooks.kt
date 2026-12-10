@@ -126,7 +126,7 @@ object DebugHooks {
                 settings + Screen.FolderPassword(DemoData.FOLDER_ID, DemoData.LAPTOP_ID, forOffer = false)
             }
             "pairing-waiting", "folder-offer" -> {
-                runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID) }
+                runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID, untrusted = name == "folder-offer") }
                 if (name == "folder-offer") engine.connectPendingDevices()
                 listOf(Screen.AddDevice, Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID))
             }

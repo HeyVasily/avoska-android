@@ -33,8 +33,11 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import app.avoska.R
 import app.avoska.engine.FolderOffer
 import app.avoska.ui.common.AppIcon
@@ -60,6 +63,12 @@ fun ConnectFolderScreen(
     onTurnOffOffline: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(viewModel, lifecycle, firstLaunch, active) {
+        if (firstLaunch && active) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.autoAcceptWhileWaiting() }
+        }
+    }
     LaunchedEffect(state.removal.removed, active) {
         if (state.removal.removed && active) onUseAnotherId()
     }
