@@ -198,8 +198,8 @@ The workflow checks the name against the tag and checks that the version code is
 
 Pushing a tag such as `v0.1.0` runs the Release workflow. It compares two clean
 unsigned APKs and runs the repository, Android and F-Droid source checks
-([verification](verification.md#release-apk)). After a required reviewer approves
-the signing job, it signs and verifies the APK. The publish job attaches the APK
+([verification](verification.md#release-apk)). The signing job then signs and
+verifies the APK. The publish job attaches the APK
 and its SHA-256 file to a GitHub Release using the notes from the tagged commit.
 Only the publish job has write access to repository contents.
 
@@ -220,7 +220,7 @@ and **dry_run** disabled.
    ```
 
 2. In **Settings → Environments**, create `release`, restrict deployments to
-   tags matching `v*`, and configure **Required reviewers**.
+   tags matching `v*`. Releases run without manual approval.
 3. Add these environment secrets and the environment variable.
 
    | Name | Kind | Value |
