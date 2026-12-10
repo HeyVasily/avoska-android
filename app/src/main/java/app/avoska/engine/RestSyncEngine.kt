@@ -77,6 +77,7 @@ internal class RestSyncEngine(
         val folderConnections: Map<String, TimeMark> = emptyMap(),
         val connected: Set<String> = emptySet(),
         val offers: List<FolderOffer> = emptyList(),
+        val offerRefresh: Long = 0,
         /** Folder password results of this session. */
         val removing: Set<String> = emptySet(),
         /** Ignore index events through this ID for folders deleted in this session. */
@@ -548,16 +549,17 @@ internal class RestSyncEngine(
         acceptFolder(offer, password = null, automatic = true)
 
     private suspend fun acceptFolder(offer: FolderOffer, password: String?, automatic: Boolean) = withContext(Dispatchers.IO) {
-        val unavailable = if (automatic) AutomaticFolderAcceptResult.OfferChanged else AutomaticFolderAcceptResult.Failed
         var reconnect = false
         val result = configLock.withLock {
+            val changed = AutomaticFolderAcceptResult.OfferChanged(live.value.offerRefresh)
+            val unavailable = if (automatic) changed else AutomaticFolderAcceptResult.Failed
             val current = api.value ?: return@withLock unavailable
             if (offline.value) return@withLock unavailable
             try {
                 reconnect = recoverFolderRemovals(current)
                 if (offer.folderId in selection.folderRemovals()) return@withLock unavailable
                 val before = readConfig(current)
-                if (automatic && !stillEligible(current, before, offer)) return@withLock AutomaticFolderAcceptResult.OfferChanged
+                if (automatic && !stillEligible(current, before, offer)) return@withLock changed
                 if (live.value.removedThisSession[offer.folderId] == Long.MAX_VALUE) {
                     // The watcher may still be delivering an old batch. Take the boundary from
                     // Syncthing's buffer before creating the new folder.
@@ -844,9 +846,15 @@ internal class RestSyncEngine(
                     folders.update { data -> (data.filterKeys { it in known } + updates) - selection.folderRemovals() }
                     requested.size == updates.size
                 }
-                if (firstPass) live.update { it.copy(listed = complete) }
+                val refreshed = complete && failedAccepts.isEmpty()
+                live.update {
+                    it.copy(
+                        listed = if (firstPass) complete else it.listed,
+                        offerRefresh = if (refreshed) it.offerRefresh + 1 else it.offerRefresh,
+                    )
+                }
                 ready.value = true
-                complete && failedAccepts.isEmpty()
+                refreshed
             }
             offerUpdates()
             complete
@@ -1123,6 +1131,7 @@ internal class RestSyncEngine(
             devices = devices,
             folders = buildFolders(l),
             pendingOffers = if (l.running) l.offers.filterNot { it.folderId in l.removing } else emptyList(),
+            offerRefresh = l.offerRefresh,
             removedFolders = selection.removedFolders(),
             sync = state.status,
             failure = state.failure,

@@ -102,6 +102,7 @@ class ConnectFolderViewModel(
 ) : ViewModel() {
     private val acceptance = MutableStateFlow(OfferAcceptance())
     private val removal = MutableStateFlow(DeviceRemoval())
+    private val rejectedAt = MutableStateFlow(-1L)
     private val ignoredOffers = mutableSetOf<Pair<String, String>>()
     val uiState: StateFlow<ConnectFolderUiState> = combine(engine.status, acceptance, removal, ::stateFor)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), stateFor(engine.status.value, acceptance.value, removal.value))
@@ -131,20 +132,31 @@ class ConnectFolderViewModel(
         status.listSource == ListSource.LIVE && !attempt.accepting && !removal.running && !removal.removed
 
     suspend fun autoAcceptWhileWaiting() {
-        combine(engine.status, acceptance, removal, ::automaticOffer).distinctUntilChanged().collectLatest { offer ->
-            if (offer == null) return@collectLatest
-            delay(1_000L)
-            if (offer == automaticOffer(engine.status.value, acceptance.value, removal.value)) startAccept(offer, automatic = true)
-        }
+        combine(engine.status, acceptance, removal, rejectedAt, ::automaticCandidate)
+            .distinctUntilChanged().collectLatest { candidate ->
+                if (candidate == null) return@collectLatest
+                delay(1_000L)
+                if (candidate == automaticCandidate(engine.status.value, acceptance.value, removal.value, rejectedAt.value)) {
+                    startAccept(candidate.offer, automatic = true)
+                }
+            }
     }
 
-    private fun automaticOffer(status: EngineStatus, attempt: OfferAcceptance, removal: DeviceRemoval): FolderOffer? {
+    private data class AutomaticCandidate(val offer: FolderOffer, val rejectedAt: Long)
+
+    private fun automaticCandidate(
+        status: EngineStatus,
+        attempt: OfferAcceptance,
+        removal: DeviceRemoval,
+        rejectedAt: Long,
+    ): AutomaticCandidate? {
+        if (status.offerRefresh <= rejectedAt) return null
         if (!canRemove(status, attempt, removal) || removal.failed || status.folders.isNotEmpty()) return null
         if (status.devices.none { it.id == deviceId && it.connected && !it.untrusted }) return null
         return status.pendingOffers.singleOrNull { it.deviceId == deviceId }?.takeIf {
             it != attempt.failed && !it.remoteEncrypted && !it.receiveEncrypted && it.folderId !in status.removedFolders &&
                 (it.folderId to it.deviceId) !in ignoredOffers
-        }
+        }?.let { AutomaticCandidate(it, rejectedAt) }
     }
 
     fun useAnotherId() {
@@ -168,7 +180,10 @@ class ConnectFolderViewModel(
             acceptance.value = when (result) {
                 AutomaticFolderAcceptResult.Accepted -> OfferAcceptance(accepting = true)
                 AutomaticFolderAcceptResult.Failed -> OfferAcceptance(failed = offer).withCurrentFailure(engine.status.value)
-                AutomaticFolderAcceptResult.OfferChanged -> OfferAcceptance()
+                is AutomaticFolderAcceptResult.OfferChanged -> {
+                    rejectedAt.value = result.offerRefresh
+                    OfferAcceptance()
+                }
             }
         }
     }

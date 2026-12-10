@@ -13,6 +13,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -123,13 +124,44 @@ class ConnectFolderViewModelTest {
     @Test
     fun changedOfferSetReturnsToObservingWithoutRetry() = runTest {
         withAutomaticAcceptance { engine, model ->
-            engine.offersAtAccept = listOf(offer, other)
-            advanceTimeBy(1_000)
+            engine.restOffers = listOf(offer, other)
+            advanceTimeBy(1_010)
             runCurrent()
             assertEquals(OfferAcceptance(), model.uiState.value.acceptance)
+            assertEquals(listOf(offer), model.uiState.value.offers)
+            engine.publishOffers()
+            runCurrent()
             assertEquals(listOf(offer, other), model.uiState.value.offers)
             advanceTimeBy(1_000)
             assertEquals(listOf(offer), engine.attempts)
+        }
+    }
+
+    @Test
+    fun rejectedOfferWaitsForFreshPublicationEvenWhenTheSecondOfferIsWithdrawn() = runTest {
+        withAutomaticAcceptance { engine, model ->
+            advanceTimeBy(900)
+            engine.restOffers = listOf(offer, other)
+            advanceTimeBy(110)
+            runCurrent()
+            assertEquals(listOf(offer), engine.attempts)
+            assertEquals(OfferAcceptance(), model.uiState.value.acceptance)
+
+            advanceTimeBy(190)
+            engine.restOffers = listOf(offer)
+            engine.status.value = engine.status.value.copy(freeBytes = 1L)
+            advanceTimeBy(1_100)
+            assertEquals(listOf(offer), engine.attempts)
+
+            engine.publishOffers()
+            runCurrent()
+            advanceTimeBy(999)
+            runCurrent()
+            assertEquals(listOf(offer), engine.attempts)
+            advanceTimeBy(1)
+            runCurrent()
+            assertEquals(listOf(offer, offer), engine.attempts)
+            assertEquals(offer.folderId, engine.status.value.folders.single().id)
         }
     }
 
@@ -173,15 +205,20 @@ class ConnectFolderViewModelTest {
         override val status: MutableStateFlow<EngineStatus> = MutableStateFlow(demo.status.value)
         val attempts = mutableListOf<FolderOffer>()
         var accepts = true
-        var offersAtAccept: List<FolderOffer>? = null
+        var restOffers: List<FolderOffer>? = null
 
         override suspend fun acceptFolderAutomatically(offer: FolderOffer): AutomaticFolderAcceptResult {
-            offersAtAccept?.let {
+            if ((restOffers ?: status.value.pendingOffers).singleOrNull { it.deviceId == offer.deviceId } != offer) {
                 attempts += offer
-                status.value = status.value.copy(pendingOffers = it)
-                return AutomaticFolderAcceptResult.OfferChanged
+                val offerRefresh = status.value.offerRefresh
+                delay(10)
+                return AutomaticFolderAcceptResult.OfferChanged(offerRefresh)
             }
             return if (acceptFolder(offer)) AutomaticFolderAcceptResult.Accepted else AutomaticFolderAcceptResult.Failed
+        }
+
+        fun publishOffers() {
+            status.value = status.value.copy(pendingOffers = checkNotNull(restOffers), offerRefresh = status.value.offerRefresh + 1)
         }
 
         override suspend fun acceptFolder(offer: FolderOffer, password: String?): Boolean {

@@ -754,14 +754,16 @@ class PairingRecoveryTest {
         }
         withEngine(restApi = factory) { engine ->
             engine.setAppVisible(true)
-            withTimeout(60_000) {
+            val initial = withTimeout(60_000) {
                 engine.status.first { it.listSource == ListSource.LIVE && it.pendingOffers == listOf(offer) }
             }
             secondOfferArrived.set(true)
             assertEquals(listOf(offer), engine.status.value.pendingOffers)
-            assertEquals(AutomaticFolderAcceptResult.OfferChanged, engine.acceptFolderAutomatically(offer))
+            assertEquals(AutomaticFolderAcceptResult.OfferChanged(initial.offerRefresh), engine.acceptFolderAutomatically(offer))
             assertEquals(0, folderWrites.get())
-            withTimeout(60_000) { engine.status.first { it.pendingOffers.toSet() == setOf(offer, second) } }
+            withTimeout(60_000) {
+                engine.status.first { it.offerRefresh > initial.offerRefresh && it.pendingOffers.toSet() == setOf(offer, second) }
+            }
         }
     }
 

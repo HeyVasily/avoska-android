@@ -95,7 +95,12 @@ interface SyncEngine {
     fun ignoreFolder(offer: FolderOffer)
 }
 
-enum class AutomaticFolderAcceptResult { Accepted, Failed, OfferChanged }
+sealed interface AutomaticFolderAcceptResult {
+    data object Accepted : AutomaticFolderAcceptResult
+    data object Failed : AutomaticFolderAcceptResult
+    /** The next attempt needs an offer refresh newer than [offerRefresh]. */
+    data class OfferChanged(val offerRefresh: Long) : AutomaticFolderAcceptResult
+}
 
 /** A file to open in another app; [name] is its indexed name, for the MIME type. */
 data class OpenTarget(val file: java.io.File, val name: String, val subtitles: List<java.io.File> = emptyList())
@@ -230,6 +235,8 @@ data class EngineStatus(
     val folderConnections: Map<String, TimeMark> = emptyMap(),
     val hasSelectionOrCopies: Boolean = hasPendingFiles || onDeviceBytes > 0,
     val removedFolders: Set<String> = emptySet(),
+    /** Advances on a fresh offer observation even if the observed list is identical. */
+    val offerRefresh: Long = 0,
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
 }
