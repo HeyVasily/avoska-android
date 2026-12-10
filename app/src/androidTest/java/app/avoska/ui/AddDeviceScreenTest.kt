@@ -1,19 +1,23 @@
 package app.avoska.ui
 
 import android.Manifest
-import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.pm.PackageManager
-import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.core.app.ActivityOptionsCompat
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import app.avoska.R
 import app.avoska.engine.DemoData
 import app.avoska.AppContainer
@@ -21,6 +25,7 @@ import app.avoska.ui.pairing.AddDeviceScreen
 import app.avoska.ui.pairing.AddDeviceViewModel
 import app.avoska.ui.theme.AvoskaTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -31,23 +36,25 @@ class AddDeviceScreenTest {
 
     @Test
     fun refusingCameraAccessKeepsPastingAvailable() {
-        showForm()
-        assertCameraPermissionDenied()
-        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        val originalFlags = automation.serviceInfo.flags
-        automation.serviceInfo = automation.serviceInfo.apply {
-            flags = originalFlags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
-        }
-        try {
-            compose.onNodeWithText(label(R.string.scan_qr_code)).performClick()
-            compose.waitUntil(10_000) {
-                val window = automation.rootInActiveWindow ?: return@waitUntil false
-                window.findAccessibilityNodeInfosByViewId("com.android.permissioncontroller:id/permission_deny_button")
-                    .any { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+        var requestedPermission: Any? = null
+        val registryOwner = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I, O> onLaunch(
+                    requestCode: Int,
+                    contract: ActivityResultContract<I, O>,
+                    input: I,
+                    options: ActivityOptionsCompat?,
+                ) {
+                    requestedPermission = input
+                    dispatchResult(requestCode, Activity.RESULT_CANCELED, null)
+                }
             }
-        } finally {
-            automation.serviceInfo = automation.serviceInfo.apply { flags = originalFlags }
         }
+        showForm(registryOwner)
+        assertCameraPermissionDenied()
+        compose.runOnIdle { assertNull(requestedPermission) }
+        compose.onNodeWithText(label(R.string.scan_qr_code)).performClick()
+        compose.runOnIdle { assertEquals(Manifest.permission.CAMERA, requestedPermission) }
         compose.onNodeWithText(label(R.string.scan_camera_permission)).assertIsDisplayed()
         assertCameraPermissionDenied()
         compose.runOnIdle {
@@ -73,11 +80,13 @@ class AddDeviceScreenTest {
         untrusted.assertIsOn()
     }
 
-    private fun showForm() {
+    private fun showForm(registryOwner: ActivityResultRegistryOwner = compose.activity) {
         val model = AddDeviceViewModel(AppContainer(compose.activity.applicationContext, demo = true).engine)
         compose.setContent {
             AvoskaTheme {
-                AddDeviceScreen(model, firstLaunch = true, onBack = {}, onAdded = { true }, onShowDeviceId = {})
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner) {
+                    AddDeviceScreen(model, firstLaunch = true, onBack = {}, onAdded = { true }, onShowDeviceId = {})
+                }
             }
         }
     }
