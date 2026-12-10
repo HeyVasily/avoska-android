@@ -32,10 +32,12 @@ mkdir -p "$OUT/bin"
 cd "$ROOT/engine"
 GOTOOLCHAIN="go$(sed -n 's/^go //p' go.mod)"
 export GOTOOLCHAIN
-# gomobile writes absolute local replacements to its generated go.mod. Go embeds
-# these in libgojni.so even with -trimpath. Apply the patch without editing the module cache.
-go mod download golang.org/x/mobile
-mobile="$(go list -m -f '{{.Dir}}' golang.org/x/mobile)"
+# Require the engine's pinned sums and skip VCS stamping in the temporary module.
+export GOWORK=off
+export GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly -buildvcs=false"
+# Use a writable copy for the gomobile patch. It seeds the generated module's
+# go.sum and keeps local replacement paths relative in libgojni.so.
+mobile="$(go list -find -f '{{.Module.Dir}}' golang.org/x/mobile/cmd/gomobile)"
 if [[ "$mobile" != /* || "$mobile" == / || ! -f "$mobile/cmd/gomobile/bind.go" ]]; then
   printf 'bridge: unable to locate the pinned gomobile sources\n' >&2
   exit 1
@@ -44,15 +46,13 @@ mobile_copy="$OUT/${mobile##*/}"
 mkdir -p "$mobile_copy"
 cp -R --no-preserve=mode "$mobile/." "$mobile_copy"
 chmod -R u+w "$mobile_copy"
-patch --batch --fuzz=0 "$mobile_copy/cmd/gomobile/bind.go" "$ROOT/dev/gomobile-relative-module.patch"
+patch --batch --fuzz=0 -d "$mobile_copy/cmd/gomobile" -p0 < "$ROOT/dev/gomobile-relative-module.patch"
 cp go.mod "$OUT/tools.mod"
 cp go.sum "$OUT/tools.sum"
 go mod edit -modfile="$OUT/tools.mod" -replace="golang.org/x/mobile=$mobile_copy"
 go build -modfile="$OUT/tools.mod" -o "$OUT/bin/" golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
 export PATH="$OUT/bin:$PATH"
 
-# Skip VCS stamping so a stray .git above gomobile's temporary build directory cannot break the build.
-export GOFLAGS="${GOFLAGS:+$GOFLAGS }-buildvcs=false"
 start=$(date +%s)
 # -checklinkname=0: Syncthing's anet dependency links to Go internals.
 # The page-size flags keep 16 KB alignment explicit (NDK r28+ defaults to it).
