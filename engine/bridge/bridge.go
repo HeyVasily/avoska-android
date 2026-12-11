@@ -40,6 +40,8 @@ const closeTimeout = time.Second
 // guiUser is the GUI user force sets; see force.
 const guiUser = "avoska"
 
+const apiListenAddr = "127.0.0.1:0"
+
 var (
 	mu       sync.Mutex
 	instance *running
@@ -194,17 +196,12 @@ func start(home string, network networkOptions, deviceName string) (*running, er
 	if err != nil {
 		return nil, fmt.Errorf("certificate: %w", err)
 	}
-	apiAddr, err := freeLoopbackAddr()
-	if err != nil {
-		return nil, err
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	myID := protocol.NewDeviceID(cert.Certificate[0])
 	r := &running{
 		homeDir:   homeDir,
 		downloads: downloadSession{ctx: ctx},
 		cancel:    cancel,
-		apiAddr:   apiAddr,
 		apiKey:    randomKey(),
 		myID:      myID.String(),
 	}
@@ -217,7 +214,7 @@ func start(home string, network networkOptions, deviceName string) (*running, er
 	}
 	r.serve(ctx, cfg)
 	r.cfg = cfg
-	if err := force(cfg, r.apiAddr, r.apiKey, network, myID, deviceName); err != nil {
+	if err := force(cfg, r.apiKey, network, myID, deviceName); err != nil {
 		r.shutdown()
 		return nil, fmt.Errorf("config: %w", err)
 	}
@@ -233,15 +230,14 @@ func start(home string, network networkOptions, deviceName string) (*running, er
 		return nil, err
 	}
 	r.app = app
-	if err := app.Start(); err != nil {
-		r.shutdown()
+	if err := r.startAPI(); err != nil {
 		return nil, err
 	}
 	return r, nil
 }
 
 // force writes the settings every start needs and saves them to config.xml.
-func force(cfg config.Wrapper, apiAddr, apiKey string, network networkOptions, myID protocol.DeviceID, deviceName string) error {
+func force(cfg config.Wrapper, apiKey string, network networkOptions, myID protocol.DeviceID, deviceName string) error {
 	// Without a GUI user and password Syncthing's auth is off, and any app on
 	// the phone could get a CSRF cookie from "/" and use /rest. A user with a
 	// random password nobody knows turns auth on, so the API key is the only
@@ -259,7 +255,7 @@ func force(cfg config.Wrapper, apiAddr, apiKey string, network networkOptions, m
 		}
 
 		c.GUI.Enabled = true // the REST API runs only with the GUI enabled
-		c.GUI.RawAddress = apiAddr
+		c.GUI.RawAddress = apiListenAddr
 		c.GUI.RawUseTLS = false
 		c.GUI.APIKey = apiKey
 		if password != "" {
@@ -281,6 +277,9 @@ func force(cfg config.Wrapper, apiAddr, apiKey string, network networkOptions, m
 		return hashErr
 	}
 	w.Wait()
+	if gui := cfg.GUI(); gui.Address() != apiListenAddr || gui.Network() != "tcp" || gui.UseTLS() {
+		return errors.New("GUI address override conflicts with bridge loopback binding")
+	}
 	return cfg.Save()
 }
 
@@ -307,13 +306,56 @@ func (r *running) stop() {
 	r.shutdown()
 }
 
-func freeLoopbackAddr() (string, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", err
+func (r *running) startAPI() error {
+	// Syncthing binds port zero itself and logs the actual address before
+	// signaling readiness. Its public startup API only returns an error.
+	previous := slog.Default()
+	address := make(chan string, 1)
+	slog.SetDefault(slog.New(apiStartupHandler{Handler: previous.Handler(), address: address}))
+	defer slog.SetDefault(previous)
+
+	if err := r.app.Start(); err != nil {
+		r.shutdown()
+		return err
 	}
-	defer l.Close()
-	return l.Addr().String(), nil
+	select {
+	case r.apiAddr = <-address:
+		return nil
+	default:
+		r.stop()
+		return errors.New("Syncthing did not report a bound loopback API address")
+	}
+}
+
+type apiStartupHandler struct {
+	slog.Handler
+	address chan<- string
+}
+
+func (h apiStartupHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	// The API listener logs with its service context. Syncthing checks
+	// context.Background() before starting the optional hashing benchmark.
+	return (level == slog.LevelInfo && ctx.Done() != nil) || h.Handler.Enabled(ctx, level)
+}
+
+func (h apiStartupHandler) Handle(ctx context.Context, record slog.Record) error {
+	if record.Message == "GUI and API listening" {
+		record.Attrs(func(attr slog.Attr) bool {
+			addr, ok := attr.Value.Any().(*net.TCPAddr)
+			if attr.Key == "address" && ok && addr.IP.Equal(net.IPv4(127, 0, 0, 1)) && addr.Port > 0 {
+				select {
+				case h.address <- addr.String():
+				default:
+				}
+				return false
+			}
+			return true
+		})
+	}
+	if h.Handler.Enabled(ctx, record.Level) {
+		return h.Handler.Handle(ctx, record)
+	}
+	return nil
 }
 
 func randomKey() string {
