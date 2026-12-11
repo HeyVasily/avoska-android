@@ -37,12 +37,12 @@ internal class EngineProbe(
     private var holds = 0
     private var decisions = 0
     private var startDecisions = 0
-    private var running = false
     private var starts = 0
     private var stops = 0
     private var stoppedAt: Long? = null
     private var deviceId: String? = null
-    private var apiAddress: String? = null
+    private var readApiAddress: (() -> String)? = null
+    private var lastApiAddress: String? = null
 
     private var phase = "IDLE"
     private var kind: String? = null
@@ -81,14 +81,20 @@ internal class EngineProbe(
         if (start) startDecisions++
     }
 
-    override fun started(deviceId: String, apiAddress: String) = record {
-        running = true
+    override fun started(deviceId: String, apiAddress: () -> String) = record {
         starts++
         this.deviceId = deviceId
-        // Keep the address after stop so the harness can check that the socket closed.
-        this.apiAddress = apiAddress
+        readApiAddress = apiAddress
+        lastApiAddress = apiAddress().takeIf { it.isNotEmpty() }
     }
-    override fun stopped() = record { running = false; stops++; stoppedAt = wallMillis() }
+
+    override fun stopped(apiAddress: String) = record {
+        readApiAddress = null
+        stops++
+        stoppedAt = wallMillis()
+        // Keep the address after stop so the harness can check that the socket closed.
+        if (apiAddress.isNotEmpty()) lastApiAddress = apiAddress
+    }
 
     override fun transfer(state: TransferState) = record {
         phase = state.phase.name
@@ -176,12 +182,14 @@ internal class EngineProbe(
             put("startDecisions", startDecisions)
         }
         putJsonObject("engine") {
-            put("running", running)
+            val address = readApiAddress?.invoke()?.takeIf { it.isNotEmpty() }
+            if (address != null) lastApiAddress = address
+            put("running", address != null)
             put("starts", starts)
             put("stops", stops)
             put("stoppedAt", stoppedAt)
             put("deviceId", deviceId)
-            put("apiAddress", apiAddress)
+            put("apiAddress", lastApiAddress)
         }
         putJsonObject("transfer") {
             put("phase", phase)

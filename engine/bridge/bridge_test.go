@@ -24,6 +24,72 @@ import (
 
 const testNetwork = `{"listenAddresses":["tcp://127.0.0.1:0"],"discoveryServers":[]}`
 
+func TestAPIAddressFollowsGUIRestart(t *testing.T) {
+	previous := slog.Default()
+	bound := make(chan string, 2)
+	slog.SetDefault(slog.New(guiBindObserver{Handler: previous.Handler(), bound: bound}))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	if err := Start(t.TempDir(), testNetwork, ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = Stop() })
+	select {
+	case <-bound: // Start waits for the initial bind.
+	default:
+		t.Fatal("no initial GUI bind observed")
+	}
+	change, err := instance.cfg.Modify(func(c *config.Configuration) { c.GUI.Theme = "dark" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	change.Wait()
+	select {
+	case addr := <-bound:
+		if got := APIAddress(); got != addr {
+			t.Fatalf("published API address %q, listener rebound to %q", got, addr)
+		}
+		if APIAddressForKey(APIKey()) != addr || APIAddressForKey("") != "" {
+			t.Fatal("key-scoped API address does not match the running session")
+		}
+		var status struct {
+			GUIAddressUsed string `json:"guiAddressUsed"`
+		}
+		get(t, APIAddress(), APIKey(), "/rest/system/status", &status)
+		if status.GUIAddressUsed != addr {
+			t.Fatalf("REST reports %q, listener rebound to %q", status.GUIAddressUsed, addr)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("no GUI rebind observed")
+	}
+}
+
+type guiBindObserver struct {
+	slog.Handler
+	bound chan<- string
+}
+
+func (h guiBindObserver) Enabled(ctx context.Context, level slog.Level) bool {
+	return (level == slog.LevelInfo && ctx.Done() != nil) || h.Handler.Enabled(ctx, level)
+}
+
+func (h guiBindObserver) Handle(ctx context.Context, record slog.Record) error {
+	if record.Message == "GUI and API listening" {
+		record.Attrs(func(attr slog.Attr) bool {
+			if addr, ok := attr.Value.Any().(*net.TCPAddr); attr.Key == "address" && ok {
+				select {
+				case h.bound <- addr.String():
+				default:
+				}
+			}
+			return true
+		})
+	}
+	if h.Handler.Enabled(ctx, record.Level) {
+		return h.Handler.Handle(ctx, record)
+	}
+	return nil
+}
+
 func TestStartBindsAPIPortWithCompetingListener(t *testing.T) {
 	home := t.TempDir()
 	var competitor net.Listener
@@ -44,7 +110,7 @@ func TestStartBindsAPIPortWithCompetingListener(t *testing.T) {
 			t.Cleanup(func() { _ = competitor.Close() })
 		},
 	}))
-	defer slog.SetDefault(previous)
+	t.Cleanup(func() { slog.SetDefault(previous) })
 
 	if err := Start(home, testNetwork, ""); err != nil {
 		t.Fatal(err)

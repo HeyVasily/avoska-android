@@ -19,7 +19,8 @@ FAKE_ADB = r"""#!/usr/bin/env python3
 import json, os, re, shlex, sys, time
 args = sys.argv[1:]
 command = args[-1].split("; avoska_rc=")[0]
-if mode := os.environ.get("FAKE_ADB_MODE"):
+mode = os.environ.get("FAKE_ADB_MODE")
+if mode and mode != "no_key":
     if mode == "stall":
         time.sleep(30)
     elif mode == "offline":
@@ -37,7 +38,9 @@ payload, remote, behavior = answer
 if command.startswith("timeout 15 nc "):
     req = sys.stdin.buffer.read()
     assert req.startswith(b"GET /rest/noauth/health HTTP/1.0\r\n")
-    assert b"X-API-Key: fake-key\r\n" in req and "fake-key" not in command
+    expected_key = b"X-API-Key: fake-key\r\n"
+    assert (expected_key in req) == (mode != "no_key")
+    assert "fake-key" not in command
 print(payload, end="")
 if behavior == "stderr":
     print("truncated read", file=sys.stderr)
@@ -124,12 +127,38 @@ class FakeDeviceTest(unittest.TestCase):
             ("HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n", 0, "", False),
             (refused, 1, "", REFUSED), (refused, 1, "cut", None), ("nc: Timeout\n", 1, "", None),
         ):
-            probe = json.dumps({"engine": {"apiAddress": "127.0.0.1:8384", "running": expected is not REFUSED}})
+            probe = json.dumps({"boot": "boot", "engine": {"apiAddress": "127.0.0.1:8384", "running": True, "starts": 1}})
             with self.fake({"run-as app.avoska cat files/syncthing/config.xml": [config, 0, ""],
                             PROBE_STATE: [probe, 0, ""],
                             "timeout 15 nc -w 10 127.0.0.1 8384 2>&1": [payload, code, behavior]}):
                 self.assertIs(self.device.phone("GET", "/rest/noauth/health")[0], expected)
-                self.assertIs(self.device.phone_closed(), None if expected is None else expected is REFUSED)
+
+    def test_phone_closed_probes_retained_address_without_credentials(self):
+        probe = json.dumps({"boot": "boot", "engine": {"apiAddress": "127.0.0.1:8384", "running": False, "starts": 1}})
+        refused = "nc: connect: Connection refused\n"
+        for behavior, expected in (("", True), ("cut", None)):
+            with self.fake({PROBE_STATE: [probe, 0, ""],
+                            "timeout 15 nc -w 10 127.0.0.1 8384 2>&1": [refused, 1, behavior]}, mode="no_key"):
+                self.assertIs(self.device.phone_closed(), expected)
+
+    def test_phone_discards_key_if_session_restarts_during_config_read(self):
+        config_read = "run-as app.avoska cat files/syncthing/config.xml"
+        config = "<configuration><gui><apikey>fake-key</apikey></gui></configuration>"
+        probe = {"boot": "boot", "engine": {"apiAddress": "127.0.0.1:8384", "running": True, "starts": 1}}
+        answers = {PROBE_STATE: [json.dumps(probe), 0, ""], config_read: [config, 0, ""],
+                   "timeout 15 nc -w 10 127.0.0.1 8384 2>&1": ["HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\n{}", 0, ""]}
+        read = self.device.read
+
+        def restart(command, **options):
+            if command == config_read:
+                # The listener may reuse the same port across a full session restart.
+                probe["engine"]["starts"] = 2
+                answers[PROBE_STATE] = [json.dumps(probe), 0, ""]
+                os.environ["FAKE_ADB_ANSWERS"] = json.dumps(answers)
+            return read(command, **options)
+
+        with self.fake(answers), patch.object(self.device, "read", side_effect=restart):
+            self.assertEqual((None, None), self.device.phone("GET", "/rest/noauth/health"))
 
     def test_ui_rejects_a_truncated_fresh_dump(self):
         ui = UI(self.device, None, None)

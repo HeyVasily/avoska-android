@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 DEV = Path(__file__).resolve().parents[1]
 sys.path.append(str(DEV / "resilience"))
 import waits
-from dev.resilience.device import PROBE_STATE, phone_api_address, phone_http_response
+from dev.resilience.device import PROBE_STATE, phone_api_address, phone_api_session, phone_http_response
 
 PKG = "app.avoska"
 ADB_TIMEOUT = int(os.environ.get("ADB_TIMEOUT", "60"))
@@ -88,14 +88,16 @@ class Device:
     def app_read(self, *args):
         return self.read(shlex.join(["run-as", PKG, *args]))
 
-    def phone(self, method, path, body=None):
+    def phone_probe(self):
         try:
-            addr = phone_api_address(json.loads(self.read(PROBE_STATE)))
+            return json.loads(self.read(PROBE_STATE))
         except (TypeError, ValueError):
+            return None
+
+    def phone(self, method, path, body=None):
+        session = phone_api_session(self.phone_probe())
+        if session is None:
             return None, None
-        if addr is None:
-            return None, None
-        port = addr.split(":")[1]
         config = self.read(f"run-as {PKG} cat files/syncthing/config.xml", sensitive=True)
         try:
             gui = ET.fromstring(config).find("gui")
@@ -104,14 +106,21 @@ class Device:
                 return None, None
         except (AttributeError, TypeError, ET.ParseError, ValueError):
             return None, None
+        if phone_api_session(self.phone_probe()) != session:
+            return None, None
+        return self.phone_request(method, path, session[2], body, key)
+
+    def phone_request(self, method, path, addr, body=None, key=None):
+        port = addr.split(":")[1]
         payload = b"" if body is None else json.dumps(body).encode()
+        auth = f"X-API-Key: {key}\r\n" if key is not None else ""
         headers = (
-            f"{method} {path} HTTP/1.0\r\nHost: {addr}\r\nX-API-Key: {key}\r\n"
+            f"{method} {path} HTTP/1.0\r\nHost: {addr}\r\n{auth}"
             f"Content-Type: application/json\r\nContent-Length: {len(payload)}\r\n\r\n"
         ).encode()
         result = self.completed(
             f"timeout 15 nc -w 10 127.0.0.1 {port} 2>&1",
-            stdin=headers + payload, sensitive=True,
+            stdin=headers + payload, sensitive=key is not None,
         )
         if result is None:
             return None, None
@@ -135,7 +144,10 @@ class Device:
         return evaluate(raw, predicate) if ok is True else (None if ok is REFUSED else ok)
 
     def phone_closed(self):
-        outcome, _ = self.phone("GET", "/rest/noauth/health")
+        address = phone_api_address(self.phone_probe(), running=False)
+        if address is None:
+            return None
+        outcome, _ = self.phone_request("GET", "/rest/noauth/health", address)
         return None if outcome is None else outcome is REFUSED
 
     def probe_holds(self, predicate):

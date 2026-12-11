@@ -10,9 +10,9 @@ internal interface EngineTrace {
      * before the engine acts on it, so a session's start always follows a report with [start].
      */
     fun session(visible: Boolean, offline: Boolean, holds: Int, start: Boolean) = Unit
-    /** Syncthing started as [deviceId] with its REST API listening at [apiAddress]. */
-    fun started(deviceId: String, apiAddress: String) = Unit
-    fun stopped() = Unit
+    /** Syncthing started as [deviceId]. [apiAddress] reads its current REST listener. */
+    fun started(deviceId: String, apiAddress: () -> String) = Unit
+    fun stopped(apiAddress: String = "") = Unit
     fun transfer(state: TransferState) = Unit
 
     /** The running transfer checked its device connection and instructions, about once a second. */

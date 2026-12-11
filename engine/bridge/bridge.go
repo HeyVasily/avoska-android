@@ -52,16 +52,17 @@ var (
 )
 
 type running struct {
-	app       *syncthing.App
-	cfg       config.Wrapper
-	homeDir   string
-	job       *downloadJob
-	downloads downloadSession
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
-	apiAddr   string
-	apiKey    string
-	myID      string
+	app            *syncthing.App
+	cfg            config.Wrapper
+	homeDir        string
+	job            *downloadJob
+	downloads      downloadSession
+	cancel         context.CancelFunc
+	wg             sync.WaitGroup
+	apiAddr        atomic.Pointer[net.TCPAddr]
+	previousLogger *slog.Logger
+	apiKey         string
+	myID           string
 }
 
 func init() {
@@ -127,7 +128,24 @@ func Failure() string {
 }
 
 // APIAddress is the REST API's host:port on 127.0.0.1, or "" when stopped.
-func APIAddress() string { return field(func(r *running) string { return r.apiAddr }) }
+func APIAddress() string { return field((*running).apiAddress) }
+
+// APIAddressForKey reports the current address only for the session that owns key.
+func APIAddressForKey(key string) string {
+	return field(func(r *running) string {
+		if r.apiKey == key {
+			return r.apiAddress()
+		}
+		return ""
+	})
+}
+
+func (r *running) apiAddress() string {
+	if addr := r.apiAddr.Load(); addr != nil {
+		return addr.String()
+	}
+	return ""
+}
 
 // APIKey is the REST API key of the running instance, or "" when stopped.
 // It is new on every start.
@@ -293,6 +311,9 @@ func (r *running) serve(ctx context.Context, s interface{ Serve(context.Context)
 
 // shutdown stops the event logger and the config wrapper.
 func (r *running) shutdown() {
+	if r.previousLogger != nil {
+		slog.SetDefault(r.previousLogger)
+	}
 	r.cancel()
 	r.downloads.reads.Wait()
 	r.wg.Wait()
@@ -308,45 +329,44 @@ func (r *running) stop() {
 
 func (r *running) startAPI() error {
 	// Syncthing binds port zero itself and logs the actual address before
-	// signaling readiness. Its public startup API only returns an error.
+	// signaling readiness. Keep observing while the GUI can rebind.
 	previous := slog.Default()
-	address := make(chan string, 1)
-	slog.SetDefault(slog.New(apiStartupHandler{Handler: previous.Handler(), address: address}))
-	defer slog.SetDefault(previous)
+	slog.SetDefault(slog.New(apiListenerHandler{Handler: previous.Handler(), address: &r.apiAddr}))
+	defer func() {
+		if r.previousLogger == nil {
+			slog.SetDefault(previous)
+		}
+	}()
 
 	if err := r.app.Start(); err != nil {
 		r.shutdown()
 		return err
 	}
-	select {
-	case r.apiAddr = <-address:
-		return nil
-	default:
+	if r.apiAddr.Load() == nil {
 		r.stop()
 		return errors.New("Syncthing did not report a bound loopback API address")
 	}
+	r.previousLogger = previous
+	return nil
 }
 
-type apiStartupHandler struct {
+type apiListenerHandler struct {
 	slog.Handler
-	address chan<- string
+	address *atomic.Pointer[net.TCPAddr]
 }
 
-func (h apiStartupHandler) Enabled(ctx context.Context, level slog.Level) bool {
+func (h apiListenerHandler) Enabled(ctx context.Context, level slog.Level) bool {
 	// The API listener logs with its service context. Syncthing checks
 	// context.Background() before starting the optional hashing benchmark.
 	return (level == slog.LevelInfo && ctx.Done() != nil) || h.Handler.Enabled(ctx, level)
 }
 
-func (h apiStartupHandler) Handle(ctx context.Context, record slog.Record) error {
+func (h apiListenerHandler) Handle(ctx context.Context, record slog.Record) error {
 	if record.Message == "GUI and API listening" {
 		record.Attrs(func(attr slog.Attr) bool {
 			addr, ok := attr.Value.Any().(*net.TCPAddr)
 			if attr.Key == "address" && ok && addr.IP.Equal(net.IPv4(127, 0, 0, 1)) && addr.Port > 0 {
-				select {
-				case h.address <- addr.String():
-				default:
-				}
+				h.address.Store(addr)
 				return false
 			}
 			return true
