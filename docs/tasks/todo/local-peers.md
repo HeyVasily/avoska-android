@@ -1,0 +1,14 @@
+---
+title: Download directly from a computer on a local network
+priority: P1
+assignee: agent
+---
+
+## Goal
+When the computer that holds the files is on the same local network as the phone, including the phone's own hotspot, the phone finds it there and downloads from it directly, not through the internet or a relay, and keeps preferring that path while it is available. Such transfers use no mobile data, so with the Wi-Fi sync network setting they run even when the phone's default network is metered, as long as every connection of the transfer goes to a peer on a local network.
+
+## Steps
+- [ ] Find what Syncthing already does: whether a peer reachable both locally and through a relay connects directly, whether an existing relay or internet connection moves to the local address once it appears, and whether the phone discovers and connects to a client of its own hotspot. Record how Android reports the networks meanwhile (default network, tethering interface, metered state) and the results in `docs/decisions.md`. Check: a host test with two Syncthing instances on one network and a relay available.
+- [ ] Where Syncthing does not do it by itself on Android, make the app do it, for example local discovery broadcasts while syncing and Syncthing's connection priorities. Check: an emulator end-to-end run where the computer is on the local network shows a direct connection, never a relay.
+- [ ] Sync networks: the Wi-Fi setting also allows a sync whose connections all go to peers on a local network (a Wi-Fi network or the phone's hotspot), while internet and relay connections stay blocked on a metered network. Update the Sync networks decision. Check: JVM tests of the rule; a host test that Syncthing reports a local connection as local.
+- [ ] Data used counts these transfers as local network.
