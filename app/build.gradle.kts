@@ -21,7 +21,7 @@ android {
         minSdk = 34
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "0.0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // The Syncthing bridge is available for these ABIs.
         ndk.abiFilters += setOf("arm64-v8a", "x86_64")
