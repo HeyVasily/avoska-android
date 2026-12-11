@@ -37,7 +37,7 @@ From top to bottom:
 
 An empty All files tab shows a spinner while Syncthing starts or while a connected computer's
 first index is due. Without a connected folder peer, it asks the user to connect that computer.
-An offline phone, an unavailable list and a removed folder each have their own message.
+Offline mode, an unavailable list and a removed folder each have their own message.
 A successful empty browse shows "This folder is empty" after an index arrives or 30 seconds with a connected folder peer.
 
 Row menu: Download now, Open, Remove from device, Details.

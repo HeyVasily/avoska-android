@@ -74,8 +74,8 @@ Accept opens that folder once it is configured.
 - Each row shows name, size and state. Folders show their total size. A partly selected folder shows how much of the total is selected.
 - Each row has a "keep on device" toggle. Toggling a folder applies to everything inside it, including files added to it later.
 - File states: not selected, selected and waiting for sync, downloading, on device, on device but outdated.
-- The bottom bar shows "Turn on what you want on this phone, then press Sync" when the selection and local library are empty. With a selection it shows the pending download size, free space and Sync.
-- An empty All files tab distinguishes a first index wait, an offline phone, a missing folder connection, an unavailable list and a removed folder. A successful empty browse shows "This folder is empty" after an index arrives or after about 30 seconds with a connected folder peer.
+- The bottom bar shows "Turn on what you want on this phone, then press Sync" when the selection and local library are empty. While bytes remain to download it shows the pending size. When the selected files are on the phone it says "Everything is on the device". The second line shows free space when Sync is available and can show why Sync is blocked when a network restriction applies.
+- An empty All files tab distinguishes a first index wait, Offline mode, a missing folder connection, an unavailable list and a removed folder. A successful empty browse shows "This folder is empty" after an index arrives or after about 30 seconds with a connected folder peer.
 - Each row has a menu: Download now (flow 6), Open, Remove from device, Details. Only the actions that apply to the file's state are shown.
 - Selection changes are saved at once but download nothing until Sync is pressed.
 

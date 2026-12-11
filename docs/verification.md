@@ -126,7 +126,7 @@ folder removal against a real Syncthing peer. `FolderRemovalTest` covers interru
 The script checks, in order:
 
 1. The installed app starts Syncthing in its own process (the state probe shows it running; a `base.apk` mapping in `/proc/<pid>/maps` whose offset lies inside `libgojni.so`'s bytes in the APK, since the library is mapped from the APK without extraction).
-2. The peer adds the phone's device ID (from the phone's REST API) and shares the folder with it. The phone adds the peer through the app's Add a device screen: the ID is typed in chunks of 8 characters and each chunk checked in the field (the emulator's `input text` drops characters under load), and Enter, the field's Done action, adds it. The runner checks that Syncthing's Auto Accept flag is off.
+2. The peer adds the phone's device ID (from the debug state probe) and shares the folder with it. The phone adds the peer through the app's Add a device screen: the ID is typed in chunks of 8 characters and each chunk checked in the field (the emulator's `input text` drops characters under load), and Enter, the field's Done action, adds it. The runner checks that Syncthing's Auto Accept flag is off.
 3. The phone gets a static address for the peer through its REST API, called with `adb shell` and the key from the debug app's config (`run-as`). In broker mode the peer relay listens on the host's IP address because the broker's adb server runs in another network namespace.
 4. The first-run wait screen accepts the connected, trusted peer's single password-free offer automatically. The runner waits for Files to open and show the peer's list.
 5. Files lists the peer names and subdirectory content, including names with special characters.
