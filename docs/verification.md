@@ -195,7 +195,7 @@ The snapshot:
 
 - `boot`, a nonce of the process, and `seq`, advanced by every event;
 - `session`: the inputs the engine last evaluated for its Syncthing session (`visible`, `offline`, `holds`), its `decisions`, and `startDecisions`, those that asked for a running session; each is reported before the engine acts on it;
-- `engine`: `running`, `starts`, `stops` of Syncthing, `deviceId`, its device ID since the first start, and `stoppedAt`, the device's wall clock in ms at the last stop;
+- `engine`: `running`, `starts`, `stops` of Syncthing, `deviceId`, its device ID since the first start, `stoppedAt`, the device's wall clock in ms at the last stop, and `apiAddress`, the loopback REST address from the latest start. The harness reads the address here, retains the ability to check that the socket closed after stop, and reads the API key separately from the app's config through `run-as`;
 - `transfer`: `phase`, `kind`, `pause` and `failure` of the current transfer, and `checks`, how many times a running transfer checked its device connection (about once a second);
 - `job`: `starts` and `stops` (`stopReason`) of the UIDT job, its `ends` and the last `result`;
 - `downloads`: `published` and `removedAfterDeselect` counts, and the `last` published file with its `reused` and `fetched` blocks. The debug probe also reports its persisted download request journal's ID and names across app process restarts. Each publication goes to the diagnostic log as `Download published: <name>`;

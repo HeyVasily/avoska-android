@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 DEV = Path(__file__).resolve().parents[1]
 sys.path.append(str(DEV / "resilience"))
 import waits
-from dev.resilience.device import phone_http_response
+from dev.resilience.device import PROBE_STATE, phone_api_address, phone_http_response
 
 PKG = "app.avoska"
 ADB_TIMEOUT = int(os.environ.get("ADB_TIMEOUT", "60"))
@@ -89,13 +89,18 @@ class Device:
         return self.read(shlex.join(["run-as", PKG, *args]))
 
     def phone(self, method, path, body=None):
+        try:
+            addr = phone_api_address(json.loads(self.read(PROBE_STATE)))
+        except (TypeError, ValueError):
+            return None, None
+        if addr is None:
+            return None, None
+        port = addr.split(":")[1]
         config = self.read(f"run-as {PKG} cat files/syncthing/config.xml", sensitive=True)
         try:
             gui = ET.fromstring(config).find("gui")
-            addr = gui.findtext("address")
             key = gui.findtext("apikey")
-            port = int(addr.removeprefix("127.0.0.1:"))
-            if addr != f"127.0.0.1:{port}" or not 1 <= port <= 65535 or not key:
+            if not key:
                 return None, None
         except (AttributeError, TypeError, ET.ParseError, ValueError):
             return None, None

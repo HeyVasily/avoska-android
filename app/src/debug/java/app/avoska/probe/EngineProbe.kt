@@ -42,6 +42,7 @@ internal class EngineProbe(
     private var stops = 0
     private var stoppedAt: Long? = null
     private var deviceId: String? = null
+    private var apiAddress: String? = null
 
     private var phase = "IDLE"
     private var kind: String? = null
@@ -80,7 +81,13 @@ internal class EngineProbe(
         if (start) startDecisions++
     }
 
-    override fun started(deviceId: String) = record { running = true; starts++; this.deviceId = deviceId }
+    override fun started(deviceId: String, apiAddress: String) = record {
+        running = true
+        starts++
+        this.deviceId = deviceId
+        // Keep the address after stop so the harness can check that the socket closed.
+        this.apiAddress = apiAddress
+    }
     override fun stopped() = record { running = false; stops++; stoppedAt = wallMillis() }
 
     override fun transfer(state: TransferState) = record {
@@ -174,6 +181,7 @@ internal class EngineProbe(
             put("stops", stops)
             put("stoppedAt", stoppedAt)
             put("deviceId", deviceId)
+            put("apiAddress", apiAddress)
         }
         putJsonObject("transfer") {
             put("phase", phase)

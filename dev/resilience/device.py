@@ -113,32 +113,42 @@ def command(method, **extras):
     return m.group(1) == "true", (detail.group(1).strip() if detail else "")
 
 
+def phone_api_address(snapshot):
+    engine = snapshot.get("engine") if isinstance(snapshot, dict) else None
+    address = engine.get("apiAddress") if isinstance(engine, dict) else None
+    if isinstance(address, str):
+        match = re.fullmatch(r"127\.0\.0\.1:([1-9][0-9]{0,4})", address)
+        if match and int(match[1]) <= 65535:
+            return address
+    return None
+
+
 def phone_rest(method, path, body=""):
     """The phone's Syncthing REST API from adb shell (it listens on the device's loopback), with
-    the address and key from the debug app's config. (status, text): True for HTTP 200, False for a
-    valid HTTP 404, and None when the observation failed."""
+    the bound address from the debug probe and key from config.xml. (status, text): True for HTTP
+    200, False for a valid HTTP 404, and None when the observation failed."""
+    address = phone_api_address(probe_snapshot(PROBE_STATE))
+    if address is None:
+        reason = "expected a bound loopback REST address from the state probe"
+        return unread(PROBE_STATE, reason), reason
+    port = address.split(":")[1]
     command = app_shell("cat files/syncthing/config.xml")
     cfg = shell(command, sensitive=True)
     if cfg is None:
         return None, "no config"
     gui = re.search(r"<gui [^>]*>(.*?)</gui>", cfg, re.S)
-    addr = re.search(r"<address>(.*?)</address>", gui.group(1)) if gui else None
     key = re.search(r"<apikey>(.*?)</apikey>", gui.group(1)) if gui else None
-    if not addr or not key:
-        reason = "expected a REST address and key in config.xml"
-        return unread(command, reason), reason
-    endpoint = re.fullmatch(r"127\.0\.0\.1:(\d{1,5})", addr.group(1))
-    if not endpoint or not 1 <= int(endpoint[1]) <= 65535:
-        reason = "expected a loopback REST address with a TCP port in config.xml"
+    if not key:
+        reason = "expected a REST key in config.xml"
         return unread(command, reason), reason
     data = body.encode()
-    request = (f"{method} {path} HTTP/1.0\r\nHost: {addr.group(1)}\r\nX-API-Key: {key.group(1)}\r\n"
+    request = (f"{method} {path} HTTP/1.0\r\nHost: {address}\r\nX-API-Key: {key.group(1)}\r\n"
                f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n").encode() + data
     # Keep the key on stdin and retain only safe diagnostics. The trailer follows a successful nc
     # exit, so the shell preserves a transport error's exit code.
     trailer = b"\nAVOSKA-NC-DONE\n"
     args = ["adb", "shell", "-T", "cat > /data/local/tmp/avoska-request.http && "
-            f"nc -w 10 127.0.0.1 {endpoint[1]} < /data/local/tmp/avoska-request.http && printf '\\nAVOSKA-NC-DONE\\n'"]
+            f"nc -w 10 127.0.0.1 {port} < /data/local/tmp/avoska-request.http && printf '\\nAVOSKA-NC-DONE\\n'"]
     operation = f"{method} {path}"
     rc, out = waits.run(args, timeout=ADB_TIMEOUT, stdin=request, binary=True, operation=operation, sensitive=True)
     if rc != 0:

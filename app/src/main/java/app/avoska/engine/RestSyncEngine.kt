@@ -708,7 +708,7 @@ internal class RestSyncEngine(
             return
         }
         Log.i(TAG, "Syncthing started: device ${session.deviceId}, REST ${session.apiAddress}, ${millisSince(t0)} ms")
-        trace.started(session.deviceId)
+        trace.started(session.deviceId, session.apiAddress)
         val rest = restApi(session)
         val requests = Channel<Set<String>?>(Channel.UNLIMITED)
         live.update { it.copy(running = true, settled = false, failure = null, deviceId = session.deviceId) }

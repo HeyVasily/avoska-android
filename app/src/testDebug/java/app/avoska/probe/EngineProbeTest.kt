@@ -34,11 +34,12 @@ class EngineProbeTest {
         val probe = EngineProbe(boot = "b1", log = {})
         assertEquals(0L, probe.snapshot().seq())
         probe.session(visible = true, offline = false, holds = 0, start = true)
-        probe.started("DEVICE")
+        probe.started("DEVICE", "127.0.0.1:12345")
         probe.published("a.mkv", reused = 3, fetched = 5)
         probe.published("b.mkv", reused = 0, fetched = 1)
         probe.stopped()
-        probe.started("DEVICE")
+        assertEquals(JsonPrimitive("127.0.0.1:12345"), probe.snapshot().at("engine", "apiAddress"))
+        probe.started("DEVICE", "127.0.0.1:23456")
         probe.reconciled("f", moves = 1, auto = 2)
         probe.reconciled("f", moves = 0, auto = 0)
         probe.jobStarted()
@@ -49,6 +50,7 @@ class EngineProbeTest {
         probe.transferChecked()
 
         val s = probe.snapshot()
+        assertEquals(JsonPrimitive("127.0.0.1:23456"), s.at("engine", "apiAddress"))
         assertEquals(14L, s.seq())
         assertEquals(JsonPrimitive("b1"), s.getValue("boot"))
         assertEquals(JsonPrimitive(true), s.at("session", "visible"))
@@ -75,11 +77,11 @@ class EngineProbeTest {
         var wall = 1_000L
         val probe = EngineProbe(boot = "b1", wallMillis = { wall })
         assertEquals(JsonNull, probe.snapshot().getValue("engine").jsonObject.getValue("stoppedAt"))
-        probe.started("DEVICE")
+        probe.started("DEVICE", "127.0.0.1:12345")
         probe.stopped()
         assertEquals(JsonPrimitive(1_000L), probe.snapshot().at("engine", "stoppedAt"))
         wall = 2_500L
-        probe.started("DEVICE")
+        probe.started("DEVICE", "127.0.0.1:12345")
         assertEquals(JsonPrimitive(1_000L), probe.snapshot().at("engine", "stoppedAt"))
         probe.stopped()
         assertEquals(JsonPrimitive(2_500L), probe.snapshot().at("engine", "stoppedAt"))
@@ -133,7 +135,7 @@ class EngineProbeTest {
     @Test
     fun awaitAnswersAtOnceWhenSeqIsAlreadyPast() {
         val probe = EngineProbe(boot = "b1")
-        probe.started("DEVICE")
+        probe.started("DEVICE", "127.0.0.1:12345")
         val start = System.nanoTime()
         assertEquals(1L, probe.await(after = 0, afterBoot = "b1", timeoutMillis = 10_000).seq())
         assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(5))
@@ -206,7 +208,7 @@ class EngineProbeTest {
     fun awaitTimesOutWithTheCurrentSnapshot() {
         var now = 0L
         val probe = EngineProbe(boot = "b1", nowNanos = { now.also { now += 400_000_000 } })
-        probe.started("DEVICE")
+        probe.started("DEVICE", "127.0.0.1:12345")
         val s = probe.await(after = 1, afterBoot = "b1", timeoutMillis = 1_000)
         assertEquals(1L, s.seq())
         assertEquals(JsonPrimitive(1), s.at("engine", "starts"))

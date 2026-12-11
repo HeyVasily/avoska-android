@@ -10,7 +10,7 @@ import unittest
 import zlib
 from unittest.mock import Mock, patch
 
-from dev.e2e.device import Device, Failure, REFUSED, negate, waits
+from dev.e2e.device import Device, Failure, PROBE_STATE, REFUSED, negate, waits
 from dev.e2e.run import FOLDER, SERIES_FILES, Scenario, background_transfer_finished
 from dev.e2e.ui import UI
 from dev.e2e.vlc import CLIP, CLIP_PATH, Playback
@@ -114,7 +114,7 @@ class FakeDeviceTest(unittest.TestCase):
             self.assertTrue(self.device.matches_peer_file(self.out, name))
 
     def test_phone_response_needs_a_completed_command_and_http_body(self):
-        config = ("<configuration><gui><address>127.0.0.1:8384</address>"
+        config = ("<configuration><gui><address>127.0.0.1:0</address>"
                   "<apikey>fake-key</apikey></gui></configuration>")
         response = "HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\n{}"
         refused = "nc: connect: Connection refused\n"
@@ -124,7 +124,9 @@ class FakeDeviceTest(unittest.TestCase):
             ("HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n", 0, "", False),
             (refused, 1, "", REFUSED), (refused, 1, "cut", None), ("nc: Timeout\n", 1, "", None),
         ):
+            probe = json.dumps({"engine": {"apiAddress": "127.0.0.1:8384", "running": expected is not REFUSED}})
             with self.fake({"run-as app.avoska cat files/syncthing/config.xml": [config, 0, ""],
+                            PROBE_STATE: [probe, 0, ""],
                             "timeout 15 nc -w 10 127.0.0.1 8384 2>&1": [payload, code, behavior]}):
                 self.assertIs(self.device.phone("GET", "/rest/noauth/health")[0], expected)
                 self.assertIs(self.device.phone_closed(), None if expected is None else expected is REFUSED)
