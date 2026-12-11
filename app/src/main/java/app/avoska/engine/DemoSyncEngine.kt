@@ -52,6 +52,7 @@ data class DemoState(
     val indexedFolders: Set<String> = folders.mapTo(mutableSetOf()) { it.id },
     val folderConnections: Map<String, TimeMark> = emptyMap(),
     val removedFolders: Set<String> = emptySet(),
+    val pendingDevices: List<PendingDevice> = emptyList(),
 )
 
 /**
@@ -219,14 +220,21 @@ class DemoSyncEngine(
             checkNewDevice(deviceId, untrusted, current.thisDeviceId, existing?.untrusted)?.let { return@synchronized it }
             mutate { s ->
                 s.copy(
+                    pendingDevices = s.pendingDevices.filterNot { it.id == deviceId },
                     devices = if (existing != null) s.devices
-                        else s.devices + Device(deviceId, null, connected = false, untrusted = untrusted),
+                        else s.devices + Device(deviceId, s.pendingDevices.find { it.id == deviceId }?.name, connected = false, untrusted = untrusted),
                 )
             }
             AddDeviceResult.Added
         }
         if (result == AddDeviceResult.Added) scheduleConnect(PAIRING_DELAY_MILLIS)
         return result
+    }
+
+    override suspend fun ignoreDevice(deviceId: String): Boolean = synchronized(lock) {
+        if (state.value.offline) return@synchronized false
+        mutate { s -> s.copy(pendingDevices = s.pendingDevices.filterNot { it.id == deviceId }) }
+        true
     }
 
     override fun retryEngineStart() = Unit
@@ -462,6 +470,7 @@ private fun DemoState.toStatus(): EngineStatus {
         devices = if (offline) devices.map { it.copy(connected = false) } else devices,
         folders = folders,
         pendingOffers = offers,
+        pendingDevices = if (offline) emptyList() else pendingDevices,
         sync = shownRun?.let { run ->
             val queued = run.queue.mapNotNull { files[it] }
             val current = currentOf(run)

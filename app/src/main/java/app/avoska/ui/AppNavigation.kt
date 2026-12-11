@@ -37,6 +37,8 @@ import app.avoska.ui.pairing.AddDeviceScreen
 import app.avoska.ui.pairing.AddDeviceViewModel
 import app.avoska.ui.pairing.ConnectFolderScreen
 import app.avoska.ui.pairing.ConnectFolderViewModel
+import app.avoska.ui.pairing.DeviceRequests
+import app.avoska.ui.pairing.DeviceRequestsViewModel
 import app.avoska.ui.settings.DeviceIdScreen
 import app.avoska.ui.settings.DeviceIdViewModel
 import app.avoska.ui.settings.FolderPasswordScreen
@@ -219,6 +221,12 @@ internal fun AppNavigation(
             NavEntry(key) {
                 val active = backStack.lastOrNull() == key
                 val firstLaunch = backStack.firstOrNull() == Screen.AddDevice
+                val onDeviceAdded: (String) -> Boolean = {
+                    backStack.lastOrNull() == key && push(Screen.ConnectFolder(it))
+                }
+                val deviceRequests: @Composable () -> Unit = {
+                    DeviceRequests(viewModel { DeviceRequestsViewModel(engine) }, active, onDeviceAdded)
+                }
                 when (key) {
                     Screen.Folders -> FoldersScreen(
                         viewModel = viewModel { FoldersViewModel(engine, settings) },
@@ -248,6 +256,7 @@ internal fun AppNavigation(
                         onBack = { pop() },
                         onOpenFolder = ::openFolder,
                         onAddDevice = { push(Screen.AddDevice) },
+                        deviceRequests = deviceRequests,
                         onSyncNetwork = { push(Screen.SyncNetwork) },
                         onNetworkServers = { push(Screen.NetworkServers) },
                         onShowDeviceId = { push(Screen.DeviceId) },
@@ -273,12 +282,19 @@ internal fun AppNavigation(
                         },
                         onBack = { pop() },
                     )
-                    Screen.DeviceId -> DeviceIdScreen(viewModel { DeviceIdViewModel(engine) }, onBack = { pop() })
+                    Screen.DeviceId -> DeviceIdScreen(
+                        viewModel { DeviceIdViewModel(engine) },
+                        onBack = { pop() },
+                        firstLaunch = firstLaunch,
+                        active = active,
+                        deviceRequests = deviceRequests,
+                    )
                     Screen.AddDevice -> AddDeviceScreen(
                         viewModel = viewModel { AddDeviceViewModel(engine) },
                         firstLaunch = firstLaunch,
                         onBack = { pop() },
-                        onAdded = { backStack.lastOrNull() == key && push(Screen.ConnectFolder(it)) },
+                        onAdded = onDeviceAdded,
+                        deviceRequests = deviceRequests,
                         active = active,
                         onShowDeviceId = { push(Screen.DeviceId) },
                         onTurnOffOffline = turnOffOffline.takeIf { firstLaunch && preferences.offlineMode },

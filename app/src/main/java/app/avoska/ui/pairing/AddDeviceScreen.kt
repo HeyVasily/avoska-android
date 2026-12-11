@@ -73,6 +73,7 @@ internal fun AddDeviceScreen(
     onShowDeviceId: () -> Unit,
     active: Boolean = true,
     onTurnOffOffline: (() -> Unit)? = null,
+    deviceRequests: @Composable () -> Unit = {},
     scanner: @Composable (onDismiss: () -> Unit, onUnavailable: () -> Unit, onScanned: (String) -> Unit) -> Unit =
         { onDismiss, onUnavailable, onScanned -> DeviceQrScanner(onDismiss, onUnavailable, onScanned) },
 ) {
@@ -125,6 +126,7 @@ internal fun AddDeviceScreen(
         ) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 onTurnOffOffline?.let { OfflineBanner(it, R.string.pairing_offline_banner) }
+                deviceRequests()
                 Text(
                     stringResource(R.string.add_device_intro),
                     fontSize = 13.sp,

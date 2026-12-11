@@ -21,6 +21,19 @@ class RestJsonTest {
     private fun json(text: String) = Json.parseToJsonElement(text)
 
     @Test
+    fun parsesIncomingRequestsAndKeepsTheOriginalRequestWhenIgnoring() {
+        val pending = json("""{"$peer":{"name":"Desktop","address":"192.168.0.1:22000","time":"2026-12-11T12:00:00Z"}}""").jsonObject
+        assertEquals(listOf(PendingDevice(peer, "Desktop")), parsePendingDevices(pending))
+        val config = json("""{"remoteIgnoredDevices":[{"deviceID":"$phone"}],"devices":[]}""").jsonObject
+        val ignored = checkNotNull(ignoreDeviceConfig(config, pending, peer))
+        val entries = ignored.getValue("remoteIgnoredDevices").jsonArray
+        assertEquals(config.getValue("remoteIgnoredDevices").jsonArray.single(), entries.first())
+        assertEquals(JsonObject(pending.getValue(peer).jsonObject + ("deviceID" to JsonPrimitive(peer))), entries.last())
+        assertEquals(ignored, ignoreDeviceConfig(ignored, JsonObject(emptyMap()), peer))
+        assertEquals(1, parseEvents(json("""[{"id":1,"type":"PendingDevicesChanged"}]"""), since = 0).count)
+    }
+
+    @Test
     fun configListsDevicesAndFolders() {
         val config = parseConfig(
             json(

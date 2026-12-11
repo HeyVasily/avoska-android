@@ -73,6 +73,20 @@ fun parseConnectedDevices(json: JsonElement): Set<String> =
         .filterValues { (it as? JsonObject)?.get("connected")?.let { c -> (c as? JsonPrimitive)?.booleanOrNull } == true }
         .keys
 
+/** GET /rest/cluster/pending/devices. */
+internal fun parsePendingDevices(json: JsonElement): List<PendingDevice> =
+    json.jsonObject.map { (id, value) -> PendingDevice(id, value.jsonObject.str("name").ifBlank { id.substringBefore('-') }) }
+        .sortedBy { it.id }
+
+/** Syncthing's Ignore persists the peer in remoteIgnoredDevices. */
+internal fun ignoreDeviceConfig(config: JsonObject, pending: JsonObject, id: String): JsonObject? {
+    val ignored = config.arr("remoteIgnoredDevices")
+    if (ignored.any { it.jsonObject.str("deviceID") == id }) return config
+    val device = pending.obj(id) ?: return null
+    val entry = JsonObject(device + ("deviceID" to JsonPrimitive(id)))
+    return JsonObject(config + ("remoteIgnoredDevices" to JsonArray(ignored + entry)))
+}
+
 /** GET /rest/cluster/pending/folders: one offer per folder and offering device. */
 fun parsePendingFolders(json: JsonElement): List<FolderOffer> =
     json.jsonObject.flatMap { (folderId, value) ->
@@ -174,7 +188,7 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
  */
 val WATCHED_EVENTS = listOf(
     "ConfigSaved", "DeviceConnected", "DeviceDisconnected", "DevicePaused", "DeviceResumed",
-    "PendingFoldersChanged", "LocalIndexUpdated", "RemoteIndexUpdated", "FolderSummary",
+    "PendingFoldersChanged", "PendingDevicesChanged", "LocalIndexUpdated", "RemoteIndexUpdated", "FolderSummary",
 )
 
 /** PUT /rest/config/devices/{id}: a new device from the defaults, found through discovery. */

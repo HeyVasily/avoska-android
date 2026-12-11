@@ -121,6 +121,9 @@
 
     <!-- My device ID -->
     <string name="my_device_id">My device ID</string>
+    <string name="my_device_id_pairing">Add this phone in Syncthing on your computer using this ID. Keep this screen open while the computer connects.</string>
+    <string name="device_connect_request">%1$s (%2$s) wants to connect</string>
+    <string name="add">Add</string>
     <string name="my_device_id_intro">Another device can scan this code or use the text ID to add this phone.</string>
     <string name="qr_code_description">QR code of this phone\'s device ID</string>
     <string name="share">Share</string>

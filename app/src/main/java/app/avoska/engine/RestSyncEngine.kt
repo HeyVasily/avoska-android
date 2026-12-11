@@ -76,6 +76,7 @@ internal class RestSyncEngine(
         val indexedFolders: Set<String> = emptySet(),
         val folderConnections: Map<String, TimeMark> = emptyMap(),
         val connected: Set<String> = emptySet(),
+        val pendingDevices: List<PendingDevice> = emptyList(),
         val offers: List<FolderOffer> = emptyList(),
         val offerRefresh: Long = 0,
         /** Folder password results of this session. */
@@ -466,6 +467,34 @@ internal class RestSyncEngine(
         }
     }
 
+    override suspend fun ignoreDevice(deviceId: String): Boolean = writeDeviceSetting("ignore device") { rest ->
+        val config = rest.get("rest", "config").jsonObject
+        val pending = rest.get("rest", "cluster", "pending", "devices").jsonObject
+        val updated = ignoreDeviceConfig(config, pending, deviceId) ?: return@writeDeviceSetting false
+        rest.put("rest", "config", body = updated)
+        live.update { it.copy(pendingDevices = it.pendingDevices.filterNot { device -> device.id == deviceId }) }
+        true
+    }
+
+    private suspend fun writeDeviceSetting(action: String, write: (RestApi) -> Boolean): Boolean {
+        val rest = api.value?.takeUnless { offline.value } ?: return false
+        return withContext(Dispatchers.IO) {
+            configLock.withLock {
+                if (offline.value || rest !== api.value) return@withLock false
+                try {
+                    write(rest)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, action, e)
+                    false
+                } finally {
+                    refreshRequests?.trySend(null)
+                }
+            }
+        }
+    }
+
     private fun readAfterDeviceChange(rest: RestApi): ConfigSnapshot? = try {
         readConfig(rest)
     } catch (e: CancellationException) {
@@ -821,6 +850,7 @@ internal class RestSyncEngine(
                 val config = readConfig(rest)
                 val connected = parseConnectedDevices(rest.get("rest", "system", "connections"))
                 val offers = parsePendingFolders(rest.get("rest", "cluster", "pending", "folders"))
+                val pendingDevices = parsePendingDevices(rest.get("rest", "cluster", "pending", "devices"))
                 val now = TimeSource.Monotonic.markNow()
                 val folderPeers = config.folders.associate { it.id to it.deviceIds }
                 live.update { current ->
@@ -828,6 +858,7 @@ internal class RestSyncEngine(
                         config = config,
                         connected = connected,
                         offers = offers,
+                        pendingDevices = pendingDevices,
                         folderConnections = connectedFolderTimes(folderPeers, current.encryption.connected, current.folderConnections, now),
                         indexedFolders = current.indexedFolders intersect (folderPeers.keys + current.removing),
                     )
@@ -1131,6 +1162,7 @@ internal class RestSyncEngine(
             },
             devices = devices,
             folders = buildFolders(l),
+            pendingDevices = if (l.running && !offline) l.pendingDevices.filterNot { pending -> devices.any { it.id == pending.id } } else emptyList(),
             pendingOffers = if (l.running) l.offers.filterNot { it.folderId in l.removing } else emptyList(),
             offerRefresh = l.offerRefresh,
             removedFolders = selection.removedFolders(),
