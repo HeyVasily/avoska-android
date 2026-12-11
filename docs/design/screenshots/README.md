@@ -26,9 +26,10 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Folder password, accepting an offer | `folder-password-light.png` | `folder-password-dark.png` | none |
 | Folder password, wrong password | `folder-password-wrong-light.png` | `folder-password-wrong-dark.png` | none |
 | My device ID | `device-id-light.png` | `device-id-dark.png` | `settings.html` |
-| Add a device, first launch | `add-device-light.png` | `add-device-dark.png` | `first-launch.html` |
+| Add a device, nearby IDs | `add-device-light.png` | `add-device-dark.png` | `first-launch.html` |
 | Confirm on your computer | `pairing-waiting-light.png` | `pairing-waiting-dark.png` | `first-launch.html` |
 | Folder offer for manual acceptance | `folder-offer-light.png` | `folder-offer-dark.png` | `first-launch.html` |
+| Folder offer from Settings | `settings-folder-offer-light.png` | `settings-folder-offer-dark.png` | none |
 
 The system notifications in `first-launch.html` show transfer states. Screens without a mockup follow [ui.md](../ui.md#other-screens).
 
