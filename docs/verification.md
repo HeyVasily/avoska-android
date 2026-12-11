@@ -117,12 +117,18 @@ Gradle's `buildBridge` task (a dependency of every app build) runs `dev/build-br
 
 By default the script leases an emulator from `android-broker`. CI uses `E2E_CONNECTED=1 bash dev/e2e-emulator.sh` with an already connected x86_64 emulator. You can run that command locally and set `ANDROID_SERIAL` if several devices are connected. The test replaces any existing debug app install on the selected emulator. In connected mode the peer relay listens on host loopback and the emulator dials `10.0.2.2`. Set `E2E_HOST_IP` to use a different host address that the emulator can reach. [CI schedule and artifacts](ci.md#emulator)
 
+`StartStackTest` and `ConnectFolderViewModelTest` cover first-run navigation and which offers
+stay manual. `ConnectFolderScreenTest` covers the wait screen. `DeviceQrCodeTest` decodes
+an app-generated QR code. The host tests `TestPendingDeviceAdvertisesPhoneName` and
+`TestRemovedFolderDropsIndexAndIsOfferedAgain` check the phone's name and the result of
+folder removal against a real Syncthing peer. `FolderRemovalTest` covers interrupted cleanup.
+
 The script checks, in order:
 
 1. The installed app starts Syncthing in its own process (the state probe shows it running; a `base.apk` mapping in `/proc/<pid>/maps` whose offset lies inside `libgojni.so`'s bytes in the APK, since the library is mapped from the APK without extraction).
-2. The peer adds the phone's device ID (from the phone's REST API) and shares the folder with it. The phone adds the peer through the app's Add a device screen: the ID is typed in chunks of 8 characters and each chunk checked in the field (the emulator's `input text` drops characters under load), and Enter, the field's Done action, adds it.
+2. The peer adds the phone's device ID (from the debug state probe) and shares the folder with it. The phone adds the peer through the app's Add a device screen: the ID is typed in chunks of 8 characters and each chunk checked in the field (the emulator's `input text` drops characters under load), and Enter, the field's Done action, adds it. The runner checks that Syncthing's Auto Accept flag is off.
 3. The phone gets a static address for the peer through its REST API, called with `adb shell` and the key from the debug app's config (`run-as`). In broker mode the peer relay listens on the host's IP address because the broker's adb server runs in another network namespace.
-4. The folder offer appears on the Connect a folder screen and is accepted in the app.
+4. The first-run wait screen accepts the connected, trusted peer's single password-free offer automatically. The runner waits for Files to open and show the peer's list.
 5. Files lists the peer names and subdirectory content, including names with special characters.
 6. Nothing is downloaded: the folder is receive-only and ignores `*`. The phone's database has 0 local bytes and needs nothing. Only `.stignore` is on disk, and the peer sees the phone at 100%. Selecting a file stores the intent in `files/selection.json`.
 7. Sync publishes the selected file under `files/library`. The app copy and the peer copy have the same SHA-256, and the state probe shows the job finished with exactly that one publication.

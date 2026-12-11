@@ -1,6 +1,6 @@
 # Screenshots
 
-Screenshots of the demo app on the emulator, one per screen and state, in the light and dark theme. The app runs on in-memory demo data: no Syncthing, no sync, no network. Compare them with the [mockups](../mockups/).
+The demo scenes show the app on the emulator in light and dark themes. They run on in-memory demo data. Compare them with the [mockups](../mockups/).
 
 | Screen or state | Light | Dark | Mockup |
 |---|---|---|---|
@@ -28,18 +28,29 @@ Screenshots of the demo app on the emulator, one per screen and state, in the li
 | My device ID | `device-id-light.png` | `device-id-dark.png` | `settings.html` |
 | Add a device, first launch | `add-device-light.png` | `add-device-dark.png` | `first-launch.html` |
 | Confirm on your computer | `pairing-waiting-light.png` | `pairing-waiting-dark.png` | `first-launch.html` |
-| Folder offer | `folder-offer-light.png` | `folder-offer-dark.png` | `first-launch.html` |
+| Folder offer for manual acceptance | `folder-offer-light.png` | `folder-offer-dark.png` | `first-launch.html` |
 
 The system notifications in `first-launch.html` show transfer states. Screens without a mockup follow [ui.md](../ui.md#other-screens).
 
 ## Real engine
 
-Taken by `bash dev/e2e-emulator.sh --screenshots` ([verification.md](../../verification.md)): the debug app with Syncthing running in-process, paired with a peer on the host that shares the folder "Test media". Files shows the peer's list and explains how to select files to download. The peer's device ID is new on every run.
+Taken by `bash dev/e2e-emulator.sh --screenshots` ([verification.md](../../verification.md)): the debug app with Syncthing running in-process, paired with a peer on the host that shares the folder "Test media". Avoska automatically accepts the peer's sole trusted offer. Files shows the peer's list and explains how to select files to download. The peer's device ID is new on every run.
 
 | Screen or state | Light | Dark |
 |---|---|---|
-| Folder offer from the peer, first launch | `real-folder-offer-light.png` | `real-folder-offer-dark.png` |
 | Files with the peer's list | `real-files-light.png` | `real-files-dark.png` |
+
+### Transfer states
+
+The same real-engine run captures the transfer bar and the Android notification while Sync
+runs, pauses after a network change and fails after a forced timeout. These are full-size
+1080 x 1920 captures from `.build/screenshots/`.
+
+| State | In Avoska | Android notification |
+|---|---|---|
+| Running | `transfer-sync-running.png` | `transfer-notification.png` |
+| Paused | `transfer-sync-paused.png` | `transfer-notification-paused.png` |
+| Failed | `transfer-sync-failed.png` | `transfer-notification-failed.png` |
 
 ## How they were taken
 
@@ -56,9 +67,9 @@ Run `bash dev/screenshots.sh` (or `bash dev/screenshots.sh <scene>...` for some 
 - Rows are sorted: folders first, then by the chosen order. The mockups list Series before Courses and the files in no particular order.
 - The On device tab lists every kept file across subfolders, so it shows Episode 01 to 08 where the mockup shows two.
 - The waiting step of pairing shows the phone's name and full device ID with steps to confirm the request in Syncthing on the computer.
-- In the folder offer the demo device is "Office PC" offering "Photos" (the mockup: "Home PC" offering "Movies"), because the demo already shares Movies with a Home PC.
+- The manual offer scene shows "Office PC" offering "Photos". Office PC is untrusted in this scene, so Accept opens Folder password.
 - The back arrow on "Confirm on your computer" returns to Add a device.
 - My device ID shows a QR code generated with `io.nayuki:qrcodegen` and the ID in two lines of four groups.
 - Fonts and spacing follow Android's Roboto and the Material 3 components, so text sits a few pixels differently than in the browser mockups.
 - The emulator screen is 1080 x 1920, shorter than the 390 x 844 mockup frame, so Settings is cut off and scrolls.
-- Add a device has the Untrusted device switch, and Settings the Discovery and relays row, which the mockups do not draw.
+- Add a device puts Untrusted device under Advanced and offers to share the Syncthing download link. Settings includes Discovery and relays.

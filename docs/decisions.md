@@ -57,6 +57,17 @@ All decided on 2026-11-02.
 
 - **Adding a computer (2026-12-07):** Add requires an active Syncthing session. In Offline mode, the form asks the user to go online. The phone's own ID and a change to an already configured computer's trust are refused at entry. The app opens Files once the accepted folder is in Syncthing's configuration.
 
+- **Phone name in Syncthing:** before connecting, the app uses Android's device name
+  (`Settings.Global.DEVICE_NAME`), with the model as fallback, when Syncthing's own name is
+  blank or matches the hostname default. A custom Syncthing name is preserved.
+
+- **First-run automatic folder acceptance:** the wait screen accepts the awaited trusted,
+  connected computer's sole offer after it stays eligible for one second. Offers that need
+  a folder password on either side, offers for previously removed folders, and multiple
+  offers from that computer stay on cards for manual handling. The app creates the
+  receive-only folder paused, installs ignore `*`, then resumes it and opens Files once the
+  folder is configured. Syncthing's Auto Accept flag stays off.
+
 - **Device changes follow Syncthing (2026-12-10).** Add checks the running configuration and writes once. It uses PUT for a new computer and an empty PATCH for a computer with matching trust. Remove sends one DELETE in an active session. Only HTTP 200 confirms a save. Other responses show an error, and the device list follows the running configuration. On restart the app shows the devices Syncthing loaded. Device changes have no app journal.
 
 - **Pairing QR scanner (2026-12-10):** CameraX provides the preview, lifecycle binding and
