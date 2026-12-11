@@ -720,6 +720,54 @@ class PairingRecoveryTest {
     }
 
     @Test
+    fun automaticAcceptChecksCurrentRestOffersBeforeWritingTheFolder() = runBlocking {
+        val peer = DemoData.SCANNED_DEVICE_ID
+        val offer = FolderOffer(FOLDER, "Media", peer)
+        val second = FolderOffer("more", "More", peer)
+        prepareSyncthing { api -> configurePeer(api, peer) }
+        val secondOfferArrived = AtomicBoolean()
+        val folderWrites = AtomicInteger()
+        val factory = restWithInterceptor { call ->
+            val request = call.request()
+            val body = when (request.url.encodedPath) {
+                // Keep startup events out of this fixture so the second offer is first seen by preflight.
+                "/rest/events" -> {
+                    val url = request.url.newBuilder().setQueryParameter("since", Int.MAX_VALUE.toString()).build()
+                    return@restWithInterceptor call.proceed(request.newBuilder().url(url).build())
+                }
+                "/rest/system/connections" -> """{"connections":{"$peer":{"connected":true}}}"""
+                "/rest/cluster/pending/folders" -> {
+                    val offered = if (secondOfferArrived.get()) listOf(offer, second) else listOf(offer)
+                    offered.joinToString(",", "{", "}") {
+                        """"${it.folderId}":{"offeredBy":{"$peer":{"label":"${it.label}"}}}"""
+                    }
+                }
+                else -> {
+                    if (request.method != "GET" && request.url.encodedPath.startsWith("/rest/config/folders")) {
+                        folderWrites.incrementAndGet()
+                    }
+                    return@restWithInterceptor call.proceed(request)
+                }
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(body.toResponseBody()).build()
+        }
+        withEngine(restApi = factory) { engine ->
+            engine.setAppVisible(true)
+            val initial = withTimeout(60_000) {
+                engine.status.first { it.listSource == ListSource.LIVE && it.pendingOffers == listOf(offer) }
+            }
+            secondOfferArrived.set(true)
+            assertEquals(listOf(offer), engine.status.value.pendingOffers)
+            assertEquals(AutomaticFolderAcceptResult.OfferChanged(initial.offerRefresh), engine.acceptFolderAutomatically(offer))
+            assertEquals(0, folderWrites.get())
+            withTimeout(60_000) {
+                engine.status.first { it.offerRefresh > initial.offerRefresh && it.pendingOffers.toSet() == setOf(offer, second) }
+            }
+        }
+    }
+
+    @Test
     fun emptyFolderAndExistingSharesReturnAcceptanceFailuresUntilRetried() = runBlocking {
         val first = DemoData.HOME_PC_ID
         val second = DemoData.SCANNED_DEVICE_ID

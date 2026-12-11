@@ -2,14 +2,22 @@ package app.avoska.engine
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.lang.management.ManagementFactory
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+import kotlin.time.TimeSource
 
 class DemoSyncEngineTest {
     private val engine = DemoSyncEngine(CoroutineScope(Dispatchers.Unconfined), autoAdvance = false).apply {
@@ -60,6 +68,49 @@ class DemoSyncEngineTest {
         val before = status
         assertFalse(engine.removeDevice(DemoData.HOME_PC_ID))
         assertEquals(before, status)
+    }
+
+    @Test
+    fun automaticAcceptanceAndDeviceRemovalFollowTheMutationOrder() = runBlocking {
+        val peer = DemoData.SCANNED_DEVICE_ID
+        val offer = FolderOffer("media", "Media", peer)
+        val initial = DemoData.initialState().copy(
+            devices = listOf(Device(peer, "Computer", connected = true)),
+            folders = emptyList(),
+            offers = listOf(offer),
+            connecting = false,
+        )
+        for (acceptFirst in listOf(false, true)) {
+            val mutating = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val clock = object : TimeSource {
+                override fun markNow() = TimeSource.Monotonic.markNow().also {
+                    // The clock is read under the mutation lock, before the state is published.
+                    mutating.countDown()
+                    check(release.await(10, TimeUnit.SECONDS))
+                }
+            }
+            val demo = DemoSyncEngine(this, initial, autoAdvance = false, clock = clock)
+            val accept = FutureTask { runBlocking { demo.acceptFolderAutomatically(offer) } }
+            val remove = FutureTask { runBlocking { demo.removeDevice(peer) } }
+            val first = thread(isDaemon = true, block = if (acceptFirst) accept::run else remove::run)
+            try {
+                assertTrue(mutating.await(10, TimeUnit.SECONDS))
+                val second = thread(isDaemon = true, block = if (acceptFirst) remove::run else accept::run)
+                val threads = ManagementFactory.getThreadMXBean()
+                withTimeout(5_000) {
+                    while (threads.getThreadInfo(second.id)?.lockOwnerId != first.id) delay(1)
+                }
+            } finally {
+                release.countDown()
+            }
+            val expected = if (acceptFirst) AutomaticFolderAcceptResult.Accepted else AutomaticFolderAcceptResult.OfferChanged(0)
+            assertEquals(expected, accept.get(10, TimeUnit.SECONDS))
+            assertTrue(remove.get(10, TimeUnit.SECONDS))
+            assertTrue(demo.status.value.devices.isEmpty())
+            assertEquals(if (acceptFirst) listOf(offer.folderId) else emptyList(), demo.status.value.folders.map { it.id })
+            assertTrue(demo.status.value.folders.all { it.deviceIds.isEmpty() })
+        }
     }
 
     @Test

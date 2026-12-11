@@ -77,6 +77,7 @@ internal class RestSyncEngine(
         val folderConnections: Map<String, TimeMark> = emptyMap(),
         val connected: Set<String> = emptySet(),
         val offers: List<FolderOffer> = emptyList(),
+        val offerRefresh: Long = 0,
         /** Folder password results of this session. */
         val removing: Set<String> = emptySet(),
         /** Ignore index events through this ID for folders deleted in this session. */
@@ -541,33 +542,43 @@ internal class RestSyncEngine(
      * that accepting it downloads nothing (the harness order: paused, ignores, unpause). If the
      * folder already exists (offered by another device too), the offering device is added to it.
      */
-    override suspend fun acceptFolder(offer: FolderOffer, password: String?): Boolean = withContext(Dispatchers.IO) {
+    override suspend fun acceptFolder(offer: FolderOffer, password: String?): Boolean =
+        acceptFolder(offer, password, automatic = false) == AutomaticFolderAcceptResult.Accepted
+
+    override suspend fun acceptFolderAutomatically(offer: FolderOffer): AutomaticFolderAcceptResult =
+        acceptFolder(offer, password = null, automatic = true)
+
+    private suspend fun acceptFolder(offer: FolderOffer, password: String?, automatic: Boolean) = withContext(Dispatchers.IO) {
         var reconnect = false
         val result = configLock.withLock {
-            val current = api.value ?: return@withLock false
-            if (offline.value) return@withLock false
+            val changed = AutomaticFolderAcceptResult.OfferChanged(live.value.offerRefresh)
+            val unavailable = if (automatic) changed else AutomaticFolderAcceptResult.Failed
+            val current = api.value ?: return@withLock unavailable
+            if (offline.value) return@withLock unavailable
             try {
                 reconnect = recoverFolderRemovals(current)
-                if (offer.folderId in selection.folderRemovals()) return@withLock false
+                if (offer.folderId in selection.folderRemovals()) return@withLock unavailable
+                val before = readConfig(current)
+                if (automatic && !stillEligible(current, before, offer)) return@withLock changed
                 if (live.value.removedThisSession[offer.folderId] == Long.MAX_VALUE) {
                     // The watcher may still be delivering an old batch. Take the boundary from
                     // Syncthing's buffer before creating the new folder.
                     val boundary = current.latestEventId()
                     live.update { it.copy(removedThisSession = it.removedThisSession + (offer.folderId to boundary)) }
                 }
-                acceptFolder(current, offer, password)
+                acceptFolder(current, before, offer, password)
                 val config = readConfig(current)
                 val accepted = config.folders.any { it.id == offer.folderId && offer.deviceId in it.deviceIds && !it.paused }
                 if (accepted) {
                     live.update { it.copy(config = config) }
                     saveCache()
                 }
-                accepted
+                if (accepted) AutomaticFolderAcceptResult.Accepted else AutomaticFolderAcceptResult.Failed
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "accept folder failed", e)
-                false
+                AutomaticFolderAcceptResult.Failed
             } finally {
                 refreshRequests?.trySend(null)
             }
@@ -576,8 +587,16 @@ internal class RestSyncEngine(
         result
     }
 
-    private fun acceptFolder(api: RestApi, offer: FolderOffer, password: String?) {
-        var before = readConfig(api)
+    private fun stillEligible(api: RestApi, config: ConfigSnapshot, offer: FolderOffer): Boolean {
+        if (config.folders.isNotEmpty() || offer.folderId in selection.removedFolders()) return false
+        if (config.devices.none { it.id == offer.deviceId && !it.untrusted }) return false
+        if (offer.deviceId !in parseConnectedDevices(api.get("rest", "system", "connections"))) return false
+        val offers = parsePendingFolders(api.get("rest", "cluster", "pending", "folders"))
+        return !offer.remoteEncrypted && !offer.receiveEncrypted && offers.singleOrNull { it.deviceId == offer.deviceId } == offer
+    }
+
+    private fun acceptFolder(api: RestApi, configBefore: ConfigSnapshot, offer: FolderOffer, password: String?) {
+        var before = configBefore
         before.folders.firstOrNull { it.id == offer.folderId && needsAcceptRecovery(it) }?.let {
             finishFolderAccept(api, before, it)
             before = readConfig(api)
@@ -827,9 +846,15 @@ internal class RestSyncEngine(
                     folders.update { data -> (data.filterKeys { it in known } + updates) - selection.folderRemovals() }
                     requested.size == updates.size
                 }
-                if (firstPass) live.update { it.copy(listed = complete) }
+                val refreshed = complete && failedAccepts.isEmpty()
+                live.update {
+                    it.copy(
+                        listed = if (firstPass) complete else it.listed,
+                        offerRefresh = if (refreshed) it.offerRefresh + 1 else it.offerRefresh,
+                    )
+                }
                 ready.value = true
-                complete && failedAccepts.isEmpty()
+                refreshed
             }
             offerUpdates()
             complete
@@ -1106,6 +1131,8 @@ internal class RestSyncEngine(
             devices = devices,
             folders = buildFolders(l),
             pendingOffers = if (l.running) l.offers.filterNot { it.folderId in l.removing } else emptyList(),
+            offerRefresh = l.offerRefresh,
+            removedFolders = selection.removedFolders(),
             sync = state.status,
             failure = state.failure,
             pendingBytes = views.sumOf { it.pendingBytes },

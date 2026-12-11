@@ -563,7 +563,8 @@ class Scenario:
         self.wait(30, "Add a device screen", ui.has, "Add device")
         ui.type_device_id(self.peer_id, self.waits.until)
         ui.key("ENTER")
-        self.wait(30, "phone config has the peer", device.phone_holds, f"/rest/config/devices/{self.peer_id}", lambda _: True)
+        self.wait(30, "phone config has the peer with Syncthing Auto Accept off", device.phone_holds,
+                  f"/rest/config/devices/{self.peer_id}", lambda d: d["autoAcceptFolders"] is False)
         self.check("peer device added through the app UI")
         address = f"tcp://{os.environ['PEER_BEP']}"
         ok, _ = device.phone("PATCH", f"/rest/config/devices/{self.peer_id}", {"addresses": [address]})
@@ -573,16 +574,10 @@ class Scenario:
         self.wait(90, "phone connected to the peer", self.peer_connected)
         self.check("phone and peer connected")
 
-        self.wait(60, f"folder offer with the label {LABEL!r} on screen", ui.query,
-                  lambda: all(ui.named(text) is not None for text in ("Accept", LABEL)))
-        self.check("folder offer shown on the Connect a folder screen")
-        if os.environ["SCREENSHOTS"] == "1":
-            self.screenshot("folder-offer")
-        ui.tap("Accept")
         if playback:
-            self.wait(60, "Files screen lists the Clips folder", ui.has, "Clips")
+            self.wait(60, "Files screen opens automatically and lists the Clips folder", ui.has, "Clips")
             return
-        self.wait(60, "Files screen lists the peer's files", ui.has, "Big video.mkv")
+        self.wait(60, "Files screen opens automatically and lists the peer's files", ui.has, "Big video.mkv")
         self.wait(20, "Files screen lists peer names", self.file_names)
         self.check("Files screen shows the peer names, including special characters")
         if os.environ["SCREENSHOTS"] == "1":

@@ -27,6 +27,7 @@ class SelectionStore(private val file: File) {
         val manual: Map<String, Set<String>> = emptyMap(),
         val removing: Map<String, Set<String>> = emptyMap(),
         val removingFolders: Set<String> = emptySet(),
+        val removedFolders: Set<String> = emptySet(),
     )
 
     private val lock = Any()
@@ -118,6 +119,7 @@ class SelectionStore(private val file: File) {
                 manual = current.manual - folderId,
                 removing = current.removing - folderId,
                 removingFolders = current.removingFolders + folderId,
+                removedFolders = current.removedFolders + folderId,
             ), strict = true)
         }.isSuccess
     }
@@ -127,6 +129,9 @@ class SelectionStore(private val file: File) {
     }
 
     fun folderRemovals(): Set<String> = synchronized(lock) { current.removingFolders }
+
+    /** Folders the user chose to remove require explicit acceptance when offered again. */
+    fun removedFolders(): Set<String> = synchronized(lock) { current.removedFolders }
 
     private fun replaceRoots(folderId: String, roots: Set<String>): Map<String, Set<String>> =
         if (roots.isEmpty()) current.manual - folderId else current.manual + (folderId to roots)
@@ -147,8 +152,9 @@ class SelectionStore(private val file: File) {
             (paths as JsonArray).map { (it as JsonPrimitive).content }.toSet()
         }
         val removingFolders = (root["removingFolders"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content }.toSet()
+        val removedFolders = (root["removedFolders"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content }.toSet()
         Selection(rules - removingFolders, manual.filterValues { it.isNotEmpty() } - removingFolders,
-            removing.filterValues { it.isNotEmpty() } - removingFolders, removingFolders)
+            removing.filterValues { it.isNotEmpty() } - removingFolders, removingFolders, removedFolders)
             .also { intact = true }
     }.getOrDefault(Selection())
 
@@ -159,6 +165,7 @@ class SelectionStore(private val file: File) {
         val json = buildJsonObject {
             put("version", 3)
             if (next.removingFolders.isNotEmpty()) put("removingFolders", JsonArray(next.removingFolders.sorted().map(::JsonPrimitive)))
+            if (next.removedFolders.isNotEmpty()) put("removedFolders", JsonArray(next.removedFolders.sorted().map(::JsonPrimitive)))
             put("folders", JsonObject(next.rules.mapValues { (_, rules) -> JsonObject(rules.mapValues { JsonPrimitive(it.value) }) }))
             put("manual", JsonObject(next.manual.mapValues { (_, roots) -> JsonArray(roots.sorted().map(::JsonPrimitive)) }))
             put("removing", JsonObject(next.removing.mapValues { (_, roots) -> JsonArray(roots.sorted().map(::JsonPrimitive)) }))

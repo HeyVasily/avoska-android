@@ -222,10 +222,11 @@ class RestJsonTest {
     }
 
     @Test
-    fun newDeviceKeepsDefaultsAndSetsId() {
-        val device = newDeviceConfig(json("""{"deviceID":"","name":"","addresses":["dynamic"],"compression":"metadata"}"""), peer)
+    fun newDeviceKeepsDiscoveryDefaultsAndDisablesSyncthingAutoAccept() {
+        val device = newDeviceConfig(json("""{"deviceID":"","name":"","addresses":["dynamic"],"autoAcceptFolders":true}"""), peer)
         assertEquals(peer, device.str("deviceID"))
         assertEquals(JsonArray(listOf(JsonPrimitive("dynamic"))), device["addresses"])
+        assertEquals(JsonPrimitive(false), device["autoAcceptFolders"])
     }
 
     @Test

@@ -51,6 +51,7 @@ data class DemoState(
     val freeBytes: Long,
     val indexedFolders: Set<String> = folders.mapTo(mutableSetOf()) { it.id },
     val folderConnections: Map<String, TimeMark> = emptyMap(),
+    val removedFolders: Set<String> = emptySet(),
 )
 
 /**
@@ -230,7 +231,27 @@ class DemoSyncEngine(
 
     override fun retryEngineStart() = Unit
 
+    override suspend fun acceptFolderAutomatically(offer: FolderOffer): AutomaticFolderAcceptResult = synchronized(lock) {
+        val s = state.value
+        if (s.offline || s.folders.isNotEmpty() || offer.folderId in s.removedFolders ||
+            s.devices.none { it.id == offer.deviceId && it.connected && !it.untrusted } ||
+            offer.remoteEncrypted || offer.receiveEncrypted || s.offers.singleOrNull { it.deviceId == offer.deviceId } != offer
+        ) {
+            val observed = mutableStatus.value
+            // The demo can publish its fresh observation immediately while holding the lock.
+            mutableStatus.value = observed.copy(offerRefresh = observed.offerRefresh + 1)
+            return@synchronized AutomaticFolderAcceptResult.OfferChanged(observed.offerRefresh)
+        }
+        applyFolderAccept(offer, password = null)
+        AutomaticFolderAcceptResult.Accepted
+    }
+
     override suspend fun acceptFolder(offer: FolderOffer, password: String?): Boolean {
+        applyFolderAccept(offer, password)
+        return true
+    }
+
+    private fun applyFolderAccept(offer: FolderOffer, password: String?) {
         mutate { s ->
             val folders = if (s.folders.any { it.id == offer.folderId }) {
                 s.folders.map {
@@ -243,7 +264,6 @@ class DemoSyncEngine(
             val accepted = s.copy(offers = s.offers - offer, folders = folders)
             if (password == null) accepted else accepted.withPassword(offer.folderId, offer.deviceId)
         }
-        return true
     }
 
     /** The demo has no folder data to check a password against: a connected device accepts any. */
@@ -304,6 +324,7 @@ class DemoSyncEngine(
             val freed = s.files.values.filter { it.ref.folderId == folderId && it.local != LocalCopy.NONE }.sumOf { it.sizeBytes }
             s.copy(
                 folders = s.folders.filterNot { it.id == folderId },
+                removedFolders = s.removedFolders + folderId,
                 indexedFolders = s.indexedFolders - folderId,
                 folderConnections = s.folderConnections - folderId,
                 files = s.files.filterKeys { it.folderId != folderId },
@@ -360,7 +381,7 @@ class DemoSyncEngine(
             ))
             if (next != current) {
                 state.value = next
-                mutableStatus.value = next.toStatus()
+                mutableStatus.value = next.toStatus().copy(offerRefresh = mutableStatus.value.offerRefresh)
             }
         }
     }
@@ -430,6 +451,7 @@ private fun DemoState.toStatus(): EngineStatus {
             else -> ListSource.LIVE
         },
         folderConnections = folderConnections,
+        removedFolders = removedFolders,
         hasSelectionOrCopies = files.values.any { it.keep || it.local != LocalCopy.NONE },
         connection = when {
             offline -> Connection.Disabled

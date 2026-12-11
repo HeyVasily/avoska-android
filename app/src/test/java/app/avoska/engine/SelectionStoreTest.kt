@@ -89,6 +89,7 @@ class SelectionStoreTest {
         assertTrue(recovered.snapshot("media").rules.isEmpty())
         recovered.endFolderRemoval("media")
         assertTrue(store(file).folderRemovals().isEmpty())
+        assertEquals(setOf("media"), store(file).removedFolders())
         assertEquals(setOf("photos"), store(file).rules.value.keys)
     }
 

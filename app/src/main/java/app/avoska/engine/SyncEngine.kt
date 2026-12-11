@@ -87,9 +87,19 @@ interface SyncEngine {
     /** Accepts [offer]; [password] is the folder password, for an untrusted or encrypting device. */
     suspend fun acceptFolder(offer: FolderOffer, password: String? = null): Boolean
 
+    /** Rechecks first-run eligibility before applying the normal folder acceptance sequence. */
+    suspend fun acceptFolderAutomatically(offer: FolderOffer): AutomaticFolderAcceptResult
+
     /** Flow 9: replaces the folder password of [folderId] for [deviceId], then marks the device untrusted. */
     fun setFolderPassword(folderId: String, deviceId: String, password: String)
     fun ignoreFolder(offer: FolderOffer)
+}
+
+sealed interface AutomaticFolderAcceptResult {
+    data object Accepted : AutomaticFolderAcceptResult
+    data object Failed : AutomaticFolderAcceptResult
+    /** The next attempt needs an offer refresh newer than [offerRefresh]. */
+    data class OfferChanged(val offerRefresh: Long) : AutomaticFolderAcceptResult
 }
 
 /** A file to open in another app; [name] is its indexed name, for the MIME type. */
@@ -224,6 +234,9 @@ data class EngineStatus(
     /** Start of the current uninterrupted connection to at least one peer of each folder. */
     val folderConnections: Map<String, TimeMark> = emptyMap(),
     val hasSelectionOrCopies: Boolean = hasPendingFiles || onDeviceBytes > 0,
+    val removedFolders: Set<String> = emptySet(),
+    /** Advances on a fresh offer observation even if the observed list is identical. */
+    val offerRefresh: Long = 0,
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
 }
