@@ -1,5 +1,6 @@
 package app.avoska.ui.files
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -132,6 +133,33 @@ internal fun OfflineBanner(onTurnOff: () -> Unit, text: Int = R.string.offline_b
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             TextButton(onClick = onTurnOff) { Text(stringResource(R.string.turn_off), fontSize = 15.sp) }
+        }
+    }
+}
+
+@Composable
+internal fun IntroducerBanner(offer: IntroducerOffer, onAnswer: (Boolean) -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 10.dp)) {
+            Text(
+                stringResource(R.string.introducer_offer, offer.deviceName),
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (offer.failed) {
+                Text(stringResource(R.string.introducer_save_failed), color = MaterialTheme.colorScheme.error)
+            }
+            Row(Modifier.align(Alignment.End)) {
+                TextButton(enabled = !offer.saving, onClick = { onAnswer(false) }) { Text(stringResource(R.string.introducer_dismiss)) }
+                TextButton(enabled = !offer.saving, onClick = { onAnswer(true) }) {
+                    Text(stringResource(if (offer.failed) R.string.retry else R.string.introducer_enable))
+                }
+            }
         }
     }
 }

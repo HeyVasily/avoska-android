@@ -17,7 +17,13 @@ import java.time.Instant
  * run in JVM tests; nothing from Syncthing leaks past this file and RestApi.
  */
 
-data class ConfigDevice(val id: String, val name: String, val untrusted: Boolean = false)
+data class ConfigDevice(
+    val id: String,
+    val name: String,
+    val untrusted: Boolean = false,
+    val introducer: Boolean = false,
+    val introducedBy: String? = null,
+)
 
 data class ConfigFolder(
     val id: String,
@@ -50,7 +56,10 @@ fun parseConfig(json: JsonElement): ConfigSnapshot {
     return ConfigSnapshot(
         devices = root.arr("devices").map { d ->
             val o = d.jsonObject
-            ConfigDevice(o.str("deviceID"), o.str("name"), o.bool("untrusted"))
+            ConfigDevice(
+                o.str("deviceID"), o.str("name"), o.bool("untrusted"),
+                o.bool("introducer"), o.str("introducedBy").ifEmpty { null },
+            )
         },
         folders = root.arr("folders").map { f ->
             val o = f.jsonObject

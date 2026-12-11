@@ -75,6 +75,60 @@ class FilesViewModelTest {
     }
 
     @Test
+    fun firstTrustedPairedComputerIsOfferedAndSaveFailureCanBeRetried() = runBlocking {
+        val peer = DemoData.HOME_PC_ID
+        val initial = DemoData.initialState()
+        val demo = DemoSyncEngine(CoroutineScope(Dispatchers.Unconfined), initial.copy(
+            devices = initial.devices.filter { it.id == peer },
+        ), autoAdvance = false).apply { connectPendingDevices() }
+        val wrapped = object : SyncEngine by demo {
+            var saves = false
+            var writes = 0
+            override suspend fun setIntroducer(deviceId: String, enabled: Boolean): Boolean {
+                assertEquals(peer, deviceId)
+                assertTrue(enabled)
+                writes++
+                return saves && demo.setIntroducer(deviceId, enabled)
+            }
+        }
+        val settings = AppSettings()
+        val model = modelFor(wrapped, settings, DemoData.FOLDER_ID, "")
+        assertEquals(peer, model.uiState.value.introducerOffer?.deviceId)
+        model.answerIntroducerOffer(accept = true)
+        val failed = withTimeout(TIMEOUT) { model.uiState.first { it.introducerOffer?.failed == true } }
+        assertEquals(peer, failed.introducerOffer?.deviceId)
+        assertFalse(settings.preferences.value.introducerOfferAnswered)
+
+        wrapped.saves = true
+        model.answerIntroducerOffer(accept = true)
+        withTimeout(TIMEOUT) { model.uiState.first { it.introducerOffer == null } }
+        assertEquals(2, wrapped.writes)
+        assertTrue(demo.status.value.devices.single().introducer)
+        assertTrue(settings.preferences.value.introducerOfferAnswered)
+        assertNull(modelFor(wrapped, settings, DemoData.FOLDER_ID, "").uiState.value.introducerOffer)
+    }
+
+    @Test
+    fun untrustedPeerGetsNoIntroducerOfferAndDismissalIsRemembered() {
+        val peer = DemoData.HOME_PC_ID
+        val initial = DemoData.initialState()
+        val onlyPeer = initial.devices.single { it.id == peer }
+        val settings = AppSettings()
+        fun model(untrusted: Boolean): FilesViewModel {
+            val demo = DemoSyncEngine(CoroutineScope(Dispatchers.Unconfined), initial.copy(
+                devices = listOf(onlyPeer.copy(untrusted = untrusted)),
+            ), autoAdvance = false).apply { connectPendingDevices() }
+            return modelFor(demo, settings, DemoData.FOLDER_ID, "")
+        }
+        assertNull(model(untrusted = true).uiState.value.introducerOffer)
+        val trusted = model(untrusted = false)
+        assertEquals(peer, trusted.uiState.value.introducerOffer?.deviceId)
+        trusted.answerIntroducerOffer(accept = false)
+        assertTrue(settings.preferences.value.introducerOfferAnswered)
+        assertNull(model(untrusted = false).uiState.value.introducerOffer)
+    }
+
+    @Test
     fun acceptingABannerPublishesOneNavigationResult() = runBlocking {
         engine.addDevice(DemoData.SCANNED_DEVICE_ID)
         engine.connectPendingDevices()

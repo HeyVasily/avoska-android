@@ -7,6 +7,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -54,6 +55,10 @@ internal fun SettingsItemSheet(
                     SelectionContainer { Text(device.id) }
                     val status = passwordProblem(device.password) ?: if (device.connected) R.string.connected else R.string.offline
                     Text(stringResource(status))
+                    device.introducedBy?.let { id ->
+                        val introducer = state.devices.find { it.id == id }?.name ?: id.substringBefore('-')
+                        Text(stringResource(R.string.device_introduced_by, introducer))
+                    }
                 }
                 if (folder != null) {
                     Text(folder.id)
@@ -68,6 +73,20 @@ internal fun SettingsItemSheet(
                     )
                 }
                 sheet.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+            }
+            if (device != null) {
+                val enabled = state.canEditDevices && !sheet.busy
+                SettingsRow(title = stringResource(R.string.introducer), trailing = {
+                    Switch(checked = device.introducer, enabled = enabled, onCheckedChange = viewModel::setIntroducer)
+                })
+                sheet.retryIntroducer?.let { requested ->
+                    Column(Modifier.padding(horizontal = 20.dp)) {
+                        Text(stringResource(R.string.introducer_save_failed), color = MaterialTheme.colorScheme.error)
+                        TextButton(onClick = { viewModel.setIntroducer(requested) }, enabled = enabled) {
+                            Text(stringResource(R.string.retry))
+                        }
+                    }
+                }
             }
             if (folder != null) {
                 MenuLine(R.drawable.ic_play, stringResource(R.string.action_open)) { onOpenFolder(folder.id) }

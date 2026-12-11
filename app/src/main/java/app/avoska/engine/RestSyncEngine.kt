@@ -489,6 +489,17 @@ internal class RestSyncEngine(
         true
     }
 
+    override suspend fun setIntroducer(deviceId: String, enabled: Boolean): Boolean = writeDeviceSetting("set introducer") { rest ->
+        val patch = JsonObject(mapOf("introducer" to JsonPrimitive(enabled)))
+        rest.patch("rest", "config", "devices", deviceId, body = patch)
+        live.update { current ->
+            current.copy(config = current.config?.let { config ->
+                config.copy(devices = config.devices.map { if (it.id == deviceId) it.copy(introducer = enabled) else it })
+            })
+        }
+        true
+    }
+
     private suspend fun writeDeviceSetting(action: String, write: (RestApi) -> Boolean): Boolean {
         val rest = api.value?.takeUnless { offline.value } ?: return false
         return withContext(Dispatchers.IO) {
@@ -1131,6 +1142,8 @@ internal class RestSyncEngine(
                 connected = l.running && it.id in l.connected,
                 untrusted = it.untrusted,
                 password = l.encryption.check(it.id, usesPassword = it.id in withPassword),
+                introducer = it.introducer,
+                introducedBy = it.introducedBy,
             )
         }
     } ?: cached?.devices.orEmpty()

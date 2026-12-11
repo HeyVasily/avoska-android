@@ -4,6 +4,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -45,7 +46,14 @@ internal fun encodeStatus(s: CachedStatus): String = buildJsonObject {
     put("thisDeviceId", s.thisDeviceId)
     put("thisDeviceName", s.thisDeviceName)
     put("indexedFolders", JsonArray(s.indexedFolders.map(::JsonPrimitive)))
-    put("devices", JsonArray(s.devices.map { d -> buildJsonObject { put("id", d.id); put("name", d.name) } }))
+    put("devices", JsonArray(s.devices.map { d ->
+        buildJsonObject {
+            put("id", d.id)
+            put("name", d.name)
+            put("introducer", d.introducer)
+            put("introducedBy", d.introducedBy)
+        }
+    }))
     put(
         "folders",
         JsonArray(s.folders.map { f -> buildJsonObject { put("id", f.id); put("label", f.label); put("deviceCount", f.deviceCount) } }),
@@ -63,7 +71,11 @@ internal fun decodeStatus(text: String): CachedStatus {
         }.toSet(),
         devices = (root["devices"] as? JsonArray).orEmpty().map {
             val o = it.jsonObject
-            Device(o.s("id").orEmpty(), o.s("name"), connected = false)
+            Device(
+                o.s("id").orEmpty(), o.s("name"), connected = false,
+                introducer = (o["introducer"] as? JsonPrimitive)?.booleanOrNull == true,
+                introducedBy = o.s("introducedBy"),
+            )
         },
         folders = (root["folders"] as? JsonArray).orEmpty().map {
             val o = it.jsonObject

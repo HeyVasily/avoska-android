@@ -122,6 +122,12 @@
     <!-- My device ID -->
     <string name="my_device_id">My device ID</string>
     <string name="my_device_id_pairing">Add this phone in Syncthing on your computer using this ID. Keep this screen open while the computer connects.</string>
+    <string name="introducer">Introducer</string>
+    <string name="introducer_dismiss">Dismiss</string>
+    <string name="introducer_enable">Bring them in</string>
+    <string name="introducer_offer">Bring in other computers through %1$s. This phone gets every device that shares the folder with that computer. They leave when that computer drops them. Each device approves this phone once. Add a device that needs a folder password by hand.</string>
+    <string name="introducer_save_failed">Syncthing could not save the Introducer setting. Try again.</string>
+    <string name="device_introduced_by">Introduced by %1$s</string>
     <string name="nearby_devices">Nearby devices</string>
     <string name="device_connect_request">%1$s (%2$s) wants to connect</string>
     <string name="add">Add</string>

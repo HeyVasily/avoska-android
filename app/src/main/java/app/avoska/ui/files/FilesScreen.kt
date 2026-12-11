@@ -156,6 +156,7 @@ fun FilesScreen(
                     state.connection, state.offers, state.passwordProblem, viewModel::turnOffOfflineMode,
                     viewModel::acceptOffer, viewModel::ignoreOffer, onFolderPassword,
                 )
+                state.introducerOffer?.let { IntroducerBanner(it, viewModel::answerIntroducerOffer) }
                 Tabs(state, viewModel::selectTab)
                 SortRow(state.sort, viewModel::selectSort)
             }

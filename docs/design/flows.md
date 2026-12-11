@@ -49,7 +49,23 @@ shows a folder, the wait screen and its Folder password screen give way to Files
 folder list if there are several. If Add a device or My device ID is open, it stays open and
 Back leads to Files or the folder list.
 
-To add more devices, use Settings and follow steps 1 and 2. Done becomes available when the device connects. Later offers appear on Files and the folder list.
+Add a device lists up to five nearby devices with their identicons. Tap an ID to fill the
+field, then tap Add device. The phone listens for local discovery while this screen is open.
+
+Requests to connect appear in Add a device, My device ID and under Devices in Settings. Add
+opens Confirm on your computer. Ignore tells Syncthing to ignore future attempts from that
+computer. On first run, My device ID asks the user to add the phone in Syncthing and keep
+the screen open.
+
+When adding a computer from Settings, Confirm on your computer shows that computer's offers
+above Done. Accept or ignore each offer on that screen. Done becomes available when the device
+connects and returns to Settings. Later offers also appear on Files and the folder list.
+
+Files offers once to bring in other computers through the first trusted paired computer.
+It introduces devices that share the folder with it, and they leave when it drops them.
+Each introduced device approves the phone once. A device that needs a folder password
+is added by hand. The Settings device sheet shows the Introducer switch and, for an
+introduced device, the name of its introducer.
 
 ### 2. Opening the app
 

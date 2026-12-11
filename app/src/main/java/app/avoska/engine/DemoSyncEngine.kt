@@ -242,6 +242,14 @@ class DemoSyncEngine(
         true
     }
 
+    override suspend fun setIntroducer(deviceId: String, enabled: Boolean): Boolean = synchronized(lock) {
+        if (state.value.offline || state.value.devices.none { it.id == deviceId }) return@synchronized false
+        mutate { s ->
+            s.copy(devices = s.devices.map { if (it.id == deviceId) it.copy(introducer = enabled) else it })
+        }
+        true
+    }
+
     override fun retryEngineStart() = Unit
 
     override suspend fun acceptFolderAutomatically(offer: FolderOffer): AutomaticFolderAcceptResult = synchronized(lock) {

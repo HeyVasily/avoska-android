@@ -15,6 +15,13 @@ class AppSettingsTest {
     val tmp = TemporaryFolder()
 
     @Test
+    fun introducerOfferDecisionSurvivesRestart() {
+        val file = File(tmp.root, "settings.properties")
+        AppSettings(file).answerIntroducerOffer()
+        assertTrue(AppSettings(file).preferences.value.introducerOfferAnswered)
+    }
+
+    @Test
     fun settingsSurviveARestartAndBadFilesFallBackToDefaults() {
         val file = File(tmp.root, "settings.properties")
         assertEquals(Preferences(), AppSettings(file).preferences.value)

@@ -24,6 +24,36 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class SettingsViewModelTest {
     @Test
+    fun introducerSwitchRetriesTheRequestedValueAndKeepsTheSheetOpen() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val demo = DemoSyncEngine(backgroundScope, autoAdvance = false)
+        val calls = mutableListOf<Pair<String, Boolean>>()
+        val engine = object : SyncEngine by demo {
+            override suspend fun setIntroducer(deviceId: String, enabled: Boolean): Boolean {
+                calls += deviceId to enabled
+                return calls.size > 1 && demo.setIntroducer(deviceId, enabled)
+            }
+        }
+        val model = SettingsViewModel(engine, AppSettings())
+        val peer = SettingsItem.Device(DemoData.HOME_PC_ID)
+        try {
+            model.openItem(peer)
+            model.setIntroducer(true)
+            runCurrent()
+            assertEquals(true, model.sheet.value?.retryIntroducer)
+            model.setIntroducer(checkNotNull(model.sheet.value?.retryIntroducer))
+            runCurrent()
+            assertEquals(listOf(peer.id to true, peer.id to true), calls)
+            assertEquals(peer, model.sheet.value?.item)
+            assertNull(model.sheet.value?.retryIntroducer)
+            assertTrue(demo.status.value.devices.single { it.id == peer.id }.introducer)
+        } finally {
+            model.viewModelScope.cancel()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
     fun failedFolderJournalWriteKeepsTheFolderAndExplainsThatNothingWasRemoved() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val demo = DemoSyncEngine(backgroundScope, autoAdvance = false)

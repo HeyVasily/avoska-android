@@ -86,6 +86,8 @@ interface SyncEngine {
 
     suspend fun discoveryDeviceIds(): List<String>
 
+    suspend fun setIntroducer(deviceId: String, enabled: Boolean): Boolean
+
     fun retryEngineStart()
 
     /** Accepts [offer]; [password] is the folder password, for an untrusted or encrypting device. */
@@ -159,6 +161,8 @@ data class Device(
     val untrusted: Boolean = false,
     /** The folder password check, for a device that uses one or has a problem with it. */
     val password: PasswordCheck? = null,
+    val introducer: Boolean = false,
+    val introducedBy: String? = null,
 )
 
 data class SharedFolder(

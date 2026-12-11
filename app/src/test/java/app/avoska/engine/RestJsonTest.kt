@@ -21,6 +21,15 @@ class RestJsonTest {
     private fun json(text: String) = Json.parseToJsonElement(text)
 
     @Test
+    fun parsesIntroducerAndItsIntroducedDevice() {
+        val config = parseConfig(json("""
+            {"devices":[{"deviceID":"$phone","introducer":true,"introducedBy":""},
+                        {"deviceID":"$peer","introducedBy":"$phone"}]}
+        """))
+        assertEquals(listOf(ConfigDevice(phone, "", introducer = true), ConfigDevice(peer, "", introducedBy = phone)), config.devices)
+    }
+
+    @Test
     fun discoveryReturnsDevicesWithAddresses() {
         val discovery = json("""
             {"$peer":{"addresses":["tcp://192.168.0.1:22000"]},"$phone":{"addresses":[]},"invalid":{}}
