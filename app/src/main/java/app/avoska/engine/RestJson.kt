@@ -73,6 +73,13 @@ fun parseConnectedDevices(json: JsonElement): Set<String> =
         .filterValues { (it as? JsonObject)?.get("connected")?.let { c -> (c as? JsonPrimitive)?.booleanOrNull } == true }
         .keys
 
+/** GET /rest/system/discovery. Empty cache records have no announced address. */
+internal fun parseDiscoveryDeviceIds(json: JsonElement): List<String> =
+    json.jsonObject.mapNotNull { (id, value) ->
+        val entry = value as? JsonObject ?: return@mapNotNull null
+        id.takeIf { DeviceIds.isValid(id) && entry.arr("addresses").any { !it.string().isNullOrBlank() } }
+    }.sorted()
+
 /** GET /rest/cluster/pending/devices. */
 internal fun parsePendingDevices(json: JsonElement): List<PendingDevice> =
     json.jsonObject.map { (id, value) -> PendingDevice(id, value.jsonObject.str("name").ifBlank { id.substringBefore('-') }) }

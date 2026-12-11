@@ -31,12 +31,24 @@ data class AddDeviceUiState(
     val refusal: AddDeviceResult? = null,
     /** Flow 1: the device stores folders encrypted; their folder password is asked when they are accepted. */
     val untrusted: Boolean = false,
+    val nearbyIds: List<String> = emptyList(),
 )
 
 /** Flow 1, step 1: enter a device ID by scanning or pasting it. */
 class AddDeviceViewModel(private val engine: SyncEngine) : ViewModel() {
     private val state = MutableStateFlow(AddDeviceUiState())
     val uiState: StateFlow<AddDeviceUiState> = state.asStateFlow()
+
+    suspend fun watchNearbyDevices() {
+        while (true) {
+            val heard = engine.discoveryDeviceIds()
+            val status = engine.status.value
+            val known = status.devices.mapTo(mutableSetOf(status.thisDeviceId)) { it.id }
+            val nearby = heard.asSequence().filterNot { it in known }.distinct().take(5).toList()
+            state.update { it.copy(nearbyIds = nearby) }
+            delay(2_000)
+        }
+    }
 
     fun onInput(text: String) = state.update { it.copy(input = text, invalid = false, refusal = null) }
 

@@ -84,6 +84,8 @@ interface SyncEngine {
 
     suspend fun ignoreDevice(deviceId: String): Boolean
 
+    suspend fun discoveryDeviceIds(): List<String>
+
     fun retryEngineStart()
 
     /** Accepts [offer]; [password] is the folder password, for an untrusted or encrypting device. */

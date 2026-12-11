@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -23,6 +24,20 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AddDeviceViewModelTest {
+    @Test
+    fun nearbyChoicesExcludeOwnAndKnownIdsAndFillWithoutAdding() = runTest {
+        val engine = DemoSyncEngine(backgroundScope, autoAdvance = false)
+        val choices = listOf(DemoData.SCANNED_DEVICE_ID) + List(5) { "discovered-$it" }
+        engine.showNearbyDevices(listOf(DemoData.THIS_DEVICE_ID, DemoData.HOME_PC_ID) + choices)
+        val model = AddDeviceViewModel(engine)
+        backgroundScope.launch { model.watchNearbyDevices() }
+        runCurrent()
+        assertEquals(choices.take(5), model.uiState.value.nearbyIds)
+        model.onInput(model.uiState.value.nearbyIds.first())
+        assertEquals(DemoData.SCANNED_DEVICE_ID, model.uiState.value.input)
+        assertNull(model.consumeAdded())
+    }
+
     @Test
     fun scanningAddsTheDeviceWithTheSelectedTrust() = runTest {
         val engine = DemoSyncEngine(backgroundScope, autoAdvance = false)

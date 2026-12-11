@@ -467,6 +467,19 @@ internal class RestSyncEngine(
         }
     }
 
+    override suspend fun discoveryDeviceIds(): List<String> = withContext(Dispatchers.IO) {
+        val rest = api.value?.takeUnless { offline.value } ?: return@withContext emptyList()
+        try {
+            val ids = parseDiscoveryDeviceIds(rest.get("rest", "system", "discovery"))
+            ids.takeIf { rest === api.value && !offline.value }.orEmpty()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "read discovery", e)
+            emptyList()
+        }
+    }
+
     override suspend fun ignoreDevice(deviceId: String): Boolean = writeDeviceSetting("ignore device") { rest ->
         val config = rest.get("rest", "config").jsonObject
         val pending = rest.get("rest", "cluster", "pending", "devices").jsonObject

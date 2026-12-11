@@ -111,7 +111,9 @@ object DebugHooks {
                 }
             }
             "device-id" -> settings + Screen.DeviceId
-            "add-device" -> listOf(Screen.AddDevice)
+            "add-device" -> listOf(Screen.AddDevice).also {
+                engine.showNearbyDevices(listOf(DemoData.SCANNED_DEVICE_ID))
+            }
             "folder-password" -> {
                 runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID, untrusted = true) }
                 engine.connectPendingDevices()

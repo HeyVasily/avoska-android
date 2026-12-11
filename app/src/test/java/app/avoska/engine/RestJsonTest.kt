@@ -21,6 +21,14 @@ class RestJsonTest {
     private fun json(text: String) = Json.parseToJsonElement(text)
 
     @Test
+    fun discoveryReturnsDevicesWithAddresses() {
+        val discovery = json("""
+            {"$peer":{"addresses":["tcp://192.168.0.1:22000"]},"$phone":{"addresses":[]},"invalid":{}}
+        """)
+        assertEquals(listOf(peer), parseDiscoveryDeviceIds(discovery))
+    }
+
+    @Test
     fun parsesIncomingRequestsAndKeepsTheOriginalRequestWhenIgnoring() {
         val pending = json("""{"$peer":{"name":"Desktop","address":"192.168.0.1:22000","time":"2026-12-11T12:00:00Z"}}""").jsonObject
         assertEquals(listOf(PendingDevice(peer, "Desktop")), parsePendingDevices(pending))

@@ -2,8 +2,10 @@ package app.avoska.ui.pairing
 
 import android.Manifest
 import android.content.Intent
+import android.net.wifi.WifiManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -43,6 +45,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -54,7 +58,10 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import app.avoska.R
 import app.avoska.engine.AddDeviceResult
 import app.avoska.ui.common.AppIcon
@@ -80,6 +87,19 @@ internal fun AddDeviceScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val clipboard = LocalClipboard.current
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(viewModel, lifecycle, context, active) {
+        if (active) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
+            val lock = wifi?.createMulticastLock("Avoska nearby devices")
+            lock?.acquire()
+            try {
+                viewModel.watchNearbyDevices()
+            } finally {
+                lock?.release()
+            }
+        }
+    }
     var advanced by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -183,6 +203,24 @@ internal fun AddDeviceScreen(
                         },
                     ) { Text(stringResource(R.string.paste), fontSize = 16.sp) }
                 }
+                if (state.nearbyIds.isNotEmpty()) {
+                    Text(
+                        stringResource(R.string.nearby_devices),
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(top = 12.dp),
+                    )
+                    state.nearbyIds.forEach { id ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                .clickable(enabled = !state.adding, role = Role.Button) { viewModel.onInput(id) },
+                        ) {
+                            DeviceIdenticon(id)
+                            Text(id, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
                 val error = if (state.invalid) R.string.invalid_device_id else when (val refusal = state.refusal) {
                     AddDeviceResult.OwnId -> R.string.pairing_own_id
                     is AddDeviceResult.TrustConflict ->
@@ -277,6 +315,24 @@ internal fun AddDeviceScreen(
                 enabled = !state.adding,
                 modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 16.dp),
             ) { Text(stringResource(R.string.show_my_device_id), fontSize = 16.sp) }
+        }
+    }
+}
+
+
+/** The symmetric five-by-five pattern shown in Syncthing's Add Device dialog. */
+@Composable
+private fun DeviceIdenticon(id: String) {
+    val chars = id.replace("-", "")
+    val color = MaterialTheme.colorScheme.primary
+    Canvas(Modifier.size(24.dp)) {
+        val cell = size.minDimension / 5
+        for (row in 0..4) {
+            for (column in 0..4) {
+                if (chars[row + minOf(column, 4 - column) * 5].code % 2 == 0) {
+                    drawRect(color, Offset(column * cell, row * cell), Size(cell, cell))
+                }
+            }
         }
     }
 }

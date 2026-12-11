@@ -53,6 +53,7 @@ data class DemoState(
     val folderConnections: Map<String, TimeMark> = emptyMap(),
     val removedFolders: Set<String> = emptySet(),
     val pendingDevices: List<PendingDevice> = emptyList(),
+    val discoveryIds: List<String> = emptyList(),
 )
 
 /**
@@ -230,6 +231,10 @@ class DemoSyncEngine(
         if (result == AddDeviceResult.Added) scheduleConnect(PAIRING_DELAY_MILLIS)
         return result
     }
+
+    fun showNearbyDevices(ids: List<String>) = mutate { it.copy(discoveryIds = ids) }
+
+    override suspend fun discoveryDeviceIds(): List<String> = state.value.let { if (it.offline) emptyList() else it.discoveryIds }
 
     override suspend fun ignoreDevice(deviceId: String): Boolean = synchronized(lock) {
         if (state.value.offline) return@synchronized false
