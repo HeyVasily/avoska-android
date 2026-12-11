@@ -182,7 +182,7 @@
     <string name="no_offer_hint">No offer yet? Check that both devices are online and that you shared the folder with this phone.</string>
     <string name="use_another_id">Use another ID</string>
     <string name="done">Done</string>
-    <string name="device_connected_hint">The device is connected. Folders it shares are offered on the Files screen.</string>
+    <string name="device_connected_hint">The device is connected. Its folder offers appear here as it shares them.</string>
     <!-- Files: bottom bar, transfer states -->
 
     <!-- Title in the sync bar and in the notification from the moment the user presses Sync or Download now until the first progress is known. Ends with the ellipsis character, like "Connecting…". One line: keep under 30 characters. -->

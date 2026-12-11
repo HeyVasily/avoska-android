@@ -2,17 +2,20 @@
 
 package engine
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestDiallingComputerAppearsInPendingDevices(t *testing.T) {
 	phone := newNode(t, "phone")
 	computer := newNode(t, "computer")
 	phone.writeConfig(phone.baseConfig())
-	cfg := computer.baseConfig(phone)
-	own, _, _ := cfg.Device(computer.id)
+	computerConfig := computer.baseConfig(phone)
+	own, _, _ := computerConfig.Device(computer.id)
 	own.Name = computer.name
-	cfg.SetDevice(own)
-	computer.writeConfig(cfg)
+	computerConfig.SetDevice(own)
+	computer.writeConfig(computerConfig)
 
 	phone.startInProcess()
 	computer.startSubprocess()
@@ -23,12 +26,35 @@ func TestDiallingComputerAppearsInPendingDevices(t *testing.T) {
 		request := pending[computer.id.String()]
 		return request["name"] == computer.name
 	})
-	var events []event
-	phone.get("/rest/events?timeout=0", &events)
-	for _, e := range events {
-		if e.Type == "PendingDevicesChanged" {
-			return
+	waitFor(t, waitTimeout, "pending device event", func() bool {
+		for _, event := range phone.events(0, 0) {
+			if event.Type == "PendingDevicesChanged" {
+				return true
+			}
 		}
+		return false
+	})
+
+	// Ignore follows Syncthing's GUI and saves the observed request into the config.
+	var cfg map[string]json.RawMessage
+	phone.get("/rest/config", &cfg)
+	var pending map[string]map[string]any
+	phone.get("/rest/cluster/pending/devices", &pending)
+	request := pending[computer.id.String()]
+	request["deviceID"] = computer.id.String()
+	ignored, err := json.Marshal([]any{request})
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Fatal("missing PendingDevicesChanged event")
+	cfg["remoteIgnoredDevices"] = ignored
+	if err := phone.do("PUT", "/rest/config", cfg, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	waitFor(t, waitTimeout, "ignored computer leaves pending requests", func() bool {
+		pending := make(map[string]any)
+		phone.get("/rest/cluster/pending/devices", &pending)
+		_, found := pending[computer.id.String()]
+		return !found
+	})
 }

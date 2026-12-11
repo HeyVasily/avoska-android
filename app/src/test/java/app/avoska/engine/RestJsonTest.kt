@@ -35,6 +35,8 @@ class RestJsonTest {
             {"$peer":{"addresses":["tcp://192.168.0.1:22000"]},"$phone":{"addresses":[]},"invalid":{}}
         """)
         assertEquals(listOf(peer), parseDiscoveryDeviceIds(discovery))
+        val batch = parseEvents(json("""[{"id":1,"type":"DeviceDiscovered","data":{"device":"$peer"}}]"""), since = 0)
+        assertEquals(setOf(peer), batch.discoveredDevices)
     }
 
     @Test

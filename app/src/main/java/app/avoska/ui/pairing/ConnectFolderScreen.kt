@@ -151,20 +151,18 @@ fun ConnectFolderScreen(
 internal fun KeepScreenOnWhileWaiting(waiting: Boolean, elapsedRealtime: () -> Long = SystemClock::elapsedRealtime) {
     val view = LocalView.current
     var started by rememberSaveable { mutableLongStateOf(elapsedRealtime()) }
-    LifecycleStartEffect(view, waiting) {
+    if (waiting) LifecycleStartEffect(view) {
         val clear = Runnable { view.keepScreenOn = false }
-        if (waiting) {
-            val now = elapsedRealtime()
-            if (now < started) started = now
-            val remaining = 600_000L - (now - started)
-            if (remaining > 0) {
-                view.keepScreenOn = true
-                view.postDelayed(clear, remaining)
-            }
+        val now = elapsedRealtime()
+        if (now < started) started = now
+        val remaining = 600_000L - (now - started)
+        if (remaining > 0) {
+            view.keepScreenOn = true
+            view.postDelayed(clear, remaining)
         }
         onStopOrDispose {
             view.removeCallbacks(clear)
-            clear.run()
+            if (remaining > 0) clear.run()
         }
     }
 }

@@ -48,4 +48,12 @@ func TestLocalAnnouncementAppearsInDiscoveryCache(t *testing.T) {
 		addresses := cache[computer.id.String()].Addresses
 		return len(addresses) == 1 && addresses[0] == address
 	})
+	waitFor(t, waitTimeout, "local discovery event", func() bool {
+		for _, event := range phone.events(0, 0) {
+			if event.Type == "DeviceDiscovered" {
+				return true
+			}
+		}
+		return false
+	})
 }

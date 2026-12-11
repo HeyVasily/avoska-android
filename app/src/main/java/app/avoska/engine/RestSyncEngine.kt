@@ -77,6 +77,7 @@ internal class RestSyncEngine(
         val folderConnections: Map<String, TimeMark> = emptyMap(),
         val connected: Set<String> = emptySet(),
         val pendingDevices: List<PendingDevice> = emptyList(),
+        val locallyDiscovered: Set<String> = emptySet(),
         val offers: List<FolderOffer> = emptyList(),
         val offerRefresh: Long = 0,
         /** Folder password results of this session. */
@@ -471,7 +472,9 @@ internal class RestSyncEngine(
         val rest = api.value?.takeUnless { offline.value } ?: return@withContext emptyList()
         try {
             val ids = parseDiscoveryDeviceIds(rest.get("rest", "system", "discovery"))
-            ids.takeIf { rest === api.value && !offline.value }.orEmpty()
+            // The cache also has global lookups. DeviceDiscovered marks local announcements.
+            val local = live.value.locallyDiscovered
+            ids.filter { it in local }.takeIf { rest === api.value && !offline.value }.orEmpty()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -490,6 +493,7 @@ internal class RestSyncEngine(
     }
 
     override suspend fun setIntroducer(deviceId: String, enabled: Boolean): Boolean = writeDeviceSetting("set introducer") { rest ->
+        if (readConfig(rest).devices.none { it.id == deviceId } || live.value.deviceId == deviceId) return@writeDeviceSetting false
         val patch = JsonObject(mapOf("introducer" to JsonPrimitive(enabled)))
         rest.patch("rest", "config", "devices", deviceId, body = patch)
         live.update { current ->
@@ -764,7 +768,10 @@ internal class RestSyncEngine(
         trace.started(session.deviceId, session::apiAddress)
         val rest = restApi(session)
         val requests = Channel<Set<String>?>(Channel.UNLIMITED)
-        live.update { it.copy(running = true, settled = false, failure = null, deviceId = session.deviceId) }
+        live.update {
+            it.copy(running = true, settled = false, failure = null, deviceId = session.deviceId,
+                pendingDevices = emptyList(), locallyDiscovered = emptySet())
+        }
         refreshRequests = requests
         api.value = rest
         try {
@@ -847,6 +854,9 @@ internal class RestSyncEngine(
                             ),
                         )
                     }
+                }
+                if (batch.discoveredDevices.isNotEmpty()) {
+                    live.update { it.copy(locallyDiscovered = it.locallyDiscovered + batch.discoveredDevices) }
                 }
                 if (batch.count > 0) requests.send(if (batch.configChanged) null else batch.changedFolders)
             } catch (e: CancellationException) {
