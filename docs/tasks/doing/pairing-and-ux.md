@@ -30,12 +30,12 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
 - [x] **Scanner.** Scan asks for the camera permission at that moment and opens a preview; a valid device ID adds the device and opens the wait screen at once. After a refusal, pasting works as before. ZXing core (pure Java, QR reader only) decodes; the preview uses the platform camera API or a library whose native code passes `dev/check-16kb.sh`. The manifest declares the camera permission and the camera as an optional feature. New dependencies use licences F-Droid accepts, are recorded in `gradle/verification-metadata.xml` and appear in About. The scanner replaces the demo fill-in and its message. Check: a JVM test decodes a code made by the app's QR generator; an instrumented test covers the refusal; the F-Droid scanner workflow passes on the branch.
 - [x] **Add a device screen.** Untrusted device moves under a collapsed Advanced. A line reads "Needs Syncthing on your computer", with a Share action that sends `https://syncthing.net/downloads/` through the share sheet. Check: a Compose test of Advanced; the `add-device` scene.
 - [x] **Automatic accept**, after Remove is merged. On the first-run wait screen, once the awaited computer's offers have been unchanged for one second: exactly one offer, free of a folder password on both sides and from a trusted device, is accepted through the app's own sequence (`acceptFolder`: receive-only, paused, ignores `*`, then resumed), and Files opens. Syncthing's Auto Accept flag stays off. Cards remain for several offers, for an offer that needs a password, and for a folder the user removed earlier. `dev/e2e-emulator.sh` expects Files straight after the device connects. Check: view model tests of each case; `bash dev/e2e-emulator.sh`.
-- [ ] **Batch 1 close.** `docs/decisions.md` records automatic accept, the device name, the scanner library and folder removal. `docs/design/flows.md` (flows 1, 3 and 9), `docs/design/ui.md`, `docs/verification.md`, the screenshots and their README match the app (`bash dev/screenshots.sh`, `bash dev/e2e-emulator.sh --screenshots`). `bash dev/check.sh` passes.
+- [x] **Batch 1 close.** `docs/decisions.md` records automatic accept, the device name, the scanner library and folder removal. `docs/design/flows.md` (flows 1, 3 and 9), `docs/design/ui.md`, `docs/verification.md`, the screenshots and their README match the app (`bash dev/screenshots.sh`, `bash dev/e2e-emulator.sh --screenshots`). `bash dev/check.sh` passes.
 
 ### Batch 2, everyday use and further computers
-- [ ] **Tap to open.** Tapping a file that is not on the device: on an unmetered network the download starts at once, with the message "Downloading… opens when ready" and Cancel, which stops that download and clears the file's selection; on a metered network a dialog asks first and shows the size. Download now in the row menu works as before. Check: `FilesViewModelTest`.
-- [ ] **Folder size.** An unselected folder row shows its full size ("8.4 GB"), a partly selected one "2.9 of 8.4 GB selected". Check: `FolderViewTest`, `FilesModelTest`.
-- [ ] **Sync finished.** "Sync finished" for Sync and Download now shows for about 3 seconds while the app is on screen and for 30 seconds in the background, then disappears by itself. Check: an instrumented test next to `SyncJobTest`.
+- [x] **Tap to open.** Tapping a file that is not on the device: on an unmetered network the download starts at once, with the message "Downloading… opens when ready" and Cancel, which stops that download and clears the file's selection; on a metered network a dialog asks first and shows the size. Download now in the row menu works as before. Check: `FilesViewModelTest`.
+- [x] **Folder size.** An unselected folder row shows its full size ("8.4 GB"), a partly selected one "2.9 of 8.4 GB selected". Check: `FolderViewTest`, `FilesModelTest`.
+- [x] **Sync finished.** "Sync finished" for Sync and Download now shows for about 3 seconds while the app is on screen and for 30 seconds in the background, then disappears by itself. Check: an instrumented test next to `SyncJobTest`.
 - [ ] **Network resume**, in its own pull request. A Sync paused by the network resumes by itself when an allowed network returns, also with the app in the background: the job carries the setting's network constraint and asks to be rescheduled. Its notification reads "Waiting for an allowed network", with Stop. A Download now started during the wait leaves the Sync able to resume (both use job ID 71 today). A pause from the Pause button waits for Resume as before. While the network blocks Sync, the bar has a Change action that opens Sync network. Check: `TransfersTest`; `bash dev/e2e-emulator.sh`, with its Wi-Fi step expecting the job to run again by itself, on `E2E_API=34` and `E2E_API=36`.
 - [ ] **Offers from Settings.** Add device from Settings shows the device's folder offers as cards on the same screen, above Done. Check: a view model test; a scene.
 - [ ] **Requests to connect.** The app reads `/rest/cluster/pending/devices` (event `PendingDevicesChanged`) and shows "<name> (<short ID>) wants to connect" with Add and Ignore, on Add a device, My device ID and Devices in Settings. Add opens the wait screen. My device ID opened on first run says to add this phone on the computer and to keep the screen open. Check: `RestJsonTest`; a host test that a dialling peer appears; view model tests.
@@ -117,5 +117,19 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
   passed. The local emulator opened Files automatically and verified receive-only mode,
   ignores `*` and Syncthing's Auto Accept flag off.
 
+- The decisions, flows, UI and verification docs describe the shipped pairing and removal
+  behavior. The demo scenes and real-engine Files screenshots show the current app in both
+  themes. `bash dev/screenshots.sh`, `bash dev/e2e-emulator.sh --screenshots` and
+  `bash dev/check.sh` pass.
+- Tapping a remote file starts a download on an unmetered network and asks for confirmation
+  with the size on a metered or unknown network. Cancel stops the download and clears the
+  selection. `FilesViewModelTest` covers the behavior (#87).
+- A folder row shows its full size or the selected size out of the total. `FolderViewTest`
+  and `FilesModelTest` cover the sizes (#87).
+- Sync and Download now completion notices expire after about 3 seconds in the foreground
+  and 30 seconds in the background. Opening the app clears the background notice.
+  `TransferCompletionTest` covers both paths (#87).
+
 ## Next
-- Batch 1 close.
+- Continue Batch 2 with Network resume in its own pull request. Then implement offers from
+  Settings, requests to connect, nearby devices and Introducer before Batch 2 close.

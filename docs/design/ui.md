@@ -33,12 +33,12 @@ From top to bottom:
 2. Tabs: "All files" and "On device" with the size kept on the device.
 3. Sort row: Name, Size, Date as chips.
 4. File rows: type icon, name, size and state, a "keep on device" switch, a menu button.
-5. Bottom bar: size waiting for download, free space, Sync button. During a sync it shows progress, Pause and Stop.
+5. Bottom bar: size waiting for download, free space and Sync. With no selection or local copies it says "Turn on what you want on this phone, then press Sync". During a sync it shows progress, Pause and Stop.
 
 An empty All files tab shows a spinner while Syncthing starts or while a connected computer's
 first index is due. Without a connected folder peer, it asks the user to connect that computer.
-Offline mode and an unavailable list each have their own message. A successful empty browse
-shows "This folder is empty" after an index arrives or 30 seconds with a connected folder peer.
+An offline phone, an unavailable list and a removed folder each have their own message.
+A successful empty browse shows "This folder is empty" after an index arrives or 30 seconds with a connected folder peer.
 
 Row menu: Download now, Open, Remove from device, Details.
 
@@ -54,11 +54,14 @@ Tapping a row opens the file, or downloads and then opens it if it is not on the
 
 Tapping a device or folder in Settings opens a bottom sheet with the item name, icon, ID and
 state. The device ID is selectable. Folder sheets show how much data is on the phone and
-have an Open action. Remove opens a confirmation dialog. For a folder with local data the
-dialog shows the amount to delete. A device confirmation says its folders stay on the phone.
+have an Open action. Remove opens a confirmation dialog. For a folder, the dialog gives the
+amount to delete when known. A device confirmation says its folders stay on the phone.
 
-The pairing wait screen shows the source on each offer card and a Use another ID action.
-The wait screen and Add a device offer Turn off when Offline mode is on.
+"Confirm on your computer" shows the phone's name and full device ID in numbered steps,
+with a reminder to leave the screen open while the computers connect. "No offer yet?"
+appears while the list is empty. Manual offer cards name their source. A single eligible offer
+from the awaited computer opens Files automatically. Use another ID returns to Add a device
+after Syncthing saves the removal. Both screens offer Turn off when Offline mode is on.
 
 Screens without a mockup follow the Sync network screen:
 
