@@ -46,8 +46,7 @@ import app.avoska.ui.files.OfflineBanner
 import app.avoska.ui.theme.LocalStatusColors
 
 /**
- * Flow 1, steps 2 and 3. On first launch it waits for the device and then shows its folder offers;
- * from Settings it only waits for the device (steps 1 and 2) and then finishes.
+ * Flow 1, steps 2 and 3. Waits for the computer and shows its folder offers.
  */
 @Composable
 fun ConnectFolderScreen(
@@ -75,7 +74,7 @@ fun ConnectFolderScreen(
     val removing = state.removal.running || state.removal.removed
     val device = state.device
     val connected = device?.connected == true
-    val waiting = if (firstLaunch) state.offers.isEmpty() else !connected
+    val waiting = state.offers.isEmpty() && (firstLaunch || !connected)
     KeepScreenOnWhileWaiting(waiting && onTurnOffOffline == null)
     Scaffold(
         topBar = {
@@ -108,7 +107,7 @@ fun ConnectFolderScreen(
                         }
                         if (firstLaunch) Hint(stringResource(R.string.no_offer_hint))
                     }
-                    firstLaunch -> {
+                    state.offers.isNotEmpty() -> {
                         state.offers.forEach { offer ->
                             val peer = state.devices.firstOrNull { it.id == offer.deviceId }
                             OfferCard(
@@ -140,7 +139,7 @@ fun ConnectFolderScreen(
             } else {
                 Button(
                     onClick = onDone,
-                    enabled = connected,
+                    enabled = connected && !state.acceptance.accepting,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp).heightIn(min = 48.dp),
                 ) { Text(stringResource(R.string.done), fontSize = 16.sp) }
             }

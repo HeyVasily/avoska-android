@@ -284,7 +284,7 @@ internal fun AppNavigation(
                         onTurnOffOffline = turnOffOffline.takeIf { firstLaunch && preferences.offlineMode },
                     )
                     is Screen.ConnectFolder -> ConnectFolderScreen(
-                        viewModel = viewModel { ConnectFolderViewModel(engine, key.deviceId) },
+                        viewModel = viewModel { ConnectFolderViewModel(engine, key.deviceId, firstLaunch) },
                         firstLaunch = firstLaunch,
                         onBack = { pop() },
                         onUseAnotherId = { if (backStack.lastOrNull() == key) pop() },

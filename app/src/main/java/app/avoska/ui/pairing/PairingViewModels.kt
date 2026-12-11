@@ -99,6 +99,7 @@ data class OfferAcceptance(
 class ConnectFolderViewModel(
     private val engine: SyncEngine,
     private val deviceId: String,
+    private val firstLaunch: Boolean = true,
 ) : ViewModel() {
     private val acceptance = MutableStateFlow(OfferAcceptance())
     private val removal = MutableStateFlow(DeviceRemoval())
@@ -119,7 +120,9 @@ class ConnectFolderViewModel(
 
     private fun stateFor(status: EngineStatus, attempt: OfferAcceptance, removal: DeviceRemoval) = ConnectFolderUiState(
         device = status.devices.firstOrNull { it.id == deviceId },
-        offers = status.pendingOffers,
+        offers = if (firstLaunch) status.pendingOffers else status.pendingOffers.filter { offer ->
+            offer.deviceId == deviceId && status.folders.none { it.id == offer.folderId && deviceId in it.deviceIds }
+        },
         devices = status.devices,
         phoneName = status.thisDeviceName,
         phoneId = status.thisDeviceId,
@@ -178,7 +181,7 @@ class ConnectFolderViewModel(
             else if (engine.acceptFolder(offer)) AutomaticFolderAcceptResult.Accepted
             else AutomaticFolderAcceptResult.Failed
             acceptance.value = when (result) {
-                AutomaticFolderAcceptResult.Accepted -> OfferAcceptance(accepting = true)
+                AutomaticFolderAcceptResult.Accepted -> OfferAcceptance(accepting = firstLaunch)
                 AutomaticFolderAcceptResult.Failed -> OfferAcceptance(failed = offer).withCurrentFailure(engine.status.value)
                 is AutomaticFolderAcceptResult.OfferChanged -> {
                     rejectedAt.value = result.offerRefresh

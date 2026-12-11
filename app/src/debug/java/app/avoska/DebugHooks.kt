@@ -43,7 +43,7 @@ object DebugHooks {
     val scenes = listOf(
         "files-tap-download", "files-metered-download", "files-partly-selected",
         "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-remove", "files-offline", "files-no-player",
-        "settings", "sync-network", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer",
+        "settings", "sync-network", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
         "folder-password", "folder-password-wrong",
     )
 
@@ -124,6 +124,11 @@ object DebugHooks {
             "folder-password-wrong" -> {
                 engine.showPasswordCheck(DemoData.LAPTOP_ID, PasswordCheck.WRONG)
                 settings + Screen.FolderPassword(DemoData.FOLDER_ID, DemoData.LAPTOP_ID, forOffer = false)
+            }
+            "settings-folder-offer" -> {
+                runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID) }
+                engine.connectPendingDevices()
+                settings + listOf(Screen.AddDevice, Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID))
             }
             "pairing-waiting", "folder-offer" -> {
                 runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID, untrusted = name == "folder-offer") }
