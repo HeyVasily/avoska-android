@@ -199,8 +199,9 @@ class FilesViewModel(
                 build(engine.status.value, settings.preferences.value, null, local.value),
             )
 
-    fun answerIntroducerOffer(accept: Boolean) {
-        val offer = introducerOffer(engine.status.value, settings.preferences.value, local.value) ?: return
+    fun answerIntroducerOffer(deviceId: String, accept: Boolean) {
+        val offer = introducerOffer(engine.status.value, settings.preferences.value, local.value)
+            ?.takeIf { it.deviceId == deviceId } ?: return
         if (offer.saving) return
         if (!accept) {
             settings.answerIntroducerOffer()
@@ -216,11 +217,15 @@ class FilesViewModel(
 
     private fun introducerOffer(status: EngineStatus, prefs: Preferences, ui: LocalUi): IntroducerOffer? {
         if (prefs.introducerOfferAnswered || dir.isNotEmpty()) return null
-        ui.introducerAttempt?.let { return it }
         if (status.listSource != ListSource.LIVE) return null
+        val folderPeers = status.folders.firstOrNull { it.id == folderId }?.deviceIds.orEmpty()
+        ui.introducerAttempt?.let { attempt ->
+            // The running config may already show Introducer after an unconfirmed save.
+            if (attempt.deviceId in folderPeers && status.devices.any { it.id == attempt.deviceId && !it.untrusted }) return attempt
+        }
         val shared = status.folders.flatMap { it.deviceIds }.toSet()
         val peer = status.devices.singleOrNull { !it.untrusted && it.id in shared } ?: return null
-        if (peer.introducer || status.folders.none { it.id == folderId && peer.id in it.deviceIds }) return null
+        if (peer.introducer || peer.id !in folderPeers) return null
         return IntroducerOffer(peer.id, peer.name ?: peer.id.substringBefore('-'))
     }
 

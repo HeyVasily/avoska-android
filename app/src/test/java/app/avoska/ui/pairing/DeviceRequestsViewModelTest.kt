@@ -16,6 +16,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -33,18 +34,24 @@ class DeviceRequestsViewModelTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val model = DeviceRequestsViewModel(engine)
         try {
-            model.respond(request, add = false)
+            model.respond(request, "settings", add = false)
             runCurrent()
             assertEquals(request, model.actions.value.failed)
-            model.respond(request, add = true)
+            model.respond(request, "add-device", add = true)
             runCurrent()
             assertEquals(request, model.actions.value.failed)
             assertNull(model.actions.value.addedId)
 
             engine.saves = true
-            model.respond(request, add = true)
+            model.respond(request, "add-device", add = true)
             runCurrent()
             assertEquals(request.id, model.actions.value.addedId)
+            assertEquals("add-device", model.actions.value.addedFrom)
+            demo.connectPendingDevices()
+            val device = model.status.value.devices.single { it.id == request.id }
+            assertEquals(request.name, device.name)
+            assertTrue(device.connected)
+            assertEquals(DemoData.OFFERED_FOLDER_LABEL, model.status.value.pendingOffers.single { it.deviceId == request.id }.label)
             assertEquals(emptyList<PendingDevice>(), model.status.value.pendingDevices)
             model.consumeAdded()
             assertNull(model.actions.value.addedId)
@@ -61,7 +68,7 @@ class DeviceRequestsViewModelTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val model = DeviceRequestsViewModel(demo)
         try {
-            model.respond(request, add = false)
+            model.respond(request, "settings", add = false)
             runCurrent()
             assertEquals(emptyList<PendingDevice>(), model.status.value.pendingDevices)
             assertEquals(DeviceRequestAction(), model.actions.value)

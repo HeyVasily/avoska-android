@@ -36,6 +36,14 @@ class DemoSyncEngineTest {
     private val drone = ref("Drone footage raw.mov")
 
     @Test
+    fun untrustedComputerCannotBecomeAnIntroducer() = runBlocking {
+        val peer = DemoData.SCANNED_DEVICE_ID
+        assertEquals(AddDeviceResult.Added, engine.addDevice(peer, untrusted = true))
+        assertFalse(engine.setIntroducer(peer, true))
+        assertFalse(status.devices.single { it.id == peer }.introducer)
+    }
+
+    @Test
     fun removingAFolderEndsItsRunAndFreesItsCopiesAndParts() = runBlocking {
         assertTrue(engine.startSync())
         engine.advance(MB)

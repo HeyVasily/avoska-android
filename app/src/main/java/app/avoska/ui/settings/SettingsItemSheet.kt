@@ -75,7 +75,7 @@ internal fun SettingsItemSheet(
                 sheet.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
             }
             if (device != null) {
-                val enabled = state.canEditDevices && !sheet.busy
+                val enabled = state.canEditDevices && !sheet.busy && !device.untrusted
                 SettingsRow(title = stringResource(R.string.introducer), trailing = {
                     Switch(checked = device.introducer, enabled = enabled, onCheckedChange = viewModel::setIntroducer)
                 })

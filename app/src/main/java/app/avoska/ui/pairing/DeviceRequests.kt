@@ -9,7 +9,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,6 +29,7 @@ internal data class DeviceRequestAction(
     val busy: Boolean = false,
     val failed: PendingDevice? = null,
     val addedId: String? = null,
+    val addedFrom: String? = null,
 )
 
 internal class DeviceRequestsViewModel(private val engine: SyncEngine) : ViewModel() {
@@ -37,33 +37,36 @@ internal class DeviceRequestsViewModel(private val engine: SyncEngine) : ViewMod
     private val action = MutableStateFlow(DeviceRequestAction())
     val actions = action.asStateFlow()
 
-    fun respond(device: PendingDevice, add: Boolean) {
+    fun respond(device: PendingDevice, from: String, add: Boolean, untrusted: Boolean = false) {
         if (action.value.busy || action.value.addedId != null) return
-        action.value = DeviceRequestAction(busy = true, failed = action.value.failed)
+        action.value = action.value.copy(busy = true)
         viewModelScope.launch {
-            val saved = if (add) engine.addDevice(device.id) == AddDeviceResult.Added else engine.ignoreDevice(device.id)
+            val saved = if (add) engine.addDevice(device.id, untrusted) == AddDeviceResult.Added else engine.ignoreDevice(device.id)
+            val added = saved && add
             action.value = DeviceRequestAction(
-                failed = device.takeUnless { saved },
-                addedId = device.id.takeIf { saved && add },
+                failed = if (saved) action.value.failed?.takeUnless { it.id == device.id } else device,
+                addedId = device.id.takeIf { added },
+                addedFrom = from.takeIf { added },
             )
         }
     }
 
-    fun consumeAdded() { action.value = DeviceRequestAction() }
+    fun consumeAdded() { action.value = action.value.copy(addedId = null, addedFrom = null) }
+
+    fun clearFailure(deviceId: String) {
+        if (action.value.failed?.id == deviceId) action.value = action.value.copy(failed = null)
+    }
 }
 
 @Composable
 internal fun DeviceRequests(
     model: DeviceRequestsViewModel,
     active: Boolean,
-    onAdded: (String) -> Boolean,
+    from: String,
+    untrusted: Boolean = false,
 ) {
     val status by model.status.collectAsStateWithLifecycle()
     val action by model.actions.collectAsStateWithLifecycle()
-    LaunchedEffect(active, action.addedId) {
-        val id = action.addedId
-        if (active && id != null && onAdded(id)) model.consumeAdded()
-    }
     val requests = (status.pendingDevices + listOfNotNull(action.failed)).distinctBy { it.id }
     requests.forEach { device ->
         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
@@ -72,10 +75,10 @@ internal fun DeviceRequests(
                 Text(stringResource(R.string.pairing_save_failed), color = MaterialTheme.colorScheme.error)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                TextButton(enabled = active && !action.busy, onClick = { model.respond(device, add = false) }) {
+                TextButton(enabled = active && !action.busy, onClick = { model.respond(device, from, add = false) }) {
                     Text(stringResource(R.string.ignore))
                 }
-                TextButton(enabled = active && !action.busy, onClick = { model.respond(device, add = true) }) {
+                TextButton(enabled = active && !action.busy, onClick = { model.respond(device, from, add = true, untrusted = untrusted) }) {
                     Text(stringResource(R.string.add))
                 }
             }

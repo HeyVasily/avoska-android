@@ -173,6 +173,8 @@ internal fun AppNavigation(
     val backStack = rememberSaveable(saver = backStackSaver(::reconcile)) {
         mutableStateListOf<Screen>().apply { addAll(reconcile(startStack)) }
     }
+    val requests = viewModel { DeviceRequestsViewModel(engine) }
+    val requestAction by requests.actions.collectAsStateWithLifecycle()
     val context = LocalContext.current
     LaunchedEffect(status.removalFailed) {
         if (status.removalFailed) Toast.makeText(context, R.string.message_remove_failed, Toast.LENGTH_LONG).show()
@@ -201,12 +203,20 @@ internal fun AppNavigation(
         replaceStack(reconcile(backStack))
     }
 
+    LaunchedEffect(requestAction.addedId, requestAction.addedFrom) {
+        val id = requestAction.addedId ?: return@LaunchedEffect
+        if (backStack.lastOrNull()?.route == requestAction.addedFrom) push(Screen.ConnectFolder(id))
+        requests.consumeAdded()
+    }
+
     LaunchedEffect(origin, pendingOffer) {
         val (folderId, deviceId) = pendingOffer ?: return@LaunchedEffect
         val files = engine.status.filesWhenConfigured(folderId, deviceId)
         if (backStack.lastOrNull() == origin) {
             pendingOffer = null
-            openFolder(files.folderId)
+            val fromSettingsConfirmation = origin is Screen.FolderPassword &&
+                backStack.firstOrNull() != Screen.AddDevice && backStack.getOrNull(backStack.lastIndex - 1) is Screen.ConnectFolder
+            if (fromSettingsConfirmation) pop() else openFolder(files.folderId)
         }
     }
 
@@ -221,11 +231,8 @@ internal fun AppNavigation(
             NavEntry(key) {
                 val active = backStack.lastOrNull() == key
                 val firstLaunch = backStack.firstOrNull() == Screen.AddDevice
-                val onDeviceAdded: (String) -> Boolean = {
-                    backStack.lastOrNull() == key && push(Screen.ConnectFolder(it))
-                }
                 val deviceRequests: @Composable () -> Unit = {
-                    DeviceRequests(viewModel { DeviceRequestsViewModel(engine) }, active, onDeviceAdded)
+                    DeviceRequests(requests, active, key.route)
                 }
                 when (key) {
                     Screen.Folders -> FoldersScreen(
@@ -293,8 +300,11 @@ internal fun AppNavigation(
                         viewModel = viewModel { AddDeviceViewModel(engine) },
                         firstLaunch = firstLaunch,
                         onBack = { pop() },
-                        onAdded = onDeviceAdded,
-                        deviceRequests = deviceRequests,
+                        onAdded = {
+                            requests.clearFailure(it)
+                            backStack.lastOrNull() == key && push(Screen.ConnectFolder(it))
+                        },
+                        deviceRequests = { untrusted -> DeviceRequests(requests, active, key.route, untrusted) },
                         active = active,
                         onShowDeviceId = { push(Screen.DeviceId) },
                         onTurnOffOffline = turnOffOffline.takeIf { firstLaunch && preferences.offlineMode },
@@ -303,7 +313,7 @@ internal fun AppNavigation(
                         viewModel = viewModel { ConnectFolderViewModel(engine, key.deviceId, firstLaunch) },
                         firstLaunch = firstLaunch,
                         onBack = { pop() },
-                        onUseAnotherId = { if (backStack.lastOrNull() == key) pop() },
+                        onUseAnotherId = { if (backStack.lastOrNull() == key) replaceStack(listOf(Screen.AddDevice)) },
                         active = active,
                         onDone = {
                             // Back to where Add device was opened, normally Settings.

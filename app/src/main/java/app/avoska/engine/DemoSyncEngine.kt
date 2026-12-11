@@ -54,6 +54,7 @@ data class DemoState(
     val removedFolders: Set<String> = emptySet(),
     val pendingDevices: List<PendingDevice> = emptyList(),
     val discoveryIds: List<String> = emptyList(),
+    val pairingDevices: Set<String> = emptySet(),
 )
 
 /**
@@ -222,6 +223,7 @@ class DemoSyncEngine(
             mutate { s ->
                 s.copy(
                     pendingDevices = s.pendingDevices.filterNot { it.id == deviceId },
+                    pairingDevices = if (existing == null) s.pairingDevices + deviceId else s.pairingDevices,
                     devices = if (existing != null) s.devices
                         else s.devices + Device(deviceId, s.pendingDevices.find { it.id == deviceId }?.name, connected = false, untrusted = untrusted),
                 )
@@ -243,7 +245,8 @@ class DemoSyncEngine(
     }
 
     override suspend fun setIntroducer(deviceId: String, enabled: Boolean): Boolean = synchronized(lock) {
-        if (state.value.offline || state.value.devices.none { it.id == deviceId }) return@synchronized false
+        val device = state.value.devices.firstOrNull { it.id == deviceId }
+        if (state.value.offline || device == null || (enabled && device.untrusted)) return@synchronized false
         mutate { s ->
             s.copy(devices = s.devices.map { if (it.id == deviceId) it.copy(introducer = enabled) else it })
         }
@@ -307,13 +310,16 @@ class DemoSyncEngine(
 
     /** Simulation: finishes connecting, and new devices connect and offer a folder. */
     fun connectPendingDevices() = mutate { s ->
-        val newDevices = s.devices.filter { it.name == null && !s.offline }
+        val newDevices = s.devices.filter { it.id in s.pairingDevices && !s.offline }
         val offers = newDevices
             .map { FolderOffer(DemoData.OFFERED_FOLDER_ID, DemoData.OFFERED_FOLDER_LABEL, it.id, remoteEncrypted = it.untrusted) }
             .filter { offer -> s.folders.none { it.id == offer.folderId } && offer !in s.offers }
         s.copy(
             connecting = false,
-            devices = s.devices.map { if (it in newDevices) it.copy(name = DemoData.NEW_DEVICE_NAME, connected = true) else it },
+            devices = s.devices.map {
+                if (it in newDevices) it.copy(name = it.name ?: DemoData.NEW_DEVICE_NAME, connected = true) else it
+            },
+            pairingDevices = s.pairingDevices - newDevices.map { it.id }.toSet(),
             offers = s.offers + offers,
         )
     }
@@ -362,6 +368,7 @@ class DemoSyncEngine(
         mutate { s ->
             s.copy(
                 devices = s.devices.filterNot { it.id == deviceId },
+                pairingDevices = s.pairingDevices - deviceId,
                 offers = s.offers.filterNot { it.deviceId == deviceId },
                 folders = s.folders.map { folder ->
                     val ids = folder.deviceIds - deviceId

@@ -94,18 +94,61 @@ class FilesViewModelTest {
         val settings = AppSettings()
         val model = modelFor(wrapped, settings, DemoData.FOLDER_ID, "")
         assertEquals(peer, model.uiState.value.introducerOffer?.deviceId)
-        model.answerIntroducerOffer(accept = true)
+        model.answerIntroducerOffer(peer, accept = true)
         val failed = withTimeout(TIMEOUT) { model.uiState.first { it.introducerOffer?.failed == true } }
         assertEquals(peer, failed.introducerOffer?.deviceId)
         assertFalse(settings.preferences.value.introducerOfferAnswered)
 
         wrapped.saves = true
-        model.answerIntroducerOffer(accept = true)
+        model.answerIntroducerOffer(peer, accept = true)
         withTimeout(TIMEOUT) { model.uiState.first { it.introducerOffer == null } }
         assertEquals(2, wrapped.writes)
         assertTrue(demo.status.value.devices.single().introducer)
         assertTrue(settings.preferences.value.introducerOfferAnswered)
         assertNull(modelFor(wrapped, settings, DemoData.FOLDER_ID, "").uiState.value.introducerOffer)
+    }
+
+    @Test
+    fun failedIntroducerOfferCanBeRetriedOnlyWhileThePeerStillSharesThisFolder() = runBlocking {
+        val peer = DemoData.HOME_PC_ID
+        val initial = DemoData.initialState()
+        val demo = DemoSyncEngine(CoroutineScope(Dispatchers.Unconfined), initial.copy(
+            devices = initial.devices.filter { it.id == peer },
+        ), autoAdvance = false).apply { connectPendingDevices() }
+        val wrapped = object : SyncEngine by demo {
+            override val status = MutableStateFlow(demo.status.value)
+            var writes = 0
+
+            override suspend fun setIntroducer(deviceId: String, enabled: Boolean): Boolean {
+                writes++
+                // Syncthing can apply a write in memory before reporting a save failure.
+                assertTrue(demo.setIntroducer(deviceId, enabled))
+                status.value = demo.status.value
+                return false
+            }
+        }
+        val model = modelFor(wrapped, AppSettings(), DemoData.FOLDER_ID, "")
+        model.answerIntroducerOffer(peer, accept = true)
+        withTimeout(TIMEOUT) { model.uiState.first { it.introducerOffer?.failed == true } }
+        assertTrue(demo.status.value.devices.single().introducer)
+        model.answerIntroducerOffer(peer, accept = true)
+        assertEquals(2, wrapped.writes)
+
+        wrapped.status.value = demo.status.value.copy(folders = demo.status.value.folders.map {
+            if (it.id == DemoData.FOLDER_ID) it.copy(deviceIds = emptyList()) else it
+        })
+        withTimeout(TIMEOUT) { model.uiState.first { it.introducerOffer == null } }
+        model.answerIntroducerOffer(peer, accept = true)
+        assertEquals(2, wrapped.writes)
+
+        wrapped.status.value = demo.status.value
+        withTimeout(TIMEOUT) { model.uiState.first { it.introducerOffer?.failed == true } }
+        assertTrue(demo.removeDevice(peer))
+        assertTrue(demo.status.value.folders.any { it.id == DemoData.FOLDER_ID })
+        wrapped.status.value = demo.status.value
+        withTimeout(TIMEOUT) { model.uiState.first { it.introducerOffer == null } }
+        model.answerIntroducerOffer(peer, accept = true)
+        assertEquals(2, wrapped.writes)
     }
 
     @Test
@@ -123,7 +166,7 @@ class FilesViewModelTest {
         assertNull(model(untrusted = true).uiState.value.introducerOffer)
         val trusted = model(untrusted = false)
         assertEquals(peer, trusted.uiState.value.introducerOffer?.deviceId)
-        trusted.answerIntroducerOffer(accept = false)
+        trusted.answerIntroducerOffer(peer, accept = false)
         assertTrue(settings.preferences.value.introducerOfferAnswered)
         assertNull(model(untrusted = false).uiState.value.introducerOffer)
     }

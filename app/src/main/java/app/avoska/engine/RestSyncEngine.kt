@@ -493,7 +493,8 @@ internal class RestSyncEngine(
     }
 
     override suspend fun setIntroducer(deviceId: String, enabled: Boolean): Boolean = writeDeviceSetting("set introducer") { rest ->
-        if (readConfig(rest).devices.none { it.id == deviceId } || live.value.deviceId == deviceId) return@writeDeviceSetting false
+        val device = readConfig(rest).devices.firstOrNull { it.id == deviceId }
+        if (device == null || (enabled && device.untrusted) || live.value.deviceId == deviceId) return@writeDeviceSetting false
         val patch = JsonObject(mapOf("introducer" to JsonPrimitive(enabled)))
         rest.patch("rest", "config", "devices", deviceId, body = patch)
         live.update { current ->
