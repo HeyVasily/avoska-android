@@ -7,7 +7,7 @@ The whitelist and phone-side stock-puller checks were retired with the move to o
 ## Setup
 
 - Syncthing v2.1.7, commit `d6d0181f7d466381c4b39ec8fd944c364f939b32`, required as `github.com/syncthing/syncthing v1.30.0-rc.1.0.20261020195438-d6d0181f7d46` with Syncthing's two `replace` directives copied. Build tag `noassets`.
-- The current host suite uses Go 1.26.11 on `linux/amd64`. The stock-puller timings below used Go 1.26.2 on a host with 16 cores.
+- The host suite for these findings used Go 1.26.11 on `linux/amd64`. The stock-puller timings below used Go 1.26.2 on a host with 16 cores.
 - The "phone" embeds `lib/syncthing` in the test process and is driven over REST and `/rest/events`. The "computer" is the same binary re-run as a child process. Both use temporary homes, static `tcp://127.0.0.1` addresses, and have discovery, relays, NAT, usage and crash reporting, and upgrades turned off. The phone folder is receive-only, created paused, set to `*`, then unpaused.
 - `bash dev/test-engine.sh` runs the suite in a loopback-only network namespace when available. The measurements below include 50 and 150 start/stop cycles, 100,000 remote files with up to 5,000 ignore lines, and the opt-in 20 GB index refresh.
 - Timings are from one machine. Treat them as orders of magnitude, not as phone numbers.
