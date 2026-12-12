@@ -251,7 +251,7 @@ jobs:
                      elif . % 10 == 0 then "scaled"
                      else "normal" end)
             }] + (if $n > 0 then [{
-              run: "compat", target: "google_apis_ps16k", page_size: "16384", ram: "4096M", lane: "normal"
+              run: "compat", target: "google_apis_ps16k", page_size: "16384", ram: "6144M", lane: "normal"
             }] else [] end)')"
           printf 'runs=%s\n' "$matrix" >>"$GITHUB_OUTPUT"
 
