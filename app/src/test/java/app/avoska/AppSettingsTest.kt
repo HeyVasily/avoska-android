@@ -22,6 +22,15 @@ class AppSettingsTest {
     }
 
     @Test
+    fun sortOrderSurvivesRestartAndAnUnknownOneFallsBackToName() {
+        val file = File(tmp.root, "settings.properties")
+        AppSettings(file).setSortOrder(SortOrder.SIZE)
+        assertEquals(SortOrder.SIZE, AppSettings(file).preferences.value.sortOrder)
+        file.writeText(file.readText().replace("sortOrder=SIZE", "sortOrder=COLOUR"))
+        assertEquals(SortOrder.NAME, AppSettings(file).preferences.value.sortOrder)
+    }
+
+    @Test
     fun settingsSurviveARestartAndBadFilesFallBackToDefaults() {
         val file = File(tmp.root, "settings.properties")
         assertEquals(Preferences(), AppSettings(file).preferences.value)

@@ -3,6 +3,7 @@ package app.avoska.ui.files
 import androidx.lifecycle.viewModelScope
 import app.avoska.AppSettings
 import app.avoska.R
+import app.avoska.SortOrder
 import app.avoska.engine.Connection
 import java.io.File
 import app.avoska.engine.DemoData
@@ -69,8 +70,45 @@ class FilesViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun modelFor(engine: SyncEngine, settings: AppSettings, folderId: String, dir: String) =
-        FilesViewModel(engine, settings, folderId, dir).also(models::add)
+    private fun modelFor(
+        engine: SyncEngine,
+        settings: AppSettings,
+        folderId: String,
+        dir: String,
+        isNetworkMetered: () -> Boolean? = { false },
+        fromStorage: Boolean = false,
+    ) = FilesViewModel(engine, settings, folderId, dir, isNetworkMetered, fromStorage).also(models::add)
+
+    @Test
+    fun theChosenSortOrderIsSavedAndAppliesInEveryFolder() {
+        val settings = AppSettings()
+        val root = modelFor(engine, settings, DemoData.FOLDER_ID, "")
+        root.selectSort(SortOrder.SIZE)
+        assertEquals(SortOrder.SIZE, settings.preferences.value.sortOrder)
+        val series = modelFor(engine, settings, DemoData.FOLDER_ID, "Series")
+        val rows = runBlocking { withTimeout(TIMEOUT) { series.uiState.first { !it.rows.isNullOrEmpty() } } }
+        assertEquals(SortOrder.SIZE, rows.sort)
+        assertEquals(sortRows(rows.rows!!, SortOrder.SIZE), rows.rows)
+        // Storage shows sizes first without changing the saved order; a choice there is saved.
+        settings.setSortOrder(SortOrder.DATE)
+        val storage = modelFor(engine, settings, DemoData.FOLDER_ID, "", fromStorage = true)
+        assertEquals(SortOrder.SIZE, storage.uiState.value.sort)
+        assertEquals(SortOrder.DATE, settings.preferences.value.sortOrder)
+        storage.selectSort(SortOrder.NAME)
+        assertEquals(SortOrder.NAME, settings.preferences.value.sortOrder)
+        assertEquals(SortOrder.NAME, runBlocking { withTimeout(TIMEOUT) { storage.uiState.first { it.sort == SortOrder.NAME } } }.sort)
+    }
+
+    @Test
+    fun theFolderOpensOnOnDeviceInOfflineModeOrWithoutANetwork() {
+        assertEquals(FilesTab.ALL, modelFor(engine, AppSettings(), DemoData.FOLDER_ID, "").uiState.value.tab)
+        assertEquals(FilesTab.ALL, modelFor(engine, AppSettings(), DemoData.FOLDER_ID, "", { true }).uiState.value.tab)
+        val offline = AppSettings().apply { setOfflineMode(true) }
+        assertEquals(FilesTab.ON_DEVICE, modelFor(engine, offline, DemoData.FOLDER_ID, "").uiState.value.tab)
+        assertEquals(FilesTab.ON_DEVICE, modelFor(engine, AppSettings(), DemoData.FOLDER_ID, "", { null }).uiState.value.tab)
+        // A subfolder is opened from All files, so it stays there.
+        assertEquals(FilesTab.ALL, modelFor(engine, offline, DemoData.FOLDER_ID, "Series", { null }).uiState.value.tab)
+    }
 
     private fun row(name: String) = runBlocking {
         withTimeout(TIMEOUT) { viewModel.uiState.first { s -> s.rows.orEmpty().any { it.entry.name == name } } }

@@ -7,6 +7,7 @@ import app.avoska.AppSettings
 import app.avoska.R
 import app.avoska.engine.Device
 import app.avoska.Preferences
+import app.avoska.SortOrder
 import app.avoska.SyncNetwork
 import app.avoska.engine.Connection
 import app.avoska.engine.FileList
@@ -159,7 +160,8 @@ private data class LocalUi(
     val introducerAttempt: IntroducerOffer? = null,
     val accepted: FolderOffer? = null,
     val tab: FilesTab = FilesTab.ALL,
-    val sort: SortOrder = SortOrder.NAME,
+    /** Storage's size order for this screen; otherwise the saved order applies. */
+    val sort: SortOrder? = null,
     val menu: FileRef? = null,
     val remove: FileRef? = null,
     val details: FileRef? = null,
@@ -180,7 +182,13 @@ class FilesViewModel(
     fromStorage: Boolean = false,
 ) : ViewModel() {
     private val local = MutableStateFlow(
-        if (fromStorage && dir.isEmpty()) LocalUi(tab = FilesTab.ON_DEVICE, sort = SortOrder.SIZE) else LocalUi(),
+        when {
+            dir.isNotEmpty() -> LocalUi()
+            fromStorage -> LocalUi(tab = FilesTab.ON_DEVICE, sort = SortOrder.SIZE)
+            // Without a network only the files on the device open.
+            settings.preferences.value.offlineMode || isNetworkMetered() == null -> LocalUi(tab = FilesTab.ON_DEVICE)
+            else -> LocalUi()
+        },
     )
     private val offerRetries = mutableMapOf<Pair<String, String>, FilesMessage.FolderAcceptFailed>()
     private var pendingOpen: Job? = null
@@ -257,7 +265,10 @@ class FilesViewModel(
     fun selectTab(tab: FilesTab) = local.update { it.copy(tab = tab) }
     fun retryEngineStart() = engine.retryEngineStart()
 
-    fun selectSort(sort: SortOrder) = local.update { it.copy(sort = sort) }
+    fun selectSort(sort: SortOrder) {
+        settings.setSortOrder(sort)
+        local.update { it.copy(sort = null) }
+    }
 
     fun toggleKeep(row: FileRow, keep: Boolean) {
         when {
@@ -469,12 +480,13 @@ class FilesViewModel(
         val onDevice = listing?.onDevice?.let { files ->
             if (dir.isEmpty()) files else files.filter { it.ref.path.startsWith("$dir/") }
         }
+        val sort = ui.sort ?: prefs.sortOrder
         val rows = if (ui.tab == FilesTab.ALL) listing?.entries?.map { FileRow(it, location = null) }
             else onDevice?.map { FileRow(it, location = locationOf(it, label)) }
         val list = if (listing?.acceptFailed == true && ui.tab == FilesTab.ALL && status.listSource != ListSource.OFFLINE) {
             FilesList.Unavailable
         } else filesList(
-            ui.tab, status.listSource, folder != null, listing?.listing, rows?.let { sortRows(it, ui.sort) },
+            ui.tab, status.listSource, folder != null, listing?.listing, rows?.let { sortRows(it, sort) },
             status.folderConnections[folderId]?.elapsedNow(), !status.hasSelectionOrCopies,
             source?.let { it.name ?: it.id.substringBefore('-') },
             withoutSharingDevice = folder?.deviceCount == 0,
@@ -484,7 +496,7 @@ class FilesViewModel(
             title = if (dir.isEmpty()) label else dir.substringAfterLast('/'),
             connectionDetails = status.connectionDetails(prefs),
             tab = ui.tab,
-            sort = ui.sort,
+            sort = sort,
             list = list,
             onDeviceBytes = onDevice?.sumOf { it.localBytes },
             bar = syncBar(status, prefs),

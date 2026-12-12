@@ -47,7 +47,7 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
 - [x] **Settings order.** Sync (Sync network, Offline mode), Devices, Folders, Storage, Advanced (Discovery and relays, My device ID), About. Storage opens On device sorted by size; with several folders it opens the folder list. Check: the `settings` scene.
 - [x] **Status.** The status without a connected device reads "No computer connected", and the status line opens a sheet that lists the devices with advice. "Syncthing could not start" has Retry, and a link to Discovery and relays when its saved choice is unreadable. Check: view model tests.
 - [x] **Folder password.** After Save or Accept, show "Saving…" while Syncthing saves the change. A successful Save shows "Saved". A successfully configured offer follows the normal offer navigation. If saving fails, keep the form open for Retry. If Syncthing later reports a password problem, show the device warning and let the user reopen Folder password from Files or Settings. Opened from a folder's banner, the form preselects that folder and keeps the other choices visible. The hint reads "Use the folder password set on your computer." Check: `FolderPasswordViewModelTest` and the password persistence and offer recovery tests.
-- [ ] **Sort and tab.** The sort order is saved in the app settings and applies in every folder. The app opens on On device when offline mode is on or the phone is without a network. Check: `AppSettingsTest`; a view model test.
+- [x] **Sort and tab.** The sort order is saved in the app settings and applies in every folder. The app opens on On device when offline mode is on or the phone is without a network. Check: `AppSettingsTest`; a view model test.
 - [ ] **Time remaining.** The bar and the notification show "about 12 min left", from a smoothed rate. Check: a unit test with a virtual clock.
 - [ ] **On device groups.** On device is grouped by parent folder (for example a season), headed by the path inside the shared folder, each group with "Remove (14.2 GB)" and one confirmation. Check: `FilesModelTest`; the `files-on-device` scene.
 - [ ] **Long texts.** At 360 dp width: the sync bar puts its buttons under the text when they are too wide for one row; a Files banner puts its buttons under the text, as the offer card does; a Settings row puts the value under the title; the On device tab label fits its half. Check: Compose tests with English sample labels as long as the German and Russian ones: 25, 10 and 5 characters in the paused bar, 10 and 8 on a banner, a 27-character Settings title, a 23-character tab label.
@@ -149,6 +149,9 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
   Files and Settings. The form preselects the banner's folder and keeps other choices visible.
   View-model, password persistence and offer recovery tests cover the flow. The light and dark
   scenes show the offer form and the Files warning.
+- The sort order is saved in the app settings and applies in every folder; Storage still opens
+  sorted by size. A folder root opens on On device in offline mode or without a network.
+  `AppSettingsTest` and `FilesViewModelTest` cover both.
 
 ## Next
 - Network resume in its own pull request.

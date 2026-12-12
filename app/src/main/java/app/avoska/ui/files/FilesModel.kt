@@ -1,11 +1,10 @@
 package app.avoska.ui.files
 
+import app.avoska.SortOrder
 import app.avoska.engine.Entry
 import app.avoska.engine.EntryState
 
 enum class FilesTab { ALL, ON_DEVICE }
-
-enum class SortOrder { NAME, SIZE, DATE }
 
 enum class MenuAction { DOWNLOAD_NOW, OPEN, REMOVE, DETAILS }
 
