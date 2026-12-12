@@ -43,7 +43,7 @@ class BackgroundSyncTest {
         container.settings.setSyncNetwork(SyncNetwork.ANY)
         compose.waitUntil(30_000) { container.engine.status.value.syncNetworkAllowed }
         compose.activityRule.scenario.onActivity { resumed ->
-            val job = buildTransferJob(resumed, TransferRequest(SyncKind.SYNC), 1_024)
+            val job = buildTransferJob(resumed, TransferRequest(SyncKind.SYNC), 1_024, SyncNetwork.ANY)
             check(scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS)
         }
         compose.waitUntil(30_000) { transfers.state.value.phase == TransferPhase.RUNNING }

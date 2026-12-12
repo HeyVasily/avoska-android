@@ -3,11 +3,9 @@ package app.avoska.transfer
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
-import android.app.job.JobParameters
 import android.app.job.JobScheduler
 import android.content.Intent
 import android.net.NetworkCapabilities
-import android.os.ParcelFileDescriptor
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -20,20 +18,10 @@ import app.avoska.R
 import app.avoska.SyncNetwork
 import app.avoska.engine.FileRef
 import app.avoska.engine.SyncKind
-import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.TransferPause
 import app.avoska.engine.TransferPhase
 import app.avoska.engine.TransferRequest
-import app.avoska.probe.EngineProbe
-import kotlinx.coroutines.flow.first
-import kotlinx.serialization.json.int
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.long
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -70,13 +58,14 @@ class SyncJobTest {
         assertEquals(workIds.first, app.workManagerConfiguration.minJobSchedulerId)
         assertEquals(workIds.last, app.workManagerConfiguration.maxJobSchedulerId)
         assertFalse(SyncJobService.JOB_ID in workIds)
+        assertFalse(SyncJobService.DOWNLOAD_JOB_ID in workIds)
         val previous = container.settings.preferences.value.syncNetwork
         container.settings.setSyncNetwork(SyncNetwork.ANY)
         try {
             compose.waitUntil(30_000) { container.engine.status.value.syncNetworkAllowed }
             compose.activityRule.scenario.onActivity { resumed ->
                 val request = TransferRequest(SyncKind.SYNC)
-                val job = buildTransferJob(resumed, request, 1_024)
+                val job = buildTransferJob(resumed, request, 1_024, SyncNetwork.ANY)
                 assertTrue(job.isUserInitiated)
                 assertEquals(1_024L, job.estimatedNetworkDownloadBytes)
                 assertEquals(request, TransferIntents.decode(job.extras))
@@ -121,85 +110,23 @@ class SyncJobTest {
     }
 
     @Test
-    fun downloadNowReplacesNetworkPausedSyncUsingTheSameJobId() {
+    fun syncCarriesTheChosenNetworkAndDownloadNowHasItsOwnJob() {
         val activity = compose.activity
-        val pkg = activity.packageName
-        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        automation.grantRuntimePermission(pkg, Manifest.permission.POST_NOTIFICATIONS)
-        val scheduler = activity.getSystemService(JobScheduler::class.java)
-        val notifications = activity.getSystemService(NotificationManager::class.java)
-        val container = (activity.application as AvoskaApp).container()
-        val transfers = requireNotNull(container.transfers)
-        val previous = container.settings.preferences.value.syncNetwork
         val sync = TransferRequest(SyncKind.SYNC)
-        val file = FileRef("uidt-handoff", "file.txt")
-        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(file))
-        val jobId = SyncJobService.JOB_ID
-        val jobEvent = Regex("(START|STOP): #\\S+/$jobId $pkg/\\.transfer\\.SyncJobService[^\\n]*")
-        fun jobHistory() = jobEvent.findAll(shell("dumpsys jobscheduler $pkg")).toList()
-        container.settings.setSyncNetwork(SyncNetwork.ANY)
-        try {
-            compose.waitUntil(30_000) { container.networkBlock.value == null }
-            compose.activityRule.scenario.onActivity { assertTrue(container.engine.startSync()) }
-            compose.waitUntil(30_000) {
-                transfers.state.value.let { it.phase == TransferPhase.RUNNING && it.request == sync } &&
-                    notifications.activeNotifications.any { it.id == TransferNotifications.JOB_RUNNING_ID }
-            }
-            assertEquals(sync, TransferIntents.decode(requireNotNull(scheduler.getPendingJob(jobId)).extras))
-            assertEquals("START", jobHistory().last().groupValues[1])
-            val starts = probe("job", "starts")
-            val stops = probe("job", "stops")
-            val resultPostsBefore = notificationPosts(pkg, TransferNotifications.RESULT_ID)
-            assertTrue(notificationPosts(pkg, TransferNotifications.JOB_RUNNING_ID) > 0)
+        val wifi = buildTransferJob(activity, sync, 0, SyncNetwork.WIFI)
+        val mobile = buildTransferJob(activity, sync, 0, SyncNetwork.WIFI_AND_MOBILE)
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(FileRef("media", "file.txt")))
+        val any = buildTransferJob(activity, download, 0, SyncNetwork.ANY)
 
-            compose.activityRule.scenario.onActivity {
-                container.settings.setSyncNetwork(SyncNetwork.OFF)
-                // The network rule updates on a background dispatcher. Keep the main looper
-                // busy until scheduling so Sync cannot finish its pause before replacement.
-                runBlocking { withTimeout(3_000) { container.networkBlock.first { it == SyncNetworkBlock.OFF } } }
-                assertEquals(TransferPhase.RUNNING, transfers.state.value.phase)
-                assertEquals(sync, transfers.state.value.request)
-                assertNotNull(container.engine.downloadNow(file))
-            }
-
-            compose.waitUntil(30_000) {
-                transfers.state.value.let { it.phase == TransferPhase.RUNNING && it.request == download } &&
-                    notifications.activeNotifications.any { it.id == TransferNotifications.JOB_RUNNING_ID }
-            }
-            // The service counts its own starts and stops in the state probe; JobScheduler's history is
-            // a ring buffer shared by all apps, so its entries cannot be counted.
-            compose.waitUntil(30_000) { probe("job", "starts") > starts && probe("job", "stops") > stops }
-            val job = EngineProbe.process.snapshot().getValue("job").jsonObject
-            assertEquals(job.toString(), starts + 1, job.getValue("starts").jsonPrimitive.long)
-            assertEquals(job.toString(), stops + 1, job.getValue("stops").jsonPrimitive.long)
-            assertEquals(job.toString(), JobParameters.STOP_REASON_CANCELLED_BY_APP, job.getValue("stopReason").jsonPrimitive.int)
-            assertEquals(download, TransferIntents.decode(requireNotNull(scheduler.getPendingJob(jobId)).extras))
-            val replacement = transfers.state.value
-            assertEquals(download, replacement.request)
-            assertEquals(TransferPhase.RUNNING, replacement.phase)
-            assertTrue(notifications.activeNotifications.none { it.id == TransferNotifications.RESULT_ID })
-            // Count enqueues to catch a pause notification even if the new job immediately clears it.
-            assertEquals(resultPostsBefore, notificationPosts(pkg, TransferNotifications.RESULT_ID))
-        } finally {
-            transfers.stop()
-            scheduler.cancel(jobId)
-            notifications.cancel(TransferNotifications.RESULT_ID)
-            container.engine.setKeep(file, false)
-            container.settings.setSyncNetwork(previous)
-        }
-        compose.waitUntil(30_000) { transfers.state.value.phase == TransferPhase.IDLE }
-    }
-
-    /** A counter of this process's state probe (app.avoska.probe.EngineProbe). */
-    private fun probe(group: String, name: String): Long =
-        EngineProbe.process.snapshot().getValue(group).jsonObject.getValue(name).jsonPrimitive.long
-
-    private fun notificationPosts(pkg: String, id: Int): Int =
-        shell("logcat -b events -d -s notification_enqueue:I").lineSequence().count { ",$pkg,$id," in it }
-
-    private fun shell(command: String): String {
-        val output = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
-        return ParcelFileDescriptor.AutoCloseInputStream(output).bufferedReader().use { it.readText() }
+        assertEquals(SyncJobService.JOB_ID, wifi.id)
+        assertEquals(wifi.id, mobile.id)
+        assertEquals(SyncJobService.DOWNLOAD_JOB_ID, any.id)
+        assertTrue(wifi.id != any.id)
+        assertEquals(download, TransferIntents.decode(any.extras))
+        assertTrue(requireNotNull(wifi.requiredNetwork).hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+        assertTrue(requireNotNull(mobile.requiredNetwork).hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING))
+        assertFalse(requireNotNull(any.requiredNetwork).hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+        assertFalse(requireNotNull(any.requiredNetwork).hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING))
     }
 
     @Test

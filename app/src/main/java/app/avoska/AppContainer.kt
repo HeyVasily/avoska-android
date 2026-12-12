@@ -18,6 +18,7 @@ import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.TransferPhase
 import app.avoska.transfer.AndroidTransferHost
 import app.avoska.transfer.TransferNetwork
+import app.avoska.transfer.TransferNotifications
 import app.avoska.transfer.block
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,7 +57,7 @@ class AppContainer(context: Context, demo: Boolean) {
         combine(network, settings.preferences) { state, prefs -> state.block(prefs.syncNetwork) }
             .stateIn(appScope, SharingStarted.Eagerly, network.value.block(settings.preferences.value.syncNetwork))
     }
-    private val host = if (demo) null else AndroidTransferHost(context) {
+    private val host = if (demo) null else AndroidTransferHost(context, { settings.preferences.value.syncNetwork }) {
         context.mainExecutor.execute { requestNotificationPermission() }
     }.apply { updateConstraints(settings.preferences.value.syncNetwork) }
     private val real = if (demo) null else realEngine(context)
@@ -68,14 +69,23 @@ class AppContainer(context: Context, demo: Boolean) {
         // before the app can become visible, so Syncthing never starts in offline mode.
         engine.setOffline(settings.preferences.value.offlineMode)
         transfers?.setUpdatesEnabled(settings.preferences.value.syncNetwork != SyncNetwork.OFF)
+        if (host?.hasScheduledSync() == true && settings.preferences.value.syncNetwork != SyncNetwork.OFF) {
+            transfers?.restoreWaitingSync()
+        }
         appScope.launch {
             settings.preferences.map { it.offlineMode }.distinctUntilChanged().collect(engine::setOffline)
         }
-        appScope.launch {
+        appScope.launch(Dispatchers.Main.immediate) {
             settings.preferences.map { it.syncNetwork }.distinctUntilChanged().collect {
                 host?.updateConstraints(it)
                 transfers?.setUpdatesEnabled(it != SyncNetwork.OFF)
+                if (it == SyncNetwork.OFF) transfers?.stopSync() else host?.refreshSyncConstraint(it)
             }
+        }
+        if (transfers != null) appScope.launch(Dispatchers.Main.immediate) {
+            val notifications = TransferNotifications(context)
+            notifications.createChannel()
+            transfers?.syncWaitingForNetwork?.collect(notifications::waitingForNetwork)
         }
         appScope.launch {
             var previous = TransferPhase.IDLE

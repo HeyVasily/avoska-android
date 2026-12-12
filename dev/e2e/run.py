@@ -163,9 +163,9 @@ class Scenario:
         (self.out / "running-notification.txt").write_text(note)
         return bool(re.search(pattern, note))
 
-    def paused_for_network(self, message):
+    def paused_for_network(self):
         def paused():
-            reasons = {"Sync is set to Wi-Fi only", message}
+            reasons = {"Sync is set to Wi-Fi only", "No network connection"}
             return self.ui.named("Sync paused") is not None and any(
                 reasons.intersection(text.splitlines()) for text in self.ui.texts
             )
@@ -373,29 +373,35 @@ class Scenario:
         self.pause_peer()
         device.shell("svc", "wifi", "disable")
         self.wait(15, "Wi-Fi is off", negate(self.wifi_on))
-        self.wait(35, "network pause in the app", self.paused_for_network, "No network connection")
+        self.wait(35, "network pause in the app", self.paused_for_network)
+        self.wait(15, "Change action in the Sync bar", ui.enabled, "Change")
         self.transfer_screenshot("sync-paused")
+        ui.tap("Change")
+        self.wait(15, "Change opens Sync network", ui.has, "Sync network")
+        ui.key("BACK")
+        self.wait(15, "the paused Sync bar returns", self.paused_for_network)
         ui.open_shade()
-        self.wait(20, "network pause in notification", self.paused_for_network, "The network connection was lost")
+        self.wait(20, "network pause in notification", ui.has, "Waiting for an allowed network")
+        self.wait(15, "Stop in the waiting notification", ui.has, "Stop")
         self.transfer_screenshot("notification-paused")
         ui.close_shade()
+        ui.go_home()
+        self.wait_probe(15, "Avoska is in the background", lambda d: not d["session"]["visible"])
         device.shell("svc", "wifi", "enable")
         self.wait(15, "Wi-Fi is on", self.wifi_on)
+        self.wait(120, "JobScheduler runs Sync again when Wi-Fi returns", self.uidt_running)
+        self.wait_probe(20, "Sync restarted in the background without user action",
+                        lambda d: d["job"]["starts"] > starts + 1 and d["transfer"]["phase"] == "RUNNING"
+                        and not d["session"]["visible"])
         self.open_peer_gate()
         self.wait(120, "Wi-Fi returns and the peer has a new phone connection", self.peer_connected)
-        self.wait(45, "the app allows Resume on Wi-Fi", ui.enabled, "Resume")
-        self.wait_probe(10, "the transfer stays paused for the network with no new job",
-                        lambda d: d["transfer"]["phase"] == "PAUSED" and d["transfer"]["pause"] == "NETWORK"
-                        and d["job"]["starts"] == starts + 1)
-        ui.open_shade()
-        self.wait(20, "notification Resume action", ui.has, "Resume")
-        ui.tap("Resume")
         self.wait(130, "resumed download matches the peer", self.matches_peer_file, "Big resume.mkv")
         self.wait_probe(20, "the engine published the resumed download reusing staged blocks",
                         lambda d: d["downloads"]["published"] == before["downloads"]["published"] + 1
                         and d["downloads"]["last"] == "Big resume.mkv" and d["downloads"]["reused"] > 0)
-        self.check("Sync pauses when Wi-Fi is lost, waits for Resume, and completes using staged blocks")
+        self.check("Sync resumes in the background when Wi-Fi returns and completes using staged blocks")
 
+        ui.open_app()
         self.system_timeout()
         self.update_and_delete()
 

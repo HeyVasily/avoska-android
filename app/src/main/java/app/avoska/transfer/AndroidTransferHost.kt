@@ -21,28 +21,47 @@ internal const val TRANSFER_LOG_TAG = "AvoskaTransfers"
 
 internal class AndroidTransferHost(
     context: Context,
+    private val syncNetwork: () -> SyncNetwork,
     private val requestNotificationPermission: () -> Unit = {},
 ) : TransferHost {
     private val context = context.applicationContext
+    private val jobs = context.getSystemService(JobScheduler::class.java)
     private val work by lazy { WorkManager.getInstance(this.context) }
     private var setting: SyncNetwork? = null
     private var checkingRetry = false
 
     override fun schedule(request: TransferRequest, estimatedBytes: Long): Boolean {
         require(request.kind != SyncKind.UPDATE)
-        val scheduled = try {
-            val jobs = context.getSystemService(JobScheduler::class.java)
-            jobs.schedule(buildTransferJob(context, request, estimatedBytes)) == JobScheduler.RESULT_SUCCESS
-        } catch (e: RuntimeException) {
-            Log.w(TRANSFER_LOG_TAG, "Could not schedule the transfer (${e.javaClass.simpleName})")
-            false
-        }
+        val network = if (request.kind == SyncKind.SYNC) syncNetwork() else SyncNetwork.ANY
+        if (network == SyncNetwork.OFF) return false
+        val scheduled = scheduleJob(request, estimatedBytes, network)
         if (scheduled) requestNotificationPermission()
         return scheduled
     }
 
+    private fun scheduleJob(request: TransferRequest, bytes: Long, network: SyncNetwork): Boolean =
+        try {
+            jobs.schedule(buildTransferJob(context, request, bytes, network)) == JobScheduler.RESULT_SUCCESS
+        } catch (e: RuntimeException) {
+            Log.w(TRANSFER_LOG_TAG, "Could not schedule the transfer (${e.javaClass.simpleName})")
+            false
+        }
+
     override fun cancelScheduledDownload() {
-        context.getSystemService(JobScheduler::class.java).cancel(SyncJobService.JOB_ID)
+        jobs.cancel(SyncJobService.DOWNLOAD_JOB_ID)
+    }
+
+    override fun cancelScheduledSync() {
+        jobs.cancel(SyncJobService.JOB_ID)
+    }
+
+    fun hasScheduledSync(): Boolean = jobs.getPendingJob(SyncJobService.JOB_ID) != null
+
+    fun refreshSyncConstraint(network: SyncNetwork) {
+        val pending = jobs.getPendingJob(SyncJobService.JOB_ID) ?: return
+        if (pending.extras.getString(SYNC_CONSTRAINT) == network.name) return
+        val request = TransferIntents.decode(pending.extras) ?: return
+        scheduleJob(request, pending.estimatedNetworkDownloadBytes, network)
     }
 
     @Synchronized
@@ -114,15 +133,24 @@ internal class AndroidTransferHost(
 internal fun updatePolicy(state: WorkInfo.State, attempts: Int): ExistingWorkPolicy =
     if (state == WorkInfo.State.ENQUEUED && attempts > 0) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
 
-internal fun buildTransferJob(context: Context, request: TransferRequest, estimatedBytes: Long): JobInfo =
-    JobInfo.Builder(SyncJobService.JOB_ID, ComponentName(context, SyncJobService::class.java))
+internal const val SYNC_CONSTRAINT = "syncConstraint"
+
+internal fun buildTransferJob(
+    context: Context,
+    request: TransferRequest,
+    estimatedBytes: Long,
+    network: SyncNetwork,
+): JobInfo =
+    JobInfo.Builder(
+        if (request.kind == SyncKind.SYNC) SyncJobService.JOB_ID else SyncJobService.DOWNLOAD_JOB_ID,
+        ComponentName(context, SyncJobService::class.java),
+    )
         .setUserInitiated(true)
         .setEstimatedNetworkBytes(estimatedBytes.coerceAtLeast(0), 0)
-        .setRequiredNetwork(transferNetworkRequest(SyncNetwork.ANY))
-        .setExtras(TransferIntents.encode(request))
+        .setRequiredNetwork(transferNetworkRequest(network))
+        .setExtras(TransferIntents.encode(request).apply { putString(SYNC_CONSTRAINT, network.name) })
         .build()
 
-internal fun cancelBackgroundTransfers(context: Context) {
-    context.getSystemService(JobScheduler::class.java).cancel(SyncJobService.JOB_ID)
+internal fun cancelBackgroundUpdates(context: Context) {
     WorkManager.getInstance(context).cancelUniqueWork(UPDATES)
 }

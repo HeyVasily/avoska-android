@@ -12,7 +12,6 @@ import app.avoska.AvoskaApp
 import app.avoska.R
 import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncKind
-import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.SyncStatus
 import app.avoska.engine.TransferPause
 import app.avoska.engine.TransferPhase
@@ -23,6 +22,7 @@ import app.avoska.ui.common.percent
 
 private const val PAUSE = "app.avoska.transfer.PAUSE"
 private const val STOP = "app.avoska.transfer.STOP"
+private const val STOP_SYNC = "app.avoska.transfer.STOP_SYNC"
 private const val CHANNEL = "transfers"
 
 internal class TransferNotifications(private val context: Context) {
@@ -60,19 +60,30 @@ internal class TransferNotifications(private val context: Context) {
                 setContentText(if (waiting) context.getString(R.string.sync_waiting_for_device) else status?.sizeText())
                 addAction(action(R.string.pause, broadcast(PAUSE)))
             }
-            addAction(action(R.string.stop, broadcast(STOP)))
+            addAction(action(R.string.stop, broadcast(if (request.kind == SyncKind.SYNC) STOP_SYNC else STOP)))
         }.build()
+    }
+
+    fun waitingForNetwork(status: SyncStatus?) {
+        if (status == null) {
+            clear(WAITING_SYNC_ID)
+            return
+        }
+        show(WAITING_SYNC_ID, builder(R.string.update_waiting_network).apply {
+            setOnlyAlertOnce(true)
+            if (status.totalBytes > 0) setProgress(100, status.progressPercent(), false)
+            addAction(action(R.string.stop, broadcast(STOP_SYNC)))
+        }.build())
     }
 
     fun result(
         request: TransferRequest,
         result: TransferResult,
         status: SyncStatus?,
-        networkBlock: SyncNetworkBlock?,
     ) {
         var id = RESULT_ID
         val notification = when (result) {
-            is TransferResult.Paused -> paused(request, result.reason, status, networkBlock)
+            is TransferResult.Paused -> paused(request, result.reason, status)
 
             is TransferResult.Finished -> {
                 if (result.files == 0) return
@@ -109,7 +120,6 @@ internal class TransferNotifications(private val context: Context) {
         request: TransferRequest,
         reason: TransferPause,
         status: SyncStatus?,
-        networkBlock: SyncNetworkBlock?,
     ): Notification.Builder {
         val automatic = request.kind == SyncKind.UPDATE
         val resumesAutomatically = automatic && reason == TransferPause.NETWORK
@@ -117,14 +127,7 @@ internal class TransferNotifications(private val context: Context) {
         val body = when (reason) {
             TransferPause.USER -> status?.sizeText()
             TransferPause.OFFLINE -> context.getString(R.string.block_offline_mode)
-            TransferPause.NETWORK -> context.getString(
-                if (resumesAutomatically) R.string.update_waiting_network else when (networkBlock) {
-                    SyncNetworkBlock.OFF -> R.string.block_network_off
-                    SyncNetworkBlock.WIFI_ONLY -> R.string.block_network_wifi_only
-                    SyncNetworkBlock.ROAMING -> R.string.block_network_roaming
-                    SyncNetworkBlock.NO_NETWORK, null -> R.string.pause_reason_network_lost
-                },
-            )
+            TransferPause.NETWORK -> context.getString(R.string.update_waiting_network)
         }
         return builder(title).apply {
             if (status != null && status.totalBytes > 0) setProgress(100, status.progressPercent(), false)
@@ -173,14 +176,20 @@ internal class TransferNotifications(private val context: Context) {
         const val WORKER_RUNNING_ID = 711
         const val RESULT_ID = 712
         const val BACKGROUND_FINISHED_ID = 713
+        const val WAITING_SYNC_ID = 714
+        const val DOWNLOAD_RUNNING_ID = 715
     }
 }
 
 class TransferActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action
-        if (action != PAUSE && action != STOP) return
+        if (action != PAUSE && action != STOP && action != STOP_SYNC) return
         val transfers = (context.applicationContext as AvoskaApp).container().transfers ?: return
+        if (action == STOP_SYNC) {
+            transfers.stopSync()
+            return
+        }
         val phase = transfers.state.value.phase
         if (phase == TransferPhase.RUNNING || phase == TransferPhase.STARTING) {
             if (action == PAUSE) transfers.pause() else transfers.stop()
@@ -189,7 +198,7 @@ class TransferActionReceiver : BroadcastReceiver() {
             val notifications = TransferNotifications(context)
             notifications.clear(TransferNotifications.RESULT_ID)
             notifications.clear(TransferNotifications.WORKER_RUNNING_ID)
-            cancelBackgroundTransfers(context)
+            cancelBackgroundUpdates(context)
         }
     }
 }
