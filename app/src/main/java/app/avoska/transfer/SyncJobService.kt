@@ -6,7 +6,6 @@ import android.app.job.JobService
 import android.util.Log
 import app.avoska.AvoskaApp
 import app.avoska.DebugHooks
-import app.avoska.SyncNetwork
 import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferPause
 import app.avoska.engine.TransferPhase
@@ -35,7 +34,7 @@ class SyncJobService : JobService() {
             else TransferNotifications.DOWNLOAD_RUNNING_ID
         val notifications = TransferNotifications(this)
         notifications.createChannel()
-        notifications.clear(TransferNotifications.RESULT_ID)
+        notifications.clear(TransferNotifications.resultId(request.kind))
         setNotification(
             params, notificationId, notifications.running(request),
             JOB_END_NOTIFICATION_POLICY_REMOVE,
@@ -67,7 +66,7 @@ class SyncJobService : JobService() {
                 if (active[params.jobId] === job) {
                     val status = transfers.state.value.takeIf { it.request == request }?.status
                     if (request.kind == SyncKind.SYNC && result == TransferResult.Paused(TransferPause.NETWORK)) {
-                        retry = container.settings.preferences.value.syncNetwork != SyncNetwork.OFF
+                        retry = true
                     } else if (result !is TransferResult.Paused || status != null) {
                         notifications.result(request, result, status)
                     }
@@ -96,13 +95,13 @@ class SyncJobService : JobService() {
             getSystemService(JobScheduler::class.java).getPendingJob(params.jobId)?.extras?.getString(SYNC_CONSTRAINT)
         } else null
         val replaced = pendingConstraint != null && pendingConstraint != job.constraint
-        val retry = job.transfers.systemStopped(
-            job.request,
-            connectivity = connectivity || replaced,
-            cancelledByApp = cancelled && !replaced,
-        )
         // The coroutine still owns part flushing and releases the engine hold when it exits.
-        return connectivity && retry
+        return job.transfers.systemStopped(
+            job.request,
+            connectivity = connectivity,
+            cancelledByApp = cancelled && !replaced,
+            replaced = replaced,
+        )
     }
 
     private class RunningJob(val request: TransferRequest, val transfers: Transfers, val constraint: String?) {

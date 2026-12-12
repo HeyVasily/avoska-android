@@ -15,7 +15,6 @@ import app.avoska.engine.SelectionStore
 import app.avoska.engine.StatusCache
 import app.avoska.engine.SyncEngine
 import app.avoska.engine.SyncNetworkBlock
-import app.avoska.engine.TransferPhase
 import app.avoska.transfer.AndroidTransferHost
 import app.avoska.transfer.TransferNetwork
 import app.avoska.transfer.TransferNotifications
@@ -86,13 +85,6 @@ class AppContainer(context: Context, demo: Boolean) {
             val notifications = TransferNotifications(context)
             notifications.createChannel()
             transfers?.syncWaitingForNetwork?.collect(notifications::waitingForNetwork)
-        }
-        appScope.launch {
-            var previous = TransferPhase.IDLE
-            transfers?.state?.collect { state ->
-                if (previous == TransferPhase.PAUSED && state.phase == TransferPhase.IDLE) host?.clearResult()
-                previous = state.phase
-            }
         }
         // Syncthing runs while any activity is visible; the process lifecycle ignores rotation.
         appScope.launch(Dispatchers.Main.immediate) {

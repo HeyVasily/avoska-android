@@ -13,8 +13,11 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import app.avoska.SyncNetwork
 import app.avoska.engine.SyncKind
+import app.avoska.engine.SyncStatus
 import app.avoska.engine.TransferHost
+import app.avoska.engine.TransferPause
 import app.avoska.engine.TransferRequest
+import app.avoska.engine.TransferResult
 
 private const val UPDATES = "updates"
 internal const val TRANSFER_LOG_TAG = "AvoskaTransfers"
@@ -49,13 +52,30 @@ internal class AndroidTransferHost(
 
     override fun cancelScheduledDownload() {
         jobs.cancel(SyncJobService.DOWNLOAD_JOB_ID)
+        clearResult(SyncKind.SINGLE_DOWNLOAD)
     }
 
     override fun cancelScheduledSync() {
         jobs.cancel(SyncJobService.JOB_ID)
+        clearResult(SyncKind.SYNC)
     }
 
-    fun hasScheduledSync(): Boolean = jobs.getPendingJob(SyncJobService.JOB_ID) != null
+    override fun cancelScheduledUpdate() {
+        work.cancelUniqueWork(UPDATES)
+        val notifications = TransferNotifications(context)
+        notifications.clear(TransferNotifications.WORKER_RUNNING_ID)
+        notifications.clear(TransferNotifications.RESULT_ID)
+    }
+
+    override fun hasScheduledSync(): Boolean = jobs.getPendingJob(SyncJobService.JOB_ID) != null
+
+    override fun showSyncPause(status: SyncStatus) {
+        val notifications = TransferNotifications(context)
+        notifications.createChannel()
+        notifications.result(
+            TransferRequest(SyncKind.SYNC), TransferResult.Paused(checkNotNull(status.pauseReason)), status,
+        )
+    }
 
     fun refreshSyncConstraint(network: SyncNetwork) {
         val pending = jobs.getPendingJob(SyncJobService.JOB_ID) ?: return
@@ -114,9 +134,8 @@ internal class AndroidTransferHost(
         return true
     }
 
-    fun clearResult() {
-        TransferNotifications(context).clear(TransferNotifications.RESULT_ID)
-        work.cancelUniqueWork(UPDATES)
+    override fun clearResult(kind: SyncKind) {
+        TransferNotifications(context).clear(TransferNotifications.resultId(kind))
     }
 
     private fun enqueue(setting: SyncNetwork, policy: ExistingWorkPolicy) {
@@ -150,7 +169,3 @@ internal fun buildTransferJob(
         .setRequiredNetwork(transferNetworkRequest(network))
         .setExtras(TransferIntents.encode(request).apply { putString(SYNC_CONSTRAINT, network.name) })
         .build()
-
-internal fun cancelBackgroundUpdates(context: Context) {
-    WorkManager.getInstance(context).cancelUniqueWork(UPDATES)
-}

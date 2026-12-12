@@ -47,6 +47,7 @@ class SyncJobTest {
         automation.grantRuntimePermission(activity.packageName, Manifest.permission.POST_NOTIFICATIONS)
         val scheduler = activity.getSystemService(JobScheduler::class.java)
         val notifications = activity.getSystemService(NotificationManager::class.java)
+        val syncResultId = TransferNotifications.resultId(SyncKind.SYNC)
         val app = activity.application as AvoskaApp
         val container = app.container()
         val transfers = requireNotNull(container.transfers)
@@ -95,15 +96,16 @@ class SyncJobTest {
                 .actionIntent.send()
             compose.waitUntil(30_000) {
                 transfers.state.value.status?.pauseReason == TransferPause.USER &&
-                    notifications.activeNotifications.any { it.id == TransferNotifications.RESULT_ID } &&
+                    scheduler.getPendingJob(SyncJobService.JOB_ID) == null &&
+                    notifications.activeNotifications.any { it.id == syncResultId } &&
                     notifications.activeNotifications.none { it.id == TransferNotifications.JOB_RUNNING_ID }
             }
-            val paused = notifications.activeNotifications.single { it.id == TransferNotifications.RESULT_ID }
+            val paused = notifications.activeNotifications.single { it.id == syncResultId }
             assertTrue(paused.notification.actions.any { it.title == activity.getString(R.string.resume) })
         } finally {
             workManager.cancelWorkById(probe.id)
             scheduler.cancel(SyncJobService.JOB_ID)
-            notifications.cancel(TransferNotifications.RESULT_ID)
+            notifications.cancel(syncResultId)
             transfers.stop()
             container.settings.setSyncNetwork(previous)
         }

@@ -39,7 +39,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         container.visibleActivities++
-        TransferNotifications(this).clear(TransferNotifications.BACKGROUND_FINISHED_ID)
+        TransferNotifications(this).clearBackgroundCompletions()
     }
 
     override fun onStop() {

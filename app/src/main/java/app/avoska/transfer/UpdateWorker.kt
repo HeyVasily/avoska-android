@@ -35,14 +35,14 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
             }
         }
         val result = try {
-            transfers.run(request, stoppedForConnectivity = ::stoppedForConnectivity)
+            transfers.run(request, ::stoppedForConnectivity)
         } catch (e: CancellationException) {
             val state = transfers.state.value
             if (stoppedForConnectivity() && state.request == request &&
                 state.status?.pauseReason == TransferPause.NETWORK
             ) {
                 notifications.result(
-                    request, TransferResult.Paused(TransferPause.NETWORK), state.status,
+                    request, TransferResult.Paused(TransferPause.NETWORK), state.status, container.networkBlock.value,
                 )
             }
             throw e
@@ -51,7 +51,7 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
             notifications.clear(TransferNotifications.WORKER_RUNNING_ID)
         }
         val status = transfers.state.value.takeIf { it.request == request }?.status
-        notifications.result(request, result, status)
+        notifications.result(request, result, status, container.networkBlock.value)
         when (result) {
             TransferResult.Busy -> Result.retry()
             is TransferResult.Paused ->
