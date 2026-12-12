@@ -20,6 +20,8 @@ class RemovalsTest {
     private inner class Engine(failSelectionWrites: Boolean = false) {
         var catalogueWrites = 0
         var selectionWrites = 0
+        /** Runs once, right after the next catalogue write: something the user does meanwhile. */
+        var afterCatalogueWrite: (() -> Unit)? = null
         val selection = SelectionStore(File(tmp.root, "selection.json")) { file, json ->
             selectionWrites++
             if (failSelectionWrites) throw IOException("the process died before this write")
@@ -28,6 +30,7 @@ class RemovalsTest {
         val catalogue = Catalogue(File(tmp.root, "catalogue.json"), library) { file, json ->
             catalogueWrites++
             writeAtomicJson(file, json)
+            afterCatalogueWrite?.also { afterCatalogueWrite = null }?.invoke()
         }
         val removals = Removals(selection, catalogue, staging)
 
@@ -144,6 +147,28 @@ class RemovalsTest {
         assertTrue(photos.none { it.exists() })
         assertTrue(kept.exists())
         assertEquals(setOf("Album/photo 7.jpg"), Engine().held())
+        assertEquals(emptyMap<String, Set<String>>(), Engine().selection.removals())
+    }
+
+    @Test
+    fun aFileDeselectedAgainDuringAnOlderCleanupStaysJournalledAndGoesAtTheNextStart() {
+        val before = Engine()
+        before.selection.set(FOLDER, "Album", true)
+        val (a, b) = before.publishAll(listOf("Album/a.jpg", "Album/b.jpg"))
+        assertTrue(before.selection.beginRemovals(FOLDER, listOf("Album/a.jpg", "Album/b.jpg")))
+        // Kept again before its cleanup ran, so this cleanup spares it.
+        before.selection.set(FOLDER, "Album/a.jpg", true)
+        // Deselected again while the cleanup saves the catalogue; its own cleanup never runs.
+        before.afterCatalogueWrite = { assertTrue(before.selection.beginRemoval(FOLDER, "Album/a.jpg")) }
+        before.removals.finishAll(FOLDER, listOf("Album/a.jpg", "Album/b.jpg"))
+        assertTrue(a.exists())
+        assertFalse(b.exists())
+        assertEquals(mapOf(FOLDER to setOf("Album/a.jpg")), Engine().selection.removals())
+
+        val after = Engine()
+        assertTrue(after.removals.recover(listOf(FOLDER)))
+        assertFalse(a.exists())
+        assertEquals(emptySet<String>(), Engine().held())
         assertEquals(emptyMap<String, Set<String>>(), Engine().selection.removals())
     }
 

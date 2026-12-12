@@ -37,10 +37,13 @@ internal class Removals(
      * [finish] for all [roots] together: deletes their copies, then saves the catalogue once and
      * clears the finished roots from the journal in one write. Until that write the journal lists
      * every root, so a start after a crash repeats the rest; files already gone are skipped.
-     * Returns the finished roots.
+     * A root deselected again during the cleanup keeps its newer journal entry. Returns the
+     * finished roots.
      */
     fun finishAll(folderId: String, roots: Collection<String>): Set<String> {
         val requested = roots.toSet()
+        // The requests this cleanup serves; one journalled again meanwhile stays for its own cleanup.
+        val serving = selection.removalGenerations(folderId).filterKeys { it in requested }
         val done = try {
             catalogue.remove(folderId, requested, selection) { isKept(folderId, it) }
         } catch (e: Exception) {
@@ -49,7 +52,7 @@ internal class Removals(
         }
         discard(folderId) { it.isAtOrUnderAny(requested) && !isKept(folderId, it) }
         if (done.size < requested.size) report("a deselected copy could not be deleted", null)
-        selection.endRemovals(folderId, done)
+        selection.endRemovals(folderId, serving.filterKeys { it in done })
         return done
     }
 
