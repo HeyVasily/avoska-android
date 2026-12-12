@@ -76,7 +76,7 @@ fun FolderPasswordScreen(
             if (restoring && state.connection == Connection.Disabled) OfflineBanner(onTurnOffOffline)
             if (restoring && state.connection is Connection.Failed) PairingStartupFailure(onRetryStart, onOpenDiscovery)
             val folder = state.folder
-            if (state.choices.size > 1) {
+            if (state.choices.isNotEmpty() && (state.choices.size > 1 || folder == null)) {
                 Text(
                     stringResource(R.string.folder_password_pick, state.deviceName),
                     fontSize = 16.sp,
@@ -127,11 +127,11 @@ fun FolderPasswordScreen(
                 onValueChange = viewModel::onPassword,
                 label = { Text(stringResource(R.string.folder_password)) },
                 singleLine = true,
-                enabled = state.canEdit,
+                enabled = state.canEditPassword,
                 visualTransformation = if (state.reveal) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                 trailingIcon = {
-                    TextButton(onClick = viewModel::toggleReveal, enabled = state.canEdit) {
+                    TextButton(onClick = viewModel::toggleReveal, enabled = state.canEditPassword) {
                         Text(stringResource(if (state.reveal) R.string.password_hide else R.string.password_show))
                     }
                 },
@@ -185,5 +185,6 @@ fun passwordProblem(check: PasswordCheck?): Int? = when (check) {
     PasswordCheck.WRONG -> R.string.password_problem_wrong
     PasswordCheck.REQUIRED -> R.string.password_problem_required
     PasswordCheck.NOT_ENCRYPTED -> R.string.password_problem_not_encrypted
+    PasswordCheck.POSSIBLE -> R.string.password_problem_possible
     else -> null
 }

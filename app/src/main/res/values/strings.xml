@@ -414,6 +414,7 @@
     <string name="password_problem_required">Folder password needed</string>
     <!-- Short state in the device row of Settings and in the Files banner: a password is set, but the device holds plain data. -->
     <string name="password_problem_not_encrypted">Holds no encrypted data</string>
+    <string name="password_problem_possible">Check shared folder passwords</string>
     <!-- Banner on the Files screen. %1$s is a device name, %2$s one of the strings password_problem_*. -->
     <string name="password_banner">%1$s: %2$s</string>
     <!-- Button in the Files banner that opens the Folder password screen. -->

@@ -13,17 +13,16 @@ class EncryptionWatchTest {
     private fun failure(text: String) = SyncthingEvent("Failure", text = text)
 
     @Test
-    fun aFailureMarksOnlyDevicesConnectedWithoutConfirmationAndOutlivesTheDisconnect() {
+    fun aFailureAfterConfirmationIsAttributedAndOutlivesTheDisconnect() {
         val watch = EncryptionWatch().reduce(
             listOf(
-                connected(computer), confirmed(computer),
-                connected(server), failure("different encryption passwords used"), disconnected(server),
+                connected(server), confirmed(server),
+                failure("remote expects to exchange encrypted data, but is configured for plain data"), disconnected(server),
             ),
         )
-        assertEquals(PasswordCheck.WRONG, watch.problems[server])
-        assertNull(watch.problems[computer])
-        // The reconnect with the same password logs nothing new: the mark stays (C27).
-        assertEquals(PasswordCheck.WRONG, watch.reduce(listOf(connected(server))).problems[server])
+        assertEquals(PasswordCheck.REQUIRED, watch.problems[server])
+        assertEquals(PasswordCheck.REQUIRED, watch.reduce(listOf(connected(server))).problems[server])
+        assertNull(watch.reduce(listOf(connected(server), confirmed(server))).problems[server])
     }
 
     @Test
@@ -39,10 +38,12 @@ class EncryptionWatchTest {
     }
 
     @Test
-    fun severalUnconfirmedDevicesAreAllMarkedAndClearOneByOne() {
-        val both = EncryptionWatch().reduce(listOf(connected(server), connected(computer), failure("different encryption passwords used")))
+    fun anAnonymousFailureOnSeveralConnectionsMarksPossibleProblems() {
+        val both = EncryptionWatch().reduce(
+            listOf(connected(server), confirmed(server), connected(computer), failure("different encryption passwords used")),
+        )
+        assertEquals(mapOf(server to PasswordCheck.POSSIBLE, computer to PasswordCheck.POSSIBLE), both.problems)
         val one = both.reduce(listOf(confirmed(computer)))
-        assertEquals(PasswordCheck.WRONG, one.problems[server])
-        assertNull(one.problems[computer])
+        assertEquals(mapOf(server to PasswordCheck.POSSIBLE), one.problems)
     }
 }

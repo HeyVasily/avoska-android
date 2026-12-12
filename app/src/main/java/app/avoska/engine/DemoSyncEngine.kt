@@ -293,8 +293,12 @@ class DemoSyncEngine(
     }
 
     override fun setFolderPassword(folderId: String, deviceId: String, password: String): Deferred<Boolean> {
-        mutate { it.withPassword(folderId, deviceId) }
-        return CompletableDeferred(true)
+        var shared = false
+        mutate {
+            shared = it.folders.any { folder -> folder.id == folderId && deviceId in folder.deviceIds }
+            if (shared) it.withPassword(folderId, deviceId) else it
+        }
+        return CompletableDeferred(shared)
     }
 
     /** Like the real engine, a saved password leaves the device's trust as it is. */
@@ -306,7 +310,7 @@ class DemoSyncEngine(
         val state = status.value
         if (state.connection == Connection.Disabled) return FolderPasswordRestore.ReadFailed
         val folder = state.folders.firstOrNull { it.id == folderId && deviceId in it.deviceIds }
-        if (!forOffer) return folder?.let { FolderPasswordRestore.Edit(it.label, deviceId in it.passwordDeviceIds) }
+        if (!forOffer) return folder?.let { FolderPasswordRestore.Edit }
             ?: FolderPasswordRestore.Unavailable
         val pending = state.pendingOffers.firstOrNull { it.folderId == folderId && it.deviceId == deviceId }
         val offer = pending ?: folder?.let { FolderOffer(it.id, it.label, deviceId) }

@@ -14,6 +14,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
@@ -89,7 +90,6 @@ class FolderPasswordViewModelTest {
         val saved = withTimeout(TIMEOUT) { model.uiState.first { it.operation == PasswordFormOperation.SAVED } }
         assertTrue(saved.password.isEmpty())
         assertTrue(saved.canEdit)
-        assertEquals(true, saved.folder?.hasPassword)
         assertEquals(PasswordCheck.WRONG, engine.status.value.devices.single { it.id == peer }.password)
     }
 
@@ -151,29 +151,111 @@ class FolderPasswordViewModelTest {
     }
 
     @Test
-    fun interruptedEditReadsThePasswordFlagWhileAnOwnedWriteUsesItsReceipt() = runBlocking {
-        assertTrue(engine.setFolderPassword(folderId, peer, "existing fixture entry").await())
+    fun aBannerEditRestoresTheSubmittedFolderForBothAnOwnedWriteAndALostResponse() = runBlocking {
+        val submittedFolder = "books"
+        assertTrue(engine.setFolderPassword(submittedFolder, peer, "existing fixture entry").await())
         val write = CompletableDeferred<Boolean>()
         val wrapped = object : SyncEngine by engine {
-            override fun setFolderPassword(folderId: String, deviceId: String, password: String) = write
-            override fun activeFolderPasswordWrite(folderId: String, deviceId: String): Deferred<Boolean> = write
+            override fun setFolderPassword(folderId: String, deviceId: String, password: String): Deferred<Boolean> {
+                assertEquals(submittedFolder, folderId)
+                return write
+            }
+
+            override fun activeFolderPasswordWrite(folderId: String, deviceId: String): Deferred<Boolean>? =
+                write.takeIf { folderId == submittedFolder && deviceId == peer }
         }
         val original = SavedStateHandle()
         val submitting = model(wrapped, saved = original)
+        assertEquals(folderId, submitting.uiState.value.folder?.id)
+        submitting.selectFolder(submittedFolder)
         submitting.onPassword(passwordInput)
         assertTrue(submitting.save())
-        val snapshot = snapshot(original, folderId, peer)
+        val snapshot = snapshot(original, submittedFolder, peer)
         submitting.viewModelScope.cancel()
 
-        val lost = model(saved = SavedStateHandle(snapshot))
+        val restarted = object : SyncEngine by engine {
+            override suspend fun restoreFolderPassword(folderId: String, deviceId: String, forOffer: Boolean): FolderPasswordRestore {
+                assertEquals(submittedFolder, folderId)
+                assertEquals(peer, deviceId)
+                assertFalse(forOffer)
+                return engine.restoreFolderPassword(folderId, deviceId, forOffer)
+            }
+        }
+        val lost = model(restarted, saved = SavedStateHandle(snapshot))
         val editing = withTimeout(TIMEOUT) { lost.uiState.first { it.operation == PasswordFormOperation.EDITING } }
+        assertEquals(submittedFolder, editing.folder?.id)
         assertEquals(true, editing.folder?.hasPassword)
         assertTrue(editing.password.isEmpty())
+
         val owned = model(wrapped, saved = SavedStateHandle(snapshot))
-        withTimeout(TIMEOUT) { owned.uiState.first { it.operation == PasswordFormOperation.SAVING } }
+        val saving = withTimeout(TIMEOUT) { owned.uiState.first { it.operation == PasswordFormOperation.SAVING } }
+        assertEquals(submittedFolder, saving.folder?.id)
         write.complete(true)
         val saved = withTimeout(TIMEOUT) { owned.uiState.first { it.operation == PasswordFormOperation.SAVED } }
         assertTrue(saved.password.isEmpty())
+    }
+
+    @Test
+    fun restoredEditsValidateThePeerAndOfferSnapshotsMatchTheExactRoute() {
+        val wrapped = object : SyncEngine by engine {
+            override suspend fun restoreFolderPassword(folderId: String, deviceId: String, forOffer: Boolean): FolderPasswordRestore =
+                error("A snapshot for a different peer or offer route must be ignored")
+        }
+        val wrongPeer = SavedStateHandle(mapOf("passwordSubmission" to arrayListOf("books", DemoData.LAPTOP_ID, "SUBMITTING")))
+        assertEquals(folderId, model(wrapped, saved = wrongPeer).uiState.value.folder?.id)
+        val wrongOffer = SavedStateHandle(mapOf("passwordSubmission" to arrayListOf("books", peer, "SUBMITTING")))
+        assertEquals(folderId, model(wrapped, offer = true, saved = wrongOffer).uiState.value.folder?.id)
+    }
+
+    @Test
+    fun removingTheSelectedFolderClearsItsTextAndCannotWriteTheRemainingFolder() = runBlocking {
+        val wrapped = object : SyncEngine by engine {
+            var writes = 0
+            override fun setFolderPassword(folderId: String, deviceId: String, password: String): Deferred<Boolean> {
+                writes++
+                return engine.setFolderPassword(folderId, deviceId, password)
+            }
+        }
+        val model = model(wrapped, folder = "")
+        model.selectFolder("books")
+        model.onPassword(passwordInput)
+        withTimeout(TIMEOUT) { model.uiState.first { it.canSave && it.folder?.id == "books" } }
+        engine.removeFolder("books")
+        val removed = withTimeout(TIMEOUT) { model.uiState.first { it.choices.size == 1 } }
+        assertNull(removed.folder)
+        assertTrue(removed.password.isEmpty())
+        assertFalse(model.save())
+        model.selectFolder(folderId)
+        val selected = withTimeout(TIMEOUT) { model.uiState.first { it.folder?.id == folderId } }
+        assertTrue(selected.password.isEmpty())
+        assertFalse(model.save())
+        assertEquals(0, wrapped.writes)
+    }
+
+    @Test
+    fun aSavedFolderLeavesTheChoicesWhenFreshConfigRevokesItsShare() = runBlocking {
+        val wrapped = object : SyncEngine by engine {
+            override val status = MutableStateFlow(engine.status.value)
+            var writes = 0
+
+            override fun setFolderPassword(folderId: String, deviceId: String, password: String): Deferred<Boolean> {
+                writes++
+                return engine.setFolderPassword(folderId, deviceId, password).also { status.value = engine.status.value }
+            }
+        }
+        val model = model(wrapped, folder = "books")
+        model.onPassword(passwordInput)
+        assertTrue(model.save())
+        withTimeout(TIMEOUT) { model.uiState.first { it.operation == PasswordFormOperation.SAVED } }
+        val current = wrapped.status.value
+        wrapped.status.value = current.copy(folders = current.folders.map {
+            if (it.id == "books") it.copy(deviceIds = emptyList(), passwordDeviceIds = emptySet()) else it
+        })
+        val revoked = withTimeout(TIMEOUT) { model.uiState.first { it.choices.size == 1 } }
+        assertNull(revoked.folder)
+        model.onPassword(passwordInput)
+        assertFalse(model.save())
+        assertEquals(1, wrapped.writes)
     }
 
     @Test

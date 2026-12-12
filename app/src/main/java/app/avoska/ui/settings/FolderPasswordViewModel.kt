@@ -36,7 +36,8 @@ data class FolderPasswordUiState(
     val accepted: FolderOffer?,
 ) {
     val canEdit: Boolean get() = operation.acceptsInput && accepted == null
-    val canSave: Boolean get() = canEdit && folder != null && password.isNotEmpty()
+    val canEditPassword: Boolean get() = canEdit && folder != null
+    val canSave: Boolean get() = canEditPassword && password.isNotEmpty()
 }
 
 /** Saves an existing folder password or completes the setup of an encrypted offer. */
@@ -54,11 +55,10 @@ class FolderPasswordViewModel(
         val operation: PasswordFormOperation = PasswordFormOperation.EDITING,
         val offer: FolderOffer? = null,
         val accepted: FolderOffer? = null,
-        val restoredFolder: FolderChoice? = null,
     )
 
     private val restoredId = savedState.get<ArrayList<String>>(SUBMISSION)?.let { fields ->
-        val id = fields.getOrNull(0)?.takeIf { it.isNotEmpty() && (folderId.isEmpty() || it == folderId) }
+        val id = fields.getOrNull(0)?.takeIf { it.isNotEmpty() && (!forOffer || it == folderId) }
         val interrupted = when (fields.size) {
             3 -> fields[2] == SUBMITTING
             4 -> fields[3] in setOf("CHECKING", "CORRECTING")
@@ -78,23 +78,33 @@ class FolderPasswordViewModel(
             rememberSubmission(restoredId)
             restore(restoredId)
         }
+        if (!forOffer) viewModelScope.launch {
+            engine.status.collect { status ->
+                form.update { current ->
+                    if (current.password.isNotEmpty() && !hasShare(status, current.folderId)) {
+                        current.copy(password = "", reveal = false)
+                    } else current
+                }
+            }
+        }
     }
+
+    private fun hasShare(status: EngineStatus, folderId: String): Boolean =
+        status.folders.any { it.id == folderId && deviceId in it.deviceIds }
 
     private fun state(status: EngineStatus, f: Form): FolderPasswordUiState {
         val device = status.devices.firstOrNull { it.id == deviceId }
-        val shared = status.folders.filter { deviceId in it.deviceIds }.map {
-            f.restoredFolder?.takeIf { restored -> restored.id == it.id }
-                ?: FolderChoice(it.id, it.label, deviceId in it.passwordDeviceIds)
+        val choices = status.folders.filter { deviceId in it.deviceIds }.map {
+            FolderChoice(it.id, it.label, deviceId in it.passwordDeviceIds)
         }
-        val choices = (shared + listOfNotNull(f.restoredFolder)).distinctBy { it.id }
         val selected = choices.firstOrNull { it.id == f.folderId }
         val folder = if (forOffer) {
             val offer = f.offer ?: pendingOffer(status, f.folderId)
             selected ?: FolderChoice(f.folderId, offer?.label ?: f.folderId, hasPassword = false)
-        } else selected ?: choices.singleOrNull()
+        } else if (f.folderId.isEmpty()) choices.singleOrNull() else selected
         return FolderPasswordUiState(
             device?.name ?: deviceId.substringBefore('-'), folder, if (forOffer) emptyList() else choices,
-            status.connection, f.password, f.reveal, forOffer, f.operation, f.accepted,
+            status.connection, f.password.takeIf { folder != null }.orEmpty(), f.reveal, forOffer, f.operation, f.accepted,
         )
     }
 
@@ -102,11 +112,15 @@ class FolderPasswordViewModel(
         status.pendingOffers.firstOrNull { it.folderId == folderId && it.deviceId == deviceId }
 
     fun selectFolder(folderId: String) = form.update {
-        if (it.operation.acceptsInput) it.copy(folderId = folderId, operation = PasswordFormOperation.EDITING) else it
+        if (it.operation.acceptsInput && it.folderId != folderId && hasShare(engine.status.value, folderId)) {
+            it.copy(folderId = folderId, password = "", reveal = false, operation = PasswordFormOperation.EDITING)
+        } else it
     }
 
     fun onPassword(text: String) = form.update {
-        if (!it.operation.acceptsInput) it else it.copy(
+        val folder = state(engine.status.value, it).folder
+        if (!it.operation.acceptsInput || folder == null) it else it.copy(
+            folderId = folder.id,
             password = text,
             operation = if (it.operation == PasswordFormOperation.SAVED) PasswordFormOperation.EDITING else it.operation,
         )
@@ -134,7 +148,7 @@ class FolderPasswordViewModel(
         val edit = if (offer == null) engine.setFolderPassword(folder.id, deviceId, current.password) else null
         viewModelScope.launch {
             if (offer != null) finishOffer(offer, engine.acceptFolder(offer, current.password))
-            else finishEdit(folder, checkNotNull(edit).await())
+            else finishEdit(checkNotNull(edit).await())
         }
         return true
     }
@@ -151,20 +165,14 @@ class FolderPasswordViewModel(
             val edit = if (forOffer) null else engine.activeFolderPasswordWrite(folderId, deviceId)
             if (edit != null) {
                 form.update { it.copy(operation = PasswordFormOperation.SAVING) }
-                val folder = state(engine.status.value, form.value).choices.firstOrNull { it.id == folderId }
-                finishEdit(folder ?: FolderChoice(folderId, folderId, false), edit.await())
+                finishEdit(edit.await())
                 return@launch
             }
             when (val restored = engine.restoreFolderPassword(folderId, deviceId, forOffer)) {
                 is FolderPasswordRestore.Offer -> finishOffer(restored.offer, restored.configured)
-                is FolderPasswordRestore.Edit -> {
+                FolderPasswordRestore.Edit -> {
                     clearSubmission()
-                    form.update {
-                        it.copy(
-                            operation = PasswordFormOperation.EDITING,
-                            restoredFolder = FolderChoice(folderId, restored.label, restored.hasPassword),
-                        )
-                    }
+                    form.update { it.copy(operation = PasswordFormOperation.EDITING) }
                 }
                 FolderPasswordRestore.Unavailable -> {
                     clearSubmission()
@@ -176,12 +184,12 @@ class FolderPasswordViewModel(
         }
     }
 
-    private fun finishEdit(folder: FolderChoice, saved: Boolean) {
+    private fun finishEdit(saved: Boolean) {
         clearSubmission()
         form.update {
             if (saved) it.copy(
-                password = "", operation = PasswordFormOperation.SAVED, restoredFolder = folder.copy(hasPassword = true),
-            ) else it.copy(operation = PasswordFormOperation.RETRY, restoredFolder = null)
+                password = "", operation = PasswordFormOperation.SAVED,
+            ) else it.copy(operation = PasswordFormOperation.RETRY)
         }
     }
 

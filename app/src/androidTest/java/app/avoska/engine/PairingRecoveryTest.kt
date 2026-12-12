@@ -53,6 +53,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -309,8 +310,8 @@ class PairingRecoveryTest {
                     waitUntil(timeoutMillis = 30_000) { onAllNodes(files).fetchSemanticsNodes().isNotEmpty() }
                     onNodeWithText("Media").assertIsDisplayed()
                     onNodeWithText("Password accepted").assertDoesNotExist()
-                    events.reject(43)
-                    val warning = resources.getString(R.string.password_banner, "Office PC", resources.getString(R.string.password_problem_wrong))
+                    events.reject(43, "remote expects to exchange encrypted data, but is configured for plain data")
+                    val warning = resources.getString(R.string.password_banner, "Office PC", resources.getString(R.string.password_problem_required))
                     waitUntil(timeoutMillis = 20_000) {
                         onAllNodes(hasText(warning)).fetchSemanticsNodes().isNotEmpty()
                     }
@@ -470,10 +471,9 @@ class PairingRecoveryTest {
                 {"id":$id,"type":"ClusterConfigReceived","data":{"device":"$peer"}}]""")
         }
 
-        fun reject(id: Long) {
-            events.add("""[{"id":${id - 2},"type":"DeviceDisconnected","data":{"id":"$peer"}},
-                {"id":${id - 1},"type":"DeviceConnected","data":{"id":"$peer"}},
-                {"id":$id,"type":"Failure","data":"different encryption passwords used"}]""")
+        fun reject(id: Long, text: String = "different encryption passwords used") {
+            events.add("""[{"id":${id - 1},"type":"Failure","data":"$text"},
+                {"id":$id,"type":"DeviceDisconnected","data":{"id":"$peer"}}]""")
         }
     }
 
@@ -507,6 +507,55 @@ class PairingRecoveryTest {
                 engine.status.first { it.folders.any { folder -> folder.id == FOLDER && peer in folder.passwordDeviceIds } }
             }
             assertEquals(1, writes.get())
+        }
+    }
+
+    @Test
+    fun aQueuedPasswordEditCannotRestoreARevokedShare() = runBlocking {
+        val peer = DemoData.SCANNED_DEVICE_ID
+        seedPasswordShare(peer)
+        val patches = AtomicInteger()
+        val factory = restWithInterceptor { call ->
+            val request = call.request()
+            if (request.method == "PATCH" && request.url.encodedPath == "/rest/config/folders/$FOLDER") {
+                patches.incrementAndGet()
+            }
+            call.proceed(request)
+        }
+        withEngine(restApi = factory) { engine ->
+            engine.setAppVisible(true)
+            withTimeout(60_000) { engine.status.first { it.listSource == ListSource.LIVE } }
+            val model = withContext(Dispatchers.Main) { FolderPasswordViewModel(engine, FOLDER, peer, forOffer = false) }
+            try {
+                withContext(Dispatchers.Main) { model.onPassword("queued fixture entry") }
+                engine.setOffline(true)
+                withTimeout(30_000) { engine.status.first { it.connection == Connection.Disabled } }
+                waitUntil("the original session stops", 30_000) { !Bridge.running() }
+                withContext(Dispatchers.Main) { assertTrue(model.save()) }
+                val receipt = checkNotNull(engine.activeFolderPasswordWrite(FOLDER, peer))
+
+                prepareSyncthing { rest ->
+                    val folder = rest.get("rest", "config", "folders", FOLDER).jsonObject
+                    val remaining = folder.getValue("devices").jsonArray.filterNot {
+                        it.jsonObject["deviceID"]?.jsonPrimitive?.content == peer
+                    }
+                    rest.patch(
+                        "rest", "config", "folders", FOLDER,
+                        body = JsonObject(mapOf("devices" to JsonArray(remaining))),
+                    )
+                }
+                engine.setOffline(false)
+                assertFalse(withTimeout(60_000) { receipt.await() })
+                withTimeout(60_000) { engine.status.first { state ->
+                    state.listSource == ListSource.LIVE && state.folders.any { it.id == FOLDER && peer !in it.deviceIds }
+                } }
+                assertEquals(0, patches.get())
+                val config = runningConfig()
+                assertTrue(config.devices.any { it.id == peer })
+                assertFalse(peer in config.folders.single { it.id == FOLDER }.deviceIds)
+            } finally {
+                withContext(Dispatchers.Main) { model.viewModelScope.cancel() }
+            }
         }
     }
 

@@ -696,7 +696,7 @@ internal class RestSyncEngine(
         val key = folderId to deviceId
         val write = scope.async(start = CoroutineStart.LAZY) {
             runCommand("set folder password") { api ->
-                if (!writeFolderDevice(api, folderId, deviceId, password)) {
+                if (!writeFolderDevice(api, folderId, deviceId, password, requireExistingShare = true)) {
                     api.patch("rest", "config", "folders", folderId, body = JsonObject(emptyMap()))
                 }
             }
@@ -729,7 +729,7 @@ internal class RestSyncEngine(
                     }
                     val hasPassword = deviceId in share?.passwordDevices.orEmpty()
                     if (!forOffer) {
-                        return@withLock share?.let { FolderPasswordRestore.Edit(it.label, hasPassword) }
+                        return@withLock share?.let { FolderPasswordRestore.Edit }
                             ?: FolderPasswordRestore.Unavailable
                     }
                     val complete = share != null && hasPassword && !share.paused && !hasPendingFolderAccept(share) &&
@@ -758,9 +758,10 @@ internal class RestSyncEngine(
         deviceId: String,
         password: String?,
         pauseForTrust: Boolean = false,
+        requireExistingShare: Boolean = false,
     ): Boolean {
         val folder = api.get("rest", "config", "folders", folderId)
-        val patch = folderDevicesPatch(folder, deviceId, password)
+        val patch = folderDevicesPatch(folder, deviceId, password, requireExistingShare)
         val changed = patch["devices"] != folder.jsonObject["devices"]
         if (!changed && !pauseForTrust) return false
         val body = if (pauseForTrust) JsonObject(patch + ("paused" to JsonPrimitive(true))) else patch

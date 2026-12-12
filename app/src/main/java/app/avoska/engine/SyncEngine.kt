@@ -110,7 +110,7 @@ interface SyncEngine {
 }
 
 sealed interface FolderPasswordRestore {
-    data class Edit(val label: String, val hasPassword: Boolean) : FolderPasswordRestore
+    data object Edit : FolderPasswordRestore
     data class Offer(val offer: FolderOffer, val configured: Boolean) : FolderPasswordRestore
     data object Unavailable : FolderPasswordRestore
     data object ReadFailed : FolderPasswordRestore

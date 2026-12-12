@@ -2,34 +2,31 @@ package app.avoska.engine
 
 /** What Syncthing said about a device's folder password; null while nothing is known. */
 enum class PasswordCheck {
-    WRONG, REQUIRED, NOT_ENCRYPTED,
+    WRONG, REQUIRED, NOT_ENCRYPTED, POSSIBLE,
 }
 
 /** An event from Syncthing's default subscription that bears on folder passwords. */
 data class SyncthingEvent(val type: String, val device: String? = null, val text: String? = null)
 
 /**
- * Folder password problems, read from Syncthing's events. A failed check is logged once as a
- * Failure event with a fixed text and no device; the device it concerns never confirms the
- * connection with ClusterConfigReceived. So a Failure marks every device that is connected
- * without a confirmation, and a confirmation clears that device's mark. A reconnect with the
- * same problem logs nothing new, so the mark outlives a disconnect.
+ * A recognized Failure can follow a confirmation on the same connection. Failures without a
+ * device identify the sole connected peer, or indicate a possible problem for each connected peer.
+ * A mark outlives disconnects because Syncthing can suppress a duplicate failure.
  */
 data class EncryptionWatch(
     val connected: Set<String> = emptySet(),
-    val confirmed: Set<String> = emptySet(),
     val problems: Map<String, PasswordCheck> = emptyMap(),
 ) {
     fun reduce(events: List<SyncthingEvent>): EncryptionWatch = events.fold(this) { s, e -> s.on(e) }
 
     private fun on(e: SyncthingEvent): EncryptionWatch = when (e.type) {
-        "DeviceConnected" -> e.device?.let { copy(connected = connected + it, confirmed = confirmed - it) } ?: this
-        "DeviceDisconnected" -> e.device?.let { copy(connected = connected - it, confirmed = confirmed - it) } ?: this
-        "ClusterConfigReceived" -> e.device?.let {
-            copy(confirmed = confirmed + it, problems = problems - it)
-        } ?: this
+        "DeviceConnected" -> e.device?.let { copy(connected = connected + it) } ?: this
+        "DeviceDisconnected" -> e.device?.let { copy(connected = connected - it) } ?: this
+        "ClusterConfigReceived" -> e.device?.let { copy(problems = problems - it) } ?: this
         "Failure" -> FAILURES[e.text]?.let { problem ->
-            copy(problems = problems + (connected - confirmed).associateWith { problem })
+            val peer = e.device ?: connected.singleOrNull()
+            if (peer != null) copy(problems = problems + (peer to problem))
+            else copy(problems = problems + (connected - problems.keys).associateWith { PasswordCheck.POSSIBLE })
         } ?: this
         else -> this
     }
