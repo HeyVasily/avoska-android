@@ -241,6 +241,9 @@ class Scenario:
         self.device.shell("cmd", "uimode", "night", "no")
         self.wait(10, "night mode is off", self.observe_text, "cmd uimode night",
                   lambda out: "Night mode: no" in out)
+        self.device.shell("svc", "wifi", "enable")
+        self.device.shell("svc", "data", "disable")
+        self.wait(30, "Wi-Fi is on for the transfer fixture", self.wifi_on)
 
     def screenshot(self, name):
         for theme, mode in (("light", "no"), ("dark", "yes")):
@@ -580,10 +583,12 @@ class Scenario:
         self.wait(90, "phone connected to the peer", self.peer_connected)
         self.check("phone and peer connected")
 
+        self.wait(60, "Files screen opens automatically and lists the peer's files", ui.has,
+                  "Clips" if playback else "Big video.mkv")
+        ui.tap("Dismiss")
+        self.wait(20, "the Introducer prompt is dismissed", negate(ui.has), "Bring them in")
         if playback:
-            self.wait(60, "Files screen opens automatically and lists the Clips folder", ui.has, "Clips")
             return
-        self.wait(60, "Files screen opens automatically and lists the peer's files", ui.has, "Big video.mkv")
         self.wait(20, "Files screen lists peer names", self.file_names)
         self.check("Files screen shows the peer names, including special characters")
         if os.environ["SCREENSHOTS"] == "1":
