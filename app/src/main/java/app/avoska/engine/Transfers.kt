@@ -1,5 +1,6 @@
 package app.avoska.engine
 
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -56,9 +57,12 @@ internal data class TransferState(
     val progress: Map<FileRef, TransferFileProgress> = emptyMap(),
     /** The ID of a transfer accepted while another run still holds the job; it starts when that run ends. */
     val next: Long? = null,
+    val present: Set<Long> = emptySet(),
+    val waitingSync: SyncStatus? = null,
+    val waitingTicket: String? = null,
 ) {
     /** Whether transfer [id] runs, is paused, or is about to start. */
-    fun has(id: Long): Boolean = status?.id == id || next == id
+    fun has(id: Long): Boolean = status?.id == id || next == id || id in present
 }
 
 internal sealed interface TransferResult {
@@ -101,9 +105,10 @@ internal interface TransferBackend {
 }
 
 internal interface TransferHost {
-    fun schedule(request: TransferRequest, estimatedBytes: Long): Boolean
-    fun cancelScheduledDownload() = Unit
-    fun cancelScheduledSync() = Unit
+    fun schedule(request: TransferRequest, estimatedBytes: Long, ticket: String): Boolean
+    fun cancelScheduled(kind: SyncKind) = Unit
+    fun showPause(request: TransferRequest, status: SyncStatus) = Unit
+    fun clearPause(kind: SyncKind, id: Long) = Unit
     fun enqueueUpdate(expediteRetry: Boolean)
     fun resumeUpdate(): Boolean
 }
@@ -119,18 +124,32 @@ internal class Transfers(
     private val mutable = MutableStateFlow(TransferState())
     private val selectionChanges = MutableStateFlow(0L)
     val state: StateFlow<TransferState> = mutable.asStateFlow()
-    private val waitingSync = MutableStateFlow<SyncStatus?>(null)
-    val syncWaitingForNetwork = waitingSync.asStateFlow()
-
+    private val slots = SyncKind.entries.associateWith { Slot() }
     private var running: Run? = null
-    private var scheduled: TransferRequest? = null
-    private var scheduledId = 0L
     private var lastId = 0L
-    private var cancelledStart: Pair<TransferRequest, TransferResult>? = null
+    private var failure: SyncFailure? = null
     private var suppressUpdates = false
     private var updatesEnabled = true
 
-    private class Run(val request: TransferRequest, val id: Long) {
+    private class Slot {
+        var owner: Owner? = null
+        var retired: Owner? = null
+    }
+
+    private class Owner(val request: TransferRequest, val id: Long, val ticket: String?, bytes: Long) {
+        var view = TransferState(
+            TransferPhase.STARTING, request,
+            SyncStatus(request.kind, 0, bytes, 0, 0, paused = false, starting = true, id = id),
+        )
+        val entered = CompletableDeferred<Unit>()
+        val retired = CompletableDeferred<Unit>()
+        var outcome: TransferResult? = null
+        val waitingForNetwork get() = request.kind == SyncKind.SYNC && view.status?.pauseReason == TransferPause.NETWORK
+    }
+
+    private class Run(val owner: Owner) {
+        val request get() = owner.request
+        val id get() = owner.id
         val wake = Channel<Unit>(Channel.CONFLATED)
         val ended = CompletableDeferred<Unit>()
         var instruction: TransferResult? = null
@@ -160,9 +179,11 @@ internal class Transfers(
 
     /** A resumed request keeps the current selection: an explicit deselect wins. */
     private fun submit(request: TransferRequest, select: Boolean): Long? = synchronized(lock) {
-        val pending = scheduled
-        if (backend.gate(request) != null || (pending != null && pending.kind != SyncKind.UPDATE) ||
-            (request == SYNC && waitingSync.value != null)) return null
+        parkPendingSync()
+        val slot = slots.getValue(request.kind)
+        val existing = slot.owner
+        if (backend.gate(request) != null ||
+            (existing != null && (existing.view.phase != TransferPhase.PAUSED || existing.waitingForNetwork))) return null
         val active = running
         var queueAfterSync = false
         if (active != null && active.request.kind != SyncKind.UPDATE) {
@@ -177,61 +198,78 @@ internal class Transfers(
                 return active.id
             }
         }
-        if (request.kind == SyncKind.UPDATE && (!updatesEnabled || active != null || pending != null)) return null
+        if (owners().any { it.request.kind != request.kind && it.request.kind != SyncKind.UPDATE &&
+                it.view.phase == TransferPhase.STARTING }) return null
+        if (request.kind == SyncKind.UPDATE && (!updatesEnabled || active != null || owners().any {
+                it.view.phase == TransferPhase.STARTING })) return null
 
         val estimate = backend.estimate(request)
         if (estimate > backend.freeBytes()) {
-            if (active == null) mutable.value = mutable.value.copy(failure = SyncFailure.OUT_OF_SPACE)
+            if (active == null) {
+                failure = SyncFailure.OUT_OF_SPACE
+                publishOwners()
+            }
             return null
         }
-        val previous = mutable.value
-        val previousId = scheduledId
-        // Resuming the paused transfer continues it under its ID.
-        val id = previous.status?.takeIf { previous.phase == TransferPhase.PAUSED && previous.request == request }?.id
-            ?: ++lastId
-        scheduled = request
-        scheduledId = id
-        mutable.value = if (active == null) {
-            TransferState(
-                phase = TransferPhase.STARTING,
-                request = request,
-                status = initialStatus(request, id, estimate, starting = true),
-            )
-        } else {
-            previous.copy(next = id)
-        }
+        val id = existing?.id?.takeIf { existing.request == request } ?: ++lastId
+        val ticket = if (request.kind == SyncKind.UPDATE) null else UUID.randomUUID().toString()
+        val owner = Owner(request, id, ticket, estimate)
         val accepted = try {
-            if (request.kind == SyncKind.UPDATE) {
-                host.resumeUpdate()
-            } else {
-                host.schedule(request, estimate)
-            }
+            if (ticket == null) host.resumeUpdate() else host.schedule(request, estimate, ticket)
         } catch (e: Exception) {
             backend.report(e)
             false
         }
-        if (accepted) {
-            if (cancelledStart?.first == request) cancelledStart = null
-            suppressUpdates = false
-            if (select && request.kind == SyncKind.SINGLE_DOWNLOAD) request.refs.forEach(backend::select)
-            if (queueAfterSync) {
-                checkNotNull(active).instruction = NETWORK_PAUSE
-                active.wake.trySend(Unit)
-            }
-        } else {
-            scheduled = pending
-            scheduledId = previousId
-            mutable.value = if (active == null && pending == null && waitingSync.value == null) {
-                TransferState(failure = SyncFailure.OTHER)
-            } else previous.copy(failure = SyncFailure.OTHER)
+        if (!accepted) {
+            failure = SyncFailure.OTHER
+            publishOwners()
+            return null
         }
-        if (accepted) id else null
+        if (request.kind != SyncKind.UPDATE) {
+            slots.getValue(SyncKind.UPDATE).owner?.takeIf { it.view.phase == TransferPhase.STARTING }?.let {
+                retire(it, TransferResult.Busy)
+            }
+        }
+        slot.owner = owner
+        if (ticket == null) slot.retired = null
+        failure = null
+        suppressUpdates = false
+        if (select && request.kind == SyncKind.SINGLE_DOWNLOAD) request.refs.forEach(backend::select)
+        if (queueAfterSync) {
+            checkNotNull(active).instruction = NETWORK_PAUSE
+            active.wake.trySend(Unit)
+        }
+        publishOwners()
+        id
     }
 
-    fun resume(): Boolean = synchronized(lock) {
-        val paused = mutable.value
-        if (paused.phase != TransferPhase.PAUSED) return false
-        submit(checkNotNull(paused.request), select = false) != null
+    fun resume(id: Long? = null): Boolean = synchronized(lock) {
+        val owner = target(id = id) ?: return false
+        if (owner.view.phase != TransferPhase.PAUSED || owner.waitingForNetwork) return false
+        submit(owner.request, select = false) != null
+    }
+
+    private fun owners() = slots.values.mapNotNull { it.owner }
+
+    private fun target(kind: SyncKind? = null, id: Long? = null, ticket: String? = null): Owner? =
+        when {
+            kind != null -> slots.getValue(kind).owner
+            id != null -> owners().firstOrNull { it.id == id }
+            else -> mutable.value.request?.kind?.let { slots.getValue(it).owner }
+        }?.takeIf { (id == null || it.id == id) && (ticket == null || it.ticket == ticket) }
+
+    private fun publishOwners() {
+        val owners = owners()
+        val pending = owners.filter { it.view.phase == TransferPhase.STARTING }.maxByOrNull { it.id }
+        val shown = running?.owner ?: pending ?: owners.maxByOrNull { it.id }
+        val waiting = slots.getValue(SyncKind.SYNC).owner?.takeIf { it.waitingForNetwork }
+        mutable.value = (shown?.view ?: TransferState()).copy(
+            failure = failure,
+            next = pending?.id?.takeIf { pending !== shown },
+            present = owners.mapTo(mutableSetOf()) { it.id },
+            waitingSync = waiting?.view?.status,
+            waitingTicket = waiting?.ticket,
+        )
     }
 
     private fun orphaned(request: TransferRequest): Boolean =
@@ -239,37 +277,33 @@ internal class Transfers(
 
     /** Ends a pending or paused Download now when all of its targets are deselected. */
     fun selectionChanged() = synchronized(lock) {
-        val pending = scheduled
-        if (pending != null && orphaned(pending)) {
-            systemStopped(pending, cancelledByApp = true)
-            host.cancelScheduledDownload()
-        }
-        val current = mutable.value
-        if (current.phase == TransferPhase.PAUSED && running == null && scheduled == null &&
-            current.request?.let(::orphaned) == true) {
-            setOutcome(current.request, TransferResult.Stopped)
+        val download = slots.getValue(SyncKind.SINGLE_DOWNLOAD).owner
+        if (download != null && running?.owner !== download && orphaned(download.request)) {
+            if (download.view.phase == TransferPhase.STARTING) host.cancelScheduled(SyncKind.SINGLE_DOWNLOAD)
+            else host.clearPause(SyncKind.SINGLE_DOWNLOAD, download.id)
+            settle(download, TransferResult.Stopped)
         }
         selectionChanges.value++
         running?.wake?.trySend(Unit)
+        Unit
     }
 
     fun appOpened() = synchronized(lock) {
         suppressUpdates = false
-        if (cancelledStart?.first == UPDATE) cancelledStart = null
+        slots.getValue(SyncKind.UPDATE).retired = null
     }
 
     fun setUpdatesEnabled(enabled: Boolean) = synchronized(lock) {
         updatesEnabled = enabled
-        if (!enabled && scheduled == UPDATE) {
-            scheduled = null
-            if (running == null) setOutcome(UPDATE, TransferResult.Stopped)
-        }
+        if (!enabled) slots.getValue(SyncKind.UPDATE).owner
+            ?.takeIf { it.view.phase == TransferPhase.STARTING }
+            ?.let { retire(it, TransferResult.Stopped); publishOwners() }
     }
 
     fun offerUpdates(hasWork: Boolean, expediteRetry: Boolean = false) = synchronized(lock) {
         val current = mutable.value
         val waitingForWorkManager = current.phase == TransferPhase.PAUSED && current.request == UPDATE
-        if (hasWork && updatesEnabled && !suppressUpdates && running == null && scheduled == null &&
+        if (hasWork && updatesEnabled && !suppressUpdates &&
             (current.phase == TransferPhase.IDLE || waitingForWorkManager) &&
             backend.gate(UPDATE) != TransferPause.OFFLINE) {
             // The host queues unique work even when its network constraint is currently unmet.
@@ -277,74 +311,99 @@ internal class Transfers(
         }
     }
 
-    fun wake() {
-        synchronized(lock) { running?.wake?.trySend(Unit) }
+    fun wake() = synchronized(lock) {
+        parkPendingSync()
+        running?.wake?.trySend(Unit)
+        Unit
     }
 
-    fun pause() = command(TransferResult.Paused(TransferPause.USER))
-
-    fun stop() = command(TransferResult.Stopped)
-
-    fun stopSync() = synchronized(lock) {
-        if (waitingSync.value != null || scheduled == SYNC || running?.request == SYNC) suppressUpdates = true
-        cancelSyncJob()
-        if (scheduled == SYNC) {
-            scheduled = null
-            cancelledStart = SYNC to TransferResult.Stopped
-            if (running == null) setOutcome(SYNC, TransferResult.Stopped)
-            else mutable.value = mutable.value.copy(next = null)
-        }
-        running?.takeIf { it.request == SYNC }?.let {
-            it.instruction = TransferResult.Stopped
-            it.wake.trySend(Unit)
+    private fun parkPendingSync() {
+        val sync = slots.getValue(SyncKind.SYNC).owner ?: return
+        if (sync.view.phase == TransferPhase.STARTING && backend.gate(SYNC) == TransferPause.NETWORK) {
+            settle(sync, NETWORK_PAUSE)
         }
     }
 
-    private fun cancelSyncJob() {
-        val waiting = waitingSync.value
-        waitingSync.value = null
-        host.cancelScheduledSync()
-        if (waiting != null && mutable.value.status == waiting) {
-            setOutcome(SYNC, TransferResult.Stopped)
-        }
+    fun pause(kind: SyncKind? = null, id: Long? = null, ticket: String? = null) = synchronized(lock) {
+        target(kind, id, ticket)?.let { command(it, TransferResult.Paused(TransferPause.USER)) }
+        Unit
     }
 
-    private fun command(result: TransferResult) = synchronized(lock) {
+    fun stop(kind: SyncKind? = null, id: Long? = null, ticket: String? = null) = synchronized(lock) {
+        target(kind, id, ticket)?.let { command(it, TransferResult.Stopped) }
+        Unit
+    }
+
+    fun refreshSync(action: (String) -> Unit) = synchronized(lock) {
+        val owner = slots.getValue(SyncKind.SYNC).owner
+        if (owner != null && !owner.retired.isCompleted) owner.ticket?.let(action)
+        Unit
+    }
+
+    private fun command(owner: Owner, result: TransferResult) {
         suppressUpdates = true
-        val pending = scheduled
         val active = running
-        val shown = mutable.value.request
-        scheduled = null
-        if (pending != null) cancelledStart = pending to result
-        if (active != null) {
-            if (pending != null) mutable.value = mutable.value.copy(next = null)
+        if (result == TransferResult.Stopped && owner.view.phase == TransferPhase.PAUSED) {
+            host.clearPause(owner.request.kind, owner.id)
+        }
+        if (active?.owner === owner) {
             active.instruction = result
             active.wake.trySend(Unit)
+            owner.retired.complete(Unit)
         } else {
-            setOutcome(pending ?: mutable.value.request, result)
+            settle(owner, result)
+            if (result is TransferResult.Paused) {
+                host.showPause(owner.request, checkNotNull(owner.view.status))
+            }
         }
-        if (pending == SYNC || active?.request == SYNC ||
-            (result == TransferResult.Stopped && active == null && pending == null && shown == SYNC)) {
-            cancelSyncJob()
+        if (owner.request.kind != SyncKind.UPDATE || active?.owner !== owner) {
+            host.cancelScheduled(owner.request.kind)
         }
+    }
+
+    private fun retire(owner: Owner, result: TransferResult) {
+        val slot = slots.getValue(owner.request.kind)
+        check(slot.owner === owner)
+        owner.outcome = result
+        owner.retired.complete(Unit)
+        owner.entered.complete(Unit)
+        slot.retired = owner
+        if (result !is TransferResult.Paused) slot.owner = null
+    }
+
+    private fun settle(owner: Owner, result: TransferResult) {
+        if (result is TransferResult.Paused) {
+            val status = checkNotNull(owner.view.status).copy(
+                paused = true,
+                pauseReason = result.reason,
+                starting = false,
+                waitingForDevice = false,
+            )
+            owner.view = TransferState(TransferPhase.PAUSED, owner.request, status)
+            if (result != NETWORK_PAUSE || owner.request != SYNC) retire(owner, result)
+        } else {
+            retire(owner, result)
+            if (result is TransferResult.Failed) failure = result.reason
+        }
+        publishOwners()
     }
 
     fun systemStopped(
         request: TransferRequest,
         connectivity: Boolean = false,
         cancelledByApp: Boolean = false,
+        ticket: String? = null,
     ): Boolean = synchronized(lock) {
-        val active = running
+        val owner = target(request.kind, ticket = ticket)?.takeIf { it.request == request } ?: return false
         val result = if (cancelledByApp) TransferResult.Stopped else systemResult(request, connectivity)
-        if (active?.request == request) {
+        val active = running
+        if (active?.owner === owner) {
             if (active.instruction == null) active.instruction = result
             active.wake.trySend(Unit)
-            return request == SYNC && active.instruction == NETWORK_PAUSE
-        } else if (scheduled == request) {
-            scheduled = null
-            if (request != SYNC || result != NETWORK_PAUSE) cancelledStart = request to result
-            if (active == null) setOutcome(request, result) else mutable.value = mutable.value.copy(next = null)
+            return owner.request == SYNC && active.instruction == NETWORK_PAUSE
         }
+        if (owner.retired.isCompleted) return false
+        settle(owner, result)
         request == SYNC && result == NETWORK_PAUSE
     }
 
@@ -360,74 +419,82 @@ internal class Transfers(
         }
     }
 
+    fun attach(request: TransferRequest, ticket: String): Boolean = synchronized(lock) {
+        val slot = slots.getValue(request.kind)
+        val owner = slot.owner
+        if (owner != null) return owner.request == request && owner.ticket == ticket && !owner.retired.isCompleted
+        if (slot.retired?.ticket == ticket) return false
+        slot.owner = Owner(request, ++lastId, ticket, 0)
+        publishOwners()
+        true
+    }
+
     suspend fun run(
         request: TransferRequest,
-        isStopped: () -> Boolean = { false },
+        ticket: String? = null,
+        stopped: CompletableDeferred<Unit>? = null,
         stoppedForConnectivity: () -> Boolean = { false },
     ): TransferResult {
+        val owner = synchronized(lock) {
+            val slot = slots.getValue(request.kind)
+            val existing = slot.owner
+            if (request == UPDATE) {
+                if (!updatesEnabled || suppressUpdates) return TransferResult.Stopped
+                if (running != null || owners().any { it.request != UPDATE }) return TransferResult.Busy
+            }
+            if (ticket != null) {
+                if (existing == null || existing.ticket != ticket) return TransferResult.Stopped
+                existing
+            } else {
+                val retired = slot.retired?.takeIf { it.request == request && existing?.request != request }
+                if (retired != null) {
+                    slot.retired = null
+                    if (retired.ticket != null &&
+                        (retired.outcome == TransferResult.Stopped || retired.outcome is TransferResult.Paused)
+                    ) return checkNotNull(retired.outcome)
+                }
+                if (existing != null && existing.request != request) return TransferResult.Busy
+                if (existing == null || existing.retired.isCompleted) {
+                    Owner(request, existing?.id ?: ++lastId, null, existing?.view?.status?.totalBytes ?: 0L)
+                        .also { slot.owner = it }
+                } else existing
+            }
+        }
         var started: Run? = null
         while (true) {
-            var pendingDownload: Long? = null
-            val previous = synchronized(lock) {
-                if (isStopped()) return TransferResult.Stopped
-                cancelledStart?.let { (cancelled, result) ->
-                    if (cancelled == request) {
-                        cancelledStart = null
-                        return if (orphaned(request)) TransferResult.Stopped else result
-                    }
+            val available = synchronized(lock) {
+                if (stopped?.isCompleted == true || target(request.kind) !== owner || owner.retired.isCompleted) {
+                    return owner.outcome ?: TransferResult.Stopped
                 }
                 val active = running
-                // A Sync retry and Download now have separate jobs, and share one engine hold.
-                if (request == SYNC && active != null && active.request.kind != SyncKind.UPDATE) {
-                    return@synchronized active
-                }
-                if (request == SYNC && scheduled?.kind == SyncKind.SINGLE_DOWNLOAD) {
-                    pendingDownload = scheduledId
-                    return@synchronized null
-                }
-                val queuedAfterSync = scheduled == request && request.kind == SyncKind.SINGLE_DOWNLOAD &&
-                    active?.instruction == NETWORK_PAUSE
-                if (request.kind == SyncKind.UPDATE) {
-                    if (!updatesEnabled || suppressUpdates) return TransferResult.Stopped
-                    val paused = mutable.value.phase == TransferPhase.PAUSED
-                    if (active != null || (scheduled != null && scheduled != request) ||
-                        (paused && mutable.value.request?.kind != SyncKind.UPDATE)) return TransferResult.Busy
-                } else if ((active != null && active.request.kind != SyncKind.UPDATE && !queuedAfterSync) ||
-                    (scheduled != null && scheduled != request && scheduled?.kind != SyncKind.UPDATE)) {
-                    return TransferResult.Busy
-                }
-
-                if (active == null) {
-                    val current = mutable.value
-                    val shown = current.status?.takeIf { current.request == request }
-                        ?: if (request == SYNC) waitingSync.value else null
-                    // A transfer keeps the ID it was requested, or paused, with.
-                    val id = when {
-                        scheduled == request -> scheduledId
-                        shown != null -> shown.id
-                        else -> ++lastId
+                val download = target(SyncKind.SINGLE_DOWNLOAD)?.takeIf { it.view.phase == TransferPhase.STARTING }
+                when {
+                    active != null -> {
+                        if (active.request == UPDATE && !active.closed && active.instruction == null) {
+                            active.instruction = TransferResult.Stopped
+                            active.wake.trySend(Unit)
+                        }
+                        active.ended
                     }
-                    if (scheduled == request) scheduled = null
-                    started = Run(request, id).also { running = it }
-                    mutable.value = TransferState(
-                        phase = TransferPhase.RUNNING,
-                        request = request,
-                        status = initialStatus(request, id, shown?.totalBytes ?: 0L),
-                    )
-                    if (request == SYNC) waitingSync.value = null
-                } else if (!active.closed) {
-                    if (active.instruction == null) active.instruction = TransferResult.Stopped
-                    active.wake.trySend(Unit)
+                    request == SYNC && download != null -> download.entered
+                    else -> {
+                        val bytes = owner.view.status?.totalBytes ?: 0L
+                        started = Run(owner).also { running = it }
+                        owner.view = TransferState(TransferPhase.RUNNING, request, initialStatus(request, owner.id, bytes))
+                        owner.entered.complete(Unit)
+                        failure = null
+                        publishOwners()
+                        null
+                    }
                 }
-                active
-            }
-            val downloadId = pendingDownload
-            if (downloadId != null) {
-                state.first { it.phase != TransferPhase.STARTING || !it.has(downloadId) }
-                continue
-            }
-            if (previous == null) break
-            awaitSelected(request) { previous.ended.await() } ?: return TransferResult.Stopped
+            } ?: break
+            awaitSelected(request) {
+                select {
+                    available.onAwait { Unit }
+                    owner.retired.onAwait { Unit }
+                    stopped?.onAwait { Unit }
+                }
+            } ?: return TransferResult.Stopped
         }
         val run = checkNotNull(started)
 
@@ -465,19 +532,7 @@ internal class Transfers(
                         synchronized(lock) {
                             result = if (orphaned(request)) TransferResult.Stopped else run.instruction ?: result
                             running = null
-                            if (scheduled == null) {
-                                setOutcome(request, result)
-                            } else {
-                                if (request == SYNC && result == NETWORK_PAUSE) {
-                                    waitingSync.value = pausedStatus(request, NETWORK_PAUSE, mutable.value.status)
-                                }
-                                val next = checkNotNull(scheduled)
-                                mutable.value = TransferState(
-                                    phase = TransferPhase.STARTING,
-                                    request = next,
-                                    status = initialStatus(next, scheduledId, 0, starting = true),
-                                )
-                            }
+                            settle(run.owner, result)
                         }
                         run.wake.close()
                         run.ended.complete(Unit)
@@ -585,7 +640,10 @@ internal class Transfers(
 
     // A replan can wait for a config change. Publish the end of the batch before reading it.
     private fun clearActiveBatch() = synchronized(lock) {
-        mutable.value = mutable.value.copy(active = emptySet(), progress = emptyMap())
+        running?.owner?.let {
+            it.view = it.view.copy(active = emptySet(), progress = emptyMap())
+            publishOwners()
+        }
     }
 
     private suspend fun watch(
@@ -667,10 +725,11 @@ internal class Transfers(
         if (!starting && !backend.alive()) return TransferResult.Failed(SyncFailure.OTHER)
         val connected = backend.connected()
         synchronized(lock) {
-            val current = mutable.value
+            val current = run.owner.view
             val status = current.status
             if (status != null && status.waitingForDevice == connected) {
-                mutable.value = current.copy(status = status.copy(waitingForDevice = !connected))
+                run.owner.view = current.copy(status = status.copy(waitingForDevice = !connected))
+                publishOwners()
             }
         }
         if (connected) {
@@ -718,7 +777,7 @@ internal class Transfers(
             .associateBy { FileRef(active.first().ref.folderId, it.name) }.filterKeys(current::contains)
         val count = run.filesDone + plan.size
         synchronized(lock) {
-            mutable.value = mutable.value.copy(
+            run.owner.view = run.owner.view.copy(
                 status = SyncStatus(
                     run.request.kind,
                     run.bytesDone + rows.values.sumOf { it.bytesDone },
@@ -733,37 +792,17 @@ internal class Transfers(
                 queued = waiting,
                 active = current,
             )
+            publishOwners()
         }
     }
 
-    private fun setOutcome(request: TransferRequest?, result: TransferResult) {
-        mutable.value = when (result) {
-            is TransferResult.Paused -> {
-                if (request == null) return
-                val status = pausedStatus(request, result, mutable.value.status)
-                if (request == SYNC && result == NETWORK_PAUSE) waitingSync.value = status
-                TransferState(TransferPhase.PAUSED, request, status)
-            }
-            else -> {
-                val waiting = waitingSync.value
-                val failure = (result as? TransferResult.Failed)?.reason
-                if (waiting == null) TransferState(failure = failure)
-                else TransferState(TransferPhase.PAUSED, SYNC, waiting, failure)
-            }
-        }
+    fun restoreWaitingSync(ticket: String) = synchronized(lock) {
+        if (attach(SYNC, ticket)) parkPendingSync()
     }
 
-    fun restoreWaitingSync() = synchronized(lock) {
-        if (mutable.value.phase == TransferPhase.IDLE) setOutcome(SYNC, NETWORK_PAUSE)
+    fun status(kind: SyncKind, ticket: String): SyncStatus? = synchronized(lock) {
+        target(kind, ticket = ticket)?.view?.status
     }
-
-    private fun pausedStatus(request: TransferRequest, result: TransferResult.Paused, status: SyncStatus?) =
-        (status ?: initialStatus(request, ++lastId, 0)).copy(
-            paused = true,
-            pauseReason = result.reason,
-            starting = false,
-            waitingForDevice = false,
-        )
 
     private fun initialStatus(request: TransferRequest, id: Long, bytes: Long, starting: Boolean = false) =
         SyncStatus(request.kind, 0, bytes, 0, 0, paused = false, starting = starting, id = id)

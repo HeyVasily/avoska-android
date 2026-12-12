@@ -405,9 +405,9 @@ private fun secondLine(row: FileRow) = buildAnnotatedString {
 internal fun SyncBottomBar(
     bar: SyncBar,
     onSync: () -> Unit,
-    onPause: () -> Unit,
-    onResume: () -> Unit,
-    onStop: () -> Unit,
+    onPause: (Long) -> Unit,
+    onResume: (Long) -> Unit,
+    onStop: (Long) -> Unit,
     onSyncNetwork: () -> Unit,
 ) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)) {
@@ -461,9 +461,9 @@ private fun IdleBar(bar: SyncBar.Idle, onSync: () -> Unit, onSyncNetwork: () -> 
 @Composable
 private fun RunningBar(
     bar: SyncBar.Running,
-    onPause: () -> Unit,
-    onResume: () -> Unit,
-    onStop: () -> Unit,
+    onPause: (Long) -> Unit,
+    onResume: (Long) -> Unit,
+    onStop: (Long) -> Unit,
     onSyncNetwork: () -> Unit,
 ) {
     val autoNetworkPause = bar.pauseReason == TransferPause.NETWORK
@@ -497,8 +497,8 @@ private fun RunningBar(
             AccentOutlinedButton(
                 onClick = when {
                     networkBlocked -> onSyncNetwork
-                    bar.paused -> onResume
-                    else -> onPause
+                    bar.paused -> { { onResume(bar.id) } }
+                    else -> { { onPause(bar.id) } }
                 },
                 enabled = networkBlocked || bar.resumeBlock == null,
                 modifier = Modifier.heightIn(min = 48.dp),
@@ -514,7 +514,7 @@ private fun RunningBar(
             Spacer(Modifier.width(8.dp))
         }
         AccentOutlinedButton(
-            onClick = onStop,
+            onClick = { onStop(bar.id) },
             modifier = Modifier.heightIn(min = 48.dp),
             contentPadding = PaddingValues(horizontal = 18.dp),
         ) { Text(stringResource(R.string.stop), fontSize = 15.sp) }

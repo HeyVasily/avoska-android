@@ -21,6 +21,10 @@ import app.avoska.engine.MB
 import app.avoska.engine.SyncEngine
 import app.avoska.ui.files.FilesScreen
 import app.avoska.ui.files.FilesViewModel
+import app.avoska.ui.files.SyncBar
+import app.avoska.ui.files.SyncBlock
+import app.avoska.ui.files.SyncBottomBar
+import app.avoska.engine.TransferPause
 import app.avoska.ui.theme.AvoskaTheme
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +40,28 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class FilesScreenTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun changeOpensSyncNetworkFromTheWaitingBar() {
+        val changes = AtomicInteger()
+        compose.setContent {
+            AvoskaTheme {
+                SyncBottomBar(
+                    bar = SyncBar.Running(
+                        1, 2, 1, 1, paused = true, resumeBlock = SyncBlock.NETWORK_NOT_ALLOWED,
+                        pauseReason = TransferPause.NETWORK, id = 1,
+                    ),
+                    onSync = { error("Sync is waiting") },
+                    onPause = { error("Sync is waiting") },
+                    onResume = { error("Sync resumes automatically") },
+                    onStop = { error("Change opens Sync network") },
+                    onSyncNetwork = { changes.incrementAndGet() },
+                )
+            }
+        }
+        compose.onNodeWithText(text(R.string.change)).performClick()
+        compose.runOnIdle { assertEquals(1, changes.get()) }
+    }
 
     @Test
     fun rendersTheFileSizeAndIdleFreeSpaceHint() {

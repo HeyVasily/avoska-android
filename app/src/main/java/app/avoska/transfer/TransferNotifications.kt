@@ -8,13 +8,14 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
 import app.avoska.AvoskaApp
 import app.avoska.R
 import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncStatus
 import app.avoska.engine.TransferPause
-import app.avoska.engine.TransferPhase
 import app.avoska.engine.TransferRequest
 import app.avoska.engine.TransferResult
 import app.avoska.ui.common.formatProgress
@@ -22,7 +23,10 @@ import app.avoska.ui.common.percent
 
 private const val PAUSE = "app.avoska.transfer.PAUSE"
 private const val STOP = "app.avoska.transfer.STOP"
-private const val STOP_SYNC = "app.avoska.transfer.STOP_SYNC"
+private const val STOP_RESULT = "app.avoska.transfer.STOP_RESULT"
+private const val KIND = "kind"
+private const val ID = "id"
+private const val TICKET = "ticket"
 private const val CHANNEL = "transfers"
 
 internal class TransferNotifications(private val context: Context) {
@@ -44,7 +48,15 @@ internal class TransferNotifications(private val context: Context) {
 
     fun clear(id: Int) = manager.cancel(id)
 
-    fun running(request: TransferRequest, status: SyncStatus? = null): Notification {
+    fun clearPause(kind: SyncKind, id: Long?) {
+        if (manager.activeNotifications.any {
+                it.id == RESULT_ID && it.notification.extras.getString(KIND) == kind.name &&
+                    it.notification.extras.getLong(ID) == (id ?: 0L)
+            }
+        ) clear(RESULT_ID)
+    }
+
+    fun running(request: TransferRequest, status: SyncStatus? = null, ticket: String? = null): Notification {
         val waiting = status?.waitingForDevice == true
         val starting = !waiting && (status == null || status.starting)
         val title = when {
@@ -57,14 +69,14 @@ internal class TransferNotifications(private val context: Context) {
             setOnlyAlertOnce(true)
             setProgress(100, status.progressPercent(), starting)
             if (!starting) {
-                setContentText(if (waiting) context.getString(R.string.sync_waiting_for_device) else status?.sizeText())
-                addAction(action(R.string.pause, broadcast(PAUSE)))
+                setContentText(if (waiting) context.getString(R.string.sync_waiting_for_device) else status.sizeText())
+                addAction(action(R.string.pause, broadcast(PAUSE, request.kind, status.id, ticket)))
             }
-            addAction(action(R.string.stop, broadcast(if (request.kind == SyncKind.SYNC) STOP_SYNC else STOP)))
+            addAction(action(R.string.stop, broadcast(STOP, request.kind, status?.id, ticket)))
         }.build()
     }
 
-    fun waitingForNetwork(status: SyncStatus?) {
+    fun waitingForNetwork(status: SyncStatus?, ticket: String?) {
         if (status == null) {
             clear(WAITING_SYNC_ID)
             return
@@ -72,7 +84,7 @@ internal class TransferNotifications(private val context: Context) {
         show(WAITING_SYNC_ID, builder(R.string.update_waiting_network).apply {
             setOnlyAlertOnce(true)
             if (status.totalBytes > 0) setProgress(100, status.progressPercent(), false)
-            addAction(action(R.string.stop, broadcast(STOP_SYNC)))
+            addAction(action(R.string.stop, broadcast(STOP, SyncKind.SYNC, status.id, ticket)))
         }.build())
     }
 
@@ -130,6 +142,10 @@ internal class TransferNotifications(private val context: Context) {
             TransferPause.NETWORK -> context.getString(R.string.update_waiting_network)
         }
         return builder(title).apply {
+            addExtras(Bundle().apply {
+                putString(KIND, request.kind.name)
+                status?.let { putLong(ID, it.id) }
+            })
             if (status != null && status.totalBytes > 0) setProgress(100, status.progressPercent(), false)
             if (body != null) {
                 if (!resumesAutomatically && reason != TransferPause.USER) {
@@ -139,7 +155,7 @@ internal class TransferNotifications(private val context: Context) {
                 }
             }
             if (!resumesAutomatically) addAction(action(R.string.resume, TransferIntents.open(context, request)))
-            addAction(action(R.string.stop, broadcast(STOP)))
+            addAction(action(R.string.stop, broadcast(STOP_RESULT, request.kind, status?.id)))
         }
     }
 
@@ -159,10 +175,15 @@ internal class TransferNotifications(private val context: Context) {
     private fun action(label: Int, intent: PendingIntent): Notification.Action =
         Notification.Action.Builder(null, context.getString(label), intent).build()
 
-    private fun broadcast(action: String): PendingIntent = PendingIntent.getBroadcast(
-        context, 0, Intent(context, TransferActionReceiver::class.java).setAction(action),
-        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-    )
+    private fun broadcast(action: String, kind: SyncKind, id: Long?, ticket: String? = null): PendingIntent {
+        val intent = Intent(context, TransferActionReceiver::class.java).setAction(action).apply {
+            data = Uri.fromParts("avoska-transfer", "${kind.name}/${ticket ?: id}", null)
+            putExtra(KIND, kind.name)
+            if (ticket != null) putExtra(TICKET, ticket)
+            else if (id != null) putExtra(ID, id)
+        }
+        return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+    }
 
     private fun SyncStatus?.progressPercent() = if (this == null) 0 else percent(doneBytes, totalBytes)
 
@@ -184,21 +205,12 @@ internal class TransferNotifications(private val context: Context) {
 class TransferActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action
-        if (action != PAUSE && action != STOP && action != STOP_SYNC) return
+        if (action != PAUSE && action != STOP && action != STOP_RESULT) return
+        val kind = SyncKind.entries.firstOrNull { it.name == intent.getStringExtra(KIND) } ?: return
+        val id = intent.getLongExtra(ID, 0).takeIf { it != 0L }
+        val ticket = intent.getStringExtra(TICKET)
         val transfers = (context.applicationContext as AvoskaApp).container().transfers ?: return
-        if (action == STOP_SYNC) {
-            transfers.stopSync()
-            return
-        }
-        val phase = transfers.state.value.phase
-        if (phase == TransferPhase.RUNNING || phase == TransferPhase.STARTING) {
-            if (action == PAUSE) transfers.pause() else transfers.stop()
-        } else {
-            if (phase == TransferPhase.PAUSED) transfers.stop()
-            val notifications = TransferNotifications(context)
-            notifications.clear(TransferNotifications.RESULT_ID)
-            notifications.clear(TransferNotifications.WORKER_RUNNING_ID)
-            cancelBackgroundUpdates(context)
-        }
+        if (action == PAUSE) transfers.pause(kind, id, ticket) else transfers.stop(kind, id, ticket)
+        if (action == STOP_RESULT) TransferNotifications(context).clearPause(kind, id)
     }
 }

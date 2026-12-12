@@ -182,13 +182,16 @@ class DemoSyncEngine(
         return started
     }
 
-    override fun pauseSync() = mutate { s -> s.copy(active = s.active?.copy(paused = true)) }
+    override fun pauseSync(id: Long?) = mutate { s ->
+        if (id == null || s.active?.id == id) s.copy(active = s.active?.copy(paused = true)) else s
+    }
 
-    override fun resumeSync(): Boolean {
+    override fun resumeSync(id: Long?): Boolean {
         var resumed = false
         mutate { s ->
             if (!s.canDownload) return@mutate s
             val run = s.active ?: s.suspended ?: return@mutate s
+            if (id != null && id != run.id) return@mutate s
             resumed = true
             s.copy(active = run.copy(paused = false), suspended = if (s.active == null) null else s.suspended)
         }
@@ -196,8 +199,11 @@ class DemoSyncEngine(
         return resumed
     }
 
-    override fun stopSync() = mutate { s ->
-        if (s.active != null) s.copy(active = null) else s.copy(suspended = null)
+    override fun stopSync(id: Long?) = mutate { s ->
+        val run = s.active ?: s.suspended
+        if (id != null && run?.id != id) s
+        else if (s.active != null) s.copy(active = null)
+        else s.copy(suspended = null)
     }
 
     override fun setOffline(offline: Boolean) {

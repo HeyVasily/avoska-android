@@ -20,22 +20,33 @@ SERIES_FILES = ("Series/Episode 01.mkv", "Series/Episode 02.mkv")
 STOP_REASON_TIMEOUT = 3
 
 
+def counter_since(snapshot, before, group, counter):
+    baseline = before[group][counter] if snapshot["boot"] == before["boot"] else 0
+    return snapshot[group][counter] - baseline
+
+
+def background_sync_restarted(snapshot, before):
+    return (counter_since(snapshot, before, "job", "starts") > 0
+            and snapshot["transfer"]["phase"] == "RUNNING" and not snapshot["session"]["visible"])
+
+
+def sync_published_with_reuse(snapshot, before, name):
+    downloads = snapshot["downloads"]
+    return (counter_since(snapshot, before, "downloads", "published") == 1
+            and downloads["last"] == name and downloads["reused"] > 0)
+
+
 def background_transfer_finished(snapshot, before, file_verified):
-    # Probe counters start over when JobScheduler restarts the job in a new process.
     restarted = snapshot["boot"] != before["boot"]
-
-    def advanced(group, counter):
-        baseline = 0 if restarted else before[group][counter]
-        return snapshot[group][counter] > baseline
-
     result = snapshot["job"]["result"]
-    published_here = (result == "Finished(files=1)" and advanced("downloads", "published")
+    published_here = (result == "Finished(files=1)" and counter_since(snapshot, before, "downloads", "published") > 0
                       and snapshot["downloads"]["last"] == "Big video.mkv")
     # The file was absent before scheduling. Its verified bytes survive loss of the original probe.
     published_before_restart = (restarted and result == "Finished(files=0)"
                                 and snapshot["downloads"]["published"] == 0)
-    return (advanced("engine", "stops") and not snapshot["engine"]["running"]
-            and advanced("job", "ends") and file_verified and (published_here or published_before_restart)
+    return (counter_since(snapshot, before, "engine", "stops") > 0 and not snapshot["engine"]["running"]
+            and counter_since(snapshot, before, "job", "ends") > 0 and file_verified
+            and (published_here or published_before_restart)
             and not snapshot["session"]["visible"] and snapshot["session"]["holds"] == 0)
 
 
@@ -176,6 +187,20 @@ class Scenario:
         out = self.device.read("settings get global wifi_on")
         return {"0": False, "1": True, "2": True, "3": True}.get(out)
 
+    def wifi_associated(self):
+        out = self.device.read("cmd wifi status")
+        if out is None or not out.startswith(("Wifi is enabled", "Wifi is disabled")):
+            return None
+        return any(line.startswith("Wifi is connected to ") for line in out.splitlines())
+
+    def prepare_wifi(self):
+        self.device.shell("svc", "wifi", "enable")
+        self.wait(30, "Wi-Fi is on for the transfer fixture", self.wifi_on)
+        if self.wifi_associated() is not True:
+            self.device.shell("cmd", "wifi", "connect-network", "AndroidWifi", "open")
+        self.wait(60, "the emulator associates with Wi-Fi before pairing", self.wifi_associated)
+        self.device.shell("svc", "data", "disable")
+
     def select_and_sync(self, name):
         self.wait(25, "the previous transfer has left the Sync bar", self.ui.has, "Sync")
         self.ui.tap_switch(name)
@@ -242,9 +267,7 @@ class Scenario:
         self.device.shell("cmd", "uimode", "night", "no")
         self.wait(10, "night mode is off", self.observe_text, "cmd uimode night",
                   lambda out: "Night mode: no" in out)
-        self.device.shell("svc", "wifi", "enable")
-        self.device.shell("svc", "data", "disable")
-        self.wait(30, "Wi-Fi is on for the transfer fixture", self.wifi_on)
+        self.prepare_wifi()
 
     def screenshot(self, name):
         for theme, mode in (("light", "no"), ("dark", "yes")):
@@ -369,11 +392,11 @@ class Scenario:
         ui.open_app()
         self.wait(45, "peer has a new connection for resume", self.peer_connected)
         self.wait(25, "Sync resumes the pending file", ui.enabled, "Sync")
-        starts = self.cursor()["job"]["starts"]
+        before_start = self.cursor()
         self.hold_transfer(0)
         ui.tap("Sync")
         self.wait(25, "UIDT resumes the pending file", self.uidt_running)
-        self.wait_probe(25, "the resume job has started", lambda d: d["job"]["starts"] == starts + 1)
+        self.wait_probe(25, "the resume job has started", lambda d: counter_since(d, before_start, "job", "starts") == 1)
         self.pause_peer()
         device.shell("svc", "wifi", "disable")
         self.wait(15, "Wi-Fi is off", negate(self.wifi_on))
@@ -391,18 +414,17 @@ class Scenario:
         ui.close_shade()
         ui.go_home()
         self.wait_probe(15, "Avoska is in the background", lambda d: not d["session"]["visible"])
+        before_retry = self.cursor()
         device.shell("svc", "wifi", "enable")
         self.wait(15, "Wi-Fi is on", self.wifi_on)
         self.wait(120, "JobScheduler runs Sync again when Wi-Fi returns", self.uidt_running)
         self.wait_probe(20, "Sync restarted in the background without user action",
-                        lambda d: d["job"]["starts"] > starts + 1 and d["transfer"]["phase"] == "RUNNING"
-                        and not d["session"]["visible"])
+                        lambda d: background_sync_restarted(d, before_retry))
         self.open_peer_gate()
         self.wait(120, "Wi-Fi returns and the peer has a new phone connection", self.peer_connected)
         self.wait(130, "resumed download matches the peer", self.matches_peer_file, "Big resume.mkv")
         self.wait_probe(20, "the engine published the resumed download reusing staged blocks",
-                        lambda d: d["downloads"]["published"] == before["downloads"]["published"] + 1
-                        and d["downloads"]["last"] == "Big resume.mkv" and d["downloads"]["reused"] > 0)
+                        lambda d: sync_published_with_reuse(d, before_retry, "Big resume.mkv"))
         self.check("Sync resumes in the background when Wi-Fi returns and completes using staged blocks")
 
         ui.open_app()

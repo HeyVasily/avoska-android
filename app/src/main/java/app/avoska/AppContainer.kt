@@ -14,8 +14,8 @@ import app.avoska.engine.RestSyncEngine
 import app.avoska.engine.SelectionStore
 import app.avoska.engine.StatusCache
 import app.avoska.engine.SyncEngine
+import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncNetworkBlock
-import app.avoska.engine.TransferPhase
 import app.avoska.transfer.AndroidTransferHost
 import app.avoska.transfer.TransferNetwork
 import app.avoska.transfer.TransferNotifications
@@ -69,9 +69,7 @@ class AppContainer(context: Context, demo: Boolean) {
         // before the app can become visible, so Syncthing never starts in offline mode.
         engine.setOffline(settings.preferences.value.offlineMode)
         transfers?.setUpdatesEnabled(settings.preferences.value.syncNetwork != SyncNetwork.OFF)
-        if (host?.hasScheduledSync() == true && settings.preferences.value.syncNetwork != SyncNetwork.OFF) {
-            transfers?.restoreWaitingSync()
-        }
+        host?.scheduledSyncTicket()?.let { transfers?.restoreWaitingSync(it) }
         appScope.launch {
             settings.preferences.map { it.offlineMode }.distinctUntilChanged().collect(engine::setOffline)
         }
@@ -79,20 +77,15 @@ class AppContainer(context: Context, demo: Boolean) {
             settings.preferences.map { it.syncNetwork }.distinctUntilChanged().collect {
                 host?.updateConstraints(it)
                 transfers?.setUpdatesEnabled(it != SyncNetwork.OFF)
-                if (it == SyncNetwork.OFF) transfers?.stopSync() else host?.refreshSyncConstraint(it)
+                if (it == SyncNetwork.OFF) transfers?.stop(kind = SyncKind.SYNC)
+                else transfers?.refreshSync { ticket -> host?.refreshSyncConstraint(it, ticket) }
             }
         }
         if (transfers != null) appScope.launch(Dispatchers.Main.immediate) {
             val notifications = TransferNotifications(context)
             notifications.createChannel()
-            transfers?.syncWaitingForNetwork?.collect(notifications::waitingForNetwork)
-        }
-        appScope.launch {
-            var previous = TransferPhase.IDLE
-            transfers?.state?.collect { state ->
-                if (previous == TransferPhase.PAUSED && state.phase == TransferPhase.IDLE) host?.clearResult()
-                previous = state.phase
-            }
+            transfers?.state?.map { it.waitingSync to it.waitingTicket }?.distinctUntilChanged()
+                ?.collect { (status, ticket) -> notifications.waitingForNetwork(status, ticket) }
         }
         // Syncthing runs while any activity is visible; the process lifecycle ignores rotation.
         appScope.launch(Dispatchers.Main.immediate) {

@@ -13,6 +13,7 @@ import app.avoska.engine.TransferPhase
 import app.avoska.engine.TransferRequest
 import app.avoska.engine.TransferResult
 import app.avoska.engine.Transfers
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,12 +25,16 @@ class SyncJobService : JobService() {
     private val active = mutableMapOf<Int, RunningJob>()
 
     override fun onStartJob(params: JobParameters): Boolean {
-        DebugHooks.engineTrace.jobStarted()
         val request = TransferIntents.decode(params.extras) ?: return false
         if (request.kind == SyncKind.UPDATE) return false
+        val ticket = params.extras.getString(JOB_TICKET) ?: return false
+        val pending = getSystemService(JobScheduler::class.java).getPendingJob(params.jobId)
+        if (pending?.extras?.getString(JOB_TICKET) != ticket) return false
         val container = (application as AvoskaApp).container()
         val transfers = container.transfers ?: return false
-        val job = RunningJob(request, transfers, params.extras.getString(SYNC_CONSTRAINT))
+        if (!transfers.attach(request, ticket)) return false
+        DebugHooks.engineTrace.jobStarted()
+        val job = RunningJob(request, transfers, ticket, params.extras.getString(SYNC_CONSTRAINT))
         active[params.jobId] = job
         val notificationId = if (request.kind == SyncKind.SYNC) TransferNotifications.JOB_RUNNING_ID
             else TransferNotifications.DOWNLOAD_RUNNING_ID
@@ -37,7 +42,7 @@ class SyncJobService : JobService() {
         notifications.createChannel()
         notifications.clear(TransferNotifications.RESULT_ID)
         setNotification(
-            params, notificationId, notifications.running(request),
+            params, notificationId, notifications.running(request, ticket = ticket),
             JOB_END_NOTIFICATION_POLICY_REMOVE,
         )
         Log.i(TRANSFER_LOG_TAG, "UIDT notification attached")
@@ -45,7 +50,7 @@ class SyncJobService : JobService() {
             val reporter = launch {
                 var running = false
                 transfers.state.collect { state ->
-                    if (active[params.jobId] === job && !job.stopped &&
+                    if (active[params.jobId] === job && !job.stopped.isCompleted &&
                         state.phase == TransferPhase.RUNNING && state.request == request
                     ) {
                         if (!running) {
@@ -54,7 +59,7 @@ class SyncJobService : JobService() {
                         }
                         // Through the job like the first post, so updates reach the system in order.
                         setNotification(
-                            params, notificationId, notifications.running(request, state.status),
+                            params, notificationId, notifications.running(request, state.status, ticket),
                             JOB_END_NOTIFICATION_POLICY_REMOVE,
                         )
                     }
@@ -62,10 +67,10 @@ class SyncJobService : JobService() {
             }
             var retry = false
             try {
-                val result = transfers.run(request, isStopped = { job.stopped })
+                val result = transfers.run(request, ticket, job.stopped)
                 DebugHooks.engineTrace.jobEnded(result)
                 if (active[params.jobId] === job) {
-                    val status = transfers.state.value.takeIf { it.request == request }?.status
+                    val status = transfers.status(request.kind, ticket)
                     if (request.kind == SyncKind.SYNC && result == TransferResult.Paused(TransferPause.NETWORK)) {
                         retry = container.settings.preferences.value.syncNetwork != SyncNetwork.OFF
                     } else if (result !is TransferResult.Paused || status != null) {
@@ -76,7 +81,7 @@ class SyncJobService : JobService() {
                 reporter.cancel()
                 if (active[params.jobId] === job) {
                     active.remove(params.jobId)
-                    if (!job.stopped) jobFinished(params, retry)
+                    if (!job.stopped.isCompleted) jobFinished(params, retry)
                 }
             }
         }
@@ -86,27 +91,34 @@ class SyncJobService : JobService() {
     override fun onStopJob(params: JobParameters): Boolean {
         DebugHooks.engineTrace.jobStopped(params.stopReason)
         val job = active[params.jobId] ?: return false
-        if (TransferIntents.decode(params.extras) != job.request ||
+        if (params.extras.getString(JOB_TICKET) != job.ticket ||
             params.extras.getString(SYNC_CONSTRAINT) != job.constraint) return false
-        job.stopped = true
+        job.stopped.complete(Unit)
         Log.i(TRANSFER_LOG_TAG, "$STOPPED_LINE ${params.stopReason}")
         val cancelled = params.stopReason == JobParameters.STOP_REASON_CANCELLED_BY_APP
         val connectivity = params.stopReason == JobParameters.STOP_REASON_CONSTRAINT_CONNECTIVITY
-        val pendingConstraint = if (cancelled && job.request.kind == SyncKind.SYNC) {
-            getSystemService(JobScheduler::class.java).getPendingJob(params.jobId)?.extras?.getString(SYNC_CONSTRAINT)
+        val replacement = if (cancelled && job.request.kind == SyncKind.SYNC) {
+            getSystemService(JobScheduler::class.java).getPendingJob(params.jobId)?.extras
         } else null
-        val replaced = pendingConstraint != null && pendingConstraint != job.constraint
+        val replaced = replacement?.getString(JOB_TICKET) == job.ticket &&
+            replacement.getString(SYNC_CONSTRAINT) != job.constraint
         val retry = job.transfers.systemStopped(
             job.request,
             connectivity = connectivity || replaced,
             cancelledByApp = cancelled && !replaced,
+            ticket = job.ticket,
         )
         // The coroutine still owns part flushing and releases the engine hold when it exits.
         return connectivity && retry
     }
 
-    private class RunningJob(val request: TransferRequest, val transfers: Transfers, val constraint: String?) {
-        var stopped = false
+    private class RunningJob(
+        val request: TransferRequest,
+        val transfers: Transfers,
+        val ticket: String,
+        val constraint: String?,
+    ) {
+        val stopped = CompletableDeferred<Unit>()
     }
 
     companion object {

@@ -69,9 +69,9 @@ class FoldersViewModel(private val engine: SyncEngine, private val settings: App
 
     fun turnOffOffline() = settings.setOfflineMode(false)
     fun sync() { engine.startSync() }
-    fun pause() = engine.pauseSync()
-    fun resume() { engine.resumeSync() }
-    fun stop() = engine.stopSync()
+    fun pause(id: Long) = engine.pauseSync(id)
+    fun resume(id: Long) { engine.resumeSync(id) }
+    fun stop(id: Long) = engine.stopSync(id)
 }
 
 @Composable

@@ -15,6 +15,10 @@ import app.avoska.SyncNetwork
 import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferHost
 import app.avoska.engine.TransferRequest
+import app.avoska.engine.SyncStatus
+import app.avoska.engine.TransferPause
+import app.avoska.engine.TransferResult
+import java.util.UUID
 
 private const val UPDATES = "updates"
 internal const val TRANSFER_LOG_TAG = "AvoskaTransfers"
@@ -30,38 +34,46 @@ internal class AndroidTransferHost(
     private var setting: SyncNetwork? = null
     private var checkingRetry = false
 
-    override fun schedule(request: TransferRequest, estimatedBytes: Long): Boolean {
+    override fun schedule(request: TransferRequest, estimatedBytes: Long, ticket: String): Boolean {
         require(request.kind != SyncKind.UPDATE)
         val network = if (request.kind == SyncKind.SYNC) syncNetwork() else SyncNetwork.ANY
         if (network == SyncNetwork.OFF) return false
-        val scheduled = scheduleJob(request, estimatedBytes, network)
+        val scheduled = scheduleJob(request, estimatedBytes, network, ticket)
         if (scheduled) requestNotificationPermission()
         return scheduled
     }
 
-    private fun scheduleJob(request: TransferRequest, bytes: Long, network: SyncNetwork): Boolean =
+    private fun scheduleJob(request: TransferRequest, bytes: Long, network: SyncNetwork, ticket: String): Boolean =
         try {
-            jobs.schedule(buildTransferJob(context, request, bytes, network)) == JobScheduler.RESULT_SUCCESS
+            jobs.schedule(buildTransferJob(context, request, bytes, network, ticket)) == JobScheduler.RESULT_SUCCESS
         } catch (e: RuntimeException) {
             Log.w(TRANSFER_LOG_TAG, "Could not schedule the transfer (${e.javaClass.simpleName})")
             false
         }
 
-    override fun cancelScheduledDownload() {
-        jobs.cancel(SyncJobService.DOWNLOAD_JOB_ID)
+    override fun cancelScheduled(kind: SyncKind) {
+        when (kind) {
+            SyncKind.SYNC -> jobs.cancel(SyncJobService.JOB_ID)
+            SyncKind.SINGLE_DOWNLOAD -> jobs.cancel(SyncJobService.DOWNLOAD_JOB_ID)
+            SyncKind.UPDATE -> work.cancelUniqueWork(UPDATES)
+        }
     }
 
-    override fun cancelScheduledSync() {
-        jobs.cancel(SyncJobService.JOB_ID)
+    override fun showPause(request: TransferRequest, status: SyncStatus) {
+        TransferNotifications(context).result(request, TransferResult.Paused(TransferPause.USER), status)
     }
 
-    fun hasScheduledSync(): Boolean = jobs.getPendingJob(SyncJobService.JOB_ID) != null
+    override fun clearPause(kind: SyncKind, id: Long) {
+        TransferNotifications(context).clearPause(kind, id)
+    }
 
-    fun refreshSyncConstraint(network: SyncNetwork) {
+    fun scheduledSyncTicket(): String? = jobs.getPendingJob(SyncJobService.JOB_ID)?.extras?.getString(JOB_TICKET)
+
+    fun refreshSyncConstraint(network: SyncNetwork, ticket: String) {
         val pending = jobs.getPendingJob(SyncJobService.JOB_ID) ?: return
-        if (pending.extras.getString(SYNC_CONSTRAINT) == network.name) return
+        if (pending.extras.getString(JOB_TICKET) != ticket || pending.extras.getString(SYNC_CONSTRAINT) == network.name) return
         val request = TransferIntents.decode(pending.extras) ?: return
-        scheduleJob(request, pending.estimatedNetworkDownloadBytes, network)
+        scheduleJob(request, pending.estimatedNetworkDownloadBytes, network, ticket)
     }
 
     @Synchronized
@@ -114,11 +126,6 @@ internal class AndroidTransferHost(
         return true
     }
 
-    fun clearResult() {
-        TransferNotifications(context).clear(TransferNotifications.RESULT_ID)
-        work.cancelUniqueWork(UPDATES)
-    }
-
     private fun enqueue(setting: SyncNetwork, policy: ExistingWorkPolicy) {
         val constraints = Constraints.Builder()
             .setRequiredNetworkRequest(transferNetworkRequest(setting), NetworkType.CONNECTED)
@@ -134,12 +141,14 @@ internal fun updatePolicy(state: WorkInfo.State, attempts: Int): ExistingWorkPol
     if (state == WorkInfo.State.ENQUEUED && attempts > 0) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
 
 internal const val SYNC_CONSTRAINT = "syncConstraint"
+internal const val JOB_TICKET = "jobTicket"
 
 internal fun buildTransferJob(
     context: Context,
     request: TransferRequest,
     estimatedBytes: Long,
     network: SyncNetwork,
+    ticket: String = UUID.randomUUID().toString(),
 ): JobInfo =
     JobInfo.Builder(
         if (request.kind == SyncKind.SYNC) SyncJobService.JOB_ID else SyncJobService.DOWNLOAD_JOB_ID,
@@ -148,9 +157,8 @@ internal fun buildTransferJob(
         .setUserInitiated(true)
         .setEstimatedNetworkBytes(estimatedBytes.coerceAtLeast(0), 0)
         .setRequiredNetwork(transferNetworkRequest(network))
-        .setExtras(TransferIntents.encode(request).apply { putString(SYNC_CONSTRAINT, network.name) })
+        .setExtras(TransferIntents.encode(request).apply {
+            putString(SYNC_CONSTRAINT, network.name)
+            putString(JOB_TICKET, ticket)
+        })
         .build()
-
-internal fun cancelBackgroundUpdates(context: Context) {
-    WorkManager.getInstance(context).cancelUniqueWork(UPDATES)
-}

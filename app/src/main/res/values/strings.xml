@@ -203,7 +203,7 @@
     <!-- Reason shown in the sync bar when the Sync or Resume button is unavailable: the phone has no network connection at all. -->
     <string name="block_no_network">No network connection</string>
 
-    <!-- Notification text under "Sync paused" when the phone lost every network connection during a sync. The notification stays visible after the network returns, so describe a past event, not the current state. -->
+    <!-- Button in the Sync bar that opens the Sync network settings. -->
     <string name="change">Change</string>
 
     <!-- Hint in the sync bar and notification title when a sync ended because of an unexpected problem. One line: keep under 30 characters. -->

@@ -33,7 +33,7 @@ class RestSyncEngineRequestTest {
             }
         }
         val host = object : TransferHost {
-            override fun schedule(request: TransferRequest, estimatedBytes: Long) = false
+            override fun schedule(request: TransferRequest, estimatedBytes: Long, ticket: String) = false
             override fun enqueueUpdate(expediteRetry: Boolean) = Unit
             override fun resumeUpdate() = false
         }

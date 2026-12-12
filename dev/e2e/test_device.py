@@ -8,10 +8,12 @@ import struct
 import tempfile
 import unittest
 import zlib
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from dev.e2e.device import Device, Failure, PROBE_STATE, REFUSED, negate, waits
-from dev.e2e.run import FOLDER, SERIES_FILES, Scenario, background_transfer_finished
+from dev.e2e.run import (
+    FOLDER, SERIES_FILES, Scenario, background_sync_restarted, background_transfer_finished, sync_published_with_reuse,
+)
 from dev.e2e.ui import UI
 from dev.e2e.vlc import CLIP, CLIP_PATH, Playback
 
@@ -377,6 +379,49 @@ class FakeDeviceTest(unittest.TestCase):
             with self.subTest(group=group, field=field):
                 snapshot = {**finished, group: {**finished[group], field: value}}
                 self.assertFalse(background_transfer_finished(snapshot, before, file_verified=True))
+
+    def test_wifi_resume_accepts_a_new_probe_but_still_requires_background_start_and_block_reuse(self):
+        before = {"boot": "old", "job": {"starts": 6}, "downloads": {"published": 4}}
+        after = {
+            "boot": "new", "job": {"starts": 1}, "transfer": {"phase": "RUNNING"},
+            "session": {"visible": False}, "downloads": {"published": 1, "last": "Big resume.mkv", "reused": 3},
+        }
+        self.assertTrue(background_sync_restarted(after, before))
+        self.assertTrue(sync_published_with_reuse(after, before, "Big resume.mkv"))
+        same = {**after, "boot": "old"}
+        self.assertFalse(background_sync_restarted(same, before))
+        self.assertFalse(sync_published_with_reuse(same, before, "Big resume.mkv"))
+        self.assertTrue(background_sync_restarted({**same, "job": {"starts": 7}}, before))
+        self.assertTrue(sync_published_with_reuse(
+            {**same, "downloads": {**after["downloads"], "published": 5}}, before, "Big resume.mkv",
+        ))
+        self.assertFalse(background_sync_restarted({**after, "session": {"visible": True}}, before))
+        self.assertFalse(sync_published_with_reuse(
+            {**after, "downloads": {**after["downloads"], "reused": 0}}, before, "Big resume.mkv",
+        ))
+
+    def test_wifi_setup_associates_before_turning_off_mobile_data(self):
+        scenario = self.scenario()
+        scenario.device = Mock()
+        scenario.device.read.side_effect = [
+            "1", "Wifi is enabled\nWifi is not connected", "Wifi is enabled\nWifi is connected to AndroidWifi",
+        ]
+        scenario.wait = lambda seconds, description, predicate: self.assertTrue(predicate(), description)
+        scenario.prepare_wifi()
+        self.assertEqual(scenario.device.method_calls, [
+            call.shell("svc", "wifi", "enable"), call.read("settings get global wifi_on"),
+            call.read("cmd wifi status"), call.shell("cmd", "wifi", "connect-network", "AndroidWifi", "open"),
+            call.read("cmd wifi status"), call.shell("svc", "data", "disable"),
+        ])
+
+    def test_wifi_setup_reports_missing_association_before_turning_off_mobile_data(self):
+        scenario = self.scenario()
+        scenario.device = Mock()
+        scenario.device.read.side_effect = ["1", "Wifi is enabled", "Wifi is enabled"]
+        scenario.wait = lambda seconds, description, predicate: self.assertTrue(predicate(), description)
+        with self.assertRaisesRegex(AssertionError, "associates with Wi-Fi before pairing"):
+            scenario.prepare_wifi()
+        self.assertNotIn(call.shell("svc", "data", "disable"), scenario.device.method_calls)
 
     def test_background_completion_retains_verified_publication_when_the_replacement_has_no_work(self):
         before = {"boot": "first", "engine": {"stops": 0}, "job": {"ends": 1}, "downloads": {"published": 1}}

@@ -72,6 +72,7 @@ sealed interface SyncBar {
         val starting: Boolean = false,
         val waitingForDevice: Boolean = false,
         val networkBlock: SyncNetworkBlock? = null,
+        val id: Long,
     ) : SyncBar
 }
 
@@ -380,14 +381,16 @@ class FilesViewModel(
         }
     }
 
-    fun pause() = engine.pauseSync()
-    fun resume() {
-        if (uiState.value.bar.let { it is SyncBar.Running && it.resumeBlock == null } && !engine.resumeSync()) {
+    fun pause(id: Long) = engine.pauseSync(id)
+    fun resume(id: Long) {
+        if (uiState.value.bar.let { it is SyncBar.Running && it.id == id && it.resumeBlock == null } &&
+            !engine.resumeSync(id)
+        ) {
             local.update { it.copy(message = FilesMessage.SyncNotStarted) }
         }
     }
 
-    fun stop() = engine.stopSync()
+    fun stop(id: Long) = engine.stopSync(id)
     fun turnOffOfflineMode() = settings.setOfflineMode(false)
 
     fun acceptOffer(offer: FolderOffer) {
@@ -514,6 +517,7 @@ internal fun syncBar(status: EngineStatus, prefs: Preferences): SyncBar {
             resumeBlock = if (run.paused) block else null,
             pauseReason = run.pauseReason,
             kind = run.kind,
+            id = run.id,
             starting = run.starting,
             waitingForDevice = run.waitingForDevice,
             networkBlock = status.networkBlock,

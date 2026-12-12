@@ -53,7 +53,7 @@ class PairingTest {
             SelectionStore(File(dir.root, "selection.json")), StatusCache(File(dir.root, "status.json")),
             Catalogue(File(dir.root, "catalogue.json"), File(dir.root, "library")), MutableStateFlow(null),
             transferHost = object : TransferHost {
-                override fun schedule(request: TransferRequest, estimatedBytes: Long) = false
+                override fun schedule(request: TransferRequest, estimatedBytes: Long, ticket: String) = false
                 override fun enqueueUpdate(expediteRetry: Boolean) = Unit
                 override fun resumeUpdate() = false
             },

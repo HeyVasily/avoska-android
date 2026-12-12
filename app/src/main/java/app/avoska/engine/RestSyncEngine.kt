@@ -316,9 +316,7 @@ internal class RestSyncEngine(
     override fun downloadNow(ref: FileRef): Long? =
         if (visibleFolder(ref.folderId)) transfers.submit(TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ref))) else null
     override fun transferPresent(id: Long): Flow<Boolean> =
-        combine(transfers.state, transfers.syncWaitingForNetwork) { state, waiting ->
-            state.has(id) || waiting?.id == id
-        }.distinctUntilChanged()
+        transfers.state.map { it.has(id) }.distinctUntilChanged()
     override fun downloadSpaceMissing(ref: FileRef): Long {
         val snapshot = folders.value
         val files = plannedFiles(TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ref)), snapshot)
@@ -333,9 +331,9 @@ internal class RestSyncEngine(
     }
 
     override fun startSync(): Boolean = transfers.request(TransferRequest(SyncKind.SYNC))
-    override fun pauseSync() { transfers.pause() }
-    override fun resumeSync(): Boolean = transfers.resume()
-    override fun stopSync() { transfers.stop() }
+    override fun pauseSync(id: Long?) { transfers.pause(id = id) }
+    override fun resumeSync(id: Long?): Boolean = transfers.resume(id)
+    override fun stopSync(id: Long?) { transfers.stop(id = id) }
 
     override fun folderRemovalBytes(folderId: String): Flow<Long?> = flow {
         cataloguePublished.first { it }
