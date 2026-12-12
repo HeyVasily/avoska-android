@@ -51,6 +51,29 @@ class RemainingTimeTest {
     }
 
     @Test
+    fun aSustainedStallHidesTheEstimateAndProgressBringsItBackFromFreshMeasurements() {
+        val feed = Feed(RemainingTime())
+        feed.remaining.sample(0, total, 0)
+        val steady = feed.run(60, 10 * MB, total)!!
+        // A short pause still shows an estimate, a growing one.
+        assertTrue(feed.run(10, 0, total)!! > steady)
+        // From 15 seconds without progress, with the device still connected, nothing is shown.
+        assertNull(feed.run(5, 0, total))
+        assertNull(feed.run(15 * 60, 0, total))
+        // New bytes measure afresh: nothing during the warmup, then the new rate alone.
+        assertNull(feed.run(4, 20 * MB, total))
+        val recovered = feed.run(1, 20 * MB, total)!!
+        assertEquals((total - feed.done) / (20 * MB).toDouble(), recovered.toDouble(), 1.0)
+    }
+
+    @Test
+    fun anEstimateBeyondAWeekIsHidden() {
+        val feed = Feed(RemainingTime())
+        feed.remaining.sample(0, Long.MAX_VALUE / 2, 0)
+        assertNull(feed.run(10, 1, Long.MAX_VALUE / 2))
+    }
+
+    @Test
     fun aResetOrFewerBytesMeasureOnFromThere() {
         val feed = Feed(RemainingTime())
         feed.remaining.sample(0, total, 0)
@@ -72,5 +95,8 @@ class RemainingTimeTest {
         assertEquals(TimeLeft(1, 0), timeLeft(59 * 60 + 1))
         assertEquals(TimeLeft(1, 25), timeLeft(81 * 60))
         assertEquals(TimeLeft(2, 0), timeLeft(116 * 60))
+        // The largest value rounds without overflowing.
+        val largest = timeLeft(Long.MAX_VALUE)
+        assertTrue("$largest", largest.hours > 0 && largest.minutes in 0..55)
     }
 }

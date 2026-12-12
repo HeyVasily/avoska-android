@@ -7,7 +7,7 @@ import app.avoska.R
 data class TimeLeft(val hours: Long, val minutes: Long)
 
 fun timeLeft(seconds: Long): TimeLeft {
-    val minutes = ((seconds + 59) / 60).coerceAtLeast(1)
+    val minutes = (seconds / 60 + if (seconds % 60 > 0) 1 else 0).coerceAtLeast(1)
     if (minutes < 60) return TimeLeft(0, minutes)
     val rounded = (minutes + 4) / 5 * 5
     return TimeLeft(rounded / 60, rounded % 60)
