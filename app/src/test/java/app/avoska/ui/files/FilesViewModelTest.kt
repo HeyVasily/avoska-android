@@ -100,6 +100,28 @@ class FilesViewModelTest {
     }
 
     @Test
+    fun anOnDeviceGroupIsRemovedAfterOneConfirmation() {
+        viewModel.selectTab(FilesTab.ON_DEVICE)
+        val shown = runBlocking { withTimeout(TIMEOUT) { viewModel.uiState.first { (it.list as? FilesList.Rows)?.groups != null } } }
+        val groups = (shown.list as FilesList.Rows).groups!!
+        assertEquals(listOf("", "Series"), groups.map { it.path })
+        assertEquals(groups.flatMap { it.rows }, shown.rows)
+        assertEquals(DemoData.FOLDER_LABEL, shown.folderLabel)
+        val series = groups[1]
+        viewModel.requestRemoveGroup(series)
+        assertEquals(series, viewModel.uiState.value.confirmRemoveGroup)
+        viewModel.confirmRemoveGroup(series)
+        assertNull(viewModel.uiState.value.confirmRemoveGroup)
+        val after = runBlocking {
+            withTimeout(TIMEOUT) { viewModel.uiState.first { s -> (s.list as? FilesList.Rows)?.groups?.size == 1 } }
+        }
+        assertEquals(listOf(""), (after.list as FilesList.Rows).groups!!.map { it.path })
+        // A repeated or stale confirmation does nothing.
+        viewModel.confirmRemoveGroup(groups[0])
+        assertEquals(groups[0].rows, (viewModel.uiState.value.list as FilesList.Rows).groups!!.single().rows)
+    }
+
+    @Test
     fun theFolderOpensOnOnDeviceInOfflineModeOrWithoutANetwork() {
         assertEquals(FilesTab.ALL, modelFor(engine, AppSettings(), DemoData.FOLDER_ID, "").uiState.value.tab)
         assertEquals(FilesTab.ALL, modelFor(engine, AppSettings(), DemoData.FOLDER_ID, "", { true }).uiState.value.tab)

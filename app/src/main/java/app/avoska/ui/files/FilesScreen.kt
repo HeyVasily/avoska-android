@@ -202,13 +202,25 @@ fun FilesScreen(
     ) { padding ->
         when (val list = state.list) {
             is FilesList.Rows -> LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
-                items(list.entries, key = { it.entry.ref.path }) { row ->
-                    FileRowItem(
-                        row = row,
-                        onClick = { if (row.entry.isFolder) onOpenFolder(row.entry.ref.path) else viewModel.openFile(row) },
-                        onToggle = { viewModel.toggleKeep(row, it) },
-                        onMenu = { viewModel.showMenu(row.entry.ref) },
-                    )
+                fun rows(entries: List<FileRow>) {
+                    items(entries, key = { it.entry.ref.path }) { row ->
+                        FileRowItem(
+                            row = row,
+                            onClick = { if (row.entry.isFolder) onOpenFolder(row.entry.ref.path) else viewModel.openFile(row) },
+                            onToggle = { viewModel.toggleKeep(row, it) },
+                            onMenu = { viewModel.showMenu(row.entry.ref) },
+                        )
+                    }
+                }
+                val groups = list.groups
+                if (groups == null) rows(list.entries) else groups.forEach { group ->
+                    // File paths never start with "/", so these keys stay apart from the rows' keys.
+                    item(key = "/" + group.path) {
+                        GroupHeader(groupTitle(group.path, state.folderLabel), group.localBytes) {
+                            viewModel.requestRemoveGroup(group)
+                        }
+                    }
+                    rows(group.rows)
                 }
             }
             else -> {
@@ -247,6 +259,14 @@ fun FilesScreen(
         MeteredDownloadDialog(it, { viewModel.confirmDownload(it) }, viewModel::dismissDownload)
     }
     state.confirmRemove?.let { RemoveDialog(it, onConfirm = viewModel::confirmRemove, onDismiss = viewModel::dismissRemove) }
+    state.confirmRemoveGroup?.let { group ->
+        RemoveGroupDialog(
+            group,
+            groupTitle(group.path, state.folderLabel),
+            onConfirm = { viewModel.confirmRemoveGroup(group) },
+            onDismiss = viewModel::dismissRemoveGroup,
+        )
+    }
     state.details?.let { DetailsDialog(it, onDismiss = viewModel::dismissDetails) }
     state.noPlayer?.let { noPlayer ->
         NoPlayerDialog(
@@ -320,6 +340,26 @@ private fun SortRow(sort: SortOrder, onSelect: (SortOrder) -> Unit) {
     }
 }
 
+/** An On device group's heading: its folder and "Remove (14.2 GB)". */
+@Composable
+private fun GroupHeader(title: String, localBytes: Long, onRemove: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp),
+    ) {
+        Text(
+            title,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = onRemove) {
+            Text(stringResource(R.string.remove_group, formatSize(localBytes)), fontSize = 14.sp)
+        }
+    }
+}
+
 @Composable
 private fun FileRowItem(row: FileRow, onClick: () -> Unit, onToggle: (Boolean) -> Unit, onMenu: () -> Unit) {
     Row(
@@ -381,15 +421,9 @@ private fun secondLine(row: FileRow) = buildAnnotatedString {
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val status = LocalStatusColors.current
     val sep = stringResource(R.string.separator)
-    withStyle(SpanStyle(color = dim)) {
-        append(sizeText(entry))
-        if (row.location != null) {
-            append(sep)
-            append(row.location)
-        }
-    }
-    // On the On device tab the location replaces the obvious "On device".
-    val onDeviceTab = row.location != null
+    withStyle(SpanStyle(color = dim)) { append(sizeText(entry)) }
+    // On the On device tab "On device" goes without saying.
+    val onDeviceTab = row.onDeviceTab
     val (text, color) = when (val state = entry.state) {
         EntryState.NotSelected -> null to dim
         EntryState.SomeSelected -> null to dim // the size part already says "selected"

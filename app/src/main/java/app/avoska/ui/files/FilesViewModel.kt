@@ -133,6 +133,10 @@ data class FilesUiState(
     val passwordProblem: PasswordProblem? = null,
     val menu: FileRow? = null,
     val confirmRemove: FileRow? = null,
+    /** An On device group whose Remove waits for confirmation. */
+    val confirmRemoveGroup: OnDeviceGroup? = null,
+    /** The shared folder's label, the heading of its root files on the On device tab. */
+    val folderLabel: String = title,
     val details: FileRow? = null,
     val message: FilesMessage? = null,
     val confirmDownload: Entry? = null,
@@ -166,6 +170,8 @@ private data class LocalUi(
     val sort: SortOrder? = null,
     val menu: FileRef? = null,
     val remove: FileRef? = null,
+    /** The path of the On device group to remove. */
+    val removeGroup: String? = null,
     val details: FileRef? = null,
     val message: FilesMessage? = null,
     val confirmDownload: Entry? = null,
@@ -411,6 +417,17 @@ class FilesViewModel(
     }
 
     fun dismissRemove() = local.update { it.copy(remove = null) }
+
+    fun requestRemoveGroup(group: OnDeviceGroup) = local.update { it.copy(removeGroup = group.path) }
+
+    /** Removes the copies of the [shown] group's files, as listed when the user confirmed. */
+    fun confirmRemoveGroup(shown: OnDeviceGroup) {
+        if (local.value.removeGroup != shown.path) return
+        local.update { it.copy(removeGroup = null) }
+        shown.rows.forEach { setKeep(it.entry.ref, false) }
+    }
+
+    fun dismissRemoveGroup() = local.update { it.copy(removeGroup = null) }
     fun dismissDetails() = local.update { it.copy(details = null) }
     fun messageShown() = local.update { it.copy(message = null) }
 
@@ -483,8 +500,8 @@ class FilesViewModel(
             if (dir.isEmpty()) files else files.filter { it.ref.path.startsWith("$dir/") }
         }
         val sort = ui.sort ?: prefs.sortOrder
-        val rows = if (ui.tab == FilesTab.ALL) listing?.entries?.map { FileRow(it, location = null) }
-            else onDevice?.map { FileRow(it, location = locationOf(it, label)) }
+        val rows = if (ui.tab == FilesTab.ALL) listing?.entries?.map { FileRow(it) }
+            else onDevice?.map { FileRow(it, onDeviceTab = true) }
         val list = if (listing?.acceptFailed == true && ui.tab == FilesTab.ALL && status.listSource != ListSource.OFFLINE) {
             FilesList.Unavailable
         } else filesList(
@@ -492,7 +509,11 @@ class FilesViewModel(
             status.folderConnections[folderId]?.elapsedNow(), !status.hasSelectionOrCopies,
             source?.let { it.name ?: it.id.substringBefore('-') },
             withoutSharingDevice = folder?.deviceCount == 0,
-        )
+        ).let { found ->
+            if (ui.tab != FilesTab.ON_DEVICE || found !is FilesList.Rows) return@let found
+            val groups = groupOnDevice(found.entries, sort)
+            found.copy(entries = groups.flatMap { it.rows }, groups = groups)
+        }
         val byRef = (list as? FilesList.Rows)?.entries.orEmpty().associateBy { it.entry.ref }
         return FilesUiState(
             title = if (dir.isEmpty()) label else dir.substringAfterLast('/'),
@@ -511,6 +532,8 @@ class FilesViewModel(
                 ?.let { PasswordProblem(it.id, it.name ?: it.id.substringBefore('-'), it.password!!) },
             menu = ui.menu?.let(byRef::get),
             confirmRemove = ui.remove?.let(byRef::get),
+            confirmRemoveGroup = ui.removeGroup?.let { path -> (list as? FilesList.Rows)?.groups?.firstOrNull { it.path == path } },
+            folderLabel = label,
             details = ui.details?.let(byRef::get),
             message = ui.message,
             confirmDownload = ui.confirmDownload,

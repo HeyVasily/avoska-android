@@ -24,7 +24,7 @@ class FilesModelTest {
     private val engine = DemoSyncEngine(CoroutineScope(Dispatchers.Unconfined), autoAdvance = false).apply {
         connectPendingDevices()
     }
-    private fun rootRows() = runBlocking { engine.fileList(DemoData.FOLDER_ID, "").first().entries }.map { FileRow(it, null) }
+    private fun rootRows() = runBlocking { engine.fileList(DemoData.FOLDER_ID, "").first().entries }.map { FileRow(it) }
 
     @Test
     fun sortKeepsFoldersFirst() {
@@ -59,7 +59,7 @@ class FilesModelTest {
     fun menuCanOpenOrRemoveAnEmptyCopyDuringAnUpdate() {
         val file = rootRows().single { it.entry.name == "Conference talk.mp4" }.entry
         val updating = file.copy(localBytes = 0, state = EntryState.Downloading(10, file.sizeBytes))
-        assertEquals(listOf(MenuAction.OPEN, MenuAction.REMOVE, MenuAction.DETAILS), FileRow(updating, null).menuActions)
+        assertEquals(listOf(MenuAction.OPEN, MenuAction.REMOVE, MenuAction.DETAILS), FileRow(updating).menuActions)
     }
 
     @Test
@@ -80,9 +80,19 @@ class FilesModelTest {
     }
 
     @Test
-    fun locationNamesTheFolderAndSubfolders() {
-        val episode = runBlocking { engine.fileList(DemoData.FOLDER_ID, "").first().onDevice }.first { it.ref.path.startsWith("Series/") }
-        assertEquals("Movies / Series", locationOf(episode, "Movies"))
+    fun onDeviceIsGroupedByParentFolderInTheChosenOrder() {
+        val onDevice = runBlocking { engine.fileList(DemoData.FOLDER_ID, "").first().onDevice }.map { FileRow(it, onDeviceTab = true) }
+        val byName = groupOnDevice(sortRows(onDevice, SortOrder.NAME), SortOrder.NAME)
+        assertEquals(listOf("", "Series"), byName.map { it.path })
+        assertEquals(listOf("Altai trip 2024.mp4", "Conference talk.mp4", "Notes.pdf"), byName[0].rows.map { it.entry.name })
+        assertEquals(14_200 * MB, byName[1].localBytes)
+        // Sizes: the season first, its largest episodes first; dates: the newest file's group first.
+        val bySize = groupOnDevice(sortRows(onDevice, SortOrder.SIZE), SortOrder.SIZE)
+        assertEquals(listOf("Series", ""), bySize.map { it.path })
+        assertEquals(1_900 * MB, bySize[0].rows.first().entry.sizeBytes)
+        assertEquals(listOf("", "Series"), groupOnDevice(sortRows(onDevice, SortOrder.DATE), SortOrder.DATE).map { it.path })
+        assertEquals("Movies", groupTitle("", "Movies"))
+        assertEquals("Series / Season 1", groupTitle("Series/Season 1", "Movies"))
     }
 
     @Test

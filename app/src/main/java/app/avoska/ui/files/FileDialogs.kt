@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -123,6 +124,25 @@ fun RemoveDialog(row: FileRow, onConfirm: () -> Unit, onDismiss: () -> Unit) {
         text = {
             Text(
                 stringResource(if (entry.isFolder) R.string.remove_folder_text else R.string.remove_file_text, entry.name, size),
+                fontSize = 15.sp,
+                lineHeight = 22.sp,
+            )
+        },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(stringResource(R.string.remove), fontSize = 15.sp) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), fontSize = 15.sp) } },
+    )
+}
+
+/** One confirmation for all files of an On device group. */
+@Composable
+fun RemoveGroupDialog(group: OnDeviceGroup, title: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    val count = group.rows.size
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.remove_title)) },
+        text = {
+            Text(
+                pluralStringResource(R.plurals.remove_group_text, count, count, title, formatSize(group.localBytes)),
                 fontSize = 15.sp,
                 lineHeight = 22.sp,
             )

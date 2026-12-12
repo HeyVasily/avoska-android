@@ -8,8 +8,8 @@ enum class FilesTab { ALL, ON_DEVICE }
 
 enum class MenuAction { DOWNLOAD_NOW, OPEN, REMOVE, DETAILS }
 
-/** An engine entry as a row. [location] is set on the On device tab, e.g. "Movies / Series". */
-data class FileRow(val entry: Entry, val location: String?) {
+/** An engine entry as a row. [onDeviceTab] rows sit under an [OnDeviceGroup] that names their folder. */
+data class FileRow(val entry: Entry, val onDeviceTab: Boolean = false) {
     /** Only the actions that apply to the entry's state (ui.md, flow 3). */
     val menuActions: List<MenuAction>
         get() = buildList {
@@ -44,6 +44,27 @@ fun sizeLabel(entry: Entry): SizeLabel = if (entry.state == EntryState.SomeSelec
     SizeLabel.Size(entry.sizeBytes)
 }
 
-/** "Movies / Series" for a file in Series of the Movies folder. */
-fun locationOf(entry: Entry, folderLabel: String): String =
-    (listOf(folderLabel) + entry.ref.parent.split('/').filter { it.isNotEmpty() }).joinToString(" / ")
+/** On device files with one parent folder: [path] inside the shared folder, "" for its root. */
+data class OnDeviceGroup(val path: String, val rows: List<FileRow>) {
+    val localBytes: Long get() = rows.sumOf { it.entry.localBytes }
+}
+
+/**
+ * Sorted On device rows grouped by parent folder, rows keeping their order. Groups follow the same
+ * order: path A to Z with the root first, the most bytes on the device first, or the newest file first.
+ */
+fun groupOnDevice(rows: List<FileRow>, order: SortOrder): List<OnDeviceGroup> {
+    val groups = rows.groupBy { it.entry.ref.parent }.map { (path, inGroup) -> OnDeviceGroup(path, inGroup) }
+    val byPath = compareBy<OnDeviceGroup, String>(String.CASE_INSENSITIVE_ORDER) { it.path }
+    return groups.sortedWith(
+        when (order) {
+            SortOrder.NAME -> byPath
+            SortOrder.SIZE -> compareByDescending<OnDeviceGroup> { it.localBytes }.then(byPath)
+            SortOrder.DATE -> compareByDescending<OnDeviceGroup> { g -> g.rows.maxOf { it.entry.modifiedMillis } }.then(byPath)
+        },
+    )
+}
+
+/** A group's heading: "Series / Season 1" inside the shared folder, its [folderLabel] for the root. */
+fun groupTitle(path: String, folderLabel: String): String =
+    if (path.isEmpty()) folderLabel else path.split('/').joinToString(" / ")
