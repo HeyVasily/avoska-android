@@ -64,7 +64,7 @@ internal class TransferNotifications(private val context: Context) {
             setOnlyAlertOnce(true)
             setProgress(100, status.progressPercent(), starting)
             if (!starting) {
-                setContentText(if (waiting) context.getString(R.string.sync_waiting_for_device) else status?.progressText())
+                setContentText(if (waiting) context.getString(R.string.sync_waiting_for_device) else status.progressText())
                 addAction(action(R.string.pause, broadcast(PAUSE, request.kind)))
             }
             addAction(action(R.string.stop, broadcast(STOP, request.kind)))

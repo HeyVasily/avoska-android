@@ -109,16 +109,19 @@ class FilesViewModelTest {
         assertEquals(DemoData.FOLDER_LABEL, shown.folderLabel)
         val series = groups[1]
         viewModel.requestRemoveGroup(series)
-        assertEquals(series, viewModel.uiState.value.confirmRemoveGroup)
+        // The state is combined on another dispatcher: wait for each change.
+        runBlocking { withTimeout(TIMEOUT) { viewModel.uiState.first { it.confirmRemoveGroup == series } } }
         viewModel.confirmRemoveGroup(series)
-        assertNull(viewModel.uiState.value.confirmRemoveGroup)
         val after = runBlocking {
-            withTimeout(TIMEOUT) { viewModel.uiState.first { s -> (s.list as? FilesList.Rows)?.groups?.size == 1 } }
+            withTimeout(TIMEOUT) {
+                viewModel.uiState.first { s -> s.confirmRemoveGroup == null && (s.list as? FilesList.Rows)?.groups?.size == 1 }
+            }
         }
         assertEquals(listOf(""), (after.list as FilesList.Rows).groups!!.map { it.path })
-        // A repeated or stale confirmation does nothing.
+        // A confirmation without a request does nothing.
         viewModel.confirmRemoveGroup(groups[0])
-        assertEquals(groups[0].rows, (viewModel.uiState.value.list as FilesList.Rows).groups!!.single().rows)
+        val onDevice = runBlocking { engine.fileList(DemoData.FOLDER_ID, "").first() }.onDevice.map { it.ref }
+        assertEquals(groups[0].rows.map { it.entry.ref }, groups[0].rows.map { it.entry.ref }.filter { it in onDevice })
     }
 
     @Test
