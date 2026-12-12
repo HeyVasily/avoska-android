@@ -25,7 +25,7 @@ enum class PasswordCheck {
 }
 
 /** An event from Syncthing's default subscription that bears on folder passwords. */
-data class SyncthingEvent(val type: String, val device: String? = null, val text: String? = null)
+data class SyncthingEvent(val type: String, val device: String? = null, val text: String? = null, val id: Long = 0)
 
 /**
  * Folder password problems, read from Syncthing's events. A failed check is logged once as a
@@ -38,29 +38,52 @@ data class EncryptionWatch(
     val connected: Set<String> = emptySet(),
     val confirmed: Set<String> = emptySet(),
     val problems: Map<String, PasswordCheck> = emptyMap(),
-    val checking: Set<String> = emptySet(),
+    val submissions: Map<String, Submission> = emptyMap(),
 ) {
+    data class Submission(val afterEvent: Long, val result: PasswordCheck? = null)
+
     fun reduce(events: List<SyncthingEvent>): EncryptionWatch = events.fold(this) { s, e -> s.on(e) }
 
     private fun on(e: SyncthingEvent): EncryptionWatch = when (e.type) {
         "DeviceConnected" -> e.device?.let { copy(connected = connected + it, confirmed = confirmed - it) } ?: this
         "DeviceDisconnected" -> e.device?.let { copy(connected = connected - it, confirmed = confirmed - it) } ?: this
-        "ClusterConfigReceived" -> e.device?.let {
-            copy(confirmed = confirmed + it, problems = problems - it, checking = checking - it)
+        "ClusterConfigReceived" -> e.device?.let { device ->
+            report(device, e.id, PasswordCheck.ACCEPTED)
         } ?: this
         "Failure" -> FAILURES[e.text]?.let { problem ->
-            val unconfirmed = connected - confirmed
-            copy(problems = problems + unconfirmed.associateWith { problem }, checking = checking - unconfirmed)
+            (connected - confirmed).fold(this) { watch, device ->
+                watch.report(device, e.id, problem)
+            }
         } ?: this
         else -> this
     }
 
-    /** A new password for [deviceId] was saved: its old result no longer holds. */
-    fun passwordSaved(deviceId: String) = copy(problems = problems - deviceId, checking = checking + deviceId)
+    private fun report(device: String, eventId: Long, result: PasswordCheck): EncryptionWatch {
+        val submission = submissions[device]
+        if (submission != null && eventId <= submission.afterEvent) return this
+        val checks = if (submission != null && submission.result == null) {
+            submissions + (device to submission.copy(result = result))
+        } else submissions
+        return if (result == PasswordCheck.ACCEPTED) {
+            copy(confirmed = confirmed + device, problems = problems - device, submissions = checks)
+        } else {
+            copy(problems = problems + (device to result), submissions = checks)
+        }
+    }
+
+    fun beginPasswordCheck(deviceId: String, afterEvent: Long) = copy(
+        confirmed = confirmed - deviceId,
+        problems = problems - deviceId,
+        submissions = submissions + (deviceId to Submission(afterEvent)),
+    )
+
+    /** Retain the answer even if the device disconnects before the config write returns. */
+    fun submissionResult(deviceId: String): PasswordCheck? =
+        submissions[deviceId]?.let { it.result ?: PasswordCheck.CHECKING } ?: check(deviceId, usesPassword = true)
 
     /** What to show for [deviceId]; [usesPassword] when a folder shared with it has one. */
     fun check(deviceId: String, usesPassword: Boolean): PasswordCheck? = problems[deviceId] ?: when {
-        deviceId in checking -> PasswordCheck.CHECKING
+        submissions[deviceId]?.let { it.result == null } == true -> PasswordCheck.CHECKING
         usesPassword && deviceId in confirmed -> PasswordCheck.ACCEPTED
         else -> null
     }

@@ -9,8 +9,8 @@ class EncryptionWatchTest {
     private val computer = "COMPUTER"
     private fun connected(id: String) = SyncthingEvent("DeviceConnected", device = id)
     private fun disconnected(id: String) = SyncthingEvent("DeviceDisconnected", device = id)
-    private fun confirmed(id: String) = SyncthingEvent("ClusterConfigReceived", device = id)
-    private fun failure(text: String) = SyncthingEvent("Failure", text = text)
+    private fun confirmed(id: String) = SyncthingEvent("ClusterConfigReceived", device = id, id = 1)
+    private fun failure(text: String) = SyncthingEvent("Failure", text = text, id = 1)
 
     @Test
     fun aFailureMarksOnlyDevicesConnectedWithoutConfirmationAndOutlivesTheDisconnect() {
@@ -41,7 +41,7 @@ class EncryptionWatchTest {
     @Test
     fun aSavedPasswordIsCheckingUntilTheDeviceConfirmsOrFailsAgain() {
         val wrong = EncryptionWatch().reduce(listOf(connected(server), failure("different encryption passwords used")))
-        val saved = wrong.passwordSaved(server)
+        val saved = wrong.beginPasswordCheck(server, 0)
         assertEquals(PasswordCheck.CHECKING, saved.check(server, usesPassword = true))
         assertEquals(PasswordCheck.ACCEPTED, saved.reduce(listOf(connected(server), confirmed(server))).check(server, true))
         assertEquals(

@@ -31,11 +31,9 @@ class FolderAcceptTest {
         val dir = File(files.root, "media")
         val pending = File(dir, ".stfolder/avoska-pending-accept")
         val fixture = Fixture(onPut = { assertEquals("peer", pending.readText()) })
-        val saved = mutableListOf<String>()
 
-        acceptNewFolder(fixture.api, offer, dir, "password", saved::add)
+        acceptNewFolder(fixture.api, offer, dir, "password")
 
-        assertEquals(listOf("peer"), saved)
         assertEquals(listOf("PUT folder", "PATCH trust", "POST ignores", "PATCH unpause"), fixture.mutations)
         assertTrue(parseConfig(fixture.config()).devices.single().untrusted)
         assertEquals("*\n", File(dir, ".stignore").readText())

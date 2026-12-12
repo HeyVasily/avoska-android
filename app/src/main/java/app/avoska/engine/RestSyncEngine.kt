@@ -4,6 +4,8 @@ import android.util.Log
 import app.avoska.open.MimeTypes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
@@ -159,6 +161,7 @@ internal class RestSyncEngine(
      * same folder could read the same device list and the second would drop the first's device.
      */
     private val configLock = Mutex()
+    private val passwordEventsLock = Mutex()
 
     /** The running session's API, or null between sessions. */
     private val api = MutableStateFlow<RestApi?>(null)
@@ -653,7 +656,7 @@ internal class RestSyncEngine(
         return !offer.remoteEncrypted && !offer.receiveEncrypted && offers.singleOrNull { it.deviceId == offer.deviceId } == offer
     }
 
-    private fun acceptFolder(api: RestApi, configBefore: ConfigSnapshot, offer: FolderOffer, password: String?) {
+    private suspend fun acceptFolder(api: RestApi, configBefore: ConfigSnapshot, offer: FolderOffer, password: String?) {
         var before = configBefore
         before.folders.firstOrNull { it.id == offer.folderId && needsAcceptRecovery(it) }?.let {
             finishFolderAccept(api, before, it)
@@ -662,7 +665,8 @@ internal class RestSyncEngine(
         val existing = before.folders.firstOrNull { it.id == offer.folderId }
         if (existing == null) {
             val dir = File(dataRoot, folderDirName(offer.folderId))
-            acceptNewFolder(api, offer, dir, password, ::passwordSaved)
+            if (password != null) beginPasswordCheck(api, offer.deviceId)
+            acceptNewFolder(api, offer, dir, password)
             return
         }
 
@@ -688,17 +692,20 @@ internal class RestSyncEngine(
         }
     }
 
-    override suspend fun setFolderPassword(folderId: String, deviceId: String, password: String): Boolean =
+    override fun setFolderPassword(folderId: String, deviceId: String, password: String): Deferred<Boolean> = scope.async {
         runCommand("set folder password") { api ->
-            writeFolderDevice(api, folderId, deviceId, password)
+            if (!writeFolderDevice(api, folderId, deviceId, password)) {
+                api.patch("rest", "config", "folders", folderId, body = JsonObject(emptyMap()))
+            }
             val config = readConfig(api)
             live.update { it.copy(config = config) }
         }
+    }
 
     override suspend fun awaitFolderPassword(folderId: String, deviceId: String): PasswordCheck = live
         .map { current ->
             val share = current.config?.folders?.firstOrNull { it.id == folderId }
-            if (share != null && deviceId in share.passwordDevices) current.encryption.check(deviceId, usesPassword = true)
+            if (share != null && !share.paused && deviceId in share.passwordDevices) current.encryption.submissionResult(deviceId)
             else null
         }
         .filterNotNull()
@@ -710,7 +717,7 @@ internal class RestSyncEngine(
      * receive from a device that holds the folder encrypted. Editing an unchanged password keeps
      * the last result (C27).
      */
-    private fun writeFolderDevice(
+    private suspend fun writeFolderDevice(
         api: RestApi,
         folderId: String,
         deviceId: String,
@@ -722,12 +729,16 @@ internal class RestSyncEngine(
         val changed = patch["devices"] != folder.jsonObject["devices"]
         if (!changed && !pauseForTrust) return false
         val body = if (pauseForTrust) JsonObject(patch + ("paused" to JsonPrimitive(true))) else patch
+        if (changed && password != null) beginPasswordCheck(api, deviceId)
         api.patch("rest", "config", "folders", folderId, body = body)
-        if (changed && password != null) passwordSaved(deviceId)
         return true
     }
 
-    private fun passwordSaved(deviceId: String) = live.update { it.copy(encryption = it.encryption.passwordSaved(deviceId)) }
+    private suspend fun beginPasswordCheck(api: RestApi, deviceId: String) = passwordEventsLock.withLock {
+        // Register the boundary before issuing the write. Event delivery continues during the write.
+        val boundary = api.latestEventId()
+        live.update { it.copy(encryption = it.encryption.beginPasswordCheck(deviceId, boundary)) }
+    }
 
     override fun ignoreFolder(offer: FolderOffer) = command("ignore folder") { api ->
         val device = api.get("rest", "config", "devices", offer.deviceId)
@@ -741,11 +752,11 @@ internal class RestSyncEngine(
      * run one at a time ([configLock]), each reading the config afresh. Queued
      * commands are lost if the process dies first.
      */
-    private fun command(name: String, block: (RestApi) -> Unit) {
+    private fun command(name: String, block: suspend (RestApi) -> Unit) {
         scope.launch { runCommand(name, block) }
     }
 
-    private suspend fun runCommand(name: String, block: (RestApi) -> Unit): Boolean = withContext(Dispatchers.IO) {
+    private suspend fun runCommand(name: String, block: suspend (RestApi) -> Unit): Boolean = withContext(Dispatchers.IO) {
         while (true) {
             if (api.value == null) Log.i(TAG, "$name: waiting for Syncthing to run")
             val current = api.filterNotNull().first()
@@ -855,20 +866,22 @@ internal class RestSyncEngine(
                 since = batch.lastId
                 if (batch.encryption.isNotEmpty() || batch.remoteIndexes.isNotEmpty()) {
                     val now = TimeSource.Monotonic.markNow()
-                    live.update { current ->
-                        current.copy(
-                            encryption = current.encryption.reduce(batch.encryption),
-                            indexedFolders = current.indexedFolders + batch.remoteIndexes.filter { (folder, eventId) ->
-                                folder !in current.removing && eventId > (current.removedThisSession[folder] ?: 0L)
-                            }.keys,
-                            folderConnections = folderTimesAfterEvents(
-                                current.config?.folders.orEmpty().associate { it.id to it.deviceIds },
-                                current.encryption.connected,
-                                current.folderConnections,
-                                batch.encryption,
-                                now,
-                            ),
-                        )
+                    passwordEventsLock.withLock {
+                        live.update { current ->
+                            current.copy(
+                                encryption = current.encryption.reduce(batch.encryption),
+                                indexedFolders = current.indexedFolders + batch.remoteIndexes.filter { (folder, eventId) ->
+                                    folder !in current.removing && eventId > (current.removedThisSession[folder] ?: 0L)
+                                }.keys,
+                                folderConnections = folderTimesAfterEvents(
+                                    current.config?.folders.orEmpty().associate { it.id to it.deviceIds },
+                                    current.encryption.connected,
+                                    current.folderConnections,
+                                    batch.encryption,
+                                    now,
+                                ),
+                            )
+                        }
                     }
                 }
                 if (batch.discoveredDevices.isNotEmpty()) {

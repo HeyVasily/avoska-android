@@ -1,5 +1,6 @@
 package app.avoska.ui.settings
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
@@ -8,9 +9,11 @@ import app.avoska.engine.FolderOffer
 import app.avoska.engine.SyncEngine
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -121,7 +124,7 @@ class FolderPasswordViewModelTest {
         val wrapped = object : SyncEngine by engine {
             var writes = 0
 
-            override suspend fun setFolderPassword(folderId: String, deviceId: String, password: String): Boolean {
+            override fun setFolderPassword(folderId: String, deviceId: String, password: String): Deferred<Boolean> {
                 writes++
                 return engine.setFolderPassword(folderId, deviceId, password)
             }
@@ -182,6 +185,71 @@ class FolderPasswordViewModelTest {
         assertEquals("", accepted.password)
         assertEquals(offer, model.consumeAccepted())
         assertEquals(null, model.consumeAccepted())
+    }
+
+    @Test
+    fun aFailedAcceptanceRetriesTheOfferEvenWhenItsPasswordIsAlreadyPublished() = runBlocking {
+        engine.addDevice(DemoData.SCANNED_DEVICE_ID, untrusted = true)
+        engine.connectPendingDevices()
+        val offer = engine.status.value.pendingOffers.single()
+        val wrapped = object : SyncEngine by engine {
+            var attempts = 0
+
+            override suspend fun acceptFolder(offer: FolderOffer, password: String?): Boolean {
+                // A failed acceptance can already have written the password.
+                engine.acceptFolder(offer, password)
+                return ++attempts == 2
+            }
+
+            override fun setFolderPassword(folderId: String, deviceId: String, password: String): Deferred<Boolean> =
+                error("An unfinished offer must retry acceptance")
+        }
+        val model = FolderPasswordViewModel(wrapped, offer.folderId, offer.deviceId, forOffer = true).also(models::add)
+        withTimeout(TIMEOUT) {
+            model.onPassword("offer password")
+            assertTrue(model.save())
+            model.uiState.first { it.acceptance.failed == offer }
+            assertTrue(engine.status.value.folders.any { offer.deviceId in it.passwordDeviceIds })
+            assertTrue(model.save())
+            model.uiState.first { it.acceptance.accepted == offer }
+            assertEquals(2, wrapped.attempts)
+        }
+    }
+
+    @Test
+    fun restoredPendingOfferObservesTheCheckAndConsumesSuccessOnce() = runBlocking {
+        engine.addDevice(DemoData.SCANNED_DEVICE_ID, untrusted = true)
+        engine.connectPendingDevices()
+        val offer = engine.status.value.pendingOffers.single()
+        val result = CompletableDeferred<PasswordCheck>()
+        val wrapped = object : SyncEngine by engine {
+            override suspend fun awaitFolderPassword(folderId: String, deviceId: String): PasswordCheck {
+                assertEquals(offer.folderId, folderId)
+                assertEquals(offer.deviceId, deviceId)
+                return result.await()
+            }
+        }
+        val saved = SavedStateHandle()
+        val model = FolderPasswordViewModel(wrapped, offer.folderId, offer.deviceId, forOffer = true, saved).also(models::add)
+        withTimeout(TIMEOUT) {
+            model.onPassword("typed offer password")
+            assertTrue(model.save())
+            model.uiState.first { it.checking && it.password.isEmpty() }
+            val (key) = saved.keys().toList()
+            val snapshot = checkNotNull(saved.get<ArrayList<String>>(key))
+            assertEquals(arrayListOf(offer.folderId, offer.deviceId, offer.label, "CHECKING"), snapshot)
+            model.viewModelScope.cancel()
+
+            val restored = FolderPasswordViewModel(
+                wrapped, offer.folderId, offer.deviceId, forOffer = true, SavedStateHandle(mapOf(key to ArrayList(snapshot))),
+            ).also(models::add)
+            assertTrue(restored.uiState.value.checking)
+            assertEquals("", restored.uiState.value.password)
+            result.complete(PasswordCheck.ACCEPTED)
+            restored.uiState.first { it.acceptance.accepted != null }
+            assertEquals(offer.folderId, restored.consumeAccepted()?.folderId)
+            assertEquals(null, restored.consumeAccepted())
+        }
     }
 
     private companion object {

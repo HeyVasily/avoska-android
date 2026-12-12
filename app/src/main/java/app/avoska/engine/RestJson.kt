@@ -197,6 +197,7 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
                 type,
                 device = (data as? JsonObject)?.let { it.str("id").ifEmpty { it.str("device") } }?.ifEmpty { null },
                 text = data.string(),
+                id = id,
             )
         }
     }

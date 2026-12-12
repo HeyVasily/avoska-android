@@ -6,6 +6,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.createSavedStateHandle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateListOf
@@ -22,6 +23,7 @@ import app.avoska.AppContainer
 import app.avoska.AppSettings
 import app.avoska.DebugHooks
 import app.avoska.R
+import app.avoska.engine.Connection
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.SyncEngine
@@ -250,6 +252,10 @@ internal fun AppNavigation(
             NavEntry(key) {
                 val active = backStack.lastOrNull() == key
                 val firstLaunch = backStack.firstOrNull() == Screen.AddDevice
+                val retryStart = (engine::retryEngineStart).takeIf { firstLaunch && status.connection is Connection.Failed }
+                val openDiscovery: (() -> Unit)? = if (retryStart != null && preferences.networkUnreadable) {
+                    { push(Screen.NetworkServers) }
+                } else null
                 val deviceRequests: @Composable () -> Unit = {
                     DeviceRequests(requests, active, key.route)
                 }
@@ -300,7 +306,9 @@ internal fun AppNavigation(
                     )
                     is Screen.LicenseDetail -> LicenseDetailScreen(key.componentId, onBack = { pop() })
                     is Screen.FolderPassword -> FolderPasswordScreen(
-                        viewModel = viewModel { FolderPasswordViewModel(engine, key.folderId, key.deviceId, key.forOffer) },
+                        viewModel = viewModel {
+                            FolderPasswordViewModel(engine, key.folderId, key.deviceId, key.forOffer, createSavedStateHandle())
+                        },
                         onBack = { pop() },
                         onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
                         active = active,
@@ -332,6 +340,8 @@ internal fun AppNavigation(
                         active = active,
                         onShowDeviceId = { push(Screen.DeviceId) },
                         onTurnOffOffline = turnOffOffline.takeIf { firstLaunch && preferences.offlineMode },
+                        onRetryStart = retryStart,
+                        onOpenDiscovery = openDiscovery,
                     )
                     is Screen.ConnectFolder -> ConnectFolderScreen(
                         viewModel = viewModel { ConnectFolderViewModel(engine, key.deviceId, firstLaunch) },
@@ -345,6 +355,8 @@ internal fun AppNavigation(
                         },
                         onOfferPassword = { push(Screen.FolderPassword(it.folderId, it.deviceId, forOffer = true)) },
                         onTurnOffOffline = turnOffOffline.takeIf { firstLaunch && preferences.offlineMode },
+                        onRetryStart = retryStart,
+                        onOpenDiscovery = openDiscovery,
                     )
                 }
             }
