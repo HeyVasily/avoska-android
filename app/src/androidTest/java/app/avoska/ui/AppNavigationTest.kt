@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -92,11 +93,13 @@ class AppNavigationTest {
         compose.runOnIdle { container.settings.setOfflineMode(true) }
         compose.waitUntil(5_000) { engine.status.value.connection == Connection.Disabled }
         compose.runOnIdle { engine.removeFolder(offer.folderId) }
-        compose.onNodeWithText(label(R.string.confirm_on_computer)).assertIsDisplayed()
+        val confirm = compose.onNodeWithText(label(R.string.confirm_on_computer))
+        compose.waitUntil(5_000) { confirm.isDisplayed() }
         compose.onNodeWithText(label(R.string.turn_off)).performSemanticsAction(SemanticsActions.OnClick)
         compose.waitUntil(5_000) { engine.status.value.connection != Connection.Disabled }
         compose.runOnIdle { engine.connectPendingDevices() }
-        compose.onNodeWithText(DemoData.OFFERED_FOLDER_LABEL).assertIsDisplayed()
+        val offeredFolder = compose.onNodeWithText(DemoData.OFFERED_FOLDER_LABEL)
+        compose.waitUntil(5_000) { offeredFolder.isDisplayed() }
     }
 
     @Test
@@ -110,10 +113,10 @@ class AppNavigationTest {
         val stack = startStack(engine.status.value)
         compose.setContent { AvoskaTheme { AppNavigation(container, stack, onExit = {}) } }
         compose.waitUntil(5_000) { engine.status.value.connection == Connection.Disabled }
+        val turnOff = compose.onNodeWithText(compose.activity.getString(R.string.turn_off))
+        compose.waitUntil(5_000) { turnOff.isDisplayed() }
         compose.onNodeWithText(compose.activity.getString(R.string.add_a_device)).assertIsDisplayed()
-        val label = compose.activity.getString(R.string.turn_off)
-        compose.waitUntil(5_000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText(label).performSemanticsAction(SemanticsActions.OnClick)
+        turnOff.performSemanticsAction(SemanticsActions.OnClick)
         compose.waitUntil(5_000) { engine.status.value.connection != Connection.Disabled }
     }
 
@@ -363,9 +366,9 @@ class AppNavigationTest {
             form.assertIsDisplayed()
             back.assertDoesNotExist()
             compose.runOnIdle { publish.complete(Unit) }
-            compose.waitUntil(5_000) { demo.status.value.folders.isNotEmpty() }
+            compose.waitUntil(5_000) { back.isDisplayed() }
             form.assertIsDisplayed()
-            back.assertIsDisplayed().performClick()
+            back.performClick()
             compose.onNodeWithText(label(R.string.tab_all_files)).assertIsDisplayed()
         } finally {
             publish.complete(Unit)

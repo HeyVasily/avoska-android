@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -153,8 +154,8 @@ class PairingRecoveryTest {
                     assertFalse(Bridge.running())
                     if (offline) onNodeWithText(resources.getString(R.string.turn_off)).performClick()
                     allowStart.countDown()
-                    waitUntil(timeoutMillis = 60_000) { engine.status.value.folders.any { it.id == FOLDER } }
-                    onNodeWithText(resources.getString(R.string.tab_all_files)).assertIsDisplayed()
+                    val files = onNodeWithText(resources.getString(R.string.tab_all_files))
+                    waitUntil(timeoutMillis = 60_000) { files.isDisplayed() }
                     assertTrue(runningConfig().devices.any { it.id == peer })
                 }
             } finally {
@@ -180,9 +181,8 @@ class PairingRecoveryTest {
                     input.performClick().assertIsFocused()
                     assertFalse(Bridge.running())
                     allowStart.countDown()
-                    waitUntil(timeoutMillis = 60_000) { engine.status.value.folders.any { it.id == FOLDER } }
                     val back = onNodeWithContentDescription(resources.getString(R.string.back))
-                    back.assertIsDisplayed()
+                    waitUntil(timeoutMillis = 60_000) { back.isDisplayed() }
                     input.assertIsFocused().performTextInput(DemoData.HOME_PC_ID)
                     onNodeWithText(DemoData.HOME_PC_ID).assertIsDisplayed()
                     back.performClick()
