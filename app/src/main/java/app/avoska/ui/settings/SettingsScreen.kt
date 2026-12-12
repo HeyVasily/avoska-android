@@ -47,6 +47,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onAddDevice: () -> Unit,
     onSyncNetwork: () -> Unit,
+    onStorage: () -> Unit,
     onNetworkServers: () -> Unit,
     onShowDeviceId: () -> Unit,
     onOpenSourceLicenses: () -> Unit,
@@ -73,6 +74,19 @@ fun SettingsScreen(
                 .padding(padding)
                 .padding(bottom = 16.dp),
         ) {
+            SectionHeader(stringResource(R.string.section_sync))
+            SettingsRow(
+                title = stringResource(R.string.sync_network),
+                value = stringResource(networkTitle(state.syncNetwork)),
+                chevron = true,
+                onClick = onSyncNetwork,
+            )
+            SettingsRow(
+                title = stringResource(R.string.offline_mode),
+                hint = stringResource(R.string.offline_mode_hint),
+                onClick = { viewModel.setOfflineMode(!state.offlineMode) },
+                trailing = { Switch(checked = state.offlineMode, onCheckedChange = viewModel::setOfflineMode) },
+            )
             SectionHeader(stringResource(R.string.section_devices))
             Column(Modifier.padding(horizontal = 16.dp)) { deviceRequests() }
             state.devices.forEach { device ->
@@ -106,31 +120,21 @@ fun SettingsScreen(
                     onClick = { viewModel.openItem(SettingsItem.Folder(folder.id)) },
                 )
             }
-            SectionHeader(stringResource(R.string.section_sync))
             SettingsRow(
-                title = stringResource(R.string.sync_network),
-                value = stringResource(networkTitle(state.syncNetwork)),
+                title = stringResource(R.string.storage),
+                value = stringResource(R.string.storage_value, formatSize(state.usedBytes), formatSize(state.freeBytes)),
                 chevron = true,
-                onClick = onSyncNetwork,
+                onClick = onStorage,
             )
+            SectionHeader(stringResource(R.string.pairing_advanced))
             SettingsRow(
                 title = stringResource(R.string.network_servers),
                 value = stringResource(state.networkMode?.let(::networkServersTitle) ?: R.string.network_servers_unreadable_short),
                 chevron = true,
                 onClick = onNetworkServers,
             )
-            SettingsRow(
-                title = stringResource(R.string.offline_mode),
-                hint = stringResource(R.string.offline_mode_hint),
-                onClick = { viewModel.setOfflineMode(!state.offlineMode) },
-                trailing = { Switch(checked = state.offlineMode, onCheckedChange = viewModel::setOfflineMode) },
-            )
-            SectionHeader(stringResource(R.string.section_this_phone))
             SettingsRow(title = stringResource(R.string.show_my_device_id), chevron = true, onClick = onShowDeviceId)
-            SettingsRow(
-                title = stringResource(R.string.storage),
-                value = stringResource(R.string.storage_value, formatSize(state.usedBytes), formatSize(state.freeBytes)),
-            )
+            SectionHeader(stringResource(R.string.section_about))
             SettingsRow(
                 title = stringResource(R.string.open_source_software),
                 hint = stringResource(R.string.open_source_software_hint),

@@ -28,6 +28,19 @@ class StartStackTest {
     }
 
     @Test
+    fun storageOpensOnDeviceDirectlyOrThroughTheFolderList() {
+        val onDevice = files.copy(fromStorage = true)
+        val stack = listOf(files, Screen.Settings, onDevice)
+        assertEquals(null, storageScreen(noFolders))
+        assertEquals(onDevice, storageScreen(single))
+        assertEquals(Screen.StorageFolders, storageScreen(several))
+        assertEquals(stack, reconcileStack(stack, single))
+        for (screen in listOf(onDevice.copy(dir = "a\nb"), Screen.StorageFolders)) {
+            assertEquals(screen, Screen.fromRoute(screen.route))
+        }
+    }
+
+    @Test
     fun bringsTheFolderListUnderOpenFilesAndKeepsSettings() {
         val settings = listOf(files, files.copy(dir = "sub"), Screen.Settings)
         val stack = reconcileStack(settings, several)

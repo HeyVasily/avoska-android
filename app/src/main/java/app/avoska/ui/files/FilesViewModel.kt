@@ -155,8 +155,11 @@ class FilesViewModel(
     private val folderId: String,
     private val dir: String,
     private val isNetworkMetered: () -> Boolean? = { false },
+    fromStorage: Boolean = false,
 ) : ViewModel() {
-    private val local = MutableStateFlow(LocalUi())
+    private val local = MutableStateFlow(
+        if (fromStorage) LocalUi(tab = FilesTab.ON_DEVICE, sort = SortOrder.SIZE) else LocalUi(),
+    )
     private val offerRetries = mutableMapOf<Pair<String, String>, FilesMessage.FolderAcceptFailed>()
     private var pendingOpen: Job? = null
     /** The file [pendingOpen] opens. */
