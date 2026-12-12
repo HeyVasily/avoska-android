@@ -90,10 +90,13 @@ class SelectionStore(
     }
 
     /** Clears a finished removal. If the write fails, the next start repeats the removal. */
-    fun endRemoval(folderId: String, path: String) = synchronized(lock) {
+    fun endRemoval(folderId: String, path: String) = endRemovals(folderId, listOf(path))
+
+    /** Clears finished removals in one write. If the write fails, the next start repeats them. */
+    fun endRemovals(folderId: String, paths: Collection<String>) = synchronized(lock) {
         val roots = current.removing[folderId].orEmpty()
-        if (path in roots) {
-            val rest = roots - path
+        val rest = roots - paths.toSet()
+        if (rest.size < roots.size) {
             update(current.copy(removing = if (rest.isEmpty()) current.removing - folderId else current.removing + (folderId to rest)))
         }
     }

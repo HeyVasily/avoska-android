@@ -309,14 +309,12 @@ internal class RestSyncEngine(
         }
         transfers.selectionChanged()
         scope.launch(Dispatchers.IO) {
-            for (root in paths) {
-                val complete = catalogueLock.withLock {
-                    if (folderId in selection.folderRemovals()) return@launch
-                    removals.finish(folderId, root).also { localRemovalRevision.update { it + 1 } }
-                }
-                // A root that failed earlier keeps the warning until its own removal succeeds.
-                removalDone(folderId, root, complete)
+            val done = catalogueLock.withLock {
+                if (folderId in selection.folderRemovals()) return@launch
+                removals.finishAll(folderId, paths).also { localRemovalRevision.update { it + 1 } }
             }
+            // A root that failed earlier keeps the warning until its own removal succeeds.
+            for (root in paths) removalDone(folderId, root, root in done)
             val requests = refreshRequests
             if (requests != null) {
                 requests.trySend(setOf(folderId))

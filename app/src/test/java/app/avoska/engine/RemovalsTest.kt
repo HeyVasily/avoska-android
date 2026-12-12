@@ -8,6 +8,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 
 class RemovalsTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -16,10 +17,28 @@ class RemovalsTest {
     private val staging = FakeStaging()
 
     /** A fresh set of objects over the same files, as after a process restart. */
-    private inner class Engine {
-        val selection = SelectionStore(File(tmp.root, "selection.json"))
-        val catalogue = Catalogue(File(tmp.root, "catalogue.json"), library)
+    private inner class Engine(failSelectionWrites: Boolean = false) {
+        var catalogueWrites = 0
+        var selectionWrites = 0
+        val selection = SelectionStore(File(tmp.root, "selection.json")) { file, json ->
+            selectionWrites++
+            if (failSelectionWrites) throw IOException("the process died before this write")
+            writeAtomicJson(file, json)
+        }
+        val catalogue = Catalogue(File(tmp.root, "catalogue.json"), library) { file, json ->
+            catalogueWrites++
+            writeAtomicJson(file, json)
+        }
         val removals = Removals(selection, catalogue, staging)
+
+        /** Many copies with one catalogue write. */
+        fun publishAll(names: List<String>): List<File> = names.map { name ->
+            checkNotNull(catalogue.localPath(FileRef(FOLDER, name))).also { file ->
+                file.parentFile?.mkdirs()
+                file.writeText("copy")
+                catalogue.put(FOLDER, FileIdentity(name, 4, "2026-01-01T00:00:00Z", "v1", "hash-$name"))
+            }
+        }.also { catalogue.flush() }
 
         fun publish(name: String): File = checkNotNull(catalogue.localPath(FileRef(FOLDER, name))).also { file ->
             file.parentFile?.mkdirs()
@@ -106,6 +125,63 @@ class RemovalsTest {
         assertEquals(emptyMap<String, Set<String>>(), restarted.selection.removals())
         assertTrue(restarted.removals.isKept(FOLDER, "Series/three.mkv"))
         assertTrue(restarted.removals.isKept(FOLDER, "Series/Season 2/one.mkv"))
+    }
+
+    @Test
+    fun aGroupCleanupThatDiesMidwayFinishesTheRestAtTheNextStart() {
+        val before = Engine()
+        before.selection.set(FOLDER, "Album", true)
+        val names = (1..6).map { "Album/photo $it.jpg" }
+        val photos = before.publishAll(names)
+        val kept = before.publishAll(listOf("Album/photo 7.jpg")).single()
+        assertTrue(before.selection.beginRemovals(FOLDER, names))
+        // The cleanup deleted three files, each before its row, then the process died.
+        photos.take(3).forEach { assertTrue(it.delete()) }
+
+        val after = Engine()
+        assertEquals(names.toSet(), after.selection.removals()[FOLDER])
+        assertTrue(after.removals.recover())
+        assertTrue(photos.none { it.exists() })
+        assertTrue(kept.exists())
+        assertEquals(setOf("Album/photo 7.jpg"), Engine().held())
+        assertEquals(emptyMap<String, Set<String>>(), Engine().selection.removals())
+    }
+
+    @Test
+    fun aGroupCleanupThatDiesBeforeClearingItsJournalRepeatsHarmlessly() {
+        val before = Engine()
+        before.selection.set(FOLDER, "Album", true)
+        val names = (1..3).map { "Album/photo $it.jpg" }
+        val photos = before.publishAll(names)
+        assertTrue(before.selection.beginRemovals(FOLDER, names))
+        // Everything is deleted and the catalogue saved, but the journal write never lands.
+        val dying = Engine(failSelectionWrites = true)
+        assertEquals(names.toSet(), dying.removals.finishAll(FOLDER, names))
+        assertTrue(photos.none { it.exists() })
+
+        val after = Engine()
+        assertEquals(names.toSet(), after.selection.removals()[FOLDER])
+        assertTrue(after.removals.recover())
+        assertEquals(emptySet<String>(), Engine().held())
+        assertEquals(emptyMap<String, Set<String>>(), Engine().selection.removals())
+    }
+
+    @Test
+    fun aLargeGroupCleanupSavesEachFileOnce() {
+        val engine = Engine()
+        engine.selection.set(FOLDER, "Album", true)
+        val names = (1..12_000).map { "Album/photo $it.jpg" }
+        val photos = engine.publishAll(names)
+        assertTrue(engine.selection.beginRemovals(FOLDER, names))
+        engine.catalogueWrites = 0
+        engine.selectionWrites = 0
+
+        assertEquals(names.toSet(), engine.removals.finishAll(FOLDER, names))
+        assertEquals(1, engine.catalogueWrites)
+        assertEquals(1, engine.selectionWrites)
+        assertTrue(photos.none { it.exists() })
+        assertEquals(emptySet<String>(), Engine().held())
+        assertEquals(emptyMap<String, Set<String>>(), Engine().selection.removals())
     }
 
     @Test
