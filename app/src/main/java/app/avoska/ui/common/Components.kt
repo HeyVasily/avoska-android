@@ -1,6 +1,7 @@
 package app.avoska.ui.common
 
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -36,6 +37,7 @@ fun AppTopBar(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    onSubtitleClick: (() -> Unit)? = null,
     actions: @Composable () -> Unit = {},
 ) {
     TopAppBar(
@@ -44,7 +46,13 @@ fun AppTopBar(
             Column {
                 Text(title, style = MaterialTheme.typography.titleLarge)
                 if (subtitle != null) {
-                    Text(subtitle, fontSize = 13.sp, lineHeight = 18.sp, color = subtitleColor)
+                    Text(
+                        subtitle,
+                        modifier = if (onSubtitleClick != null) Modifier.clickable(onClick = onSubtitleClick) else Modifier,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = subtitleColor,
+                    )
                 }
             }
         },

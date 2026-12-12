@@ -97,6 +97,7 @@ fun FilesScreen(
     onFolderPassword: (folderId: String, deviceId: String, forOffer: Boolean) -> Unit = { _, _, _ -> },
     onAccepted: (FolderOffer) -> Unit = {},
     active: Boolean = true,
+    onOpenNetworkServers: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(state.accepted, active) {
@@ -151,7 +152,10 @@ fun FilesScreen(
     Scaffold(
         topBar = {
             Column {
-                FilesTopBar(state.title, state.connection, onBack, onOpenSettings)
+                FilesTopBar(
+                    state.title, state.connectionDetails, onBack, onOpenSettings,
+                    viewModel::retryEngineStart, onOpenNetworkServers,
+                )
                 FolderBanners(
                     state.connection, state.offers, state.passwordProblem, viewModel::turnOffOfflineMode,
                     viewModel::acceptOffer, viewModel::ignoreOffer, onFolderPassword,

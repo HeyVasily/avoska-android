@@ -252,6 +252,7 @@ internal fun AppNavigation(
                         onOpenFolder = { push(Screen.Files(it, fromStorage = key == Screen.StorageFolders)) },
                         onBack = if (key == Screen.StorageFolders) { { pop() } } else null,
                         onOpenSettings = ::openSettings,
+                        onOpenNetworkServers = { push(Screen.NetworkServers) },
                         onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
                         onFolderPassword = { folder, device, offer -> push(Screen.FolderPassword(folder, device, offer)) },
                         active = active,
@@ -269,6 +270,7 @@ internal fun AppNavigation(
                             if (engine.status.value.folders.any { it.id == key.folderId }) push(key.copy(dir = dir))
                         },
                         onOpenSettings = ::openSettings,
+                        onOpenNetworkServers = { push(Screen.NetworkServers) },
                         notificationDenials = notificationDenials,
                         onFolderPassword = { folderId, deviceId, forOffer -> push(Screen.FolderPassword(folderId, deviceId, forOffer)) },
                     )
