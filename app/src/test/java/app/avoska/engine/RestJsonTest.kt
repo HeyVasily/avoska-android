@@ -150,7 +150,7 @@ class RestJsonTest {
                 count = 4,
                 changedFolders = setOf("e2e-media", "other"),
                 configChanged = false,
-                encryption = listOf(SyncthingEvent("DeviceConnected", device = peer, id = 7)),
+                encryption = listOf(SyncthingEvent("DeviceConnected", device = peer)),
                 remoteIndexes = mapOf("e2e-media" to 10L),
             ),
             batch,
@@ -176,9 +176,9 @@ class RestJsonTest {
         assertEquals(1, batch.count) // DeviceDisconnected only
         assertEquals(
             listOf(
-                SyncthingEvent("ClusterConfigReceived", device = peer, id = 21),
-                SyncthingEvent("Failure", text = "different encryption passwords used", id = 22),
-                SyncthingEvent("DeviceDisconnected", device = peer, id = 23),
+                SyncthingEvent("ClusterConfigReceived", device = peer),
+                SyncthingEvent("Failure", text = "different encryption passwords used"),
+                SyncthingEvent("DeviceDisconnected", device = peer),
             ),
             batch.encryption,
         )

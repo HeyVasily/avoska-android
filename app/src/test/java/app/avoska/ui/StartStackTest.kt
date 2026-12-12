@@ -2,6 +2,7 @@ package app.avoska.ui
 
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.Device
+import app.avoska.engine.ListSource
 import app.avoska.engine.SharedFolder
 import kotlinx.coroutines.CoroutineScope
 import kotlin.coroutines.EmptyCoroutineContext
@@ -16,7 +17,7 @@ class StartStackTest {
     private val waiting = Screen.ConnectFolder("peer")
     private val noFolders = DemoSyncEngine(CoroutineScope(EmptyCoroutineContext), autoAdvance = false)
         .status.value.copy(folders = emptyList(), devices = emptyList())
-    private val single = noFolders.copy(folders = listOf(one))
+    private val single = noFolders.copy(folders = listOf(one), listSource = ListSource.LIVE)
     private val several = noFolders.copy(folders = listOf(one, two))
 
     @Test
@@ -71,6 +72,15 @@ class StartStackTest {
         assertEquals(listOf(Screen.Folders), reconcileStack(waitStack, several))
         assertEquals(waitStack + password, reconcileStack(waitStack + password, single))
         assertEquals(waitStack + password, reconcileStack(waitStack + password, several))
+    }
+
+    @Test
+    fun restoredPasswordOfferKeepsItsOriginAndRecoveryPageUntilItCanReadConfig() {
+        val password = Screen.FolderPassword(two.id, "peer", forOffer = true)
+        val fromSettings = listOf(files, Screen.Settings, waiting, password)
+        assertEquals(fromSettings, reconcileStack(fromSettings, noFolders.copy(listSource = ListSource.STARTING)))
+        val repairing = listOf(firstRun, waiting, password, Screen.NetworkServers)
+        assertEquals(repairing, reconcileStack(repairing, single))
     }
 
     @Test

@@ -24,7 +24,7 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Discovery and relays, expanded addresses | `network-servers-addresses-light.png` | `network-servers-addresses-dark.png` | none |
 | Discovery and relays, your servers with a problem | `network-servers-custom-light.png` | `network-servers-custom-dark.png` | none |
 | Folder password, accepting an offer | `folder-password-light.png` | `folder-password-dark.png` | none |
-| Folder password, wrong password | `folder-password-wrong-light.png` | `folder-password-wrong-dark.png` | none |
+| Files, device password warning | `folder-password-wrong-light.png` | `folder-password-wrong-dark.png` | none |
 | My device ID | `device-id-light.png` | `device-id-dark.png` | `settings.html` |
 | Add a device, nearby IDs | `add-device-light.png` | `add-device-dark.png` | `first-launch.html` |
 | Confirm on your computer | `pairing-waiting-light.png` | `pairing-waiting-dark.png` | `first-launch.html` |

@@ -69,6 +69,7 @@ All decided on 2026-11-02.
   folder is configured. Syncthing's Auto Accept flag stays off.
 
 - **Device changes follow Syncthing (2026-12-10).** Add checks the running configuration and writes once. It uses PUT for a new computer and an empty PATCH for a computer with matching trust. Remove sends one DELETE in an active session. Only HTTP 200 confirms a save. Other responses show an error, and the device list follows the running configuration. On restart the app shows the devices Syncthing loaded. Device changes have no app journal.
+- **Saving a folder password.** The form follows Syncthing's GUI and reports the local configuration save. A configured offer opens through the usual navigation. A later peer problem appears in the device row and on Files.
 
 - **Pairing QR scanner (2026-12-10):** CameraX provides the preview, lifecycle binding and
   autofocus. ImageAnalysis keeps the latest frame and passes its luminance to ZXing Core

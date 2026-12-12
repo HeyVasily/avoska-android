@@ -26,6 +26,7 @@ import app.avoska.R
 import app.avoska.engine.Connection
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.FolderOffer
+import app.avoska.engine.ListSource
 import app.avoska.engine.SyncEngine
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -124,17 +125,17 @@ internal fun reconcileStack(stack: List<Screen>, status: EngineStatus): List<Scr
     val ids = status.folders.map { it.id }.toSet()
     val firstRun = stack.firstOrNull() == Screen.AddDevice
     if (ids.isEmpty()) {
-        if (firstRun) return stack
+        if (firstRun || stack.any { it is Screen.FolderPassword && (it.forOffer || status.listSource != ListSource.LIVE) }) return stack
         val device = status.devices.firstOrNull()?.id
-        return if (device == null) listOf(Screen.AddDevice) else listOf(Screen.AddDevice, Screen.ConnectFolder(device))
+        val home = if (device == null) listOf(Screen.AddDevice) else listOf(Screen.AddDevice, Screen.ConnectFolder(device))
+        return home
     }
-    val password = stack.lastOrNull() as? Screen.FolderPassword
-    if (firstRun && password?.forOffer == true) return stack
+    if (firstRun && stack.any { it is Screen.FolderPassword && it.forOffer }) return stack
     val completedPairing = firstRun && stack.any { it is Screen.ConnectFolder }
     val remaining = (if (completedPairing) emptyList() else stack).filter { screen ->
         when (screen) {
             is Screen.Files -> screen.folderId in ids
-            is Screen.FolderPassword -> screen.forOffer || screen.folderId.isEmpty() || screen.folderId in ids
+            is Screen.FolderPassword -> screen.forOffer || screen.folderId.isEmpty() || screen.folderId in ids || status.listSource != ListSource.LIVE
             else -> true
         }
     }
@@ -205,7 +206,7 @@ internal fun AppNavigation(
     fun pop() {
         if (backStack.size > 1) {
             val removed = backStack.removeAt(backStack.lastIndex)
-            if (removed is Screen.FolderPassword && backStack.firstOrNull() == Screen.AddDevice) {
+            if (removed is Screen.FolderPassword) {
                 replaceStack(reconcile(backStack))
             }
         } else onExit()
@@ -312,6 +313,9 @@ internal fun AppNavigation(
                         onBack = { pop() },
                         onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
                         active = active,
+                        onTurnOffOffline = turnOffOffline,
+                        onRetryStart = engine::retryEngineStart,
+                        onOpenDiscovery = if (preferences.networkUnreadable) ({ push(Screen.NetworkServers) }) else null,
                     )
                     Screen.SyncNetwork -> SyncNetworkScreen(viewModel { SyncNetworkViewModel(settings) }, onBack = { pop() })
                     Screen.NetworkServers -> NetworkServersScreen(

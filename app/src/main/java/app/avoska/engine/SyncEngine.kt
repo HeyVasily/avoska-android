@@ -4,9 +4,6 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.filterNotNull
 import kotlin.time.TimeMark
 
 /**
@@ -103,16 +100,20 @@ interface SyncEngine {
     /** Submits the write in engine scope and returns its persistence result. */
     fun setFolderPassword(folderId: String, deviceId: String, password: String): Deferred<Boolean>
 
-    /** Waits for the saved share's peer to report a password result. */
-    suspend fun awaitFolderPassword(folderId: String, deviceId: String): PasswordCheck = status
-        .map { state ->
-            if (state.folders.none { it.id == folderId && deviceId in it.passwordDeviceIds }) null
-            else state.devices.firstOrNull { it.id == deviceId }?.password
-        }
-        .filterNotNull()
-        .first { it != PasswordCheck.CHECKING }
+    /** Returns the in-flight write when the engine still owns it in this process. */
+    fun activeFolderPasswordWrite(folderId: String, deviceId: String): Deferred<Boolean>? = null
+
+    /** Reads the local setup after any interrupted offer recovery, without submitting a password. */
+    suspend fun restoreFolderPassword(folderId: String, deviceId: String, forOffer: Boolean): FolderPasswordRestore
 
     fun ignoreFolder(offer: FolderOffer)
+}
+
+sealed interface FolderPasswordRestore {
+    data class Edit(val label: String, val hasPassword: Boolean) : FolderPasswordRestore
+    data class Offer(val offer: FolderOffer, val configured: Boolean) : FolderPasswordRestore
+    data object Unavailable : FolderPasswordRestore
+    data object ReadFailed : FolderPasswordRestore
 }
 
 sealed interface AutomaticFolderAcceptResult {
@@ -173,7 +174,7 @@ data class Device(
     val connected: Boolean,
     /** Folders shared with it take a folder password. */
     val untrusted: Boolean = false,
-    /** The folder password check, for a device that uses one or has a problem with it. */
+    /** A reported password problem on a share with this device. */
     val password: PasswordCheck? = null,
     val introducer: Boolean = false,
     val introducedBy: String? = null,

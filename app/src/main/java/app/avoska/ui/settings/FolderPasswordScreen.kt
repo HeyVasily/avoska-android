@@ -23,7 +23,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
@@ -33,9 +32,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.avoska.R
+import app.avoska.engine.Connection
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.PasswordCheck
 import app.avoska.ui.common.AppTopBar
+import app.avoska.ui.files.OfflineBanner
+import app.avoska.ui.pairing.PairingStartupFailure
 import app.avoska.ui.theme.LocalStatusColors
 
 /** Flow 1 and flow 9: the folder password for an untrusted device. */
@@ -45,10 +47,19 @@ fun FolderPasswordScreen(
     onBack: () -> Unit,
     onAccepted: (FolderOffer) -> Unit,
     active: Boolean = true,
+    onTurnOffOffline: () -> Unit = {},
+    onRetryStart: () -> Unit = {},
+    onOpenDiscovery: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    LaunchedEffect(state.acceptance.accepted, active) {
-        if (active && state.acceptance.accepted != null) viewModel.consumeAccepted()?.let(onAccepted)
+    LaunchedEffect(state.accepted, active) {
+        if (active && state.accepted != null) viewModel.consumeAccepted()?.let(onAccepted)
+    }
+    // A settings change or a restart can make a previously blocked restore readable.
+    LaunchedEffect(state.connection) {
+        if (state.connection != Connection.Disabled && state.connection !is Connection.Failed) {
+            viewModel.retryRestore()
+        }
     }
     Scaffold(
         topBar = { AppTopBar(stringResource(R.string.folder_password), onBack = onBack) },
@@ -61,9 +72,11 @@ fun FolderPasswordScreen(
                 .padding(padding)
                 .padding(horizontal = 16.dp),
         ) {
+            val restoring = state.operation in setOf(PasswordFormOperation.RESTORING, PasswordFormOperation.READ_FAILED)
+            if (restoring && state.connection == Connection.Disabled) OfflineBanner(onTurnOffOffline)
+            if (restoring && state.connection is Connection.Failed) PairingStartupFailure(onRetryStart, onOpenDiscovery)
             val folder = state.folder
             if (state.choices.size > 1) {
-                // The device's result is not tied to one folder: the user picks the folder.
                 Text(
                     stringResource(R.string.folder_password_pick, state.deviceName),
                     fontSize = 16.sp,
@@ -78,7 +91,7 @@ fun FolderPasswordScreen(
                                 .fillMaxWidth()
                                 .heightIn(min = 56.dp)
                                 .selectable(
-                                    selected = choice == folder, enabled = !state.checking, role = Role.RadioButton,
+                                    selected = choice == folder, enabled = state.canEdit, role = Role.RadioButton,
                                 ) { viewModel.selectFolder(choice.id) },
                         ) {
                             RadioButton(selected = choice == folder, onClick = null, modifier = Modifier.padding(end = 12.dp))
@@ -114,55 +127,56 @@ fun FolderPasswordScreen(
                 onValueChange = viewModel::onPassword,
                 label = { Text(stringResource(R.string.folder_password)) },
                 singleLine = true,
-                isError = state.check == PasswordCheck.WRONG,
-                enabled = !state.checking,
+                enabled = state.canEdit,
                 visualTransformation = if (state.reveal) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                 trailingIcon = {
-                    TextButton(onClick = viewModel::toggleReveal, enabled = !state.checking) {
+                    TextButton(onClick = viewModel::toggleReveal, enabled = state.canEdit) {
                         Text(stringResource(if (state.reveal) R.string.password_hide else R.string.password_show))
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
-            state.check?.let { check ->
-                val (text, color) = checkText(check)
-                Text(text, fontSize = 13.sp, lineHeight = 18.sp, color = color, modifier = Modifier.padding(top = 8.dp))
+            if (folder?.hasPassword == true && state.choices.size <= 1 && !state.forOffer) {
+                Text(stringResource(R.string.folder_password_set), modifier = Modifier.padding(top = 8.dp))
             }
-            val failedOffer = state.acceptance.failed
-            val failure = when {
-                state.saveFailed -> stringResource(R.string.folder_password_save_failed)
-                state.offerUnavailable -> stringResource(R.string.folder_offer_unavailable)
-                failedOffer != null -> stringResource(R.string.folder_accept_failed, failedOffer.label)
-                else -> null
+            when (state.operation) {
+                PasswordFormOperation.SAVED -> if (!state.forOffer) {
+                    Text(
+                        stringResource(R.string.folder_password_saved), color = LocalStatusColors.current.ok,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+                PasswordFormOperation.RETRY -> Text(
+                    if (state.forOffer && folder != null) stringResource(R.string.folder_accept_failed, folder.label)
+                    else stringResource(R.string.folder_password_save_failed),
+                    color = MaterialTheme.colorScheme.error,
+                )
+                PasswordFormOperation.UNAVAILABLE -> Text(
+                    stringResource(if (state.forOffer) R.string.folder_offer_unavailable else R.string.folder_password_share_unavailable),
+                    color = MaterialTheme.colorScheme.error,
+                )
+                PasswordFormOperation.RESTORING -> Text(stringResource(R.string.status_connecting))
+                PasswordFormOperation.READ_FAILED -> if (state.connection != Connection.Disabled && state.connection !is Connection.Failed) {
+                    Text(stringResource(R.string.folder_password_read_failed), color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = viewModel::retryRestore) { Text(stringResource(R.string.retry)) }
+                }
+                else -> Unit
             }
-            failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button(
                 onClick = { viewModel.save() },
                 enabled = state.canSave,
                 modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp).heightIn(min = 48.dp),
             ) {
                 val label = when {
-                    state.acceptance.failed != null -> R.string.retry
+                    state.operation == PasswordFormOperation.SAVING -> R.string.folder_password_saving
+                    state.operation == PasswordFormOperation.RETRY -> R.string.retry
                     state.forOffer -> R.string.accept
                     else -> R.string.save
                 }
                 Text(stringResource(label), fontSize = 16.sp)
             }
         }
-    }
-}
-
-@Composable
-private fun checkText(check: PasswordCheck): Pair<String, Color> {
-    val error = MaterialTheme.colorScheme.error
-    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
-    return when (check) {
-        PasswordCheck.CHECKING -> stringResource(R.string.password_checking) to quiet
-        PasswordCheck.ACCEPTED -> stringResource(R.string.password_accepted) to LocalStatusColors.current.ok
-        PasswordCheck.WRONG -> stringResource(R.string.password_wrong) to error
-        PasswordCheck.REQUIRED -> stringResource(R.string.password_required) to error
-        PasswordCheck.NOT_ENCRYPTED -> stringResource(R.string.password_not_encrypted) to error
     }
 }
 
