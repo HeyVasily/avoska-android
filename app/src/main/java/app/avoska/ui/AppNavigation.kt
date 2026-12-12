@@ -126,6 +126,8 @@ internal fun reconcileStack(stack: List<Screen>, status: EngineStatus): List<Scr
         val device = status.devices.firstOrNull()?.id
         return if (device == null) listOf(Screen.AddDevice) else listOf(Screen.AddDevice, Screen.ConnectFolder(device))
     }
+    val password = stack.lastOrNull() as? Screen.FolderPassword
+    if (firstRun && password?.forOffer == true) return stack
     val completedPairing = firstRun && stack.any { it is Screen.ConnectFolder }
     val remaining = (if (completedPairing) emptyList() else stack).filter { screen ->
         when (screen) {
@@ -192,14 +194,19 @@ internal fun AppNavigation(
     val origin = backStack.lastOrNull()
     var pendingOffer by rememberSaveable(origin) { mutableStateOf<List<String>?>(null) }
     fun push(screen: Screen) = backStack.add(screen)
-    fun pop() {
-        if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) else onExit()
-    }
     fun replaceStack(next: List<Screen>) {
         if (backStack != next) {
             backStack.clear()
             backStack.addAll(next)
         }
+    }
+    fun pop() {
+        if (backStack.size > 1) {
+            val removed = backStack.removeAt(backStack.lastIndex)
+            if (removed is Screen.FolderPassword && backStack.firstOrNull() == Screen.AddDevice) {
+                replaceStack(reconcile(backStack))
+            }
+        } else onExit()
     }
     fun openSettings() {
         val settingsIndex = backStack.indexOfLast { it == Screen.Settings }

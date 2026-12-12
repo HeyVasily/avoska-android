@@ -157,7 +157,7 @@ fun FilesScreen(
                     viewModel::retryEngineStart, onOpenNetworkServers,
                 )
                 FolderBanners(
-                    state.connection, state.offers, state.passwordProblem, viewModel::turnOffOfflineMode,
+                    viewModel.folderId, state.connection, state.offers, state.passwordProblem, viewModel::turnOffOfflineMode,
                     viewModel::acceptOffer, viewModel::ignoreOffer, onFolderPassword,
                 )
                 state.introducerOffer?.let { offer ->

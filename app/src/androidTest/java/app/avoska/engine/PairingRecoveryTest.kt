@@ -1037,8 +1037,8 @@ class PairingRecoveryTest {
         return parseConfig(api.get("rest", "config"))
     }
 
-    private fun savePasswordForTrustedPeer(engine: RestSyncEngine, deviceId: String) {
-        engine.setFolderPassword(FOLDER, deviceId, "existing peer password")
+    private suspend fun savePasswordForTrustedPeer(engine: RestSyncEngine, deviceId: String) {
+        assertTrue(engine.setFolderPassword(FOLDER, deviceId, "existing peer password"))
         waitUntil("the existing peer's password is stored", 60_000) {
             deviceId in runningConfig().folders.single { it.id == FOLDER }.passwordDevices
         }

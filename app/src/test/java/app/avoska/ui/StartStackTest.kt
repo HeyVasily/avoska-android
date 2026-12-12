@@ -64,13 +64,13 @@ class StartStackTest {
     }
 
     @Test
-    fun configuredFoldersReplaceFirstRunWaitAndItsOfferPassword() {
+    fun configuredFoldersReplaceTheWaitButKeepTheOfferPasswordUntilItsResult() {
         val waitStack = listOf(firstRun, waiting)
         val password = Screen.FolderPassword(one.id, "peer", forOffer = true)
-        for (stack in listOf(waitStack, waitStack + password)) {
-            assertEquals(listOf(files), reconcileStack(stack, single))
-            assertEquals(listOf(Screen.Folders), reconcileStack(stack, several))
-        }
+        assertEquals(listOf(files), reconcileStack(waitStack, single))
+        assertEquals(listOf(Screen.Folders), reconcileStack(waitStack, several))
+        assertEquals(waitStack + password, reconcileStack(waitStack + password, single))
+        assertEquals(waitStack + password, reconcileStack(waitStack + password, several))
     }
 
     @Test

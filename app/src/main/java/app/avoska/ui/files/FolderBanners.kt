@@ -107,6 +107,7 @@ internal fun FilesTopBar(
 
 @Composable
 internal fun FolderBanners(
+    folderId: String,
     connection: Connection,
     offers: List<OfferItem>,
     problem: PasswordProblem?,
@@ -126,8 +127,7 @@ internal fun FolderBanners(
                 stringResource(checkNotNull(passwordProblem(problem.check))),
             ),
             actions = {
-                // The problem is the device's, not necessarily this folder's: the screen lets the user pick.
-                TextButton(onClick = { onFolderPassword("", problem.deviceId, false) }) {
+                TextButton(onClick = { onFolderPassword(folderId, problem.deviceId, false) }) {
                     Text(stringResource(R.string.password_banner_action), fontSize = 15.sp)
                 }
             },
