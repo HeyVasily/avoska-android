@@ -227,6 +227,8 @@ data class SyncStatus(
     val waitingForDevice: Boolean = false,
     /** Identifies the transfer: unique per transfer, the same while it is paused and resumed. */
     val id: Long,
+    /** Seconds left at the recent download rate, null while the rate is not known. */
+    val secondsLeft: Long? = null,
 )
 
 /** Flow 7: why the last sync ended without finishing. */

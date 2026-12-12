@@ -75,6 +75,8 @@ sealed interface SyncBar {
         val starting: Boolean = false,
         val waitingForDevice: Boolean = false,
         val networkBlock: SyncNetworkBlock? = null,
+        /** Seconds left at the recent download rate, null while the rate is not known. */
+        val secondsLeft: Long? = null,
     ) : SyncBar
 }
 
@@ -556,6 +558,7 @@ internal fun syncBar(status: EngineStatus, prefs: Preferences): SyncBar {
             starting = run.starting,
             waitingForDevice = run.waitingForDevice,
             networkBlock = status.networkBlock,
+            secondsLeft = run.secondsLeft.takeUnless { run.paused || run.starting || run.waitingForDevice },
         )
     }
     val block = when {

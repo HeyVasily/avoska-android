@@ -293,6 +293,13 @@
     <!-- Title in the sync bar and in the notification while a sync or a single download is paused. It continues only when the user presses Resume. One line: keep under 30 characters. -->
     <string name="sync_paused">Sync paused</string>
 
+    <!-- Time left of a running sync or download, in the sync bar and the notification, from the recent download rate. %1$d is a number of minutes. -->
+    <string name="time_left_minutes">about %1$d min left</string>
+    <!-- Time left of a long sync or download. %1$d is a number of hours. -->
+    <string name="time_left_hours">about %1$d h left</string>
+    <!-- Time left of a long sync or download. %1$d is a number of hours, %2$d a number of minutes. -->
+    <string name="time_left_hours_minutes">about %1$d h %2$d min left</string>
+
     <!-- Second line of the sync bar while a sync runs. %1$s is the downloaded amount (string progress_sizes, "2.3 of 6.8 GB"), %2$d the number of the current file, %3$d the number of files. -->
     <string name="sync_file_progress">%1$s · file %2$d of %3$d</string>
 

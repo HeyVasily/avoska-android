@@ -51,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -82,6 +83,7 @@ import app.avoska.ui.common.formatProgress
 import app.avoska.ui.common.formatSelection
 import app.avoska.ui.common.formatSize
 import app.avoska.ui.common.percent
+import app.avoska.ui.common.timeLeftText
 import app.avoska.ui.theme.LocalStatusColors
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
@@ -497,6 +499,14 @@ private fun RunningBar(
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 16.sp)
             Text(detail, fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            bar.secondsLeft?.let { seconds ->
+                Text(
+                    timeLeftText(LocalResources.current, seconds),
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         if (!bar.starting && (networkBlocked || !autoNetworkPause)) {
             AccentOutlinedButton(

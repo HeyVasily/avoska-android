@@ -148,6 +148,7 @@ internal class Transfers(
         var lastFlush: Long? = null
         var dirty = false
         var disconnectedAt: Long? = null
+        val remaining = RemainingTime()
     }
 
     private class Batch(val id: String, val folder: String, val files: List<TransferFile>) {
@@ -785,17 +786,23 @@ internal class Transfers(
         val rows = progress.asSequence().filterNot { it.completed }
             .associateBy { FileRef(active.first().ref.folderId, it.name) }.filterKeys(current::contains)
         val count = run.filesDone + plan.size
+        val done = run.bytesDone + rows.values.sumOf { it.bytesDone }
+        val total = run.bytesDone + plan.sumOf { it.size }
+        val waitingForDevice = run.disconnectedAt != null
+        if (waitingForDevice) run.remaining.reset()
+        val secondsLeft = if (waitingForDevice) null else run.remaining.sample(done, total, nowMillis())
         synchronized(lock) {
             mutable.value = mutable.value.copy(
                 status = SyncStatus(
                     run.request.kind,
-                    run.bytesDone + rows.values.sumOf { it.bytesDone },
-                    run.bytesDone + plan.sumOf { it.size },
+                    done,
+                    total,
                     minOf(run.filesDone + 1, count),
                     count,
                     paused = false,
-                    waitingForDevice = run.disconnectedAt != null,
+                    waitingForDevice = waitingForDevice,
                     id = run.id,
+                    secondsLeft = secondsLeft,
                 ),
                 progress = rows,
                 queued = waiting,
