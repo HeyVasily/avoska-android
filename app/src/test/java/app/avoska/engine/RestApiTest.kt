@@ -9,10 +9,29 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.io.IOException
 import java.util.concurrent.TimeUnit.NANOSECONDS
 import java.util.concurrent.TimeUnit.SECONDS
 
 class RestApiTest {
+    @Test
+    fun requestsFollowTheCurrentSessionAddress(): Unit = runBlocking {
+        var address = "127.0.0.1:12345"
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            assertEquals("fixture", request.header("X-API-Key"))
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(request.url.port.toString().toResponseBody()).build()
+        }.build()
+        val api = RestApi(SyncthingSession({ address }, "fixture", "fixture"), client)
+
+        assertEquals("12345", api.get("rest", "system", "status").toString())
+        address = "127.0.0.1:23456"
+        assertEquals("23456", api.events(0).toString())
+        address = ""
+        assertThrows(IOException::class.java) { api.get("rest", "system", "status") }
+    }
+
     @Test
     fun configWritesRequireHttp200() {
         val client = OkHttpClient.Builder().addInterceptor { chain ->

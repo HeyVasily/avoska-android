@@ -708,7 +708,7 @@ internal class RestSyncEngine(
             return
         }
         Log.i(TAG, "Syncthing started: device ${session.deviceId}, REST ${session.apiAddress}, ${millisSince(t0)} ms")
-        trace.started(session.deviceId)
+        trace.started(session.deviceId, session::apiAddress)
         val rest = restApi(session)
         val requests = Channel<Set<String>?>(Channel.UNLIMITED)
         live.update { it.copy(running = true, settled = false, failure = null, deviceId = session.deviceId) }
@@ -762,9 +762,10 @@ internal class RestSyncEngine(
                 } catch (e: Exception) {
                     Log.w(TAG, "reconcile before stop", e)
                 }
+                val apiAddress = session.apiAddress
                 process.stop()
                 Log.i(TAG, "Syncthing stopped in ${millisSince(t1)} ms")
-                trace.stopped()
+                trace.stopped(apiAddress)
                 live.update { it.copy(running = false, listed = null, connected = emptySet(), offers = emptyList(), folderConnections = emptyMap()) }
             }
         }

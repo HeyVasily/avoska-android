@@ -82,7 +82,9 @@ class RestApi(private val session: SyncthingSession, private val client: OkHttpC
     }
 
     private fun url(segments: Array<out String>, query: Map<String, String> = emptyMap()): HttpUrl {
-        val (host, port) = session.apiAddress.split(':').let { it[0] to it[1].toInt() }
+        val address = session.apiAddress
+        if (address.isEmpty()) throw IOException("Syncthing REST API is not running")
+        val (host, port) = address.split(':').let { it[0] to it[1].toInt() }
         return HttpUrl.Builder().scheme("http").host(host).port(port).apply {
             segments.forEach(::addPathSegment)
             query.forEach { (k, v) -> addQueryParameter(k, v) }

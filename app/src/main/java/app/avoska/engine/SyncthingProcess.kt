@@ -14,7 +14,11 @@ import kotlinx.serialization.json.longOrNull
 import java.io.File
 
 /** A running Syncthing: where its REST API listens and who it is. */
-data class SyncthingSession(val apiAddress: String, val apiKey: String, val deviceId: String)
+class SyncthingSession(private val readApiAddress: () -> String, val apiKey: String, val deviceId: String) {
+    constructor(apiAddress: String, apiKey: String, deviceId: String) : this({ apiAddress }, apiKey, deviceId)
+
+    val apiAddress: String get() = readApiAddress()
+}
 
 /** Starts and stops Syncthing. Blocking calls; one instance per process. */
 internal interface SyncthingProcess : Staging {
@@ -43,7 +47,8 @@ internal interface SyncthingProcess : Staging {
 internal object BridgeProcess : SyncthingProcess {
     override fun start(home: File, networkJson: String, deviceName: String): SyncthingSession {
         Bridge.start(home.absolutePath, networkJson, deviceName)
-        return SyncthingSession(Bridge.apiAddress(), Bridge.apiKey(), Bridge.deviceID())
+        val apiKey = Bridge.apiKey()
+        return SyncthingSession({ Bridge.apiAddressForKey(apiKey) }, apiKey, Bridge.deviceID())
     }
 
     override fun validateNetwork(networkJson: String): String? = try {

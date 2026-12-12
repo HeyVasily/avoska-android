@@ -3,8 +3,11 @@
 package bridge
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"os"
@@ -20,6 +23,130 @@ import (
 )
 
 const testNetwork = `{"listenAddresses":["tcp://127.0.0.1:0"],"discoveryServers":[]}`
+
+func TestAPIAddressFollowsGUIRestart(t *testing.T) {
+	previous := slog.Default()
+	bound := make(chan string, 2)
+	slog.SetDefault(slog.New(guiBindObserver{Handler: previous.Handler(), bound: bound}))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	if err := Start(t.TempDir(), testNetwork, ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = Stop() })
+	select {
+	case <-bound: // Start waits for the initial bind.
+	default:
+		t.Fatal("no initial GUI bind observed")
+	}
+	change, err := instance.cfg.Modify(func(c *config.Configuration) { c.GUI.Theme = "dark" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	change.Wait()
+	select {
+	case addr := <-bound:
+		if got := APIAddress(); got != addr {
+			t.Fatalf("published API address %q, listener rebound to %q", got, addr)
+		}
+		if APIAddressForKey(APIKey()) != addr || APIAddressForKey("") != "" {
+			t.Fatal("key-scoped API address does not match the running session")
+		}
+		var status struct {
+			GUIAddressUsed string `json:"guiAddressUsed"`
+		}
+		get(t, APIAddress(), APIKey(), "/rest/system/status", &status)
+		if status.GUIAddressUsed != addr {
+			t.Fatalf("REST reports %q, listener rebound to %q", status.GUIAddressUsed, addr)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("no GUI rebind observed")
+	}
+}
+
+type guiBindObserver struct {
+	slog.Handler
+	bound chan<- string
+}
+
+func (h guiBindObserver) Enabled(ctx context.Context, level slog.Level) bool {
+	return (level == slog.LevelInfo && ctx.Done() != nil) || h.Handler.Enabled(ctx, level)
+}
+
+func (h guiBindObserver) Handle(ctx context.Context, record slog.Record) error {
+	if record.Message == "GUI and API listening" {
+		record.Attrs(func(attr slog.Attr) bool {
+			if addr, ok := attr.Value.Any().(*net.TCPAddr); attr.Key == "address" && ok {
+				select {
+				case h.bound <- addr.String():
+				default:
+				}
+			}
+			return true
+		})
+	}
+	if h.Handler.Enabled(ctx, record.Level) {
+		return h.Handler.Handle(ctx, record)
+	}
+	return nil
+}
+
+func TestStartBindsAPIPortWithCompetingListener(t *testing.T) {
+	home := t.TempDir()
+	var competitor net.Listener
+	previous := slog.Default()
+	slog.SetDefault(slog.New(startupObserver{
+		Handler: previous.Handler(),
+		beforeAPIBind: func() {
+			cfg, _, err := config.Load(filepath.Join(home, "config.xml"), protocol.EmptyDeviceID, events.NoopLogger)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Syncthing has started but hasn't bound the GUI socket yet.
+			// If the bridge picked and released a port, take that exact port.
+			competitor, err = net.Listen("tcp", cfg.GUI().Address())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = competitor.Close() })
+		},
+	}))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	if err := Start(home, testNetwork, ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = Stop() })
+	if competitor == nil {
+		t.Fatal("the competing listener was not bound before the API")
+	}
+	addr := APIAddress()
+	var status struct {
+		GUIAddressUsed string `json:"guiAddressUsed"`
+	}
+	get(t, addr, APIKey(), "/rest/system/status", &status)
+	if addr != status.GUIAddressUsed || addr == competitor.Addr().String() {
+		t.Fatalf("published address %q, Syncthing listener %q, competing listener %q", addr, status.GUIAddressUsed, competitor.Addr())
+	}
+}
+
+type startupObserver struct {
+	slog.Handler
+	beforeAPIBind func()
+}
+
+func (h startupObserver) Enabled(ctx context.Context, level slog.Level) bool {
+	return level == slog.LevelInfo || h.Handler.Enabled(ctx, level)
+}
+
+func (h startupObserver) Handle(ctx context.Context, record slog.Record) error {
+	if record.Message == "Calculated our device ID" {
+		h.beforeAPIBind()
+	}
+	if h.Handler.Enabled(ctx, record.Level) {
+		return h.Handler.Handle(ctx, record)
+	}
+	return nil
+}
 
 func TestRunningDoesNotWaitForBridgeOperations(t *testing.T) {
 	if err := Start(t.TempDir(), testNetwork, ""); err != nil {

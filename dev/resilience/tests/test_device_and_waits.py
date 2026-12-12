@@ -17,6 +17,7 @@ import run  # noqa: E402
 import waits  # noqa: E402
 
 LIB = "resilience-0123456789ab"
+REST_PROBE = {"boot": "boot", "engine": {"apiAddress": "127.0.0.1:1234", "running": True, "starts": 1}}
 GOOD = "\n".join([
     "== list",
     f"regular file|5|library/{LIB}/a.mkv",
@@ -164,8 +165,10 @@ class WaitsTest(unittest.TestCase):
         self.assertEqual(1, self.wait_record()["unknown"])
 
     def test_phone_rest_logs_safe_transport_and_protocol_failures_as_unknown(self):
+        self.enterContext(mock.patch.object(device, "probe_snapshot",
+                                            return_value=REST_PROBE))
         key = "synthetic-test-api-key"
-        config = f'<gui enabled="true"><address>127.0.0.1:1234</address><apikey>{key}</apikey></gui>'.encode()
+        config = f'<gui enabled="true"><address>127.0.0.1:0</address><apikey>{key}</apikey></gui>'.encode()
         config_error = f"<apikey>{key}</apikey>".encode()
         header_error = f"X-API-Key: {key}".encode()
         trailer = b"\nAVOSKA-NC-DONE\n"
@@ -187,6 +190,7 @@ class WaitsTest(unittest.TestCase):
         self.assertIn("exit code 7", errors[1])
         self.assertIn("HTTP status", errors[2])
         transport = process.call_args_list[2]
+        self.assertIn("nc -w 10 127.0.0.1 1234", transport.args[0][-1])
         self.assertIn("&& printf", transport.args[0][-1])
         self.assertIn(header_error, transport.kwargs["input"])
         with open(self.w.log_path, encoding="utf-8") as f:
@@ -197,9 +201,22 @@ class WaitsTest(unittest.TestCase):
             self.assertNotIn("<apikey>", text)
             self.assertIn("exit code 7", text)
 
+    def test_phone_rest_discards_credentials_when_the_api_rebinds(self):
+        rebound = {**REST_PROBE, "engine": {**REST_PROBE["engine"], "apiAddress": "127.0.0.1:2345"}}
+        config = '<gui enabled="true"><apikey>synthetic-key</apikey></gui>'
+        with (mock.patch.object(device, "probe_snapshot", side_effect=[REST_PROBE, rebound]),
+              mock.patch.object(device, "shell", return_value=config),
+              mock.patch.object(waits, "run") as transport):
+            status, reason = device.phone_rest("GET", "/rest/system/status")
+        self.assertIsNone(status)
+        self.assertEqual("REST session changed during the config read", reason)
+        transport.assert_not_called()
+
     def test_phone_accepts_only_complete_framed_success_and_not_found(self):
+        self.enterContext(mock.patch.object(device, "probe_snapshot",
+                                            return_value=REST_PROBE))
         key = "synthetic-test-api-key"
-        config = f'<gui enabled="true"><address>127.0.0.1:1234</address><apikey>{key}</apikey></gui>'
+        config = f'<gui enabled="true"><address>127.0.0.1:0</address><apikey>{key}</apikey></gui>'
         trailer = b"\nAVOSKA-NC-DONE\n"
         malformed = [
             (b"Content-Length: 4", b"{}", "body length"),
@@ -223,7 +240,9 @@ class WaitsTest(unittest.TestCase):
             self.assertEqual((True, "é"), device.phone_rest("GET", "/rest/config/devices/TEST"))
 
     def test_phone_accepts_only_complete_objects_without_content_length(self):
-        config = '<gui enabled="true"><address>127.0.0.1:1234</address><apikey>synthetic-key</apikey></gui>'
+        self.enterContext(mock.patch.object(device, "probe_snapshot",
+                                            return_value=REST_PROBE))
+        config = '<gui enabled="true"><address>127.0.0.1:0</address><apikey>synthetic-key</apikey></gui>'
         trailer = b"\nAVOSKA-NC-DONE\n"
         head = b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n"
         body = b'{"value":"' + b"x" * (2833 - len(b'{"value":""}\n')) + b'"}\n'
