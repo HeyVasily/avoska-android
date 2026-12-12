@@ -154,10 +154,13 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
   `AppSettingsTest` and `FilesViewModelTest` cover both.
 - A running sync or download shows "about 12 min left" in the bar and the notification, from a
   rate smoothed over about 20 seconds, after 5 seconds of measuring; from an hour on it rounds
-  to 5 minutes. `RemainingTimeTest` drives the estimate with a virtual clock.
+  to 5 minutes. After 15 seconds without progress it disappears until new bytes are measured
+  afresh. `RemainingTimeTest` drives the estimate, a stall and the recovery with a virtual clock.
 - On device groups its files by parent folder, headed by the path inside the shared folder or
   the folder's name for its root files, in the chosen sort order. Each group's "Remove (14.2 GB)"
-  removes its files after one confirmation. `FilesModelTest` and `FilesViewModelTest` cover the
+  removes exactly the listed files after one confirmation: one journal write deselects them all,
+  a restart finishes the removal, and the confirmation closes for good once those files are gone.
+  `FilesModelTest`, `FilesViewModelTest`, `SelectionStoreTest` and `RemovalsTest` cover the
   groups; the `files-on-device`, `files-offline`, `files-syncing` and `files-tap-download` scenes
   show groups, the offline start on On device and the time left in both themes.
 
