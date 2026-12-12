@@ -77,7 +77,9 @@ fun FolderPasswordScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 56.dp)
-                                .selectable(selected = choice == folder, role = Role.RadioButton) { viewModel.selectFolder(choice.id) },
+                                .selectable(
+                                    selected = choice == folder, enabled = !state.checking, role = Role.RadioButton,
+                                ) { viewModel.selectFolder(choice.id) },
                         ) {
                             RadioButton(selected = choice == folder, onClick = null, modifier = Modifier.padding(end = 12.dp))
                             Column {
@@ -113,22 +115,23 @@ fun FolderPasswordScreen(
                 label = { Text(stringResource(R.string.folder_password)) },
                 singleLine = true,
                 isError = state.check == PasswordCheck.WRONG,
-                enabled = !state.acceptance.accepting,
+                enabled = !state.checking,
                 visualTransformation = if (state.reveal) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                 trailingIcon = {
-                    TextButton(onClick = viewModel::toggleReveal) {
+                    TextButton(onClick = viewModel::toggleReveal, enabled = !state.checking) {
                         Text(stringResource(if (state.reveal) R.string.password_hide else R.string.password_show))
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
             state.check?.let { check ->
-                val (text, color) = checkText(check, state.connected, state.deviceName)
+                val (text, color) = checkText(check)
                 Text(text, fontSize = 13.sp, lineHeight = 18.sp, color = color, modifier = Modifier.padding(top = 8.dp))
             }
             val failedOffer = state.acceptance.failed
             val failure = when {
+                state.saveFailed -> stringResource(R.string.folder_password_save_failed)
                 state.offerUnavailable -> stringResource(R.string.folder_offer_unavailable)
                 failedOffer != null -> stringResource(R.string.folder_accept_failed, failedOffer.label)
                 else -> null
@@ -140,7 +143,6 @@ fun FolderPasswordScreen(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp).heightIn(min = 48.dp),
             ) {
                 val label = when {
-                    state.acceptance.accepting -> R.string.folder_accepting
                     state.acceptance.failed != null -> R.string.retry
                     state.forOffer -> R.string.accept
                     else -> R.string.save
@@ -152,15 +154,11 @@ fun FolderPasswordScreen(
 }
 
 @Composable
-private fun checkText(check: PasswordCheck, connected: Boolean, device: String): Pair<String, Color> {
+private fun checkText(check: PasswordCheck): Pair<String, Color> {
     val error = MaterialTheme.colorScheme.error
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     return when (check) {
-        PasswordCheck.CHECKING -> if (connected) {
-            stringResource(R.string.password_checking) to quiet
-        } else {
-            stringResource(R.string.password_checked_on_connect, device) to quiet
-        }
+        PasswordCheck.CHECKING -> stringResource(R.string.password_checking) to quiet
         PasswordCheck.ACCEPTED -> stringResource(R.string.password_accepted) to LocalStatusColors.current.ok
         PasswordCheck.WRONG -> stringResource(R.string.password_wrong) to error
         PasswordCheck.REQUIRED -> stringResource(R.string.password_required) to error

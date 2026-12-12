@@ -3,6 +3,9 @@ package app.avoska.engine
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
 import kotlin.time.TimeMark
 
 /**
@@ -96,8 +99,18 @@ interface SyncEngine {
     /** Rechecks first-run eligibility before applying the normal folder acceptance sequence. */
     suspend fun acceptFolderAutomatically(offer: FolderOffer): AutomaticFolderAcceptResult
 
-    /** Flow 9: replaces the folder password of [folderId] for [deviceId], then marks the device untrusted. */
-    fun setFolderPassword(folderId: String, deviceId: String, password: String)
+    /** Replaces the folder password while keeping the device's trust setting. */
+    suspend fun setFolderPassword(folderId: String, deviceId: String, password: String): Boolean
+
+    /** Waits for the saved share's peer to report a password result. */
+    suspend fun awaitFolderPassword(folderId: String, deviceId: String): PasswordCheck = status
+        .map { state ->
+            if (state.folders.none { it.id == folderId && deviceId in it.passwordDeviceIds }) null
+            else state.devices.firstOrNull { it.id == deviceId }?.password
+        }
+        .filterNotNull()
+        .first { it != PasswordCheck.CHECKING }
+
     fun ignoreFolder(offer: FolderOffer)
 }
 

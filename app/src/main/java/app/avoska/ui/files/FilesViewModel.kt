@@ -174,7 +174,7 @@ private data class LocalUi(
 class FilesViewModel(
     private val engine: SyncEngine,
     private val settings: AppSettings,
-    private val folderId: String,
+    internal val folderId: String,
     private val dir: String,
     private val isNetworkMetered: () -> Boolean? = { false },
     fromStorage: Boolean = false,

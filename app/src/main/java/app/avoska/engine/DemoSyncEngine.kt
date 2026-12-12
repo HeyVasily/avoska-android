@@ -291,7 +291,10 @@ class DemoSyncEngine(
     }
 
     /** The demo has no folder data to check a password against: a connected device accepts any. */
-    override fun setFolderPassword(folderId: String, deviceId: String, password: String) = mutate { it.withPassword(folderId, deviceId) }
+    override suspend fun setFolderPassword(folderId: String, deviceId: String, password: String): Boolean {
+        mutate { it.withPassword(folderId, deviceId) }
+        return true
+    }
 
     /** Like the real engine, a saved password leaves the device's trust as it is. */
     private fun DemoState.withPassword(folderId: String, deviceId: String) = copy(

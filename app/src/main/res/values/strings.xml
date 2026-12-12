@@ -398,15 +398,15 @@
     <string name="folder_password_set">Folder password set</string>
     <!-- Under a folder name in that list: no folder password for the folder on that device. -->
     <string name="folder_password_none">No folder password</string>
-    <string name="folder_password_hint">Use the same folder password as on your computer. A device that does not hold the folder yet takes the password entered here.</string>
+    <string name="folder_password_hint">Use the folder password set on your computer.</string>
     <!-- Button at the end of the password field that shows the typed password. -->
     <string name="password_show">Show</string>
     <!-- The same button while the password is shown: hides it again. -->
     <string name="password_hide">Hide</string>
     <!-- Under the password field after Save, while the connected device checks the password. -->
-    <string name="password_checking">Checking the password…</string>
+    <string name="password_checking">Checking…</string>
     <!-- Under the password field after Save, while the device is offline. %1$s is the device name. -->
-    <string name="password_checked_on_connect">The password is checked when %1$s connects.</string>
+    <string name="folder_password_save_failed">Try saving the folder password again.</string>
     <string name="password_accepted">Password accepted</string>
     <string name="password_wrong">Wrong password. The device holds this folder with another password.</string>
     <string name="password_required">The device holds this folder encrypted. Enter its folder password.</string>

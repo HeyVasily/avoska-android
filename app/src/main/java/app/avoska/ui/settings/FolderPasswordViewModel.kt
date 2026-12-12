@@ -27,8 +27,7 @@ data class FolderPasswordUiState(
      * per folder, so the user chooses. Empty when accepting an offer.
      */
     val choices: List<FolderChoice>,
-    val connected: Boolean,
-    /** The device's result. Not shown while accepting an offer. */
+    /** The device’s result for the most recent submission. */
     val check: PasswordCheck?,
     /** What is typed. The stored password is never shown again: typing replaces it. */
     val password: String = "",
@@ -37,8 +36,10 @@ data class FolderPasswordUiState(
     val forOffer: Boolean,
     val acceptance: OfferAcceptance = OfferAcceptance(),
     val offerUnavailable: Boolean = false,
+    val saveFailed: Boolean = false,
+    val checking: Boolean = false,
 ) {
-    val canSave: Boolean get() = password.isNotEmpty() && folder != null && !acceptance.accepting && acceptance.accepted == null
+    val canSave: Boolean get() = password.isNotEmpty() && folder != null && !checking && acceptance.accepted == null
 }
 
 /**
@@ -58,6 +59,10 @@ class FolderPasswordViewModel(
         val reveal: Boolean = false,
         val acceptance: OfferAcceptance = OfferAcceptance(),
         val offerUnavailable: Boolean = false,
+        val checking: Boolean = false,
+        val saveFailed: Boolean = false,
+        val result: PasswordCheck? = null,
+        val configuredOffer: FolderOffer? = null,
     )
 
     private val form = MutableStateFlow(Form(folderId))
@@ -72,9 +77,9 @@ class FolderPasswordViewModel(
         val device = status.devices.firstOrNull { it.id == deviceId }
         val choices = if (forOffer) emptyList() else choices(status)
         val folder = if (forOffer) {
-            status.pendingOffers.firstOrNull { it.folderId == f.folderId && it.deviceId == deviceId }
-                ?.let { FolderChoice(it.folderId, it.label, hasPassword = false) }
-                ?: FolderChoice(f.folderId, f.acceptance.failed?.label ?: f.folderId, hasPassword = false)
+            val offer = f.configuredOffer ?: pendingOffer(status, f.folderId) ?: f.acceptance.failed
+            val shared = choices(status).firstOrNull { it.id == f.folderId && it.hasPassword }
+            shared ?: FolderChoice(f.folderId, offer?.label ?: f.folderId, hasPassword = false)
         } else {
             choices.firstOrNull { it.id == f.folderId } ?: choices.singleOrNull()
         }
@@ -82,17 +87,29 @@ class FolderPasswordViewModel(
             deviceName = device?.name ?: deviceId.substringBefore('-'),
             folder = folder,
             choices = choices,
-            connected = device?.connected == true,
-            check = device?.password.takeUnless { forOffer },
+            check = when {
+                f.checking -> PasswordCheck.CHECKING
+                f.result != null -> f.result
+                f.saveFailed -> null
+                forOffer && folder?.hasPassword != true -> null
+                else -> device?.password
+            },
             password = f.password,
             reveal = f.reveal,
             forOffer = forOffer,
             acceptance = f.acceptance,
             offerUnavailable = f.offerUnavailable,
+            saveFailed = f.saveFailed,
+            checking = f.checking,
         )
     }
 
-    fun selectFolder(folderId: String) = form.update { it.copy(folderId = folderId) }
+    private fun pendingOffer(status: EngineStatus, folderId: String): FolderOffer? =
+        status.pendingOffers.firstOrNull { it.folderId == folderId && it.deviceId == deviceId }
+
+    fun selectFolder(folderId: String) = form.update {
+        if (it.checking) it else it.copy(folderId = folderId, result = null, saveFailed = false)
+    }
 
     fun onPassword(text: String) = form.update { it.copy(password = text) }
 
@@ -100,27 +117,50 @@ class FolderPasswordViewModel(
 
     /** Submits the typed password when a folder and password are present. */
     fun save(): Boolean {
-        val current = state(engine.status.value, form.value)
+        val status = engine.status.value
+        val before = form.value
+        val current = state(status, before)
         val folder = current.folder ?: return false
         if (!current.canSave) return false
-        if (forOffer) {
-            val offer = engine.status.value.pendingOffers.firstOrNull { it.folderId == folder.id && it.deviceId == deviceId }
-                ?: current.acceptance.failed
-            if (offer == null) {
-                form.update { it.copy(offerUnavailable = true) }
-                return false
+        // Once the offer is configured, a correction replaces its saved password.
+        val configured = before.configuredOffer ?: if (current.forOffer && folder.hasPassword) {
+            FolderOffer(folder.id, folder.label, deviceId)
+        } else null
+        val offer = configured ?: pendingOffer(status, folder.id) ?: before.acceptance.failed
+        if (forOffer && offer == null) {
+            form.update { it.copy(offerUnavailable = true) }
+            return false
+        }
+        form.update {
+            it.copy(
+                folderId = folder.id, checking = true, reveal = false, result = null,
+                acceptance = OfferAcceptance(), offerUnavailable = false, saveFailed = false,
+            )
+        }
+        viewModelScope.launch {
+            val saved = if (forOffer && configured == null) {
+                engine.acceptFolder(checkNotNull(offer), current.password)
+            } else {
+                engine.setFolderPassword(folder.id, deviceId, current.password)
             }
-            form.update { it.copy(acceptance = OfferAcceptance(accepting = true), offerUnavailable = false) }
-            viewModelScope.launch {
-                val accepted = engine.acceptFolder(offer, current.password)
+            if (!saved) {
                 form.update {
-                    if (accepted) it.copy(password = "", reveal = false, acceptance = OfferAcceptance(accepted = offer))
-                    else it.copy(acceptance = OfferAcceptance(failed = offer))
+                    it.copy(
+                        checking = false,
+                        acceptance = OfferAcceptance(failed = offer.takeIf { forOffer && configured == null }),
+                        saveFailed = !forOffer || configured != null,
+                    )
                 }
+                return@launch
             }
-        } else {
-            engine.setFolderPassword(folder.id, deviceId, current.password)
-            form.update { it.copy(folderId = folder.id, password = "", reveal = false) }
+            form.update { it.copy(password = "", configuredOffer = offer.takeIf { forOffer }) }
+            val result = engine.awaitFolderPassword(folder.id, deviceId)
+            form.update {
+                it.copy(
+                    checking = false, result = result,
+                    acceptance = OfferAcceptance(accepted = offer.takeIf { forOffer && result == PasswordCheck.ACCEPTED }),
+                )
+            }
         }
         return true
     }

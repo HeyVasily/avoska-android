@@ -6,6 +6,7 @@ import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.PasswordCheck
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.SyncEngine
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -95,9 +96,61 @@ class FolderPasswordViewModelTest {
         assertTrue(viewModel.save())
         // The NAS is offline: the password is checked when it connects.
         val checking = withTimeout(TIMEOUT) { viewModel.uiState.first { it.check == PasswordCheck.CHECKING } }
-        assertFalse(checking.connected)
+        assertTrue(checking.checking)
+        assertFalse(checking.canSave)
         assertEquals("", checking.password)
         collector.cancel()
+    }
+
+    @Test
+    fun openingFromAFolderPreselectsItAndKeepsTheOtherChoices() {
+        val model = FolderPasswordViewModel(
+            engine, DemoData.FOLDER_ID, DemoData.HOME_PC_ID, forOffer = false,
+        ).also(models::add)
+        assertEquals(DemoData.FOLDER_ID, model.uiState.value.folder?.id)
+        assertEquals(setOf(DemoData.FOLDER_ID, "books"), model.uiState.value.choices.map { it.id }.toSet())
+    }
+
+    @Test
+    fun anOfferWaitsForThePasswordResultAndCanBeCorrectedAfterARejection() = runBlocking {
+        engine.addDevice(DemoData.SCANNED_DEVICE_ID, untrusted = true)
+        engine.connectPendingDevices()
+        val offer = engine.status.value.pendingOffers.single()
+        val firstResult = CompletableDeferred<PasswordCheck>()
+        val retryResult = CompletableDeferred<PasswordCheck>()
+        val wrapped = object : SyncEngine by engine {
+            var writes = 0
+
+            override suspend fun setFolderPassword(folderId: String, deviceId: String, password: String): Boolean {
+                writes++
+                return engine.setFolderPassword(folderId, deviceId, password)
+            }
+
+            override suspend fun awaitFolderPassword(folderId: String, deviceId: String): PasswordCheck =
+                if (writes == 0) firstResult.await() else retryResult.await()
+        }
+        val model = FolderPasswordViewModel(wrapped, offer.folderId, offer.deviceId, forOffer = true).also(models::add)
+        withTimeout(TIMEOUT) {
+            model.onPassword("first password")
+            assertTrue(model.save())
+            val checking = model.uiState.first { it.checking }
+            assertEquals(PasswordCheck.CHECKING, checking.check)
+            assertFalse(checking.canSave)
+            assertTrue(engine.status.value.pendingOffers.isEmpty())
+            assertEquals(null, model.consumeAccepted())
+
+            firstResult.complete(PasswordCheck.WRONG)
+            model.uiState.first { it.check == PasswordCheck.WRONG }
+            assertEquals(null, model.consumeAccepted())
+
+            model.onPassword("corrected password")
+            assertTrue(model.save())
+            model.uiState.first { it.checking }
+            assertEquals(1, wrapped.writes)
+            retryResult.complete(PasswordCheck.ACCEPTED)
+            model.uiState.first { it.acceptance.accepted != null }
+            assertEquals(offer, model.consumeAccepted())
+        }
     }
 
     @Test

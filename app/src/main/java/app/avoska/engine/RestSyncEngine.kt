@@ -688,9 +688,21 @@ internal class RestSyncEngine(
         }
     }
 
-    override fun setFolderPassword(folderId: String, deviceId: String, password: String) = command("set folder password") { api ->
-        writeFolderDevice(api, folderId, deviceId, password)
-    }
+    override suspend fun setFolderPassword(folderId: String, deviceId: String, password: String): Boolean =
+        runCommand("set folder password") { api ->
+            writeFolderDevice(api, folderId, deviceId, password)
+            val config = readConfig(api)
+            live.update { it.copy(config = config) }
+        }
+
+    override suspend fun awaitFolderPassword(folderId: String, deviceId: String): PasswordCheck = live
+        .map { current ->
+            val share = current.config?.folders?.firstOrNull { it.id == folderId }
+            if (share != null && deviceId in share.passwordDevices) current.encryption.check(deviceId, usesPassword = true)
+            else null
+        }
+        .filterNotNull()
+        .first { it != PasswordCheck.CHECKING }
 
     /**
      * Shares [folderId] with [deviceId], with [password] in the same write. The device's trust is
@@ -730,26 +742,29 @@ internal class RestSyncEngine(
      * commands are lost if the process dies first.
      */
     private fun command(name: String, block: (RestApi) -> Unit) {
-        scope.launch(Dispatchers.IO) {
-            while (true) {
-                if (api.value == null) Log.i(TAG, "$name: waiting for Syncthing to run")
-                val current = api.filterNotNull().first()
-                try {
-                    configLock.withLock { block(current) }
-                    refreshRequests?.trySend(null)
-                    return@launch
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    if (api.value === current && process.isRunning()) {
-                        Log.w(TAG, "$name failed", e)
-                        return@launch
-                    }
-                    Log.i(TAG, "$name: session ended, retrying in the next one")
-                    api.first { it !== current }
+        scope.launch { runCommand(name, block) }
+    }
+
+    private suspend fun runCommand(name: String, block: (RestApi) -> Unit): Boolean = withContext(Dispatchers.IO) {
+        while (true) {
+            if (api.value == null) Log.i(TAG, "$name: waiting for Syncthing to run")
+            val current = api.filterNotNull().first()
+            try {
+                configLock.withLock { block(current) }
+                refreshRequests?.trySend(null)
+                break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (api.value === current && process.isRunning()) {
+                    Log.w(TAG, "$name failed", e)
+                    return@withContext false
                 }
+                Log.i(TAG, "$name: session ended, retrying in the next one")
+                api.first { it !== current }
             }
         }
+        true
     }
 
     /** One Syncthing run, from start until the coroutine is cancelled (app hidden or offline mode). */
