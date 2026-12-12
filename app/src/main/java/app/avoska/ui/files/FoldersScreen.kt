@@ -79,6 +79,7 @@ fun FoldersScreen(
     viewModel: FoldersViewModel,
     onOpenFolder: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onSyncNetwork: () -> Unit,
     onAccepted: (FolderOffer) -> Unit,
     onFolderPassword: (String, String, Boolean) -> Unit,
     active: Boolean,
@@ -104,7 +105,10 @@ fun FoldersScreen(
     Scaffold(
         topBar = { FilesTopBar(stringResource(R.string.app_name), status.connection, null, onOpenSettings) },
         bottomBar = {
-            SyncBottomBar(syncBar(status, prefs), viewModel::sync, viewModel::pause, viewModel::resume, viewModel::stop)
+            SyncBottomBar(
+                syncBar(status, prefs), viewModel::sync, viewModel::pause, viewModel::resume, viewModel::stop,
+                onSyncNetwork,
+            )
         },
         snackbarHost = { SnackbarHost(snackbar) },
         containerColor = MaterialTheme.colorScheme.background,

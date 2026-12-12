@@ -42,7 +42,7 @@ class SyncThenHomeTest {
                     waitUntil("sync network allowed", 30_000) { container.engine.status.value.syncNetworkAllowed }
                     val stops = probe("job", "stops")
                     scenario.onActivity { resumed ->
-                        val job = buildTransferJob(resumed, TransferRequest(SyncKind.SYNC), 1_024)
+                        val job = buildTransferJob(resumed, TransferRequest(SyncKind.SYNC), 1_024, SyncNetwork.ANY)
                         check(scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS)
                     }
                     // Home at once, then the app is in the background.

@@ -69,7 +69,7 @@ class TransferCompletionTest {
     }
 
     private fun finish(request: TransferRequest) = instrumentation.runOnMainSync {
-        notifications.result(request, TransferResult.Finished(1), status = null, networkBlock = null)
+        notifications.result(request, TransferResult.Finished(1), status = null)
     }
 
     private fun notification(id: Int) = manager.activeNotifications.firstOrNull { it.id == id }?.notification

@@ -239,6 +239,7 @@ internal fun AppNavigation(
                         viewModel = viewModel { FoldersViewModel(engine, settings) },
                         onOpenFolder = { push(Screen.Files(it)) },
                         onOpenSettings = { push(Screen.Settings) },
+                        onSyncNetwork = { push(Screen.SyncNetwork) },
                         onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
                         onFolderPassword = { folder, device, offer -> push(Screen.FolderPassword(folder, device, offer)) },
                         active = active,
@@ -255,6 +256,7 @@ internal fun AppNavigation(
                             if (engine.status.value.folders.any { it.id == key.folderId }) push(Screen.Files(key.folderId, dir))
                         },
                         onOpenSettings = { push(Screen.Settings) },
+                        onSyncNetwork = { push(Screen.SyncNetwork) },
                         notificationDenials = notificationDenials,
                         onFolderPassword = { folderId, deviceId, forOffer -> push(Screen.FolderPassword(folderId, deviceId, forOffer)) },
                     )

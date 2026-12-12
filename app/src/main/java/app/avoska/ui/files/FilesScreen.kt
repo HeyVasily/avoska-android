@@ -92,6 +92,7 @@ fun FilesScreen(
     onBack: (() -> Unit)?,
     onOpenFolder: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onSyncNetwork: () -> Unit = {},
     notificationDenials: Flow<Unit> = emptyFlow(),
     /** Opens the Folder password screen for a folder and device; true to accept the device's offer. */
     onFolderPassword: (folderId: String, deviceId: String, forOffer: Boolean) -> Unit = { _, _, _ -> },
@@ -171,6 +172,7 @@ fun FilesScreen(
                 onSync = viewModel::sync,
                 onPause = viewModel::pause,
                 onResume = viewModel::resume,
+                onSyncNetwork = onSyncNetwork,
                 onStop = viewModel::stop,
             )
         },
@@ -406,6 +408,7 @@ internal fun SyncBottomBar(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onStop: () -> Unit,
+    onSyncNetwork: () -> Unit,
 ) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)) {
         Column(
@@ -414,15 +417,16 @@ internal fun SyncBottomBar(
                 .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
         ) {
             when (bar) {
-                is SyncBar.Idle -> IdleBar(bar, onSync)
-                is SyncBar.Running -> RunningBar(bar, onPause, onResume, onStop)
+                is SyncBar.Idle -> IdleBar(bar, onSync, onSyncNetwork)
+                is SyncBar.Running -> RunningBar(bar, onPause, onResume, onStop, onSyncNetwork)
             }
         }
     }
 }
 
 @Composable
-private fun IdleBar(bar: SyncBar.Idle, onSync: () -> Unit) {
+private fun IdleBar(bar: SyncBar.Idle, onSync: () -> Unit, onSyncNetwork: () -> Unit) {
+    val networkBlocked = bar.block.isNetworkBlock()
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(
@@ -446,17 +450,24 @@ private fun IdleBar(bar: SyncBar.Idle, onSync: () -> Unit) {
             Text(hint, fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Button(
-            onClick = onSync,
-            enabled = bar.block == null,
+            onClick = if (networkBlocked) onSyncNetwork else onSync,
+            enabled = bar.block == null || networkBlocked,
             modifier = Modifier.heightIn(min = 48.dp),
             contentPadding = PaddingValues(horizontal = 24.dp),
-        ) { Text(stringResource(R.string.sync), fontSize = 15.sp) }
+        ) { Text(stringResource(if (networkBlocked) R.string.change else R.string.sync), fontSize = 15.sp) }
     }
 }
 
 @Composable
-private fun RunningBar(bar: SyncBar.Running, onPause: () -> Unit, onResume: () -> Unit, onStop: () -> Unit) {
-    val autoNetworkPause = bar.kind == SyncKind.UPDATE && bar.pauseReason == TransferPause.NETWORK
+private fun RunningBar(
+    bar: SyncBar.Running,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onStop: () -> Unit,
+    onSyncNetwork: () -> Unit,
+) {
+    val autoNetworkPause = bar.pauseReason == TransferPause.NETWORK
+    val networkBlocked = bar.resumeBlock.isNetworkBlock()
     val title = when {
         bar.starting -> stringResource(R.string.sync_starting)
         bar.paused && bar.kind == SyncKind.UPDATE && bar.pauseReason != TransferPause.OFFLINE ->
@@ -467,8 +478,8 @@ private fun RunningBar(bar: SyncBar.Running, onPause: () -> Unit, onResume: () -
     }
     val detail = when {
         bar.starting -> stringResource(R.string.to_download, formatSize(bar.totalBytes))
-        autoNetworkPause -> stringResource(R.string.update_waiting_network)
         bar.resumeBlock != null -> blockText(bar.resumeBlock, bar.networkBlock)
+        autoNetworkPause -> stringResource(R.string.update_waiting_network)
         bar.waitingForDevice && !bar.paused -> stringResource(R.string.sync_waiting_for_device)
         else -> stringResource(
             R.string.sync_file_progress,
@@ -482,13 +493,24 @@ private fun RunningBar(bar: SyncBar.Running, onPause: () -> Unit, onResume: () -
             Text(title, fontSize = 16.sp)
             Text(detail, fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (!bar.starting && !autoNetworkPause) {
+        if (!bar.starting && (networkBlocked || !autoNetworkPause)) {
             AccentOutlinedButton(
-                onClick = if (bar.paused) onResume else onPause,
-                enabled = bar.resumeBlock == null,
+                onClick = when {
+                    networkBlocked -> onSyncNetwork
+                    bar.paused -> onResume
+                    else -> onPause
+                },
+                enabled = networkBlocked || bar.resumeBlock == null,
                 modifier = Modifier.heightIn(min = 48.dp),
                 contentPadding = PaddingValues(horizontal = 18.dp),
-            ) { Text(stringResource(if (bar.paused) R.string.resume else R.string.pause), fontSize = 15.sp) }
+            ) {
+                val label = when {
+                    networkBlocked -> R.string.change
+                    bar.paused -> R.string.resume
+                    else -> R.string.pause
+                }
+                Text(stringResource(label), fontSize = 15.sp)
+            }
             Spacer(Modifier.width(8.dp))
         }
         AccentOutlinedButton(
@@ -502,6 +524,8 @@ private fun RunningBar(bar: SyncBar.Running, onPause: () -> Unit, onResume: () -
         modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
     )
 }
+
+private fun SyncBlock?.isNetworkBlock() = this == SyncBlock.NETWORK_OFF || this == SyncBlock.NETWORK_NOT_ALLOWED
 
 @Composable
 internal fun sizeText(entry: Entry): String = when (val label = sizeLabel(entry)) {
