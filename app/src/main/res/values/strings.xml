@@ -17,7 +17,12 @@
         <item quantity="one">%1$d of %2$d device connected</item>
         <item quantity="other">%1$d of %2$d devices connected</item>
     </plurals>
-    <string name="status_offline">Offline</string>
+    <string name="status_offline">No computer connected</string>
+    <string name="status_advice_add">Add a computer in Settings to start syncing.</string>
+    <string name="status_advice_connect">Open Syncthing on your computer and check that both devices are online.</string>
+    <string name="status_advice_connecting">Keep Syncthing open on your computer while the phone connects.</string>
+    <string name="status_advice_offline">Turn off Offline mode to connect to your computers.</string>
+    <string name="status_advice_retry">Tap Retry to start Syncthing again.</string>
     <string name="status_offline_mode">Offline mode</string>
     <string name="status_engine_failed">Syncthing could not start</string>
     <string name="tab_all_files">All files</string>

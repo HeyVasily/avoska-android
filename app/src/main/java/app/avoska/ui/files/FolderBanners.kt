@@ -2,9 +2,13 @@ package app.avoska.ui.files
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -12,6 +16,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
@@ -24,14 +32,26 @@ import app.avoska.engine.FolderOffer
 import app.avoska.ui.theme.LocalStatusColors
 import app.avoska.engine.Connection
 import app.avoska.ui.common.AppTopBar
+import app.avoska.ui.settings.SettingsRow
 import app.avoska.ui.settings.passwordProblem
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun FilesTopBar(title: String, connection: Connection, onBack: (() -> Unit)?, onOpenSettings: () -> Unit) {
+internal fun FilesTopBar(
+    title: String,
+    details: ConnectionDetails,
+    onBack: (() -> Unit)?,
+    onOpenSettings: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenNetworkServers: () -> Unit,
+) {
+    val connection = details.connection
+    var showStatus by rememberSaveable { mutableStateOf(false) }
     AppTopBar(
         title = title,
         onBack = onBack,
         subtitle = connectionText(connection),
+        onSubtitleClick = { showStatus = true },
         subtitleColor = if (connection is Connection.Online) {
             LocalStatusColors.current.ok
         } else {
@@ -47,6 +67,42 @@ internal fun FilesTopBar(title: String, connection: Connection, onBack: (() -> U
             }
         },
     )
+    if (showStatus) {
+        ModalBottomSheet(onDismissRequest = { showStatus = false }) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+                Text(
+                    connectionText(connection),
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+                details.advice?.let {
+                    Text(stringResource(it), modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                }
+                details.devices.forEach { device ->
+                    val state = passwordProblem(device.password) ?: if (device.connected) R.string.connected else R.string.offline
+                    SettingsRow(
+                        icon = R.drawable.ic_pc,
+                        title = device.name ?: device.id.substringBefore('-'),
+                        value = stringResource(state),
+                    )
+                }
+                if (details.canRetry) {
+                    TextButton(onClick = {
+                        showStatus = false
+                        onRetry()
+                    }) { Text(stringResource(R.string.retry)) }
+                }
+                if (details.canOpenDiscovery) {
+                    TextButton(onClick = {
+                        showStatus = false
+                        onOpenNetworkServers()
+                    }) {
+                        Text(stringResource(R.string.network_servers))
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
