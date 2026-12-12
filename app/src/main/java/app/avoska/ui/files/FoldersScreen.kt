@@ -67,6 +67,7 @@ class FoldersViewModel(private val engine: SyncEngine, private val settings: App
         if (retry) accept(offer)
     }
 
+    fun retryEngineStart() = engine.retryEngineStart()
     fun turnOffOffline() = settings.setOfflineMode(false)
     fun sync() { engine.startSync() }
     fun pause() = engine.pauseSync()
@@ -83,6 +84,8 @@ fun FoldersScreen(
     onFolderPassword: (String, String, Boolean) -> Unit,
     active: Boolean,
     notificationDenials: Flow<Unit> = emptyFlow(),
+    onBack: (() -> Unit)? = null,
+    onOpenNetworkServers: () -> Unit,
 ) {
     val status by viewModel.status.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
@@ -102,7 +105,12 @@ fun FoldersScreen(
         if (active && acceptance.accepted != null) viewModel.consumeAccepted()?.let(onAccepted)
     }
     Scaffold(
-        topBar = { FilesTopBar(stringResource(R.string.app_name), status.connection, null, onOpenSettings) },
+        topBar = {
+            FilesTopBar(
+                stringResource(R.string.app_name), status.connectionDetails(prefs), onBack, onOpenSettings,
+                viewModel::retryEngineStart, onOpenNetworkServers,
+            )
+        },
         bottomBar = {
             SyncBottomBar(syncBar(status, prefs), viewModel::sync, viewModel::pause, viewModel::resume, viewModel::stop)
         },

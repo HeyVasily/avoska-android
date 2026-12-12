@@ -3,7 +3,10 @@ package app.avoska.engine
 import android.util.Log
 import app.avoska.open.MimeTypes
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
@@ -159,6 +162,7 @@ internal class RestSyncEngine(
      * same folder could read the same device list and the second would drop the first's device.
      */
     private val configLock = Mutex()
+    private val passwordWrites = mutableMapOf<Pair<String, String>, Deferred<Boolean>>()
 
     /** The running session's API, or null between sessions. */
     private val api = MutableStateFlow<RestApi?>(null)
@@ -662,7 +666,7 @@ internal class RestSyncEngine(
         val existing = before.folders.firstOrNull { it.id == offer.folderId }
         if (existing == null) {
             val dir = File(dataRoot, folderDirName(offer.folderId))
-            acceptNewFolder(api, offer, dir, password, ::passwordSaved)
+            acceptNewFolder(api, offer, dir, password)
             return
         }
 
@@ -688,15 +692,65 @@ internal class RestSyncEngine(
         }
     }
 
-    override fun setFolderPassword(folderId: String, deviceId: String, password: String) = command("set folder password") { api ->
-        writeFolderDevice(api, folderId, deviceId, password)
+    override fun setFolderPassword(folderId: String, deviceId: String, password: String): Deferred<Boolean> {
+        val key = folderId to deviceId
+        val write = scope.async(start = CoroutineStart.LAZY) {
+            runCommand("set folder password") { api ->
+                if (!writeFolderDevice(api, folderId, deviceId, password, requireExistingShare = true)) {
+                    api.patch("rest", "config", "folders", folderId, body = JsonObject(emptyMap()))
+                }
+            }
+        }
+        synchronized(passwordWrites) { passwordWrites[key] = write }
+        write.invokeOnCompletion {
+            synchronized(passwordWrites) { if (passwordWrites[key] === write) passwordWrites.remove(key) }
+        }
+        write.start()
+        return write
     }
+
+    override fun activeFolderPasswordWrite(folderId: String, deviceId: String): Deferred<Boolean>? =
+        synchronized(passwordWrites) { passwordWrites[folderId to deviceId] }
+
+    override suspend fun restoreFolderPassword(folderId: String, deviceId: String, forOffer: Boolean): FolderPasswordRestore =
+        withContext(Dispatchers.IO) {
+            // The first refresh finishes its recovery pass under configLock before setting ready.
+            val (rest, blocked) = combine(api, ready, offline, live) { current, recovered, disabled, state ->
+                current.takeIf { recovered } to (disabled || state.failure != null || !recovered && state.listed == false)
+            }.first { (current, unavailable) -> current != null || unavailable }
+            if (rest == null || blocked) return@withContext FolderPasswordRestore.ReadFailed
+            configLock.withLock {
+                if (rest !== api.value || !ready.value || offline.value) return@withLock FolderPasswordRestore.ReadFailed
+                try {
+                    val config = readConfig(rest)
+                    live.update { it.copy(config = config) }
+                    val share = config.folders.firstOrNull {
+                        it.id == folderId && deviceId in it.deviceIds && it.id !in selection.folderRemovals()
+                    }
+                    val hasPassword = deviceId in share?.passwordDevices.orEmpty()
+                    if (!forOffer) {
+                        return@withLock share?.let { FolderPasswordRestore.Edit }
+                            ?: FolderPasswordRestore.Unavailable
+                    }
+                    val complete = share != null && hasPassword && !share.paused && !hasPendingFolderAccept(share) &&
+                        config.devices.any { it.id == deviceId } && !canMarkUntrusted(config, deviceId)
+                    val offer = share?.let { FolderOffer(it.id, it.label, deviceId) }
+                        ?: parsePendingFolders(rest.get("rest", "cluster", "pending", "folders"))
+                            .firstOrNull { it.folderId == folderId && it.deviceId == deviceId }
+                    if (offer == null) FolderPasswordRestore.Unavailable else FolderPasswordRestore.Offer(offer, complete)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "read folder password setup", e)
+                    FolderPasswordRestore.ReadFailed
+                }
+            }
+        }
 
     /**
      * Shares [folderId] with [deviceId], with [password] in the same write. The device's trust is
      * left as it is, as in stock Syncthing: a password on the folder's device entry is enough to
-     * receive from a device that holds the folder encrypted. Editing an unchanged password keeps
-     * the last result (C27).
+     * receive from a device that holds the folder encrypted.
      */
     private fun writeFolderDevice(
         api: RestApi,
@@ -704,18 +758,16 @@ internal class RestSyncEngine(
         deviceId: String,
         password: String?,
         pauseForTrust: Boolean = false,
+        requireExistingShare: Boolean = false,
     ): Boolean {
         val folder = api.get("rest", "config", "folders", folderId)
-        val patch = folderDevicesPatch(folder, deviceId, password)
+        val patch = folderDevicesPatch(folder, deviceId, password, requireExistingShare)
         val changed = patch["devices"] != folder.jsonObject["devices"]
         if (!changed && !pauseForTrust) return false
         val body = if (pauseForTrust) JsonObject(patch + ("paused" to JsonPrimitive(true))) else patch
         api.patch("rest", "config", "folders", folderId, body = body)
-        if (changed && password != null) passwordSaved(deviceId)
         return true
     }
-
-    private fun passwordSaved(deviceId: String) = live.update { it.copy(encryption = it.encryption.passwordSaved(deviceId)) }
 
     override fun ignoreFolder(offer: FolderOffer) = command("ignore folder") { api ->
         val device = api.get("rest", "config", "devices", offer.deviceId)
@@ -730,26 +782,30 @@ internal class RestSyncEngine(
      * commands are lost if the process dies first.
      */
     private fun command(name: String, block: (RestApi) -> Unit) {
-        scope.launch(Dispatchers.IO) {
-            while (true) {
-                if (api.value == null) Log.i(TAG, "$name: waiting for Syncthing to run")
-                val current = api.filterNotNull().first()
-                try {
-                    configLock.withLock { block(current) }
-                    refreshRequests?.trySend(null)
-                    return@launch
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    if (api.value === current && process.isRunning()) {
-                        Log.w(TAG, "$name failed", e)
-                        return@launch
-                    }
-                    Log.i(TAG, "$name: session ended, retrying in the next one")
-                    api.first { it !== current }
+        scope.launch { runCommand(name, block) }
+    }
+
+    private suspend fun runCommand(name: String, block: (RestApi) -> Unit): Boolean = withContext(Dispatchers.IO) {
+        while (true) {
+            if (api.value == null) Log.i(TAG, "$name: waiting for Syncthing to run")
+            val current = api.filterNotNull().first()
+            try {
+                configLock.withLock { block(current) }
+                break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (api.value === current && process.isRunning()) {
+                    Log.w(TAG, "$name failed", e)
+                    return@withContext false
                 }
+                Log.i(TAG, "$name: session ended, retrying in the next one")
+                api.first { it !== current }
+            } finally {
+                refreshRequests?.trySend(null)
             }
         }
+        true
     }
 
     /** One Syncthing run, from start until the coroutine is cancelled (app hidden or offline mode). */
@@ -1145,14 +1201,13 @@ internal class RestSyncEngine(
         l.config?.devices?.firstOrNull { it.id == l.deviceId }?.name ?: cached?.thisDeviceName.orEmpty()
 
     private fun buildDevices(l: Live): List<Device> = l.config?.let { config ->
-        val withPassword = config.folders.flatMap { it.passwordDevices }.toSet()
         config.devices.filter { it.id != l.deviceId }.map {
             Device(
                 it.id,
                 it.name.ifBlank { null },
                 connected = l.running && it.id in l.connected,
                 untrusted = it.untrusted,
-                password = l.encryption.check(it.id, usesPassword = it.id in withPassword),
+                password = l.encryption.problems[it.id],
                 introducer = it.introducer,
                 introducedBy = it.introducedBy,
             )

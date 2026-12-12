@@ -4,6 +4,8 @@ import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.avoska.AppSettings
+import app.avoska.R
+import app.avoska.engine.Device
 import app.avoska.Preferences
 import app.avoska.SyncNetwork
 import app.avoska.engine.Connection
@@ -93,9 +95,28 @@ data class PasswordProblem(val deviceId: String, val deviceName: String, val che
 
 data class IntroducerOffer(val deviceId: String, val deviceName: String, val saving: Boolean = false, val failed: Boolean = false)
 
+data class ConnectionDetails(
+    val connection: Connection,
+    val devices: List<Device>,
+    val canOpenDiscovery: Boolean,
+) {
+    val canRetry: Boolean get() = connection is Connection.Failed
+
+    val advice: Int? get() = when (connection) {
+        Connection.Connecting -> R.string.status_advice_connecting
+        Connection.NoDevice -> if (devices.isEmpty()) R.string.status_advice_add else R.string.status_advice_connect
+        Connection.Disabled -> R.string.status_advice_offline
+        is Connection.Failed -> if (canOpenDiscovery) R.string.network_servers_unreadable else R.string.status_advice_retry
+        is Connection.Online -> if (devices.any { !it.connected }) R.string.status_advice_connect else null
+    }
+}
+
+internal fun EngineStatus.connectionDetails(prefs: Preferences) =
+    ConnectionDetails(connection, devices, connection is Connection.Failed && prefs.networkUnreadable)
+
 data class FilesUiState(
     val title: String,
-    val connection: Connection,
+    val connectionDetails: ConnectionDetails,
     val tab: FilesTab = FilesTab.ALL,
     val sort: SortOrder = SortOrder.NAME,
     val list: FilesList = FilesList.Getting(),
@@ -122,6 +143,7 @@ data class FilesUiState(
     val noPlayer: NoPlayer? = null,
     val introducerOffer: IntroducerOffer? = null,
 ) {
+    val connection: Connection get() = connectionDetails.connection
     val rows: List<FileRow>? get() = (list as? FilesList.Rows)?.entries
 }
 
@@ -152,11 +174,14 @@ private data class LocalUi(
 class FilesViewModel(
     private val engine: SyncEngine,
     private val settings: AppSettings,
-    private val folderId: String,
+    internal val folderId: String,
     private val dir: String,
     private val isNetworkMetered: () -> Boolean? = { false },
+    fromStorage: Boolean = false,
 ) : ViewModel() {
-    private val local = MutableStateFlow(LocalUi())
+    private val local = MutableStateFlow(
+        if (fromStorage && dir.isEmpty()) LocalUi(tab = FilesTab.ON_DEVICE, sort = SortOrder.SIZE) else LocalUi(),
+    )
     private val offerRetries = mutableMapOf<Pair<String, String>, FilesMessage.FolderAcceptFailed>()
     private var pendingOpen: Job? = null
     /** The file [pendingOpen] opens. */
@@ -230,6 +255,8 @@ class FilesViewModel(
     }
 
     fun selectTab(tab: FilesTab) = local.update { it.copy(tab = tab) }
+    fun retryEngineStart() = engine.retryEngineStart()
+
     fun selectSort(sort: SortOrder) = local.update { it.copy(sort = sort) }
 
     fun toggleKeep(row: FileRow, keep: Boolean) {
@@ -455,7 +482,7 @@ class FilesViewModel(
         val byRef = (list as? FilesList.Rows)?.entries.orEmpty().associateBy { it.entry.ref }
         return FilesUiState(
             title = if (dir.isEmpty()) label else dir.substringAfterLast('/'),
-            connection = status.connection,
+            connectionDetails = status.connectionDetails(prefs),
             tab = ui.tab,
             sort = ui.sort,
             list = list,
@@ -466,7 +493,7 @@ class FilesViewModel(
             accepted = ui.accepted,
             introducerOffer = introducerOffer(status, prefs, ui),
             passwordProblem = status.folders.firstOrNull { it.id == folderId }?.deviceIds.orEmpty()
-                .firstNotNullOfOrNull { id -> status.devices.firstOrNull { it.id == id && it.password in PasswordCheck.PROBLEMS } }
+                .firstNotNullOfOrNull { id -> status.devices.firstOrNull { it.id == id && it.password != null } }
                 ?.let { PasswordProblem(it.id, it.name ?: it.id.substringBefore('-'), it.password!!) },
             menu = ui.menu?.let(byRef::get),
             confirmRemove = ui.remove?.let(byRef::get),

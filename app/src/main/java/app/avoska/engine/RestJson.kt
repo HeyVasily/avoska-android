@@ -10,6 +10,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import java.io.IOException
 import java.time.Instant
 
 /*
@@ -244,9 +245,15 @@ private fun folderDevice(deviceId: String, password: String?) = buildJsonObject 
  * its folder password, in the same write: Syncthing unshares a folder that an untrusted device
  * has without one.
  */
-fun folderDevicesPatch(folder: JsonElement, deviceId: String, password: String? = null): JsonObject {
+fun folderDevicesPatch(
+    folder: JsonElement,
+    deviceId: String,
+    password: String? = null,
+    requireExistingShare: Boolean = false,
+): JsonObject {
     val devices = (folder.jsonObject["devices"] as? JsonArray).orEmpty()
     val known = devices.any { (it as? JsonObject)?.str("deviceID") == deviceId }
+    if (requireExistingShare && !known) throw IOException("The folder is no longer shared with this device")
     val updated = devices.map { d ->
         val o = d as? JsonObject
         if (password != null && o?.str("deviceID") == deviceId) JsonObject(o + ("encryptionPassword" to JsonPrimitive(password))) else d

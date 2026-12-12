@@ -2,6 +2,9 @@ package app.avoska.ui.files
 
 import androidx.lifecycle.viewModelScope
 import app.avoska.AppSettings
+import app.avoska.R
+import app.avoska.engine.Connection
+import java.io.File
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FileRef
@@ -72,6 +75,50 @@ class FilesViewModelTest {
     private fun row(name: String) = runBlocking {
         withTimeout(TIMEOUT) { viewModel.uiState.first { s -> s.rows.orEmpty().any { it.entry.name == name } } }
             .rows!!.single { it.entry.name == name }
+    }
+
+    @Test
+    fun disconnectedStatusListsTheComputersAndSuggestsConnectingThem() {
+        val disconnected = engine.status.value.copy(
+            connection = Connection.NoDevice,
+            devices = engine.status.value.devices.map { it.copy(connected = false) },
+        )
+        val wrapped = object : SyncEngine by engine {
+            override val status = MutableStateFlow(disconnected)
+        }
+        val model = modelFor(wrapped, AppSettings(), DemoData.FOLDER_ID, "")
+        val details = model.uiState.value.connectionDetails
+        assertEquals(disconnected.devices, details.devices)
+        assertEquals(R.string.status_advice_connect, details.advice)
+        assertFalse(details.canRetry)
+        assertFalse(details.canOpenDiscovery)
+    }
+
+    @Test
+    fun startupFailureCanRetryAndOffersDiscoveryForAnUnreadableChoice() {
+        val wrapped = object : SyncEngine by engine {
+            override val status = MutableStateFlow(engine.status.value.copy(connection = Connection.Failed("test")))
+            var retries = 0
+            override fun retryEngineStart() { retries++ }
+        }
+        val settingsFile = File.createTempFile("status", ".properties")
+        try {
+            settingsFile.writeText("networkServers=INVALID")
+            val model = modelFor(wrapped, AppSettings(settingsFile), DemoData.FOLDER_ID, "")
+            val failed = model.uiState.value.connectionDetails
+            assertTrue(failed.canRetry)
+            assertTrue(failed.canOpenDiscovery)
+            assertEquals(R.string.network_servers_unreadable, failed.advice)
+            model.retryEngineStart()
+            assertEquals(1, wrapped.retries)
+
+            val readable = modelFor(wrapped, AppSettings(), DemoData.FOLDER_ID, "").uiState.value.connectionDetails
+            assertTrue(readable.canRetry)
+            assertFalse(readable.canOpenDiscovery)
+            assertEquals(R.string.status_advice_retry, readable.advice)
+        } finally {
+            settingsFile.delete()
+        }
     }
 
     @Test

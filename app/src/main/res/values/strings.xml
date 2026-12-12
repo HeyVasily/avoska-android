@@ -17,7 +17,12 @@
         <item quantity="one">%1$d of %2$d device connected</item>
         <item quantity="other">%1$d of %2$d devices connected</item>
     </plurals>
-    <string name="status_offline">Offline</string>
+    <string name="status_offline">No computer connected</string>
+    <string name="status_advice_add">Add a computer in Settings to start syncing.</string>
+    <string name="status_advice_connect">Open Syncthing on your computer and check that both devices are online.</string>
+    <string name="status_advice_connecting">Keep Syncthing open on your computer while the phone connects.</string>
+    <string name="status_advice_offline">Turn off Offline mode to connect to your computers.</string>
+    <string name="status_advice_retry">Tap Retry to start Syncthing again.</string>
     <string name="status_offline_mode">Offline mode</string>
     <string name="status_engine_failed">Syncthing could not start</string>
     <string name="tab_all_files">All files</string>
@@ -96,7 +101,7 @@
     <string name="section_devices">Devices</string>
     <string name="section_folders">Folders</string>
     <string name="section_sync">Sync</string>
-    <string name="section_this_phone">This phone</string>
+    <string name="section_about">About</string>
     <string name="add_device">Add device</string>
     <plurals name="folder_devices">
         <item quantity="one">%1$d device</item>
@@ -386,32 +391,30 @@
     <!-- Title of the Folder password screen and label of its text field. -->
     <string name="folder_password">Folder password</string>
     <!-- First text of the Folder password screen. %1$s is a device name, %2$s a folder name. -->
-    <string name="folder_password_intro">%1$s stores the folder %2$s encrypted. Enter its folder password.</string>
+    <string name="folder_password_intro">Folder password for %2$s on %1$s.</string>
     <!-- First text of the Folder password screen when the device shares several folders with this phone. %1$s is a device name. -->
-    <string name="folder_password_pick">Which folder does %1$s store encrypted?</string>
+    <string name="folder_password_pick">Choose a folder shared with %1$s.</string>
     <!-- Under a folder name in that list: this phone has a folder password for the folder on that device. -->
     <string name="folder_password_set">Folder password set</string>
     <!-- Under a folder name in that list: no folder password for the folder on that device. -->
     <string name="folder_password_none">No folder password</string>
-    <string name="folder_password_hint">Use the same folder password as on your computer. A device that does not hold the folder yet takes the password entered here.</string>
+    <string name="folder_password_hint">Use the folder password set on your computer.</string>
     <!-- Button at the end of the password field that shows the typed password. -->
     <string name="password_show">Show</string>
     <!-- The same button while the password is shown: hides it again. -->
     <string name="password_hide">Hide</string>
-    <!-- Under the password field after Save, while the connected device checks the password. -->
-    <string name="password_checking">Checking the password…</string>
-    <!-- Under the password field after Save, while the device is offline. %1$s is the device name. -->
-    <string name="password_checked_on_connect">The password is checked when %1$s connects.</string>
-    <string name="password_accepted">Password accepted</string>
-    <string name="password_wrong">Wrong password. The device holds this folder with another password.</string>
-    <string name="password_required">The device holds this folder encrypted. Enter its folder password.</string>
-    <string name="password_not_encrypted">The device does not hold this folder encrypted, so it needs no password. Remove the device and add it again as a trusted device.</string>
+    <string name="folder_password_saving">Saving…</string>
+    <string name="folder_password_saved">Saved</string>
+    <string name="folder_password_read_failed">Try reading the folder settings again.</string>
+    <string name="folder_password_share_unavailable">Share this folder with the device to set its password.</string>
+    <string name="folder_password_save_failed">Try saving the folder password again.</string>
     <!-- Short state in the device row of Settings and in the Files banner: the folder password does not match. -->
     <string name="password_problem_wrong">Wrong folder password</string>
     <!-- Short state in the device row of Settings and in the Files banner: the device holds encrypted data and the phone has no password for it. -->
     <string name="password_problem_required">Folder password needed</string>
     <!-- Short state in the device row of Settings and in the Files banner: a password is set, but the device holds plain data. -->
     <string name="password_problem_not_encrypted">Holds no encrypted data</string>
+    <string name="password_problem_possible">Check shared folder passwords</string>
     <!-- Banner on the Files screen. %1$s is a device name, %2$s one of the strings password_problem_*. -->
     <string name="password_banner">%1$s: %2$s</string>
     <!-- Button in the Files banner that opens the Folder password screen. -->

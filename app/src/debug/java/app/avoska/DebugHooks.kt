@@ -124,8 +124,8 @@ object DebugHooks {
                 )
             }
             "folder-password-wrong" -> {
-                engine.showPasswordCheck(DemoData.LAPTOP_ID, PasswordCheck.WRONG)
-                settings + Screen.FolderPassword(DemoData.FOLDER_ID, DemoData.LAPTOP_ID, forOffer = false)
+                engine.showPasswordProblem(DemoData.LAPTOP_ID, PasswordCheck.WRONG)
+                files
             }
             "settings-folder-offer" -> {
                 runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID) }

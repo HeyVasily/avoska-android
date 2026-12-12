@@ -2,67 +2,33 @@ package app.avoska.engine
 
 /** What Syncthing said about a device's folder password; null while nothing is known. */
 enum class PasswordCheck {
-    /** Saved; the device has not confirmed it yet. */
-    CHECKING,
-
-    /** The device exchanged its folder list with the password in place. */
-    ACCEPTED,
-
-    /** The device holds the folder encrypted with another password. */
-    WRONG,
-
-    /** The device holds encrypted data, and this phone has no password for it. */
-    REQUIRED,
-
-    /** A password is set, but the device holds plain data. */
-    NOT_ENCRYPTED,
-    ;
-
-    companion object {
-        /** Results the user has to act on. */
-        val PROBLEMS = setOf(WRONG, REQUIRED, NOT_ENCRYPTED)
-    }
+    WRONG, REQUIRED, NOT_ENCRYPTED, POSSIBLE,
 }
 
 /** An event from Syncthing's default subscription that bears on folder passwords. */
 data class SyncthingEvent(val type: String, val device: String? = null, val text: String? = null)
 
 /**
- * Folder password problems, read from Syncthing's events. A failed check is logged once as a
- * Failure event with a fixed text and no device; the device it concerns never confirms the
- * connection with ClusterConfigReceived. So a Failure marks every device that is connected
- * without a confirmation, and a confirmation clears that device's mark. A reconnect with the
- * same problem logs nothing new, so the mark outlives a disconnect.
+ * A recognized Failure can follow a confirmation on the same connection. Failures without a
+ * device identify the sole connected peer, or indicate a possible problem for each connected peer.
+ * A mark outlives disconnects because Syncthing can suppress a duplicate failure.
  */
 data class EncryptionWatch(
     val connected: Set<String> = emptySet(),
-    val confirmed: Set<String> = emptySet(),
     val problems: Map<String, PasswordCheck> = emptyMap(),
-    val checking: Set<String> = emptySet(),
 ) {
     fun reduce(events: List<SyncthingEvent>): EncryptionWatch = events.fold(this) { s, e -> s.on(e) }
 
     private fun on(e: SyncthingEvent): EncryptionWatch = when (e.type) {
-        "DeviceConnected" -> e.device?.let { copy(connected = connected + it, confirmed = confirmed - it) } ?: this
-        "DeviceDisconnected" -> e.device?.let { copy(connected = connected - it, confirmed = confirmed - it) } ?: this
-        "ClusterConfigReceived" -> e.device?.let {
-            copy(confirmed = confirmed + it, problems = problems - it, checking = checking - it)
-        } ?: this
+        "DeviceConnected" -> e.device?.let { copy(connected = connected + it) } ?: this
+        "DeviceDisconnected" -> e.device?.let { copy(connected = connected - it) } ?: this
+        "ClusterConfigReceived" -> e.device?.let { copy(problems = problems - it) } ?: this
         "Failure" -> FAILURES[e.text]?.let { problem ->
-            val unconfirmed = connected - confirmed
-            copy(problems = problems + unconfirmed.associateWith { problem }, checking = checking - unconfirmed)
+            val peer = e.device ?: connected.singleOrNull()
+            if (peer != null) copy(problems = problems + (peer to problem))
+            else copy(problems = problems + (connected - problems.keys).associateWith { PasswordCheck.POSSIBLE })
         } ?: this
         else -> this
-    }
-
-    /** A new password for [deviceId] was saved: its old result no longer holds. */
-    fun passwordSaved(deviceId: String) = copy(problems = problems - deviceId, checking = checking + deviceId)
-
-    /** What to show for [deviceId]; [usesPassword] when a folder shared with it has one. */
-    fun check(deviceId: String, usesPassword: Boolean): PasswordCheck? = problems[deviceId] ?: when {
-        deviceId in checking -> PasswordCheck.CHECKING
-        usesPassword && deviceId in confirmed -> PasswordCheck.ACCEPTED
-        else -> null
     }
 
     companion object {

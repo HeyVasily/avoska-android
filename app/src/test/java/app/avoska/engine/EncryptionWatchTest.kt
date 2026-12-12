@@ -13,49 +13,37 @@ class EncryptionWatchTest {
     private fun failure(text: String) = SyncthingEvent("Failure", text = text)
 
     @Test
-    fun aFailureMarksOnlyDevicesConnectedWithoutConfirmationAndOutlivesTheDisconnect() {
+    fun aFailureAfterConfirmationIsAttributedAndOutlivesTheDisconnect() {
         val watch = EncryptionWatch().reduce(
             listOf(
-                connected(computer), confirmed(computer),
-                connected(server), failure("different encryption passwords used"), disconnected(server),
+                connected(server), confirmed(server),
+                failure("remote expects to exchange encrypted data, but is configured for plain data"), disconnected(server),
             ),
         )
-        assertEquals(PasswordCheck.WRONG, watch.check(server, usesPassword = true))
-        assertNull(watch.check(computer, usesPassword = false))
-        // The reconnect with the same password logs nothing new: the mark stays (C27).
-        assertEquals(PasswordCheck.WRONG, watch.reduce(listOf(connected(server))).check(server, usesPassword = true))
+        assertEquals(PasswordCheck.REQUIRED, watch.problems[server])
+        assertEquals(PasswordCheck.REQUIRED, watch.reduce(listOf(connected(server))).problems[server])
+        assertNull(watch.reduce(listOf(connected(server), confirmed(server))).problems[server])
     }
 
     @Test
     fun eachKnownTextHasItsResultAndOthersAreIgnored() {
-        fun after(text: String) = EncryptionWatch().reduce(listOf(connected(server), failure(text))).check(server, true)
+        fun after(text: String) = EncryptionWatch().reduce(listOf(connected(server), failure(text))).problems[server]
         assertEquals(PasswordCheck.REQUIRED, after("remote expects to exchange encrypted data, but is configured for plain data"))
         assertEquals(PasswordCheck.REQUIRED, after("device is untrusted, but configured to receive plain data"))
         assertEquals(
             PasswordCheck.NOT_ENCRYPTED,
             after("remote expects to exchange plain data, but local data is encrypted (folder-type receive-encrypted)"),
         )
-        assertNull(EncryptionWatch().reduce(listOf(connected(server), failure("something else"))).check(server, false))
+        assertNull(EncryptionWatch().reduce(listOf(connected(server), failure("something else"))).problems[server])
     }
 
     @Test
-    fun aSavedPasswordIsCheckingUntilTheDeviceConfirmsOrFailsAgain() {
-        val wrong = EncryptionWatch().reduce(listOf(connected(server), failure("different encryption passwords used")))
-        val saved = wrong.passwordSaved(server)
-        assertEquals(PasswordCheck.CHECKING, saved.check(server, usesPassword = true))
-        assertEquals(PasswordCheck.ACCEPTED, saved.reduce(listOf(connected(server), confirmed(server))).check(server, true))
-        assertEquals(
-            PasswordCheck.WRONG,
-            saved.reduce(listOf(disconnected(server), connected(server), failure("different encryption passwords used"))).check(server, true),
+    fun anAnonymousFailureOnSeveralConnectionsMarksPossibleProblems() {
+        val both = EncryptionWatch().reduce(
+            listOf(connected(server), confirmed(server), connected(computer), failure("different encryption passwords used")),
         )
-    }
-
-    @Test
-    fun severalUnconfirmedDevicesAreAllMarkedAndClearOneByOne() {
-        val both = EncryptionWatch().reduce(listOf(connected(server), connected(computer), failure("different encryption passwords used")))
+        assertEquals(mapOf(server to PasswordCheck.POSSIBLE, computer to PasswordCheck.POSSIBLE), both.problems)
         val one = both.reduce(listOf(confirmed(computer)))
-        assertEquals(PasswordCheck.WRONG, one.check(server, true))
-        assertNull(one.check(computer, usesPassword = false))
-        assertEquals(PasswordCheck.ACCEPTED, one.check(computer, usesPassword = true))
+        assertEquals(mapOf(server to PasswordCheck.POSSIBLE), one.problems)
     }
 }

@@ -216,7 +216,7 @@ class RestJsonTest {
             json("""[{"deviceID":"$phone"},{"deviceID":"$peer","encryptionPassword":"new","introducedBy":""}]"""),
             folderDevicesPatch(existing, peer, "new")["devices"],
         )
-        // The same password changes nothing, so nothing is written (C27).
+        // The same password leaves the device list unchanged (C27).
         assertEquals(existing.jsonObject["devices"], folderDevicesPatch(existing, peer, "old")["devices"])
         assertEquals(json("""{"untrusted":true}"""), untrustedDevicePatch())
     }

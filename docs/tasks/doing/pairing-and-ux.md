@@ -44,9 +44,9 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
 - [ ] **Batch 2 close.** `docs/decisions.md`: Network levels (tap to open), Pause and stop behaviour and Transfer messages (network resume) and Folder size are updated; Sync finished, requests to connect and Introducer are added. Flows 1, 2, 3, 5, 6, 7 and 9, `docs/design/ui.md`, `docs/verification.md` and the screenshots match the app. `bash dev/check.sh` passes.
 
 ### Batch 3, polish
-- [ ] **Settings order.** Sync (Sync network, Offline mode), Devices, Folders, Storage, Advanced (Discovery and relays, My device ID), About. Storage opens On device sorted by size; with several folders it opens the folder list. Check: the `settings` scene.
-- [ ] **Status.** The status without a connected device reads "No computer connected", and the status line opens a sheet that lists the devices with advice. "Syncthing could not start" has Retry, and a link to Discovery and relays when its saved choice is unreadable. Check: view model tests.
-- [ ] **Folder password.** After Save or Accept the screen stays and shows "Checking…" until the password is accepted or reported wrong. Opened from a folder's banner it preselects that folder, and the choice stays open. The hint reads "Use the folder password set on your computer." Check: `FolderPasswordViewModelTest`.
+- [x] **Settings order.** Sync (Sync network, Offline mode), Devices, Folders, Storage, Advanced (Discovery and relays, My device ID), About. Storage opens On device sorted by size; with several folders it opens the folder list. Check: the `settings` scene.
+- [x] **Status.** The status without a connected device reads "No computer connected", and the status line opens a sheet that lists the devices with advice. "Syncthing could not start" has Retry, and a link to Discovery and relays when its saved choice is unreadable. Check: view model tests.
+- [x] **Folder password.** After Save or Accept, show "Saving…" while Syncthing saves the change. A successful Save shows "Saved". A successfully configured offer follows the normal offer navigation. If saving fails, keep the form open for Retry. If Syncthing later reports a password problem, show the device warning and let the user reopen Folder password from Files or Settings. Opened from a folder's banner, the form preselects that folder and keeps the other choices visible. The hint reads "Use the folder password set on your computer." Check: `FolderPasswordViewModelTest` and the password persistence and offer recovery tests.
 - [ ] **Sort and tab.** The sort order is saved in the app settings and applies in every folder. The app opens on On device when offline mode is on or the phone is without a network. Check: `AppSettingsTest`; a view model test.
 - [ ] **Time remaining.** The bar and the notification show "about 12 min left", from a smoothed rate. Check: a unit test with a virtual clock.
 - [ ] **On device groups.** On device is grouped by parent folder (for example a season), headed by the path inside the shared folder, each group with "Remove (14.2 GB)" and one confirmation. Check: `FilesModelTest`; the `files-on-device` scene.
@@ -137,6 +137,18 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
 - Sync and Download now completion notices expire after about 3 seconds in the foreground
   and 30 seconds in the background. Opening the app clears the background notice.
   `TransferCompletionTest` covers both paths (#87).
+
+- Settings shows Sync, Devices, Folders, Storage, Advanced and About in order. Storage opens
+  On device sorted by size, with a folder list for several folders. `StartStackTest` verifies
+  the routes, and the `settings` scene shows the updated layout in both themes.
+- The Files status opens a sheet with computers, connection advice, Retry for startup failure
+  and Discovery and relays for an unreadable saved choice. `FilesViewModelTest` covers the
+  status and recovery actions.
+- The folder password form shows Saving… until Syncthing saves the change. Save shows Saved,
+  and a configured offer follows the normal navigation. A later password problem appears in
+  Files and Settings. The form preselects the banner's folder and keeps other choices visible.
+  View-model, password persistence and offer recovery tests cover the flow. The light and dark
+  scenes show the offer form and the Files warning.
 
 ## Next
 - Network resume in its own pull request.

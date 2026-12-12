@@ -4,9 +4,12 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -26,16 +29,23 @@ import app.avoska.engine.Connection
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FolderOffer
+import app.avoska.engine.LocalCopy
+import app.avoska.engine.NetworkMode
 import app.avoska.engine.PendingDevice
 import app.avoska.engine.SyncEngine
 import app.avoska.ui.theme.AvoskaTheme
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import java.io.File
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -83,11 +93,13 @@ class AppNavigationTest {
         compose.runOnIdle { container.settings.setOfflineMode(true) }
         compose.waitUntil(5_000) { engine.status.value.connection == Connection.Disabled }
         compose.runOnIdle { engine.removeFolder(offer.folderId) }
-        compose.onNodeWithText(label(R.string.confirm_on_computer)).assertIsDisplayed()
+        val confirm = compose.onNodeWithText(label(R.string.confirm_on_computer))
+        compose.waitUntil(5_000) { confirm.isDisplayed() }
         compose.onNodeWithText(label(R.string.turn_off)).performSemanticsAction(SemanticsActions.OnClick)
         compose.waitUntil(5_000) { engine.status.value.connection != Connection.Disabled }
         compose.runOnIdle { engine.connectPendingDevices() }
-        compose.onNodeWithText(DemoData.OFFERED_FOLDER_LABEL).assertIsDisplayed()
+        val offeredFolder = compose.onNodeWithText(DemoData.OFFERED_FOLDER_LABEL)
+        compose.waitUntil(5_000) { offeredFolder.isDisplayed() }
     }
 
     @Test
@@ -101,11 +113,84 @@ class AppNavigationTest {
         val stack = startStack(engine.status.value)
         compose.setContent { AvoskaTheme { AppNavigation(container, stack, onExit = {}) } }
         compose.waitUntil(5_000) { engine.status.value.connection == Connection.Disabled }
+        val turnOff = compose.onNodeWithText(compose.activity.getString(R.string.turn_off))
+        compose.waitUntil(5_000) { turnOff.isDisplayed() }
         compose.onNodeWithText(compose.activity.getString(R.string.add_a_device)).assertIsDisplayed()
-        val label = compose.activity.getString(R.string.turn_off)
-        compose.waitUntil(5_000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText(label).performSemanticsAction(SemanticsActions.OnClick)
+        turnOff.performSemanticsAction(SemanticsActions.OnClick)
         compose.waitUntil(5_000) { engine.status.value.connection != Connection.Disabled }
+    }
+
+    @Test
+    fun firstRunAddCanRepairUnreadableDiscoverySettings() = repairDiscoveryOnFirstRun(withDevice = false)
+
+    @Test
+    fun firstRunWaitCanRepairUnreadableDiscoverySettings() = repairDiscoveryOnFirstRun(withDevice = true)
+
+    private fun repairDiscoveryOnFirstRun(withDevice: Boolean) {
+        val file = File.createTempFile("network-settings", ".properties", compose.activity.cacheDir)
+        try {
+            file.writeText("networkServers=INVALID\n")
+            val settings = AppSettings(file)
+            val initial = DemoData.initialState()
+            val demo = DemoSyncEngine(CoroutineScope(Dispatchers.Main), initial.copy(
+                folders = emptyList(),
+                devices = if (withDevice) initial.devices.take(1) else emptyList(),
+            ), autoAdvance = false)
+            val engine = object : SyncEngine by demo {
+                override val status = MutableStateFlow(demo.status.value.copy(connection = Connection.Failed("test")))
+                var retries = 0
+                override fun retryEngineStart() { retries++ }
+            }
+            val pairingTitle = label(if (withDevice) R.string.confirm_on_computer else R.string.add_a_device)
+            val stack = startStack(engine.status.value)
+            compose.setContent {
+                AvoskaTheme { AppNavigation(engine, settings, stack, onExit = {}) }
+            }
+            compose.onNodeWithText(pairingTitle).assertIsDisplayed()
+            compose.onNodeWithText(label(R.string.status_engine_failed)).assertIsDisplayed()
+            compose.onNodeWithText(label(R.string.retry)).performClick()
+            compose.runOnIdle { assertEquals(1, engine.retries) }
+            val discovery = label(R.string.network_servers)
+            compose.onNodeWithText(discovery).performClick()
+            compose.onNodeWithText(label(R.string.network_servers_unreadable)).assertIsDisplayed()
+            compose.onNodeWithText(label(R.string.network_servers_public)).performClick()
+            compose.onNodeWithText(label(R.string.save)).performScrollTo().performClick()
+            compose.onNodeWithText(label(R.string.network_servers_saved)).assertIsDisplayed()
+            val saved = AppSettings(file).preferences.value
+            assertFalse(saved.networkUnreadable)
+            assertEquals(NetworkMode.PUBLIC, saved.networkServers.mode)
+            compose.onNodeWithContentDescription(label(R.string.back)).performClick()
+            compose.onNodeWithText(pairingTitle).assertIsDisplayed()
+            compose.onNodeWithText(discovery).assertDoesNotExist()
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun storageDefaultsApplyOnlyAtTheSharedFolderRoot() {
+        val initial = DemoData.initialState()
+        val episode = DemoData.files().single { it.ref.name == "Episode 01.mkv" }.copy(local = LocalCopy.NONE)
+        val engine = DemoSyncEngine(CoroutineScope(Dispatchers.Main), initial.copy(
+            folders = initial.folders.filter { it.id == DemoData.FOLDER_ID },
+            files = mapOf(episode.ref to episode),
+            connecting = false,
+        ), autoAdvance = false)
+        val settings = AppSettings()
+        val stack = startStack(engine.status.value)
+        compose.setContent {
+            AvoskaTheme { AppNavigation(engine, settings, stack, onExit = {}) }
+        }
+        compose.onNodeWithContentDescription(label(R.string.settings)).performClick()
+        compose.onNodeWithText(label(R.string.storage)).performScrollTo().performClick()
+        val allFiles = compose.onNodeWithText(label(R.string.tab_all_files))
+        allFiles.assertIsNotSelected()
+        compose.onNodeWithText(label(R.string.sort_size)).assertIsSelected()
+        allFiles.performClick()
+        compose.onNodeWithText("Series").assertIsDisplayed().performClick()
+        allFiles.assertIsSelected()
+        compose.onNodeWithText(label(R.string.sort_name)).assertIsSelected()
+        compose.onNodeWithText("Episode 01.mkv").assertIsDisplayed()
     }
 
     @Test
@@ -281,9 +366,9 @@ class AppNavigationTest {
             form.assertIsDisplayed()
             back.assertDoesNotExist()
             compose.runOnIdle { publish.complete(Unit) }
-            compose.waitUntil(5_000) { demo.status.value.folders.isNotEmpty() }
+            compose.waitUntil(5_000) { back.isDisplayed() }
             form.assertIsDisplayed()
-            back.assertIsDisplayed().performClick()
+            back.performClick()
             compose.onNodeWithText(label(R.string.tab_all_files)).assertIsDisplayed()
         } finally {
             publish.complete(Unit)
@@ -338,6 +423,41 @@ class AppNavigationTest {
     }
 
     private fun label(id: Int) = compose.activity.getString(id)
+
+    @Test
+    fun aPendingBooksPasswordStaysOpenAfterMoviesIsRemovedAndTheStackIsRestored() {
+        val demo = DemoSyncEngine(CoroutineScope(Dispatchers.Main), autoAdvance = false).apply { connectPendingDevices() }
+        val receipt = CompletableDeferred<Boolean>()
+        val peer = DemoData.HOME_PC_ID
+        val engine = object : SyncEngine by demo {
+            override fun setFolderPassword(folderId: String, deviceId: String, password: String): Deferred<Boolean> {
+                assertEquals("books", folderId)
+                assertEquals(peer, deviceId)
+                return receipt
+            }
+
+            override fun activeFolderPasswordWrite(folderId: String, deviceId: String): Deferred<Boolean>? =
+                receipt.takeIf { folderId == "books" && deviceId == peer }
+        }
+        val movies = Screen.Files(DemoData.FOLDER_ID)
+        val stack = listOf(movies, Screen.FolderPassword(movies.folderId, peer, forOffer = false))
+        val settings = AppSettings()
+        val restore = StateRestorationTester(compose)
+        restore.setContent { AvoskaTheme { AppNavigation(engine, settings, stack, onExit = {}) } }
+
+        compose.onNodeWithText("Books").performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("fixture entry")
+        compose.onNodeWithText(label(R.string.save)).performClick()
+        val saving = compose.onNodeWithText(label(R.string.folder_password_saving))
+        saving.assertIsDisplayed()
+
+        compose.runOnIdle { demo.removeFolder(movies.folderId) }
+        saving.assertIsDisplayed()
+        restore.emulateSavedInstanceStateRestore()
+        saving.assertIsDisplayed()
+        compose.runOnIdle { receipt.complete(true) }
+        compose.onNodeWithText(label(R.string.folder_password_saved)).assertIsDisplayed()
+    }
 
     @Test
     fun folderListBackAndRestoreThenAcceptAndRemove() {

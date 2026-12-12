@@ -1,5 +1,7 @@
 package app.avoska.engine
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -290,20 +292,35 @@ class DemoSyncEngine(
         }
     }
 
-    /** The demo has no folder data to check a password against: a connected device accepts any. */
-    override fun setFolderPassword(folderId: String, deviceId: String, password: String) = mutate { it.withPassword(folderId, deviceId) }
+    override fun setFolderPassword(folderId: String, deviceId: String, password: String): Deferred<Boolean> {
+        var shared = false
+        mutate {
+            shared = it.folders.any { folder -> folder.id == folderId && deviceId in folder.deviceIds }
+            if (shared) it.withPassword(folderId, deviceId) else it
+        }
+        return CompletableDeferred(shared)
+    }
 
     /** Like the real engine, a saved password leaves the device's trust as it is. */
     private fun DemoState.withPassword(folderId: String, deviceId: String) = copy(
         folders = folders.map { if (it.id == folderId) it.copy(passwordDeviceIds = it.passwordDeviceIds + deviceId) else it },
-        devices = devices.map {
-            if (it.id != deviceId) it else it.copy(password = if (it.connected) PasswordCheck.ACCEPTED else PasswordCheck.CHECKING)
-        },
     )
 
-    /** Debug scenes: shows [check] for [deviceId]. */
-    fun showPasswordCheck(deviceId: String, check: PasswordCheck) = mutate { s ->
-        s.copy(devices = s.devices.map { if (it.id == deviceId) it.copy(password = check) else it })
+    override suspend fun restoreFolderPassword(folderId: String, deviceId: String, forOffer: Boolean): FolderPasswordRestore {
+        val state = status.value
+        if (state.connection == Connection.Disabled) return FolderPasswordRestore.ReadFailed
+        val folder = state.folders.firstOrNull { it.id == folderId && deviceId in it.deviceIds }
+        if (!forOffer) return folder?.let { FolderPasswordRestore.Edit }
+            ?: FolderPasswordRestore.Unavailable
+        val pending = state.pendingOffers.firstOrNull { it.folderId == folderId && it.deviceId == deviceId }
+        val offer = pending ?: folder?.let { FolderOffer(it.id, it.label, deviceId) }
+        return if (offer == null) FolderPasswordRestore.Unavailable
+        else FolderPasswordRestore.Offer(offer, configured = deviceId in folder?.passwordDeviceIds.orEmpty())
+    }
+
+    /** Debug scenes: reports a password problem on one of the device's shares. */
+    fun showPasswordProblem(deviceId: String, problem: PasswordCheck) = mutate { s ->
+        s.copy(devices = s.devices.map { if (it.id == deviceId) it.copy(password = problem) else it })
     }
 
     override fun ignoreFolder(offer: FolderOffer) = mutate { s -> s.copy(offers = s.offers - offer) }
