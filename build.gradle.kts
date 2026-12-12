@@ -5,7 +5,7 @@ buildscript {
             val patchedVersion = when (requested.group + ":" + requested.name) {
                 "org.bouncycastle:bcprov-jdk18on",
                 "org.bouncycastle:bcpkix-jdk18on",
-                "org.bouncycastle:bcutil-jdk18on" -> "1.85"
+                "org.bouncycastle:bcutil-jdk18on" -> "1.87"
                 "com.google.guava:guava" -> "33.7.2-jre"
                 "org.bitbucket.b_c:jose4j" -> "0.9.6"
                 "org.jdom:jdom2" -> "2.0.6.1"
@@ -29,9 +29,9 @@ plugins {
 subprojects {
     configurations.matching { it.name == "androidLintTool" }.configureEach {
         resolutionStrategy.force(
-            "org.bouncycastle:bcprov-jdk18on:1.85",
-            "org.bouncycastle:bcpkix-jdk18on:1.85",
-            "org.bouncycastle:bcutil-jdk18on:1.85",
+            "org.bouncycastle:bcprov-jdk18on:1.87",
+            "org.bouncycastle:bcpkix-jdk18on:1.87",
+            "org.bouncycastle:bcutil-jdk18on:1.87",
             "com.google.guava:guava:33.7.2-jre",
             "org.bitbucket.b_c:jose4j:0.9.6",
             "org.jdom:jdom2:2.0.6.1",
