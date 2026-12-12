@@ -87,7 +87,8 @@ internal interface TransferBackend {
     suspend fun release()
     suspend fun plan(request: TransferRequest): TransferPlan
     suspend fun stagedBytes(folderId: String): Long
-    suspend fun start(folderId: String, names: List<String>): String
+    /** Check [canStart] after acquiring the backend's lock, just before starting the batch. */
+    suspend fun start(folderId: String, names: List<String>, canStart: () -> Boolean): String?
     suspend fun progress(id: String): TransferProgress
     suspend fun cancel(id: String)
     /** Records a published file; false when it was deselected meanwhile and has been removed. */
@@ -364,6 +365,10 @@ internal class Transfers(
         }
     }
 
+    fun waitingSyncConnectivityStopped(): Boolean = synchronized(lock) {
+        waitingSync.value != null && systemStopped(SYNC, connectivity = true)
+    }
+
     fun systemStopped(
         request: TransferRequest,
         connectivity: Boolean = false,
@@ -611,16 +616,22 @@ internal class Transfers(
                     (files.sumOf { it.size } - backend.stagedBytes(folder)).coerceAtLeast(0)
                 }
             } ?: return TransferResult.Stopped
+            interruption(run)?.let { return it }
             if (bytesRequired > backend.freeBytes()) return TransferResult.Failed(SyncFailure.OUT_OF_SPACE)
 
             val folder = plan.first().ref.folderId
             val files = plan.asSequence().filter { it.ref.folderId == folder }.take(MAX_BATCH).toList()
             if (needsReplan(run, priorities, files)) continue
             publish(run, plan, files)
+            var blocked: TransferResult? = null
             val batch = try {
                 // Capture the ID before a concurrent host cancellation can unwind the run.
                 withContext(NonCancellable) {
-                    Batch(backend.start(folder, files.map { it.ref.path }), folder, files).also { run.batch = it }
+                    val id = backend.start(folder, files.map { it.ref.path }) {
+                        blocked = instruction(run) ?: backend.gate(run.request)?.let { TransferResult.Paused(it) }
+                        blocked == null
+                    }
+                    id?.let { Batch(it, folder, files).also { run.batch = it } }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -631,6 +642,7 @@ internal class Transfers(
                 if (++startFailures >= MAX_START_ATTEMPTS) return TransferResult.Failed(SyncFailure.OTHER)
                 continue
             }
+            if (batch == null) return checkNotNull(blocked)
             startFailures = 0
 
             val result = watch(run, batch, plan, priorities)

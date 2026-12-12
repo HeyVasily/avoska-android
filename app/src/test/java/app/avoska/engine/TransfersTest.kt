@@ -1,5 +1,6 @@
 package app.avoska.engine
 
+import app.avoska.transfer.SyncJobService
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -168,6 +169,29 @@ class TransfersTest {
         assertEquals(id, f.transfers.syncWaitingForNetwork.value?.id)
         assertFalse(f.transfers.resume())
         assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+    }
+
+    @Test
+    fun queuedConnectivityStopKeepsRetryAfterTheRunFinishesUnlessTheUserCancelled() = runTest {
+        val commands = listOf<((Transfers) -> Unit)?>(null, { it.pause() }, { it.stop() })
+        for (command in commands) {
+            val f = fixture(ONE)
+            f.backend.allowCompletion = false
+            assertTrue(f.transfers.request(SYNC))
+            val job = SyncJobService.RunningJob(SYNC, f.transfers, "WIFI")
+            val sync = async { f.transfers.run(SYNC) }
+            runCurrent()
+
+            f.backend.networkAllowed = false
+            f.transfers.wake()
+            assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
+            command?.invoke(f.transfers)
+
+            // The run has settled, and Android handles the stop before the queued finish reply.
+            assertFalse(job.connectivityStoppedAfterFinish(SYNC, "ANY"))
+            assertEquals(command == null, job.connectivityStoppedAfterFinish(SYNC, "WIFI"))
+            assertEquals(command == null, f.host.hasScheduledSync())
+        }
     }
 
     @Test
@@ -466,6 +490,42 @@ class TransfersTest {
         assertEquals(TransferResult.Failed(SyncFailure.OUT_OF_SPACE), f.transfers.run(SYNC))
         assertEquals(listOf(listOf(ONE)), f.backend.starts)
         assertEquals(SyncFailure.OUT_OF_SPACE, f.transfers.state.value.failure)
+    }
+
+    @Test
+    fun connectivityStopWhileReadingStagedBytesStartsNoBatch() = runTest {
+        val f = fixture(ONE)
+        val staged = CompletableDeferred<Unit>()
+        f.backend.stagingGate = staged
+        assertTrue(f.transfers.request(SYNC))
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertEquals(1, f.backend.stagingReads)
+
+        f.backend.networkAllowed = false
+        assertTrue(f.transfers.systemStopped(SYNC, connectivity = true))
+        staged.complete(Unit)
+
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
+        assertEquals(0, f.backend.startAttempts)
+        assertTrue(f.backend.starts.isEmpty())
+    }
+
+    @Test
+    fun networkLossWhileWaitingForTheStartLockStartsNoBatch() = runTest {
+        val f = fixture(ONE)
+        val start = CompletableDeferred<Unit>()
+        f.backend.startGate = start
+        assertTrue(f.transfers.request(SYNC))
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertEquals(1, f.backend.startAttempts)
+
+        f.backend.networkAllowed = false
+        start.complete(Unit)
+
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
+        assertTrue(f.backend.starts.isEmpty())
     }
 
     @Test
@@ -1299,6 +1359,8 @@ class TransfersTest {
         var releaseGate: CompletableDeferred<Unit>? = null
         var stagingGate: CompletableDeferred<Unit>? = null
         var stagingReads = 0
+        var startGate: CompletableDeferred<Unit>? = null
+        var startAttempts = 0
         var finishGate: CompletableDeferred<Unit>? = null
         var allowCompletion = true
         var preview = 0L
@@ -1361,7 +1423,10 @@ class TransfersTest {
             return stage[folderId] ?: 0L
         }
 
-        override suspend fun start(folderId: String, names: List<String>): String {
+        override suspend fun start(folderId: String, names: List<String>, canStart: () -> Boolean): String? {
+            startAttempts++
+            startGate?.await()
+            if (!canStart()) return null
             current = names.map { FileRef(folderId, it) }
             starts += current
             cancelled = false

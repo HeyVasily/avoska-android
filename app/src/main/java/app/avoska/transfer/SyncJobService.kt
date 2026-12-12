@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 class SyncJobService : JobService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val active = mutableMapOf<Int, RunningJob>()
+    private var finishingSync: RunningJob? = null
 
     override fun onStartJob(params: JobParameters): Boolean {
         DebugHooks.engineTrace.jobStarted()
@@ -29,6 +30,7 @@ class SyncJobService : JobService() {
         val container = (application as AvoskaApp).container()
         val transfers = container.transfers ?: return false
         val job = RunningJob(request, transfers, params.extras.getString(SYNC_CONSTRAINT))
+        if (params.jobId == JOB_ID) finishingSync = null
         active[params.jobId] = job
         val notificationId = if (request.kind == SyncKind.SYNC) TransferNotifications.JOB_RUNNING_ID
             else TransferNotifications.DOWNLOAD_RUNNING_ID
@@ -75,7 +77,11 @@ class SyncJobService : JobService() {
                 reporter.cancel()
                 if (active[params.jobId] === job) {
                     active.remove(params.jobId)
-                    if (!job.stopped) jobFinished(params, retry)
+                    if (!job.stopped) {
+                        // Android can deliver a stop that was queued before this finish reply.
+                        if (retry) finishingSync = job
+                        jobFinished(params, retry)
+                    }
                 }
             }
         }
@@ -84,13 +90,15 @@ class SyncJobService : JobService() {
 
     override fun onStopJob(params: JobParameters): Boolean {
         DebugHooks.engineTrace.jobStopped(params.stopReason)
-        val job = active[params.jobId] ?: return false
-        if (TransferIntents.decode(params.extras) != job.request ||
-            params.extras.getString(SYNC_CONSTRAINT) != job.constraint) return false
+        val connectivity = params.stopReason == JobParameters.STOP_REASON_CONSTRAINT_CONNECTIVITY
+        val request = TransferIntents.decode(params.extras)
+        val constraint = params.extras.getString(SYNC_CONSTRAINT)
+        val job = active[params.jobId] ?: return connectivity && params.jobId == JOB_ID &&
+            finishingSync?.connectivityStoppedAfterFinish(request, constraint) == true
+        if (!job.matches(request, constraint)) return false
         job.stopped = true
         Log.i(TRANSFER_LOG_TAG, "$STOPPED_LINE ${params.stopReason}")
         val cancelled = params.stopReason == JobParameters.STOP_REASON_CANCELLED_BY_APP
-        val connectivity = params.stopReason == JobParameters.STOP_REASON_CONSTRAINT_CONNECTIVITY
         val pendingConstraint = if (cancelled && job.request.kind == SyncKind.SYNC) {
             getSystemService(JobScheduler::class.java).getPendingJob(params.jobId)?.extras?.getString(SYNC_CONSTRAINT)
         } else null
@@ -104,8 +112,14 @@ class SyncJobService : JobService() {
         )
     }
 
-    private class RunningJob(val request: TransferRequest, val transfers: Transfers, val constraint: String?) {
+    internal class RunningJob(val request: TransferRequest, val transfers: Transfers, val constraint: String?) {
         var stopped = false
+
+        fun matches(request: TransferRequest?, constraint: String?): Boolean =
+            this.request == request && this.constraint == constraint
+
+        fun connectivityStoppedAfterFinish(request: TransferRequest?, constraint: String?): Boolean =
+            matches(request, constraint) && transfers.waitingSyncConnectivityStopped()
     }
 
     companion object {
