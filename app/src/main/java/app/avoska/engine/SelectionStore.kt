@@ -19,7 +19,11 @@ import java.io.File
  * nearest rule, itself or an ancestor. Newly selected roots wait for a user-started transfer.
  * Deselected roots whose local data is still being removed are journalled in the same file.
  */
-class SelectionStore(private val file: File) {
+class SelectionStore(
+    private val file: File,
+    /** Writes the file atomically; tests pass one that fails. */
+    private val write: (File, JsonObject) -> Unit = ::writeAtomicJson,
+) {
     data class FolderSelection(val rules: Map<String, Boolean>, val manualRoots: Set<String>)
 
     private data class Selection(
@@ -49,12 +53,9 @@ class SelectionStore(private val file: File) {
         FolderSelection(current.rules[folderId].orEmpty(), current.manual[folderId].orEmpty())
     }
 
-    fun set(folderId: String, path: String, keep: Boolean) = setAll(folderId, listOf(path), keep)
-
-    /** Sets the choice of every path in [paths], with one write. */
-    fun setAll(folderId: String, paths: Collection<String>, keep: Boolean) = synchronized(lock) {
+    fun set(folderId: String, path: String, keep: Boolean) = synchronized(lock) {
         if (folderId in current.removingFolders) return@synchronized
-        val next = paths.fold(current) { selection, path -> withRule(selection, folderId, path, keep) }
+        val next = withRule(current, folderId, path, keep)
         if (next != current) update(next)
     }
 
@@ -64,17 +65,28 @@ class SelectionStore(private val file: File) {
      */
     fun beginRemoval(folderId: String, path: String): Boolean = beginRemovals(folderId, listOf(path))
 
-    /** [beginRemoval] for every path in [paths] together, in one durable write. */
+    /**
+     * [beginRemoval] for every path in [paths] together, in one durable write. Built in one pass,
+     * so a large album holds the lock only briefly.
+     */
     fun beginRemovals(folderId: String, paths: Collection<String>): Boolean = synchronized(lock) {
         if (folderId in current.removingFolders) return@synchronized false
         if (paths.isEmpty()) return@synchronized true
-        var next = current
-        var roots = current.removing[folderId].orEmpty()
-        for (path in paths) {
-            next = withRule(next, folderId, path, keep = false)
-            roots = roots.filterNot { it.isAtOrUnder(path) }.toSet() + path
-        }
-        runCatching { update(next.copy(removing = next.removing + (folderId to roots)), strict = true) }.isSuccess
+        val requested = paths.toSet()
+        // A path inside another requested path is covered by it.
+        val roots = requested.filter { it.isEmpty() || !it.parentPath().isAtOrUnderAny(requested) }
+        val folder = current.rules[folderId].orEmpty()
+        val outside = folder.filterKeys { !it.isAtOrUnderAny(requested) }
+        // An exact rule only where the inherited choice keeps the path; the root always gets one.
+        val rules = outside + roots.filter { it.isEmpty() || isKept(outside, it.parentPath()) }.associateWith { false }
+        val manual = current.manual[folderId].orEmpty().filterNot { it.isAtOrUnderAny(requested) }.toSet()
+        val removing = current.removing[folderId].orEmpty().filterNot { it.isAtOrUnderAny(requested) }.toSet() + roots
+        val next = current.copy(
+            rules = if (rules.isEmpty()) current.rules - folderId else current.rules + (folderId to rules),
+            manual = replaceRoots(current, folderId, manual),
+            removing = current.removing + (folderId to removing),
+        )
+        runCatching { update(next, strict = true) }.isSuccess
     }
 
     /** Clears a finished removal. If the write fails, the next start repeats the removal. */
@@ -181,7 +193,7 @@ class SelectionStore(private val file: File) {
             put("manual", JsonObject(next.manual.mapValues { (_, roots) -> JsonArray(roots.sorted().map(::JsonPrimitive)) }))
             put("removing", JsonObject(next.removing.mapValues { (_, roots) -> JsonArray(roots.sorted().map(::JsonPrimitive)) }))
         }
-        val result = runCatching { writeAtomicJson(file, json) }
+        val result = runCatching { write(file, json) }
         if (strict) result.getOrThrow()
         needsSave = result.isFailure
         current = next

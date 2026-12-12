@@ -278,18 +278,26 @@ internal class RestSyncEngine(
             refreshRequests?.trySend(setOf(ref.folderId))
             return selection.saved
         }
-        return deselect(ref.folderId, listOf(ref.path))
-    }
-
-    override fun removeLocal(folderId: String, paths: List<String>): Boolean =
-        visibleFolder(folderId) && deselect(folderId, paths.distinct())
-
-    private fun deselect(folderId: String, paths: List<String>): Boolean {
-        if (paths.isEmpty()) return true
         // The journal is the commit point; without it the copies are removed all the same, and only a
         // crash before the removal ends could leave them on the device, unselected.
-        val journalled = selection.beginRemovals(folderId, paths)
-        if (!journalled) selection.setAll(folderId, paths, false)
+        val journalled = selection.beginRemoval(ref.folderId, ref.path)
+        if (!journalled) selection.set(ref.folderId, ref.path, false)
+        removeDeselected(ref.folderId, listOf(ref.path))
+        return journalled || selection.saved
+    }
+
+    override fun removeLocal(folderId: String, paths: List<String>): Boolean {
+        if (!visibleFolder(folderId)) return false
+        val distinct = paths.distinct()
+        // Only a committed journal lets a restart finish every file, so nothing happens without it.
+        if (!selection.beginRemovals(folderId, distinct)) return false
+        removeDeselected(folderId, distinct)
+        return true
+    }
+
+    /** Hides the deselected [paths] at once and removes their local data in the background. */
+    private fun removeDeselected(folderId: String, paths: List<String>) {
+        if (paths.isEmpty()) return
         val roots = paths.toSet()
         val removed = { path: String -> path.isAtOrUnderAny(roots) && !removals.isKept(folderId, path) }
         folders.update { current ->
@@ -323,7 +331,6 @@ internal class RestSyncEngine(
                 }
             }
         }
-        return journalled || selection.saved
     }
 
     override fun validateNetwork(networkJson: String): String? = process.validateNetwork(networkJson)

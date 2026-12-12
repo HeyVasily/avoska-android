@@ -167,6 +167,50 @@ class SelectionStoreTest {
     }
 
     @Test
+    fun aLargeAlbumIsJournalledInOnePassWhileOtherCallsKeepGoing() {
+        val file = File(tmp.root, "selection.json")
+        val s = store(file)
+        s.set("media", "Album", true)
+        val photos = (1..12_000).map { "Album/photo $it.jpg" }
+        var slowest = 0L
+        var done = false
+        val batch = Thread {
+            assertTrue(s.beginRemovals("media", photos))
+            done = true
+        }
+        batch.start()
+        // Another selection action meanwhile, as a Keep tap does through the engine.
+        while (batch.isAlive) {
+            val start = System.nanoTime()
+            s.folderRemovals()
+            slowest = maxOf(slowest, System.nanoTime() - start)
+        }
+        batch.join()
+        assertTrue(done)
+        assertTrue("a call waited ${slowest / 1_000_000} ms", slowest < 1_000_000_000L)
+        val reloaded = store(file)
+        assertEquals(photos.toSet(), reloaded.removals()["media"])
+        assertTrue(photos.none { reloaded.kept("media", it) })
+        assertTrue("the album's other photos stay selected", reloaded.kept("media", "Album/photo 12001.jpg"))
+    }
+
+    @Test
+    fun aBatchKeepsInheritedChoicesAndCoversNestedPaths() {
+        val file = File(tmp.root, "selection.json")
+        val s = store(file)
+        s.set("media", "Series", true)
+        s.set("media", "Series/Season 2", false)
+        s.set("media", "Series/Season 2/e1.mkv", true)
+        assertTrue(s.beginRemovals("media", listOf("Series/Season 1", "Series/Season 1/e1.mkv", "Series/Season 2/e1.mkv")))
+        val reloaded = store(file)
+        // A requested path inside another requested path is covered by it.
+        assertEquals(setOf("Series/Season 1", "Series/Season 2/e1.mkv"), reloaded.removals()["media"])
+        // Season 2 was already off, so its file needs no rule of its own.
+        assertEquals(mapOf("Series" to true, "Series/Season 2" to false, "Series/Season 1" to false), reloaded.rules.value["media"])
+        assertTrue(reloaded.kept("media", "Series/Season 3/e1.mkv"))
+    }
+
+    @Test
     fun aPathIsAtOrUnderAnyOfSeveralRoots() {
         val roots = setOf("Series/Season 1", "a.mkv")
         assertTrue("Series/Season 1/e.mkv".isAtOrUnderAny(roots))
