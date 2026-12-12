@@ -316,8 +316,8 @@ internal fun AppNavigation(
                         onUseAnotherId = { if (backStack.lastOrNull() == key) replaceStack(listOf(Screen.AddDevice)) },
                         active = active,
                         onDone = {
-                            // Back to where Add device was opened, normally Settings.
-                            backStack.removeAll { it is Screen.ConnectFolder || it == Screen.AddDevice }
+                            val settingsIndex = backStack.indexOfLast { it == Screen.Settings }
+                            if (settingsIndex >= 0) replaceStack(backStack.take(settingsIndex + 1)) else pop()
                         },
                         onOfferPassword = { push(Screen.FolderPassword(it.folderId, it.deviceId, forOffer = true)) },
                         onTurnOffOffline = turnOffOffline.takeIf { firstLaunch && preferences.offlineMode },

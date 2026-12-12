@@ -25,7 +25,6 @@ import app.avoska.R
 import app.avoska.engine.Connection
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
-import app.avoska.engine.Device
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.PendingDevice
 import app.avoska.engine.SyncEngine
@@ -157,49 +156,76 @@ class AppNavigationTest {
     }
 
     @Test
-    fun confirmingAnUncertainIgnoreInMyDeviceIdClearsTheFailureInSettings() {
-        val request = PendingDevice(DemoData.SCANNED_DEVICE_ID, "Incoming computer")
-        val demo = demoWithRequest(request, firstRun = false)
+    fun uncertainIgnoresRemainIndependentlyRetryableAcrossSettingsAndMyDeviceId() {
+        val first = PendingDevice(DemoData.SCANNED_DEVICE_ID, "First incoming computer")
+        val second = PendingDevice(DemoData.NAS_ID, "Second incoming computer")
+        val initial = DemoData.initialState()
+        val demo = DemoSyncEngine(CoroutineScope(Dispatchers.Main), initial = initial.copy(
+            devices = initial.devices.filterNot { it.id == second.id },
+            pendingDevices = listOf(first, second),
+            connecting = false,
+        ), autoAdvance = false)
         val engine = object : SyncEngine by demo {
-            var writes = 0
+            val tried = mutableSetOf<String>()
 
             override suspend fun ignoreDevice(deviceId: String): Boolean {
                 val ignored = demo.ignoreDevice(deviceId)
-                return ++writes > 1 && ignored
+                return !tried.add(deviceId) && ignored
             }
         }
         compose.setContent {
             AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.Settings), onExit = {}) }
         }
 
-        val ignore = compose.onNodeWithText(label(R.string.ignore))
+        val ignores = compose.onAllNodesWithText(label(R.string.ignore))
         val failed = compose.onNodeWithText(label(R.string.pairing_save_failed))
-        ignore.performScrollTo().performClick()
+        val firstRow = compose.onNodeWithText(requestLabel(first))
+        val secondRow = compose.onNodeWithText(requestLabel(second))
+        ignores[0].performScrollTo().performClick()
         failed.assertIsDisplayed()
         compose.onNodeWithText(label(R.string.show_my_device_id)).performScrollTo().performClick()
-        failed.assertIsDisplayed()
-        ignore.performScrollTo().performClick()
-        ignore.assertDoesNotExist()
+        firstRow.performScrollTo().assertIsDisplayed()
+
+        // Live requests come before the retained retry rows.
+        ignores[0].performScrollTo().performClick()
+        firstRow.performScrollTo().assertIsDisplayed()
+        secondRow.performScrollTo().assertIsDisplayed()
+        ignores[0].performScrollTo().performClick()
+        firstRow.assertDoesNotExist()
+        secondRow.performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription(label(R.string.back)).performClick()
 
+        firstRow.assertDoesNotExist()
+        secondRow.performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.ignore)).performScrollTo().performClick()
+        secondRow.assertDoesNotExist()
         failed.assertDoesNotExist()
-        ignore.assertDoesNotExist()
         compose.onNodeWithText(label(R.string.section_devices)).performScrollTo().assertIsDisplayed()
     }
 
+    private fun requestLabel(device: PendingDevice) = compose.activity.getString(
+        R.string.device_connect_request, device.name, device.id.substringBefore('-'),
+    )
+
     @Test
-    fun acceptingAPasswordOfferFromSettingsReturnsToTheRemainingOffer() {
+    fun doneReturnsToSettingsAfterAcceptingAnIncomingComputerFromMyDeviceId() {
         val peer = DemoData.SCANNED_DEVICE_ID
         val protectedOffer = FolderOffer("private", "Private photos", peer, remoteEncrypted = true)
         val other = FolderOffer("notes", "Shared notes", peer)
         val initial = DemoData.initialState()
         val engine = DemoSyncEngine(CoroutineScope(Dispatchers.Main), initial = initial.copy(
-            devices = initial.devices + Device(peer, "New computer", connected = true),
+            pendingDevices = listOf(PendingDevice(peer, "New computer")),
             offers = listOf(protectedOffer, other),
             connecting = false,
         ), autoAdvance = false)
-        val stack = listOf(Screen.Settings, Screen.AddDevice, Screen.ConnectFolder(peer))
-        compose.setContent { AvoskaTheme { AppNavigation(engine, AppSettings(), stack, onExit = {}) } }
+        compose.setContent {
+            AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.Settings), onExit = {}) }
+        }
+        compose.onNodeWithText(label(R.string.add_device)).performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.show_my_device_id)).performClick()
+        compose.onNodeWithText(label(R.string.add)).performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.confirm_on_computer)).assertIsDisplayed()
+        compose.runOnIdle { engine.setDeviceConnected(peer, true) }
 
         compose.onAllNodesWithText(label(R.string.accept))[0].performScrollTo().performClick()
         compose.onNode(hasSetTextAction()).performTextReplacement("folder password")

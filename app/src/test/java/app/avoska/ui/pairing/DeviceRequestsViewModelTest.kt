@@ -36,10 +36,10 @@ class DeviceRequestsViewModelTest {
         try {
             model.respond(request, "settings", add = false)
             runCurrent()
-            assertEquals(request, model.actions.value.failed)
+            assertEquals(request, model.actions.value.failures[request.id])
             model.respond(request, "add-device", add = true)
             runCurrent()
-            assertEquals(request, model.actions.value.failed)
+            assertEquals(request, model.actions.value.failures[request.id])
             assertNull(model.actions.value.addedId)
 
             engine.saves = true

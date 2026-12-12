@@ -139,5 +139,5 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
   `TransferCompletionTest` covers both paths (#87).
 
 ## Next
-- Continue Batch 2 with Network resume in its own pull request. Then implement offers from
-  Settings, requests to connect, nearby devices and Introducer before Batch 2 close.
+- Network resume in its own pull request.
+- Batch 2 close.

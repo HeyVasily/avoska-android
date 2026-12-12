@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
 
 internal data class DeviceRequestAction(
     val busy: Boolean = false,
-    val failed: PendingDevice? = null,
+    val failures: Map<String, PendingDevice> = emptyMap(),
     val addedId: String? = null,
     val addedFrom: String? = null,
 )
@@ -44,7 +44,7 @@ internal class DeviceRequestsViewModel(private val engine: SyncEngine) : ViewMod
             val saved = if (add) engine.addDevice(device.id, untrusted) == AddDeviceResult.Added else engine.ignoreDevice(device.id)
             val added = saved && add
             action.value = DeviceRequestAction(
-                failed = if (saved) action.value.failed?.takeUnless { it.id == device.id } else device,
+                failures = if (saved) action.value.failures - device.id else action.value.failures + (device.id to device),
                 addedId = device.id.takeIf { added },
                 addedFrom = from.takeIf { added },
             )
@@ -54,7 +54,7 @@ internal class DeviceRequestsViewModel(private val engine: SyncEngine) : ViewMod
     fun consumeAdded() { action.value = action.value.copy(addedId = null, addedFrom = null) }
 
     fun clearFailure(deviceId: String) {
-        if (action.value.failed?.id == deviceId) action.value = action.value.copy(failed = null)
+        action.value = action.value.copy(failures = action.value.failures - deviceId)
     }
 }
 
@@ -67,11 +67,11 @@ internal fun DeviceRequests(
 ) {
     val status by model.status.collectAsStateWithLifecycle()
     val action by model.actions.collectAsStateWithLifecycle()
-    val requests = (status.pendingDevices + listOfNotNull(action.failed)).distinctBy { it.id }
+    val requests = (status.pendingDevices + action.failures.values).distinctBy { it.id }
     requests.forEach { device ->
         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
             Text(stringResource(R.string.device_connect_request, device.name, device.id.substringBefore('-')))
-            if (action.failed?.id == device.id) {
+            if (device.id in action.failures) {
                 Text(stringResource(R.string.pairing_save_failed), color = MaterialTheme.colorScheme.error)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
