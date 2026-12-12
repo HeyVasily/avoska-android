@@ -212,6 +212,25 @@ class FakeDeviceTest(unittest.TestCase):
         with patch.dict(os.environ, {"PEER_DIR": str(self.out), "PEER_ID": "peer"}):
             return Scenario(self.out)
 
+    def test_expanding_a_notification_targets_its_own_row(self):
+        device = Mock()
+        device.out = self.out
+        device.read.side_effect = [
+            "UI hierarchy dumped to: /sdcard/ui.xml",
+            """<hierarchy>
+              <node resource-id="android:id/status_bar_latest_event_content" bounds="[0,0][100,50]">
+                <node content-desc="Expand" bounds="[80,10][100,30]" />
+              </node>
+              <node resource-id="android:id/status_bar_latest_event_content" bounds="[0,50][100,100]">
+                <node text="Waiting for an allowed network" bounds="[0,50][80,80]" />
+                <node content-desc="Expand" bounds="[80,60][100,80]" />
+              </node>
+            </hierarchy>""",
+        ]
+        ui = UI(device, lambda _, __, poll, *args: self.assertTrue(poll(*args)), Mock())
+        ui.expand_notification("Waiting for an allowed network")
+        device.shell.assert_called_once_with("input", "tap", "90", "70")
+
     def test_leaf_wait_button_is_tapped_for_a_system_anr(self):
         device = Mock()
         device.out = self.out

@@ -234,6 +234,7 @@ class Scenario:
         self.setting("secure", "immersive_mode_confirmations", "confirmed")
         self.setting("global", "hide_error_dialogs", "1", optional=True)
         self.setting("global", "sysui_demo_allowed", "1")
+        self.setting("global", "wifi_wakeup_enabled", "0")
         self.ui.key("WAKEUP")
         self.wait(20, "the screen is on", self.observe_text, "dumpsys power",
                   lambda out: "mWakefulness=Awake" in out)
@@ -384,7 +385,7 @@ class Scenario:
         ui.key("BACK")
         self.wait(15, "the paused Sync bar returns", self.paused_for_network)
         ui.open_shade()
-        self.wait(20, "network pause in notification", ui.has, "Waiting for an allowed network")
+        ui.expand_notification("Waiting for an allowed network")
         self.wait(15, "Stop in the waiting notification", ui.has, "Stop")
         self.transfer_screenshot("notification-paused")
         ui.close_shade()
