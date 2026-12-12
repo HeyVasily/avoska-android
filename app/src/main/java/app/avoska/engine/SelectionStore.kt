@@ -49,9 +49,12 @@ class SelectionStore(private val file: File) {
         FolderSelection(current.rules[folderId].orEmpty(), current.manual[folderId].orEmpty())
     }
 
-    fun set(folderId: String, path: String, keep: Boolean) = synchronized(lock) {
+    fun set(folderId: String, path: String, keep: Boolean) = setAll(folderId, listOf(path), keep)
+
+    /** Sets the choice of every path in [paths], with one write. */
+    fun setAll(folderId: String, paths: Collection<String>, keep: Boolean) = synchronized(lock) {
         if (folderId in current.removingFolders) return@synchronized
-        val next = withRule(folderId, path, keep)
+        val next = paths.fold(current) { selection, path -> withRule(selection, folderId, path, keep) }
         if (next != current) update(next)
     }
 
@@ -59,10 +62,18 @@ class SelectionStore(private val file: File) {
      * Deselects [path] and journals the removal of its local data, in one durable write. Returns
      * false, with nothing changed, when the write fails.
      */
-    fun beginRemoval(folderId: String, path: String): Boolean = synchronized(lock) {
+    fun beginRemoval(folderId: String, path: String): Boolean = beginRemovals(folderId, listOf(path))
+
+    /** [beginRemoval] for every path in [paths] together, in one durable write. */
+    fun beginRemovals(folderId: String, paths: Collection<String>): Boolean = synchronized(lock) {
         if (folderId in current.removingFolders) return@synchronized false
-        val next = withRule(folderId, path, keep = false)
-        val roots = next.removing[folderId].orEmpty().filterNot { it.isAtOrUnder(path) }.toSet() + path
+        if (paths.isEmpty()) return@synchronized true
+        var next = current
+        var roots = current.removing[folderId].orEmpty()
+        for (path in paths) {
+            next = withRule(next, folderId, path, keep = false)
+            roots = roots.filterNot { it.isAtOrUnder(path) }.toSet() + path
+        }
         runCatching { update(next.copy(removing = next.removing + (folderId to roots)), strict = true) }.isSuccess
     }
 
@@ -81,21 +92,21 @@ class SelectionStore(private val file: File) {
     /** Whether the last change reached disk. */
     val saved: Boolean get() = synchronized(lock) { !needsSave }
 
-    private fun withRule(folderId: String, path: String, keep: Boolean): Selection {
-        val folder = current.rules[folderId].orEmpty()
+    private fun withRule(base: Selection, folderId: String, path: String, keep: Boolean): Selection {
+        val folder = base.rules[folderId].orEmpty()
         val outside = folder.filterKeys { !it.isAtOrUnder(path) }
         val next = if (path.isNotEmpty() && isKept(outside, path.parentPath()) == keep) outside else outside + (path to keep)
-        if (next == folder) return current
-        val roots = current.manual[folderId].orEmpty().filterNot { it.isAtOrUnder(path) }.toSet()
-        return current.copy(
-            rules = if (next.isEmpty()) current.rules - folderId else current.rules + (folderId to next),
-            manual = replaceRoots(folderId, if (keep) roots + path else roots),
+        if (next == folder) return base
+        val roots = base.manual[folderId].orEmpty().filterNot { it.isAtOrUnder(path) }.toSet()
+        return base.copy(
+            rules = if (next.isEmpty()) base.rules - folderId else base.rules + (folderId to next),
+            manual = replaceRoots(base, folderId, if (keep) roots + path else roots),
         )
     }
 
     fun markSynced(folderId: String, roots: Set<String>) = synchronized(lock) {
         val existing = current.manual[folderId].orEmpty()
-        if (roots.any { it in existing }) update(current.copy(manual = replaceRoots(folderId, existing - roots)))
+        if (roots.any { it in existing }) update(current.copy(manual = replaceRoots(current, folderId, existing - roots)))
     }
 
     /** Persist the new keep rule before the move journal can be removed. */
@@ -133,8 +144,8 @@ class SelectionStore(private val file: File) {
     /** Folders the user chose to remove require explicit acceptance when offered again. */
     fun removedFolders(): Set<String> = synchronized(lock) { current.removedFolders }
 
-    private fun replaceRoots(folderId: String, roots: Set<String>): Map<String, Set<String>> =
-        if (roots.isEmpty()) current.manual - folderId else current.manual + (folderId to roots)
+    private fun replaceRoots(base: Selection, folderId: String, roots: Set<String>): Map<String, Set<String>> =
+        if (roots.isEmpty()) base.manual - folderId else base.manual + (folderId to roots)
 
     private fun load(): Selection = runCatching {
         if (!file.exists()) return Selection()
@@ -196,3 +207,13 @@ internal fun String.parentPath(): String = substringBeforeLast('/', missingDelim
 
 /** Whether this path is [dir] itself or inside it. "" is the folder root, which contains everything. */
 internal fun String.isAtOrUnder(dir: String): Boolean = dir.isEmpty() || this == dir || startsWith("$dir/")
+
+/** [isAtOrUnder] for any of [dirs], one lookup per ancestor. */
+internal fun String.isAtOrUnderAny(dirs: Set<String>): Boolean {
+    var path = this
+    while (true) {
+        if (path in dirs) return true
+        if (path.isEmpty()) return false
+        path = path.parentPath()
+    }
+}

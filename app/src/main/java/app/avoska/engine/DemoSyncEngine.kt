@@ -110,6 +110,11 @@ class DemoSyncEngine(
         return true
     }
 
+    override fun removeLocal(folderId: String, paths: List<String>): Boolean {
+        mutate { s -> paths.fold(s) { state, path -> keepChanged(state, FileRef(folderId, path), keep = false) } }
+        return true
+    }
+
     private fun keepChanged(s: DemoState, ref: FileRef, keep: Boolean): DemoState {
         val affected = s.filesUnder(ref).map { it.ref }.toSet()
         return if (keep) {

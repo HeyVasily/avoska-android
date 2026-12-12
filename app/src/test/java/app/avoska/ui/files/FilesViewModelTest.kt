@@ -125,6 +125,30 @@ class FilesViewModelTest {
     }
 
     @Test
+    fun aGroupConfirmationExpiresWhenItsFilesLeaveAndStaysClosedWhenTheyReturn() {
+        fun groups(state: FilesUiState) = (state.list as? FilesList.Rows)?.groups
+        fun await(condition: (FilesUiState) -> Boolean) =
+            runBlocking { withTimeout(TIMEOUT) { viewModel.uiState.first(condition) } }
+        viewModel.selectTab(FilesTab.ON_DEVICE)
+        val series = groups(await { groups(it)?.size == 2 })!!.single { it.path == "Series" }
+        viewModel.requestRemoveGroup(series)
+        await { it.confirmRemoveGroup == series }
+
+        // The copies leave the device some other way: the confirmation closes for good.
+        assertTrue(engine.removeLocal(DemoData.FOLDER_ID, series.rows.map { it.entry.ref.path }))
+        await { it.confirmRemoveGroup == null && groups(it)?.size == 1 }
+
+        // The same files downloaded again do not reopen it.
+        engine.setKeep(FileRef(DemoData.FOLDER_ID, "Series"), true)
+        assertTrue(engine.startSync())
+        // One file per step, the sync's other files included.
+        repeat(20) { engine.advance(20_000 * MB) }
+        val back = await { groups(it)?.any { g -> g.path == "Series" && g.rows.size == series.rows.size } == true }
+        assertNull(back.confirmRemoveGroup)
+        assertNull(viewModel.uiState.value.confirmRemoveGroup)
+    }
+
+    @Test
     fun theFolderOpensOnOnDeviceInOfflineModeOrWithoutANetwork() {
         assertEquals(FilesTab.ALL, modelFor(engine, AppSettings(), DemoData.FOLDER_ID, "").uiState.value.tab)
         assertEquals(FilesTab.ALL, modelFor(engine, AppSettings(), DemoData.FOLDER_ID, "", { true }).uiState.value.tab)

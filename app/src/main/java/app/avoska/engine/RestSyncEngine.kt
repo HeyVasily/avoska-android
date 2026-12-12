@@ -278,35 +278,46 @@ internal class RestSyncEngine(
             refreshRequests?.trySend(setOf(ref.folderId))
             return selection.saved
         }
+        return deselect(ref.folderId, listOf(ref.path))
+    }
+
+    override fun removeLocal(folderId: String, paths: List<String>): Boolean =
+        visibleFolder(folderId) && deselect(folderId, paths.distinct())
+
+    private fun deselect(folderId: String, paths: List<String>): Boolean {
+        if (paths.isEmpty()) return true
         // The journal is the commit point; without it the copies are removed all the same, and only a
         // crash before the removal ends could leave them on the device, unselected.
-        val journalled = selection.beginRemoval(ref.folderId, ref.path)
-        if (!journalled) selection.set(ref.folderId, ref.path, false)
-        val removed = { path: String -> path.isAtOrUnder(ref.path) && !removals.isKept(ref.folderId, path) }
+        val journalled = selection.beginRemovals(folderId, paths)
+        if (!journalled) selection.setAll(folderId, paths, false)
+        val roots = paths.toSet()
+        val removed = { path: String -> path.isAtOrUnderAny(roots) && !removals.isKept(folderId, path) }
         folders.update { current ->
-            val data = current[ref.folderId] ?: return@update current
-            current + (ref.folderId to data.copy(
+            val data = current[folderId] ?: return@update current
+            current + (folderId to data.copy(
                 held = data.held.filterKeys { !removed(it) },
                 local = data.local.filterKeys { !removed(it) },
             ))
         }
         transfers.selectionChanged()
         scope.launch(Dispatchers.IO) {
-            val complete = catalogueLock.withLock {
-                if (ref.folderId in selection.folderRemovals()) return@launch
-                removals.finish(ref.folderId, ref.path).also { localRemovalRevision.update { it + 1 } }
+            for (root in paths) {
+                val complete = catalogueLock.withLock {
+                    if (folderId in selection.folderRemovals()) return@launch
+                    removals.finish(folderId, root).also { localRemovalRevision.update { it + 1 } }
+                }
+                // A root that failed earlier keeps the warning until its own removal succeeds.
+                removalDone(folderId, root, complete)
             }
-            // A root that failed earlier keeps the warning until its own removal succeeds.
-            removalDone(ref.folderId, ref.path, complete)
             val requests = refreshRequests
             if (requests != null) {
-                requests.trySend(setOf(ref.folderId))
+                requests.trySend(setOf(folderId))
             } else {
                 catalogueLock.withLock {
-                    val held = catalogue.entries(ref.folderId)
+                    val held = catalogue.entries(folderId)
                     folders.update { current ->
-                        val data = current[ref.folderId] ?: return@update current
-                        current + (ref.folderId to if (data.listing == null) catalogueData(ref.folderId)
+                        val data = current[folderId] ?: return@update current
+                        current + (folderId to if (data.listing == null) catalogueData(folderId)
                             else data.copy(held = held, local = data.local.filterKeys { it in held }))
                     }
                 }

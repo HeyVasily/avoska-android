@@ -145,6 +145,38 @@ class SelectionStoreTest {
     }
 
     @Test
+    fun severalFilesAreDeselectedAndJournalledTogetherOrNotAtAll() {
+        val file = File(tmp.root, "selection.json")
+        val s = store(file)
+        s.set("media", "Series", true)
+        val season = listOf("Series/Episode 01.mkv", "Series/Episode 02.mkv")
+        // A failed write leaves every file selected and nothing journalled.
+        assertTrue(File(file.path + ".tmp").mkdir())
+        assertFalse(s.beginRemovals("media", season))
+        assertTrue(season.all { s.kept("media", it) })
+        assertEquals(emptyMap<String, Set<String>>(), store(file).removals())
+        assertTrue(File(file.path + ".tmp").delete())
+
+        assertTrue(s.beginRemovals("media", season))
+        val reloaded = store(file)
+        assertEquals(mapOf("media" to season.toSet()), reloaded.removals())
+        assertTrue(season.none { reloaded.kept("media", it) })
+        // Only those files: the rest of the folder, and files added to it later, stay selected.
+        assertTrue(reloaded.kept("media", "Series/Episode 03.mkv"))
+        assertTrue(reloaded.kept("media", "Series/Season 2/Episode 01.mkv"))
+    }
+
+    @Test
+    fun aPathIsAtOrUnderAnyOfSeveralRoots() {
+        val roots = setOf("Series/Season 1", "a.mkv")
+        assertTrue("Series/Season 1/e.mkv".isAtOrUnderAny(roots))
+        assertTrue("a.mkv".isAtOrUnderAny(roots))
+        assertFalse("Series/Season 10/e.mkv".isAtOrUnderAny(roots))
+        assertFalse("Series".isAtOrUnderAny(roots))
+        assertTrue("anything".isAtOrUnderAny(setOf("")))
+    }
+
+    @Test
     fun aRemovalOfSomethingNotSelectedIsStillJournalled() {
         val file = File(tmp.root, "selection.json")
         val s = store(file)

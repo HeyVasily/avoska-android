@@ -133,7 +133,7 @@ data class FilesUiState(
     val passwordProblem: PasswordProblem? = null,
     val menu: FileRow? = null,
     val confirmRemove: FileRow? = null,
-    /** An On device group whose Remove waits for confirmation. */
+    /** An On device group whose Remove waits for confirmation: the requested files still on the device. */
     val confirmRemoveGroup: OnDeviceGroup? = null,
     /** The shared folder's label, the heading of its root files on the On device tab. */
     val folderLabel: String = title,
@@ -156,6 +156,9 @@ data class FilesUiState(
 
 class TapDownload(val ref: FileRef)
 
+/** Identity matters: a new Remove press is a new request even for the same files. */
+class RemoveGroupRequest(val path: String, val refs: Set<FileRef>)
+
 /** A file to open and what the engine found for it: null when no copy is on the device. */
 data class OpenRequest(val ref: FileRef, val target: OpenTarget?)
 
@@ -170,8 +173,8 @@ private data class LocalUi(
     val sort: SortOrder? = null,
     val menu: FileRef? = null,
     val remove: FileRef? = null,
-    /** The path of the On device group to remove. */
-    val removeGroup: String? = null,
+    /** The On device group to remove and the files it held when the user pressed Remove. */
+    val removeGroup: RemoveGroupRequest? = null,
     val details: FileRef? = null,
     val message: FilesMessage? = null,
     val confirmDownload: Entry? = null,
@@ -232,7 +235,15 @@ class FilesViewModel(
             engine.fileList(folderId, dir).map<FileList, FileList?> { it }.onStart { emit(null) },
             local,
             indexDeadline,
-        ) { status, prefs, listing, ui, _ -> build(status, prefs, listing, ui) }
+        ) { status, prefs, listing, ui, _ ->
+            build(status, prefs, listing, ui).also { state ->
+                // A request whose files have all left the device expires, so it never reopens for others.
+                val request = ui.removeGroup
+                if (request != null && listing != null && state.confirmRemoveGroup == null) {
+                    local.update { if (it.removeGroup === request) it.copy(removeGroup = null) else it }
+                }
+            }
+        }
             .flowOn(Dispatchers.Default)
             .stateIn(
                 viewModelScope,
@@ -418,13 +429,24 @@ class FilesViewModel(
 
     fun dismissRemove() = local.update { it.copy(remove = null) }
 
-    fun requestRemoveGroup(group: OnDeviceGroup) = local.update { it.copy(removeGroup = group.path) }
+    fun requestRemoveGroup(group: OnDeviceGroup) = local.update {
+        it.copy(removeGroup = RemoveGroupRequest(group.path, group.rows.mapTo(mutableSetOf()) { row -> row.entry.ref }))
+    }
 
-    /** Removes the copies of the [shown] group's files, as listed when the user confirmed. */
+    /**
+     * Removes exactly the [shown] files, as listed when the user confirmed, in one engine
+     * operation away from the main thread.
+     */
     fun confirmRemoveGroup(shown: OnDeviceGroup) {
-        if (local.value.removeGroup != shown.path) return
+        if (local.value.removeGroup?.path != shown.path) return
         local.update { it.copy(removeGroup = null) }
-        shown.rows.forEach { setKeep(it.entry.ref, false) }
+        val refs = shown.rows.map { it.entry.ref }
+        // Deselecting the tapped file ends its download, so it does not open later by itself.
+        if (pendingRef in refs) cancelPendingOpen()
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) { engine.removeLocal(folderId, refs.map { it.path }) }
+            if (!saved) local.update { it.copy(message = FilesMessage.SelectionNotSaved) }
+        }
     }
 
     fun dismissRemoveGroup() = local.update { it.copy(removeGroup = null) }
@@ -532,7 +554,11 @@ class FilesViewModel(
                 ?.let { PasswordProblem(it.id, it.name ?: it.id.substringBefore('-'), it.password!!) },
             menu = ui.menu?.let(byRef::get),
             confirmRemove = ui.remove?.let(byRef::get),
-            confirmRemoveGroup = ui.removeGroup?.let { path -> (list as? FilesList.Rows)?.groups?.firstOrNull { it.path == path } },
+            confirmRemoveGroup = ui.removeGroup?.let { request ->
+                (list as? FilesList.Rows)?.groups?.firstOrNull { it.path == request.path }
+                    ?.let { group -> group.copy(rows = group.rows.filter { it.entry.ref in request.refs }) }
+                    ?.takeIf { it.rows.isNotEmpty() }
+            },
             folderLabel = label,
             details = ui.details?.let(byRef::get),
             message = ui.message,

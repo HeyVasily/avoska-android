@@ -27,6 +27,13 @@ interface SyncEngine {
     fun setKeep(ref: FileRef, keep: Boolean): Boolean
 
     /**
+     * Deselects exactly [paths] of [folderId] and removes everything local at or under them, as
+     * [setKeep] does for one, with a single durable journal write for all of them, so a restart
+     * finishes the whole removal. Returns false when the choice could not be saved.
+     */
+    fun removeLocal(folderId: String, paths: List<String>): Boolean
+
+    /**
      * Flow 6: downloads this file or folder at once, on any network, without starting anything else
      * that is selected and without resuming a paused sync. Selects it only if the download can start.
      * Returns the ID of the transfer that will fetch it, which is a running sync's when the download

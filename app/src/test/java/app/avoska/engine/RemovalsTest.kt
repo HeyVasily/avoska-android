@@ -84,6 +84,31 @@ class RemovalsTest {
     }
 
     @Test
+    fun aGroupRemovalInterruptedAfterItsJournalFinishesExactlyThoseFilesAtTheNextStart() {
+        val before = Engine()
+        before.selection.set(FOLDER, "Series", true)
+        val one = before.publish("Series/one.mkv")
+        val two = before.publish("Series/two.mkv")
+        val nested = before.publish("Series/Season 2/one.mkv")
+        // Selected, still waiting for its download.
+        before.selection.set(FOLDER, "Series/three.mkv", true)
+        assertTrue(before.selection.beginRemovals(FOLDER, listOf("Series/one.mkv", "Series/two.mkv")))
+
+        // The process dies here: nothing is deleted yet.
+        val after = Engine()
+        assertEquals(mapOf(FOLDER to setOf("Series/one.mkv", "Series/two.mkv")), after.selection.removals())
+        assertTrue(after.removals.recover())
+        assertFalse(one.exists())
+        assertFalse(two.exists())
+        assertTrue("a nested group's file stays", nested.exists())
+        val restarted = Engine()
+        assertEquals(setOf("Series/Season 2/one.mkv"), restarted.held())
+        assertEquals(emptyMap<String, Set<String>>(), restarted.selection.removals())
+        assertTrue(restarted.removals.isKept(FOLDER, "Series/three.mkv"))
+        assertTrue(restarted.removals.isKept(FOLDER, "Series/Season 2/one.mkv"))
+    }
+
+    @Test
     fun aRowWhoseFileWasAlreadyUnlinkedIsDroppedAndTheRestRemoved() {
         val before = Engine()
         val one = before.publish("one.mkv")
