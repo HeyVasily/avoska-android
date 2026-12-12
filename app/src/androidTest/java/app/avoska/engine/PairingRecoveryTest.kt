@@ -31,8 +31,10 @@ import app.avoska.ui.common.formatSize
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.files.FilesList
 import app.avoska.ui.startStack
+import app.avoska.ui.settings.FolderPasswordViewModel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -251,11 +253,156 @@ class PairingRecoveryTest {
         }
     }
 
+    @Test
+    fun aPeerRejectionDuringThePasswordWriteReachesTheWaiter() = passwordEventOrdering(duringWrite = true)
+
+    @Test
+    fun aBufferedConfirmationCannotCompleteANewPasswordCheck() = passwordEventOrdering(duringWrite = false)
+
+    private fun passwordEventOrdering(duringWrite: Boolean) = runBlocking {
+        val peer = DemoData.SCANNED_DEVICE_ID
+        seedPasswordShare(peer)
+        val polledSince = AtomicLong()
+        val events = LinkedBlockingQueue<String>()
+        val patchApplied = CountDownLatch(1)
+        val releasePatch = CountDownLatch(1)
+        val connected = """{"id":39,"type":"DeviceConnected","data":{"id":"$peer"}}"""
+        val confirmed = """{"id":40,"type":"ClusterConfigReceived","data":{"device":"$peer"}}"""
+        val rejected = """{"id":41,"type":"Failure","data":"different encryption passwords used"}"""
+        val factory = restWithInterceptor { call ->
+            val request = call.request()
+            if (request.url.encodedPath == "/rest/events") {
+                val body = if (request.url.queryParameter("limit") == "1") {
+                    "[$confirmed]"
+                } else {
+                    polledSince.set(checkNotNull(request.url.queryParameter("since")).toLong())
+                    events.poll(1, TimeUnit.SECONDS) ?: "[]"
+                }
+                return@restWithInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("OK").body(body.toResponseBody()).build()
+            }
+            val response = call.proceed(request)
+            if (duringWrite && request.method == "PATCH" && request.url.encodedPath == "/rest/config/folders/$FOLDER") {
+                patchApplied.countDown()
+                if (!releasePatch.await(15, TimeUnit.SECONDS)) {
+                    response.close()
+                    throw SocketTimeoutException("the test did not release its held password PATCH")
+                }
+            }
+            response
+        }
+        withEngine(restApi = factory) { engine ->
+            engine.setAppVisible(true)
+            withTimeout(60_000) { engine.status.first { it.listSource == ListSource.LIVE } }
+            val write = engine.setFolderPassword(FOLDER, peer, "new test password")
+            val result = try {
+                if (duringWrite) {
+                    assertTrue(patchApplied.await(10, TimeUnit.SECONDS))
+                    events.add("[$connected,$rejected]")
+                    waitUntil("watcher reduced the rejection before the PATCH response", 10_000) { polledSince.get() >= 41 }
+                    assertFalse(write.isCompleted)
+                }
+                releasePatch.countDown()
+                assertTrue(withTimeout(30_000) { write.await() })
+                val waiting = async(start = CoroutineStart.UNDISPATCHED) { engine.awaitFolderPassword(FOLDER, peer) }
+                if (!duringWrite) {
+                    events.add("[$connected,$confirmed]")
+                    waitUntil("watcher reduced the buffered confirmation", 10_000) { polledSince.get() >= 40 }
+                    events.add("[$rejected]")
+                }
+                withTimeout(15_000) { waiting.await() }
+            } finally {
+                releasePatch.countDown()
+            }
+            assertEquals(PasswordCheck.WRONG, result)
+        }
+    }
+
+    @Test
+    fun retryingAnIdenticalPasswordPersistsTheRunningChangeBeforeRestart() = runBlocking {
+        val peer = DemoData.SCANNED_DEVICE_ID
+        seedPasswordShare(peer)
+        val config = File(home, "config.xml")
+        val backup = File(home, "before-password.xml")
+        val emptyPatches = AtomicInteger()
+        val factory = restWithInterceptor { call ->
+            val request = call.request()
+            if (request.method == "PATCH" && request.url.encodedPath == "/rest/config/folders/$FOLDER") {
+                val body = Buffer()
+                checkNotNull(request.body).writeTo(body)
+                if (Json.decodeFromString<JsonObject>(body.readUtf8()).isEmpty()) emptyPatches.incrementAndGet()
+            }
+            call.proceed(request)
+        }
+        withEngine(restApi = factory) { engine ->
+            engine.setAppVisible(true)
+            withTimeout(60_000) { engine.status.first { it.listSource == ListSource.LIVE } }
+            assertTrue(config.renameTo(backup))
+            try {
+                assertTrue(config.mkdir())
+                assertFalse(engine.setFolderPassword(FOLDER, peer, "new test password").await())
+                assertTrue(peer in runningConfig().folders.single { it.id == FOLDER }.passwordDevices)
+                assertFalse(engine.setFolderPassword(FOLDER, peer, "new test password").await())
+                assertEquals(1, emptyPatches.get())
+            } finally {
+                if (config.isDirectory) assertTrue(config.delete())
+                assertTrue(backup.renameTo(config))
+            }
+            assertTrue(engine.setFolderPassword(FOLDER, peer, "new test password").await())
+            assertEquals(2, emptyPatches.get())
+        }
+        withEngine { engine ->
+            engine.setAppVisible(true)
+            withTimeout(60_000) { engine.status.first { it.listSource == ListSource.LIVE } }
+            assertTrue(peer in runningConfig().folders.single { it.id == FOLDER }.passwordDevices)
+        }
+    }
+
+    @Test
+    fun offlinePasswordSaveSurvivesLeavingTheFormAndWritesOnce() = runBlocking {
+        val peer = DemoData.SCANNED_DEVICE_ID
+        seedPasswordShare(peer)
+        val writes = AtomicInteger()
+        val factory = restWithInterceptor { call ->
+            val request = call.request()
+            if (request.method == "PATCH" && request.url.encodedPath == "/rest/config/folders/$FOLDER") {
+                writes.incrementAndGet()
+            }
+            call.proceed(request)
+        }
+        withEngine(restApi = factory) { engine ->
+            engine.setAppVisible(true)
+            withTimeout(60_000) { engine.status.first { it.listSource == ListSource.LIVE } }
+            engine.setOffline(true)
+            withTimeout(30_000) { engine.status.first { it.connection == Connection.Disabled } }
+            waitUntil("the offline session stops", 30_000) { !Bridge.running() }
+            withContext(Dispatchers.Main) {
+                val model = FolderPasswordViewModel(engine, FOLDER, peer, forOffer = false)
+                model.onPassword("new test password")
+                assertTrue(model.save())
+                model.viewModelScope.cancel()
+            }
+            assertEquals(0, writes.get())
+            engine.setOffline(false)
+            withTimeout(60_000) {
+                engine.status.first { it.folders.any { folder -> folder.id == FOLDER && peer in folder.passwordDeviceIds } }
+            }
+            assertEquals(1, writes.get())
+        }
+    }
+
+    private fun seedPasswordShare(peer: String) {
+        prepareSyncthing { api ->
+            configurePeer(api, peer)
+            acceptNewFolder(api, FolderOffer(FOLDER, "Media", peer), File(dataRoot, folderDirName(FOLDER)), null)
+        }
+    }
+
     private fun seedFolderMissingFromCache(cachedPeer: Boolean) {
         val peer = DemoData.SCANNED_DEVICE_ID
         val phone = prepareSyncthing { api ->
             configurePeer(api, peer)
-            acceptNewFolder(api, FolderOffer(FOLDER, "Media", peer), File(dataRoot, folderDirName(FOLDER)), null) {}
+            acceptNewFolder(api, FolderOffer(FOLDER, "Media", peer), File(dataRoot, folderDirName(FOLDER)), null)
         }
         val devices = if (cachedPeer) listOf(Device(peer, "Computer", connected = false)) else emptyList()
         cache.save(CachedStatus(phone, devices, emptyList()))
@@ -348,7 +495,7 @@ class PairingRecoveryTest {
         selection.set(FOLDER, name, true)
         prepareSyncthing { api ->
             configurePeer(api, peer)
-            acceptNewFolder(api, FolderOffer(FOLDER, "Media", peer), File(dataRoot, folderDirName(FOLDER)), null) {}
+            acceptNewFolder(api, FolderOffer(FOLDER, "Media", peer), File(dataRoot, folderDirName(FOLDER)), null)
         }
         val process = object : SyncthingProcess by BridgeProcess {
             override fun globalTree(folderId: String) = listOf(RemoteEntry(name, false, MB, identity.modifiedMillis))
@@ -533,7 +680,7 @@ class PairingRecoveryTest {
         prepareSyncthing { api ->
             configurePeer(api, peer)
             for (folder in listOf(offer, FolderOffer(other, "Other", peer))) {
-                acceptNewFolder(api, folder, File(dataRoot, folderDirName(folder.folderId)), null) {}
+                acceptNewFolder(api, folder, File(dataRoot, folderDirName(folder.folderId)), null)
             }
         }
 
@@ -1038,7 +1185,7 @@ class PairingRecoveryTest {
     }
 
     private suspend fun savePasswordForTrustedPeer(engine: RestSyncEngine, deviceId: String) {
-        assertTrue(engine.setFolderPassword(FOLDER, deviceId, "existing peer password"))
+        assertTrue(engine.setFolderPassword(FOLDER, deviceId, "existing peer password").await())
         waitUntil("the existing peer's password is stored", 60_000) {
             deviceId in runningConfig().folders.single { it.id == FOLDER }.passwordDevices
         }

@@ -28,7 +28,6 @@ internal fun acceptNewFolder(
     offer: FolderOffer,
     dir: File,
     password: String?,
-    passwordSaved: (String) -> Unit,
 ) {
     val defaults = api.get("rest", "config", "defaults", "folder")
     prepareFolderDir(dir)
@@ -46,7 +45,6 @@ internal fun acceptNewFolder(
         it.id == offer.folderId && it.paused && File(it.path).absoluteFile == dir.absoluteFile &&
             offer.deviceId in it.deviceIds && (password == null || offer.deviceId in it.passwordDevices)
     } ?: throw (putError ?: IOException("the accepted folder is missing from the config"))
-    if (password != null) passwordSaved(offer.deviceId)
     finishFolderAccept(api, config, folder)
 }
 

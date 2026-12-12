@@ -1,5 +1,6 @@
 package app.avoska.engine
 
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.StateFlow
@@ -99,8 +100,8 @@ interface SyncEngine {
     /** Rechecks first-run eligibility before applying the normal folder acceptance sequence. */
     suspend fun acceptFolderAutomatically(offer: FolderOffer): AutomaticFolderAcceptResult
 
-    /** Replaces the folder password while keeping the device's trust setting. */
-    suspend fun setFolderPassword(folderId: String, deviceId: String, password: String): Boolean
+    /** Submits the write in engine scope and returns its persistence result. */
+    fun setFolderPassword(folderId: String, deviceId: String, password: String): Deferred<Boolean>
 
     /** Waits for the saved share's peer to report a password result. */
     suspend fun awaitFolderPassword(folderId: String, deviceId: String): PasswordCheck = status

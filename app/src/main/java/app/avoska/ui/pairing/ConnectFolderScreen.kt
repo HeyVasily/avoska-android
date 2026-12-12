@@ -60,6 +60,8 @@ fun ConnectFolderScreen(
     onFolderPassword: (folderId: String) -> Unit = {},
     onOfferPassword: (FolderOffer) -> Unit = { onFolderPassword(it.folderId) },
     onTurnOffOffline: (() -> Unit)? = null,
+    onRetryStart: (() -> Unit)? = null,
+    onOpenDiscovery: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -88,6 +90,7 @@ fun ConnectFolderScreen(
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 onTurnOffOffline?.let { OfflineBanner(it, R.string.pairing_offline_banner) }
+                onRetryStart?.let { PairingStartupFailure(it, onOpenDiscovery) }
                 if (device != null) {
                     DeviceLine(
                         name = device.name ?: device.id.substringBefore('-'),
@@ -253,4 +256,14 @@ private fun Hint(text: String) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(vertical = 16.dp),
     )
+}
+
+
+@Composable
+internal fun PairingStartupFailure(onRetry: () -> Unit, onOpenDiscovery: (() -> Unit)?) {
+    Text(stringResource(R.string.status_engine_failed), color = MaterialTheme.colorScheme.error)
+    TextButton(onClick = onRetry) { Text(stringResource(R.string.retry)) }
+    if (onOpenDiscovery != null) {
+        TextButton(onClick = onOpenDiscovery) { Text(stringResource(R.string.network_servers)) }
+    }
 }

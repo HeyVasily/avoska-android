@@ -80,6 +80,8 @@ internal fun AddDeviceScreen(
     onShowDeviceId: () -> Unit,
     active: Boolean = true,
     onTurnOffOffline: (() -> Unit)? = null,
+    onRetryStart: (() -> Unit)? = null,
+    onOpenDiscovery: (() -> Unit)? = null,
     deviceRequests: @Composable (untrusted: Boolean) -> Unit = {},
     scanner: @Composable (onDismiss: () -> Unit, onUnavailable: () -> Unit, onScanned: (String) -> Unit) -> Unit =
         { onDismiss, onUnavailable, onScanned -> DeviceQrScanner(onDismiss, onUnavailable, onScanned) },
@@ -146,6 +148,7 @@ internal fun AddDeviceScreen(
         ) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 onTurnOffOffline?.let { OfflineBanner(it, R.string.pairing_offline_banner) }
+                onRetryStart?.let { PairingStartupFailure(it, onOpenDiscovery) }
                 deviceRequests(state.untrusted)
                 Text(
                     stringResource(R.string.add_device_intro),
@@ -226,7 +229,7 @@ internal fun AddDeviceScreen(
                     is AddDeviceResult.TrustConflict ->
                         if (refusal.existingUntrusted) R.string.pairing_already_untrusted else R.string.pairing_already_trusted
                     AddDeviceResult.Offline -> R.string.pairing_offline.takeIf { onTurnOffOffline == null && !firstLaunch }
-                    AddDeviceResult.EngineUnavailable -> R.string.pairing_engine_unavailable
+                    AddDeviceResult.EngineUnavailable -> R.string.pairing_engine_unavailable.takeIf { onRetryStart == null }
                     AddDeviceResult.Failed -> R.string.pairing_save_failed
                     else -> null
                 }
@@ -278,7 +281,7 @@ internal fun AddDeviceScreen(
                 }
                 AccentOutlinedButton(
                     onClick = viewModel::add,
-                    enabled = !state.adding,
+                    enabled = !state.adding && onRetryStart == null,
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
                 ) {
                     if (state.adding) {
@@ -287,7 +290,7 @@ internal fun AddDeviceScreen(
                     }
                     val label = when {
                         state.adding -> R.string.pairing_adding
-                        state.refusal == AddDeviceResult.EngineUnavailable -> R.string.retry
+                        state.refusal == AddDeviceResult.EngineUnavailable && onRetryStart == null -> R.string.retry
                         else -> R.string.add_device
                     }
                     Text(stringResource(label), fontSize = 16.sp)

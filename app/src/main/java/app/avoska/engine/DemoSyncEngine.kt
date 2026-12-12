@@ -1,5 +1,7 @@
 package app.avoska.engine
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -291,9 +293,9 @@ class DemoSyncEngine(
     }
 
     /** The demo has no folder data to check a password against: a connected device accepts any. */
-    override suspend fun setFolderPassword(folderId: String, deviceId: String, password: String): Boolean {
+    override fun setFolderPassword(folderId: String, deviceId: String, password: String): Deferred<Boolean> {
         mutate { it.withPassword(folderId, deviceId) }
-        return true
+        return CompletableDeferred(true)
     }
 
     /** Like the real engine, a saved password leaves the device's trust as it is. */

@@ -180,7 +180,7 @@ class FilesViewModel(
     fromStorage: Boolean = false,
 ) : ViewModel() {
     private val local = MutableStateFlow(
-        if (fromStorage) LocalUi(tab = FilesTab.ON_DEVICE, sort = SortOrder.SIZE) else LocalUi(),
+        if (fromStorage && dir.isEmpty()) LocalUi(tab = FilesTab.ON_DEVICE, sort = SortOrder.SIZE) else LocalUi(),
     )
     private val offerRetries = mutableMapOf<Pair<String, String>, FilesMessage.FolderAcceptFailed>()
     private var pendingOpen: Job? = null

@@ -1,5 +1,6 @@
 package app.avoska.ui.settings
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.avoska.engine.EngineStatus
@@ -52,6 +53,7 @@ class FolderPasswordViewModel(
     folderId: String,
     private val deviceId: String,
     private val forOffer: Boolean,
+    private val savedState: SavedStateHandle = SavedStateHandle(),
 ) : ViewModel() {
     private data class Form(
         val folderId: String,
@@ -65,10 +67,29 @@ class FolderPasswordViewModel(
         val configuredOffer: FolderOffer? = null,
     )
 
-    private val form = MutableStateFlow(Form(folderId))
+    private enum class Phase { CHECKING, CORRECTING }
+
+    private val restored = savedState.get<ArrayList<String>>(SUBMISSION)?.let { (id, peer, label, phase) ->
+        if (peer == deviceId && (folderId.isEmpty() || id == folderId)) {
+            FolderOffer(id, label, peer) to Phase.valueOf(phase)
+        } else null
+    }
+    private val form = MutableStateFlow(
+        Form(
+            folderId = restored?.first?.folderId ?: folderId,
+            checking = restored?.second == Phase.CHECKING,
+            configuredOffer = restored?.first?.takeIf { forOffer },
+        ),
+    )
 
     val uiState: StateFlow<FolderPasswordUiState> = combine(engine.status, form, ::state)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), state(engine.status.value, form.value))
+
+    init {
+        restored?.takeIf { it.second == Phase.CHECKING }?.first?.let { submission ->
+            viewModelScope.launch { observePassword(submission) }
+        }
+    }
 
     private fun choices(status: EngineStatus): List<FolderChoice> = status.folders.filter { deviceId in it.deviceIds }
         .map { FolderChoice(it.id, it.label, deviceId in it.passwordDeviceIds) }
@@ -122,11 +143,11 @@ class FolderPasswordViewModel(
         val current = state(status, before)
         val folder = current.folder ?: return false
         if (!current.canSave) return false
-        // Once the offer is configured, a correction replaces its saved password.
-        val configured = before.configuredOffer ?: if (current.forOffer && folder.hasPassword) {
-            FolderOffer(folder.id, folder.label, deviceId)
-        } else null
-        val offer = configured ?: pendingOffer(status, folder.id) ?: before.acceptance.failed
+        // A published password can belong to a partially accepted offer. Only a successful
+        // acceptance switches subsequent submissions to the password setter.
+        val configured = before.configuredOffer
+        val offer = configured ?: before.acceptance.failed ?: pendingOffer(status, folder.id)
+            ?: FolderOffer(folder.id, folder.label, deviceId).takeIf { forOffer && folder.hasPassword }
         if (forOffer && offer == null) {
             form.update { it.copy(offerUnavailable = true) }
             return false
@@ -137,37 +158,52 @@ class FolderPasswordViewModel(
                 acceptance = OfferAcceptance(), offerUnavailable = false, saveFailed = false,
             )
         }
+        val accepting = forOffer && configured == null
+        val write = if (accepting) null else engine.setFolderPassword(folder.id, deviceId, current.password)
         viewModelScope.launch {
-            val saved = if (forOffer && configured == null) {
-                engine.acceptFolder(checkNotNull(offer), current.password)
-            } else {
-                engine.setFolderPassword(folder.id, deviceId, current.password)
-            }
+            val saved = write?.await() ?: engine.acceptFolder(checkNotNull(offer), current.password)
             if (!saved) {
                 form.update {
                     it.copy(
                         checking = false,
-                        acceptance = OfferAcceptance(failed = offer.takeIf { forOffer && configured == null }),
-                        saveFailed = !forOffer || configured != null,
+                        acceptance = OfferAcceptance(failed = offer.takeIf { accepting }),
+                        saveFailed = !accepting,
                     )
                 }
                 return@launch
             }
-            form.update { it.copy(password = "", configuredOffer = offer.takeIf { forOffer }) }
-            val result = engine.awaitFolderPassword(folder.id, deviceId)
-            form.update {
-                it.copy(
-                    checking = false, result = result,
-                    acceptance = OfferAcceptance(accepted = offer.takeIf { forOffer && result == PasswordCheck.ACCEPTED }),
-                )
-            }
+            val submission = offer ?: FolderOffer(folder.id, folder.label, deviceId)
+            rememberSubmission(submission, Phase.CHECKING)
+            form.update { it.copy(password = "", configuredOffer = submission.takeIf { forOffer }) }
+            observePassword(submission)
         }
         return true
     }
 
+    private suspend fun observePassword(submission: FolderOffer) {
+        val result = engine.awaitFolderPassword(submission.folderId, submission.deviceId)
+        if (!forOffer) savedState.remove<ArrayList<String>>(SUBMISSION)
+        else if (result != PasswordCheck.ACCEPTED) rememberSubmission(submission, Phase.CORRECTING)
+        form.update {
+            it.copy(
+                checking = false, result = result,
+                acceptance = OfferAcceptance(accepted = submission.takeIf { forOffer && result == PasswordCheck.ACCEPTED }),
+            )
+        }
+    }
+
+    private fun rememberSubmission(submission: FolderOffer, phase: Phase) {
+        savedState[SUBMISSION] = arrayListOf(submission.folderId, submission.deviceId, submission.label, phase.name)
+    }
+
     fun consumeAccepted(): FolderOffer? {
-        val accepted = form.value.acceptance.accepted
+        val accepted = form.value.acceptance.accepted ?: return null
+        savedState.remove<ArrayList<String>>(SUBMISSION)
         form.update { it.copy(acceptance = it.acceptance.copy(accepted = null)) }
         return accepted
+    }
+
+    private companion object {
+        const val SUBMISSION = "passwordSubmission"
     }
 }
