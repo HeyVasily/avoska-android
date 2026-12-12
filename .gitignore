@@ -1,6 +1,9 @@
 # Local tools and check output
 .build/
 
+# Local agent worktrees and settings
+.claude/
+
 # Local notes that stay out of the public repository
 private/
 
