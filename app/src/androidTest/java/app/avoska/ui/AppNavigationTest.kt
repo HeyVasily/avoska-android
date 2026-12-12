@@ -35,6 +35,7 @@ import app.avoska.engine.SyncEngine
 import app.avoska.ui.theme.AvoskaTheme
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -419,6 +420,41 @@ class AppNavigationTest {
     }
 
     private fun label(id: Int) = compose.activity.getString(id)
+
+    @Test
+    fun aPendingBooksPasswordStaysOpenAfterMoviesIsRemovedAndTheStackIsRestored() {
+        val demo = DemoSyncEngine(CoroutineScope(Dispatchers.Main), autoAdvance = false).apply { connectPendingDevices() }
+        val receipt = CompletableDeferred<Boolean>()
+        val peer = DemoData.HOME_PC_ID
+        val engine = object : SyncEngine by demo {
+            override fun setFolderPassword(folderId: String, deviceId: String, password: String): Deferred<Boolean> {
+                assertEquals("books", folderId)
+                assertEquals(peer, deviceId)
+                return receipt
+            }
+
+            override fun activeFolderPasswordWrite(folderId: String, deviceId: String): Deferred<Boolean>? =
+                receipt.takeIf { folderId == "books" && deviceId == peer }
+        }
+        val movies = Screen.Files(DemoData.FOLDER_ID)
+        val stack = listOf(movies, Screen.FolderPassword(movies.folderId, peer, forOffer = false))
+        val settings = AppSettings()
+        val restore = StateRestorationTester(compose)
+        restore.setContent { AvoskaTheme { AppNavigation(engine, settings, stack, onExit = {}) } }
+
+        compose.onNodeWithText("Books").performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("fixture entry")
+        compose.onNodeWithText(label(R.string.save)).performClick()
+        val saving = compose.onNodeWithText(label(R.string.folder_password_saving))
+        saving.assertIsDisplayed()
+
+        compose.runOnIdle { demo.removeFolder(movies.folderId) }
+        saving.assertIsDisplayed()
+        restore.emulateSavedInstanceStateRestore()
+        saving.assertIsDisplayed()
+        compose.runOnIdle { receipt.complete(true) }
+        compose.onNodeWithText(label(R.string.folder_password_saved)).assertIsDisplayed()
+    }
 
     @Test
     fun folderListBackAndRestoreThenAcceptAndRemove() {

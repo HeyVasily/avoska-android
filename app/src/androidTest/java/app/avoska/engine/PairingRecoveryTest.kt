@@ -342,7 +342,7 @@ class PairingRecoveryTest {
             val model = withContext(Dispatchers.Main) { FolderPasswordViewModel(engine, FOLDER, peer, forOffer = false) }
             suspend fun save() {
                 withContext(Dispatchers.Main) {
-                    model.onPassword("same fixture entry")
+                    model.onPassword(FOLDER, "same fixture entry")
                     assertTrue(model.save())
                 }
                 withTimeout(15_000) { model.uiState.first { it.operation == PasswordFormOperation.SAVED && it.password.isEmpty() } }
@@ -497,7 +497,7 @@ class PairingRecoveryTest {
             waitUntil("the offline session stops", 30_000) { !Bridge.running() }
             withContext(Dispatchers.Main) {
                 val model = FolderPasswordViewModel(engine, FOLDER, peer, forOffer = false)
-                model.onPassword("new test password")
+                model.onPassword(FOLDER, "new test password")
                 assertTrue(model.save())
                 model.viewModelScope.cancel()
             }
@@ -527,7 +527,7 @@ class PairingRecoveryTest {
             withTimeout(60_000) { engine.status.first { it.listSource == ListSource.LIVE } }
             val model = withContext(Dispatchers.Main) { FolderPasswordViewModel(engine, FOLDER, peer, forOffer = false) }
             try {
-                withContext(Dispatchers.Main) { model.onPassword("queued fixture entry") }
+                withContext(Dispatchers.Main) { model.onPassword(FOLDER, "queued fixture entry") }
                 engine.setOffline(true)
                 withTimeout(30_000) { engine.status.first { it.connection == Connection.Disabled } }
                 waitUntil("the original session stops", 30_000) { !Bridge.running() }

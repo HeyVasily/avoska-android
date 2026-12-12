@@ -55,6 +55,18 @@ class StartStackTest {
     }
 
     @Test
+    fun restoredMoviesPasswordRouteKeepsItsPendingBooksEdit() {
+        val movies = Screen.Files("movies")
+        val password = Screen.fromRoute(Screen.FolderPassword(movies.folderId, "peer", forOffer = false).route)
+        val books = SharedFolder("books", "Books", 1, listOf("peer"))
+        val onlyBooks = single.copy(folders = listOf(books))
+        val restored = reconcileStack(listOf(movies, password), onlyBooks) { screen ->
+            "books".takeIf { screen.route == password.route }
+        }
+        assertEquals(listOf(Screen.Files("books"), password), restored)
+    }
+
+    @Test
     fun keepsAnExistingPairingStackWhenNoFoldersAreConfigured() {
         val password = Screen.FolderPassword(one.id, "peer", forOffer = true)
         val configured = noFolders.copy(devices = listOf(Device("peer", null, false), Device("other", null, false)))

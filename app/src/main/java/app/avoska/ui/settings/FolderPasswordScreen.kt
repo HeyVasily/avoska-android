@@ -50,6 +50,7 @@ fun FolderPasswordScreen(
     onTurnOffOffline: () -> Unit = {},
     onRetryStart: () -> Unit = {},
     onOpenDiscovery: (() -> Unit)? = null,
+    onFolderSelected: (String) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(state.accepted, active) {
@@ -92,7 +93,7 @@ fun FolderPasswordScreen(
                                 .heightIn(min = 56.dp)
                                 .selectable(
                                     selected = choice == folder, enabled = state.canEdit, role = Role.RadioButton,
-                                ) { viewModel.selectFolder(choice.id) },
+                                ) { if (viewModel.selectFolder(choice.id)) onFolderSelected(choice.id) },
                         ) {
                             RadioButton(selected = choice == folder, onClick = null, modifier = Modifier.padding(end = 12.dp))
                             Column {
@@ -124,7 +125,7 @@ fun FolderPasswordScreen(
             )
             OutlinedTextField(
                 value = state.password,
-                onValueChange = viewModel::onPassword,
+                onValueChange = { text -> folder?.let { viewModel.onPassword(it.id, text) } },
                 label = { Text(stringResource(R.string.folder_password)) },
                 singleLine = true,
                 enabled = state.canEditPassword,

@@ -111,16 +111,20 @@ class FolderPasswordViewModel(
     private fun pendingOffer(status: EngineStatus, folderId: String): FolderOffer? =
         status.pendingOffers.firstOrNull { it.folderId == folderId && it.deviceId == deviceId }
 
-    fun selectFolder(folderId: String) = form.update {
-        if (it.operation.acceptsInput && it.folderId != folderId && hasShare(engine.status.value, folderId)) {
-            it.copy(folderId = folderId, password = "", reveal = false, operation = PasswordFormOperation.EDITING)
-        } else it
+    fun selectFolder(folderId: String): Boolean {
+        if (!hasShare(engine.status.value, folderId)) return false
+        form.update {
+            if (it.operation.acceptsInput && it.folderId != folderId) {
+                it.copy(folderId = folderId, password = "", reveal = false, operation = PasswordFormOperation.EDITING)
+            } else it
+        }
+        return form.value.folderId == folderId
     }
 
-    fun onPassword(text: String) = form.update {
+    fun onPassword(folderId: String, text: String) = form.update {
         val folder = state(engine.status.value, it).folder
-        if (!it.operation.acceptsInput || folder == null) it else it.copy(
-            folderId = folder.id,
+        if (!it.operation.acceptsInput || folder?.id != folderId) it else it.copy(
+            folderId = folderId,
             password = text,
             operation = if (it.operation == PasswordFormOperation.SAVED) PasswordFormOperation.EDITING else it.operation,
         )

@@ -77,7 +77,7 @@ class FolderPasswordViewModelTest {
         }
         val model = model(wrapped)
         assertFalse(model.save())
-        model.onPassword(passwordInput)
+        model.onPassword(folderId, passwordInput)
         assertTrue(model.save())
         val saving = withTimeout(TIMEOUT) { model.uiState.first { it.operation == PasswordFormOperation.SAVING } }
         assertFalse(saving.canEdit)
@@ -106,7 +106,7 @@ class FolderPasswordViewModelTest {
                 error("An offer uses the acceptance sequence")
         }
         val model = model(wrapped, offer.folderId, offer.deviceId, offer = true)
-        model.onPassword(passwordInput)
+        model.onPassword(offer.folderId, passwordInput)
         assertTrue(model.save())
         withTimeout(TIMEOUT) { model.uiState.first { it.operation == PasswordFormOperation.RETRY } }
         assertNull(model.consumeAccepted())
@@ -128,7 +128,7 @@ class FolderPasswordViewModelTest {
         }
         val original = SavedStateHandle()
         val submitting = model(wrapped, offer.folderId, offer.deviceId, offer = true, saved = original)
-        submitting.onPassword(passwordInput)
+        submitting.onPassword(offer.folderId, passwordInput)
         assertTrue(submitting.save())
         val snapshot = snapshot(original, offer.folderId, offer.deviceId)
         submitting.viewModelScope.cancel()
@@ -168,7 +168,7 @@ class FolderPasswordViewModelTest {
         val submitting = model(wrapped, saved = original)
         assertEquals(folderId, submitting.uiState.value.folder?.id)
         submitting.selectFolder(submittedFolder)
-        submitting.onPassword(passwordInput)
+        submitting.onPassword(submittedFolder, passwordInput)
         assertTrue(submitting.save())
         val snapshot = snapshot(original, submittedFolder, peer)
         submitting.viewModelScope.cancel()
@@ -208,6 +208,31 @@ class FolderPasswordViewModelTest {
     }
 
     @Test
+    fun aLateBooksFieldCallbackCannotBindItsTextToMovies() = runBlocking {
+        val wrapped = object : SyncEngine by engine {
+            val configuration = engine.status.value
+            override val status = MutableStateFlow(configuration.copy(folders = configuration.folders.filter { it.id == "books" }))
+            val writes = mutableListOf<String>()
+
+            override fun setFolderPassword(folderId: String, deviceId: String, password: String): Deferred<Boolean> {
+                writes += folderId
+                return CompletableDeferred(true)
+            }
+        }
+        val model = model(wrapped, folder = "")
+        val displayedFolder = checkNotNull(model.uiState.value.folder)
+        assertEquals("books", displayedFolder.id)
+        val booksFieldCallback = { text: String -> model.onPassword(displayedFolder.id, text) }
+
+        wrapped.status.value = wrapped.configuration.copy(folders = wrapped.configuration.folders.filter { it.id == folderId })
+        booksFieldCallback(passwordInput)
+        val movies = withTimeout(TIMEOUT) { model.uiState.first { it.folder?.id == folderId } }
+        assertTrue(movies.password.isEmpty())
+        assertFalse(model.save())
+        assertTrue(wrapped.writes.isEmpty())
+    }
+
+    @Test
     fun removingTheSelectedFolderClearsItsTextAndCannotWriteTheRemainingFolder() = runBlocking {
         val wrapped = object : SyncEngine by engine {
             var writes = 0
@@ -218,7 +243,7 @@ class FolderPasswordViewModelTest {
         }
         val model = model(wrapped, folder = "")
         model.selectFolder("books")
-        model.onPassword(passwordInput)
+        model.onPassword("books", passwordInput)
         withTimeout(TIMEOUT) { model.uiState.first { it.canSave && it.folder?.id == "books" } }
         engine.removeFolder("books")
         val removed = withTimeout(TIMEOUT) { model.uiState.first { it.choices.size == 1 } }
@@ -244,7 +269,7 @@ class FolderPasswordViewModelTest {
             }
         }
         val model = model(wrapped, folder = "books")
-        model.onPassword(passwordInput)
+        model.onPassword("books", passwordInput)
         assertTrue(model.save())
         withTimeout(TIMEOUT) { model.uiState.first { it.operation == PasswordFormOperation.SAVED } }
         val current = wrapped.status.value
@@ -253,7 +278,7 @@ class FolderPasswordViewModelTest {
         })
         val revoked = withTimeout(TIMEOUT) { model.uiState.first { it.choices.size == 1 } }
         assertNull(revoked.folder)
-        model.onPassword(passwordInput)
+        model.onPassword("books", passwordInput)
         assertFalse(model.save())
         assertEquals(1, wrapped.writes)
     }
@@ -270,7 +295,7 @@ class FolderPasswordViewModelTest {
         val model = model(wrapped, saved = state)
         val editing = withTimeout(TIMEOUT) { model.uiState.first { it.operation == PasswordFormOperation.EDITING } }
         assertEquals(false, editing.folder?.hasPassword)
-        model.onPassword(passwordInput)
+        model.onPassword(folderId, passwordInput)
         assertTrue(model.save())
         val retry = withTimeout(TIMEOUT) { model.uiState.first { it.operation == PasswordFormOperation.RETRY } }
         assertEquals(true, retry.folder?.hasPassword)

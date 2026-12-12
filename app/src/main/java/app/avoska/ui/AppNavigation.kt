@@ -121,7 +121,11 @@ sealed interface Screen {
 
 fun startStack(status: EngineStatus): List<Screen> = reconcileStack(emptyList(), status)
 
-internal fun reconcileStack(stack: List<Screen>, status: EngineStatus): List<Screen> {
+internal fun reconcileStack(
+    stack: List<Screen>,
+    status: EngineStatus,
+    selectedPasswordFolder: (Screen.FolderPassword) -> String? = { null },
+): List<Screen> {
     val ids = status.folders.map { it.id }.toSet()
     val firstRun = stack.firstOrNull() == Screen.AddDevice
     if (ids.isEmpty()) {
@@ -135,7 +139,9 @@ internal fun reconcileStack(stack: List<Screen>, status: EngineStatus): List<Scr
     val remaining = (if (completedPairing) emptyList() else stack).filter { screen ->
         when (screen) {
             is Screen.Files -> screen.folderId in ids
-            is Screen.FolderPassword -> screen.forOffer || screen.folderId.isEmpty() || screen.folderId in ids || status.listSource != ListSource.LIVE
+            is Screen.FolderPassword -> screen.forOffer || status.listSource != ListSource.LIVE ||
+                screen.folderId.isEmpty() || screen.folderId in ids ||
+                status.folders.any { it.id == selectedPasswordFolder(screen) && screen.deviceId in it.deviceIds }
             else -> true
         }
     }
@@ -182,7 +188,12 @@ internal fun AppNavigation(
     isNetworkMetered: () -> Boolean? = { false },
 ) {
     val status by engine.status.collectAsStateWithLifecycle()
-    fun reconcile(stack: List<Screen>) = reconcileStack(stack, engine.status.value)
+    // Keep the entry key stable for the form's SavedStateHandle. Store its target separately
+    // so the stack can reconcile it even before the restored form has been composed.
+    var passwordSelection by rememberSaveable { mutableStateOf<List<String>?>(null) }
+    fun reconcile(stack: List<Screen>) = reconcileStack(stack, engine.status.value) { screen ->
+        passwordSelection?.takeIf { it[0] == screen.route }?.get(1)
+    }
     val backStack = rememberSaveable(saver = backStackSaver(::reconcile)) {
         mutableStateListOf<Screen>().apply { addAll(reconcile(startStack)) }
     }
@@ -196,17 +207,22 @@ internal fun AppNavigation(
     val turnOffOffline = { settings.setOfflineMode(false) }
     val origin = backStack.lastOrNull()
     var pendingOffer by rememberSaveable(origin) { mutableStateOf<List<String>?>(null) }
-    fun push(screen: Screen) = backStack.add(screen)
+    fun push(screen: Screen): Boolean {
+        if (screen is Screen.FolderPassword) passwordSelection = null
+        return backStack.add(screen)
+    }
     fun replaceStack(next: List<Screen>) {
         if (backStack != next) {
             backStack.clear()
             backStack.addAll(next)
+            if (next.none { it.route == passwordSelection?.firstOrNull() }) passwordSelection = null
         }
     }
     fun pop() {
         if (backStack.size > 1) {
             val removed = backStack.removeAt(backStack.lastIndex)
             if (removed is Screen.FolderPassword) {
+                passwordSelection = null
                 replaceStack(reconcile(backStack))
             }
         } else onExit()
@@ -316,6 +332,7 @@ internal fun AppNavigation(
                         onTurnOffOffline = turnOffOffline,
                         onRetryStart = engine::retryEngineStart,
                         onOpenDiscovery = if (preferences.networkUnreadable) ({ push(Screen.NetworkServers) }) else null,
+                        onFolderSelected = { id -> passwordSelection = listOf(key.route, id) },
                     )
                     Screen.SyncNetwork -> SyncNetworkScreen(viewModel { SyncNetworkViewModel(settings) }, onBack = { pop() })
                     Screen.NetworkServers -> NetworkServersScreen(
