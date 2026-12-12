@@ -83,6 +83,7 @@ fun FoldersScreen(
     onFolderPassword: (String, String, Boolean) -> Unit,
     active: Boolean,
     notificationDenials: Flow<Unit> = emptyFlow(),
+    onBack: (() -> Unit)? = null,
 ) {
     val status by viewModel.status.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
@@ -102,7 +103,7 @@ fun FoldersScreen(
         if (active && acceptance.accepted != null) viewModel.consumeAccepted()?.let(onAccepted)
     }
     Scaffold(
-        topBar = { FilesTopBar(stringResource(R.string.app_name), status.connection, null, onOpenSettings) },
+        topBar = { FilesTopBar(stringResource(R.string.app_name), status.connection, onBack, onOpenSettings) },
         bottomBar = {
             SyncBottomBar(syncBar(status, prefs), viewModel::sync, viewModel::pause, viewModel::resume, viewModel::stop)
         },

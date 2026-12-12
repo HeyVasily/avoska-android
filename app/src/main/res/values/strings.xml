@@ -96,7 +96,7 @@
     <string name="section_devices">Devices</string>
     <string name="section_folders">Folders</string>
     <string name="section_sync">Sync</string>
-    <string name="section_this_phone">This phone</string>
+    <string name="section_about">About</string>
     <string name="add_device">Add device</string>
     <plurals name="folder_devices">
         <item quantity="one">%1$d device</item>
