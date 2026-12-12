@@ -8,6 +8,7 @@ import app.avoska.Preferences
 import app.avoska.SyncNetwork
 import app.avoska.engine.Device
 import app.avoska.engine.EngineStatus
+import app.avoska.engine.ListSource
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.SharedFolder
 import app.avoska.engine.SyncEngine
@@ -35,6 +36,7 @@ private fun build(status: EngineStatus, prefs: Preferences) = SettingsUiState(
     offlineMode = prefs.offlineMode,
     usedBytes = status.onDeviceBytes,
     freeBytes = status.freeBytes,
+    canEditDevices = status.listSource == ListSource.LIVE,
 )
 
 data class SettingsUiState(
@@ -46,6 +48,7 @@ data class SettingsUiState(
     val offlineMode: Boolean,
     val usedBytes: Long,
     val freeBytes: Long,
+    val canEditDevices: Boolean = false,
 )
 
 sealed interface SettingsItem {
@@ -60,6 +63,7 @@ data class ItemSheet(
     val busy: Boolean = false,
     val error: Int? = null,
     val removalBytes: Long? = null,
+    val retryIntroducer: Boolean? = null,
 )
 
 class SettingsViewModel(private val engine: SyncEngine, private val settings: AppSettings) : ViewModel() {
@@ -102,6 +106,22 @@ class SettingsViewModel(private val engine: SyncEngine, private val settings: Ap
         measurement?.cancel()
         measurement = null
         itemSheet.value = null
+    }
+
+    fun setIntroducer(enabled: Boolean) {
+        val current = itemSheet.value?.takeUnless { it.busy || it.confirming } ?: return
+        val device = current.item as? SettingsItem.Device ?: return
+        val saving = current.copy(busy = true, error = null, retryIntroducer = null)
+        itemSheet.value = saving
+        viewModelScope.launch {
+            val saved = engine.setIntroducer(device.id, enabled)
+            if (itemSheet.value === saving) {
+                itemSheet.value = saving.copy(
+                    busy = false,
+                    retryIntroducer = enabled.takeUnless { saved },
+                )
+            }
+        }
     }
 
     fun askRemove() {

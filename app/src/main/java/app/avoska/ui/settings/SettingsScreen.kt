@@ -53,6 +53,7 @@ fun SettingsScreen(
     /** Opens the Folder password screen for a device, which lets the user pick the folder. */
     onFolderPassword: (deviceId: String) -> Unit = {},
     onOpenFolder: (folderId: String) -> Unit = {},
+    deviceRequests: @Composable () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val sheet by viewModel.sheet.collectAsStateWithLifecycle()
@@ -73,6 +74,7 @@ fun SettingsScreen(
                 .padding(bottom = 16.dp),
         ) {
             SectionHeader(stringResource(R.string.section_devices))
+            Column(Modifier.padding(horizontal = 16.dp)) { deviceRequests() }
             state.devices.forEach { device ->
                 val problem = passwordProblem(device.password)
                 SettingsRow(

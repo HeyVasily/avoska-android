@@ -22,6 +22,7 @@ data class Preferences(
      * failure, rather than fall back to the public servers; saving a choice clears it.
      */
     val networkUnreadable: Boolean = false,
+    val introducerOfferAnswered: Boolean = false,
 ) {
     /** The bridge's network options; unreadable settings give options the bridge refuses. */
     fun networkJson(): String = if (networkUnreadable) UNREADABLE_NETWORK else networkServers.toJson()
@@ -48,6 +49,8 @@ class AppSettings(private val file: File? = null) {
         save(mutable.updateAndGet { it.copy(networkServers = servers, networkUnreadable = false) })
     fun markNotificationPermissionAsked() = save(mutable.updateAndGet { it.copy(notificationPermissionAsked = true) })
 
+    fun answerIntroducerOffer() = save(mutable.updateAndGet { it.copy(introducerOfferAnswered = true) })
+
     /** Written synchronously: a few bytes, and a setting must not be lost if the process dies next. */
     @Synchronized
     private fun save(p: Preferences) {
@@ -60,6 +63,7 @@ class AppSettings(private val file: File? = null) {
                     setProperty(KEY_NETWORK, p.syncNetwork.name)
                     setProperty(KEY_OFFLINE, p.offlineMode.toString())
                     setProperty(KEY_NOTIFICATION, p.notificationPermissionAsked.toString())
+                    setProperty(KEY_INTRODUCER_OFFER, p.introducerOfferAnswered.toString())
                     // Unreadable settings stay unreadable until the user chooses again.
                     setProperty(KEY_NETWORK_MODE, if (p.networkUnreadable) UNREADABLE else p.networkServers.mode.name)
                     setProperty(KEY_DISCOVERY, p.networkServers.discovery.joinToString("\n"))
@@ -79,6 +83,7 @@ class AppSettings(private val file: File? = null) {
         const val TAG = "AvoskaSettings"
         const val KEY_NETWORK = "syncNetwork"
         const val KEY_OFFLINE = "offlineMode"
+        const val KEY_INTRODUCER_OFFER = "introducerOfferAnswered"
         const val KEY_NOTIFICATION = "notificationPermissionAsked"
         const val KEY_NETWORK_MODE = "networkServers"
         const val KEY_DISCOVERY = "discoveryServers"
@@ -101,6 +106,7 @@ class AppSettings(private val file: File? = null) {
                 offlineMode = props.getProperty(KEY_OFFLINE)?.toBooleanStrictOrNull() ?: defaults.offlineMode,
                 notificationPermissionAsked = props.getProperty(KEY_NOTIFICATION)?.toBooleanStrictOrNull() ?: false,
                 networkUnreadable = knownMode == null,
+                introducerOfferAnswered = props.getProperty(KEY_INTRODUCER_OFFER).toBoolean(),
                 networkServers = NetworkServers(
                     mode = knownMode ?: NetworkMode.OFF,
                     discovery = NetworkServers.lines(props.getProperty(KEY_DISCOVERY).orEmpty()),

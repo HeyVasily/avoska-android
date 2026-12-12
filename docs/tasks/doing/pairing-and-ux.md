@@ -37,10 +37,10 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
 - [x] **Folder size.** An unselected folder row shows its full size ("8.4 GB"), a partly selected one "2.9 of 8.4 GB selected". Check: `FolderViewTest`, `FilesModelTest`.
 - [x] **Sync finished.** "Sync finished" for Sync and Download now shows for about 3 seconds while the app is on screen and for 30 seconds in the background, then disappears by itself. Check: an instrumented test next to `SyncJobTest`.
 - [ ] **Network resume**, in its own pull request. A Sync paused by the network resumes by itself when an allowed network returns, also with the app in the background: the job carries the setting's network constraint and asks to be rescheduled. Its notification reads "Waiting for an allowed network", with Stop. A Download now started during the wait leaves the Sync able to resume (both use job ID 71 today). A pause from the Pause button waits for Resume as before. While the network blocks Sync, the bar has a Change action that opens Sync network. Check: `TransfersTest`; `bash dev/e2e-emulator.sh`, with its Wi-Fi step expecting the job to run again by itself, on `E2E_API=34` and `E2E_API=36`.
-- [ ] **Offers from Settings.** Add device from Settings shows the device's folder offers as cards on the same screen, above Done. Check: a view model test; a scene.
-- [ ] **Requests to connect.** The app reads `/rest/cluster/pending/devices` (event `PendingDevicesChanged`) and shows "<name> (<short ID>) wants to connect" with Add and Ignore, on Add a device, My device ID and Devices in Settings. Add opens the wait screen. My device ID opened on first run says to add this phone on the computer and to keep the screen open. Check: `RestJsonTest`; a host test that a dialling peer appears; view model tests.
-- [ ] **Nearby devices.** Add a device lists up to five device IDs that local discovery has heard (`/rest/system/discovery`), leaving out devices already added, each with its identicon, as Syncthing's own Add Device dialog does. A tap fills the ID field. The app holds a multicast lock while the screen is open. Check: `RestJsonTest`; a view model test; the `add-device` scene.
-- [ ] **Introducer.** After the first trusted computer is paired, a banner on Files offers once to bring in the other computers through it. Its text says: the phone gets every device that shares the folder with that computer; they leave when that computer drops them; each approves the phone once; a device that needs a folder password is added by hand. Accepting sets Syncthing's `introducer` on that device. Its sheet shows the setting as a switch, and the sheet of a device that came this way names that computer. Check: a host test that an introduced device appears on the phone; view model tests.
+- [x] **Offers from Settings.** Add device from Settings shows the device's folder offers as cards on the same screen, above Done. Check: a view model test; a scene.
+- [x] **Requests to connect.** The app reads `/rest/cluster/pending/devices` (event `PendingDevicesChanged`) and shows "<name> (<short ID>) wants to connect" with Add and Ignore, on Add a device, My device ID and Devices in Settings. Add opens the wait screen. My device ID opened on first run says to add this phone on the computer and to keep the screen open. Check: `RestJsonTest`; a host test that a dialling peer appears; view model tests.
+- [x] **Nearby devices.** Add a device lists up to five device IDs that local discovery has heard (`/rest/system/discovery`), leaving out devices already added, each with its identicon, as Syncthing's own Add Device dialog does. A tap fills the ID field. The app holds a multicast lock while the screen is open. Check: `RestJsonTest`; a view model test; the `add-device` scene.
+- [x] **Introducer.** After the first trusted computer is paired, a banner on Files offers once to bring in the other computers through it. Its text says: the phone gets every device that shares the folder with that computer; they leave when that computer drops them; each approves the phone once; a device that needs a folder password is added by hand. Accepting sets Syncthing's `introducer` on that device. Its sheet shows the setting as a switch, and the sheet of a device that came this way names that computer. Check: a host test that an introduced device appears on the phone; view model tests.
 - [ ] **Batch 2 close.** `docs/decisions.md`: Network levels (tap to open), Pause and stop behaviour and Transfer messages (network resume) and Folder size are updated; Sync finished, requests to connect and Introducer are added. Flows 1, 2, 3, 5, 6, 7 and 9, `docs/design/ui.md`, `docs/verification.md` and the screenshots match the app. `bash dev/check.sh` passes.
 
 ### Batch 3, polish
@@ -116,6 +116,14 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
   for previously removed folders after a restart. The view-model tests and `bash dev/check.sh`
   passed. The local emulator opened Files automatically and verified receive-only mode,
   ignores `*` and Syncthing's Auto Accept flag off.
+- The Settings wait screen shows offers from the newly added computer above Done.
+  Incoming requests appear on Add a device, My device ID and in Settings. Add opens
+  the wait screen and Ignore saves the request in Syncthing's ignored devices.
+- Add a device fills the field from a nearby ID and holds a multicast lock while open.
+  Files offers introductions through the first trusted paired computer. Device sheets show
+  the Introducer switch and name the introducing computer where applicable.
+- The focused view-model and REST parser tests, host tests for pending requests, local
+  discovery and introductions, and `bash dev/check.sh` passed.
 
 - The decisions, flows, UI and verification docs describe the shipped pairing and removal
   behavior. The demo scenes and real-engine Files screenshots show the current app in both
@@ -131,5 +139,5 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
   `TransferCompletionTest` covers both paths (#87).
 
 ## Next
-- Continue Batch 2 with Network resume in its own pull request. Then implement offers from
-  Settings, requests to connect, nearby devices and Introducer before Batch 2 close.
+- Network resume in its own pull request.
+- Batch 2 close.

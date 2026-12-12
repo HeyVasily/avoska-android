@@ -17,7 +17,13 @@ import java.time.Instant
  * run in JVM tests; nothing from Syncthing leaks past this file and RestApi.
  */
 
-data class ConfigDevice(val id: String, val name: String, val untrusted: Boolean = false)
+data class ConfigDevice(
+    val id: String,
+    val name: String,
+    val untrusted: Boolean = false,
+    val introducer: Boolean = false,
+    val introducedBy: String? = null,
+)
 
 data class ConfigFolder(
     val id: String,
@@ -50,7 +56,10 @@ fun parseConfig(json: JsonElement): ConfigSnapshot {
     return ConfigSnapshot(
         devices = root.arr("devices").map { d ->
             val o = d.jsonObject
-            ConfigDevice(o.str("deviceID"), o.str("name"), o.bool("untrusted"))
+            ConfigDevice(
+                o.str("deviceID"), o.str("name"), o.bool("untrusted"),
+                o.bool("introducer"), o.str("introducedBy").ifEmpty { null },
+            )
         },
         folders = root.arr("folders").map { f ->
             val o = f.jsonObject
@@ -72,6 +81,27 @@ fun parseConnectedDevices(json: JsonElement): Set<String> =
     json.jsonObject.obj("connections").orEmpty()
         .filterValues { (it as? JsonObject)?.get("connected")?.let { c -> (c as? JsonPrimitive)?.booleanOrNull } == true }
         .keys
+
+/** GET /rest/system/discovery. Empty cache records have no announced address. */
+internal fun parseDiscoveryDeviceIds(json: JsonElement): List<String> =
+    json.jsonObject.mapNotNull { (id, value) ->
+        val entry = value as? JsonObject ?: return@mapNotNull null
+        id.takeIf { DeviceIds.isValid(id) && entry.arr("addresses").any { !it.string().isNullOrBlank() } }
+    }.sorted()
+
+/** GET /rest/cluster/pending/devices. */
+internal fun parsePendingDevices(json: JsonElement): List<PendingDevice> =
+    json.jsonObject.map { (id, value) -> PendingDevice(id, value.jsonObject.str("name").ifBlank { id.substringBefore('-') }) }
+        .sortedBy { it.id }
+
+/** Syncthing's Ignore persists the peer in remoteIgnoredDevices. */
+internal fun ignoreDeviceConfig(config: JsonObject, pending: JsonObject, id: String): JsonObject? {
+    val ignored = config.arr("remoteIgnoredDevices")
+    if (ignored.any { it.jsonObject.str("deviceID") == id }) return config
+    val device = pending.obj(id) ?: return null
+    val entry = JsonObject(device + ("deviceID" to JsonPrimitive(id)))
+    return JsonObject(config + ("remoteIgnoredDevices" to JsonArray(ignored + entry)))
+}
 
 /** GET /rest/cluster/pending/folders: one offer per folder and offering device. */
 fun parsePendingFolders(json: JsonElement): List<FolderOffer> =
@@ -131,11 +161,13 @@ data class EventBatch(
     val configChanged: Boolean,
     val encryption: List<SyncthingEvent> = emptyList(),
     val remoteIndexes: Map<String, Long> = emptyMap(),
+    val discoveredDevices: Set<String> = emptySet(),
 )
 
 private val INDEX_EVENTS = setOf("LocalIndexUpdated", "RemoteIndexUpdated", "FolderSummary")
 
 fun parseEvents(json: JsonElement, since: Long): EventBatch {
+    val discovered = mutableSetOf<String>()
     val events = json as? JsonArray ?: return EventBatch(since, 0, emptySet(), false)
     var last = since
     var count = 0
@@ -156,6 +188,9 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
             }
         }
         if (type == "ConfigSaved") config = true
+        if (type == "DeviceDiscovered") {
+            o.obj("data")?.str("device")?.takeIf { it.isNotEmpty() }?.let(discovered::add)
+        }
         if (type in EncryptionWatch.TYPES) {
             val data = o["data"]
             encryption += SyncthingEvent(
@@ -165,7 +200,7 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
             )
         }
     }
-    return EventBatch(last, count, folders, config, encryption, remoteIndexes)
+    return EventBatch(last, count, folders, config, encryption, remoteIndexes, discovered)
 }
 
 /**
@@ -174,7 +209,7 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
  */
 val WATCHED_EVENTS = listOf(
     "ConfigSaved", "DeviceConnected", "DeviceDisconnected", "DevicePaused", "DeviceResumed",
-    "PendingFoldersChanged", "LocalIndexUpdated", "RemoteIndexUpdated", "FolderSummary",
+    "PendingFoldersChanged", "PendingDevicesChanged", "LocalIndexUpdated", "RemoteIndexUpdated", "FolderSummary",
 )
 
 /** PUT /rest/config/devices/{id}: a new device from the defaults, found through discovery. */

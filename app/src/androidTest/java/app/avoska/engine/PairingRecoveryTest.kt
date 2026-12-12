@@ -485,6 +485,27 @@ class PairingRecoveryTest {
     }
 
     @Test
+    fun enablingIntroducerForAnUntrustedPeerSendsNoWrite() = runBlocking {
+        val peer = DemoData.SCANNED_DEVICE_ID
+        prepareSyncthing { configurePeer(it, peer, untrusted = true) }
+        val writes = AtomicInteger()
+        val factory = restWithInterceptor { call ->
+            val request = call.request()
+            if (request.method == "PATCH" && request.url.encodedPath == "/rest/config/devices/$peer") {
+                writes.incrementAndGet()
+            }
+            call.proceed(request)
+        }
+        withEngine(restApi = factory) { engine ->
+            engine.setAppVisible(true)
+            withTimeout(60_000) { engine.status.first { it.listSource == ListSource.LIVE } }
+            assertFalse(engine.setIntroducer(peer, true))
+            assertEquals(0, writes.get())
+            assertFalse(runningConfig().devices.single { it.id == peer }.introducer)
+        }
+    }
+
+    @Test
     fun trustedAddOverridesAnUntrustedSyncthingDefault() = runBlocking {
         val peer = DemoData.SCANNED_DEVICE_ID
         prepareSyncthing { api ->

@@ -91,6 +91,8 @@ data class OfferItem(val offer: FolderOffer, val deviceName: String, val needsPa
 /** A device of the folder whose folder password Syncthing refused. */
 data class PasswordProblem(val deviceId: String, val deviceName: String, val check: PasswordCheck)
 
+data class IntroducerOffer(val deviceId: String, val deviceName: String, val saving: Boolean = false, val failed: Boolean = false)
+
 data class FilesUiState(
     val title: String,
     val connection: Connection,
@@ -118,6 +120,7 @@ data class FilesUiState(
     val open: OpenRequest? = null,
     /** Flow 8: no app can play this video; the dialog suggests VLC. */
     val noPlayer: NoPlayer? = null,
+    val introducerOffer: IntroducerOffer? = null,
 ) {
     val rows: List<FileRow>? get() = (list as? FilesList.Rows)?.entries
 }
@@ -131,6 +134,7 @@ data class OpenRequest(val ref: FileRef, val target: OpenTarget?)
 data class NoPlayer(val ref: FileRef, val showAddress: Boolean = false)
 
 private data class LocalUi(
+    val introducerAttempt: IntroducerOffer? = null,
     val accepted: FolderOffer? = null,
     val tab: FilesTab = FilesTab.ALL,
     val sort: SortOrder = SortOrder.NAME,
@@ -194,6 +198,36 @@ class FilesViewModel(
                 SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
                 build(engine.status.value, settings.preferences.value, null, local.value),
             )
+
+    fun answerIntroducerOffer(deviceId: String, accept: Boolean) {
+        val offer = introducerOffer(engine.status.value, settings.preferences.value, local.value)
+            ?.takeIf { it.deviceId == deviceId } ?: return
+        if (offer.saving) return
+        if (!accept) {
+            settings.answerIntroducerOffer()
+            return
+        }
+        local.update { it.copy(introducerAttempt = offer.copy(saving = true, failed = false)) }
+        viewModelScope.launch {
+            val saved = engine.setIntroducer(offer.deviceId, true)
+            if (saved) settings.answerIntroducerOffer()
+            local.update { it.copy(introducerAttempt = if (saved) null else offer.copy(failed = true)) }
+        }
+    }
+
+    private fun introducerOffer(status: EngineStatus, prefs: Preferences, ui: LocalUi): IntroducerOffer? {
+        if (prefs.introducerOfferAnswered || dir.isNotEmpty()) return null
+        if (status.listSource != ListSource.LIVE) return null
+        val folderPeers = status.folders.firstOrNull { it.id == folderId }?.deviceIds.orEmpty()
+        ui.introducerAttempt?.let { attempt ->
+            // The running config may already show Introducer after an unconfirmed save.
+            if (attempt.deviceId in folderPeers && status.devices.any { it.id == attempt.deviceId && !it.untrusted }) return attempt
+        }
+        val shared = status.folders.flatMap { it.deviceIds }.toSet()
+        val peer = status.devices.singleOrNull { !it.untrusted && it.id in shared } ?: return null
+        if (peer.introducer || peer.id !in folderPeers) return null
+        return IntroducerOffer(peer.id, peer.name ?: peer.id.substringBefore('-'))
+    }
 
     fun selectTab(tab: FilesTab) = local.update { it.copy(tab = tab) }
     fun selectSort(sort: SortOrder) = local.update { it.copy(sort = sort) }
@@ -430,6 +464,7 @@ class FilesViewModel(
             canDownload = status.canDownload,
             offers = status.offerItems(),
             accepted = ui.accepted,
+            introducerOffer = introducerOffer(status, prefs, ui),
             passwordProblem = status.folders.firstOrNull { it.id == folderId }?.deviceIds.orEmpty()
                 .firstNotNullOfOrNull { id -> status.devices.firstOrNull { it.id == id && it.password in PasswordCheck.PROBLEMS } }
                 ?.let { PasswordProblem(it.id, it.name ?: it.id.substringBefore('-'), it.password!!) },

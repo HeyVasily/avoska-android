@@ -82,6 +82,12 @@ interface SyncEngine {
 
     suspend fun removeDevice(deviceId: String): Boolean = false
 
+    suspend fun ignoreDevice(deviceId: String): Boolean
+
+    suspend fun discoveryDeviceIds(): List<String>
+
+    suspend fun setIntroducer(deviceId: String, enabled: Boolean): Boolean
+
     fun retryEngineStart()
 
     /** Accepts [offer]; [password] is the folder password, for an untrusted or encrypting device. */
@@ -145,6 +151,8 @@ data class Entry(
     val isFolder: Boolean get() = kind == FileKind.FOLDER
 }
 
+data class PendingDevice(val id: String, val name: String)
+
 data class Device(
     val id: String,
     val name: String?,
@@ -153,6 +161,8 @@ data class Device(
     val untrusted: Boolean = false,
     /** The folder password check, for a device that uses one or has a problem with it. */
     val password: PasswordCheck? = null,
+    val introducer: Boolean = false,
+    val introducedBy: String? = null,
 )
 
 data class SharedFolder(
@@ -237,6 +247,7 @@ data class EngineStatus(
     val removedFolders: Set<String> = emptySet(),
     /** Advances on a fresh offer observation even if the observed list is identical. */
     val offerRefresh: Long = 0,
+    val pendingDevices: List<PendingDevice> = emptyList(),
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
 }

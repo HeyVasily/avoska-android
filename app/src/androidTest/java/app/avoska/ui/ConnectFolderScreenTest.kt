@@ -4,6 +4,7 @@ import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -55,19 +56,23 @@ class ConnectFolderScreenTest {
     }
 
     @Test
-    fun settingsShowsWaitingWhenAnOfferOutlastsTheConnection() {
+    fun settingsKeepsTheOfferVisibleAndDisablesDoneWhenTheComputerDisconnects() {
         val engine = DemoSyncEngine(CoroutineScope(Dispatchers.Main), autoAdvance = false)
         val peer = DemoData.SCANNED_DEVICE_ID
         runBlocking { engine.addDevice(peer) }
         engine.connectPendingDevices()
         openWaitScreen(engine, firstLaunch = false)
-        compose.onNodeWithText(text(R.string.device_connected_hint)).assertIsDisplayed()
+        val offer = compose.onNodeWithText(DemoData.OFFERED_FOLDER_LABEL)
+        val done = compose.onNodeWithText(text(R.string.done))
+        compose.onNodeWithText(text(R.string.connected)).assertIsDisplayed()
+        offer.assertIsDisplayed()
+        done.assertIsEnabled()
 
         compose.runOnIdle { engine.setDeviceConnected(peer, false) }
         assertTrue(engine.status.value.pendingOffers.any { it.deviceId == peer })
         compose.onNodeWithText(text(R.string.waiting_for_device)).assertIsDisplayed()
-        compose.onNodeWithText(text(R.string.device_connected_hint)).assertDoesNotExist()
-        compose.onNodeWithText(text(R.string.done)).assertIsNotEnabled()
+        offer.assertIsDisplayed()
+        done.assertIsNotEnabled()
     }
 
     @Test
@@ -94,7 +99,7 @@ class ConnectFolderScreenTest {
         compose.setContent {
             AvoskaTheme {
                 ConnectFolderScreen(
-                    viewModel { ConnectFolderViewModel(engine, DemoData.SCANNED_DEVICE_ID) },
+                    viewModel { ConnectFolderViewModel(engine, DemoData.SCANNED_DEVICE_ID, firstLaunch) },
                     firstLaunch = firstLaunch,
                     onBack = {},
                     onUseAnotherId = {},

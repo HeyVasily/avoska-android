@@ -35,6 +35,32 @@ class ConnectFolderViewModelTest {
     private val other = offer.copy(folderId = "books", label = "Books")
 
     @Test
+    fun settingsShowsOnlyTheNewComputersOffersAndAllowsAcceptingSeveral() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val unrelated = offer.copy(deviceId = DemoData.HOME_PC_ID)
+        val demo = DemoSyncEngine(backgroundScope, initial = DemoData.initialState().copy(
+            devices = listOf(Device(peer, "Computer", connected = true)),
+            offers = listOf(offer, other, unrelated),
+        ), autoAdvance = false)
+        val model = ConnectFolderViewModel(demo, peer, firstLaunch = false)
+        try {
+            backgroundScope.launch { model.uiState.collect {} }
+            assertEquals(listOf(offer, other), model.uiState.value.offers)
+            model.accept(offer)
+            runCurrent()
+            assertEquals(listOf(other), model.uiState.value.offers)
+            assertFalse(model.uiState.value.acceptance.accepting)
+            model.accept(other)
+            runCurrent()
+            assertTrue(model.uiState.value.offers.isEmpty())
+        } finally {
+            model.viewModelScope.cancel()
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
     fun singleOfferIsAcceptedAfterAFullSecondOfStability() = runTest {
         withAutomaticAcceptance { engine, _ ->
             advanceTimeBy(900)

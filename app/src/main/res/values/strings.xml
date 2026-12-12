@@ -121,6 +121,16 @@
 
     <!-- My device ID -->
     <string name="my_device_id">My device ID</string>
+    <string name="my_device_id_pairing">Add this phone in Syncthing on your computer using this ID. Keep this screen open while the computer connects.</string>
+    <string name="introducer">Introducer</string>
+    <string name="introducer_dismiss">Dismiss</string>
+    <string name="introducer_enable">Bring them in</string>
+    <string name="introducer_offer">Bring in other computers through %1$s. This phone gets every device that shares the folder with that computer. They leave when that computer drops them. Each device approves this phone once. Add a device that needs a folder password by hand.</string>
+    <string name="introducer_save_failed">Syncthing could not save the Introducer setting. Try again.</string>
+    <string name="device_introduced_by">Introduced by %1$s</string>
+    <string name="nearby_devices">Nearby devices</string>
+    <string name="device_connect_request">%1$s (%2$s) wants to connect</string>
+    <string name="add">Add</string>
     <string name="my_device_id_intro">Another device can scan this code or use the text ID to add this phone.</string>
     <string name="qr_code_description">QR code of this phone\'s device ID</string>
     <string name="share">Share</string>
@@ -172,7 +182,7 @@
     <string name="no_offer_hint">No offer yet? Check that both devices are online and that you shared the folder with this phone.</string>
     <string name="use_another_id">Use another ID</string>
     <string name="done">Done</string>
-    <string name="device_connected_hint">The device is connected. Folders it shares are offered on the Files screen.</string>
+    <string name="device_connected_hint">The device is connected. Its folder offers appear here as it shares them.</string>
     <!-- Files: bottom bar, transfer states -->
 
     <!-- Title in the sync bar and in the notification from the moment the user presses Sync or Download now until the first progress is known. Ends with the ellipsis character, like "Connecting…". One line: keep under 30 characters. -->

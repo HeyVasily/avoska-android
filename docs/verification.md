@@ -12,6 +12,15 @@ How the app is checked, from host-only tests to the installed app on an emulator
 | Emulator, resilience | `bash dev/resilience.sh [--seed N] [--rounds R]` | Seeded rounds of peer changes, app actions and faults during sync, each round checked against the invariants; in CI nightly when `master` has changed and on demand ([below](#resilience-suite)) |
 | Emulator, demo screens | `bash dev/screenshots.sh` | Debug scenes on the demo engine ([screenshots](design/screenshots/README.md)) |
 
+## Further computers
+
+The pairing view-model tests cover offers from the newly added computer, adding and ignoring
+incoming requests, filling the device ID from discovery and enabling or dismissing the
+introducer offer. REST parser tests cover pending devices, the discovery cache and the
+introducer fields. The host tests verify an incoming dial and its pending-device event,
+a local announcement in the discovery cache and a device received through an introducer.
+The `settings-folder-offer` and `add-device` scenes show Settings offers and nearby IDs.
+
 ## Toolchain
 
 - JDK 17, Android SDK with platform `android-37.2` and build-tools `37.0.0` (`ANDROID_HOME`).

@@ -44,12 +44,20 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.avoska.R
 import app.avoska.ui.common.AccentOutlinedButton
 import app.avoska.ui.common.AppTopBar
+import app.avoska.ui.pairing.KeepScreenOnWhileWaiting
 import app.avoska.ui.pairing.encodeDeviceQrCode
 import kotlinx.coroutines.launch
 
 /** This phone's device ID as QR code and text (flow 9). */
 @Composable
-fun DeviceIdScreen(viewModel: DeviceIdViewModel, onBack: () -> Unit) {
+fun DeviceIdScreen(
+    viewModel: DeviceIdViewModel,
+    onBack: () -> Unit,
+    firstLaunch: Boolean = false,
+    active: Boolean = true,
+    deviceRequests: @Composable () -> Unit = {},
+) {
+    KeepScreenOnWhileWaiting(firstLaunch && active)
     val id by viewModel.deviceId.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
@@ -67,12 +75,13 @@ fun DeviceIdScreen(viewModel: DeviceIdViewModel, onBack: () -> Unit) {
                 .padding(horizontal = 16.dp),
         ) {
             Text(
-                stringResource(R.string.my_device_id_intro),
+                stringResource(if (firstLaunch) R.string.my_device_id_pairing else R.string.my_device_id_intro),
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 24.dp),
             )
+            deviceRequests()
             val description = stringResource(R.string.qr_code_description)
             Box(
                 contentAlignment = Alignment.Center,

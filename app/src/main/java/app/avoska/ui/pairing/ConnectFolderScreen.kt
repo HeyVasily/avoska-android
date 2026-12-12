@@ -46,8 +46,7 @@ import app.avoska.ui.files.OfflineBanner
 import app.avoska.ui.theme.LocalStatusColors
 
 /**
- * Flow 1, steps 2 and 3. On first launch it waits for the device and then shows its folder offers;
- * from Settings it only waits for the device (steps 1 and 2) and then finishes.
+ * Flow 1, steps 2 and 3. Waits for the computer and shows its folder offers.
  */
 @Composable
 fun ConnectFolderScreen(
@@ -75,7 +74,7 @@ fun ConnectFolderScreen(
     val removing = state.removal.running || state.removal.removed
     val device = state.device
     val connected = device?.connected == true
-    val waiting = if (firstLaunch) state.offers.isEmpty() else !connected
+    val waiting = state.offers.isEmpty() && (firstLaunch || !connected)
     KeepScreenOnWhileWaiting(waiting && onTurnOffOffline == null)
     Scaffold(
         topBar = {
@@ -108,7 +107,7 @@ fun ConnectFolderScreen(
                         }
                         if (firstLaunch) Hint(stringResource(R.string.no_offer_hint))
                     }
-                    firstLaunch -> {
+                    state.offers.isNotEmpty() -> {
                         state.offers.forEach { offer ->
                             val peer = state.devices.firstOrNull { it.id == offer.deviceId }
                             OfferCard(
@@ -140,7 +139,7 @@ fun ConnectFolderScreen(
             } else {
                 Button(
                     onClick = onDone,
-                    enabled = connected,
+                    enabled = connected && !state.acceptance.accepting,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp).heightIn(min = 48.dp),
                 ) { Text(stringResource(R.string.done), fontSize = 16.sp) }
             }
@@ -152,20 +151,18 @@ fun ConnectFolderScreen(
 internal fun KeepScreenOnWhileWaiting(waiting: Boolean, elapsedRealtime: () -> Long = SystemClock::elapsedRealtime) {
     val view = LocalView.current
     var started by rememberSaveable { mutableLongStateOf(elapsedRealtime()) }
-    LifecycleStartEffect(view, waiting) {
+    if (waiting) LifecycleStartEffect(view) {
         val clear = Runnable { view.keepScreenOn = false }
-        if (waiting) {
-            val now = elapsedRealtime()
-            if (now < started) started = now
-            val remaining = 600_000L - (now - started)
-            if (remaining > 0) {
-                view.keepScreenOn = true
-                view.postDelayed(clear, remaining)
-            }
+        val now = elapsedRealtime()
+        if (now < started) started = now
+        val remaining = 600_000L - (now - started)
+        if (remaining > 0) {
+            view.keepScreenOn = true
+            view.postDelayed(clear, remaining)
         }
         onStopOrDispose {
             view.removeCallbacks(clear)
-            clear.run()
+            if (remaining > 0) clear.run()
         }
     }
 }

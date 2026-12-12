@@ -31,12 +31,24 @@ data class AddDeviceUiState(
     val refusal: AddDeviceResult? = null,
     /** Flow 1: the device stores folders encrypted; their folder password is asked when they are accepted. */
     val untrusted: Boolean = false,
+    val nearbyIds: List<String> = emptyList(),
 )
 
 /** Flow 1, step 1: enter a device ID by scanning or pasting it. */
 class AddDeviceViewModel(private val engine: SyncEngine) : ViewModel() {
     private val state = MutableStateFlow(AddDeviceUiState())
     val uiState: StateFlow<AddDeviceUiState> = state.asStateFlow()
+
+    suspend fun watchNearbyDevices() {
+        while (true) {
+            val heard = engine.discoveryDeviceIds()
+            val status = engine.status.value
+            val known = status.devices.mapTo(mutableSetOf(status.thisDeviceId)) { it.id }
+            val nearby = heard.asSequence().filterNot { it in known }.distinct().take(5).toList()
+            state.update { it.copy(nearbyIds = nearby) }
+            delay(2_000)
+        }
+    }
 
     fun onInput(text: String) = state.update { it.copy(input = text, invalid = false, refusal = null) }
 
@@ -99,6 +111,7 @@ data class OfferAcceptance(
 class ConnectFolderViewModel(
     private val engine: SyncEngine,
     private val deviceId: String,
+    private val firstLaunch: Boolean = true,
 ) : ViewModel() {
     private val acceptance = MutableStateFlow(OfferAcceptance())
     private val removal = MutableStateFlow(DeviceRemoval())
@@ -119,7 +132,9 @@ class ConnectFolderViewModel(
 
     private fun stateFor(status: EngineStatus, attempt: OfferAcceptance, removal: DeviceRemoval) = ConnectFolderUiState(
         device = status.devices.firstOrNull { it.id == deviceId },
-        offers = status.pendingOffers,
+        offers = if (firstLaunch) status.pendingOffers else status.pendingOffers.filter { offer ->
+            offer.deviceId == deviceId && status.folders.none { it.id == offer.folderId && deviceId in it.deviceIds }
+        },
         devices = status.devices,
         phoneName = status.thisDeviceName,
         phoneId = status.thisDeviceId,
@@ -178,7 +193,7 @@ class ConnectFolderViewModel(
             else if (engine.acceptFolder(offer)) AutomaticFolderAcceptResult.Accepted
             else AutomaticFolderAcceptResult.Failed
             acceptance.value = when (result) {
-                AutomaticFolderAcceptResult.Accepted -> OfferAcceptance(accepting = true)
+                AutomaticFolderAcceptResult.Accepted -> OfferAcceptance(accepting = firstLaunch)
                 AutomaticFolderAcceptResult.Failed -> OfferAcceptance(failed = offer).withCurrentFailure(engine.status.value)
                 is AutomaticFolderAcceptResult.OfferChanged -> {
                     rejectedAt.value = result.offerRefresh
