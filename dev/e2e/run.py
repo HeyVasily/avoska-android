@@ -151,7 +151,55 @@ class Scenario:
         if not header:
             return None
         active = re.split(r"User-initiated jobs:|Pending jobs:|Recently completed jobs:", active)[0]
-        return bool(re.search(r"app\.avoska.*SyncJobService", active))
+        return bool(re.search(r"#\S+/71\s+app\.avoska/\.transfer\.SyncJobService", active))
+
+    def sync_retained_after_kill(self, previous_pid):
+        pid = self.device.read(f"pidof {PKG} || test $? -eq 1")
+        if pid is None:
+            return None
+        if str(previous_pid) in pid.split():
+            return False
+        state = self.device.read(f"cmd jobscheduler get-job-state -u 0 {PKG} 71")
+        if state is None:
+            return None
+        (self.out / "recovery-job-state.txt").write_text(state + "\n")
+        return bool({"ready", "waiting", "pending", "active"}.intersection(state.split()))
+
+    def sync_running_in_new_process(self, previous_pid):
+        pid = self.device.read(f"pidof {PKG} || test $? -eq 1")
+        if pid is None:
+            return None
+        if not pid or str(previous_pid) in pid.split():
+            return False
+        return self.uidt_running()
+
+    def recover_background_sync(self):
+        self.wait(20, "job 71 reports checkpointed progress before process death",
+                  self.running_notification_matches, r"android\.title=.*Syncing · [1-9][0-9]*%")
+        self.wait_probe(15, "the running Sync is at Home before process death",
+                        lambda d: d["job"]["starts"] > 0 and d["transfer"]["phase"] == "RUNNING"
+                        and not d["session"]["visible"])
+        before = self.cursor()
+        pid = before["pid"]
+        if type(pid) is not int or pid <= 0:
+            raise Failure(f"invalid app process ID {pid!r}")
+        self.device.shell("run-as", PKG, "kill", "-9", str(pid))
+        self.wait(25, "JobScheduler retains job 71 after the app dies", self.sync_retained_after_kill, pid)
+        if self.sync_running_in_new_process(pid) is not True:
+            # A ready UIDT can stay queued after an unexpected disconnect. A real network change
+            # lets Android reevaluate it without a forced run or a launch of the app.
+            self.device.shell("svc", "wifi", "disable")
+            self.wait(20, "Wi-Fi is off after the process kill", negate(self.wifi_on))
+            self.device.shell("svc", "wifi", "enable")
+            self.wait(60, "Wi-Fi reassociates after the process kill", self.wifi_associated)
+        self.wait(120, "JobScheduler runs job 71 in a new process", self.sync_running_in_new_process, pid)
+        # A content-provider probe can open Avoska. Read one only after JobScheduler runs job 71.
+        self.wait_probe(25, "the replacement process started Sync at Home",
+                        lambda d: d["boot"] != before["boot"] and background_sync_restarted(d, before))
+        (self.out / "recovery-job-restart.json").write_text(
+            json.dumps({"killed": before, "restarted": self.cursor()}, indent=2) + "\n",
+        )
+        return before
 
     def time_out_transfer_job(self):
         out = self.device.read(f"cmd jobscheduler timeout -u 0 {PKG} 71")
@@ -358,11 +406,16 @@ class Scenario:
         # The CI transport collector observes this marker independently of the waits.
         if os.environ.get("AVOSKA_ADB_TRANSPORT_IMAGE"):
             device.adb("shell", "log -t AvoskaE2E 'before the background completion'", timeout=2)
+        before_kill = self.recover_background_sync()
         self.open_peer_gate()
         self.wait(130, "background download publishes Big video.mkv", self.matches_peer_file, "Big video.mkv")
         self.wait_probe(30, "the background job publishes Big video.mkv and its session stops",
                         lambda d: background_transfer_finished(d, before, file_verified=True))
-        self.check("UIDT remains active at Home and publishes the file byte-for-byte")
+        self.wait_probe(20, "the replacement process published Big video.mkv using staged blocks",
+                        lambda d: d["boot"] != before_kill["boot"]
+                        and sync_published_with_reuse(d, before_kill, "Big video.mkv"))
+        (self.out / "recovery-job-published.json").write_text(json.dumps(self.cursor(), indent=2) + "\n")
+        self.check("JobScheduler recovers the killed background Sync and publishes the file using staged blocks")
         self.wait_disconnected()
         ui.open_app()
         self.wait(45, "peer has a new connection after background completion", self.peer_connected)

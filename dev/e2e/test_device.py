@@ -423,6 +423,24 @@ class FakeDeviceTest(unittest.TestCase):
             scenario.prepare_wifi()
         self.assertNotIn(call.shell("svc", "data", "disable"), scenario.device.method_calls)
 
+    def test_uidt_recovery_requires_the_old_pid_to_exit_and_the_same_job_to_survive(self):
+        scenario = self.scenario()
+        scenario.device = Mock()
+        for pid, state, retained in (
+            ("41", "ready", False), ("", "ready", True), ("42", "active", True),
+            ("", "unknown", False), ("", None, None), (None, "ready", None),
+        ):
+            with self.subTest(pid=pid, state=state):
+                scenario.device.read.side_effect = [pid, state]
+                self.assertIs(scenario.sync_retained_after_kill(41), retained)
+        scenario.device.read.side_effect = ["41", "", "42"]
+        scenario.uidt_running = Mock(return_value=True)
+        self.assertFalse(scenario.sync_running_in_new_process(41))
+        self.assertFalse(scenario.sync_running_in_new_process(41))
+        scenario.uidt_running.assert_not_called()
+        self.assertTrue(scenario.sync_running_in_new_process(41))
+        scenario.uidt_running.assert_called_once_with()
+
     def test_background_completion_retains_verified_publication_when_the_replacement_has_no_work(self):
         before = {"boot": "first", "engine": {"stops": 0}, "job": {"ends": 1}, "downloads": {"published": 1}}
         finished = {
