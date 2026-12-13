@@ -125,10 +125,20 @@ class UI:
         row = self.named(title)
         while row is not None and row.get("resource-id") != "android:id/status_bar_latest_event_content":
             row = self.parents.get(row)
-        if row is not None:
-            button = next((node for node in row.iter("node") if node.get("content-desc") == "Expand"), None)
-            if button is not None:
-                self.tap_node(button)
+        if row is None:
+            # Grouped notifications keep their actions hidden behind the group.
+            raise Failure(f"notification {title!r} is in a group, so its actions stay hidden")
+        button = next((node for node in row.iter("node") if node.get("content-desc") == "Expand"), None)
+        if button is not None:
+            self.tap_node(button)
+
+    def clear_notifications(self):
+        """Dismisses every notification, so the next one of the app is not grouped with older ones."""
+        self.open_shade()
+        if self.has("Clear all"):
+            self.tap("Clear all")
+        self.wait(15, "no notification to clear", negate(self.has), "Clear all")
+        self.close_shade()
 
     def close_shade(self):
         self.act("cmd", "statusbar", "collapse")

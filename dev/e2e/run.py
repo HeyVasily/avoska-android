@@ -725,6 +725,8 @@ class Scenario:
         self.edit_on_peer(name, 1048576)
         self.wait_probe(60, f"the phone lists the new {name} as waiting",
                         lambda d: d["reconcile"]["auto"].get(FOLDER, 0) >= 1)
+        # Older results of Avoska would group the notice with them and hide Sync now.
+        ui.clear_notifications()
         device.shell("cmd", "appops", "set", PKG, "RUN_ANY_IN_BACKGROUND", "ignore")
         try:
             ui.go_home()
