@@ -7,11 +7,13 @@ import json
 import os
 import re
 import shlex
+import xml.etree.ElementTree as ET
 from typing import NamedTuple
 
 import waits
 
 PKG = "app.avoska"
+VIEWER_PKG = f"{PKG}.test"
 PROBE = f"content://{PKG}.e2e"
 PROBE_STATE = f"content read --uri '{PROBE}/state'"
 COMMANDS = f"content://{PKG}.e2e.command"
@@ -100,7 +102,9 @@ def command(method, **extras):
     call failed."""
     args = ["content", "call", "--uri", COMMANDS, "--method", method]
     for key, value in extras.items():
-        args += ["--extra", f"{key}:s:{value}"]
+        # Android's content command parses colons and backslashes after shlex quoting.
+        escaped = str(value).replace("\\", "\\\\").replace(":", "\\:")
+        args += ["--extra", f"{key}:s:{escaped}"]
     command = shlex.join(args)
     out = shell(command)
     if out is None:
@@ -251,7 +255,7 @@ def phone_id():
     return value, ""
 
 
-def inventory(folder_id):
+def inventory(folder_id, timeout=ADB_TIMEOUT):
     """Files under files/library: the folder's copies {path: {size, sha256}}, the staging files by
     name, anything that is not a file or directory, and the names directly in files/. None when the
     phone could not be read in full."""
@@ -262,7 +266,7 @@ def inventory(folder_id):
         "echo '== list'; if [ -d library ]; then find library ! -type d -exec stat -c '%F|%s|%n' {} +; fi; echo \"== rc $?\"; "
         f"echo '== sha'; if [ -d library/{lib} ]; then find library/{lib} -type f -exec sha256sum {{}} +; fi; echo \"== rc $?\"; "
         "echo '== files'; ls -a; echo \"== rc $?\"; echo '== end'")
-    return parse_inventory(shell(command), lib, command)
+    return parse_inventory(shell(command, timeout=timeout), lib, command)
 
 
 def parse_inventory(out, lib, command=None):
@@ -319,10 +323,11 @@ def parse_inventory(out, lib, command=None):
     return {"files": files, "staging": sorted(staging), "other": sorted(other), "app_files": sections.get("files", [])}
 
 
-def staged_parts():
-    """Names of non-empty part files in staging (their names are hashes), or None."""
+def staged_parts(*, nonempty=True):
+    """Names of parts in staging (their names are hashes), or None on a failed read."""
+    size_filter = " -size +0c" if nonempty else ""
     command = app_shell("if [ -d files/library ]; then find files/library -path 'files/library/.avoska-parts-*' "
-                        "-name '*.part' -size +0c; fi; echo \"== rc $?\"")
+                        f"-name '*.part'{size_filter}; fi; echo \"== rc $?\"")
     out = shell(command)
     if out is None:
         return None
@@ -397,6 +402,58 @@ def pid():
     return out.strip() if out is not None else None
 
 
+def field(command, pattern, *, timeout=ADB_TIMEOUT):
+    """Read one recognized shell field, or None when the state is unknown."""
+    out = shell(command, timeout=timeout)
+    if out is None:
+        return None
+    match = re.search(pattern, out.strip(), re.M)
+    return match[1] if match else unread(command, "expected a recognized state in the response")
+
+
+def boot_id():
+    return field("cat /proc/sys/kernel/random/boot_id", r"^([0-9a-f-]{36})$", timeout=5)
+
+
+def jobs_idle():
+    return field("dumpsys jobscheduler", r"^[ \t]*DeviceIdleJobsController:\s*\n\s*Idle mode: (true|false)$")
+
+
+def storage_not_low():
+    return field("dumpsys jobscheduler", r"^[ \t]*StorageController:\s*\n\s*Not low: (true|false)$")
+
+
+def free_bytes():
+    value = field(app_shell("stat -f -c '%a %S' files"), r"^(\d+ [1-9]\d*)$")
+    if value is None:
+        return None
+    available, block_size = map(int, value.split())
+    return available * block_size
+
+
+def mobile_data():
+    return field("settings get global mobile_data", r"^([01])$")
+
+
+def default_transport():
+    command = "dumpsys connectivity"
+    out = shell(command)
+    if out is None:
+        return None
+    return parse_default_transport(out) or unread(command, "could not identify the active network transport")
+
+
+def parse_default_transport(out):
+    active = re.search(r"^\s*Active default network: (\d+|none)$", out, re.M)
+    if active is None:
+        return None
+    if active[1] == "none":
+        return "none"
+    agent = re.search(rf"^\s*NetworkAgentInfo\{{[^\n]*\bnetwork[{{(]{active[1]}[}})][^\n]*"
+                      r"\bTransports: ([A-Z_|]+)\b", out, re.M)
+    return agent[1] if agent else None
+
+
 def wifi_on():
     """Settings.Global.WIFI_ON: 1 and 2 are on, 0 and 3 off; anything else is unknown."""
     command = "settings get global wifi_on"
@@ -426,6 +483,61 @@ def app_on_top():
 def app_left():
     on_top, focus = app_on_top()
     return (None if on_top is None else not on_top), focus
+
+
+def ui_positions(labels):
+    """Centers of visible text or descriptions in a fresh accessibility tree."""
+    path = "/data/local/tmp/avoska-resilience-ui.xml"
+    # Android can print a successful dump marker even when its XML writer fails.
+    result = shell(f"rm -f -- {path} && test ! -e {path} && test ! -L {path} && uiautomator dump {path} && cat {path}")
+    if result is None:
+        return None
+    status, marker, xml = result.partition("<?xml")
+    if not marker or not any(line.endswith(f" dumped to: {path}") for line in status.splitlines()):
+        return unread("uiautomator dump", "expected a successful fresh accessibility dump")
+    try:
+        root = ET.fromstring(marker + xml)
+    except ET.ParseError:
+        return unread("uiautomator dump", "could not parse the accessibility tree")
+    if root.tag != "hierarchy" or root.find("node") is None:
+        return unread("uiautomator dump", "expected a nonempty accessibility hierarchy")
+    parents = {child: parent for parent in root.iter() for child in parent}
+
+    def enabled(node):
+        while node is not None:
+            if node.get("enabled") == "false":
+                return False
+            node = parents.get(node)
+        return True
+
+    positions = {}
+    for node in root.iter("node"):
+        if node.get("package") != PKG:
+            continue
+        label = next((node.get(key) for key in ("text", "content-desc") if node.get(key) in labels), None)
+        if label is not None and enabled(node):
+            bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+            if bounds is None:
+                return unread("uiautomator dump", f"could not read bounds for {label!r}")
+            left, top, right, bottom = map(int, bounds.groups())
+            if left < right and top < bottom:
+                positions[label] = ((left + right) // 2, (top + bottom) // 2)
+    return positions
+
+
+def viewer_events():
+    path = "files/resilience-viewer.jsonl"
+    command = f"run-as {VIEWER_PKG} sh -c 'if [ -e {path} ]; then cat {path}; fi'"
+    out = shell(command)
+    if out is None:
+        return None
+    try:
+        events = [json.loads(line) for line in out.splitlines()]
+    except ValueError:
+        return unread(command, "could not parse the viewer's report")
+    if not all(isinstance(event, dict) for event in events):
+        return unread(command, "expected viewer event objects")
+    return events
 
 
 def crashes():
@@ -462,7 +574,7 @@ class Logcat:
         self.process = None
 
     def start(self):
-        with open(self.path, "wb") as stream:
+        with open(self.path, "ab") as stream:
             self.process = waits.start(["adb", "logcat", "-b", "main,system,crash", "-D", "-v", "epoch"], stream)
 
     def stop(self):

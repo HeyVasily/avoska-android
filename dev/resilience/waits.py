@@ -42,6 +42,10 @@ class Timeout(Exception):
     """A wait ran out of time; the message names it and its last observation."""
 
 
+def timeout_description(limit, scale, what):
+    return f"timed out after {limit} s (scale {scale:g}) waiting for: {what}"
+
+
 class Waits:
     def __init__(self, log_path, scale=None):
         self.log_path = log_path
@@ -110,7 +114,7 @@ class Waits:
         """`until`, raising Timeout when it runs out."""
         ok, last = self.until(limit, what, observer)
         if not ok:
-            raise Timeout(f"timed out after {limit} s (scale {self.scale:g}) waiting for: {what}; last observation: {last}")
+            raise Timeout(f"{timeout_description(limit, self.scale, what)}; last observation: {last}")
         return last
 
 

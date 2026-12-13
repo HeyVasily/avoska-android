@@ -62,14 +62,16 @@ def installed_package():
         return next((line for line in result.stdout.splitlines() if line.startswith("package:")), None)
 
 
-def observe(events, out, workload):
+def observe(events, out, workload, refresh_sampler=None):
     remaining = PHASES.copy() if events is not None else {}
     if events is not None and os.environ.get("AVOSKA_ADB_TRANSPORT_IMAGE"):
         remaining["adb-transport-checkpoint"] = BACKGROUND_MARK
     pending = b""
     next_probe = 0.0
-    while remaining or next_probe is not None:
+    while remaining or next_probe is not None or refresh_sampler is not None:
         exited = workload.poll() is not None
+        if not exited and refresh_sampler is not None:
+            refresh_sampler()
         if next_probe is not None and (exited or time.monotonic() >= next_probe):
             package_path = installed_package()
             if package_path:
@@ -117,25 +119,43 @@ def stop_sampler(sampler):
             sampler.wait()
 
 
-def run(capture, out, command):
+def start_sampler(log, wait_for_device=False):
+    adb = ["adb", "wait-for-device"] if wait_for_device else ["adb"]
+    return subprocess.Popen(
+        adb + ["shell", f"while true; do {GUEST_MEMORY}; sleep 0.5; done"],
+        stdout=log, stderr=subprocess.STDOUT,
+    )
+
+
+def run(capture, out, command, reboot=False):
     with ExitStack() as cleanup:
         events = None
         with best_effort("open boot log"):
             # The emulator keeps writing to this file even when the harness clears device logcat.
             events = cleanup.enter_context(capture.open("rb"))
             events.seek(0, 2)
+        sampler = None
         with best_effort("start /proc/meminfo sampler"):
             out.mkdir(parents=True, exist_ok=True)
-            with (out / "proc-meminfo.txt").open("w") as log:
-                sampler = subprocess.Popen(
-                    ["adb", "shell", f"while true; do {GUEST_MEMORY}; sleep 0.5; done"],
-                    stdout=log, stderr=subprocess.STDOUT,
-                )
-                cleanup.callback(stop_sampler, sampler)
+            log = cleanup.enter_context((out / "proc-meminfo.txt").open("w"))
+            sampler = start_sampler(log)
+            cleanup.callback(lambda: stop_sampler(sampler))
+
+        restarted = False
+
+        def reconnect_sampler():
+            nonlocal restarted, sampler
+            if restarted or sampler.poll() is None:
+                return
+            restarted = True
+            with best_effort("reconnect /proc/meminfo sampler after guest reboot"):
+                print(f"Sampler disconnected with status {sampler.returncode}, waiting for device", file=log, flush=True)
+                sampler = start_sampler(log, wait_for_device=True)
+
         snapshot(out, "before-test")
         with subprocess.Popen(command) as workload:
             with best_effort("read boot log"):
-                observe(events, out, workload)
+                observe(events, out, workload, reconnect_sampler if reboot and sampler is not None else None)
             status = workload.wait()
     return status if status >= 0 else 128 - status
 
@@ -165,5 +185,6 @@ if __name__ == "__main__":
     if sys.argv[1] == "--collect-attempt-logs":
         collect_attempt_logs(Path(sys.argv[2]), Path(sys.argv[3]))
     else:
-        capture_path, output_path, *workload_command = sys.argv[1:]
-        sys.exit(run(Path(capture_path), Path(output_path), workload_command))
+        reboot = sys.argv[1] == "--guest-reboot"
+        capture_path, output_path, *workload_command = sys.argv[2 if reboot else 1:]
+        sys.exit(run(Path(capture_path), Path(output_path), workload_command, reboot=reboot))

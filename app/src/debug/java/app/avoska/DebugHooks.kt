@@ -154,6 +154,9 @@ object DebugHooks {
      * video also carries VLC's `subtitles_location` extra with the first subtitle's content URI.
      */
     fun decorateOpen(context: Context, intent: Intent) {
+        if (File(context.filesDir, "debug-resilience-viewer").exists()) {
+            intent.setClassName("app.avoska.test", "app.avoska.open.ResilienceViewerActivity")
+        }
         if (!File(context.filesDir, SUBTITLE_EXTRA_MARKER).exists()) return
         val clip = intent.clipData ?: return
         if (clip.itemCount > 1) intent.putExtra("subtitles_location", clip.getItemAt(1).uri.toString())

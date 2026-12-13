@@ -40,6 +40,7 @@ def name_for(name_id, kind, directory=""):
     """A file name: spaces, brackets, `#`, `!` and a non-ASCII letter, never `:` or a backslash."""
     stem = {
         "video": f"Clip {name_id:03d}.mkv",
+        "action": f"Action {name_id:03d}.mkv",
         "notes": f"Notes [{name_id}] #{name_id % 7} !.txt",
         "cafe": f"Café {name_id:03d}.txt",
     }[kind]
@@ -119,7 +120,12 @@ def generate(seed, rounds=3):
                 burst.append({"op": "wifi_on"})
                 wifi_off_at = None
         plan.append({"kickoff": kickoff, "burst": burst})
-    return {"version": VERSION, "seed": seed, "rounds": rounds, "folder": FOLDER_ID, "initial": initial, "plan": plan}
+    storage = {"op": "create", **new_file(LARGE, "video", ""), "select": True}
+    download = {"op": "create", **new_file((12_000_000, 12_000_000), "action", "")}
+    opening = {"op": "create", **new_file((LARGE[1], LARGE[1]), "action", ""), "select": True}
+    rearm = {"op": "create", **new_file(LARGE, "video", ""), "select": True}
+    return {"version": VERSION, "seed": seed, "rounds": rounds, "folder": FOLDER_ID, "initial": initial,
+            "plan": plan, "storage": storage, "download": download, "opening": opening, "rearm": rearm}
 
 
 def is_kept(rules, path):

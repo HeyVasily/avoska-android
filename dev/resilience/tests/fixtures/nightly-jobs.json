@@ -1,0 +1,20 @@
+[
+  {
+    "name": "Resilience (API 34, seed 71, rounds)",
+    "conclusion": "failure",
+    "html_url": "https://github.com/example/project/actions/runs/42/job/1",
+    "steps": [{"name": "Install the system image", "conclusion": "failure"}]
+  },
+  {
+    "name": "Resilience (API 36, seed 72, rounds)",
+    "conclusion": "failure",
+    "html_url": "https://github.com/example/project/actions/runs/42/job/2",
+    "steps": [{"name": "Install the system image", "conclusion": "failure"}]
+  },
+  {
+    "name": "Resilience (API 36, seed 73, rounds)",
+    "conclusion": "success",
+    "html_url": "https://github.com/example/project/actions/runs/42/job/3",
+    "steps": []
+  }
+]

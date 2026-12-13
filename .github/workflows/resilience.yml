@@ -1,15 +1,26 @@
 name: Resilience
 
 # Seeded rounds of peer changes, app actions and faults during sync on emulators, each round
-# checked against the invariants (docs/verification.md, "Resilience suite"). Nightly when master
-# has changed since the last scheduled run: 3 seeds of 6 rounds on API 34 and on API 36. On demand:
-# any number of seeds and rounds, or one seed to replay. A failure prints its seed and replay command.
+# checked against the invariants (docs/verification.md, "Resilience suite"). Nightly: replay the
+# corpus, and on a changed default branch run 3 seeds of 8 rounds on API 34 and 36 and one API 37
+# permission and sync workload, plus a private relay. On demand: choose a workload or replay.
 # An emulator that does not boot gets its diagnostics kept and one more attempt (docs/ci.md).
 on:
   schedule:
     - cron: '43 1 * * *'
   workflow_dispatch:
     inputs:
+      profile:
+        description: Workload
+        type: choice
+        options:
+          - rounds
+          - index
+          - large
+          - api37
+          - relay
+          - report-dry-run
+        default: rounds
       seeds:
         description: Parallel runs per API level, each with its own seed (1 to 20)
         type: number
@@ -26,6 +37,10 @@ on:
           - '34'
           - '36'
         default: both
+      trace:
+        description: Replay this trace JSON with the rounds profile (optional)
+        type: string
+        default: ''
       seed:
         description: Replay this seed (one run per API level); empty for new seeds
         type: string
@@ -49,8 +64,16 @@ jobs:
       runs: ${{ steps.plan.outputs.runs }}
       rounds: ${{ steps.plan.outputs.rounds }}
     steps:
+      - name: Restore the corpus
+        if: github.event_name == 'schedule'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/resilience-corpus/corpus.json
+          key: rc-v3-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: rc-v3-
       # Nightly: the runs only when master has changed since the last completed scheduled run that
-      # was not cancelled. Seeds are the run ID times 100 plus the run's number, so each is new.
+      # was not cancelled. Saved failures replay on every schedule, including unchanged commits.
+      # Seeds are the run ID times 100 plus the run's number, so each is new.
       - name: Choose the runs
         id: plan
         env:
@@ -58,12 +81,15 @@ jobs:
           SEEDS: ${{ inputs.seeds }}
           ROUNDS: ${{ inputs.rounds }}
           API: ${{ inputs.api }}
+          TRACE_INPUT: ${{ inputs.trace }}
+          PROFILE: ${{ inputs.profile }}
           SEED: ${{ inputs.seed }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           SHA: ${{ github.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          seeds=3 rounds=6 api=both seed=
+          seeds=3 rounds=8 api=both seed='' profile=rounds
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             if ! [[ "$SEEDS" =~ ^[0-9]+$ ]] || [ "$SEEDS" -lt 1 ] || [ "$SEEDS" -gt 20 ]; then
               echo "::error::seeds must be a number from 1 to 20, not '$SEEDS'"
@@ -77,30 +103,62 @@ jobs:
               echo "::error::seed must be a number, not '$SEED'"
               exit 1
             fi
-            seeds=$SEEDS rounds=$ROUNDS api=$API seed=$SEED
+            seeds=$SEEDS rounds=$ROUNDS api=$API seed=$SEED profile=$PROFILE
           else
-            last="$(gh api "repos/$REPO/actions/workflows/resilience.yml/runs?event=schedule&branch=master&per_page=20" \
+            last="$(gh api "repos/$REPO/actions/workflows/resilience.yml/runs?event=schedule&branch=$DEFAULT_BRANCH&per_page=20" \
               --jq "[.workflow_runs[] | select(.id != $RUN_ID and .status == \"completed\" and .conclusion != \"cancelled\")][0].head_sha // \"\"")"
             if [ "$last" = "$SHA" ]; then
-              echo "master is at $SHA, as at the last completed scheduled run: no runs"
+              echo "$DEFAULT_BRANCH is at $SHA: replay the corpus only"
               seeds=0
             else
-              echo "master is at $SHA; the last scheduled run was at ${last:-no commit}"
+              echo "$DEFAULT_BRANCH is at $SHA; the last scheduled run was at ${last:-no commit}"
             fi
           fi
-          runs="$(python3 -I - "$seeds" "$api" "$seed" "$RUN_ID" <<'PY'
-          import json, sys
+          runs="$(python3 -I - "$seeds" "$api" "$seed" "$RUN_ID" "$profile" <<'PY'
+          import json, os, sys
+          from pathlib import Path
           seeds, api, seed, run_id = int(sys.argv[1]), sys.argv[2], sys.argv[3], int(sys.argv[4])
           # The images, RAM and memory options of the instrumented jobs in emulator.yml.
-          images = {"34": ("aosp_atd", 4096, "2048M", "-lowram"), "36": ("default", 4096, "3072M", "")}
+          images = {"34": ("34", "aosp_atd", "2048M", "-lowram"), "36": ("36", "default", "3072M", ""),
+                    "37": ("37.0", "default", "4096M", "")}
+          profile = sys.argv[5]
           levels = ["34", "36"] if api == "both" else [api]
-          count = 1 if seed else seeds
+          if profile in ("index", "large", "relay"):
+              levels = ["36"] if api == "both" else [api]
+          elif profile == "api37":
+              levels = ["37"]
+          count = 1 if seed or profile != "rounds" else seeds
+          if profile == "report-dry-run":
+              levels = []
           runs = []
-          for level in levels:
-              for n in range(1, count + 1):
-                  target, page, ram, memory = images[level]
-                  runs.append({"api": int(level), "target": target, "page-size": page, "ram": ram, "memory-option": memory,
-                               "run": n, "seed": int(seed) if seed else run_id * 100 + len(runs) + 1})
+          def add(level, seed, label, workload, trace=None):
+              image_api, target, ram, memory = images[level]
+              runs.append({"api": int(level), "image-api": image_api, "target": target, "page-size": 4096,
+                           "ram": ram, "memory-option": memory, "profile": workload,
+                           "label": label, "seed": seed, "trace": trace})
+
+          trace_input = os.environ.get("TRACE_INPUT", "")
+          if trace_input:
+              if profile != "rounds":
+                  raise ValueError("trace replay requires the rounds profile")
+              trace = json.loads(trace_input)
+              if not isinstance(trace.get("seed"), int) or not 1 <= trace.get("rounds", 0) <= 30:
+                  raise ValueError("invalid replay seed or round count")
+              for level in levels:
+                  add(level, trace["seed"], "replay 1", "rounds", trace)
+          else:
+              for level in levels:
+                  for n in range(count):
+                      add(level, int(seed) if seed else run_id * 100 + len(runs) + 1, profile, profile)
+          corpus = Path(".build/resilience-corpus/corpus.json")
+          if os.environ["GITHUB_EVENT_NAME"] == "schedule":
+              if seeds:
+                  add("37", run_id * 100 + len(runs) + 1, "api37", "api37")
+                  add("36", run_id * 100 + len(runs) + 1, "relay", "relay")
+              if corpus.is_file():
+                  for n, entry in enumerate(json.loads(corpus.read_text(encoding="utf-8")), 1):
+                      trace = entry["trace"]
+                      add(str(entry["api"]), trace["seed"], f"replay {n}", "rounds", dict(trace, reduction=entry))
           print(json.dumps(runs))
           PY
           )"
@@ -108,17 +166,14 @@ jobs:
           printf 'runs=%s\nrounds=%s\n' "$runs" "$rounds" >>"$GITHUB_OUTPUT"
 
   resilience:
-    name: Resilience (API ${{ matrix.api }}, seed ${{ matrix.seed }})
+    name: Resilience (API ${{ matrix.api }}, seed ${{ matrix.seed }}, ${{ matrix.label }})
     needs: plan
     if: needs.plan.outputs.runs != '[]'
     runs-on: ubuntu-24.04
-    # Nightly: at most 60 minutes per job (docs/ci.md, "Resilience"). Setup and the build take up
-    # to 6 minutes and the system image at most 6. Each run step starts the emulator, which boots
-    # within 5 minutes, and runs the suite: 6 rounds at the slowest measured 183 s plus 2 minutes
-    # of setup take about 21, within the step's 30. A failed first boot costs at most 7 minutes, so a job
-    # with a retry ends within about 50 minutes; the 10 left for the diagnostics, the report and
-    # the artifact are an estimate. On demand: up to 30 rounds, 150 minutes per step.
-    timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 180 }}
+    # Nightly runs are capped at 30 minutes per emulator attempt. A failed boot has a
+    # 5-minute timeout and a reducer has a separate 30-minute cap. The full job also
+    # covers image installation, the build and diagnostics (docs/ci.md, "Resilience").
+    timeout-minutes: ${{ github.event_name == 'schedule' && 90 || matrix.profile == 'rounds' && 180 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -146,7 +201,15 @@ jobs:
         run: >-
           bash gradlew --no-daemon --dependency-verification strict
           ${AVOSKA_GRADLE_OFFLINE:+"--offline"} ${AVOSKA_GRADLE_INFO:+"$AVOSKA_GRADLE_INFO"}
-          assembleDebug
+          assembleDebug assembleDebugAndroidTest
+      - name: Prepare VLC and its frame encoder
+        if: matrix.profile == 'large'
+        run: |
+          bash dev/fetch-vlc.sh "$RUNNER_TEMP/vlc.apk"
+          if ! command -v convert >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y imagemagick
+          fi
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -156,11 +219,18 @@ jobs:
       - name: Install the system image
         timeout-minutes: 6
         env:
-          API: ${{ matrix.api }}
+          API: ${{ matrix.image-api }}
           TARGET: ${{ matrix.target }}
         run: >-
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools
           "platforms;android-$API" "system-images;android-$API;$TARGET;x86_64" < <(yes) > /dev/null
+      - name: Prepare the replay plan
+        if: matrix.trace != null
+        env:
+          TRACE_JSON: ${{ toJSON(matrix.trace) }}
+        run: |
+          mkdir -p .build
+          printf '%s\n' "$TRACE_JSON" > .build/resilience-replay.json
       # The emulator writes -stdouterr-file only into an existing file.
       - name: Prepare the emulator logs
         run: |
@@ -169,7 +239,7 @@ jobs:
       - name: Run the resilience rounds
         id: first
         continue-on-error: true
-        timeout-minutes: ${{ github.event_name == 'schedule' && 30 || 150 }}
+        timeout-minutes: ${{ (github.event_name == 'schedule' || matrix.profile != 'rounds') && 30 || 150 }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           ANDROID_ADB_LOG_PATH: ${{ runner.temp }}/emulator-1/adb-server.log
@@ -177,18 +247,22 @@ jobs:
           EXPECT_PAGE_SIZE: ${{ matrix.page-size }}
           SEED: ${{ matrix.seed }}
           ROUNDS: ${{ needs.plan.outputs.rounds }}
+          PROFILE: ${{ matrix.profile }}
+          RESILIENCE_REPLAY: ${{ matrix.trace != null && '1' || '0' }}
+          RESILIENCE_ROUND_BUDGET: ${{ github.event_name == 'schedule' && matrix.profile == 'rounds' && '1380' || '' }}
+          E2E_VLC_APK: ${{ matrix.profile == 'large' && format('{0}/vlc.apk', runner.temp) || '' }}
         with:
-          api-level: ${{ matrix.api }}
+          api-level: ${{ matrix.image-api }}
           target: ${{ matrix.target }}
           arch: x86_64
           ram-size: ${{ matrix.ram }}
           emulator-boot-timeout: 300
-          emulator-options: ${{ matrix.memory-option }} -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-1/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-1/boot-logcat.txt
+          emulator-options: ${{ matrix.memory-option }} -writable-system -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-1/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-1/boot-logcat.txt
           script: |
             touch "$RUNNER_TEMP/emulator-1/booted"
             bash dev/emulator-attempts.sh expect-page-size "$EXPECT_PAGE_SIZE"
-            adb shell cmd deviceidle enable deep
-            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-1/boot-logcat.txt" ".build/emulator-memory/attempt-1" bash dev/resilience.sh --seed "$SEED" --rounds "$ROUNDS"
+            if [ "$PROFILE" = rounds ]; then bash dev/resilience-standby.sh || echo "::warning::Could not install the App Standby overlay"; fi
+            python3 -I dev/emulator-memory.py --guest-reboot "$RUNNER_TEMP/emulator-1/boot-logcat.txt" ".build/emulator-memory/attempt-1" bash dev/resilience.sh --profile "$PROFILE" --seed "$SEED" --rounds "$ROUNDS"
       - name: Check that the emulator booted
         id: boot
         if: steps.first.outcome == 'failure'
@@ -197,7 +271,7 @@ jobs:
         id: second
         if: steps.boot.outputs.booted == 'false'
         continue-on-error: true
-        timeout-minutes: ${{ github.event_name == 'schedule' && 30 || 150 }}
+        timeout-minutes: ${{ (github.event_name == 'schedule' || matrix.profile != 'rounds') && 30 || 150 }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           ANDROID_ADB_LOG_PATH: ${{ runner.temp }}/emulator-2/adb-server.log
@@ -205,22 +279,61 @@ jobs:
           EXPECT_PAGE_SIZE: ${{ matrix.page-size }}
           SEED: ${{ matrix.seed }}
           ROUNDS: ${{ needs.plan.outputs.rounds }}
+          PROFILE: ${{ matrix.profile }}
+          RESILIENCE_REPLAY: ${{ matrix.trace != null && '1' || '0' }}
+          RESILIENCE_ROUND_BUDGET: ${{ github.event_name == 'schedule' && matrix.profile == 'rounds' && '1380' || '' }}
+          E2E_VLC_APK: ${{ matrix.profile == 'large' && format('{0}/vlc.apk', runner.temp) || '' }}
         with:
-          api-level: ${{ matrix.api }}
+          api-level: ${{ matrix.image-api }}
           target: ${{ matrix.target }}
           arch: x86_64
           ram-size: ${{ matrix.ram }}
           emulator-boot-timeout: 300
-          emulator-options: ${{ matrix.memory-option }} -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-2/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-2/boot-logcat.txt
+          emulator-options: ${{ matrix.memory-option }} -writable-system -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-2/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-2/boot-logcat.txt
           script: |
             touch "$RUNNER_TEMP/emulator-2/booted"
             bash dev/emulator-attempts.sh expect-page-size "$EXPECT_PAGE_SIZE"
-            adb shell cmd deviceidle enable deep
-            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-2/boot-logcat.txt" ".build/emulator-memory/attempt-2" bash dev/resilience.sh --seed "$SEED" --rounds "$ROUNDS"
+            if [ "$PROFILE" = rounds ]; then bash dev/resilience-standby.sh || echo "::warning::Could not install the App Standby overlay"; fi
+            python3 -I dev/emulator-memory.py --guest-reboot "$RUNNER_TEMP/emulator-2/boot-logcat.txt" ".build/emulator-memory/attempt-2" bash dev/resilience.sh --profile "$PROFILE" --seed "$SEED" --rounds "$ROUNDS"
       - name: Check that the emulator booted on the second attempt
         id: boot2
         if: steps.second.outcome == 'failure'
         run: bash dev/emulator-attempts.sh diagnose "$RUNNER_TEMP/emulator-2" .build/emulator-boot/attempt-2
+      - name: Recover an interrupted rounds replay
+        if: >-
+          always() && github.event_name == 'schedule' && matrix.profile == 'rounds' &&
+          (steps.first.outcome == 'failure' || steps.first.outcome == 'cancelled' ||
+          steps.second.outcome == 'failure' || steps.second.outcome == 'cancelled')
+        env:
+          API: ${{ matrix.api }}
+        run: python3 -B dev/resilience/replay.py --source .build/resilience --recover-interrupted "$API"
+      - name: Check for a reducible failure
+        id: reducible
+        if: github.event_name == 'schedule' && (steps.first.outcome == 'failure' || steps.second.outcome == 'failure')
+        run: |
+          if [ -f .build/resilience/corpus-candidate.json ] &&
+             jq -e '.minimal == false' .build/resilience/corpus-candidate.json >/dev/null; then
+            echo "ready=true" >>"$GITHUB_OUTPUT"
+          fi
+      - name: Reduce the failed trace on a fresh emulator
+        if: steps.reducible.outputs.ready == 'true'
+        continue-on-error: true
+        timeout-minutes: 30
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          E2E_CONNECTED: '1'
+          EXPECT_PAGE_SIZE: ${{ matrix.page-size }}
+        with:
+          api-level: ${{ matrix.image-api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          ram-size: ${{ matrix.ram }}
+          emulator-boot-timeout: 300
+          emulator-options: ${{ matrix.memory-option }} -writable-system -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: |
+            bash dev/emulator-attempts.sh expect-page-size "$EXPECT_PAGE_SIZE"
+            bash dev/resilience-standby.sh
+            bash dev/resilience.sh --shrink
       - name: Report the result
         env:
           FIRST: ${{ steps.first.outcome }}
@@ -238,7 +351,7 @@ jobs:
             echo "### API $API, seed $SEED"
             echo '```'
             if [ -f .build/resilience/result.txt ]; then
-              grep -E '^(ROUND|RESILIENCE|replay|  [a-z-]+:)' .build/resilience/result.txt || true
+              grep -E '^(ROUND|SCALE|RESILIENCE|replay|  [a-z-]+:)' .build/resilience/result.txt || true
             else
               echo 'no result: see the job log'
             fi
@@ -254,17 +367,128 @@ jobs:
         if: always()
         continue-on-error: true
         run: python3 -I dev/emulator-memory.py --collect-attempt-logs "$RUNNER_TEMP" .build/emulator-memory
+      - name: Stage structured evidence for nightly reporting
+        id: evidence
+        if: failure() && github.event_name == 'schedule'
+        env:
+          EVIDENCE_KEY: ${{ matrix.api }}-${{ matrix.seed }}-${{ matrix.label }}
+        run: |
+          if [ -f .build/resilience/verdict.json ]; then
+            mkdir -p .build/resilience-evidence
+            cp .build/resilience/verdict.json ".build/resilience-evidence/$EVIDENCE_KEY.verdict.json"
+            if [ -f .build/resilience/corpus-candidate.json ]; then
+              cp .build/resilience/corpus-candidate.json ".build/resilience-evidence/$EVIDENCE_KEY.corpus.json"
+            fi
+            echo "ready=true" >>"$GITHUB_OUTPUT"
+          fi
+      - name: Keep structured evidence for nightly reporting
+        if: failure() && steps.evidence.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: resilience-candidate-${{ matrix.api }}-${{ matrix.seed }}-${{ matrix.label }}-${{ github.run_attempt }}
+          path: .build/resilience-evidence/
+          include-hidden-files: true
+          retention-days: 14
+          if-no-files-found: error
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: resilience-api${{ matrix.api }}-seed${{ matrix.seed }}-${{ github.run_attempt }}
+          name: resilience-api${{ matrix.api }}-seed${{ matrix.seed }}-${{ matrix.label }}-${{ github.run_attempt }}
           path: |
             .build/resilience/
             .build/emulator-memory/
             .build/emulator-boot/
             !.build/resilience/peer-run/
             !.build/resilience/peer.test
+            !.build/resilience/stdiscosrv
+            !.build/resilience/strelaysrv
           include-hidden-files: true
           retention-days: 14
           if-no-files-found: ignore
+
+  nightly-report:
+    name: Report nightly failures and save the corpus
+    needs: [plan, resilience]
+    if: always() && github.event_name == 'schedule' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: resilience-nightly-report
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The cache action can report a download error as a miss. Establish absence through
+      # the cache listing API and require a successful download whenever a cache exists.
+      - name: Look up previous corpus caches
+        id: corpus-lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          state="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/caches" \
+            -f ref="$GITHUB_REF" -f key=rc-v3- -F per_page=1 \
+            --jq 'if .total_count == 0 and .actions_caches == [] then "empty" else "present" end')"
+          printf 'state=%s\n' "$state" >>"$GITHUB_OUTPUT"
+      - name: Restore the corpus
+        id: restore
+        if: steps.corpus-lookup.outputs.state == 'present'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/resilience-corpus/corpus.json
+          key: rc-v3-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: rc-v3-
+          fail-on-cache-miss: true
+      - name: Read current attempt's failure evidence
+        id: evidence
+        if: '!cancelled()'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: resilience-candidate-*-${{ github.run_attempt }}
+          path: .build/resilience-failures
+          merge-multiple: true
+      - name: Group failures and publish
+        id: report
+        if: '!cancelled()'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CORPUS_LOOKUP: ${{ steps.corpus-lookup.outputs.state }}
+          CORPUS_RESTORE: ${{ steps.restore.outcome }}
+          CORPUS_MATCHED_KEY: ${{ steps.restore.outputs.cache-matched-key }}
+        run: >-
+          python3 -B dev/resilience/report.py --default-branch "$DEFAULT_BRANCH"
+          --artifacts .build/resilience-failures --corpus .build/resilience-corpus/corpus.json
+      - name: Save the updated corpus
+        if: >-
+          !cancelled() && steps.report.outputs.corpus-ready == 'true' && steps.evidence.outcome == 'success' &&
+          hashFiles('.build/resilience-corpus/corpus.json') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/resilience-corpus/corpus.json
+          key: rc-v3-${{ github.run_id }}-${{ github.run_attempt }}
+
+  report-dry-run:
+    name: Dry-run the failure reporter
+    if: github.event_name == 'workflow_dispatch' && inputs.profile == 'report-dry-run'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Exercise deduplication and preview a grouped report
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          python3 -B -m unittest discover -s dev/resilience/tests -p test_replay_report.py
+          python3 -B dev/resilience/report.py --default-branch "$DEFAULT_BRANCH" --dry-run \
+            --artifacts .build/resilience-failures --corpus .build/resilience-corpus/corpus.json \
+            --fixture dev/resilience/tests/fixtures/nightly-jobs.json

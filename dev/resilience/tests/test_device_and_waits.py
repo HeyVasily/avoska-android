@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,68 @@ class InventoryTest(unittest.TestCase):
 
 
 class EvidenceTest(unittest.TestCase):
+    def test_dump_marker_cannot_validate_an_old_file_if_the_writer_fails(self):
+        guest_path = "/data/local/tmp/avoska-resilience-ui.xml"
+        with tempfile.TemporaryDirectory() as output:
+            stale = Path(output) / "old.xml"
+            stale.write_text('<?xml version="1.0"?><hierarchy><node text="Download now" '
+                             'package="app.avoska" bounds="[30,40][50,60]"/></hierarchy>')
+
+            def shell(command):
+                # The writer prints success without replacing the old tree. The shell's
+                # removal stub leaves the old file in place, even though it exits successfully.
+                script = f'function rm() {{ :; }}\nfunction uiautomator() {{ echo "UI hierchary dumped to: {stale}"; }}\n'
+                rc, out = waits.run(["bash", "-c", script + command.replace(guest_path, str(stale))], timeout=5)
+                return out.replace(str(stale), guest_path) if rc == 0 else None
+
+            with mock.patch.object(device, "shell", side_effect=shell):
+                self.assertIsNone(device.ui_positions(("Download now",)))
+
+    def test_opening_row_is_revealed_from_behind_the_toolbar_before_tapping(self):
+        path = "Action 019.mkv"
+        runner = run.Run.__new__(run.Run)
+        runner.device_command = mock.Mock()
+        bars = {"Sort by": (38, 138), "Pause": (187, 574)}
+
+        def until(_, __, observe):
+            self.assertFalse(observe()[0])
+            self.assertTrue(observe())
+
+        runner.wait = until
+        with mock.patch.object(device, "ui_positions", side_effect=[dict(bars, **{path: (110, 102)}),
+                                                                  dict(bars, **{path: (113, 238)})]):
+            runner.tap_opening_row(path)
+        self.assertEqual(runner.device_command.call_args_list, [mock.call("input swipe 38 247 38 465 300"),
+                                                                mock.call("input tap 113 238")])
+
+    def test_ui_positions_use_enabled_nodes_in_avoska_and_reject_a_truncated_dump(self):
+        state = """UI hierchary dumped to: /data/local/tmp/avoska-resilience-ui.xml
+<?xml version="1.0"?>
+<hierarchy>
+  <node text="Download now" package="android" bounds="[10,20][30,40]"/>
+  <node text="Download now" package="app.avoska" enabled="true" bounds="[30,40][50,60]"/>
+  <node package="app.avoska" clickable="true" enabled="false">
+    <node text="Download now" package="app.avoska" enabled="true" bounds="[20,30][40,50]"/>
+  </node>
+</hierarchy>
+"""
+        with mock.patch.object(device, "shell", return_value=state):
+            self.assertEqual({"Download now": (40, 50)}, device.ui_positions(["Download now"]))
+        with mock.patch.object(device, "shell", return_value=state.split("</hierarchy>")[0]):
+            self.assertIsNone(device.ui_positions(["Download now"]))
+        stale = "ERROR: could not get idle state.\n" + state.split("\n", 1)[1]
+        with mock.patch.object(device, "shell", return_value=stale):
+            self.assertIsNone(device.ui_positions(["Download now"]))
+
+    def test_mobile_transport_is_from_the_matching_default_network(self):
+        state = ("Active default network: 105\n"
+                 "  NetworkAgentInfo{network{104} nc{[ Transports: WIFI Capabilities: INTERNET]}}\n"
+                 "  NetworkAgentInfo{network(105) nc{[ Transports: CELLULAR Capabilities: INTERNET]}}\n")
+        self.assertEqual("CELLULAR", device.parse_default_transport(state))
+        self.assertEqual("WIFI", device.parse_default_transport(state.replace("network: 105", "network: 104")))
+        self.assertEqual("none", device.parse_default_transport(state.replace("network: 105", "network: none")))
+        self.assertIsNone(device.parse_default_transport(state.replace("network: 105", "network: 106")))
+
     def test_rename_uses_probe_history_across_a_boot_change(self):
         runner = run.Run.__new__(run.Run)
         old, new = "Series/Clip 001.mkv", "Series/Clip 011.mkv"
@@ -399,8 +462,10 @@ class WaitsTest(unittest.TestCase):
 
     def test_device_setup_uses_probe_and_rest_while_the_stream_is_empty(self):
         runner = run.Run.__new__(run.Run)
+        runner.progress = None
         runner.w, runner.seed = self.w, 1
-        runner.args = mock.Mock(apk="debug.apk", rounds=1)
+        runner.args = mock.Mock(apk="debug.apk", rounds=1, profile="rounds", trace=None)
+        runner.servers = None
         runner.probe = device.Probe()
         runner.logcat = mock.Mock(spec=["start"])
         runner.open_app, runner.setting, runner.log = mock.Mock(), mock.Mock(), mock.Mock()
@@ -422,8 +487,25 @@ class WaitsTest(unittest.TestCase):
         self.assertEqual(2, probe.call_count)
         self.assertIn("/await?", probe.call_args.args[0])
 
+    def test_standby_setup_checks_the_framework_resource_before_the_runtime_switch(self):
+        runner = run.Run.__new__(run.Run)
+        runner.progress = None
+        runner.w = self.w
+        runner.setting, runner.trace = mock.Mock(), mock.Mock()
+        with mock.patch.object(device, "field", return_value="false"):
+            with self.assertRaisesRegex(run.Failure, "does not enable"):
+                runner.configure_app_standby()
+        runner.setting.assert_not_called()
+        with mock.patch.object(device, "field", side_effect=["true", "true"]):
+            runner.configure_app_standby()
+        self.assertEqual(runner.setting.call_args_list, [
+            mock.call("global", "adaptive_battery_management_enabled", "1"),
+            mock.call("global", "app_standby_enabled", "1"),
+        ])
+
     def kill_with_probe(self, state, shell):
         runner = run.Run.__new__(run.Run)
+        runner.progress = None
         runner.w = self.w
         runner.app_pid = mock.Mock(return_value="1879")
         runner.probe = device.Probe()

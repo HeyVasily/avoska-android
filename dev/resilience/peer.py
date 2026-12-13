@@ -3,13 +3,16 @@ helper mode, as dev/e2e-emulator.sh runs it), with discovery, relays and NAT off
 send rate. The harness is the folder's only writer: the watcher and periodic rescans are off, every
 content is written outside the folder and renamed in, and each change is followed by a scan."""
 
+from contextlib import ExitStack, contextmanager, nullcontext
 import datetime
 import http.client
 import io
 import json
 import os
+from pathlib import Path
 import re
 import secrets
+import signal
 import socket
 import time
 import urllib.parse
@@ -24,10 +27,43 @@ class PeerExited(RuntimeError):
     """The peer process ended during startup."""
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+class PortInUse(RuntimeError):
+    """Another listener took a port before a service could bind it."""
+
+
+def free_ports(count):
+    with ExitStack() as stack:
+        sockets = [stack.enter_context(socket.socket()) for _ in range(count)]
+        for listener in sockets:
+            listener.bind(("127.0.0.1", 0))
+        return [listener.getsockname()[1] for listener in sockets]
+
+
+def start_bound(start, ready, stop, wait, limit, label):
+    """Retry startup only when the child reported an address-in-use bind error."""
+    for attempt in range(3):
+        log = Path(start())
+
+        def check_collision():
+            if "bind: address already in use" in log.read_text(encoding="utf-8", errors="replace"):
+                raise PortInUse(f"{label}: a listener took the allocated port")
+
+        def check():
+            check_collision()
+            try:
+                answer = ready()
+            finally:
+                check_collision()
+            return answer
+
+        try:
+            return wait(limit, label, check, "HARNESS")
+        except PortInUse as e:
+            stop()
+            if attempt == 2:
+                raise
+            print(f"{e}, retrying the bind", flush=True)
+
 
 
 def epoch(stamp, whole=True):
@@ -49,7 +85,7 @@ class _Received:
         return io.BytesIO(self.data)
 
 
-def http_request(address, method, path, headers, body, timeout):
+def http_request(address, method, path, headers, body, timeout, context=None):
     """One HTTP/1.1 request within `timeout` seconds of wall-clock time for the connect, the
     request, the headers and the body together. Returns (status, body bytes); raises
     OSError, TimeoutError, or HTTPException."""
@@ -65,15 +101,18 @@ def http_request(address, method, path, headers, body, timeout):
     lines += [f"{k}: {v}" for k, v in headers.items()]
     request = ("\r\n".join(lines) + "\r\n\r\n").encode() + (body or b"")
     received = []
-    with socket.create_connection((host, int(port)), timeout=left()) as sock:
-        sock.settimeout(left())
-        sock.sendall(request)
-        while True:
+    with socket.create_connection((host, int(port)), timeout=left()) as connected:
+        connected.settimeout(left())
+        wrapped = context.wrap_socket(connected, server_hostname=host) if context else nullcontext(connected)
+        with wrapped as sock:
             sock.settimeout(left())
-            data = sock.recv(65536)
-            if not data:
-                break
-            received.append(data)
+            sock.sendall(request)
+            while True:
+                sock.settimeout(left())
+                data = sock.recv(65536)
+                if not data:
+                    break
+                received.append(data)
     answer = http.client.HTTPResponse(_Received(b"".join(received)), method=method)
     answer.begin()
     status, data = answer.status, answer.read()
@@ -82,22 +121,28 @@ def http_request(address, method, path, headers, body, timeout):
 
 
 class Peer:
-    def __init__(self, binary, run_dir, bind_ip, host_ip, log_path):
+    def __init__(self, binary, run_dir, bind_ip, host_ip, log_path, send_kbps=SEND_KBPS):
         self.binary = binary
         self.home = os.path.join(run_dir, "home")
         self.folder = os.path.join(run_dir, "folder")
         self.incoming = os.path.join(run_dir, "incoming")
-        self.gui = f"127.0.0.1:{free_port()}"
-        port = free_port()
-        self.listen = f"tcp://{bind_ip}:{port}"
-        self.address = f"tcp://{host_ip}:{port}"
+        self.host_ip = host_ip
+        self.gui = None
+        self.listen = f"tcp://{bind_ip}:0"
+        self.address = None
         self.key = secrets.token_hex(16)
         self.log_path = log_path
+        self.send_kbps = send_kbps
         self.process = None
         self.log = None
         self.device_id = None
 
-    def start(self):
+    def start(self, wait):
+        start_bound(self.launch, self.listeners_ready, self.stop, wait, 60, "the peer's listeners and REST API")
+
+    def launch(self):
+        gui_port, = free_ports(1)
+        self.gui = f"127.0.0.1:{gui_port}"
         for d in (self.home, os.path.join(self.folder, ".stfolder"), self.incoming):
             os.makedirs(d, exist_ok=True)
         with open(os.path.join(self.home, "config.xml"), "w", encoding="utf-8") as f:
@@ -110,9 +155,9 @@ class Peer:
         <listenAddress>{self.listen}</listenAddress>
         <globalAnnounceEnabled>false</globalAnnounceEnabled>
         <localAnnounceEnabled>false</localAnnounceEnabled>
-        <relaysEnabled>false</relaysEnabled>
+        <relaysEnabled>{str(self.listen.startswith("relay://")).lower()}</relaysEnabled>
         <natEnabled>false</natEnabled>
-        <maxSendKbps>{SEND_KBPS}</maxSendKbps>
+        <maxSendKbps>{self.send_kbps}</maxSendKbps>
         <limitBandwidthInLan>true</limitBandwidthInLan>
         <urAccepted>-1</urAccepted>
         <crashReportingEnabled>false</crashReportingEnabled>
@@ -124,11 +169,42 @@ class Peer:
         env = dict(os.environ, ENGINE_HELPER_HOME=self.home)
         self.log = open(self.log_path, "wb")
         self.process = waits.start([self.binary, "-test.run=^$"], self.log, env=env)
+        return self.log_path
+
+    def listeners_ready(self):
+        ready = self.up()
+        if ready is not True or self.listen.startswith("relay://"):
+            return ready
+        status = self.rest("GET", "/rest/system/status", expected=dict, starting=True)
+        if not status:
+            return None, "no peer listener status"
+        listener = status.get("connectionServiceStatus", {}).get(self.listen, {})
+        for address in listener.get("lanAddresses") or []:
+            port = urllib.parse.urlsplit(address).port
+            if port and not listener.get("error"):
+                self.address = f"tcp://{self.host_ip}:{port}"
+                return True
+        return False, str(listener)
 
     def stop(self):
         waits.stop(self.process)
         if self.log:
             self.log.close()
+
+    @contextmanager
+    def suspended(self, wait):
+        self.check_started_process()
+        self.process.send_signal(signal.SIGSTOP)
+        try:
+            def stopped():
+                self.check_started_process()
+                status = Path(f"/proc/{self.process.pid}/status").read_text(encoding="utf-8")
+                return re.search(r"(?m)^State:\s+T\b", status) is not None
+
+            wait(10, "the host peer is suspended", stopped, "HARNESS")
+            yield
+        finally:
+            self.process.send_signal(signal.SIGCONT)
 
     def rest(self, method, path, body=None, timeout=REST_TIMEOUT, expected=None, starting=False):
         """The answer's JSON (or text), or None when the request failed."""

@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 import socket
 import sys
 import threading
@@ -46,6 +47,40 @@ class Server:
 
 
 class HttpRequestTest(unittest.TestCase):
+    def test_only_a_reported_bind_collision_restarts_a_service(self):
+        with tempfile.TemporaryDirectory() as output:
+            log = Path(output) / "service.log"
+            messages = iter(["listen tcp 127.0.0.1:30875: bind: address already in use", "ready"])
+
+            def start():
+                log.write_text(next(messages), encoding="utf-8")
+                return log
+
+            stop, ready = mock.Mock(), mock.Mock(return_value=True)
+            wait = waits.Waits(Path(output) / "waits.jsonl")
+            with mock.patch("builtins.print"):
+                peer.start_bound(start, ready, stop, lambda limit, label, check, _: wait.wait(limit, label, check), 5, "service")
+            stop.assert_called_once_with()
+            ready.assert_called_once_with()
+            log.write_text("database corruption", encoding="utf-8")
+            ready.side_effect = peer.PeerExited("database corruption")
+            stop.reset_mock()
+            with self.assertRaisesRegex(peer.PeerExited, "database corruption"):
+                peer.start_bound(lambda: log, ready, stop, lambda _, __, check, ___: check(), 5, "service")
+            stop.assert_not_called()
+
+    def test_guest_address_comes_from_the_bound_data_listener(self):
+        p = peer.Peer("unused", "/nonexistent", "127.0.0.1", "10.0.2.2", "/nonexistent/log")
+        with (mock.patch.object(p, "up", return_value=True),
+              mock.patch.object(p, "rest", side_effect=[
+                  {"connectionServiceStatus": {p.listen: {"lanAddresses": ["tcp://127.0.0.1:0"]}}},
+                  {"connectionServiceStatus": {p.listen: {"lanAddresses": ["tcp://127.0.0.1:33007"]}}},
+              ])):
+            self.assertFalse(p.listeners_ready()[0])
+            self.assertIsNone(p.address)
+            self.assertTrue(p.listeners_ready())
+            self.assertEqual(p.address, "tcp://10.0.2.2:33007")
+
     def test_a_chunked_answer_is_read_whole(self):
         server = Server([b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", b"3\r\n{\"a\r\n", b"3\r\n\":1\r\n",
                          b"1\r\n}\r\n0\r\n\r\n"], 0.01)

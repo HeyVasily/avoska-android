@@ -129,7 +129,9 @@ def check(s, *, require_evidence=True):
     rules, problem = load_selection(s.get("selection")) if "selection.json" in app_files else ({}, None)
     if problem:
         v.append(("selection", problem))
-    for name in ("selection.json.tmp", "catalogue.json.tmp"):
+    interrupted_required = s.get("interrupted_required")
+    temporary = ("selection.json.tmp", "catalogue.json.tmp") if interrupted_required is None else ("selection.json.tmp",)
+    for name in temporary:
         if name in app_files:
             v.append(("selection" if name.startswith("selection") else "catalogue", f"{name} is left in files/"))
 
@@ -143,7 +145,7 @@ def check(s, *, require_evidence=True):
         if want is True:
             if not kept:
                 v.append(("selection", f"{path!r} is selected, but the app does not keep it"))
-            if not present:
+            if not present and (interrupted_required is None or path in interrupted_required):
                 v.append(("complete", f"{path!r} is selected and indexed but not on the phone"))
         elif want is False:
             if kept:
@@ -217,16 +219,21 @@ def check(s, *, require_evidence=True):
             v.append(("catalogue", f"the row of {name!r} is a pending local move from {row['from']!r}"))
     for name in sorted(set(by_name) - set(library), key=str):
         v.append(("catalogue", f"a catalogue row for {name!r}, which is not on the phone"))
-    for name in sorted(set(library) - set(by_name)):
+    # Native publication can precede the catalogue flush. A new copy with the right bytes may wait
+    # for recovery, while a copy settled before the interruption must still have its durable row.
+    required_rows = set(library) if interrupted_required is None else set(interrupted_required)
+    for name in sorted((set(library) & required_rows) - set(by_name)):
         v.append(("catalogue", f"{name!r} is on the phone without a catalogue row"))
     for name in sorted(set(library) & set(by_name)):
         if as_int(by_name[name].get("size")) != library[name]["size"]:
             v.append(("catalogue", f"the row of {name!r} says {by_name[name].get('size')} bytes, the file has {library[name]['size']}"))
 
-    deleted_stems = {staged_stem(p) for p in deleted}
+    allowed_stems = {staged_stem(p) for p in deleted}
+    if interrupted_required is not None:
+        allowed_stems.update(staged_stem(p) for p in live if expected.get(p) is True)
     for path in s["library"].get("staging", []):
         stem = os.path.basename(path).split(".", 1)[0]
-        if not ended and stem in deleted_stems:
+        if not ended and stem in allowed_stems:
             continue
         v.append(("staging", f"staged data is left: {path}"))
 
@@ -252,4 +259,4 @@ def check(s, *, require_evidence=True):
         v.extend(("crash", line) for line in crashes)
     elif require_evidence:
         v.append(("evidence", "crash buffer evidence is incomplete"))
-    return v
+    return v if interrupted_required is None else [(name, msg) for name, msg in v if name != "idle"]
