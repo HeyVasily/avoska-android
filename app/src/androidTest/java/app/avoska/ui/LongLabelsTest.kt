@@ -10,10 +10,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.MultiParagraph
@@ -153,8 +155,10 @@ class LongLabelsTest {
             FilesScreen(model, onBack = {}, onOpenFolder = {}, onOpenSettings = {})
         }
         val labelBounds = visibleText(label)
-        assertTrue(labelBounds.left >= 180.dp)
-        assertTrue(labelBounds.right <= 360.dp)
+        val viewport = compose.onNodeWithTag("label viewport").getUnclippedBoundsInRoot()
+        val midpoint = (viewport.left + viewport.right) / 2f
+        assertTrue("$labelBounds starts in the right half of $viewport", labelBounds.left >= midpoint)
+        assertTrue("$labelBounds ends inside $viewport", labelBounds.right <= viewport.right)
     }
 
     private fun visibleText(text: String) = compose.onNodeWithText(text, useUnmergedTree = true)
@@ -188,7 +192,7 @@ class LongLabelsTest {
         }
         compose.setContent {
             CompositionLocalProvider(LocalResources provides resources) {
-                AvoskaTheme { Box(Modifier.requiredWidth(width)) { content() } }
+                AvoskaTheme { Box(Modifier.requiredWidth(width).testTag("label viewport")) { content() } }
             }
         }
     }

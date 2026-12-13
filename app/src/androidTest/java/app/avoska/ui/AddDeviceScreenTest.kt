@@ -21,11 +21,10 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOn
-import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.window.Dialog
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.avoska.AppContainer
@@ -50,23 +49,12 @@ class AddDeviceScreenTest {
     @Test
     fun refusingCameraAccessKeepsPastingAvailable() {
         var requestedPermission: Any? = null
-        val clipboard = object : Clipboard {
-            override val nativeClipboard = compose.activity.getSystemService(ClipboardManager::class.java)
-            private var entry: ClipEntry? =
-                ClipEntry(ClipData.newPlainText(label(R.string.device_id), DemoData.SCANNED_DEVICE_ID))
-
-            override suspend fun getClipEntry(): ClipEntry? = entry
-
-            override suspend fun setClipEntry(clipEntry: ClipEntry?) {
-                entry = clipEntry
-            }
-        }
         showForm(
             registryOwner = cameraRegistry {
                 requestedPermission = it
                 Activity.RESULT_CANCELED
             },
-            clipboard = clipboard,
+            clipboard = clipboardWith(DemoData.SCANNED_DEVICE_ID),
         )
         compose.runOnIdle { assertNull(requestedPermission) }
         compose.onNodeWithText(label(R.string.scan_qr_code)).performClick()
@@ -78,10 +66,10 @@ class AddDeviceScreenTest {
 
     @Test
     fun severalDeviceIdsShowThePasteOneMessage() {
-        showForm()
-        compose.onNode(hasSetTextAction()).performTextReplacement("${DemoData.HOME_PC_ID}, ${DemoData.SCANNED_DEVICE_ID}")
-        compose.onNodeWithText(label(R.string.add_device)).performClick()
-        compose.onNodeWithText(label(R.string.paste_one_device_id)).assertIsDisplayed()
+        showForm(clipboard = clipboardWith("${DemoData.HOME_PC_ID}\n${DemoData.SCANNED_DEVICE_ID}"))
+        compose.onNodeWithText(label(R.string.paste)).performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.add_device)).performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.paste_one_device_id)).performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -144,6 +132,17 @@ class AddDeviceScreenTest {
         untrusted.assertDoesNotExist()
         advanced.performClick().assert(expanded)
         untrusted.assertIsOn()
+    }
+
+    private fun clipboardWith(text: String): Clipboard = object : Clipboard {
+        override val nativeClipboard = compose.activity.getSystemService(ClipboardManager::class.java)
+        private var entry: ClipEntry? = ClipEntry(ClipData.newPlainText(label(R.string.device_id), text))
+
+        override suspend fun getClipEntry(): ClipEntry? = entry
+
+        override suspend fun setClipEntry(clipEntry: ClipEntry?) {
+            entry = clipEntry
+        }
     }
 
     private fun showForm(
