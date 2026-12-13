@@ -88,7 +88,7 @@ internal class AndroidTransferHost(
         val request = TransferIntents.decode(pending.extras) ?: return SyncJobRefresh.KEPT
         if (scheduleJob(request, pending.estimatedNetworkDownloadBytes, replacement)) return SyncJobRefresh.REPLACED
         Log.i(TRANSFER_LOG_TAG, "Sync job keeps its network constraint: Android refused $replacement")
-        return SyncJobRefresh.REFUSED
+        return syncJobRefusal(replacement)
     }
 
     @Synchronized
@@ -161,15 +161,21 @@ internal fun updatePolicy(state: WorkInfo.State, attempts: Int): ExistingWorkPol
 
 internal const val SYNC_CONSTRAINT = "syncConstraint"
 
-internal enum class SyncJobRefresh { KEPT, REPLACED, REFUSED }
+/** What became of the installed Sync job; a refusal names the constraint Android refused. */
+internal enum class SyncJobRefresh { KEPT, REPLACED, REFUSED_ANY, REFUSED_RESTRICTED }
+
+/** The refusal of the [attempted] constraint, classified by that constraint alone. */
+internal fun syncJobRefusal(attempted: SyncNetwork): SyncJobRefresh =
+    if (attempted == SyncNetwork.ANY) SyncJobRefresh.REFUSED_ANY else SyncJobRefresh.REFUSED_RESTRICTED
 
 /**
- * Whether Android's refusal of the Sync job the [needed] network asks for cancels the Sync's
- * job. A refused tightening leaves no job that could run on a network the setting does not allow;
- * a refused loosening (to any network) keeps the stricter job, which still runs on its network.
+ * Whether Android's refusal cancels the Sync's job. A refused restriction leaves no job that could
+ * run on a network the setting does not allow; a refused loosening (to any network) keeps the
+ * stricter job, which still runs on its network. The constraint the refresh attempted decides,
+ * not the one the setting asks for when the caller looks again.
  */
-internal fun refusalCancelsSyncJob(refresh: SyncJobRefresh, needed: SyncNetwork): Boolean =
-    refresh == SyncJobRefresh.REFUSED && needed != SyncNetwork.ANY
+internal fun refusalCancelsSyncJob(refresh: SyncJobRefresh): Boolean =
+    refresh == SyncJobRefresh.REFUSED_RESTRICTED
 
 /**
  * The constraint to install on the Sync job, or null to keep the [installed] one: only a Sync

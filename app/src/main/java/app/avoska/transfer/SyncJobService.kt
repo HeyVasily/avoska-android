@@ -84,7 +84,7 @@ class SyncJobService : JobService() {
                         val refresh = if (retry && job.constraint != needed.name) {
                             container.refreshSyncJob()
                         } else SyncJobRefresh.KEPT
-                        if (refusalCancelsSyncJob(refresh, needed)) {
+                        if (refusalCancelsSyncJob(refresh)) {
                             transfers.syncNotRescheduled()
                             jobFinished(params, false)
                         } else if (refresh != SyncJobRefresh.REPLACED) {

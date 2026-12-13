@@ -115,12 +115,24 @@ class TransferNetworkTest {
     }
 
     @Test
-    fun onlyARefusedTighteningCancelsTheSyncJob() {
-        assertEquals(true, refusalCancelsSyncJob(SyncJobRefresh.REFUSED, SyncNetwork.WIFI))
-        assertEquals(true, refusalCancelsSyncJob(SyncJobRefresh.REFUSED, SyncNetwork.WIFI_AND_MOBILE))
+    fun onlyARefusedRestrictionCancelsTheSyncJob() {
+        assertEquals(true, refusalCancelsSyncJob(syncJobRefusal(SyncNetwork.WIFI)))
+        assertEquals(true, refusalCancelsSyncJob(syncJobRefusal(SyncNetwork.WIFI_AND_MOBILE)))
         // A refused loosening keeps the stricter job, which retries on its own network.
-        assertEquals(false, refusalCancelsSyncJob(SyncJobRefresh.REFUSED, SyncNetwork.ANY))
-        assertEquals(false, refusalCancelsSyncJob(SyncJobRefresh.KEPT, SyncNetwork.WIFI))
-        assertEquals(false, refusalCancelsSyncJob(SyncJobRefresh.REPLACED, SyncNetwork.WIFI))
+        assertEquals(false, refusalCancelsSyncJob(syncJobRefusal(SyncNetwork.ANY)))
+        assertEquals(false, refusalCancelsSyncJob(SyncJobRefresh.KEPT))
+        assertEquals(false, refusalCancelsSyncJob(SyncJobRefresh.REPLACED))
+    }
+
+    @Test
+    fun aRefusalIsClassifiedByTheConstraintItAttempted() {
+        // The setting moved to Wi-Fi after the refresh tried "any network": the refusal still
+        // keeps the installed job, as the attempted loosening asked; the next refresh restricts it.
+        val refused = syncJobRefusal(SyncNetwork.ANY)
+        assertEquals(SyncJobRefresh.REFUSED_ANY, refused)
+        assertEquals(false, refusalCancelsSyncJob(refused))
+        // The setting moved to any network after the refresh tried Wi-Fi: the refused restriction
+        // still cancels the job, whose constraint the setting no longer matches.
+        assertEquals(true, refusalCancelsSyncJob(syncJobRefusal(SyncNetwork.WIFI)))
     }
 }

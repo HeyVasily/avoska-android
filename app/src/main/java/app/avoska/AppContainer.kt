@@ -106,7 +106,7 @@ class AppContainer(context: Context, demo: Boolean) {
         val waiting = transfers?.syncWaitingForNetwork
         if (network != null && waiting != null) appScope.launch(Dispatchers.Main.immediate) {
             combine(network, settings.preferences, peerLinks, waiting) { _, _, _, _ -> }.collect {
-                if (refusalCancelsSyncJob(refreshSyncJob(), syncConstraint())) {
+                if (refusalCancelsSyncJob(refreshSyncJob())) {
                     transfers?.syncNotRescheduled()
                 }
             }
