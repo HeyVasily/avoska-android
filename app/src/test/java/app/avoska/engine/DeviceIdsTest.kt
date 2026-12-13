@@ -67,7 +67,21 @@ class DeviceIdsTest {
         assertEquals(setOf(docsExample), DeviceIds.extract("($spaced)"))
         assertTrue(DeviceIds.extract("Windows Backups $spaced").isEmpty())
         assertTrue(DeviceIds.extract("$spaced BONSGYY LTMRWAD").isEmpty())
-        assertTrue(DeviceIds.extract(spaced.replaceFirst(" ", "  ")).isEmpty())
+    }
+
+    @Test
+    fun acceptsSpacedIdsWithLabelsAndMarginWhitespace() {
+        val spaced = docsExample.replace('-', ' ')
+        assertEquals(setOf(docsExample), DeviceIds.extract("$spaced "))
+        assertEquals(setOf(docsExample), DeviceIds.extract("  New computer: ${spaced.replaceFirst(" ", "\t  ")}  "))
+    }
+
+    @Test
+    fun rejectsLongSInAnOtherwiseValidId() {
+        val lookalike = docsExample.replace('S', '\u017F')
+        assertTrue(DeviceIds.extract(lookalike).isEmpty())
+        assertTrue(DeviceIds.extract(lookalike.replace('-', ' ')).isEmpty())
+        assertNull(DeviceIds.normalize(lookalike))
     }
 
     @Test
@@ -82,6 +96,14 @@ class DeviceIdsTest {
         val phoneId = DemoData.THIS_DEVICE_ID
         assertEquals(setOf(phoneId, docsExample), DeviceIds.extract("Phone: $phoneId\nComputer: $docsExample"))
         assertEquals(setOf(phoneId, docsExample), DeviceIds.extract("$phoneId, $docsExample"))
+    }
+
+    @Test
+    fun treatsUnicodeLineSeparatorsAsLineBoundaries() {
+        val phoneId = DemoData.THIS_DEVICE_ID
+        val spaced = docsExample.replace('-', ' ')
+        assertEquals(setOf(phoneId, docsExample), DeviceIds.extract("Phone: $phoneId\u2028Computer: $spaced"))
+        assertTrue(DeviceIds.extract(spaced.replaceFirst(" ", "\u2029")).isEmpty())
     }
 
     @Test

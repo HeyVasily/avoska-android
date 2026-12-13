@@ -130,6 +130,12 @@ class AddDeviceViewModelTest {
     )
 
     @Test
+    fun pastingDashedAndSpacedComputerIdsLeavesTheFormOpen() = checkPaste(
+        "Old computer: ${DemoData.SCANNED_DEVICE_ID}\nNew computer: ${DemoData.HOME_PC_ID.replace('-', ' ')}",
+        expectedId = null,
+    )
+
+    @Test
     fun pastingTheSameComputerIdTwiceAddsItOnce() = checkPaste(
         "Device ID: ${DemoData.SCANNED_DEVICE_ID}\nAgain: ${DemoData.SCANNED_DEVICE_ID.lowercase().replace("-", "")}",
         expectedId = DemoData.SCANNED_DEVICE_ID,
