@@ -48,7 +48,7 @@ On the 320 × 640 API 34 guest, the peer invitation can cover the file label dur
 
 The default-branch nightly reporter groups failing jobs by signature. It opens an issue once for each signature and leaves one comment for later workflow runs, including against a closed issue. Workflow reruns share a run marker. Dispatching `profile=report-dry-run` exercises the grouping path with fixture evidence and read-only job permissions.
 
-Successful eight-round samples on both APIs took 16:33 to 20:21 in the emulator run step. Nightly now uses eight rounds per seed and keeps the 30-minute emulator step cap.
+Successful eight-round samples on both APIs took 16:33 to 22:54 in the emulator run step. Nightly now uses eight rounds per seed and keeps the 30-minute emulator step cap.
 
 ## Next
 Verify the large-file VLC case, the full API 37 permission recovery and the recorded trace replay in CI. Relay and discovery wait for the local-peers fixture from PR #109.

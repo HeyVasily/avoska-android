@@ -114,6 +114,8 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(signature("STUCK", None, "wait", message), signature("STUCK", None, "wait", other))
         self.assertNotEqual(signature("STUCK", None, "wait", message),
                             signature("STUCK", None, "wait", other.replace("published", "staged")))
+        self.assertNotEqual(signature("STUCK", None, "wait", "waiting for 'Download now'"),
+                            signature("STUCK", None, "wait", "waiting for 'Dismiss'"))
 
     def test_dry_run_groups_both_failed_jobs_without_touching_the_api(self):
         api = Mock()

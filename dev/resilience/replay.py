@@ -15,7 +15,6 @@ def signature(kind, invariant, site, message):
     # Keep the operation and the invariant, dropping runtime values and unstable diagnostics.
     primary = message.split("; last observation:", 1)[0].splitlines()[0] if message else ""
     primary = re.sub(r"0x[0-9a-f]+|[0-9a-f]{12,}|\d+(?:\.\d+)?", "#", primary, flags=re.I)
-    primary = re.sub(r"""(['"])(?:(?!\1).)*\1""", "<value>", primary)
     return hashlib.sha256(json.dumps([kind, invariant, site, primary]).encode()).hexdigest()[:24]
 
 
@@ -108,7 +107,11 @@ def carry_evidence(api, signature, trace, prior, revision):
     entry = dict(api=api, signature=signature, trace=trace, revision=revision, rejected=[], minimal=False)
     if isinstance(prior, dict) and revision and prior.get("revision") == revision and prior.get("signature") == signature:
         if prior.get("trace") == trace:
-            entry.update(rejected=prior["rejected"], minimal=prior["minimal"])
+            rejected = prior.get("rejected", [])
+            minimal = prior.get("minimal", False)
+            if (isinstance(rejected, list) and all(isinstance(item, str) and re.fullmatch(r"[0-9a-f]{24}", item)
+                                                   for item in rejected) and type(minimal) is bool):
+                entry.update(rejected=rejected, minimal=minimal)
     return entry
 
 
