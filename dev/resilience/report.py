@@ -1,0 +1,143 @@
+"""Deduplicate nightly Resilience failures and maintain the replay corpus."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import urllib.parse
+
+import replay
+import waits
+
+MARKER = re.compile(r"<!-- resilience-signature:([0-9a-f]{24}) -->")
+TITLE = re.compile(r"Resilience \(API (\d+), seed (\d+), ([a-z0-9 ]+)\)")
+BOT = "github-actions[bot]"
+CORPUS_LIMIT = 12
+
+
+def merge_corpus(paths):
+    by_key = {}
+    for path in paths:
+        if not path.is_file():
+            continue
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for entry in data if isinstance(data, list) else [data]:
+            api, key, trace = (entry[k] for k in ("api", "signature", "trace"))
+            if (api not in (34, 36, 37) or not re.fullmatch(r"[0-9a-f]{24}", key)
+                    or type(entry["minimal"]) is not bool):
+                raise ValueError("invalid corpus key")
+            replay.plan_for(trace)
+            prior = by_key.get((api, key))
+            if prior is not None:
+                old = (prior["trace"]["until"], sum(map(len, prior["trace"]["keep"])), not prior["minimal"])
+                new = (trace["until"], sum(map(len, trace["keep"])), not entry["minimal"])
+                if old < new:
+                    continue
+                del by_key[(api, key)]
+            by_key[(api, key)] = entry
+    return list(by_key.values())[-CORPUS_LIMIT:]
+
+
+def gh(method, path, body=None, *, pages=False):
+    args = ["gh", "api", "--method", method, path]
+    if pages:
+        args += ["--paginate", "--slurp"]
+    if body is not None:
+        args += ["--input", "-"]
+    status, out = waits.run(args, timeout=60, stdin=json.dumps(body).encode() if body is not None else None,
+                            sensitive=True)
+    if status != 0:
+        raise RuntimeError(f"GitHub API {method} failed for {path}")
+    return json.loads(out)
+
+
+def collect_failures(root, jobs):
+    # Each artifact directory ends in its matrix run identity, retained across boot attempts.
+    verdicts = {}
+    for path in root.glob("resilience-candidate-*/verdict.json"):
+        verdict = json.loads(path.read_text(encoding="utf-8"))
+        key = path.parent.name.removeprefix("resilience-candidate-").rsplit("-", 1)[0]
+        verdicts[key] = verdict
+    groups = {}
+    for job in jobs:
+        match = TITLE.fullmatch(job["name"])
+        if job["conclusion"] not in ("failure", "timed_out") or (not match and job["name"] != "Plan the runs"):
+            continue
+        key = "-".join(match.groups()) if match else ""
+        verdict = verdicts.get(key, {})
+        site = next((s["name"] for s in job.get("steps") or [] if s["conclusion"] in ("failure", "timed_out")),
+                    "Resilience emulator job" if match else job["name"])
+        signature = verdict.get("signature") or replay.signature("WORKFLOW", None, site, job["conclusion"])
+        if not re.fullmatch(r"[0-9a-f]{24}", signature):
+            raise ValueError("invalid failure signature")
+        groups.setdefault(signature, []).append((job, verdict.get("kind", "WORKFLOW"), verdict.get("invariant") or site))
+    return groups
+
+
+def publish(repo, run_id, groups, *, dry_run, request=gh):
+    if not groups:
+        return []
+    endpoint = f"repos/{repo}/issues"
+    run_marker = f"<!-- resilience-run:{run_id} -->"
+    found = {}
+    if not dry_run:
+        pages = request("GET", f"{endpoint}?state=all&creator={urllib.parse.quote(BOT, safe='')}&per_page=100", pages=True)
+        for issue in (item for page in pages for item in page):
+            if "pull_request" in issue or issue["user"]["login"] != BOT:
+                continue
+            match = MARKER.search(issue["body"] or "")
+            if match:
+                if match[1] in found:
+                    raise RuntimeError(f"multiple issues for signature {match[1]}")
+                found[match[1]] = issue
+    changes = []
+    for signature, failures in sorted(groups.items()):
+        marker = f"<!-- resilience-signature:{signature} -->"
+        details = "\n".join(f"- {job['name']} — {kind}, {invariant}. [Job log]({job['html_url']})"
+                            for job, kind, invariant in failures)
+        body = f"{marker}\n{run_marker}\n\nNightly Resilience failure\n\n{details}"
+        issue = found.get(signature)
+        if dry_run:
+            changes.append(dict(action="would-report", signature=signature, occurrences=len(failures), body=body))
+        elif issue is None:
+            result = request("POST", endpoint, dict(title=f"Resilience failure {signature}", body=body))
+            changes.append(dict(action="opened", signature=signature, url=result["html_url"]))
+        elif run_marker not in issue["body"]:
+            comments = f"{endpoint}/{issue['number']}/comments"
+            if not any(c["user"]["login"] == BOT and run_marker in (c["body"] or "")
+                       for page in request("GET", comments + "?per_page=100", pages=True) for c in page):
+                result = request("POST", comments, dict(body=body))
+                changes.append(dict(action="commented", signature=signature, url=result["html_url"]))
+    return changes
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--artifacts", type=Path, required=True)
+    parser.add_argument("--corpus", type=Path, required=True)
+    parser.add_argument("--default-branch", required=True)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--fixture", type=Path, help="job list for dry-run validation")
+    args = parser.parse_args()
+    if not args.dry_run and (
+        args.fixture or os.environ.get("GITHUB_EVENT_NAME") != "schedule"
+        or os.environ.get("GITHUB_REF") != f"refs/heads/{args.default_branch}"
+    ):
+        parser.error("issue writes require a scheduled run on the default branch")
+    repo, run_id = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"]
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or not run_id.isdecimal():
+        parser.error("invalid GitHub repository or run ID")
+    jobs = (json.loads(args.fixture.read_text(encoding="utf-8")) if args.fixture else
+            [job for page in gh("GET", f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100", pages=True)
+             for job in page["jobs"]])
+    if not args.dry_run:
+        paths = sorted(args.artifacts.glob("resilience-candidate-*/corpus-candidate.json"))
+        args.corpus.parent.mkdir(parents=True, exist_ok=True)
+        replay.atomic_json(args.corpus, merge_corpus([args.corpus, *paths]))
+    changes = publish(repo, run_id, collect_failures(args.artifacts, jobs), dry_run=args.dry_run)
+    print(json.dumps(changes, indent=1))
+
+
+if __name__ == "__main__":
+    main()

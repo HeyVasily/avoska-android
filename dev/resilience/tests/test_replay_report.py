@@ -1,0 +1,152 @@
+"""Host coverage for replay deletion, corpus retention and issue deduplication."""
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import replay
+import report
+import scale
+import scenario
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+REPO = "example/project"
+ISSUES = f"repos/{REPO}/issues"
+
+
+def full_trace(seed):
+    generated = scenario.generate(seed, 3)
+    steps = {(r, i) for r, row in enumerate(generated["plan"][:2], 1) for i in range(len(row["burst"]))}
+    return replay.initial_trace(seed, 3, 2, steps)
+
+
+class ReplayTest(unittest.TestCase):
+    def test_round_prefix_retains_the_original_file_ids(self):
+        trace = full_trace(7)
+        plan = replay.plan_for(trace)
+        original = scenario.generate(7, 3)
+        self.assertEqual(len(plan["plan"]), 2)
+        self.assertEqual(plan["storage"], original["storage"])
+        for row, expected in zip(plan["plan"], original["plan"]):
+            self.assertEqual(row["kickoff"], expected["kickoff"])
+            self.assertEqual(row["burst"], [dict(step, replay_index=i) for i, step in enumerate(expected["burst"])])
+
+    def test_rejects_duplicate_out_of_range_and_unpaired_operations(self):
+        trace = next(full_trace(seed) for seed in range(1, 100)
+                     if any(step["op"] == "wifi_on" for row in scenario.generate(seed, 3)["plan"][:2]
+                            for step in row["burst"]))
+        plan = replay.plan_for(trace)["plan"]
+        round_number, restore = next((r, step["replay_index"]) for r, row in enumerate(plan)
+                                     for step in row["burst"] if step["op"] == "wifi_on")
+        for indices in ([restore, restore], [1000], [restore]):
+            keep = list(trace["keep"])
+            keep[round_number] = indices
+            with self.assertRaises(ValueError):
+                replay.plan_for(dict(trace, keep=keep))
+
+    def test_deletes_chunks_and_preserves_a_reproducing_operation(self):
+        trace = full_trace(7)
+        evaluations = []
+        saved = []
+
+        def reproduces(candidate):
+            evaluations.append(candidate)
+            return 0 in candidate["keep"][0]
+
+        replay.minimize(trace, reproduces, lambda candidate, minimal: saved.append((candidate, minimal)))
+        self.assertGreater(len(evaluations), 1)
+        self.assertEqual(saved[-1], (dict(trace, keep=[[0], []]), True))
+
+    def test_incomplete_trial_keeps_previous_evidence(self):
+        trace = full_trace(7)
+        saved = Mock()
+        replay.minimize(trace, lambda _: None, saved)
+        saved.assert_called_once_with(trace, False)
+
+    def test_sparse_clip_offsets_point_to_physical_clusters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clip = Path(tmp) / "clip.mkv"
+            offsets = scale.matroska(clip, [b"jpeg"] * 4)
+            self.assertLess(offsets[1], scale.GAP)
+            self.assertGreater(offsets[2], scale.GAP)
+            self.assertGreater(clip.stat().st_size, scale.GAP)
+            self.assertLess(clip.stat().st_blocks * 512, 1024 * 1024)
+            with clip.open("rb") as stream:
+                for offset in offsets:
+                    stream.seek(offset)
+                    self.assertEqual(stream.read(4), bytes.fromhex("1f43b675"))
+
+
+class ReportTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.jobs = json.loads((FIXTURES / "nightly-jobs.json").read_text())
+        self.groups = report.collect_failures(self.root, self.jobs)
+        self.signature = next(iter(self.groups))
+        self.marker = f"<!-- resilience-signature:{self.signature} -->"
+
+    def test_signature_is_stable_across_timings_and_seed_specific_paths(self):
+        signature = replay.signature
+        message = "timed out after 12 s waiting for: 'Clip 001.mkv' is published; last observation: unknown"
+        other = "timed out after 15 s waiting for: 'Clip 022.mkv' is published; last observation: false"
+        self.assertEqual(signature("STUCK", None, "wait", message), signature("STUCK", None, "wait", other))
+        self.assertNotEqual(signature("STUCK", None, "wait", message),
+                            signature("STUCK", None, "wait", other.replace("published", "staged")))
+
+    def test_dry_run_groups_both_failed_jobs_without_touching_the_api(self):
+        api = Mock()
+        preview = report.publish(REPO, "42", self.groups, dry_run=True, request=api)
+        api.assert_not_called()
+        self.assertEqual(len(preview), 1)
+        self.assertEqual(preview[0]["occurrences"], 2)
+        self.assertIn(self.marker, preview[0]["body"])
+
+    def test_structured_evidence_overrides_workflow_category(self):
+        artifact = self.root / "resilience-candidate-34-71-rounds-2"
+        artifact.mkdir()
+        signature = "2" * 24
+        replay.atomic_json(artifact / "verdict.json", {"signature": signature, "kind": "INVARIANT", "invariant": "copies"})
+        groups = report.collect_failures(self.root, self.jobs)
+        self.assertEqual(groups[signature][0][1:], ("INVARIANT", "copies"))
+        self.assertEqual(len(groups[self.signature]), 1)
+
+    def test_create_comment_on_closed_issue_and_skip_same_run(self):
+        issue = {"number": 17, "body": self.marker, "state": "closed", "user": {"login": report.BOT}}
+        issue_page = [[issue]]
+        commands = [
+            ("GET", f"{ISSUES}?state=all&creator=github-actions%5Bbot%5D&per_page=100"),
+            ("GET", f"{ISSUES}/17/comments?per_page=100"),
+        ]
+        for run_id, answers, calls, expected in (
+                ("41", [[], {"html_url": "issue"}], [commands[0], ("POST", ISSUES)], "opened"),
+                ("42", [issue_page, [], {"html_url": "comment"}], [*commands, ("POST", f"{ISSUES}/17/comments")], "commented"),
+                ("42", [issue_page, [[{"body": "<!-- resilience-run:42 -->", "user": {"login": report.BOT}}]]], commands, None)):
+            api = Mock(side_effect=answers)
+            changes = report.publish(REPO, run_id, self.groups, dry_run=False, request=api)
+            self.assertEqual([call.args[:2] for call in api.call_args_list], calls)
+            self.assertEqual(changes[0]["action"] if changes else None, expected)
+
+    def test_branch_arguments_cannot_enable_issue_writes(self):
+        with (patch.dict("os.environ", {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/master"}),
+              patch.object(sys, "argv", ["report.py", "--artifacts", ".", "--corpus", "corpus", "--default-branch", "master"]),
+              patch.object(report, "gh") as api, patch("sys.stderr"),
+              self.assertRaises(SystemExit) as result):
+            report.main()
+        self.assertEqual(result.exception.code, 2)
+        api.assert_not_called()
+
+    def test_corpus_favors_a_confirmed_smaller_trace(self):
+        complete = full_trace(7)
+        short = dict(complete, keep=[[], []])
+        entry = {"api": 36, "signature": self.signature}
+        current, candidate = [self.root / name for name in ("corpus.json", "corpus-candidate.json")]
+        replay.atomic_json(current, [dict(entry, trace=short, minimal=True)])
+        replay.atomic_json(candidate, dict(entry, trace=complete, minimal=False))
+        self.assertEqual(report.merge_corpus([current, candidate]), [dict(entry, trace=short, minimal=True)])

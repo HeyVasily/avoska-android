@@ -26,8 +26,8 @@ The Resilience suite ([verification.md](../../verification.md#resilience-suite),
 - [x] App actions: Download now and opening a file that is still downloading, with a test viewer that hashes what it reads.
 - [ ] Own discovery and relay servers (`stdiscosrv`, `strelaysrv`) on the runner, with the peer reachable only through the relay.
 - [ ] Scale runs: 100k files at the peer, resume of a multi-gigabyte file, VLC seeking past 4 GB.
-- [ ] Shrinking a failing seed to a minimal trace, kept in a corpus that is replayed every night.
-- [ ] An issue opened or commented per failure signature from a failed nightly run.
+- [x] Shrinking a failing seed to a minimal trace, kept in a corpus that is replayed every night.
+- [x] An issue opened or commented per failure signature from a failed nightly run.
 - [ ] An API 37 lane once the SDK has the image: a long sync and the local network permission flow.
 - [ ] Raise the nightly rounds from 6 once nightly job times are measured, keeping the run step within 30 minutes.
 
@@ -40,15 +40,15 @@ With Sync network Off, the real row menu's Download now must be enabled before t
 
 The `index` and `large` CI profiles isolate the scale workloads. The index case requires both peer and phone to report 100,000 files and downloads the final root file by name. The large case records fsynced staging bitmap bits, kills the owning process, checks reuse and new fetches on the replacement process, and verifies one published file by length and full SHA-256. VLC must open that file's Avoska URI and seek across the 4 GiB Matroska gap faster than normal playback. The `api37` dispatch profile targets Google's stable `system-images;android-37.0;default;x86_64` image. The yard SDK lacks the installed image. CI checks Android's enforced local network AppOp with a denied dial, then a fresh allowed dial and a 48 MiB sync under the existing target SDK.
 
-Failed rounds now record the attempted prefix with generated operation IDs and a normalized failure signature. The bounded reducer runs on a separate guest and replaces a candidate only after observing that signature. Nightly planning includes the replay corpus even for an unchanged commit. Corpus persistence and reporting are the next workflow step.
+Failed rounds now record the attempted prefix with generated operation IDs and a normalized failure signature. The bounded reducer runs on a separate guest and replaces a candidate only after observing that signature. Nightly planning includes the replay corpus even for an unchanged commit. The scheduled reporter persists the newest twelve API/signature combinations across runs and prefers shorter confirmed traces.
 
 The API 34 timing sample exposed a harness failure in the pending-open case. The peer invitation banner covered the file label on the 320 × 640 guest during Sync. The harness dismisses the banner on the actual screen and verifies dismissal before opening the test files.
+
+The default-branch nightly reporter groups failing jobs by signature. It opens an issue once for each signature and leaves one comment for later workflow runs, including against a closed issue. Workflow reruns share a run marker. Dispatching `profile=report-dry-run` exercises the grouping path with fixture evidence and read-only job permissions.
 
 ## Next
 Stage two covers scale, failure reduction and nightly reporting. Relay and discovery wait for the local-peers fixture from PR #109.
 
 - Count 100,000 distinct indexed files. Require the phone to see the peer sequence and index count, keep a file near the end of the fixture and verify its exact bytes while untouched files remain unselected. Create and scan the fixture in bulk.
 - Generate the large transfer on disk in bounded chunks. Interrupt after an incomplete range is durably staged. Reopen a new process and require observed reuse, less than a full file fetched after interruption, the final size and a full digest. Prove a VLC seek crosses a physical 4 GiB offset with identifiable video frames on opposite sides and a media session from the real content URI. Keep scale outside the nightly run step and measure each case's CI cost.
-- Shrink the prefix of a failed seed by deleting burst operations. Preserve mandatory setup, round boundaries, original file identifiers and Wi-Fi fault dependencies. A trial must produce the same signature before replacing its candidate. Record whether the search proved single-deletion minimality within its time budget. Replay validated corpus entries every night even when the branch tip is unchanged.
-- Route issue writes through one scheduled default-branch job. Group stable signatures, serialize writers, search open and closed issues by exact marker, and make delivery idempotent on a workflow rerun. Test with a host fake and verify branch dispatch through dry-run output.
 - Confirm stable API 37 x86_64 image installation and test the permission gate without changing the shipping API 36 permission policy. Measure nightly-sized rounds on the pushed branch before raising the scheduled count within 30 minutes.
