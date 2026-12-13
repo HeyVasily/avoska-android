@@ -2,6 +2,7 @@ package app.avoska.ui.pairing
 
 import androidx.lifecycle.viewModelScope
 import app.avoska.engine.AddDeviceResult
+import app.avoska.engine.Connection
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.SyncEngine
@@ -9,6 +10,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -139,10 +141,21 @@ class AddDeviceViewModelTest {
         expectedId = DemoData.SCANNED_DEVICE_ID,
     )
 
-    private fun checkPaste(input: String, expectedId: String?) = runTest {
+    @Test
+    fun pastingThisPhoneAndOneComputerWaitsForThePhoneId() = checkPaste(
+        "Phone: ${DemoData.THIS_DEVICE_ID}\nComputer: ${DemoData.SCANNED_DEVICE_ID}",
+        expectedId = DemoData.SCANNED_DEVICE_ID,
+        phoneIdArrivesLate = true,
+    )
+
+    private fun checkPaste(input: String, expectedId: String?, phoneIdArrivesLate: Boolean = false) = runTest {
         val demo = DemoSyncEngine(backgroundScope, autoAdvance = false)
+        val running = demo.status.value
         val submitted = mutableListOf<String>()
         val engine = object : SyncEngine by demo {
+            override val status = MutableStateFlow(
+                if (phoneIdArrivesLate) running.copy(thisDeviceId = "", connection = Connection.Connecting) else running,
+            )
             override suspend fun addDevice(deviceId: String, untrusted: Boolean): AddDeviceResult {
                 submitted += deviceId
                 return demo.addDevice(deviceId, untrusted)
@@ -154,6 +167,13 @@ class AddDeviceViewModelTest {
             model.onInput(input)
             model.add()
             runCurrent()
+            if (phoneIdArrivesLate) {
+                assertTrue(model.uiState.value.adding)
+                assertNull(model.uiState.value.inputError)
+                assertTrue(submitted.isEmpty())
+                engine.status.value = running
+                runCurrent()
+            }
             assertEquals(listOfNotNull(expectedId), submitted)
             assertEquals(expectedId, model.consumeAdded())
             assertFalse(model.uiState.value.adding)

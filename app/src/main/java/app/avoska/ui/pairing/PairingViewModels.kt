@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.avoska.engine.AddDeviceResult
 import app.avoska.engine.AutomaticFolderAcceptResult
+import app.avoska.engine.Connection
 import app.avoska.engine.Device
 import app.avoska.engine.DeviceIds
 import app.avoska.engine.EngineStatus
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -65,21 +67,29 @@ class AddDeviceViewModel(private val engine: SyncEngine) : ViewModel() {
         val submission = state.value
         if (submission.adding || submission.addedId != null) return
         val ids = DeviceIds.extract(submission.input)
-        val remoteIds = ids - engine.status.value.thisDeviceId
-        // A bare own ID still goes through the engine's existing refusal path.
-        val id = remoteIds.singleOrNull() ?: ids.singleOrNull()
-        if (id == null) {
-            val error = if (remoteIds.size > 1) DeviceIdInputError.MULTIPLE_IDS else DeviceIdInputError.INVALID
-            state.update { it.copy(inputError = error) }
+        if (ids.isEmpty()) {
+            state.update { it.copy(inputError = DeviceIdInputError.INVALID) }
             return
         }
         state.update { it.copy(adding = true, inputError = null, refusal = null) }
         viewModelScope.launch {
             if (submission.refusal == AddDeviceResult.EngineUnavailable) engine.retryEngineStart()
-            val result = engine.addDevice(id, submission.untrusted)
+            val status = if (ids.size > 1) {
+                engine.status.first { it.thisDeviceId.isNotEmpty() || it.connection != Connection.Connecting }
+            } else engine.status.value
+            // A bare own ID still goes through the engine's existing refusal path.
+            val id = ids.singleOrNull() ?: (ids - status.thisDeviceId).singleOrNull()
+            val inputError = DeviceIdInputError.MULTIPLE_IDS.takeIf { id == null && status.thisDeviceId.isNotEmpty() }
+            val result = when {
+                id != null -> engine.addDevice(id, submission.untrusted)
+                inputError != null -> null
+                status.connection == Connection.Disabled -> AddDeviceResult.Offline
+                else -> AddDeviceResult.EngineUnavailable
+            }
             state.update {
                 it.copy(
                     adding = false,
+                    inputError = inputError,
                     addedId = id.takeIf { result == AddDeviceResult.Added },
                     refusal = result.takeUnless { it == AddDeviceResult.Added },
                 )
