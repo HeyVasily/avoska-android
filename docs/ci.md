@@ -4,7 +4,7 @@ The repository is public. `.github/workflows/ci.yml` runs on every pull request 
 
 | Check | Script | What it catches |
 |---|---|---|
-| Secrets | `dev/check-secrets.sh` | gitleaks over the full git history and the uncommitted working tree |
+| Secrets | `dev/check-secrets.sh` | gitleaks over the history of the checked-out commit and the uncommitted working tree; other fetched branches are left to their own checks |
 | Repository rules | `dev/check-repo.sh` | signing keys, `local.properties` and similar files, APK/AAB files, files over 1 MiB (except `gradle/verification-metadata.xml`), Cyrillic text, development machine paths, missing dependency protections (below) |
 | Workflows | `dev/lint-workflows.sh` | actionlint, zizmor and ShellCheck; secrets outside an environment or in a pull request workflow (below) |
 | Android | `dev/check-android.sh` | Android Lint, unit tests, a debug build, the release App Bundle, the instrumented test APK (compiled only), then `dev/check-16kb.sh`, `dev/check-debug-probe.sh` (the end-to-end state probe and the engine commands are in the debug build only) and `dev/check-licenses.py` |
