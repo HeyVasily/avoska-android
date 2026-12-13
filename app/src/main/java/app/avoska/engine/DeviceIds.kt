@@ -7,9 +7,8 @@ package app.avoska.engine
 object DeviceIds {
     private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
     private const val CHUNK = 13
-    // The lookahead lets the search test every start, even inside a failed candidate.
     private val embeddedId = Regex(
-        """(?<![\p{L}\p{N}-])(?=([A-Z2-7]{7}(?:[\s-]+[A-Z2-7]{7}){7}|[A-Z2-7]{56})(?![\p{L}\p{N}-]))""",
+        """(?<![\p{L}\p{N}-])(?:[A-Z2-7]{7}(?:[\s-]+[A-Z2-7]{7}){7}|[A-Z2-7]{56})(?![\p{L}\p{N}-])""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -27,8 +26,22 @@ object DeviceIds {
     fun isValid(input: String): Boolean = normalize(input) != null
 
     /** Returns the distinct checksum-valid IDs in copied text in canonical form. */
-    fun extract(input: String): Set<String> = normalize(input)?.let { setOf(it) }
-        ?: embeddedId.findAll(input).mapNotNull { normalize(it.groupValues[1]) }.toSet()
+    fun extract(input: String): Set<String> {
+        normalize(input)?.let { return setOf(it) }
+        return buildSet {
+            var match = embeddedId.find(input)
+            while (match != null) {
+                val id = normalize(match.value)
+                match = if (id == null) {
+                    // A failed candidate can start before a real ID, such as a seven-letter heading.
+                    embeddedId.find(input, match.range.first + 1)
+                } else {
+                    add(id)
+                    match.next()
+                }
+            }
+        }
+    }
 
     private fun luhnBase32(s: String): Char {
         var factor = 1

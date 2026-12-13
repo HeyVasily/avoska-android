@@ -42,6 +42,18 @@ class DeviceIdsTest {
     }
 
     @Test
+    fun acceptedPhoneIdDoesNotCombineWithTrailingGroups() {
+        val spacedPhone = DemoData.THIS_DEVICE_ID.replace('-', ' ')
+        assertEquals(setOf(DemoData.THIS_DEVICE_ID), DeviceIds.extract("$spacedPhone\nBONSGYY LTMRWAD"))
+    }
+
+    @Test
+    fun repeatedSpacedIdsOnConsecutiveLinesCountOnce() {
+        val spaced = docsExample.replace('-', ' ')
+        assertEquals(setOf(docsExample), DeviceIds.extract("$spaced\n$spaced"))
+    }
+
+    @Test
     fun skipsInvalidCandidatesAndRequiresTokenBoundaries() {
         val invalid = docsExample.replaceRange(0, 1, "N")
         assertEquals(setOf(docsExample), DeviceIds.extract("Old ID: $invalid\nNew ID: $docsExample"))
