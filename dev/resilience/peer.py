@@ -3,14 +3,16 @@ helper mode, as dev/e2e-emulator.sh runs it), with discovery, relays and NAT off
 send rate. The harness is the folder's only writer: the watcher and periodic rescans are off, every
 content is written outside the folder and renamed in, and each change is followed by a scan."""
 
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 import datetime
 import http.client
 import io
 import json
 import os
+from pathlib import Path
 import re
 import secrets
+import signal
 import socket
 import time
 import urllib.parse
@@ -137,6 +139,21 @@ class Peer:
         waits.stop(self.process)
         if self.log:
             self.log.close()
+
+    @contextmanager
+    def suspended(self, wait):
+        self.check_started_process()
+        self.process.send_signal(signal.SIGSTOP)
+        try:
+            def stopped():
+                self.check_started_process()
+                status = Path(f"/proc/{self.process.pid}/status").read_text(encoding="utf-8")
+                return re.search(r"(?m)^State:\s+T\b", status) is not None
+
+            wait(10, "the host peer is suspended", stopped, "HARNESS")
+            yield
+        finally:
+            self.process.send_signal(signal.SIGCONT)
 
     def rest(self, method, path, body=None, timeout=REST_TIMEOUT, expected=None, starting=False):
         """The answer's JSON (or text), or None when the request failed."""

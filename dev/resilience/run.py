@@ -630,6 +630,12 @@ class Run:
                       self.probe.holds(lambda d: d["transfer"]["phase"] == "IDLE" and
                                        d["transfer"]["failure"] == "OUT_OF_SPACE"))
             self.trace(op="full_disk", path=path, available_before=free, available_after=remaining, accepted=ok, result=detail)
+            # Keep the filesystem full until the old connection can no longer publish.
+            self.device_command("input keyevent KEYCODE_HOME")
+            self.wait(15, "Avoska is in the background before the network change", device.app_left)
+            self.wait(30, "Syncthing stops before storage is freed",
+                      self.probe.holds(lambda d: not d["engine"]["running"]))
+            self.require_absent(path, "on the old network before storage was freed")
         finally:
             self.device_command("rm -f -- /data/local/tmp/avoska-resilience-disk-fill")
             self.device_command("cmd devicestoragemonitor reset -f")
@@ -638,18 +644,22 @@ class Run:
             raise Failure("HARNESS", None, f"only {restored} bytes free after removing the filler")
         if not self.model.holds(self.model.anchor, self.copy_sha(self.model.anchor)):
             raise Failure("INVARIANT", "complete", "the anchor was lost during the full-disk fault")
+        self.require_absent(path, "after releasing the full-disk filler")
+
+    def require_absent(self, path, when):
         if self.copy_sha(path):
-            raise Failure("INVARIANT", "copies", f"the refused Sync left a published copy of {path!r}")
+            raise Failure("INVARIANT", "copies", f"{path!r} was already published {when}")
 
     def mobile_only(self, path):
         data = device.mobile_data()
         wifi = device.wifi_on()
         if data is None or wifi is None:
             raise Failure("HARNESS", None, "could not read the initial mobile data and Wi-Fi settings")
-        self.device_command("input keyevent KEYCODE_HOME")
-        self.wait(15, "Avoska is in the background before the network change", device.app_left)
-        self.wait(30, "Syncthing stops before switching to mobile data",
+        self.wait(30, "Syncthing is stopped before switching to mobile data",
                   self.probe.holds(lambda d: not d["engine"]["running"]))
+        self.require_absent(path, "before the cellular session")
+        boot = self.probe.last["boot"]
+        published = self.probe.last["downloads"]["published"]
         try:
             self.device_command("svc wifi disable && svc data enable")
             self.wait(30, "Wi-Fi is disabled", lambda: self.equals(device.wifi_on(), False), "HARNESS")
@@ -661,6 +671,9 @@ class Run:
             self.wait(120, "a fresh connection over cellular reaches the peer",
                       lambda: self.peer.connected_since(self.phone_id, self.disrupted))
             self.converge()
+            self.wait(15, f"the cellular session records publication of {path!r}",
+                      self.probe.holds(lambda d: d["boot"] == boot and d["downloads"]["published"] > published
+                                       and d["downloads"]["last"] == path))
             if not self.model.holds(path, self.copy_sha(path)):
                 raise Failure("INVARIANT", "complete", f"Sync on cellular did not publish {path!r}")
             self.wait(15, "the default network is still cellular after Sync",
@@ -709,9 +722,9 @@ class Run:
         _, (x, y) = self.ui_position(label, limit=limit)
         self.device_command(f"input tap {x} {y}")
 
-    def part_in_flight(self, path, kind):
+    def part_in_flight(self, path, kind, *, nonempty=True):
         snapshot = self.probe.read()
-        parts = device.staged_parts()
+        parts = device.staged_parts(nonempty=nonempty)
         if snapshot is None or parts is None:
             return None, "no probe or staging read"
         transfer = snapshot["transfer"]
@@ -737,20 +750,21 @@ class Run:
         self.wait(15, "the viewer has no handoff yet", read, "HARNESS")
 
     def open_downloading(self, path):
-        self.sync_accepted()
-        self.wait(90, f"Sync is staging {path!r}", lambda: self.part_in_flight(path, "SYNC"))
-        if self.copy_sha(path):
-            raise Failure("STUCK", None, f"{path!r} was published before tapping the incomplete file")
-        self.tap_text(path)
-        pending = "Downloading… opens when ready"
-        label, (x, y) = self.ui_position(pending, "Download now")
-        if label == "Download now":
-            self.device_command(f"input tap {x} {y}")
-            self.ui_position(pending)
-        if self.copy_sha(path):
-            raise Failure("STUCK", None, f"{path!r} was published before the pending-open check")
-        self.viewer_unopened()
-        self.trace(op="open_downloading", path=path, pending=True)
+        # Freeze the indexed peer before starting this new file. The phone can open the part
+        # and queue its block requests, but publication cannot race the pending-open checks.
+        with self.peer.suspended(self.wait):
+            self.sync_accepted()
+            self.wait(90, f"Sync opens staging for {path!r}", lambda: self.part_in_flight(path, "SYNC", nonempty=False))
+            self.require_absent(path, "before the pending-open tap")
+            self.tap_text(path)
+            pending = "Downloading… opens when ready"
+            label, (x, y) = self.ui_position(pending, "Download now")
+            if label == "Download now":
+                self.device_command(f"input tap {x} {y}")
+                self.ui_position(pending)
+            self.viewer_unopened()
+            self.require_absent(path, "while the open was pending")
+            self.trace(op="open_downloading", path=path, pending=True)
 
         def read_viewer():
             events = device.viewer_events()
@@ -780,6 +794,25 @@ class Run:
         positions = device.ui_positions(("Dismiss",))
         return None if positions is None else not positions
 
+    def assert_sync_off(self, path):
+        boot, starts = self.probe.last["boot"], self.probe.last["job"]["starts"]
+        blocked = "Sync is off in Settings"
+
+        def affordance():
+            positions = device.ui_positions((blocked, "Sync", "Change"))
+            if positions is None:
+                return None, "no accessibility tree"
+            return blocked in positions and "Change" in positions and "Sync" not in positions, str(positions)
+
+        self.wait(25, "the Files screen offers Change instead of Sync for pending work", affordance)
+        self.tap_text("Change")
+        self.ui_position("Sync network")
+        self.device_command("input keyevent KEYCODE_BACK")
+        self.wait(25, "Back returns to the blocked Files screen", affordance)
+        self.wait(15, "no Sync job starts from the blocked affordance",
+                  self.probe.holds(lambda d: d["boot"] == boot and d["job"]["starts"] == starts))
+        self.require_absent(path, "while ordinary Sync was off")
+
     def app_actions(self):
         adb("uninstall", device.VIEWER_PKG)
         rc, out = adb("install", "-t", self.args.viewer, timeout=300)
@@ -796,19 +829,17 @@ class Run:
             self.device_command(f"input tap {x} {y}")
             self.wait(25, "the peer invitation is dismissed", self.invitation_dismissed)
         self.command("syncNetwork", network="OFF")
+        opening = self.model.new_path(self.scenario["opening"])
         try:
             self.step({"op": "download_now", "path": download})
             self.wait_for_copy(download)
             self.wait(30, "the single-file transfer ends", self.probe.holds(lambda d: d["transfer"]["phase"] == "IDLE"))
-            ok, detail = self.command("sync")
-            if ok or detail != "the sync network setting is Off":
-                raise Failure("INVARIANT", None, f"ordinary Sync was not blocked by Off: {(ok, detail)}")
+            self.step(self.scenario["opening"])
+            self.phone_has_index()
+            self.assert_sync_off(opening)
             self.viewer_unopened()
         finally:
             self.command("syncNetwork", network="ANY")
-        self.step(self.scenario["opening"])
-        opening = self.model.new_path(self.scenario["opening"])
-        self.phone_has_index()
         read_viewer = self.open_downloading(opening)
         self.heal()
         self.converge()
@@ -834,6 +865,17 @@ class Run:
             self.sync_accepted()
             self.wait(120, "a download is in flight again after reboot", self.in_flight)
             self.power_faults()
+            self.command("stop")
+            self.wait(60, "the transfer is idle after the power faults",
+                      self.probe.holds(lambda d: d["transfer"]["phase"] == "IDLE"))
+            rearm = self.scenario["rearm"]
+            self.step(rearm)
+            path = self.model.new_path(rearm)
+            self.phone_has_index()
+            self.sync_accepted()
+            self.wait(120, "a fresh transfer is in flight immediately before the seeded burst",
+                      lambda: self.part_in_flight(path, "SYNC"))
+            self.trace(op="burst_gate", path=path)
 
     def sync_accepted(self):
         def observe():

@@ -323,10 +323,11 @@ def parse_inventory(out, lib, command=None):
     return {"files": files, "staging": sorted(staging), "other": sorted(other), "app_files": sections.get("files", [])}
 
 
-def staged_parts():
-    """Names of non-empty part files in staging (their names are hashes), or None."""
+def staged_parts(*, nonempty=True):
+    """Names of parts in staging (their names are hashes), or None on a failed read."""
+    size_filter = " -size +0c" if nonempty else ""
     command = app_shell("if [ -d files/library ]; then find files/library -path 'files/library/.avoska-parts-*' "
-                        "-name '*.part' -size +0c; fi; echo \"== rc $?\"")
+                        f"-name '*.part'{size_filter}; fi; echo \"== rc $?\"")
     out = shell(command)
     if out is None:
         return None
