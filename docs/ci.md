@@ -158,13 +158,13 @@ Every emulator job writes the emulator's own output (`-stdouterr-file`, with ker
 
 The workflow starts the disposable emulator with writable system partitions so it can install the static App Standby overlay in the vendor partition. If the first remount requires an initial reboot to enable overlayfs, the workflow confirms that boot before installing the overlay. It reads the ADB shell UID after requesting root and again after restoring the ordinary shell. Android loads the overlay on the suite's intentional reboot.
 
-- **Nightly** at 01:43 UTC when `master` has changed since the last completed, not cancelled, scheduled run of this workflow: 3 seeds of 8 rounds on API 34 and API 36, plus one API 37 local network permission and sync job and one API 36 private relay job. Nightly corpus entries run even if the default branch is unchanged. At most twelve traces are kept, one per API and failure signature. A failing trace may use a separate emulator step of up to 30 minutes to find a smaller replay. The full job is capped at 90 minutes.
+- **Nightly** at 01:43 UTC when `master` has changed since the last completed, not cancelled, scheduled run of this workflow: 3 seeds of 8 rounds on API 34 and API 36, plus one API 37 local-network AppOp and sync job and one API 36 private relay job. Nightly corpus entries run even if the default branch is unchanged. At most twelve traces are kept, one per API and failure signature. A failing trace may use a separate emulator step of up to 30 minutes to find a smaller replay. The full job is capped at 90 minutes.
   - **Measured:** successful eight-round samples on API 34 and API 36 took 16:33 to 22:54 in the emulator step and 21:39 to 28:31 per job. The step includes emulator startup, the overlay and device setup.
-  - **Budget:** the image installation step is capped at 6 minutes. Each emulator attempt has up to 5 minutes to boot and 30 minutes for the entire step. A boot retry and trace reduction have separate step limits within the job cap.
+  - **Budget:** the image installation step is capped at 6 minutes. Each emulator attempt has up to 5 minutes to boot and 30 minutes for the entire step. The nightly rounds harness has a 23-minute budget after setup so CI can recover its last attempted prefix if it stops before writing a verdict. A boot retry and trace reduction have separate step limits within the job cap.
 - **On demand,** **Actions → Resilience → Run workflow:** `seeds` parallel runs per API (1 to 20), `rounds` per run (1 to 30), `api` (`both`, `34` or `36`), and `seed` to replay one seed on each chosen API. Use `trace` to replay the JSON of a recorded failure. The `index`, `large`, `api37` and `relay` profiles each run one dedicated job. Scale and compatibility dispatches have a 60-minute job cap and a 30-minute emulator step cap. Seeded and trace dispatches allow 180 minutes per job and 150 per emulator step. Use `report-dry-run` to exercise the grouping and rendering from a fixture.
 - **Seeds:** a new run's seed is the workflow run ID times 100 plus the job's number, shown in the job's name.
 - **Results:** each job's summary shows its rounds with their times, the verdict, the replay command with the API of the run (`E2E_API=34 bash dev/resilience.sh --seed … --rounds …`) and the waits summary. Its artifact, kept 14 days, holds `.build/resilience/` (the seed, `scenario.json`, `trace.jsonl`, `waits.jsonl`, logcat, peer log, checkpoint snapshots and `verdict.json`) and any emulator boot diagnostics. The memory sampler waits for the device again after the intentional guest reboot and resumes writing to the same diagnostic file.
-- **Nightly reports:** a serialized job on the default branch writes issues with the workflow token. It opens one issue per failure signature across APIs and seeds, then comments on that issue for later workflow runs. The run marker makes repeated delivery of the same run idempotent. The workflow retains bounded replay JSON in the `rc-v3-` Actions cache and keeps candidate evidence with the run's artifacts. Bump that cache prefix when the scenario version changes.
+- **Nightly reports:** a serialized job on the default branch writes issues with the workflow token. It opens one issue per failure signature across APIs and seeds, then comments on that issue for later workflow runs. The run marker makes repeated delivery of the same run idempotent. The workflow retains bounded replay JSON in the `rc-v3-` Actions cache and keeps candidate evidence with the run's artifacts. If cache restore or evidence collection fails, the reporter can still publish issues and the workflow keeps the existing corpus cache. Bump that cache prefix when the scenario version changes.
 - **Boot failures:** the rule of the emulator jobs applies: diagnostics are kept, the run gets one more attempt, and the boot failure is reported as a warning.
 
 The workflow is optional for merging. A red run is a defect to fix at its root cause, as `AGENTS.md` requires: replay its seed on demand.
@@ -209,6 +209,12 @@ unsigned APKs and runs the repository, Android and F-Droid source checks
 verifies the APK. The publish job attaches the APK
 and its SHA-256 file to a GitHub Release using the notes from the tagged commit.
 Only the publish job has write access to repository contents.
+
+Avoska [v0.1.0](https://github.com/HeyVasily/avoska-android/releases/tag/v0.1.0)
+is published with version code 3. The preceding
+[manual dry run](https://github.com/HeyVasily/avoska-android/actions/runs/48254159761)
+produced byte-identical unsigned APKs and a throwaway-key APK whose signature
+and checksum were verified after download.
 
 Once the workflow is available in Actions, open **Actions → Release → Run workflow**,
 select a branch or tag, and keep **dry_run** enabled. The run uses a throwaway key and uploads
