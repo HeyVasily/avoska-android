@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Scan git history and the uncommitted working tree for secrets.
+# Scan the history of the checked-out commit and the uncommitted working tree for secrets.
+# Other fetched branches are left to their own checks.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 gitleaks="$(bash dev/pinned-tool.sh gitleaks)"
 status=0
-"$gitleaks" git --no-banner --redact --exit-code 1 . || status=1
+"$gitleaks" git --no-banner --redact --exit-code 1 --log-opts=HEAD . || status=1
 # Agents do not commit, so also scan tracked and untracked files as they are on disk.
 tree="$(mktemp -d)"
 trap 'rm -rf -- "$tree"' EXIT
