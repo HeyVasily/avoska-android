@@ -880,7 +880,7 @@ class PairingRecoveryTest {
         val polledSince = AtomicLong()
         val boundaryReads = AtomicInteger()
         fun indexEvent(id: Long) = """[{"id":$id,"type":"RemoteIndexUpdated","data":{"folder":"$FOLDER"}}]"""
-        val api = restWithInterceptor { call ->
+        val api = restWithInterceptor(listOf(offer)) { call ->
             val request = call.request()
             val body = when (request.url.encodedPath) {
                 "/rest/system/connections" -> """{"connections":{"$peer":{"connected":true}}}"""
@@ -1010,7 +1010,7 @@ class PairingRecoveryTest {
         val sessions = AtomicInteger()
         val failConnections = AtomicBoolean()
         val failedConnections = AtomicBoolean()
-        val intercept = restWithInterceptor { call ->
+        val intercept = restWithInterceptor(listOf(offer)) { call ->
             val request = call.request()
             when {
                 request.method == "DELETE" && request.url.encodedPath == "/rest/config/folders/$FOLDER" -> {
@@ -1119,7 +1119,7 @@ class PairingRecoveryTest {
         val blockedIgnore = File(File(dataRoot, folderDirName(FOLDER)), ".stignore")
         assertTrue(blockedIgnore.mkdirs())
         val failingShare = AtomicInteger()
-        val factory = restWithInterceptor { call ->
+        val factory = restWithInterceptor(listOf(FolderOffer(FOLDER, "Media", first), FolderOffer(FOLDER, "Media", second))) { call ->
             val request = call.request()
             if (request.method == "PATCH" && request.url.encodedPath == "/rest/config/folders/$FOLDER") {
                 val body = Buffer()
@@ -1157,7 +1157,8 @@ class PairingRecoveryTest {
             configurePeer(api, first)
             configurePeer(api, second)
         }
-        withEngine { engine ->
+        val offers = listOf(FolderOffer(FOLDER, "Media", first), FolderOffer(FOLDER, "Media", second, remoteEncrypted = true))
+        withEngine(restApi = restWithInterceptor(offers)) { engine ->
             engine.setAppVisible(true)
             withTimeout(60_000) { engine.status.first { it.listSource == ListSource.LIVE } }
             assertTrue(engine.acceptFolder(FolderOffer(FOLDER, "Media", first)))
@@ -1191,7 +1192,8 @@ class PairingRecoveryTest {
             configurePeer(api, first)
             configurePeer(api, second)
         }
-        val interrupted = restWithInterceptor { call ->
+        val offers = listOf(FolderOffer(FOLDER, "Media", first), FolderOffer(FOLDER, "Media", second, remoteEncrypted = true))
+        val interrupted = restWithInterceptor(offers) { call ->
             val request = call.request()
             when {
                 request.method == "PATCH" && request.url.encodedPath == folderPath &&
@@ -1388,10 +1390,31 @@ class PairingRecoveryTest {
         }
     }
 
-    private fun restWithInterceptor(interceptor: Interceptor): (SyncthingSession) -> RestApi {
-        val client = OkHttpClient.Builder().addInterceptor(interceptor).build()
+    /**
+     * A REST client through [interceptor]. Syncthing lists [offers] as pending, as computers
+     * offering them would; a manual accept of a new share needs its current offer.
+     */
+    private fun restWithInterceptor(
+        offers: List<FolderOffer> = emptyList(),
+        interceptor: Interceptor = Interceptor { it.proceed(it.request()) },
+    ): (SyncthingSession) -> RestApi {
+        val listing = Interceptor { chain ->
+            val request = chain.request()
+            if (offers.isNotEmpty() && request.method == "GET" && request.url.encodedPath == "/rest/cluster/pending/folders") {
+                eventResponse(request, pendingFolders(offers))
+            } else interceptor.intercept(chain)
+        }
+        val client = OkHttpClient.Builder().addInterceptor(listing).build()
         return { RestApi(it, client) }
     }
+
+    private fun pendingFolders(offers: List<FolderOffer>): String = offers.groupBy { it.folderId }.entries
+        .joinToString(",", "{", "}") { (folder, offered) ->
+            offered.joinToString(",", "\"$folder\":{\"offeredBy\":{", "}}") {
+                "\"${it.deviceId}\":{\"label\":\"${it.label}\",\"remoteEncrypted\":${it.remoteEncrypted}," +
+                    "\"receiveEncrypted\":${it.receiveEncrypted}}"
+            }
+        }
 
     private fun eventResponse(request: Request, body: String) = Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
         .code(200).message("OK").body(body.toResponseBody()).build()

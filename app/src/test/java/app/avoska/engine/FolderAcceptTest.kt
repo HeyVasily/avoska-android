@@ -123,17 +123,30 @@ class FolderAcceptTest {
         assertTrue(manualAcceptAllowed(untrusted, listOf(plain), plain, "password"))
         // The computer now stores the phone's copy encrypted: only Ignore remains.
         assertFalse(manualAcceptAllowed(trusted, listOf(encrypted.copy(receiveEncrypted = true)), encrypted, "password"))
-        assertFalse(manualAcceptAllowed(trusted, emptyList(), encrypted.copy(receiveEncrypted = true), "password"))
         // The offer changed whether it needs a password, the computer became untrusted, or it is gone.
         assertFalse(manualAcceptAllowed(trusted, listOf(plain), encrypted, "password"))
         assertFalse(manualAcceptAllowed(trusted, listOf(encrypted), plain, null))
-        assertFalse(manualAcceptAllowed(untrusted, emptyList(), plain, null))
+        assertFalse(manualAcceptAllowed(untrusted, listOf(plain), plain, null))
         assertFalse(manualAcceptAllowed(ConfigSnapshot(emptyList(), emptyList()), listOf(plain), plain, null))
-        // Syncthing no longer lists the offer: the app's copy decides.
-        assertTrue(manualAcceptAllowed(trusted, emptyList(), plain, null))
-        // An earlier accept that created the share finishes.
-        val shared = trusted.copy(folders = listOf(ConfigFolder("media", "Media", "/media", listOf("peer"))))
-        assertTrue(manualAcceptAllowed(shared, emptyList(), encrypted, "password"))
+        // A withdrawn offer creates no folder, also when the app still holds it (a Retry in Files).
+        assertFalse(manualAcceptAllowed(trusted, emptyList(), plain, null))
+        assertFalse(manualAcceptAllowed(trusted, emptyList(), encrypted, "password"))
+    }
+
+    @Test
+    fun anExistingShareIsAcceptedAgainOnlyToFinishOrWithTheSamePasswordState() {
+        val plainShare = ConfigFolder("media", "Media", "/media", listOf("peer"))
+        val passwordShare = plainShare.copy(passwordDevices = setOf("peer"))
+        fun config(share: ConfigFolder) = ConfigSnapshot(listOf(ConfigDevice("peer", "PC")), listOf(share))
+        val encrypted = FolderOffer("media", "Media", "peer", remoteEncrypted = true)
+        // A stale password form cannot put a password on a plain trusted share, nor clear one.
+        assertFalse(manualAcceptAllowed(config(plainShare), emptyList(), encrypted, "password"))
+        assertFalse(manualAcceptAllowed(config(passwordShare), emptyList(), encrypted.copy(remoteEncrypted = false), null))
+        // Retrying an accept whose response was lost finds the share as it asked for.
+        assertTrue(manualAcceptAllowed(config(passwordShare), emptyList(), encrypted, "password"))
+        assertTrue(manualAcceptAllowed(config(plainShare), emptyList(), encrypted.copy(remoteEncrypted = false), null))
+        // An interrupted accept finishes with its password.
+        assertTrue(manualAcceptAllowed(config(plainShare.copy(paused = true)), emptyList(), encrypted, "password") { it.paused })
     }
 
     private class Fixture(

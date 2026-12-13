@@ -54,6 +54,8 @@ fun FolderPasswordScreen(
     onFolderSelected: (String) -> Unit = {},
     /** First run: Settings opens from this form too. */
     onOpenSettings: (() -> Unit)? = null,
+    /** The form submitted, so its result decides where navigation goes. */
+    onSubmitted: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(state.accepted, active) {
@@ -174,7 +176,7 @@ fun FolderPasswordScreen(
                 else -> Unit
             }
             Button(
-                onClick = { viewModel.save() },
+                onClick = { if (viewModel.save()) onSubmitted() },
                 enabled = state.canSave,
                 modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp).heightIn(min = 48.dp),
             ) {

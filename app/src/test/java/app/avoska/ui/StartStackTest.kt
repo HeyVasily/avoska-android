@@ -57,7 +57,8 @@ class StartStackTest {
         val other = Screen.Files(two.id)
         assertEquals(listOf(other, Screen.Settings), reconcileStack(stack + password, single.copy(folders = listOf(two))))
         // The last folder removed from Settings leaves Settings open above pairing.
-        assertEquals(listOf(Screen.Computers, Screen.Settings), reconcileStack(stack, noFolders.copy(devices = listOf(Device("peer", null, false)))))
+        val live = noFolders.copy(devices = listOf(Device("peer", null, false)), listSource = ListSource.LIVE)
+        assertEquals(listOf(Screen.Computers, Screen.Settings), reconcileStack(stack, live))
     }
 
     @Test
@@ -66,7 +67,7 @@ class StartStackTest {
         val password = Screen.fromRoute(Screen.FolderPassword(movies.folderId, "peer", forOffer = false).route)
         val books = SharedFolder("books", "Books", 1, listOf("peer"))
         val onlyBooks = single.copy(folders = listOf(books))
-        val restored = reconcileStack(listOf(movies, password), onlyBooks, PasswordSelection(password as Screen.FolderPassword, "books"))
+        val restored = reconcileStack(listOf(movies, password), onlyBooks, FormInputs(PasswordSelection(password as Screen.FolderPassword, "books")))
         assertEquals(listOf(Screen.Files("books"), password), restored)
         assertEquals(listOf(Screen.Files("books")), reconcileStack(listOf(movies, password), onlyBooks))
     }
@@ -76,7 +77,7 @@ class StartStackTest {
         val password = Screen.FolderPassword(two.id, "peer", forOffer = true)
         val fromSettings = listOf(files, Screen.Settings, waiting, password)
         val starting = noFolders.copy(listSource = ListSource.STARTING)
-        assertEquals(listOf(firstRun, Screen.Settings, waiting, password), reconcileStack(fromSettings, starting))
+        assertEquals(listOf(firstRun) + fromSettings, reconcileStack(fromSettings, starting))
         // The live configuration brings the folder back under Settings.
         assertEquals(fromSettings, reconcileStack(reconcileStack(fromSettings, starting), single))
     }
@@ -104,13 +105,22 @@ class StartStackTest {
     private val notes = FolderOffer("notes", "Notes", laptop.id)
     private val secret = FolderOffer("secret", "Secret", pc.id, remoteEncrypted = true)
     private val secretPassword = Screen.FolderPassword(secret.folderId, pc.id, forOffer = true, firstRun = true)
+    private val onDevice = Screen.Files("one", fromStorage = true)
+    private val secretShare = SharedFolder(secret.folderId, "Secret", 1, listOf(pc.id))
+    private val settingsSecret = Screen.FolderPassword(secret.folderId, pc.id, forOffer = true)
     private val notesSecret = FolderOffer("diary", "Diary", laptop.id, remoteEncrypted = true)
     private val notesSecretPassword = Screen.FolderPassword(notesSecret.folderId, laptop.id, forOffer = true, firstRun = true)
     private val nothing = NavState(devices = emptyList(), offers = emptyList(), folders = emptyList())
     private val onePc = nothing.copy(devices = listOf(pc))
     private val twoPcs = nothing.copy(devices = listOf(laptop, pc))
 
-    private data class Row(val name: String, val stack: List<Screen>, val state: NavState, val expected: List<Screen>)
+    private data class Row(
+        val name: String,
+        val stack: List<Screen>,
+        val state: NavState,
+        val expected: List<Screen>,
+        val inputs: FormInputs = FormInputs(),
+    )
 
     /** The reducer over a table of states: every row also holds when applied again to its result. */
     @Test
@@ -208,11 +218,52 @@ class StartStackTest {
                 listOf(files, Screen.Settings, Screen.FolderPassword("", pc.id, forOffer = false)),
                 onePc.copy(folders = listOf(one.copy(deviceIds = listOf(pc.id)))),
                 listOf(files, Screen.Settings, Screen.FolderPassword("", pc.id, forOffer = false))),
+            // Review round 2.
+            Row("untouched offer form, the folder is shared plainly and the offer goes away",
+                listOf(files, settingsSecret), onePc.copy(folders = listOf(one, secretShare)), listOf(Screen.Folders, files)),
+            Row("submitted offer form, its folder is configured by its accept",
+                listOf(files, settingsSecret), onePc.copy(folders = listOf(one, secretShare)), listOf(Screen.Folders, files, settingsSecret),
+                FormInputs(submitted = setOf(settingsSecret))),
+            Row("submitted offer form, the offer is gone and no folder came of it",
+                listOf(files, settingsSecret), onePc.copy(folders = listOf(one)), listOf(files),
+                FormInputs(submitted = setOf(settingsSecret))),
+            Row("restored storage screen, the startup cache lacks the folder", listOf(files, Screen.Settings, onDevice),
+                nothing.copy(devices = listOf(pc), live = false, offersRead = false), listOf(Screen.Computers, files, Screen.Settings, onDevice)),
+            Row("restored storage screen, the live configuration has the folder", listOf(Screen.Computers, files, Screen.Settings, onDevice),
+                onePc.copy(folders = listOf(one)), listOf(files, Screen.Settings, onDevice)),
+            Row("restored storage screen, the live configuration removed the folder", listOf(Screen.Computers, files, Screen.Settings, onDevice),
+                onePc, listOf(Screen.Computers, Screen.Settings)),
+            Row("files of a folder removed offline", listOf(files, Screen.Settings, onDevice),
+                nothing.copy(devices = listOf(pc), live = false, offersRead = false, removed = setOf("one")),
+                listOf(Screen.Computers, Screen.Settings)),
+            Row("restored storage list, the startup cache lacks the folders",
+                listOf(Screen.Folders, Screen.Settings, Screen.StorageFolders, onDevice),
+                nothing.copy(devices = listOf(pc), live = false, offersRead = false),
+                listOf(Screen.Computers, Screen.Settings, Screen.StorageFolders, onDevice)),
+            Row("restored storage list, the live configuration has the folders",
+                listOf(Screen.Computers, Screen.Settings, Screen.StorageFolders, onDevice), onePc.copy(folders = listOf(one, two)),
+                listOf(Screen.Folders, Screen.Settings, Screen.StorageFolders, onDevice)),
         )
         for (row in rows) {
-            assertEquals(row.name, row.expected, reduceStack(row.stack, row.state))
-            assertEquals("${row.name}, again", row.expected, reduceStack(row.expected, row.state))
+            assertEquals(row.name, row.expected, reduceStack(row.stack, row.state, row.inputs))
+            assertEquals("${row.name}, again", row.expected, reduceStack(row.expected, row.state, row.inputs))
         }
+    }
+
+    @Test
+    fun aComputerAddedOnAScreenOpensItsWaitThereOncePublished() {
+        val origin = Screen.AddDevice()
+        val stack = listOf(files, Screen.Settings, origin)
+        val pending = PendingWait(pc.id, origin.route)
+        // The add's own config read failed: the computer is not published yet.
+        assertEquals(WaitStep.WAIT, pendingWaitStep(pending, stack, emptyList()))
+        assertEquals(WaitStep.OPEN, pendingWaitStep(pending, stack, listOf(pc)))
+        // My device ID opened above the form: the wait screen opens when the form is back on top.
+        assertEquals(WaitStep.WAIT, pendingWaitStep(pending, stack + Screen.DeviceId(), listOf(pc)))
+        // The form was left with Back: nothing opens.
+        assertEquals(WaitStep.DROP, pendingWaitStep(pending, listOf(files, Screen.Settings), listOf(pc)))
+        // A request accepted in Settings.
+        assertEquals(WaitStep.OPEN, pendingWaitStep(PendingWait(pc.id, "settings"), listOf(files, Screen.Settings), listOf(pc)))
     }
 
     @Test

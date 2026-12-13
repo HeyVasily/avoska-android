@@ -666,7 +666,7 @@ internal class RestSyncEngine(
                 if (automatic && !stillEligible(current, before, offer)) return@withLock changed
                 if (!automatic) {
                     val pending = parsePendingFolders(current.get("rest", "cluster", "pending", "folders"))
-                    if (!manualAcceptAllowed(before, pending, offer, password)) {
+                    if (!manualAcceptAllowed(before, pending, offer, password, ::needsAcceptRecovery)) {
                         Log.w(TAG, "folder ${offer.folderId}: the offer changed before the accept")
                         return@withLock AutomaticFolderAcceptResult.Failed
                     }

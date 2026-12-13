@@ -93,6 +93,46 @@ class FolderPasswordViewModelTest {
         assertEquals(PasswordCheck.WRONG, engine.status.value.devices.single { it.id == peer }.password)
     }
 
+    /** An engine whose [status] the test publishes, recording manual accepts. */
+    private inner class Published(initial: app.avoska.engine.EngineStatus) : SyncEngine by engine {
+        override val status = MutableStateFlow(initial)
+        val accepted = mutableListOf<Pair<FolderOffer, String?>>()
+        override suspend fun acceptFolder(offer: FolderOffer, password: String?): Boolean {
+            accepted += offer to password
+            return true
+        }
+    }
+
+    private val protectedOffer = FolderOffer("secret", "Secret", peer, remoteEncrypted = true)
+
+    @Test
+    fun aRestoredOfferFormWaitsForItsOfferInsteadOfBecomingUnavailable() = runBlocking {
+        val published = Published(engine.status.value.copy(pendingOffers = emptyList(), offersRead = false))
+        val model = model(published, protectedOffer.folderId, peer, offer = true)
+        model.onPassword(protectedOffer.folderId, passwordInput)
+        val waiting = withTimeout(TIMEOUT) { model.uiState.first { it.password == passwordInput } }
+        assertFalse(waiting.canSave)
+        assertFalse(model.save())
+        assertEquals(PasswordFormOperation.EDITING, model.uiState.first().operation)
+        // Syncthing's offers are read and include it: Accept works without reopening the form.
+        published.status.value = published.status.value.copy(pendingOffers = listOf(protectedOffer), offersRead = true)
+        withTimeout(TIMEOUT) { model.uiState.first { it.canSave } }
+        assertTrue(model.save())
+        assertEquals(listOf(protectedOffer to passwordInput), published.accepted)
+    }
+
+    @Test
+    fun anUntouchedOfferFormCannotRewriteAShareConfiguredMeanwhile() = runBlocking {
+        val share = app.avoska.engine.SharedFolder(protectedOffer.folderId, "Secret", 1, listOf(peer))
+        val published = Published(engine.status.value.copy(pendingOffers = emptyList(), folders = listOf(share), offersRead = true))
+        val model = model(published, protectedOffer.folderId, peer, offer = true)
+        model.onPassword(protectedOffer.folderId, passwordInput)
+        val form = withTimeout(TIMEOUT) { model.uiState.first { it.password == passwordInput } }
+        assertFalse(form.canSave)
+        assertFalse(model.save())
+        assertTrue(published.accepted.isEmpty())
+    }
+
     @Test
     fun aPartialOfferRetriesTheFullAcceptAndNavigatesOnItsLocalSuccess() = runBlocking {
         val offer = offer()

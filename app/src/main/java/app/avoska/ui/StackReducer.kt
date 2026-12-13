@@ -17,6 +17,8 @@ internal data class NavState(
     val live: Boolean = true,
     /** Syncthing's pending offers were read in this session, so [offers] lists every one. */
     val offersRead: Boolean = true,
+    /** Folders the user removed on this device, which are gone whatever the cache lists. */
+    val removed: Set<String> = emptySet(),
 )
 
 internal fun EngineStatus.navState() = NavState(
@@ -26,18 +28,42 @@ internal fun EngineStatus.navState() = NavState(
     // The engine reads the configuration together with the offers.
     live = listSource == ListSource.LIVE || offersRead,
     offersRead = offersRead,
+    removed = removedFolders,
 )
 
 /** The folder the user picked on the password form [screen], which its key does not hold. */
 internal data class PasswordSelection(val screen: Screen.FolderPassword, val folderId: String)
+
+/** What the user did on open forms, which the screen keys do not hold. */
+internal data class FormInputs(
+    val selection: PasswordSelection? = null,
+    /** Password forms that submitted: their accept decides what follows, not the offer list. */
+    val submitted: Set<Screen.FolderPassword> = emptySet(),
+)
+
+/** A computer added on the screen with route [origin]; its wait screen opens there once published. */
+internal data class PendingWait(val deviceId: String, val origin: String)
+
+internal enum class WaitStep { WAIT, OPEN, DROP }
+
+/**
+ * What to do with [pending] for [stack] and the published [devices]: open its wait screen once
+ * the configuration has the computer and its origin is on top, wait while either is missing, and
+ * drop it once the origin has left the stack.
+ */
+internal fun pendingWaitStep(pending: PendingWait, stack: List<Screen>, devices: List<Device>): WaitStep = when {
+    stack.none { it.route == pending.origin } -> WaitStep.DROP
+    devices.none { it.id == pending.deviceId } || stack.lastOrNull()?.route != pending.origin -> WaitStep.WAIT
+    else -> WaitStep.OPEN
+}
 
 fun startStack(status: EngineStatus): List<Screen> = reconcileStack(emptyList(), status)
 
 internal fun reconcileStack(
     stack: List<Screen>,
     status: EngineStatus,
-    selection: PasswordSelection? = null,
-): List<Screen> = reduceStack(stack, status.navState(), selection)
+    inputs: FormInputs = FormInputs(),
+): List<Screen> = reduceStack(stack, status.navState(), inputs)
 
 /**
  * First run: the computer whose offer pairing shows, or null without a pending offer. The
@@ -57,25 +83,25 @@ internal fun pairingHome(state: NavState, current: String?): Screen =
 
 /**
  * Whether the offer form [screen] can still accept its offer: the computer offers the folder
- * with a password, or the offer is not read yet. A folder already shared with the computer keeps
- * the form while it finishes.
+ * with a password, or the offer is not read yet. A form that [submitted] stays while its folder
+ * is shared with the computer, so its accept can finish and open the folder.
  */
-private fun offerFormValid(screen: Screen.FolderPassword, state: NavState): Boolean {
+private fun offerFormValid(screen: Screen.FolderPassword, state: NavState, submitted: Boolean): Boolean {
     val device = state.devices.firstOrNull { it.id == screen.deviceId }
     if (state.live && device == null) return false
-    if (state.folders.any { it.id == screen.folderId && screen.deviceId in it.deviceIds }) return true
+    if (submitted && state.folders.any { it.id == screen.folderId && screen.deviceId in it.deviceIds }) return true
     if (!state.offersRead) return true
     val offer = state.offers.firstOrNull { it.folderId == screen.folderId && it.deviceId == screen.deviceId } ?: return false
     return !offer.receiveEncrypted && (offer.remoteEncrypted || device?.untrusted == true)
 }
 
 /** Whether the folder password form [screen] has a folder of its computer to edit. */
-private fun passwordFormValid(screen: Screen.FolderPassword, state: NavState, selection: PasswordSelection?): Boolean {
-    if (screen.forOffer) return offerFormValid(screen, state)
+private fun passwordFormValid(screen: Screen.FolderPassword, state: NavState, inputs: FormInputs): Boolean {
+    if (screen.forOffer) return offerFormValid(screen, state, screen in inputs.submitted)
     if (!state.live) return true
     if (state.devices.none { it.id == screen.deviceId }) return false
     val shared = state.folders.filter { screen.deviceId in it.deviceIds }.map { it.id }
-    val selected = selection?.takeIf { it.screen == screen }?.folderId
+    val selected = inputs.selection?.takeIf { it.screen == screen }?.folderId
     return if (screen.folderId.isEmpty()) shared.isNotEmpty() else screen.folderId in shared || selected in shared
 }
 
@@ -95,10 +121,12 @@ private fun passwordFormValid(screen: Screen.FolderPassword, state: NavState, se
  *   computers, My device ID above the computers or Add a device, and the password form of a
  *   pending offer of any configured computer. Discovery and relays stays above any bottom screen.
  * - Files and the storage list while their folder exists, a wait screen while its computer is
- *   configured, and a password form while its offer or folder is there.
+ *   configured, and a password form while its offer is there or, once it submitted, its folder.
+ *   Until the live configuration is read, a folder or computer missing from the cache counts as
+ *   there, except a folder the user removed on this device.
  * - Settings and the rest always.
  */
-internal fun reduceStack(stack: List<Screen>, state: NavState, selection: PasswordSelection? = null): List<Screen> {
+internal fun reduceStack(stack: List<Screen>, state: NavState, inputs: FormInputs = FormInputs()): List<Screen> {
     val ids = state.folders.map { it.id }.toSet()
     val devices = state.devices.map { it.id }.toSet()
     val bottom = stack.firstOrNull()
@@ -111,9 +139,10 @@ internal fun reduceStack(stack: List<Screen>, state: NavState, selection: Passwo
             is Screen.AddDevice -> !screen.firstRun || home == Screen.Computers
             is Screen.DeviceId -> !screen.firstRun || home == Screen.Computers || home is Screen.AddDevice
             is Screen.ConnectFolder -> !screen.firstRun && (!state.live || screen.deviceId in devices)
-            is Screen.FolderPassword -> (!screen.firstRun || home != null) && passwordFormValid(screen, state, selection)
-            is Screen.Files -> screen.folderId in ids
-            Screen.StorageFolders -> ids.isNotEmpty()
+            is Screen.FolderPassword -> (!screen.firstRun || home != null) && passwordFormValid(screen, state, inputs)
+            // A startup cache can lack a folder: only the live configuration or a removal here shows it gone.
+            is Screen.Files -> screen.folderId in ids || (!state.live && screen.folderId !in state.removed)
+            Screen.StorageFolders -> ids.isNotEmpty() || !state.live
             Screen.Folders -> home == null
             else -> true
         }

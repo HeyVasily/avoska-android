@@ -96,14 +96,24 @@ private fun prepareFolderDir(dir: File) {
 
 /**
  * Whether a manual accept of [offer] with [password] still matches Syncthing's [config] and
- * [pending] offers: the computer is configured, the phone keeps a readable copy, and a password
- * comes exactly when the share needs one. Syncthing's current offer decides while it lists one;
- * the app's copy otherwise. A share that already exists lets an earlier accept finish.
+ * [pending] offers. A new share needs the computer's current offer of the folder: one that keeps
+ * the phone's copy readable and takes a password exactly when one comes. An existing share of the
+ * computer is accepted again only to finish an [unfinished] accept or when it already has the same
+ * password state, so a stale form cannot change its password or the computer's trust.
  */
-internal fun manualAcceptAllowed(config: ConfigSnapshot, pending: List<FolderOffer>, offer: FolderOffer, password: String?): Boolean {
+internal fun manualAcceptAllowed(
+    config: ConfigSnapshot,
+    pending: List<FolderOffer>,
+    offer: FolderOffer,
+    password: String?,
+    unfinished: (ConfigFolder) -> Boolean = { false },
+): Boolean {
     val device = config.devices.firstOrNull { it.id == offer.deviceId } ?: return false
-    if (config.folders.any { it.id == offer.folderId && offer.deviceId in it.deviceIds }) return true
-    val current = pending.firstOrNull { it.folderId == offer.folderId && it.deviceId == offer.deviceId } ?: offer
+    val withPassword = !password.isNullOrEmpty()
+    config.folders.firstOrNull { it.id == offer.folderId && offer.deviceId in it.deviceIds }?.let { share ->
+        return unfinished(share) || (offer.deviceId in share.passwordDevices) == withPassword
+    }
+    val current = pending.firstOrNull { it.folderId == offer.folderId && it.deviceId == offer.deviceId } ?: return false
     val needsPassword = current.remoteEncrypted || device.untrusted
-    return !current.receiveEncrypted && needsPassword == !password.isNullOrEmpty()
+    return !current.receiveEncrypted && needsPassword == withPassword
 }

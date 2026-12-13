@@ -40,7 +40,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertTrue
@@ -468,6 +471,36 @@ class AppNavigationTest {
         openSettingsAndReturn(hasText(label(R.string.confirm_on_computer)))
         compose.onNodeWithText(label(R.string.accept)).performScrollTo().performClick()
         openSettingsAndReturn(hasSetTextAction())
+    }
+
+    @Test
+    fun aComputerAddedFromSettingsOpensItsWaitScreenOnceItsConfigIsPublished() {
+        val request = PendingDevice(DemoData.SCANNED_DEVICE_ID, "Incoming computer")
+        val demo = demoWithRequest(request, firstRun = false)
+        // The add's own config read failed: the computer appears with a later refresh.
+        val published = MutableStateFlow(false)
+        val shown = MutableStateFlow(demo.status.value)
+        val scope = CoroutineScope(Dispatchers.Main)
+        scope.launch {
+            combine(demo.status, published) { status, publish ->
+                if (publish) status else status.copy(devices = status.devices.filterNot { it.id == request.id })
+            }.collect { shown.value = it }
+        }
+        val engine = object : SyncEngine by demo { override val status = shown }
+        try {
+            compose.setContent { AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.Settings), onExit = {}) } }
+            compose.onNodeWithText(label(R.string.add_device)).performScrollTo().performClick()
+            compose.onNodeWithText(label(R.string.add)).performScrollTo().performClick()
+            compose.waitUntil(5_000) { demo.status.value.devices.any { it.id == request.id } }
+            compose.waitForIdle()
+            compose.onNodeWithText(label(R.string.confirm_on_computer)).assertDoesNotExist()
+            compose.onNodeWithText(label(R.string.add_a_device)).assertIsDisplayed()
+            compose.runOnIdle { published.value = true }
+            compose.onNodeWithText(label(R.string.confirm_on_computer)).assertIsDisplayed()
+            compose.onNodeWithText(label(R.string.done)).assertExists()
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test

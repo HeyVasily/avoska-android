@@ -211,11 +211,16 @@ internal fun AppNavigation(
     // Keep the entry key stable for the form's SavedStateHandle. Store its target separately
     // so the stack can reconcile it even before the restored form has been composed.
     var passwordSelection by rememberSaveable { mutableStateOf<List<String>?>(null) }
+    // Routes of password forms that submitted; their accept decides what follows.
+    var submittedForms by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    // A computer just added and the route of the screen it was added on: (device ID, route).
+    var pendingWait by rememberSaveable { mutableStateOf<List<String>?>(null) }
     fun reconcile(stack: List<Screen>): List<Screen> {
         val selection = passwordSelection?.let { (route, folderId) ->
             (Screen.fromRoute(route) as? Screen.FolderPassword)?.let { PasswordSelection(it, folderId) }
         }
-        return reconcileStack(stack, engine.status.value, selection)
+        val submitted = submittedForms.mapNotNull { Screen.fromRoute(it) as? Screen.FolderPassword }.toSet()
+        return reconcileStack(stack, engine.status.value, FormInputs(selection, submitted))
     }
     val backStack = rememberSaveable(saver = backStackSaver(::reconcile) { UiLog.state(engine.status.value) }) {
         val start = reconcile(startStack)
@@ -237,6 +242,7 @@ internal fun AppNavigation(
             backStack.clear()
             backStack.addAll(next)
             if (next.none { it.route == passwordSelection?.firstOrNull() }) passwordSelection = null
+            submittedForms = submittedForms.filter { route -> next.any { it.route == route } }
         }
     }
     /**
@@ -268,6 +274,11 @@ internal fun AppNavigation(
         replaceStack(reconcile(listOf(Screen.ConnectFolder(deviceId, firstRun = true))))
         return true
     }
+    /** A computer was added on [origin]: its wait screen opens there once the configuration has it. */
+    fun requestWait(deviceId: String, origin: Screen) {
+        UiLog.info("computer ${UiLog.shortId(deviceId)} added on ${UiLog.stack(listOf(origin))}")
+        pendingWait = listOf(deviceId, origin.route)
+    }
     fun openSettings() { push(Screen.Settings) }
     fun openFolder(id: String) {
         val current = engine.status.value
@@ -296,8 +307,21 @@ internal fun AppNavigation(
 
     LaunchedEffect(requestAction.addedId, requestAction.addedFrom) {
         val id = requestAction.addedId ?: return@LaunchedEffect
-        backStack.lastOrNull()?.takeIf { it.route == requestAction.addedFrom }?.let { openWait(id, it) }
+        backStack.firstOrNull { it.route == requestAction.addedFrom }?.let { requestWait(id, it) }
         requests.consumeAdded()
+    }
+
+    // The add's own config read can fail; the wait screen opens once the configuration is published.
+    LaunchedEffect(pendingWait, status.devices, backStack.toList()) {
+        val (id, route) = pendingWait ?: return@LaunchedEffect
+        when (pendingWaitStep(PendingWait(id, route), backStack, status.devices)) {
+            WaitStep.WAIT -> Unit
+            WaitStep.DROP -> pendingWait = null
+            WaitStep.OPEN -> {
+                pendingWait = null
+                openWait(id, backStack.last())
+            }
+        }
     }
 
     LaunchedEffect(origin, pendingOffer) {
@@ -395,6 +419,7 @@ internal fun AppNavigation(
                         onRetryStart = engine::retryEngineStart,
                         onOpenDiscovery = if (preferences.networkUnreadable) ({ push(Screen.NetworkServers(firstLaunch)) }) else null,
                         onFolderSelected = { id -> passwordSelection = listOf(key.route, id) },
+                        onSubmitted = { submittedForms = (submittedForms + key.route).distinct() },
                         onOpenSettings = pairingSettings,
                     )
                     Screen.SyncNetwork -> SyncNetworkScreen(viewModel { SyncNetworkViewModel(settings) }, onBack = { pop() })
@@ -431,7 +456,7 @@ internal fun AppNavigation(
                         onBack = { pop() }.takeUnless { home },
                         onAdded = {
                             requests.clearFailure(it)
-                            backStack.lastOrNull() == key && openWait(it, key)
+                            (backStack.lastOrNull() == key).also { onTop -> if (onTop) requestWait(it, key) }
                         },
                         deviceRequests = { untrusted -> DeviceRequests(requests, active, key.route, untrusted) },
                         onOpenSettings = pairingSettings,

@@ -67,12 +67,15 @@ folder offers and configured folders, one rule sets the screen:
 The screen the rule sets is the home screen of pairing: it has no back arrow, and Back leaves
 the app. Every screen above it stays, in order, while the state still supports it: Add a
 device above Your computers, My device ID above Your computers or Add a device, a Folder
-password form while its offer is pending and takes a password, and Discovery and relays above
+password form while its offer is pending and takes a password or, once its Accept was sent,
+while that accept decides, and Discovery and relays above
 any home screen. A computer added from a pairing screen or from its requests shows up in the
 rule's next screen. Every pairing screen, including Folder password and Discovery and relays
 opened from pairing, has a Settings action. Settings stays open above the home screen. What
-opens from it stays while its folder or computer is configured; a computer added there opens
-its wait screen above Settings, and Done returns to Settings.
+opens from it stays while its folder or computer is configured; until Syncthing's configuration
+is read, a folder missing from the startup cache counts as configured unless it was removed on
+the phone. A computer added there opens its wait screen above Settings once Syncthing's
+configuration lists it and that screen is still on top, and Done returns to Settings.
 
 Add a device lists up to five nearby devices with their identicons. Tap an ID to fill the
 field, then tap Add device. The app holds a multicast lock for local discovery while this screen is open.
