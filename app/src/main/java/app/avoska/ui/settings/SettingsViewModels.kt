@@ -198,18 +198,19 @@ class SyncNetworkViewModel(private val settings: AppSettings) : ViewModel() {
 data class MonthDataUsed(val month: YearMonth, val used: DataUsed)
 
 /**
- * The current month first, even before anything was counted, then the other months with data,
- * newest first. A month after the current one (the clock or time zone moved back) follows it.
+ * The current month, even before anything was counted, then earlier months with data, newest
+ * first. A stored later month (the clock moved back) stays saved and shows again once current.
  */
 fun dataUsedMonths(dataUsed: Map<YearMonth, DataUsed>, current: YearMonth): List<MonthDataUsed> =
     listOf(MonthDataUsed(current, dataUsed[current] ?: DataUsed())) +
-        (dataUsed - current).entries.sortedByDescending { it.key }.map { (month, used) -> MonthDataUsed(month, used) }
+        dataUsed.entries.filter { it.key < current }.sortedByDescending { it.key }
+            .map { (month, used) -> MonthDataUsed(month, used) }
 
 /** How often a visible Data used screen checks whether a new month began. */
 internal const val MONTH_CHECK_MILLIS = 60_000L
 
 class DataUsedViewModel(settings: AppSettings, currentMonth: () -> YearMonth = YearMonth::now) : ViewModel() {
-    // Read again while the screen is visible, and at once when it becomes visible again.
+    // Read while the screen is visible, and at once each time it subscribes again.
     private val month = flow {
         while (true) {
             emit(currentMonth())
@@ -221,7 +222,7 @@ class DataUsedViewModel(settings: AppSettings, currentMonth: () -> YearMonth = Y
         dataUsedMonths(prefs.dataUsed, current)
     }.stateIn(
         viewModelScope,
-        SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        SharingStarted.WhileSubscribed(),
         dataUsedMonths(settings.preferences.value.dataUsed, currentMonth()),
     )
 }

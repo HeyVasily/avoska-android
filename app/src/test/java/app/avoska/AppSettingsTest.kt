@@ -41,7 +41,11 @@ class AppSettingsTest {
         // Writes take the settings' own lock; holding it parks the usage writer at the write.
         val usageWriter = synchronized(settings) {
             val writer = thread { settings.addDataUsed(month, DataUsed(local = 1, internet = 2)) }
-            while (writer.state != Thread.State.BLOCKED) Thread.yield()
+            val deadline = System.nanoTime() + 10_000_000_000L
+            while (writer.state != Thread.State.BLOCKED) {
+                assertTrue("the usage writer did not wait for the settings lock", System.nanoTime() < deadline)
+                Thread.yield()
+            }
             // The user turns Offline mode on meanwhile (the lock is reentrant for this thread).
             settings.setOfflineMode(true)
             writer
