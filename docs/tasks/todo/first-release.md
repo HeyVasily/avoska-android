@@ -22,14 +22,14 @@ Avoska's first release is published on GitHub Releases. The release flow also fi
 - [x] Compare unsigned APKs from different checkout paths byte for byte.
 - [x] Confirm the dry run and its unsigned APK reproducibility check in GitHub Actions.
 - [x] Publish `v0.0.1` from master to check the release flow end to end.
-- [ ] Publish `v0.0.2` (version code 2) once the network resume and Files polish are merged.
+- [x] Publish `v0.0.2` (version code 2) once the network resume and Files polish are merged.
 - [ ] Publish `v0.1.0` once `pairing-and-ux`, `data-usage` and `local-peers` are merged.
 
 ## Done
 - [v0.0.1](https://github.com/HeyVasily/avoska-android/releases/tag/v0.0.1) is published, signed with the release key and verified against `RELEASE_CERT_SHA256`.
-- `app/build.gradle.kts` declares version name 0.0.2 and code 2. Release notes are in `docs/releases/v0.0.2.md`.
+- [v0.0.2](https://github.com/HeyVasily/avoska-android/releases/tag/v0.0.2) is published with version code 2, signed with the same release key. Release notes are in `docs/releases/v0.0.2.md`.
 - The [manual dry run](https://github.com/HeyVasily/avoska-android/actions/runs/48254159761) compared two byte-identical unsigned APKs, passed the release checks, and uploaded the throwaway-key APK and its checksum. The downloaded APK's signature and checksum both verified.
 - The `release` environment holds the signing key, accepts tags matching `v*` and checks the certificate SHA-256. Setup is documented in [CI](../../ci.md#one-time-operator-setup).
 
 ## Next
-Publish `v0.0.2` from master after its release checks. The Release workflow signs and publishes without manual approval.
+Publish `v0.1.0` once `pairing-and-ux`, `data-usage` and `local-peers` are merged.
