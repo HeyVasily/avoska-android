@@ -21,6 +21,8 @@ class UI:
         self.texts = []
 
     def dump(self):
+        if self.device.clear_focus() is None:
+            return None
         path = "/sdcard/ui.xml"
         result = self.device.read(f"uiautomator dump {path}")
         if result is None or f"dumped to: {path}" not in result:
@@ -41,15 +43,7 @@ class UI:
         self.texts = [node.get(k) for node in nodes for k in ("text", "content-desc") if node.get(k)]
         (self.device.out / "ui.xml").write_text(raw)
         (self.device.out / "ui-texts.txt").write_text("\n".join(self.texts) + "\n")
-        if any("isn't responding" in text for text in self.texts):
-            if any("Avoska isn" in text for text in self.texts):
-                raise Failure("the app is not responding (ANR dialog)")
-            node = self.named("Wait")
-            if node is not None:
-                self.tap_node(node)
-                self.log("answered Wait on a system 'isn't responding' dialog")
-            return None
-        return True
+        return True if self.device.clear_focus() is not None else None
 
     def named(self, text):
         return next((n for n in self.nodes if text in (n.get("text"), n.get("content-desc"))), None)
@@ -94,7 +88,7 @@ class UI:
         return self.query(checked)
 
     def tap_node(self, node):
-        self.device.shell("input", "tap", *map(str, center(node)))
+        self.act("input", "tap", *map(str, center(node)))
 
     def tap(self, text):
         self.wait(15, f"element {text!r} on screen", self.has, text)
@@ -105,18 +99,14 @@ class UI:
         self.tap_node(self.switch(text))
 
     def key(self, key):
-        self.device.shell("input", "keyevent", f"KEYCODE_{key}")
+        self.act("input", "keyevent", f"KEYCODE_{key}")
+
+    def act(self, *args):
+        self.device.require_clear_screen()
+        self.device.shell(*args)
 
     def focus(self):
-        out = self.device.dump("dumpsys window")
-        if out is None or not (focus := re.search(r"^.*mCurrentFocus=.*$", out, re.MULTILINE)):
-            return None
-        if "Application Not Responding: " in focus[0]:
-            if f"Application Not Responding: {PKG}" in focus[0]:
-                raise Failure("the app is not responding (ANR dialog)")
-            self.dump()
-            return None
-        return focus[0]
+        return self.device.clear_focus()
 
     def avoska_on_top(self):
         focus = self.focus()
@@ -127,7 +117,7 @@ class UI:
         return None if focus is None else "NotificationShade" in focus
 
     def open_shade(self):
-        self.device.shell("cmd", "statusbar", "expand-notifications")
+        self.act("cmd", "statusbar", "expand-notifications")
         self.wait(15, "the notification shade is open", self.shade_open)
 
     def expand_notification(self, title):
@@ -141,7 +131,7 @@ class UI:
                 self.tap_node(button)
 
     def close_shade(self):
-        self.device.shell("cmd", "statusbar", "collapse")
+        self.act("cmd", "statusbar", "collapse")
         self.wait(15, "the notification shade is closed", negate(self.shade_open))
 
     def go_home(self):
@@ -149,7 +139,7 @@ class UI:
         self.wait(15, "the launcher has focus", negate(self.avoska_on_top))
 
     def open_app(self):
-        self.device.shell("am", "start", "-W", "-n", f"{PKG}/.MainActivity")
+        self.act("am", "start", "-W", "-n", f"{PKG}/.MainActivity")
         self.wait(30, "Avoska has focus", self.avoska_on_top)
 
     def type_device_id(self, device_id, until):
@@ -167,12 +157,12 @@ class UI:
             ))
             if field_text():
                 self.key("MOVE_END")
-                self.device.shell("input", "keyevent", *(["KEYCODE_DEL"] * 70))
+                self.act("input", "keyevent", *(["KEYCODE_DEL"] * 70))
                 self.wait(20, "the device ID field is empty", self.query, lambda: field_text() == "")
             for start in range(0, len(digits), 8):
                 chunk = digits[start:start + 8]
                 expected = digits[:start + len(chunk)]
-                self.device.shell("input", "text", chunk)
+                self.act("input", "text", chunk)
                 ok, _ = until(20, f"the field shows {expected!r}", lambda: self.query(lambda: field_text() == expected))
                 if not ok:
                     break

@@ -61,6 +61,7 @@ class Scenario:
         self.phone_id = ""
         self.log_process = None
         self.log_output = None
+        self.startup_ready = False
         self.lane = os.environ.get("E2E_LANE", "normal")
         seed = os.environ.get("E2E_DELAY_SEED")
         self.delay_seed = int(seed) if seed else None
@@ -245,26 +246,25 @@ class Scenario:
         return None if out is None else predicate(out)
 
     def night_mode(self, mode):
-        self.device.shell("cmd", "uimode", "night", mode)
+        self.ui.act("cmd", "uimode", "night", mode)
         self.wait(10, f"night mode is {mode}", self.observe_text, "cmd uimode night",
                   lambda out: f"Night mode: {mode}" in out)
         self.wait(20, f"the UI is idle in night mode {mode}", self.ui.dump)
 
     def device_setup(self):
-        self.wait(600, "the emulator has booted", self.observe_text, "getprop sys.boot_completed",
-                  lambda out: out == "1")
+        self.wait(600, "System UI ready", self.device.system_ui_ready)
+        self.startup_ready = True
         for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
             self.setting("global", key, "0")
         self.setting("global", "stay_on_while_plugged_in", "7")
         self.setting("secure", "immersive_mode_confirmations", "confirmed")
-        self.setting("global", "hide_error_dialogs", "1", optional=True)
         self.setting("global", "sysui_demo_allowed", "1")
         self.setting("global", "wifi_wakeup_enabled", "0")
         self.ui.key("WAKEUP")
         self.wait(20, "the screen is on", self.observe_text, "dumpsys power",
                   lambda out: "mWakefulness=Awake" in out)
-        self.device.shell("wm", "dismiss-keyguard")
-        self.device.shell("cmd", "uimode", "night", "no")
+        self.ui.act("wm", "dismiss-keyguard")
+        self.ui.act("cmd", "uimode", "night", "no")
         self.wait(10, "night mode is off", self.observe_text, "cmd uimode night",
                   lambda out: "Night mode: no" in out)
         self.prepare_wifi()
@@ -319,13 +319,21 @@ class Scenario:
 
     def collect_diagnostics(self, success):
         self.log_access()
-        self.device.capture(self.out / ("final.png" if success else "failure.png"))
+        if self.startup_ready:
+            try:
+                captured = self.device.capture(self.out / ("final.png" if success else "failure.png"))
+                if success and captured is None:
+                    raise Failure("could not capture final.png with System UI ready and the screen clear")
+            except Failure as error:
+                self.log(f"CHECK FAILED: {error}")
+                success = False
         rc, result = self.device.adb("logcat", "-d")
         if rc == 0:
             (self.out / "logcat.txt").write_text(result)
         waits.stop(self.log_process)
         if self.log_output is not None:
             self.log_output.close()
+        return success
 
     def wait_probe(self, seconds, description, predicate):
         self.wait(seconds, description, self.device.probe_holds, predicate)
@@ -761,7 +769,6 @@ class Scenario:
         self.verify_crash_buffer()
         self.check("no crash in the crash buffer")
         device.shell(*demo, "exit")
-        self.log("E2E PASSED")
 
 
 def main():
@@ -773,7 +780,9 @@ def main():
     except (Failure, waits.Timeout) as error:
         scenario.log(f"CHECK FAILED: {error}")
     finally:
-        scenario.collect_diagnostics(success)
+        success = scenario.collect_diagnostics(success)
+    if success:
+        scenario.log("E2E PASSED")
     return 0 if success else 1
 
 

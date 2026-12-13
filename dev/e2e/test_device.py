@@ -1,16 +1,18 @@
 """Device observers against a fake executable adb."""
 
+import base64
 import hashlib
 import json
 import os
 from pathlib import Path
 import struct
+import subprocess
 import tempfile
 import unittest
 import zlib
 from unittest.mock import Mock, call, patch
 
-from dev.e2e.device import Device, Failure, PROBE_STATE, REFUSED, negate, waits
+from dev.e2e.device import Device, Failure, PROBE_STATE, REFUSED, WINDOWS, negate, waits
 from dev.e2e.run import (
     FOLDER, SERIES_FILES, Scenario, background_sync_restarted, background_transfer_finished, sync_published_with_reuse,
 )
@@ -22,7 +24,19 @@ import json, os, re, shlex, sys, time
 args = sys.argv[1:]
 command = args[-1].split("; avoska_rc=")[0]
 mode = os.environ.get("FAKE_ADB_MODE")
-if mode and mode != "no_key":
+if args == ["logcat", "-d"]:
+    print("fake device log")
+    sys.exit(0)
+if mode == "screenshot":
+    if args[:2] == ["exec-out", "screencap"]:
+        import base64
+        sys.stdout.buffer.write(base64.b64decode(os.environ["FAKE_PNG"]))
+        if os.environ.get("FAKE_WINDOWS_AFTER_CAPTURE"):
+            open(os.environ["FAKE_DIALOG_MARKER"], "w").close()
+        sys.exit(0)
+    if "; avoska_rc=" not in args[-1]:
+        sys.exit(0)
+elif mode and mode != "no_key":
     if mode == "stall":
         time.sleep(30)
     elif mode == "offline":
@@ -37,6 +51,8 @@ answer = json.loads(os.environ["FAKE_ADB_ANSWERS"]).get(command)
 if not answer:
     sys.exit(f"unexpected fake adb command: {shlex.split(command)}")
 payload, remote, behavior = answer
+if command == "dumpsys window displays && dumpsys window windows" and os.path.exists(os.environ.get("FAKE_DIALOG_MARKER", "")):
+    payload = os.environ["FAKE_WINDOWS_AFTER_CAPTURE"]
 if command.startswith("timeout 15 nc "):
     req = sys.stdin.buffer.read()
     assert req.startswith(b"GET /rest/noauth/health HTTP/1.0\r\n")
@@ -54,11 +70,42 @@ if behavior == "transport":
     sys.exit(255)
 """
 
+CLEAR_WINDOWS = """WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)
+  mCurrentFocus=Window{abc123 u0 app.avoska/.MainActivity}
+WINDOW MANAGER WINDOWS (dumpsys window windows)
+  Window #0 Window{def456 u0 StatusBar}:
+    mAttrs={(0,0)(fillxwrap) ty=STATUS_BAR}
+    mHasSurface=true isReadyForDisplay()=true
+      mDrawState=HAS_DRAWN mLastHidden=false
+  Window #1 Window{abc123 u0 app.avoska/.MainActivity}:
+    mHasSurface=true isReadyForDisplay()=true
+"""
 ACTIVITY = "dumpsys activity activities"
 EMPTY_ACTIVITIES = "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\n"
 LIBRARY = "run-as app.avoska find files -path 'files/library/*' -type f"
 ALL_PARTS = LIBRARY + " -name '*.part'"
 PARTS = ALL_PARTS + " -size +0c"
+
+
+def sample_png():
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    signature = b"\x89PNG\r\n\x1a\n"
+    header = chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+    data = chunk(b"IDAT", zlib.compress(b"\0\x01\x02\x03"))
+    return signature + header + data + chunk(b"IEND", b"")
+
+
+def add_window(title, package, kind, *, focused=False):
+    dump = CLEAR_WINDOWS
+    if focused:
+        dump = dump.replace("mCurrentFocus=Window{abc123 u0 app.avoska/.MainActivity}",
+                            f"mCurrentFocus=Window{{efab12 u0 {title}}}")
+    return dump + (f"  Window #2 Window{{efab12 u0 {title}}}:\n"
+                   f"    mOwnerUid=1000 package={package} appop=NONE\n"
+                   f"    mAttrs={{ty={kind}}}\n"
+                   "    mHasSurface=true isReadyForDisplay()=true\n")
 
 
 class FakeDeviceTest(unittest.TestCase):
@@ -90,6 +137,96 @@ class FakeDeviceTest(unittest.TestCase):
         for payload, expected in ((EMPTY_ACTIVITIES, ""), (EMPTY_ACTIVITIES + "Error dumping service", None)):
             with self.fake({ACTIVITY: [payload, 0, ""]}):
                 self.assertEqual(self.device.top_activity(), expected)
+
+    def test_startup_requires_a_booted_device_and_a_drawn_status_bar(self):
+        for boot, dump, expected in (
+            ("0", CLEAR_WINDOWS, False),
+            ("1", CLEAR_WINDOWS.replace("ty=STATUS_BAR", "ty=OTHER"), False),
+            ("1", CLEAR_WINDOWS.replace("mCurrentFocus=Window{abc123 u0 app.avoska/.MainActivity}",
+                                        "mCurrentFocus=null"), False),
+            ("1", CLEAR_WINDOWS, True),
+        ):
+            with self.subTest(boot=boot, expected=expected), self.fake({
+                "getprop sys.boot_completed": [boot, 0, ""], WINDOWS: [dump, 0, ""],
+            }):
+                self.assertIs(self.device.system_ui_ready()[0], expected)
+        with self.fake({WINDOWS: [CLEAR_WINDOWS, 0, "cut"]}):
+            self.assertIsNone(self.device.clear_focus())
+
+    def test_startup_waits_through_pending_draw(self):
+        boot = {"getprop sys.boot_completed": ["1", 0, ""]}
+        pending = CLEAR_WINDOWS.replace("mDrawState=HAS_DRAWN", "mDrawState=DRAW_PENDING")
+        with self.fake({**boot, WINDOWS: [pending, 0, ""]}):
+            self.assertIs(self.device.system_ui_ready()[0], False)
+        with self.fake({**boot, WINDOWS: [CLEAR_WINDOWS, 0, ""]}):
+            self.assertIs(self.device.system_ui_ready()[0], True)
+
+    def test_wifi_dialog_blocks_even_when_the_app_still_has_focus(self):
+        wifi = """  Window #2 Window{efab12 u0 com.android.wifi.dialog/.WifiDialogActivity}:
+    mHasSurface=true isReadyForDisplay()=true
+"""
+        with self.fake({WINDOWS: [CLEAR_WINDOWS + wifi, 0, ""]}):
+            with self.assertRaisesRegex(Failure, "WifiDialogActivity"):
+                UI(self.device, None, self.fail).has("Sync")
+
+    def test_screenshot_script_rejects_a_dialog_appearing_during_capture(self):
+        (self.out / "sleep").symlink_to("/bin/true")
+        png = sample_png()
+        anr = "Application Not Responding: com.android.systemui"
+        aosp = "com.android.permissioncontroller"
+        google = "com.google.android.permissioncontroller"
+        grant = "com.android.permissioncontroller.permission.ui.GrantPermissionsActivity"
+        cases = [
+            (anr, add_window(anr, "android", "SYSTEM_ERROR", focused=True)),
+            (f"{aosp}/{grant}", add_window(f"{aosp}/{grant}", aosp, "BASE_APPLICATION", focused=True)),
+            (f"{google}/{grant}", add_window(f"{google}/{grant}", google, "BASE_APPLICATION")),
+            ("VolumeDialogImpl", add_window("VolumeDialogImpl", "com.android.systemui", "VOLUME_OVERLAY")),
+            ("", ""),
+        ]
+        for index, (title, windows) in enumerate(cases):
+            with self.subTest(title=title), self.fake({
+                "getprop sys.boot_completed": ["1", 0, ""], WINDOWS: [CLEAR_WINDOWS, 0, ""],
+            }, mode="screenshot"), patch.dict(os.environ, {
+                "FAKE_PNG": base64.b64encode(png).decode(),
+                "FAKE_WINDOWS_AFTER_CAPTURE": windows,
+                "FAKE_DIALOG_MARKER": str(self.out / f"dialog-{index}"),
+            }):
+                result = subprocess.run(
+                    ["bash", "dev/screenshots.sh", "--capture", "app.apk", str(self.out), "settings"],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(result.returncode, int(bool(title)), result.stderr)
+                if title:
+                    self.assertIn(f"system dialog is showing: {title}", result.stderr)
+                    self.assertFalse(list(self.out.glob("*.png")))
+                else:
+                    for theme in ("light", "dark"):
+                        self.assertEqual((self.out / f"settings-{theme}.png").read_bytes(), png)
+
+    def test_notification_shade_and_vlc_resolver_can_take_focus(self):
+        for title, package, kind in (
+            ("NotificationShade", "com.android.systemui", "NOTIFICATION_SHADE"),
+            ("com.android.intentresolver/.ChooserActivity", "com.android.intentresolver", "BASE_APPLICATION"),
+        ):
+            with self.subTest(title=title), self.fake({
+                WINDOWS: [add_window(title, package, kind, focused=True), 0, ""],
+            }):
+                self.assertIn(title, UI(self.device, None, self.fail).focus())
+
+    def test_early_failure_collects_logs_without_capturing(self):
+        scenario = self.scenario()
+        scenario.waits.scale = 0.0005
+        undrawn = CLEAR_WINDOWS.replace("mHasSurface=true", "mHasSurface=false", 1)
+        with self.fake({
+            "getprop sys.boot_completed": ["0", 0, ""], WINDOWS: [undrawn, 0, ""],
+        }, mode="screenshot"), patch.dict(os.environ, {
+            "FAKE_PNG": base64.b64encode(sample_png()).decode(), "FAKE_WINDOWS_AFTER_CAPTURE": "",
+        }):
+            with self.assertRaises(waits.Timeout):
+                scenario.device_setup()
+            self.assertFalse(scenario.collect_diagnostics(False))
+        self.assertEqual((self.out / "logcat.txt").read_text(), "fake device log\n")
+        self.assertFalse((self.out / "failure.png").exists())
 
     def test_find_requires_a_successful_completed_read(self):
         path = "files/library/.avoska-parts-media/a.part\n"
@@ -163,12 +300,12 @@ class FakeDeviceTest(unittest.TestCase):
             self.assertEqual((None, None), self.device.phone("GET", "/rest/noauth/health"))
 
     def test_ui_rejects_a_truncated_fresh_dump(self):
-        ui = UI(self.device, None, None)
+        ui = UI(self.device, None, self.fail)
         dump = """<hierarchy>
           <node text="Notes.pdf" bounds="[10,10][50,30]" />
           <node checkable="true" checked="false" bounds="[80,10][110,30]" />
         </hierarchy>"""
-        commands = {"uiautomator dump /sdcard/ui.xml": ["UI hierarchy dumped to: /sdcard/ui.xml\n", 0, ""]}
+        commands = {WINDOWS: [CLEAR_WINDOWS, 0, ""], "uiautomator dump /sdcard/ui.xml": ["UI hierarchy dumped to: /sdcard/ui.xml\n", 0, ""]}
         with self.fake({**commands, "cat /sdcard/ui.xml": [dump, 0, ""]}):
             self.assertTrue(ui.has("Notes.pdf"))
             self.assertFalse(ui.checked("Notes.pdf"))
@@ -205,6 +342,7 @@ class FakeDeviceTest(unittest.TestCase):
               <node text="{reason}" bounds="[10,40][100,70]" />
             </hierarchy>"""
             with self.subTest(reason=reason), self.fake({
+                WINDOWS: [CLEAR_WINDOWS, 0, ""],
                 "uiautomator dump /sdcard/ui.xml": ["UI hierarchy dumped to: /sdcard/ui.xml", 0, ""],
                 "cat /sdcard/ui.xml": [xml, 0, ""],
             }):
@@ -229,21 +367,26 @@ class FakeDeviceTest(unittest.TestCase):
               </node>
             </hierarchy>""",
         ]
-        ui = UI(device, lambda _, __, poll, *args: self.assertTrue(poll(*args)), Mock())
+        ui = UI(device, lambda _, __, poll, *args: self.assertTrue(poll(*args)), self.fail)
         ui.expand_notification("Waiting for an allowed network")
         device.shell.assert_called_once_with("input", "tap", "90", "70")
 
-    def test_leaf_wait_button_is_tapped_for_a_system_anr(self):
-        device = Mock()
-        device.out = self.out
-        device.read.side_effect = [
-            "UI hierarchy dumped to: /sdcard/ui.xml",
-            """<hierarchy><node text="System UI isn't responding" bounds="[0,0][100,30]" />
-            <node text="Wait" bounds="[10,40][50,60]" /></hierarchy>""",
-        ]
-        ui = UI(device, None, Mock())
-        self.assertIsNone(ui.dump())
-        device.shell.assert_called_once_with("input", "tap", "30", "50")
+    def test_ui_distinguishes_an_app_filename_from_an_anr_window(self):
+        name = "Report isn't responding"
+        ui = UI(self.device, None, self.fail)
+        commands = {
+            "uiautomator dump /sdcard/ui.xml": ["UI hierarchy dumped to: /sdcard/ui.xml", 0, ""],
+            "cat /sdcard/ui.xml": [
+                f'<hierarchy><node text="{name}" package="app.avoska" bounds="[0,0][100,30]" /></hierarchy>',
+                0, "",
+            ],
+        }
+        with self.fake({**commands, WINDOWS: [CLEAR_WINDOWS, 0, ""]}):
+            self.assertTrue(ui.has(name))
+        title = "Application Not Responding: com.android.systemui"
+        with self.fake({WINDOWS: [add_window(title, "android", "SYSTEM_ERROR", focused=True), 0, ""]}):
+            with self.assertRaisesRegex(Failure, "Application Not Responding: com.android.systemui"):
+                ui.has(name)
 
     def test_enabled_checks_the_button_instead_of_its_text_label(self):
         for enabled, expected in (("false", False), ("true", True)):
@@ -255,21 +398,41 @@ class FakeDeviceTest(unittest.TestCase):
                 <node text="Sync" clickable="false" enabled="true" bounds="[10,10][50,30]" />
                 </node></hierarchy>""",
             ]
-            self.assertIs(UI(device, None, None).enabled("Sync"), expected)
+            self.assertIs(UI(device, None, self.fail).enabled("Sync"), expected)
 
     def test_capture_requires_complete_png_chunks(self):
-        def chunk(kind, data):
-            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-
-        signature = b"\x89PNG\r\n\x1a\n"
-        header = chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
-        data = chunk(b"IDAT", zlib.compress(b"\0\x01\x02\x03"))
-        png = signature + header + data + chunk(b"IEND", b"")
-        for raw in (signature, png[:-1], png[:-12], png[:-1] + bytes([png[-1] ^ 1]), png + b"extra", png):
+        png = sample_png()
+        for raw in (png[:8], png[:-1], png[:-12], png[:-1] + bytes([png[-1] ^ 1]), png + b"extra", png):
             target = self.out / f"capture-{len(raw)}-{zlib.crc32(raw)}.png"
-            with patch.object(self.device, "adb", return_value=(0, raw)):
+            with patch.object(self.device, "clear_focus", return_value="focus"), \
+                 patch.object(self.device, "adb", return_value=(0, raw)):
                 self.assertIs(self.device.capture(target), True if raw == png else None)
                 self.assertEqual(target.exists(), raw == png)
+
+    def test_pairing_types_and_logs_the_verified_device_id(self):
+        scenario = self.scenario()
+        typed = []
+
+        def read(command):
+            if command == "uiautomator dump /sdcard/ui.xml":
+                return "UI hierarchy dumped to: /sdcard/ui.xml"
+            self.assertEqual(command, "cat /sdcard/ui.xml")
+            field_text = "".join(typed)
+            return ('<hierarchy><node class="android.widget.EditText" focused="true" '
+                    f'text="{field_text}" bounds="[0,0][100,30]" /></hierarchy>')
+
+        def shell(*args):
+            if args[:2] == ("input", "text"):
+                typed.append(args[2])
+
+        with patch.object(scenario.device, "clear_focus", return_value="focus"), \
+             patch.object(scenario.device, "read", side_effect=read), \
+             patch.object(scenario.device, "shell", side_effect=shell):
+            scenario.ui.type_device_id("ABCDEFG-HIJKLMN", scenario.waits.until)
+
+        self.assertEqual(typed, ["ABCDEFGH", "IJKLMN"])
+        self.assertIn("typed the peer's device ID into the Add a device field (attempt 1)",
+                      (self.out / "result.txt").read_text())
 
     def test_series_staging_ignores_the_part_for_a_different_fixture(self):
         scenario = self.scenario()

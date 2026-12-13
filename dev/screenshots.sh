@@ -15,8 +15,8 @@ all_scenes=(files-tap-download files-metered-download files-partly-selected fold
 capture() {
   local apk=$1 out=$2 theme scene
   shift 2
-  adb wait-for-device
-  until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
+  local system_ui=(python3 -B -m dev.e2e.device)
+  "${system_ui[@]}" wait "$out"
   adb shell getprop ro.build.fingerprint
   adb install -r -t "$apk" >/dev/null
   # SystemUI demo mode: fixed clock, full battery and Wi-Fi, no notification icons.
@@ -28,13 +28,15 @@ capture() {
   adb shell "${demo[@]}" network -e wifi show -e level 4 -e fully true >/dev/null
   adb shell "${demo[@]}" notifications -e visible false >/dev/null
   for theme in light dark; do
+    "${system_ui[@]}" check "$out"
     if [ "$theme" = dark ]; then adb shell cmd uimode night yes; else adb shell cmd uimode night no; fi
     sleep 2
     for scene in "$@"; do
+      "${system_ui[@]}" check "$out"
       adb shell am force-stop app.avoska
       adb shell am start -W -n app.avoska/.MainActivity --es scene "$scene" >/dev/null
       sleep 3
-      adb exec-out screencap -p > "$out/$scene-$theme.png"
+      "${system_ui[@]}" capture "$out/$scene-$theme.png"
       printf 'captured %s-%s\n' "$scene" "$theme"
     done
   done
@@ -52,7 +54,7 @@ if [ "${1:-}" = --capture ]; then
   exit
 fi
 
-for tool in android-broker convert; do
+for tool in android-broker convert python3; do
   command -v "$tool" >/dev/null || { printf '%s is required\n' "$tool" >&2; exit 1; }
 done
 scenes=("$@")

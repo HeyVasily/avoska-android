@@ -19,6 +19,14 @@ from dev.resilience.device import PROBE_STATE, phone_api_address, phone_api_sess
 
 PKG = "app.avoska"
 ADB_TIMEOUT = int(os.environ.get("ADB_TIMEOUT", "60"))
+WINDOWS = "dumpsys window displays && dumpsys window windows"
+WINDOW_HEADER = r"^  Window #\d+ Window\{(\S+) u\d+ ([^\n]+)\}:[ \t]*$"
+SYSTEM_DIALOG_TYPES = {"SYSTEM_DIALOG", "SYSTEM_ALERT", "SYSTEM_ERROR", "KEYGUARD_DIALOG"}
+PERMISSION_CONTROLLERS = {"com.android.permissioncontroller", "com.google.android.permissioncontroller"}
+PERMISSION_DIALOGS = {
+    "GrantPermissionsActivity", "ReviewPermissionsActivity", "PermissionRationaleActivity",
+    "PermissionDialogStreamingBlockedActivity",
+}
 
 
 class Failure(RuntimeError):
@@ -206,12 +214,63 @@ class Device:
             (self.out / Path(path).name).write_text(raw + "\n")
         return evaluate(raw, predicate)
 
+    def clear_focus(self, *, starting=False):
+        """Return the focused window when System UI is ready and the screen is clear."""
+        dump = self.dump(WINDOWS)
+        if not dump or not dump.startswith("WINDOW MANAGER DISPLAY CONTENTS"):
+            return None
+        displays, header, windows = dump.partition("\nWINDOW MANAGER WINDOWS")
+        if not header:
+            return None
+        focus = re.search(r"^[ \t]*mCurrentFocus=Window\{(\S+) u\d+ [^\n]+\}$", displays, re.MULTILINE)
+        matches = list(re.finditer(WINDOW_HEADER, windows, re.MULTILINE))
+        status_bar = focus_found = False
+        for index, window in enumerate(matches):
+            window_id, title = window.groups()
+            end = matches[index + 1].start() if index + 1 < len(matches) else len(windows)
+            details = windows[window.end():end]
+            has_surface = "mHasSurface=true" in details
+            visible = has_surface and "isReadyForDisplay()=true" in details
+            focused = focus is not None and focus[1] == window_id
+            focus_found |= focused
+            system_ui = re.search(r"\bpackage=com\.android\.systemui\b", details) or title.startswith(
+                "com.android.systemui/"
+            )
+            match = re.search(r"\bty=(\w+)", details)
+            kind = match[1] if match else ""
+            if title == "StatusBar" and kind == "STATUS_BAR":
+                status_bar = not starting or (visible and bool(re.search(r"\bmDrawState=HAS_DRAWN\b", details)))
+            if visible or focused:
+                owner, _, component = title.partition("/")
+                permission_dialog = owner in PERMISSION_CONTROLLERS and component.rsplit(".", 1)[-1] in PERMISSION_DIALOGS
+                volume_overlay = system_ui and kind == "VOLUME_OVERLAY"
+                named_dialog = re.match(r"Application (?:Not Responding|Error):", title)
+                wifi_dialog = re.search(r"(?i)wifi[^ /]*dialog|wifi\.dialog", title)
+                unexpected_system_ui = focused and system_ui and title not in {"NotificationShade", "StatusBar"}
+                if (kind in SYSTEM_DIALOG_TYPES or named_dialog or wifi_dialog
+                        or permission_dialog or volume_overlay or unexpected_system_ui):
+                    raise Failure(f"system dialog is showing: {title}")
+        return focus[0].strip() if status_bar and focus_found else None
+
+    def system_ui_ready(self):
+        boot = self.read("getprop sys.boot_completed")
+        if boot != "1":
+            return (False if boot is not None else None), "Android boot has not completed"
+        ready = self.clear_focus(starting=True) is not None
+        return ready, "waiting for the System UI status bar to draw and a window to have focus" if not ready else ""
+
+    def require_clear_screen(self):
+        if self.clear_focus() is None:
+            raise Failure("could not verify that System UI is ready and the screen is clear")
+
     def capture(self, path, *, png=True):
+        if self.clear_focus() is None:
+            return None
         args = ["exec-out", "screencap"]
         if png:
             args.append("-p")
         status, raw = self.adb(*args, binary=True, clean_stderr=True)
-        if status != 0 or not raw or (png and not complete_png(raw)):
+        if self.clear_focus() is None or status != 0 or not raw or (png and not complete_png(raw)):
             return None
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(raw)
@@ -254,3 +313,26 @@ def evaluate(raw, predicate):
         return bool(predicate(raw if isinstance(raw, dict) else json.loads(raw)))
     except (TypeError, ValueError, KeyError, AttributeError):
         return None
+
+
+def main():
+    action, destination = sys.argv[1:]
+    path = Path(destination)
+    device = Device(path if action == "wait" else path.parent)
+    try:
+        if action == "wait":
+            waits.Waits(path / "system-ui-waits.jsonl", scale=1).wait(600, "System UI ready", device.system_ui_ready)
+        elif action == "check":
+            device.require_clear_screen()
+        elif action != "capture":
+            raise Failure(f"unknown System UI action: {action}")
+        elif device.capture(path) is None:
+            raise Failure(f"could not capture {path.name} with System UI ready and the screen clear")
+    except (Failure, waits.Timeout) as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
