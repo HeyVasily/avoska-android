@@ -195,7 +195,7 @@ def playback(run, target, offsets, fail):
     sys.path.insert(0, str(ROOT))
     from dev.e2e.device import Device, Failure
     from dev.e2e.ui import UI
-    from dev.e2e.vlc import Playback
+    from dev.e2e.vlc import Playback, VLC
 
     out = Path(run.out)
     android = Device(out)
@@ -225,10 +225,28 @@ def playback(run, target, offsets, fail):
         open_video()
         run.wait(15, "VLC shows a pre-gap frame", lambda: player.frame_index() and player.frame < 2)
         initial, start = player.frame, player.frame_from
-        for _ in range(4):
-            ui.key("MEDIA_FAST_FORWARD")
-        run.wait(8, "VLC seeks to a post-gap frame faster than ordinary playback could reach it",
-                 lambda: player.seeked_past(initial, start) and player.frame >= 2)
+        timeline = {}
+
+        def find_timeline():
+            if ui.dump() is None:
+                return None
+            for node in ui.nodes:
+                if node.get("resource-id") == f"{VLC}:id/player_overlay_seekbar" and node.get("enabled") == "true":
+                    timeline["node"] = node
+                    return True
+            ui.tap_node(ui.nodes[0])
+            return False
+
+        # A series of relative skips can land just before the first cue past the gap.
+        # A single tap at the middle of the visible timeline requests a later cue directly.
+        run.wait(15, "VLC displays an enabled seek bar", find_timeline)
+        ui.tap_node(timeline["node"])
+
+        def after_seek():
+            beyond_playback = player.seeked_past(initial, start)
+            return beyond_playback and player.frame >= 2, f"frame {player.frame}, initial {initial}"
+
+        run.wait(8, "VLC seeks to a post-gap frame faster than ordinary playback could reach it", after_seek)
         if not offsets[initial] < GAP < offsets[player.frame]:
             fail("the observed frames do not straddle the 4 GiB offset", [initial, player.frame])
         run.trace(op="scale_vlc_seek", frames=[initial, player.frame],

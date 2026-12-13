@@ -51,6 +51,6 @@ The default-branch nightly reporter groups failing jobs by signature. It opens a
 Successful eight-round samples on both APIs took 16:33 to 22:54 in the emulator run step. Nightly now uses eight rounds per seed and keeps the 30-minute emulator step cap.
 
 ## Next
-Verify the large-file VLC seek in CI. The recorded trace replay and the API 37 permission recovery passed. Relay and discovery wait for the local-peers fixture from PR #109.
+Verify the large-file VLC seek in CI. Seek with the middle of VLC’s time bar so the request lands on a cue well beyond 4 GiB. Keep the pre-gap frame and wall-clock comparison. The recorded trace replay and the API 37 permission recovery passed. Relay and discovery wait for the local-peers fixture from PR #109.
 
 - Generate the large transfer on disk in bounded chunks. Interrupt after an incomplete range is durably staged. Reopen a new process and require observed reuse, less than a full file fetched after interruption, the final size and a full digest. Prove a VLC seek crosses a physical 4 GiB offset with identifiable video frames on opposite sides and a media session from the real content URI. Keep scale outside the nightly run step and measure each case's CI cost.
