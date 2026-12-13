@@ -159,6 +159,10 @@ fi
 [ -n "$HOST_IP" ] || { printf 'could not find the host address; set E2E_HOST_IP\n' >&2; exit 1; }
 BIND_IP="$HOST_IP"
 if [ "$DEVICE_TOOL" = adb ] && [ "$HOST_IP" = 10.0.2.2 ]; then BIND_IP=127.0.0.1; fi
+# 10.0.2.2, the emulator's alias for its host, is on the guest's own 10.0.2.0/24 network. Any
+# other host address is routed; the phone then lists it in Syncthing's alwaysLocalNets.
+PEER_ON_LINK=0
+if [ "$HOST_IP" = 10.0.2.2 ]; then PEER_ON_LINK=1; fi
 
 cd "$ROOT"
 ./gradlew --console=plain "${AVOSKA_GRADLE_INFO:--q}" --dependency-verification strict \
@@ -179,14 +183,17 @@ PY
 
 # The peer: the harness test binary in helper mode, i.e. stock Syncthing from the pinned module,
 # with local discovery and a private relay, and global discovery, NAT, usage and crash reporting off.
+# free_ports <count>: distinct free TCP ports, all reserved until every one is chosen.
 free_ports() {
   python3 -I -c '
-import socket
-with socket.socket() as gui, socket.socket() as bep:
-    gui.bind(("127.0.0.1", 0))
-    bep.bind(("127.0.0.1", 0))
-    print(gui.getsockname()[1], bep.getsockname()[1])
-'
+import socket, sys
+sockets = [socket.socket() for _ in range(int(sys.argv[1]))]
+for s in sockets:
+    s.bind(("127.0.0.1", 0))
+print(*(s.getsockname()[1] for s in sockets))
+for s in sockets:
+    s.close()
+' "$1"
 }
 PEER_RUN="$(mktemp -d "$OUT/peer/run.XXXXXX")"
 peer_pid=
@@ -210,14 +217,13 @@ cleanup_peer() {
 trap cleanup_peer EXIT
 PEER_HOME="$PEER_RUN/home"
 PEER_DIR="$PEER_RUN/folder"
-ports="$(free_ports)"
-read -r gui_port bep_port <<<"$ports"
+# The peer's GUI and BEP ports and the relay's listen and status ports, chosen together.
+read -r gui_port bep_port relay_listen relay_status <<<"$(free_ports 4)"
 PEER_GUI="127.0.0.1:$gui_port"
 PEER_LISTEN="127.0.0.1:$bep_port"
 PEER_KEY="$(python3 -I -c 'import secrets; print(secrets.token_hex(16))')"
 # A relay the peer joins and the phone could use: the phone must still connect directly.
 # Each side joins sessions at the address it reached the relay on.
-read -r relay_listen relay_status <<<"$(free_ports)"
 mkdir -p "$PEER_RUN/relay"
 "$OUT/strelaysrv" -listen "$BIND_IP:$relay_listen" -ext-address "0.0.0.0:$relay_listen" -keys "$PEER_RUN/relay" \
   -pools= -status-srv="127.0.0.1:$relay_status" -protocol tcp4 >"$OUT/relay.log" 2>&1 &
@@ -290,7 +296,7 @@ ENGINE_ANNOUNCE_TO="$PEER_ANNOUNCEMENT" ENGINE_ANNOUNCE="$PEER_ID $PEER_ANNOUNCE
 log "peer: device $PEER_ID, listening on tcp://$PEER_BEP, folder '$FOLDER_LABEL' with ${#PEER_FILES[@]} files"
 
 export E2E_TIMEOUT_SCALE="${E2E_TIMEOUT_SCALE:-1}"
-export APK GOJNI_RANGE GATE_PORT PEER_ID PEER_KEY PEER_GUI PEER_BEP PEER_ANNOUNCED PEER_ANNOUNCEMENT PEER_DIR OUT SCREENSHOTS PEER_FILE_COUNT
+export APK GOJNI_RANGE GATE_PORT PEER_ID PEER_KEY PEER_GUI PEER_BEP PEER_ON_LINK PEER_ANNOUNCED PEER_ANNOUNCEMENT PEER_DIR OUT SCREENSHOTS PEER_FILE_COUNT
 E2E_PEER_NAMES="$(printf '%s\n' "${PEER_FILES[@]%:*}")"
 E2E_SIZES="${SIZES[*]}"
 export E2E_PEER_NAMES E2E_SIZES

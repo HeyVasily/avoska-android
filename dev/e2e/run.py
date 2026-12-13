@@ -137,6 +137,21 @@ class Scenario:
                   "/rest/system/discovery", lambda d: d.get(self.peer_id, {}).get("addresses") == addresses)
         self.check(f"the phone's local discovery holds the peer's announcement: {', '.join(addresses)}")
 
+    def peer_address_local(self):
+        """
+        Syncthing marks a connection local when the peer's address is on a subnet of the phone.
+        The emulator's host alias 10.0.2.2 is; a routed host address (broker mode, or another
+        E2E_HOST_IP) is listed in the phone's alwaysLocalNets instead.
+        """
+        host = os.environ["PEER_BEP"].rsplit(":", 1)[0]
+        if os.environ["PEER_ON_LINK"] == "1":
+            self.check(f"the peer's address {host} is on the emulator's own network")
+            return
+        ok, _ = self.device.phone("PATCH", "/rest/config/options", {"alwaysLocalNets": [f"{host}/32"]})
+        if ok is not True:
+            raise Failure("could not list the peer's address as local")
+        self.check(f"the peer's routed address {host} is listed in the phone's alwaysLocalNets")
+
     def verify_direct_history(self):
         events = self.peer_connections()
         if events is None:
@@ -657,6 +672,7 @@ class Scenario:
         self.wait(30, "phone config has the peer with Syncthing Auto Accept off", device.phone_holds,
                   f"/rest/config/devices/{self.peer_id}", lambda d: d["autoAcceptFolders"] is False)
         self.check("peer device added through the app UI")
+        self.peer_address_local()
         self.announce_peer()
         self.wait(90, "phone connected to the peer", self.peer_connected)
         self.check("phone and peer connected")
