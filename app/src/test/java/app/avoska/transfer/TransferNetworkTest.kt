@@ -2,8 +2,11 @@ package app.avoska.transfer
 
 import app.avoska.SyncNetwork
 import app.avoska.engine.PeerLinks
+import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.SyncPolicy
+import app.avoska.engine.TransferPause
+import app.avoska.engine.TransferResult
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -134,5 +137,17 @@ class TransferNetworkTest {
         // The setting moved to any network after the refresh tried Wi-Fi: the refused restriction
         // still cancels the job, whose constraint the setting no longer matches.
         assertEquals(true, refusalCancelsSyncJob(syncJobRefusal(SyncNetwork.WIFI)))
+    }
+
+    @Test
+    fun aSyncStartAfterTheRefusalEndsWithoutARetryOrANotification() {
+        val network = TransferResult.Paused(TransferPause.NETWORK)
+        assertEquals(SyncJobEnd.REFUSED, syncJobEnd(SyncKind.SYNC, network, shown = true, refused = true))
+        assertEquals(SyncJobEnd.RETRY, syncJobEnd(SyncKind.SYNC, network, shown = true, refused = false))
+        assertEquals(SyncJobEnd.REPORT, syncJobEnd(SyncKind.SYNC, TransferResult.Finished(1), shown = true, refused = false))
+        // The refusal concerns the Sync only.
+        assertEquals(SyncJobEnd.REPORT, syncJobEnd(SyncKind.SINGLE_DOWNLOAD, TransferResult.Finished(1), shown = false, refused = true))
+        assertEquals(SyncJobEnd.QUIET, syncJobEnd(SyncKind.SINGLE_DOWNLOAD, network, shown = false, refused = true))
+        assertEquals(SyncJobEnd.REPORT, syncJobEnd(SyncKind.SINGLE_DOWNLOAD, network, shown = true, refused = false))
     }
 }
