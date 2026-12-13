@@ -30,7 +30,7 @@ import scale  # noqa: E402
 import scenario  # noqa: E402
 import waits  # noqa: E402
 from device import PKG, adb, shell  # noqa: E402
-from peer import SEND_KBPS, Peer, PeerExited  # noqa: E402
+from peer import SEND_KBPS, Peer, PeerExited, PortInUse  # noqa: E402
 
 FOLDER = scenario.FOLDER_ID
 CONVERGE_SYNCS = 8
@@ -133,10 +133,9 @@ class Run:
         return {p: {"size": e["size"], "mtime": e["mtime"]} for p, e in self.model.files.items()}
 
     def setup_peer(self, fixture=None, file_count=None):
-        self.peer.start()
         try:
-            self.wait(60, "the peer's REST API", self.peer.up, "HARNESS")
-        except PeerExited as e:
+            self.peer.start(self.wait)
+        except (PeerExited, PortInUse) as e:
             raise Failure("HARNESS", None, str(e)) from None
         self.peer.device_id = self.peer.rest("GET", "/rest/system/status")["myID"]
         self.peer.rest("PATCH", f"/rest/config/devices/{self.peer.device_id}", {"name": "Resilience computer"})
@@ -1062,7 +1061,7 @@ class Run:
         servers = self.servers = relay.Servers(self.out, self.args.host_ip, self.wait)
         servers.start_relay()
         servers.start_discovery()
-        self.peer.listen, self.peer.address, self.peer.gui = servers.host_relay, servers.phone_relay, servers.peer_gui
+        self.peer.listen, self.peer.address = servers.host_relay, servers.phone_relay
         self.setup_peer()
 
         def registered():
@@ -1124,7 +1123,7 @@ class Run:
             return status["numProxies"] > 0 and status["bytesProxied"] > 0, str(status["bytesProxied"])
         self.wait(20, "the private relay records proxied data", proxied)
 
-        servers.stop_relay()
+        servers.stop_relay(reserve=True)
         self.wait(60, "both peers lose their connection when the relay stops", lambda: self.relay_pair_state(False))
         if self.copy_sha(path):
             raise Failure("INVARIANT", "copies", "the file was published before the relay interruption was verified")

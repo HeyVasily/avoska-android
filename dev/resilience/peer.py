@@ -27,12 +27,42 @@ class PeerExited(RuntimeError):
     """The peer process ended during startup."""
 
 
+class PortInUse(RuntimeError):
+    """Another listener took a port before a service could bind it."""
+
+
 def free_ports(count):
     with ExitStack() as stack:
         sockets = [stack.enter_context(socket.socket()) for _ in range(count)]
         for listener in sockets:
             listener.bind(("127.0.0.1", 0))
         return [listener.getsockname()[1] for listener in sockets]
+
+
+def start_bound(start, ready, stop, wait, limit, label):
+    """Retry startup only when the child reported an address-in-use bind error."""
+    for attempt in range(3):
+        log = Path(start())
+
+        def check_collision():
+            if "bind: address already in use" in log.read_text(encoding="utf-8", errors="replace"):
+                raise PortInUse(f"{label}: a listener took the allocated port")
+
+        def check():
+            check_collision()
+            try:
+                answer = ready()
+            finally:
+                check_collision()
+            return answer
+
+        try:
+            return wait(limit, label, check, "HARNESS")
+        except PortInUse as e:
+            stop()
+            if attempt == 2:
+                raise
+            print(f"{e}, retrying the bind", flush=True)
 
 
 
@@ -96,10 +126,10 @@ class Peer:
         self.home = os.path.join(run_dir, "home")
         self.folder = os.path.join(run_dir, "folder")
         self.incoming = os.path.join(run_dir, "incoming")
-        gui_port, port = free_ports(2)
-        self.gui = f"127.0.0.1:{gui_port}"
-        self.listen = f"tcp://{bind_ip}:{port}"
-        self.address = f"tcp://{host_ip}:{port}"
+        self.host_ip = host_ip
+        self.gui = None
+        self.listen = f"tcp://{bind_ip}:0"
+        self.address = None
         self.key = secrets.token_hex(16)
         self.log_path = log_path
         self.send_kbps = send_kbps
@@ -107,7 +137,12 @@ class Peer:
         self.log = None
         self.device_id = None
 
-    def start(self):
+    def start(self, wait):
+        start_bound(self.launch, self.listeners_ready, self.stop, wait, 60, "the peer's listeners and REST API")
+
+    def launch(self):
+        gui_port, = free_ports(1)
+        self.gui = f"127.0.0.1:{gui_port}"
         for d in (self.home, os.path.join(self.folder, ".stfolder"), self.incoming):
             os.makedirs(d, exist_ok=True)
         with open(os.path.join(self.home, "config.xml"), "w", encoding="utf-8") as f:
@@ -134,6 +169,22 @@ class Peer:
         env = dict(os.environ, ENGINE_HELPER_HOME=self.home)
         self.log = open(self.log_path, "wb")
         self.process = waits.start([self.binary, "-test.run=^$"], self.log, env=env)
+        return self.log_path
+
+    def listeners_ready(self):
+        ready = self.up()
+        if ready is not True or self.listen.startswith("relay://"):
+            return ready
+        status = self.rest("GET", "/rest/system/status", expected=dict, starting=True)
+        if not status:
+            return None, "no peer listener status"
+        listener = status.get("connectionServiceStatus", {}).get(self.listen, {})
+        for address in listener.get("lanAddresses") or []:
+            port = urllib.parse.urlsplit(address).port
+            if port and not listener.get("error"):
+                self.address = f"tcp://{self.host_ip}:{port}"
+                return True
+        return False, str(listener)
 
     def stop(self):
         waits.stop(self.process)
