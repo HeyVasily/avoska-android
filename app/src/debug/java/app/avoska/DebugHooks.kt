@@ -2,6 +2,7 @@ package app.avoska
 
 import android.content.Context
 import android.content.Intent
+import app.avoska.engine.DataUsed
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.EngineTrace
@@ -19,6 +20,7 @@ import app.avoska.ui.files.FilesTab
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.settings.NetworkServersViewModel
 import java.io.File
+import java.time.YearMonth
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 
@@ -43,7 +45,7 @@ object DebugHooks {
     val scenes = listOf(
         "files-tap-download", "files-metered-download", "files-partly-selected",
         "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-remove", "files-offline", "files-no-player",
-        "settings", "sync-network", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
+        "settings", "sync-network", "data-used", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
         "folder-password", "folder-password-wrong",
     )
 
@@ -94,6 +96,12 @@ object DebugHooks {
             "files-no-player" -> files.also { filesAction = { it.showNoPlayer(ref("Conference talk.mp4")) } }
             "settings" -> settings
             "sync-network" -> settings + Screen.SyncNetwork
+            "data-used" -> (settings + Screen.DataUsed).also {
+                val month = YearMonth.now()
+                container.settings.addDataUsed(month, DataUsed(local = 3_400 * MB, internet = 182 * MB))
+                container.settings.addDataUsed(month.minusMonths(1), DataUsed(local = 12_800 * MB, internet = 1_250 * MB))
+                container.settings.addDataUsed(month.minusMonths(2), DataUsed(local = 0, internet = 640 * MB))
+            }
             "network-servers" -> settings + Screen.NetworkServers
             "network-servers-addresses" -> (settings + Screen.NetworkServers).also { networkAction = { it.toggleAddresses() } }
             "network-servers-custom" -> (settings + Screen.NetworkServers).also {

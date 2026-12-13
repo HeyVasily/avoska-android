@@ -6,6 +6,7 @@ import app.avoska.AppSettings
 import app.avoska.R
 import app.avoska.Preferences
 import app.avoska.SyncNetwork
+import app.avoska.engine.DataUsed
 import app.avoska.engine.Device
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.ListSource
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import java.time.YearMonth
 
 private const val STOP_TIMEOUT_MILLIS = 5_000L
 
@@ -187,6 +189,24 @@ class SyncNetworkViewModel(private val settings: AppSettings) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), settings.preferences.value.syncNetwork)
 
     fun select(network: SyncNetwork) = settings.setSyncNetwork(network)
+}
+
+/** One month of data used, newest first on the Data used screen. */
+data class MonthDataUsed(val month: YearMonth, val used: DataUsed)
+
+/** The current month, even before anything was counted, and every earlier month with data. */
+fun dataUsedMonths(dataUsed: Map<YearMonth, DataUsed>, current: YearMonth): List<MonthDataUsed> =
+    (dataUsed + (current to (dataUsed[current] ?: DataUsed()))).entries
+        .sortedByDescending { it.key }
+        .map { (month, used) -> MonthDataUsed(month, used) }
+
+class DataUsedViewModel(settings: AppSettings, currentMonth: () -> YearMonth = YearMonth::now) : ViewModel() {
+    val months: StateFlow<List<MonthDataUsed>> = settings.preferences.map { dataUsedMonths(it.dataUsed, currentMonth()) }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            dataUsedMonths(settings.preferences.value.dataUsed, currentMonth()),
+        )
 }
 
 class DeviceIdViewModel(engine: SyncEngine) : ViewModel() {

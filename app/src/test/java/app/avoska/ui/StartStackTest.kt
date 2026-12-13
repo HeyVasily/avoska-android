@@ -36,7 +36,7 @@ class StartStackTest {
         assertEquals(onDevice, storageScreen(single))
         assertEquals(Screen.StorageFolders, storageScreen(several))
         assertEquals(stack, reconcileStack(stack, single))
-        for (screen in listOf(onDevice.copy(dir = "a\nb"), Screen.StorageFolders)) {
+        for (screen in listOf(onDevice.copy(dir = "a\nb"), Screen.StorageFolders, Screen.DataUsed)) {
             assertEquals(screen, Screen.fromRoute(screen.route))
         }
     }

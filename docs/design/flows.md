@@ -178,6 +178,7 @@ If every device stays disconnected for five minutes, the transfer stops and the 
 - Untrusted devices: the row says Untrusted device. Its sheet provides Folder password when a shared folder uses or needs it. A password problem shows in the row and as a banner on Files: Wrong folder password, Folder password needed, or Holds no encrypted data. Folder password never shows the stored password; typing replaces it, and a Show button reveals what is typed. After Save, the form shows Saved when Syncthing saves the password. A later password problem appears in the device row and on Files.
 - Offline mode: a toggle. When on, the app uses no network.
 - Storage: space used by downloaded files, free space.
+- Data used: approximate data received and sent while syncing, for this month and earlier months, over the local network and over the internet. Every 10 minutes during a transfer and when it ends, the app adds the growth of Syncthing's per-connection byte counters; relayed connections count as internet, connections Syncthing marks as LAN as local network.
 - About: version, open-source licences.
 
 Permissions are requested at the moment they are needed, following Android guidance: camera on Scan, notifications on the first Sync.

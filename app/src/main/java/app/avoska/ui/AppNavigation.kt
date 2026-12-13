@@ -52,6 +52,8 @@ import app.avoska.ui.settings.NetworkServersScreen
 import app.avoska.ui.settings.NetworkServersViewModel
 import app.avoska.ui.settings.SettingsScreen
 import app.avoska.ui.settings.SettingsViewModel
+import app.avoska.ui.settings.DataUsedScreen
+import app.avoska.ui.settings.DataUsedViewModel
 import app.avoska.ui.settings.SyncNetworkScreen
 import app.avoska.ui.settings.SyncNetworkViewModel
 
@@ -76,6 +78,7 @@ sealed interface Screen {
     data object SyncNetwork : Screen { override val route = "sync-network" }
     data object NetworkServers : Screen { override val route = "network-servers" }
     data object DeviceId : Screen { override val route = "device-id" }
+    data object DataUsed : Screen { override val route = "data-used" }
 
     /**
      * The folder password for [deviceId]: of [folderId], or of a folder the user picks when it is
@@ -113,6 +116,7 @@ sealed interface Screen {
                 SyncNetwork.route -> SyncNetwork
                 NetworkServers.route -> NetworkServers
                 DeviceId.route -> DeviceId
+                DataUsed.route -> DataUsed
                 else -> error("Unknown route $route")
             }
         }
@@ -314,6 +318,7 @@ internal fun AppNavigation(
                         deviceRequests = deviceRequests,
                         onSyncNetwork = { push(Screen.SyncNetwork) },
                         onStorage = { storageScreen(engine.status.value)?.let(::push) },
+                        onDataUsed = { push(Screen.DataUsed) },
                         onNetworkServers = { push(Screen.NetworkServers) },
                         onShowDeviceId = { push(Screen.DeviceId) },
                         onOpenSourceLicenses = { push(Screen.OpenSourceLicenses) },
@@ -337,6 +342,7 @@ internal fun AppNavigation(
                         onFolderSelected = { id -> passwordSelection = listOf(key.route, id) },
                     )
                     Screen.SyncNetwork -> SyncNetworkScreen(viewModel { SyncNetworkViewModel(settings) }, onBack = { pop() })
+                    Screen.DataUsed -> DataUsedScreen(viewModel { DataUsedViewModel(settings) }, onBack = { pop() })
                     Screen.NetworkServers -> NetworkServersScreen(
                         viewModel {
                             NetworkServersViewModel(settings, engine::validateNetwork, engine.status.map { it.networkPending })
