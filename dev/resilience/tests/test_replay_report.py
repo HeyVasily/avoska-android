@@ -68,6 +68,21 @@ class ReplayTest(unittest.TestCase):
         replay.minimize(trace, lambda _: None, saved)
         saved.assert_called_once_with(trace, False)
 
+    def test_a_later_reduction_does_not_repeat_completed_trials_at_the_same_commit(self):
+        trace = full_trace(7)
+        saved = Mock()
+        rejected = set()
+        evaluate = Mock(side_effect=[False, None])
+        replay.minimize(trace, evaluate, saved, rejected)
+        first = evaluate.call_args_list[0].args[0]
+        self.assertEqual(len(rejected), 1)
+        evaluate.reset_mock(side_effect=True)
+        evaluate.side_effect = lambda candidate: self.assertNotEqual(candidate, first)
+        replay.minimize(trace, evaluate, saved, rejected)
+        prior = dict(trace=trace, signature="a", revision="one", rejected=sorted(rejected), minimal=False)
+        self.assertEqual(replay.carry_evidence(36, "a", trace, prior, "one")["rejected"], sorted(rejected))
+        self.assertEqual(replay.carry_evidence(36, "a", trace, prior, "two")["rejected"], [])
+
     def test_sparse_clip_offsets_point_to_physical_clusters(self):
         with tempfile.TemporaryDirectory() as tmp:
             clip = Path(tmp) / "clip.mkv"

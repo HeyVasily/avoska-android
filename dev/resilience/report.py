@@ -24,14 +24,19 @@ def merge_corpus(paths):
         data = json.loads(path.read_text(encoding="utf-8"))
         for entry in data if isinstance(data, list) else [data]:
             api, key, trace = (entry[k] for k in ("api", "signature", "trace"))
+            rejected = entry.get("rejected", [])
             if (api not in (34, 36, 37) or not re.fullmatch(r"[0-9a-f]{24}", key)
-                    or type(entry["minimal"]) is not bool):
+                    or type(entry["minimal"]) is not bool or not isinstance(rejected, list)
+                    or any(not re.fullmatch(r"[0-9a-f]{24}", item) for item in rejected)):
                 raise ValueError("invalid corpus key")
             replay.plan_for(trace)
             prior = by_key.get((api, key))
             if prior is not None:
-                old = (prior["trace"]["until"], sum(map(len, prior["trace"]["keep"])), not prior["minimal"])
-                new = (trace["until"], sum(map(len, trace["keep"])), not entry["minimal"])
+                old = (prior["trace"]["until"], sum(map(len, prior["trace"]["keep"])))
+                new = (trace["until"], sum(map(len, trace["keep"])))
+                if prior.get("revision") == entry.get("revision"):
+                    old += (not prior["minimal"], -len(prior.get("rejected", [])))
+                    new += (not entry["minimal"], -len(rejected))
                 if old < new:
                     continue
                 del by_key[(api, key)]

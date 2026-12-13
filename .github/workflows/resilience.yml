@@ -156,7 +156,7 @@ jobs:
               if corpus.is_file():
                   for n, entry in enumerate(json.loads(corpus.read_text(encoding="utf-8")), 1):
                       trace = entry["trace"]
-                      add(str(entry["api"]), trace["seed"], f"replay {n}", "rounds", trace)
+                      add(str(entry["api"]), trace["seed"], f"replay {n}", "rounds", dict(trace, reduction=entry))
           print(json.dumps(runs))
           PY
           )"
@@ -303,7 +303,8 @@ jobs:
         id: reducible
         if: github.event_name == 'schedule' && (steps.first.outcome == 'failure' || steps.second.outcome == 'failure')
         run: |
-          if [ -f .build/resilience/corpus-candidate.json ]; then
+          if [ -f .build/resilience/corpus-candidate.json ] &&
+             jq -e '.minimal == false' .build/resilience/corpus-candidate.json >/dev/null; then
             echo "ready=true" >>"$GITHUB_OUTPUT"
           fi
       - name: Reduce the failed trace on a fresh emulator

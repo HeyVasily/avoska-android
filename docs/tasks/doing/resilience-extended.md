@@ -5,6 +5,8 @@ assignee: agent
 depends_on: []
 touches:
   - dev/resilience/
+  - dev/e2e/vlc.py
+  - .gitleaksignore
   - dev/resilience.sh
   - dev/resilience-standby.sh
   - dev/emulator-memory.py
@@ -40,7 +42,7 @@ With Sync network Off, the real row menu's Download now must be enabled before t
 
 The `index` and `large` CI profiles isolate the scale workloads. The index case requires both peer and phone to report 100,000 files and downloads the final root file by name. CI verified that case in 9 minutes 23 seconds of runner time. The large case records fsynced staging bitmap bits, kills the owning process, requires the replacement process to resume the existing Sync and checks reuse and new fetches, and verifies one published file by length and full SHA-256. VLC must open that file's Avoska URI and seek across the 4 GiB Matroska gap faster than normal playback. The `api37` dispatch profile targets Google's stable `system-images;android-37.0;default;x86_64` image. The yard SDK lacks the installed image, and GitHub CI installed and booted it. The lane runs on changed default-branch commits and on dispatch. CI changes and reads Android's local network AppOp, requires a fresh direct dial to fail while access is denied, then restores access, reconnects and verifies a 48 MiB sync under the existing target SDK.
 
-Failed rounds now record the attempted prefix with generated operation IDs and a normalized failure signature. The bounded reducer runs on a separate guest and replaces a candidate only after observing that signature. Nightly planning includes the replay corpus even for an unchanged commit. The scheduled reporter persists the newest twelve API/signature combinations across runs and prefers shorter confirmed traces.
+Failed rounds now record the attempted prefix with generated operation IDs and a normalized failure signature. The bounded reducer runs on a separate guest and replaces a candidate only after observing that signature. Nightly planning includes the replay corpus even for an unchanged commit. Preserve completed deletion trials for the same signature, plan and commit so another night can continue a search interrupted by its deadline. The scheduled reporter persists the newest twelve API/signature combinations across runs and prefers shorter confirmed traces.
 
 The API 34 timing sample exposed a harness failure in the pending-open case. The peer invitation banner covered the file label on the 320 × 640 guest during Sync. The harness dismisses the banner on the actual screen and verifies dismissal before opening the test files.
 

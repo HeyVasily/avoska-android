@@ -1152,8 +1152,10 @@ def main():
         verdict["replay"] = run.replay()  # with the API the run observed
         verdict["api"] = int(run.api) if run.api and run.api.isdecimal() else None
         if verdict.get("trace") and verdict["api"] in (34, 36, 37):
-            replay.atomic_json(Path(args.out) / "corpus-candidate.json",
-                               dict(api=verdict["api"], signature=verdict["signature"], trace=verdict["trace"], minimal=False))
+            prior = args.trace.get("reduction") if args.trace else None
+            evidence = replay.carry_evidence(verdict["api"], verdict["signature"], verdict["trace"],
+                                             prior, os.environ.get("GITHUB_SHA"))
+            replay.atomic_json(Path(args.out) / "corpus-candidate.json", evidence)
         with open(os.path.join(args.out, "verdict.json"), "w", encoding="utf-8") as f:
             json.dump(verdict, f, indent=1)
         with open(os.path.join(args.out, "waits-summary.txt"), "w", encoding="utf-8") as f:

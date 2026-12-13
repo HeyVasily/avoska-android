@@ -35,10 +35,11 @@ def plan_for(trace):
             raise ValueError("replay operation indices must be unique, sorted and in range")
         active = False
         for i in indices:
-            if burst[i]["op"] == "wifi_on" and not active:
-                raise ValueError("Wi-Fi restoration has no corresponding fault")
-            if burst[i]["op"] in ("wifi_off", "wifi_on"):
-                active = burst[i]["op"] == "wifi_off"
+            op = burst[i]["op"]
+            if op in ("wifi_off", "wifi_on"):
+                if active == (op == "wifi_off"):
+                    raise ValueError("Wi-Fi faults and restorations must alternate")
+                active = op == "wifi_off"
         row["burst"] = [dict(burst[i], replay_index=i) for i in indices]
     plan["plan"] = plan["plan"][:until]
     return plan
@@ -51,14 +52,15 @@ def initial_trace(seed, rounds, until, attempted):
     return dict(seed=seed, rounds=rounds, until=until, version=scenario.VERSION, keep=keep)
 
 
-def minimize(trace, evaluate, saved):
+def minimize(trace, evaluate, saved, rejected=None):
     """Chunk deletions followed by single deletions, with observed same-signature trials only.
 
     evaluate returns True for the original failure, False for a completed different result, or
     None for an incomplete trial. A budget exit leaves the last confirmed trace on disk.
     """
     granularity = 2
-    tried = set()
+    if rejected is None:
+        rejected = set()
     saved(trace, False)
     while True:
         operations = [(r, i) for r, group in enumerate(trace["keep"]) for i in group]
@@ -69,10 +71,9 @@ def minimize(trace, evaluate, saved):
             removed = set(operations[start:start + chunk])
             candidate = dict(trace, keep=[[i for i in group if (r, i) not in removed]
                                           for r, group in enumerate(trace["keep"])])
-            key = tuple(map(tuple, candidate["keep"]))
-            if key in tried:
+            key = hashlib.sha256(json.dumps(candidate["keep"]).encode()).hexdigest()[:24]
+            if key in rejected:
                 continue
-            tried.add(key)
             try:
                 plan_for(candidate)
             except ValueError:
@@ -82,9 +83,12 @@ def minimize(trace, evaluate, saved):
                 return
             if result:
                 trace = candidate
+                rejected.clear()
                 saved(trace, False)
                 granularity = max(2, granularity - 1)
                 break
+            rejected.add(key)
+            saved(trace, False)
         else:
             if chunk == 1:
                 break
@@ -99,13 +103,19 @@ def atomic_json(path, data):
     temporary.replace(path)
 
 
-def shrink(verdict, source, output, command, deadline):
+def carry_evidence(api, signature, trace, prior, revision):
+    """Reuse reduction evidence only at the same commit, signature and trace."""
+    entry = dict(api=api, signature=signature, trace=trace, revision=revision, rejected=[], minimal=False)
+    if isinstance(prior, dict) and revision and prior.get("revision") == revision and prior.get("signature") == signature:
+        if prior.get("trace") == trace:
+            entry.update(rejected=prior["rejected"], minimal=prior["minimal"])
+    return entry
+
+
+def shrink(entry, source, output, command, deadline):
     """Run each candidate on the clean-app entry point of an already booted CI emulator."""
-    signature = verdict["signature"]
-    entry = dict(api=verdict["api"], signature=signature)
-    trace = verdict.get("trace")
-    if not trace:
-        return
+    signature, trace = entry["signature"], entry["trace"]
+    rejected = set(entry["rejected"])
     plan_for(trace)
     output.mkdir(parents=True, exist_ok=True)
     number = 0
@@ -128,9 +138,10 @@ def shrink(verdict, source, output, command, deadline):
         return json.loads(result.read_text(encoding="utf-8")).get("signature") == signature
 
     def saved(candidate, minimal):
-        atomic_json(source / "corpus-candidate.json", dict(entry, trace=candidate, minimal=minimal))
+        atomic_json(source / "corpus-candidate.json", dict(entry, trace=candidate, minimal=minimal,
+                                                           rejected=sorted(rejected)))
 
-    minimize(trace, evaluate, saved)
+    minimize(trace, evaluate, saved, rejected)
 
 
 if __name__ == "__main__":
@@ -140,8 +151,8 @@ if __name__ == "__main__":
     parser.add_argument("--seconds", type=int, default=1260)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    verdict_path = args.source / "verdict.json"
-    if verdict_path.is_file():
-        value = json.loads(verdict_path.read_text(encoding="utf-8"))
-        if value.get("result") == "fail" and value.get("signature"):
-            shrink(value, args.source, args.output, args.command[1:], time.monotonic() + args.seconds)
+    candidate = args.source / "corpus-candidate.json"
+    if candidate.is_file():
+        entry = json.loads(candidate.read_text(encoding="utf-8"))
+        if not entry["minimal"]:
+            shrink(entry, args.source, args.output, args.command[1:], time.monotonic() + args.seconds)
