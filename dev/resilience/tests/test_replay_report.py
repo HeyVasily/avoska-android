@@ -124,10 +124,9 @@ class ReportTest(unittest.TestCase):
         self.assertIn(self.marker, preview[0]["body"])
 
     def test_structured_evidence_overrides_workflow_category(self):
-        artifact = self.root / "resilience-candidate-34-71-rounds-2"
-        artifact.mkdir()
+        artifact = self.root / "34-71-rounds.verdict.json"
         signature = "2" * 24
-        replay.atomic_json(artifact / "verdict.json", {"signature": signature, "kind": "INVARIANT", "invariant": "copies"})
+        replay.atomic_json(artifact, {"signature": signature, "kind": "INVARIANT", "invariant": "copies"})
         groups = report.collect_failures(self.root, self.jobs)
         self.assertEqual(groups[signature][0][1:], ("INVARIANT", "copies"))
         self.assertEqual(len(groups[self.signature]), 1)

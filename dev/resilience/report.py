@@ -58,12 +58,12 @@ def gh(method, path, body=None, *, pages=False):
 
 
 def collect_failures(root, jobs):
-    # Each artifact directory ends in its matrix run identity, retained across boot attempts.
-    verdicts = {}
-    for path in root.glob("resilience-candidate-*/verdict.json"):
-        verdict = json.loads(path.read_text(encoding="utf-8"))
-        key = path.parent.name.removeprefix("resilience-candidate-").rsplit("-", 1)[0]
-        verdicts[key] = verdict
+    # Jobs put their matrix identity in the filename so a single downloaded artifact
+    # and a merged set of artifacts have the same layout.
+    verdicts = {
+        path.name.removesuffix(".verdict.json"): json.loads(path.read_text(encoding="utf-8"))
+        for path in root.glob("*.verdict.json")
+    }
     groups = {}
     for job in jobs:
         match = TITLE.fullmatch(job["name"])
@@ -137,7 +137,7 @@ def main():
             [job for page in gh("GET", f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100", pages=True)
              for job in page["jobs"]])
     if not args.dry_run:
-        paths = sorted(args.artifacts.glob("resilience-candidate-*/corpus-candidate.json"))
+        paths = sorted(args.artifacts.glob("*.corpus.json"))
         args.corpus.parent.mkdir(parents=True, exist_ok=True)
         replay.atomic_json(args.corpus, merge_corpus([args.corpus, *paths]))
     changes = publish(repo, run_id, collect_failures(args.artifacts, jobs), dry_run=args.dry_run)

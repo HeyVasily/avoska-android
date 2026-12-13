@@ -44,7 +44,7 @@ The `index` and `large` CI profiles isolate the scale workloads. The index case 
 
 Failed rounds now record the attempted prefix with generated operation IDs and a normalized failure signature. The bounded reducer runs on a separate guest and replaces a candidate only after observing that signature. Nightly planning includes the replay corpus even for an unchanged commit. Preserve completed deletion trials for the same signature, plan and commit so another night can continue a search interrupted by its deadline. The scheduled reporter persists the newest twelve API/signature combinations across runs and prefers shorter confirmed traces.
 
-The API 34 timing sample exposed a harness failure in the pending-open case. The peer invitation banner covered the file label on the 320 × 640 guest during Sync. The harness dismisses the banner on the actual screen and verifies dismissal before opening the test files.
+On the 320 × 640 API 34 guest, the peer invitation can cover the file label during Sync. The pending-open test dismisses the invitation on the actual screen and verifies its absence before opening the test files.
 
 The default-branch nightly reporter groups failing jobs by signature. It opens an issue once for each signature and leaves one comment for later workflow runs, including against a closed issue. Workflow reruns share a run marker. Dispatching `profile=report-dry-run` exercises the grouping path with fixture evidence and read-only job permissions.
 

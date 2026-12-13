@@ -1119,7 +1119,7 @@ def main():
     if args.trace:
         replay.atomic_json(Path(args.out) / "replay-plan.json", args.trace)
     run = Run(args)
-    verdict = {"seed": args.seed, "rounds": args.rounds, "replay": run.replay()}
+    verdict = {"seed": args.seed, "rounds": args.rounds, "profile": args.profile, "replay": run.replay()}
     code = 0
     try:
         verdict["round_seconds"] = run.play()
@@ -1129,7 +1129,8 @@ def main():
         if crashes:
             raise Failure("INVARIANT", "crash", "\n".join(crashes))
         verdict["result"] = "pass"
-        run.log(f"RESILIENCE PASSED: seed {args.seed}, {args.rounds} rounds")
+        workload = f"{args.rounds} rounds" if args.profile == "rounds" else args.profile
+        run.log(f"RESILIENCE PASSED: seed {args.seed}, {workload}")
     except Exception as e:  # noqa: BLE001 - every error is a red run with the seed and replay
         site = traceback.extract_tb(e.__traceback__)[-1].name
         problem = str(e)
