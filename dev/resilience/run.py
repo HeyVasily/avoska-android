@@ -61,6 +61,7 @@ class Run:
         self.wifi_off = False
         self.api = None
         self.request_history_id = None
+        self.standby_setup_failure = None
 
     # ------------------------------------------------------------------ output
     def log(self, text):
@@ -129,7 +130,6 @@ class Run:
             out = shell("getprop sys.boot_completed")
             return self.equals(None if out is None else out.strip(), "1")
         self.wait(600, "the emulator has booted", booted, "HARNESS")
-        self.configure_app_standby()
         for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
             self.setting("global", key, "0")
         self.setting("global", "stay_on_while_plugged_in", "7")
@@ -416,7 +416,7 @@ class Run:
 
     def configure_app_standby(self):
         # AOSP emulator images can compile out App Standby by disabling this framework resource.
-        # The guest reboot reloads the enabled runtime overlay in system_server.
+        # A shell-fabricated overlay can disappear at reboot, so install it on the boot under test.
         resource = "android:bool/config_enableAutoPowerModes"
         lookup = f"cmd overlay lookup --user 0 android {resource}"
         initial = device.field(lookup, r"^(true|false)$")
@@ -427,9 +427,14 @@ class Run:
             self.device_command("su 0 cmd overlay enable --user 0 com.android.shell:AvoskaResiliencePower")
             self.wait(15, "the emulator's App Standby overlay resolves to true",
                       lambda: self.equals(device.field(lookup, r"^(true|false)$"), "true"), "HARNESS")
-        self.setting("global", "app_standby_enabled", "1")
+        # Changing the runtime switch makes UsageStats re-read the overlaid framework resource.
+        self.setting("global", "app_standby_enabled", "0")
         self.setting("global", "adaptive_battery_management_enabled", "1")
+        self.setting("global", "app_standby_enabled", "1")
         self.trace(op="standby_configuration", power_modes_before=initial, power_modes_after="true")
+        self.wait(15, "Android's App Standby service is enabled on the new boot",
+                  lambda: self.equals(device.field("dumpsys usagestats is-app-standby-enabled", r"^(true|false)$"),
+                                      "true"), "HARNESS")
 
     def reboot(self):
         """Check storage before any app component can replay journals or repair it."""
@@ -539,9 +544,13 @@ class Run:
                              device.jobs_idle, "true", "false")
             self.power_state("Battery Saver", "cmd power set-mode 1", "cmd power set-mode 0",
                              lambda: device.field("settings get global low_power", r"^([01])$"), "1", "0")
-            self.wait(15, "Android's App Standby service is enabled on the new boot",
-                      lambda: self.equals(device.field("dumpsys usagestats is-app-standby-enabled", r"^(true|false)$"),
-                                          "true"), "HARNESS")
+            try:
+                self.configure_app_standby()
+            except Failure as e:
+                # The bucket was never changed. Collect the independent cases, then fail the run.
+                self.standby_setup_failure = e
+                self.trace(op="standby_configuration_failed", failure=str(e))
+                return
             self.device_command("input keyevent KEYCODE_HOME")
             self.wait(15, "Avoska is in the background for restricted standby", device.app_left)
             self.power_state("restricted standby bucket", f"am set-standby-bucket {PKG} restricted",
@@ -962,6 +971,8 @@ class Run:
                      f"fixed storage and app cases {t_cases - t_check:.0f} s, "
                      f"session end, checkpoint and reopen {done - t_cases:.0f} s); "
                      f"{len(self.model.files)} files, {len(self.model.selected_paths())} selected")
+        if self.standby_setup_failure is not None:
+            raise self.standby_setup_failure
         return timings
 
 

@@ -427,26 +427,37 @@ class WaitsTest(unittest.TestCase):
         runner.probe = device.Probe()
         runner.logcat = mock.Mock(spec=["start"])
         runner.open_app, runner.setting, runner.log = mock.Mock(), mock.Mock(), mock.Mock()
-        runner.trace = mock.Mock()
         runner.command = mock.Mock(return_value=(True, ""))
         stopped = {"boot": "first", "seq": 0, "engine": {"running": False, "starts": 0}}
         started = {"boot": "first", "seq": 1, "engine": {"running": True, "starts": 1},
                    "downloads": {"history": {"id": "journal", "names": []}}}
-        with (mock.patch.object(run, "shell", return_value="1") as shell,
-              mock.patch.object(device, "field", side_effect=["false", "true"]),
+        with (mock.patch.object(run, "shell", return_value="1"),
               mock.patch.object(run, "adb", return_value=(0, "")) as adb,
               mock.patch.object(device, "crash_log_cursor", return_value=(13, 0)),
               mock.patch.object(device, "probe_snapshot", side_effect=[stopped, started]) as probe,
               mock.patch.object(device, "phone_json", return_value=({"myID": "ABCD-EFGH"}, "")) as rest,
               mock.patch.object(waits.time, "sleep")):
             runner.setup_device()
-        shell.assert_any_call("su 0 cmd overlay enable --user 0 com.android.shell:AvoskaResiliencePower", timeout=60)
         runner.logcat.start.assert_called_once_with()
         adb.assert_any_call("logcat", "-b", "crash", "-G", "1M")
         rest.assert_called_once_with("/rest/system/status")
         self.assertEqual("ABCD-EFGH", runner.phone_id)
         self.assertEqual(2, probe.call_count)
         self.assertIn("/await?", probe.call_args.args[0])
+
+    def test_standby_setup_overlays_the_resource_and_refreshes_the_runtime_switch(self):
+        runner = run.Run.__new__(run.Run)
+        runner.w = self.w
+        runner.setting, runner.trace = mock.Mock(), mock.Mock()
+        with (mock.patch.object(run, "shell", return_value="") as shell,
+              mock.patch.object(device, "field", side_effect=["false", "true", "true"])):
+            runner.configure_app_standby()
+        shell.assert_any_call("su 0 cmd overlay enable --user 0 com.android.shell:AvoskaResiliencePower", timeout=60)
+        self.assertEqual(runner.setting.call_args_list, [
+            mock.call("global", "app_standby_enabled", "0"),
+            mock.call("global", "adaptive_battery_management_enabled", "1"),
+            mock.call("global", "app_standby_enabled", "1"),
+        ])
 
     def kill_with_probe(self, state, shell):
         runner = run.Run.__new__(run.Run)
