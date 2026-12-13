@@ -185,7 +185,9 @@ def resume(run, folder_id, target, fail):
     if run.probe.last["boot"] == boot:
         fail("the large transfer did not restart in a fresh process", killed)
     run.trace(op="scale_kill", committed=bits, old_boot=boot, new_boot=run.probe.last["boot"], **killed)
-    run.sync_accepted()
+    run.wait(90, "the replacement process resumes the interrupted Sync",
+             run.probe.holds(lambda d: d["downloads"]["published"] > 0 or
+                             (d["transfer"]["kind"], d["transfer"]["phase"]) == ("SYNC", "RUNNING")))
     return bits
 
 
