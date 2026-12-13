@@ -78,6 +78,9 @@ type downloadSession struct {
 	ctx   context.Context
 	reads sync.WaitGroup
 	peers map[protocol.DeviceID]*peerWindow
+	// devices, when set, are the only providers: those configured when a
+	// local-only session started.
+	devices map[protocol.DeviceID]bool
 }
 
 func (s *downloadSession) peer(id protocol.DeviceID) *peerWindow {
@@ -315,6 +318,9 @@ func (s *downloadScheduler) probe(f *scheduledFile, now time.Time, interval time
 	}
 	f.providers = f.providers[:0]
 	for _, a := range available {
+		if s.job.session.devices != nil && !s.job.session.devices[a.ID] {
+			continue
+		}
 		if !a.FromTemporary && !slices.Contains(f.providers, a.ID) {
 			f.providers = append(f.providers, a.ID)
 			if s.peers[a.ID] == nil {

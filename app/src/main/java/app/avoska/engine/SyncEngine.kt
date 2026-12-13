@@ -222,6 +222,17 @@ sealed interface Connection {
 enum class SyncKind { SYNC, SINGLE_DOWNLOAD, UPDATE }
 enum class SyncNetworkBlock { OFF, WIFI_ONLY, ROAMING, NO_NETWORK }
 
+/** How Syncthing reaches the devices it is connected to, by its own `isLocal` classification. */
+enum class PeerLinks {
+    /** Syncthing is not running. */
+    UNKNOWN,
+    NONE,
+    /** Some connected device has a local link. */
+    LOCAL,
+    /** Every connected device is reached over the internet or a relay. */
+    INTERNET,
+}
+
 data class SyncStatus(
     val kind: SyncKind,
     val doneBytes: Long,

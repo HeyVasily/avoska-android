@@ -19,6 +19,9 @@ cd "$ROOT/engine"
 go vet -tags noassets ./...
 go test -c -tags noassets -o "$OUT/engine.test" .
 go test -c -tags noassets -o "$OUT/bridge.test" ./bridge
+# The relay server from the pinned module, for the local peer tests.
+go build -o "$OUT/strelaysrv" github.com/syncthing/syncthing/cmd/strelaysrv
+export ENGINE_RELAY_BIN="$OUT/strelaysrv"
 
 wrap=()
 # The namespace needs unshare (unprivileged user namespaces) and ip (to bring

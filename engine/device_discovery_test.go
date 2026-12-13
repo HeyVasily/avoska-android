@@ -3,26 +3,19 @@
 package engine
 
 import (
-	"encoding/binary"
 	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
-
-	"github.com/syncthing/syncthing/lib/discover"
-	"google.golang.org/protobuf/encoding/protowire"
 )
 
 func TestLocalAnnouncementAppearsInDiscoveryCache(t *testing.T) {
 	phone := newNode(t, "phone")
 	computer := newNode(t, "computer")
 	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
-	socket, err := net.ListenUDP("udp4", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := socket.LocalAddr().(*net.UDPAddr).Port
-	if err := socket.Close(); err != nil {
-		t.Fatal(err)
-	}
+	port := freeUDPPort(t)
 
 	cfg := phone.baseConfig()
 	cfg.Options.LocalAnnEnabled = true
@@ -30,10 +23,16 @@ func TestLocalAnnouncementAppearsInDiscoveryCache(t *testing.T) {
 	phone.writeConfig(cfg)
 	phone.startInProcess()
 
-	packet := binary.BigEndian.AppendUint32(nil, discover.Magic)
-	packet = protowire.AppendBytes(protowire.AppendTag(packet, 1, protowire.BytesType), computer.id[:])
-	address := "tcp://" + computer.bepAddr
-	packet = protowire.AppendString(protowire.AppendTag(packet, 2, protowire.BytesType), address)
+	// The packet the e2e harness sends: the test binary in announcement mode writes it.
+	addresses := []string{"tcp://" + computer.bepAddr, "relay://127.0.0.1:22067/?id=" + phone.id.String()}
+	file := filepath.Join(t.TempDir(), "announcement.bin")
+	if rc := writeAnnouncement(file, computer.id.String()+" "+strings.Join(addresses, " ")); rc != 0 {
+		t.Fatalf("announcement mode exited %d", rc)
+	}
+	packet, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
 	sender, err := net.ListenUDP("udp4", addr)
 	if err != nil {
 		t.Fatal(err)
@@ -45,8 +44,7 @@ func TestLocalAnnouncementAppearsInDiscoveryCache(t *testing.T) {
 		}
 		var cache map[string]struct{ Addresses []string }
 		phone.get("/rest/system/discovery", &cache)
-		addresses := cache[computer.id.String()].Addresses
-		return len(addresses) == 1 && addresses[0] == address
+		return slices.Equal(cache[computer.id.String()].Addresses, addresses)
 	})
 	waitFor(t, waitTimeout, "local discovery event", func() bool {
 		for _, event := range phone.events(0, 0) {

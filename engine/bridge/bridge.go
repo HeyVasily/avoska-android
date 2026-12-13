@@ -236,6 +236,13 @@ func start(home string, network networkOptions, deviceName string) (*running, er
 		r.shutdown()
 		return nil, fmt.Errorf("config: %w", err)
 	}
+	if network.LocalOnly {
+		// Devices paired later in this session serve no blocks.
+		r.downloads.devices = make(map[protocol.DeviceID]bool)
+		for id := range cfg.Devices() {
+			r.downloads.devices[id] = true
+		}
+	}
 	sdb, err := syncthing.OpenDatabase(locations.Get(locations.Database), deleteRetention)
 	if err != nil {
 		r.shutdown()
@@ -264,6 +271,10 @@ func force(cfg config.Wrapper, apiKey string, network networkOptions, myID proto
 	if gui := cfg.GUI(); gui.User != guiUser || gui.Password == "" || gui.AuthMode != config.AuthModeStatic {
 		password = randomKey() + randomKey()
 	}
+	allowed, err := allowedNetworks(network, cfg.Options())
+	if err != nil {
+		return err
+	}
 	var hashErr error
 	hostname, _ := os.Hostname()
 	w, err := cfg.Modify(func(c *config.Configuration) {
@@ -287,6 +298,7 @@ func force(cfg config.Wrapper, apiKey string, network networkOptions, myID proto
 		o.AutoUpgradeIntervalH = 0
 		o.StartBrowser = false
 		network.apply(o)
+		restrictDevices(c, myID, allowed)
 	})
 	if err != nil {
 		return err

@@ -10,15 +10,21 @@ import app.avoska.engine.BridgeProcess
 import app.avoska.engine.Catalogue
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.GoCrashLog
+import app.avoska.engine.PeerLinks
 import app.avoska.engine.RestSyncEngine
 import app.avoska.engine.SelectionStore
 import app.avoska.engine.StatusCache
 import app.avoska.engine.SyncEngine
 import app.avoska.engine.SyncNetworkBlock
+import app.avoska.engine.SyncPolicy
 import app.avoska.transfer.AndroidTransferHost
+import app.avoska.transfer.SyncJobRefresh
 import app.avoska.transfer.TransferNetwork
 import app.avoska.transfer.TransferNotifications
 import app.avoska.transfer.block
+import app.avoska.transfer.refusalCancelsSyncJob
+import app.avoska.transfer.syncConstraint
+import app.avoska.transfer.syncPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -53,11 +59,24 @@ class AppContainer(context: Context, demo: Boolean) {
     private val transferNetwork = if (demo) null else TransferNetwork(context)
     internal fun isNetworkMetered(): Boolean? = if (transferNetwork == null) false else transferNetwork.currentState()?.metered
     private val network = transferNetwork?.state
+    /** How the running Syncthing reaches its connected devices; the engine publishes it. */
+    private val peerLinks = MutableStateFlow(PeerLinks.UNKNOWN)
     internal val networkBlock: StateFlow<SyncNetworkBlock?> = if (network == null) MutableStateFlow(null) else {
-        combine(network, settings.preferences) { state, prefs -> state.block(prefs.syncNetwork) }
+        combine(network, settings.preferences, peerLinks) { state, prefs, links -> state.block(prefs.syncNetwork, links) }
             .stateIn(appScope, SharingStarted.Eagerly, network.value.block(settings.preferences.value.syncNetwork))
     }
-    private val host = if (demo) null else AndroidTransferHost(context, { settings.preferences.value.syncNetwork }) {
+    /** The network setting's demand on a Sync, read from the current network, setting and links. */
+    private fun syncPolicy(): SyncPolicy =
+        if (network == null) SyncPolicy(blocked = false)
+        else network.value.syncPolicy(settings.preferences.value.syncNetwork, peerLinks.value)
+    /** The network the Sync job requires now. */
+    internal fun syncConstraint(): SyncNetwork =
+        network?.value.syncConstraint(settings.preferences.value.syncNetwork, peerLinks.value)
+
+    /** Gives a waiting Sync job the network it requires now. */
+    internal fun refreshSyncJob(): SyncJobRefresh =
+        host?.refreshSyncConstraint(syncConstraint(), transfers?.syncWaiting() == true) ?: SyncJobRefresh.KEPT
+    private val host = if (demo) null else AndroidTransferHost(context, ::syncConstraint) {
         context.mainExecutor.execute { requestNotificationPermission() }
     }.apply { updateConstraints(settings.preferences.value.syncNetwork) }
     private val real = if (demo) null else realEngine(context)
@@ -79,7 +98,17 @@ class AppContainer(context: Context, demo: Boolean) {
             settings.preferences.map { it.syncNetwork }.distinctUntilChanged().collect {
                 host?.updateConstraints(it)
                 transfers?.setUpdatesEnabled(it != SyncNetwork.OFF)
-                if (it == SyncNetwork.OFF) transfers?.stopSync() else host?.refreshSyncConstraint(it)
+                if (it == SyncNetwork.OFF) transfers?.stopSync()
+            }
+        }
+        // A refused loosening keeps the stricter job and is tried again on the next change. A refused
+        // tightening leaves no job that could run on a network the setting does not allow.
+        val waiting = transfers?.syncWaitingForNetwork
+        if (network != null && waiting != null) appScope.launch(Dispatchers.Main.immediate) {
+            combine(network, settings.preferences, peerLinks, waiting) { _, _, _, _ -> }.collect {
+                if (refusalCancelsSyncJob(refreshSyncJob())) {
+                    transfers?.syncNotRescheduled()
+                }
             }
         }
         if (transfers != null) appScope.launch(Dispatchers.Main.immediate) {
@@ -117,6 +146,9 @@ class AppContainer(context: Context, demo: Boolean) {
                 .stateIn(appScope, SharingStarted.Eagerly, settings.preferences.value.networkJson()),
             trace = DebugHooks.engineTrace,
             dataUsed = { settings.addDataUsed(YearMonth.now(), it) },
+            peerLinks = peerLinks,
+            syncPolicy = ::syncPolicy,
+            policyChanges = if (network == null) networkBlock else combine(network, settings.preferences, peerLinks) { a, b, c -> Triple(a, b, c) },
             deviceName = preferredDeviceName(
                 Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME),
                 Build.MODEL,

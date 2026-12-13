@@ -77,11 +77,18 @@ internal class AndroidTransferHost(
         )
     }
 
-    fun refreshSyncConstraint(network: SyncNetwork) {
-        val pending = jobs.getPendingJob(SyncJobService.JOB_ID) ?: return
-        if (pending.extras.getString(SYNC_CONSTRAINT) == network.name) return
-        val request = TransferIntents.decode(pending.extras) ?: return
-        scheduleJob(request, pending.estimatedNetworkDownloadBytes, network)
+    /**
+     * Gives the installed Sync job [network] while a Sync waits for it ([waiting]). The installed
+     * job's own constraint is what Android accepted.
+     */
+    fun refreshSyncConstraint(network: SyncNetwork, waiting: Boolean): SyncJobRefresh {
+        val pending = jobs.getPendingJob(SyncJobService.JOB_ID) ?: return SyncJobRefresh.KEPT
+        val replacement = syncJobReplacement(pending.extras.getString(SYNC_CONSTRAINT), network, waiting)
+            ?: return SyncJobRefresh.KEPT
+        val request = TransferIntents.decode(pending.extras) ?: return SyncJobRefresh.KEPT
+        if (scheduleJob(request, pending.estimatedNetworkDownloadBytes, replacement)) return SyncJobRefresh.REPLACED
+        Log.i(TRANSFER_LOG_TAG, "Sync job keeps its network constraint: Android refused $replacement")
+        return syncJobRefusal(replacement)
     }
 
     @Synchronized
@@ -153,6 +160,29 @@ internal fun updatePolicy(state: WorkInfo.State, attempts: Int): ExistingWorkPol
     if (state == WorkInfo.State.ENQUEUED && attempts > 0) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
 
 internal const val SYNC_CONSTRAINT = "syncConstraint"
+
+/** What became of the installed Sync job; a refusal names the constraint Android refused. */
+internal enum class SyncJobRefresh { KEPT, REPLACED, REFUSED_ANY, REFUSED_RESTRICTED }
+
+/** The refusal of the [attempted] constraint, classified by that constraint alone. */
+internal fun syncJobRefusal(attempted: SyncNetwork): SyncJobRefresh =
+    if (attempted == SyncNetwork.ANY) SyncJobRefresh.REFUSED_ANY else SyncJobRefresh.REFUSED_RESTRICTED
+
+/**
+ * Whether Android's refusal cancels the Sync's job. A refused restriction leaves no job that could
+ * run on a network the setting does not allow; a refused loosening (to any network) keeps the
+ * stricter job, which still runs on its network. The constraint the refresh attempted decides,
+ * not the one the setting asks for when the caller looks again.
+ */
+internal fun refusalCancelsSyncJob(refresh: SyncJobRefresh): Boolean =
+    refresh == SyncJobRefresh.REFUSED_RESTRICTED
+
+/**
+ * The constraint to install on the Sync job, or null to keep the [installed] one: only a Sync
+ * that waits for its network gets another, so a finished Sync is never scheduled again.
+ */
+internal fun syncJobReplacement(installed: String?, intended: SyncNetwork, waiting: Boolean): SyncNetwork? =
+    intended.takeIf { installed != null && waiting && intended != SyncNetwork.OFF && installed != intended.name }
 
 internal fun buildTransferJob(
     context: Context,

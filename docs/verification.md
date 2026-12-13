@@ -110,6 +110,31 @@ replace the public defaults and can redirect requests. `ValidateNetwork`
 applies Syncthing's run-time rules for discovery and relay addresses before a
 start, and the three JSON strings the app's Discovery and relays screen writes
 are checked as golden samples.
+The local peer host tests run a private relay (`strelaysrv` from the pinned
+module) and read its `/status` counters. A normal session pulls a file through
+the relay only, and the relay's proxied bytes grow by at least the file size.
+A local-only session reachable only through that relay never connects, and the
+relay proxies nothing for it. A download that started over the direct link
+waits while only the relay is left and finishes once the direct address
+returns, with no relay session. An `allowedNetworks` subnet that excludes the
+peer's address keeps it unconnected, and a configuration change keeps the
+list. With the phone as the only listener, a local-only session refuses the
+computer's dial from outside its local networks and accepts the same dial once
+they include the address. A computer that can dial the phone only over QUIC
+never connects to a local-only session, which listens on TCP only, and a
+normal session accepts it over QUIC. Each test logs its session restart times as `RESULT` lines. Bridge tests
+check that a local-only start turns the servers and NAT off, keeps only TCP listeners, restricts
+every device and the defaults until a normal start, fails without local
+networks or when the interface enumeration finds none, and that downloads use
+only devices configured when the session started. JVM tests cover which runs
+hold a local-only session, the transfer gate per held session and network,
+the policy read at the moment of the hold and of dispatch, a hold that never
+counted releasing nothing, a refusal classified by the constraint it
+attempted, cancelling only a refused stricter Sync job, ending a Sync start
+Android dispatched before the refusal without a transfer, a retry or a
+notification of its own, also after another request is stopped, and keeping the paused Sync
+through Download now runs, before or after the refusal, and refused resumes, and
+releasing the multicast lock once, at the stop of a job or an update.
 The stock public addresses are checked as configuration. The 20 GB index
 scale case is opt-in. Run it with
 `ENGINE_INDEX_SCALE=1 bash dev/test-engine.sh -test.run '^TestBridgeIndexScale$'`.
@@ -136,7 +161,7 @@ Gradle's `buildBridge` task (a dependency of every app build) runs `dev/build-br
 
 ## Emulator check with a peer
 
-`dev/e2e-emulator.sh` builds the debug APK and the harness test binary, then starts a peer on the host: stock Syncthing from the pinned module (the binary's helper mode, as in the host tests), with discovery, relays and NAT off, sharing a folder with two 64 MiB videos, smaller files, a `Series/` subdirectory and a `Sizes/` folder of files around page and block boundaries, including the names `a [b] {c} #d !e.txt` and a non-ASCII name.
+`dev/e2e-emulator.sh` builds the debug APK and the harness test binary, then starts a peer on the host: stock Syncthing from the pinned module (the binary's helper mode, as in the host tests), with local discovery and a private relay (`strelaysrv` from the pinned module), and global discovery and NAT off, sharing a folder with two 64 MiB videos, smaller files, a `Series/` subdirectory and a `Sizes/` folder of files around page and block boundaries, including the names `a [b] {c} #d !e.txt` and a non-ASCII name.
 
 By default the script leases an emulator from `android-broker`. CI uses `E2E_CONNECTED=1 bash dev/e2e-emulator.sh` with an already connected x86_64 emulator. You can run that command locally and set `ANDROID_SERIAL` if several devices are connected. The test replaces any existing debug app install on the selected emulator. In connected mode the peer relay listens on host loopback and the emulator dials `10.0.2.2`. Set `E2E_HOST_IP` to use a different host address that the emulator can reach. [CI schedule and artifacts](ci.md#emulator)
 
@@ -150,12 +175,12 @@ The script checks, in order:
 
 1. The installed app starts Syncthing in its own process (the state probe shows it running; a `base.apk` mapping in `/proc/<pid>/maps` whose offset lies inside `libgojni.so`'s bytes in the APK, since the library is mapped from the APK without extraction).
 2. The peer adds the phone's device ID (from the debug state probe) and shares the folder with it. The phone adds the peer through the app's Add a device screen: the ID is typed in chunks of 8 characters and each chunk checked in the field (the emulator's `input text` drops characters under load), and Enter, the field's Done action, adds it. The runner checks that Syncthing's Auto Accept flag is off.
-3. The phone gets a static address for the peer through its REST API, called with `adb shell` and the key from the debug app's config (`run-as`). In broker mode the peer relay listens on the host's IP address because the broker's adb server runs in another network namespace.
+3. The phone finds the peer by local discovery. The peer has joined its relay (the relay's `/status` counts its connection). The emulator's network does not pass the host's broadcasts, so the harness sends the peer's announcement, with its direct address and its relay address, to Syncthing's discovery port on the device three times; the harness test binary writes the packet. The phone's discovery cache holds both addresses, the phone connects directly, and Syncthing marks the connection local. The emulator's host alias 10.0.2.2 is on the guest's own network; a routed host address (broker mode, or another `E2E_HOST_IP`) is listed in the phone's `alwaysLocalNets` first. The later scenarios restart Syncthing, which empties the discovery cache, so the harness then sets the peer's direct address on the phone. In broker mode the peer relay listens on the host's IP address because the broker's adb server runs in another network namespace.
 4. The first-run wait screen accepts the connected, trusted peer's single password-free offer automatically. The runner waits for Files to open and show the peer's list.
 5. Files lists the peer names and subdirectory content, including names with special characters.
 6. Nothing is downloaded: the folder is receive-only and ignores `*`. The phone's database has 0 local bytes and needs nothing. Only `.stignore` is on disk, and the peer sees the phone at 100%. Selecting a file stores the intent in `files/selection.json`.
 7. Sync publishes the selected file under `files/library`. The app copy and the peer copy have the same SHA-256, and the state probe shows the job finished with exactly that one publication.
-8. Home during a gated transfer leaves the UIDT job active in JobScheduler. Android's notification service reports progress. The file is published byte-for-byte, the background session stops, and the job ends. The file must be absent before Sync and match the peer by SHA-256 afterward. If Android replaces the process after publication, the replacement can finish with zero files and must still report a job end and session stop.
+8. The running Sync job holds the multicast lock for local discovery (`dumpsys wifi`). Home during a gated transfer leaves the UIDT job active in JobScheduler. Android's notification service reports progress. The file is published byte-for-byte, the background session stops, and the job ends. The file must be absent before Sync and match the peer by SHA-256 afterward. If Android replaces the process after publication, the replacement can finish with zero files and must still report a job end and session stop.
 9. After some blocks are staged, the peer pauses the phone to hold the notification steady while the test taps Stop. This ends the background session and leaves a part file. Sync resumes with the durable blocks.
 10. Disabling Wi-Fi pauses the unmetered transfer. The bar shows the network reason and Change opens Sync network. The notification reads “Waiting for an allowed network” and offers Stop. Bring Avoska to the background and restore Wi-Fi. JobScheduler runs Sync again while Avoska is in the background. The resumed copy matches the peer and the engine reports reused blocks.
 11. With the peer connected and its byte allowance closed, forcing an Android timeout yields the timeout reason, the job failure, and the corresponding bar and notification.
@@ -165,7 +190,8 @@ The script checks, in order:
 15. Home without a transfer: Syncthing stops within 5 s (device clock, read just before Home, to the probe's stop time; the open `/rest/events` long-poll is cancelled, not waited out), its REST API closes, the peer sees the phone disconnect. Opening the app starts it again and reconnects.
 16. Saving Discovery and relays Off stops and restarts the running session exactly once. The new session applies the saved options and reconnects the static peer.
 17. Offline mode stops Syncthing within 5 s. A cold start preserves the stopped session and the Offline mode label. Turning Offline mode off starts Syncthing and reconnects the static peer.
-18. No crash in the crash buffer: the crash buffer, read whole after the checks, has no entry of the app after the marker the script wrote into it when the device phase began. A buffer without the marker was cleared or rotated, and the check fails (`dev/crash-coverage.py`).
+18. Every connection of the phone that the peer recorded since pairing (`DeviceConnected` events) was direct; none went through the relay.
+19. No crash in the crash buffer: the crash buffer, read whole after the checks, has no entry of the app after the marker the script wrote into it when the device phase began. A buffer without the marker was cleared or rotated, and the check fails (`dev/crash-coverage.py`).
 `SizesTest` verifies size formatting. `FilesScreenTest` verifies the rendered row size and the idle free-space hint. `NetworkServersScreenTest`, the network settings tests, and `TestCustomNetworkAndDisabledServers` cover the Discovery and relays controls and configuration. `ReconcilerTest` and the Resilience rename invariant cover moving a local copy with its selection and reusing its bytes.
 
 ### VLC playback

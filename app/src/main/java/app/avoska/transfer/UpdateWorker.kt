@@ -34,8 +34,10 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
                 }
             }
         }
+        val discovery = applicationContext.localDiscoveryLock()
         val result = try {
-            transfers.run(request, ::stoppedForConnectivity)
+            // A stop releases the lock at once, while the run still flushes and releases Syncthing.
+            holdingUntilStopped(discovery) { transfers.run(request, ::stoppedForConnectivity) }
         } catch (e: CancellationException) {
             val state = transfers.state.value
             if (stoppedForConnectivity() && state.request == request &&
@@ -47,6 +49,7 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
             }
             throw e
         } finally {
+            discovery?.release()
             reporter.cancel()
             notifications.clear(TransferNotifications.WORKER_RUNNING_ID)
         }

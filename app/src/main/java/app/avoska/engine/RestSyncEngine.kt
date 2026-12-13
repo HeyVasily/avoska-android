@@ -68,6 +68,15 @@ internal class RestSyncEngine(
     private val restApi: (SyncthingSession) -> RestApi = { RestApi(it) },
     /** Receives the data that transfers used since the previous reading. */
     private val dataUsed: (DataUsed) -> Unit = {},
+    /** The engine publishes here how Syncthing reaches its connected devices. */
+    private val peerLinks: MutableStateFlow<PeerLinks> = MutableStateFlow(PeerLinks.UNKNOWN),
+    /**
+     * The network setting's demand on a Sync now, read from the current inputs at each decision:
+     * whether it is blocked, and the network a local-only session is bound to.
+     */
+    private val syncPolicy: () -> SyncPolicy = { SyncPolicy(blocked = networkBlock.value != null) },
+    /** Emits when an input of [syncPolicy] changes, so waiting and running transfers check it again. */
+    private val policyChanges: Flow<Any?> = networkBlock,
 ) : SyncEngine {
     private data class Live(
         val running: Boolean = false,
@@ -116,7 +125,8 @@ internal class RestSyncEngine(
         indexedFolders = cached?.indexedFolders.orEmpty(),
     ))
     private val folders = MutableStateFlow<Map<String, FolderData>>(emptyMap())
-    private val holds = MutableStateFlow(0)
+    private val sessionHolds = SessionHolds(syncPolicy)
+    private val holds = sessionHolds.holds
     private val ready = MutableStateFlow(false)
     private val catalogueLock = Mutex()
     private val localRemovalRevision = MutableStateFlow(0L)
@@ -139,8 +149,11 @@ internal class RestSyncEngine(
     /** The options of the session that is running, if any. */
     private val sessionNetwork = MutableStateFlow<String?>(null)
 
+    /** The session chosen by the run that took the first hold; null without a hold. */
+    private val held = sessionHolds.held
+
     /** Holds and the applied options change together, so a new hold never meets a pending restart. */
-    private val holdLock = Any()
+    private val holdLock = sessionHolds.lock
     private var reconnectPending = false
 
     private fun reconnectAfterRemoval() = synchronized(holdLock) {
@@ -171,7 +184,7 @@ internal class RestSyncEngine(
     private val api = MutableStateFlow<RestApi?>(null)
     @Volatile private var refreshRequests: Channel<Set<String>?>? = null
 
-    val transfers = Transfers(transferBackend(), transferHost, trace = trace)
+    val transfers: Transfers = Transfers(transferBackend(), transferHost, trace = trace)
 
     private val availability = combine(offline, networkBlock, removalFailed, network, appliedNetwork) { o, b, r, wanted, applied ->
         Availability(o, b, r, wanted != applied)
@@ -213,7 +226,9 @@ internal class RestSyncEngine(
             folders.value = buildFolders(live.value).associate { folder -> folder.id to catalogueData(folder.id) }
             cataloguePublished.value = true
             // A change of network servers or an explicit retry starts a new session.
-            combine(visible, offline, holds, appliedNetwork) { v, o, h, a -> trace.decideSession(v, o, h, a) }
+            combine(visible, offline, holds, appliedNetwork, held) { v, o, h, a, mode ->
+                trace.decideSession(v, o, h, sessionNetworkOptions(a, mode))
+            }
                 .combine(restart) { options, attempt -> options to attempt }
                 .distinctUntilChanged().collectLatest { (options, _) ->
                     if (options != null) runSession(options)
@@ -222,6 +237,7 @@ internal class RestSyncEngine(
         scope.launch { network.collect { applyNetwork() } }
         if (trace !== EngineTrace.NONE) scope.launch { transfers.state.collect(trace::transfer) }
         scope.launch { networkBlock.collect { transfers.wake(); offerUpdates() } }
+        scope.launch { policyChanges.collect { transfers.wake() } }
     }
 
     override fun setAppVisible(visible: Boolean) {
@@ -915,6 +931,7 @@ internal class RestSyncEngine(
                 Log.i(TAG, "Syncthing stopped in ${millisSince(t1)} ms")
                 trace.stopped(apiAddress)
                 live.update { it.copy(running = false, listed = null, connected = emptySet(), offers = emptyList(), folderConnections = emptyMap()) }
+                peerLinks.value = PeerLinks.UNKNOWN
             }
         }
     }
@@ -970,7 +987,9 @@ internal class RestSyncEngine(
             val complete = configLock.withLock {
                 if (live.value.listed == null) reconnect = recoverFolderRemovals(rest)
                 val config = readConfig(rest)
-                val connected = parseConnectedDevices(rest.get("rest", "system", "connections"))
+                val connections = parseConnections(rest.get("rest", "system", "connections"))
+                val connected = connections.keys
+                peerLinks.value = peerLinksOf(connections)
                 val offers = parsePendingFolders(rest.get("rest", "cluster", "pending", "folders"))
                 val pendingDevices = parsePendingDevices(rest.get("rest", "cluster", "pending", "devices"))
                 val now = TimeSource.Monotonic.markNow()
@@ -1129,11 +1148,9 @@ internal class RestSyncEngine(
     }
 
     private fun transferBackend() = object : TransferBackend {
-        override fun gate(request: TransferRequest): TransferPause? = when {
-            offline.value -> TransferPause.OFFLINE
-            request.kind != SyncKind.SINGLE_DOWNLOAD && networkBlock.value != null -> TransferPause.NETWORK
-            else -> null
-        }
+        // Connections are not read for the held run: they reset when its session starts.
+        override fun gate(request: TransferRequest): TransferPause? =
+            sessionHolds.gate(request.kind, offline.value)
 
         override fun freeBytes() = freeSpace()
         override fun select(ref: FileRef) { setKeep(ref, true) }
@@ -1146,20 +1163,19 @@ internal class RestSyncEngine(
             return if (ready.value) neededBytes(plannedFiles(request, data), data) else 0L
         }
 
-        override suspend fun acquire() {
-            synchronized(holdLock) { holds.update { it + 1 } }
-            // Ready only counts for a session with the applied options: one about to restart for
-            // new options is not used.
+        override suspend fun acquire(request: TransferRequest, taken: () -> Unit) {
+            sessionHolds.take(request.kind, taken)
+            // Ready only counts for a session with the applied options and mode: one about to
+            // restart for new options is not used.
             combine(ready, live, offline, sessionNetwork, appliedNetwork) { loaded, session, disabled, running, applied ->
-                (loaded && running == applied) || session.failure != null || disabled
+                (loaded && running == sessionNetworkOptions(applied, held.value)) || session.failure != null || disabled
             }.first { it }
             check(ready.value) { "Syncthing could not start" }
         }
 
         override suspend fun release() {
             api.value?.let { countDataUsed(it) }
-            synchronized(holdLock) {
-                holds.update { it - 1 }
+            sessionHolds.drop {
                 applyNetwork()
                 reconnectIfIdle()
             }

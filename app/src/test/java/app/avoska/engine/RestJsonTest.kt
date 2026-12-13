@@ -91,6 +91,33 @@ class RestJsonTest {
     }
 
     @Test
+    fun connectionsReportWhetherEachLinkIsLocal() {
+        val other = "AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA"
+        val connections = parseConnections(
+            json(
+                """
+                {"connections":{
+                  "$peer":{"connected":true,"isLocal":true,"type":"tcp-client",
+                    "primary":{"type":"tcp-client","isLocal":true},
+                    "secondary":[{"type":"quic-client","isLocal":true},{"type":"relay-client","isLocal":false}]},
+                  "$other":{"connected":true,"isLocal":false,"type":"relay-client"},
+                  "$phone":{"connected":false,"isLocal":true,"primary":{"isLocal":true}}}}
+                """,
+            ),
+        )
+        assertEquals(mapOf(peer to listOf(true, true, false), other to listOf(false)), connections)
+    }
+
+    @Test
+    fun peerLinksAreLocalOnlyWhenEveryLinkIs() {
+        assertEquals(PeerLinks.NONE, peerLinksOf(emptyMap()))
+        assertEquals(PeerLinks.LOCAL, peerLinksOf(mapOf(peer to listOf(true, true), phone to listOf(true))))
+        assertEquals(PeerLinks.LOCAL, peerLinksOf(mapOf(peer to listOf(true), phone to listOf(false))))
+        assertEquals(PeerLinks.LOCAL, peerLinksOf(mapOf(peer to listOf(true, false))))
+        assertEquals(PeerLinks.INTERNET, peerLinksOf(mapOf(peer to listOf(false, false))))
+    }
+
+    @Test
     fun pendingFoldersBecomeOneOfferPerDevice() {
         val offers = parsePendingFolders(
             json(

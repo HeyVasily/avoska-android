@@ -159,6 +159,10 @@ fi
 [ -n "$HOST_IP" ] || { printf 'could not find the host address; set E2E_HOST_IP\n' >&2; exit 1; }
 BIND_IP="$HOST_IP"
 if [ "$DEVICE_TOOL" = adb ] && [ "$HOST_IP" = 10.0.2.2 ]; then BIND_IP=127.0.0.1; fi
+# 10.0.2.2, the emulator's alias for its host, is on the guest's own 10.0.2.0/24 network. Any
+# other host address is routed; the phone then lists it in Syncthing's alwaysLocalNets.
+PEER_ON_LINK=0
+if [ "$HOST_IP" = 10.0.2.2 ]; then PEER_ON_LINK=1; fi
 
 cd "$ROOT"
 ./gradlew --console=plain "${AVOSKA_GRADLE_INFO:--q}" --dependency-verification strict \
@@ -175,22 +179,29 @@ with zipfile.ZipFile(sys.argv[1]) as z, open(sys.argv[1], "rb") as f:
     print(f"{start}:{start + info.compress_size}")
 PY
 )"
-(cd engine && go test -c -tags noassets -o "$OUT/peer.test" .)
+(cd engine && go test -c -tags noassets -o "$OUT/peer.test" . && go build -o "$OUT/strelaysrv" github.com/syncthing/syncthing/cmd/strelaysrv)
 
 # The peer: the harness test binary in helper mode, i.e. stock Syncthing from the pinned module,
-# with discovery, relays, NAT, usage and crash reporting off.
+# with local discovery and a private relay, and global discovery, NAT, usage and crash reporting off.
+# free_ports <count>: distinct free TCP ports, all reserved until every one is chosen.
 free_ports() {
   python3 -I -c '
-import socket
-with socket.socket() as gui, socket.socket() as bep:
-    gui.bind(("127.0.0.1", 0))
-    bep.bind(("127.0.0.1", 0))
-    print(gui.getsockname()[1], bep.getsockname()[1])
-'
+import socket, sys
+sockets = [socket.socket() for _ in range(int(sys.argv[1]))]
+for s in sockets:
+    s.bind(("127.0.0.1", 0))
+print(*(s.getsockname()[1] for s in sockets))
+for s in sockets:
+    s.close()
+' "$1"
 }
 PEER_RUN="$(mktemp -d "$OUT/peer/run.XXXXXX")"
 peer_pid=
 cleanup_peer() {
+  if [ -n "${relay_pid:-}" ]; then
+    kill "$relay_pid" 2>/dev/null || true
+    wait "$relay_pid" 2>/dev/null || true
+  fi
   if [ -n "${gate_pid:-}" ]; then
     kill "$gate_pid" 2>/dev/null || true
     wait "$gate_pid" 2>/dev/null || true
@@ -206,11 +217,24 @@ cleanup_peer() {
 trap cleanup_peer EXIT
 PEER_HOME="$PEER_RUN/home"
 PEER_DIR="$PEER_RUN/folder"
-ports="$(free_ports)"
-read -r gui_port bep_port <<<"$ports"
+# The peer's GUI and BEP ports and the relay's listen and status ports, chosen together.
+read -r gui_port bep_port relay_listen relay_status <<<"$(free_ports 4)"
 PEER_GUI="127.0.0.1:$gui_port"
 PEER_LISTEN="127.0.0.1:$bep_port"
 PEER_KEY="$(python3 -I -c 'import secrets; print(secrets.token_hex(16))')"
+# A relay the peer joins and the phone could use: the phone must still connect directly.
+# Each side joins sessions at the address it reached the relay on.
+mkdir -p "$PEER_RUN/relay"
+"$OUT/strelaysrv" -listen "$BIND_IP:$relay_listen" -ext-address "0.0.0.0:$relay_listen" -keys "$PEER_RUN/relay" \
+  -pools= -status-srv="127.0.0.1:$relay_status" -protocol tcp4 >"$OUT/relay.log" 2>&1 &
+relay_pid=$!
+relay_ready() { (exec 3<>"/dev/tcp/$BIND_IP/$relay_listen") 2>/dev/null || return 2; } #@observer
+wait_for 30 "relay listens" relay_ready
+# The relay logs its URI before it listens.
+RELAY_ID="$(sed -n 's/.*URI: .*[?&]id=\([A-Z0-9-]*\).*/\1/p' "$OUT/relay.log")"
+[ -n "$RELAY_ID" ] || die "no relay ID in $OUT/relay.log"
+PEER_RELAY="relay://$BIND_IP:$relay_listen/?id=$RELAY_ID"
+PHONE_RELAY="relay://$HOST_IP:$relay_listen/?id=$RELAY_ID"
 mkdir -p "$PEER_HOME" "$PEER_DIR/.stfolder"
 for entry in "${PEER_FILES[@]}"; do
   name="${entry%:*}"
@@ -232,9 +256,10 @@ cat >"$PEER_HOME/config.xml" <<EOF
     </gui>
     <options>
         <listenAddress>tcp://$PEER_LISTEN</listenAddress>
+        <listenAddress>$PEER_RELAY</listenAddress>
         <globalAnnounceEnabled>false</globalAnnounceEnabled>
-        <localAnnounceEnabled>false</localAnnounceEnabled>
-        <relaysEnabled>false</relaysEnabled>
+        <localAnnounceEnabled>true</localAnnounceEnabled>
+        <relaysEnabled>true</relaysEnabled>
         <natEnabled>false</natEnabled>
         <urAccepted>-1</urAccepted>
         <crashReportingEnabled>false</crashReportingEnabled>
@@ -250,6 +275,12 @@ PEER_ID="$(peer GET /rest/system/status | json "d['myID']")"
 peer PATCH "/rest/config/devices/$PEER_ID" '{"name":"Test computer"}' >/dev/null
 peer PUT "/rest/config/folders/$FOLDER_ID" "{\"id\":\"$FOLDER_ID\",\"label\":\"$FOLDER_LABEL\",\"path\":\"$PEER_DIR\",\"type\":\"sendreceive\",\"fsWatcherEnabled\":false}" >/dev/null
 wait_for 60 "peer scanned its folder" peer_scanned
+relay_joined() { #@observer
+  local out
+  out="$(curl -fsS --max-time 5 "http://127.0.0.1:$relay_status/status")" || return 2
+  json_holds "d['numConnections'] >= 1" "$out"
+}
+wait_for 60 "the peer joined the relay" relay_joined
 gate_ready() { #@observer
   [ -s "$PEER_RUN/gate" ] || return 2
   read -r relay_port GATE_PORT <"$PEER_RUN/gate" || return 2
@@ -258,10 +289,14 @@ python3 -I "$ROOT/dev/e2e/peer_gate.py" serve "$BIND_IP" "${PEER_LISTEN##*:}" "$
 gate_pid=$!
 wait_for 15 "peer gate listens" gate_ready
 PEER_BEP="$HOST_IP:$relay_port"
+# The peer's local discovery packet, written by the test binary from the pinned Syncthing's format.
+PEER_ANNOUNCED="tcp://$PEER_BEP $PHONE_RELAY"
+PEER_ANNOUNCEMENT="$OUT/announcement.bin"
+ENGINE_ANNOUNCE_TO="$PEER_ANNOUNCEMENT" ENGINE_ANNOUNCE="$PEER_ID $PEER_ANNOUNCED" "$OUT/peer.test" -test.run='^$'
 log "peer: device $PEER_ID, listening on tcp://$PEER_BEP, folder '$FOLDER_LABEL' with ${#PEER_FILES[@]} files"
 
 export E2E_TIMEOUT_SCALE="${E2E_TIMEOUT_SCALE:-1}"
-export APK GOJNI_RANGE GATE_PORT PEER_ID PEER_KEY PEER_GUI PEER_BEP PEER_DIR OUT SCREENSHOTS PEER_FILE_COUNT
+export APK GOJNI_RANGE GATE_PORT PEER_ID PEER_KEY PEER_GUI PEER_BEP PEER_ON_LINK PEER_ANNOUNCED PEER_ANNOUNCEMENT PEER_DIR OUT SCREENSHOTS PEER_FILE_COUNT
 E2E_PEER_NAMES="$(printf '%s\n' "${PEER_FILES[@]%:*}")"
 E2E_SIZES="${SIZES[*]}"
 export E2E_PEER_NAMES E2E_SIZES

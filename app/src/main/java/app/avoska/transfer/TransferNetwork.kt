@@ -2,18 +2,29 @@ package app.avoska.transfer
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED
 import android.net.NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING
 import android.net.NetworkRequest
+import android.net.wifi.WifiManager
 import app.avoska.SyncNetwork
+import app.avoska.engine.PeerLinks
 import app.avoska.engine.SyncNetworkBlock
+import app.avoska.engine.SyncPolicy
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.atomic.AtomicBoolean
 
-data class NetworkState(val metered: Boolean, val roaming: Boolean)
+/**
+ * The default network. [key] names it with its addresses and routes: it changes when Android
+ * switches the default network or the network's links change.
+ */
+data class NetworkState(val metered: Boolean, val roaming: Boolean, val key: String = "")
 
 private fun SyncNetwork.requiredCapability(): Int? = when (this) {
     SyncNetwork.WIFI -> NET_CAPABILITY_NOT_METERED
@@ -21,13 +32,41 @@ private fun SyncNetwork.requiredCapability(): Int? = when (this) {
     SyncNetwork.ANY, SyncNetwork.OFF -> null
 }
 
-fun NetworkState?.block(setting: SyncNetwork): SyncNetworkBlock? = when {
+/**
+ * Whether [setting] allows a sync to start on this default network. Wi-Fi also allows a metered
+ * default network while a connected device has a local link ([links]): the Sync then runs in a
+ * local-only session ([localLinksOnly]), which connects only over local networks and so uses no
+ * mobile data.
+ */
+fun NetworkState?.block(setting: SyncNetwork, links: PeerLinks = PeerLinks.UNKNOWN): SyncNetworkBlock? = when {
     setting == SyncNetwork.OFF -> SyncNetworkBlock.OFF
-    setting == SyncNetwork.WIFI && this?.metered != false -> SyncNetworkBlock.WIFI_ONLY
+    setting == SyncNetwork.WIFI && this?.metered != false && !(this != null && links == PeerLinks.LOCAL) ->
+        SyncNetworkBlock.WIFI_ONLY
     this == null -> SyncNetworkBlock.NO_NETWORK
     setting == SyncNetwork.WIFI_AND_MOBILE && roaming -> SyncNetworkBlock.ROAMING
     else -> null
 }
+
+/** Whether a Sync on this network runs in a local-only session. */
+fun NetworkState?.localLinksOnly(setting: SyncNetwork): Boolean =
+    setting == SyncNetwork.WIFI && block(setting) != null
+
+/**
+ * The policy for a Sync now. A local-only session is bound to this network: a switch of the
+ * default network or a change of its addresses or routes ends the run that holds it.
+ */
+internal fun NetworkState?.syncPolicy(setting: SyncNetwork, links: PeerLinks) = SyncPolicy(
+    blocked = block(setting, links) != null,
+    localNetwork = if (localLinksOnly(setting)) this?.key ?: "" else null,
+)
+
+/**
+ * The network a Sync job requires. When a local device lets the Wi-Fi setting allow the current
+ * metered network, the job takes any network, so it runs on it in a local-only session.
+ */
+fun NetworkState?.syncConstraint(setting: SyncNetwork, links: PeerLinks): SyncNetwork =
+    if (setting == SyncNetwork.WIFI && block(setting) != null && block(setting, links) == null) SyncNetwork.ANY
+    else setting
 
 internal fun transferNetworkRequest(setting: SyncNetwork): NetworkRequest {
     require(setting != SyncNetwork.OFF)
@@ -46,20 +85,34 @@ class TransferNetwork(context: Context) {
         connectivity.registerDefaultNetworkCallback(
             object : ConnectivityManager.NetworkCallback() {
                 private var current: Network? = null
+                private var capabilities: NetworkCapabilities? = null
+                private var link: LinkProperties? = null
 
                 override fun onAvailable(network: Network) {
                     current = network
+                    capabilities = null
+                    link = null
                 }
 
                 override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
                     if (network == current) {
-                        mutable.value = capabilities.snapshot()
+                        this.capabilities = capabilities
+                        mutable.value = capabilities.snapshot(network, link)
+                    }
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    if (network == current) {
+                        link = linkProperties
+                        capabilities?.let { mutable.value = it.snapshot(network, linkProperties) }
                     }
                 }
 
                 override fun onLost(network: Network) {
                     if (network == current) {
                         current = null
+                        capabilities = null
+                        link = null
                         mutable.value = null
                     }
                 }
@@ -70,11 +123,53 @@ class TransferNetwork(context: Context) {
     fun currentState(): NetworkState? {
         val active = connectivity.activeNetwork ?: return null
         val capabilities = connectivity.getNetworkCapabilities(active) ?: return null
-        return capabilities.snapshot().takeIf { connectivity.activeNetwork == active }
+        return capabilities.snapshot(active, connectivity.getLinkProperties(active)).takeIf { connectivity.activeNetwork == active }
     }
 
-    private fun NetworkCapabilities.snapshot() = NetworkState(
+    private fun NetworkCapabilities.snapshot(network: Network, link: LinkProperties?) = NetworkState(
         metered = !hasCapability(NET_CAPABILITY_NOT_METERED),
         roaming = !hasCapability(NET_CAPABILITY_NOT_ROAMING),
+        key = networkKey(network.networkHandle, link),
     )
+}
+
+/**
+ * Lets Syncthing hear local discovery from computers on the Wi-Fi network while a transfer runs.
+ * Android filters multicast, and on some devices broadcast, to apps without it.
+ */
+internal fun Context.localDiscoveryLock(): HeldLock? =
+    getSystemService(WifiManager::class.java)?.createMulticastLock("Avoska local discovery")?.let { lock ->
+        lock.setReferenceCounted(false)
+        lock.acquire()
+        HeldLock(lock::release)
+    }
+
+/**
+ * Runs [block] holding [lock]. A cancellation (a stop of the work) releases the lock at once,
+ * while [block] may still clean up; otherwise the lock is released when [block] returns.
+ */
+internal suspend fun <T> holdingUntilStopped(lock: HeldLock?, block: suspend () -> T): T = coroutineScope {
+    val work = async { block() }
+    try {
+        work.await()
+    } finally {
+        lock?.release()
+    }
+}
+
+/** A lock released once, by whichever of the job's stop and its end comes first. */
+internal class HeldLock(private val unlock: () -> Unit) {
+    private val released = AtomicBoolean(false)
+
+    fun release() {
+        if (released.compareAndSet(false, true)) unlock()
+    }
+}
+
+/** The default network's handle with its interface, addresses and routes, in a stable order. */
+internal fun networkKey(handle: Long, link: LinkProperties?): String {
+    if (link == null) return "$handle"
+    val addresses = link.linkAddresses.map { "${it.address.hostAddress}/${it.prefixLength}" }.sorted()
+    val routes = link.routes.map { "${it.destination}>${it.gateway?.hostAddress}@${it.`interface`}" }.sorted()
+    return "$handle ${link.interfaceName} ${addresses.joinToString(",")} ${routes.joinToString(",")}"
 }

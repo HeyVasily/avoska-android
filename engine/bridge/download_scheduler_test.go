@@ -974,3 +974,28 @@ func TestSchedulerKeepsCancelledReadsChargedAcrossJobs(t *testing.T) {
 		}
 	})
 }
+
+// TestSchedulerUsesOnlyDevicesOfTheLocalOnlySession: in a local-only
+// session a device paired after the start serves no block, also when it is
+// the only provider.
+func TestSchedulerUsesOnlyDevicesOfTheLocalOnlySession(t *testing.T) {
+	schedulerFixture(t, []fakeFile{{name: "movie", count: 16}, {name: "clip", count: 4}}, func(s *schedulerTest) {
+		s.job.session.devices = map[protocol.DeviceID]bool{peerP: true}
+		s.providers = func(name string) []protocol.DeviceID {
+			if name == "clip" {
+				return []protocol.DeviceID{peerH}
+			}
+			return []protocol.DeviceID{peerP, peerH}
+		}
+		s.start()
+		s.advance(10 * time.Second)
+		for _, read := range s.snapshot() {
+			if read.peer != peerP {
+				t.Fatalf("a device paired during the session served %+v", read)
+			}
+		}
+		if got, want := s.progress(), int64(16*fakeBlockSize); got != want {
+			t.Fatalf("progress %d, want only movie (%d)", got, want)
+		}
+	})
+}

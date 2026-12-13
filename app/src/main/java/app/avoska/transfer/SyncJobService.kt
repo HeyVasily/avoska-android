@@ -29,7 +29,9 @@ class SyncJobService : JobService() {
         if (request.kind == SyncKind.UPDATE) return false
         val container = (application as AvoskaApp).container()
         val transfers = container.transfers ?: return false
-        val job = RunningJob(request, transfers, params.extras.getString(SYNC_CONSTRAINT))
+        // Dispatched before Android refused the Sync's job: the refusal's Resume notification stays.
+        if (request.kind == SyncKind.SYNC && transfers.syncStartRefused()) return false
+        val job = RunningJob(request, transfers, params.extras.getString(SYNC_CONSTRAINT), applicationContext.localDiscoveryLock())
         if (params.jobId == JOB_ID) finishingSync = null
         active[params.jobId] = job
         val notificationId = if (request.kind == SyncKind.SYNC) TransferNotifications.JOB_RUNNING_ID
@@ -61,26 +63,39 @@ class SyncJobService : JobService() {
                     }
                 }
             }
-            var retry = false
+            var end = SyncJobEnd.QUIET
             try {
                 val result = transfers.run(request, isStopped = { job.stopped })
                 DebugHooks.engineTrace.jobEnded(result)
                 if (active[params.jobId] === job) {
                     val status = transfers.state.value.takeIf { it.request == request }?.status
-                    if (request.kind == SyncKind.SYNC && result == TransferResult.Paused(TransferPause.NETWORK)) {
-                        retry = true
-                    } else if (result !is TransferResult.Paused || status != null) {
-                        notifications.result(request, result, status)
-                    }
+                    end = syncJobEnd(request.kind, result, status != null, transfers.syncStartRefused())
+                    if (end == SyncJobEnd.REPORT) notifications.result(request, result, status)
                 }
             } finally {
                 reporter.cancel()
+                job.discovery?.release()
                 if (active[params.jobId] === job) {
                     active.remove(params.jobId)
-                    if (!job.stopped) {
-                        // Android can deliver a stop that was queued before this finish reply.
-                        if (retry) finishingSync = job
-                        jobFinished(params, retry)
+                    val retry = end == SyncJobEnd.RETRY
+                    if (!job.stopped && end == SyncJobEnd.REFUSED) {
+                        // The refusal cancelled this job and shows the pause: finish without a retry.
+                        jobFinished(params, false)
+                    } else if (!job.stopped) {
+                        // Wait for the network the setting needs now: Android stops this job for its replacement.
+                        val needed = container.syncConstraint()
+                        val refresh = if (retry && job.constraint != needed.name) {
+                            container.refreshSyncJob()
+                        } else SyncJobRefresh.KEPT
+                        if (refusalCancelsSyncJob(refresh)) {
+                            transfers.syncNotRescheduled()
+                            jobFinished(params, false)
+                        } else if (refresh != SyncJobRefresh.REPLACED) {
+                            // Kept, or a refused loosening: this job retries on its own network.
+                            // Android can deliver a stop that was queued before this finish reply.
+                            if (retry) finishingSync = job
+                            jobFinished(params, retry)
+                        }
                     }
                 }
             }
@@ -97,6 +112,8 @@ class SyncJobService : JobService() {
             finishingSync?.connectivityStoppedAfterFinish(request, constraint) == true
         if (!job.matches(request, constraint)) return false
         job.stopped = true
+        // The coroutine may still flush parts; the job no longer runs.
+        job.discovery?.release()
         Log.i(TRANSFER_LOG_TAG, "$STOPPED_LINE ${params.stopReason}")
         val cancelled = params.stopReason == JobParameters.STOP_REASON_CANCELLED_BY_APP
         val pendingConstraint = if (cancelled && job.request.kind == SyncKind.SYNC) {
@@ -112,7 +129,12 @@ class SyncJobService : JobService() {
         )
     }
 
-    internal class RunningJob(val request: TransferRequest, val transfers: Transfers, val constraint: String?) {
+    internal class RunningJob(
+        val request: TransferRequest,
+        val transfers: Transfers,
+        val constraint: String?,
+        val discovery: HeldLock?,
+    ) {
         var stopped = false
 
         fun matches(request: TransferRequest?, constraint: String?): Boolean =
@@ -128,4 +150,18 @@ class SyncJobService : JobService() {
         const val RUNNING_LINE = "Sync job transfer running:"
         const val STOPPED_LINE = "Sync job stopped by the system, reason"
     }
+}
+
+/** How a transfer job ends after its run. */
+internal enum class SyncJobEnd { QUIET, REPORT, RETRY, REFUSED }
+
+/**
+ * A Sync whose job Android refused ([refused]) ends without a retry or a notification of its own;
+ * a Sync paused for its network retries; other results are reported unless a pause is not shown.
+ */
+internal fun syncJobEnd(kind: SyncKind, result: TransferResult, shown: Boolean, refused: Boolean): SyncJobEnd = when {
+    kind == SyncKind.SYNC && refused -> SyncJobEnd.REFUSED
+    kind == SyncKind.SYNC && result == TransferResult.Paused(TransferPause.NETWORK) -> SyncJobEnd.RETRY
+    result !is TransferResult.Paused || shown -> SyncJobEnd.REPORT
+    else -> SyncJobEnd.QUIET
 }

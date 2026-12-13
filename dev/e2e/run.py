@@ -18,6 +18,15 @@ LABEL = "Test media"
 TIMEOUT_FILE = "a [b] {c} #d !e.txt"
 SERIES_FILES = ("Series/Episode 01.mkv", "Series/Episode 02.mkv")
 STOP_REASON_TIMEOUT = 3
+ANNOUNCEMENT = "/data/local/tmp/avoska-announcement.bin"
+ANNOUNCEMENTS = 3
+MULTICAST_LOCK = "Avoska local discovery"
+
+
+def direct_local(connection):
+    """A connection whose every link is direct and marked local by Syncthing."""
+    links = [connection["primary"], *connection.get("secondary", [])] if connection["connected"] else []
+    return bool(links) and all(link["isLocal"] and not link["type"].startswith("relay-") for link in links)
 
 
 def counter_since(snapshot, before, group, counter):
@@ -108,6 +117,59 @@ class Scenario:
         except (OSError, http.client.HTTPException, ValueError) as error:
             waits.failure(command, type(error).__name__)
         return None
+
+    def peer_connections(self):
+        """Every connection the peer accepted or made since the first call; Syncthing buffers 1000 events."""
+        return self.peer("GET", "/rest/events?events=DeviceConnected&since=0&timeout=0")
+
+    def announce_peer(self):
+        """
+        The peer's local discovery announcement, with its direct and relay addresses, reaches the
+        phone's discovery port a few times. The emulator's network does not pass the host's
+        broadcasts, so the packet the peer test binary wrote is sent inside the device.
+        """
+        addresses = os.environ["PEER_ANNOUNCED"].split()
+        self.device.require("push", os.environ["PEER_ANNOUNCEMENT"], ANNOUNCEMENT)
+        send = (f"for i in $(seq {ANNOUNCEMENTS}); do timeout 1 nc -u 127.0.0.1 21027 < {ANNOUNCEMENT}; "
+                f"sleep 1; done; rm {ANNOUNCEMENT}")
+        self.device.require("shell", send)
+        self.wait(20, "the peer's announced addresses in the phone's discovery cache", self.device.phone_holds,
+                  "/rest/system/discovery", lambda d: d.get(self.peer_id, {}).get("addresses") == addresses)
+        self.check(f"the phone's local discovery holds the peer's announcement: {', '.join(addresses)}")
+
+    def peer_address_local(self):
+        """
+        Syncthing marks a connection local when the peer's address is on a subnet of the phone.
+        The emulator's host alias 10.0.2.2 is; a routed host address (broker mode, or another
+        E2E_HOST_IP) is listed in the phone's alwaysLocalNets instead.
+        """
+        host = os.environ["PEER_BEP"].rsplit(":", 1)[0]
+        if os.environ["PEER_ON_LINK"] == "1":
+            self.check(f"the peer's address {host} is on the emulator's own network")
+            return
+        ok, _ = self.device.phone("PATCH", "/rest/config/options", {"alwaysLocalNets": [f"{host}/32"]})
+        if ok is not True:
+            raise Failure("could not list the peer's address as local")
+        self.check(f"the peer's routed address {host} is listed in the phone's alwaysLocalNets")
+
+    def verify_direct_history(self):
+        events = self.peer_connections()
+        if events is None:
+            raise Failure("could not read the peer's connection history")
+        links = [event["data"] for event in events if event["data"].get("id") == self.phone_id]
+        (self.out / "peer-connections.json").write_text(json.dumps(links, indent=1) + "\n")
+        relayed = [link for link in links if link.get("type", "").startswith("relay-")]
+        if not links or relayed:
+            raise Failure(f"the phone connected through a relay or never connected: {links}")
+        types = sorted({link["type"] for link in links})
+        self.check(f"all {len(links)} connections of the phone since pairing were direct ({', '.join(types)})")
+
+    def multicast_lock_held(self):
+        dump = self.device.dump("dumpsys wifi")
+        if dump is None:
+            return None
+        _, header, locks = dump.partition("Multicast Locks held:")
+        return None if not header else MULTICAST_LOCK in locks.split("\n\n", 1)[0]
 
     def peer_command(self, method, path, body=None):
         if self.peer(method, path, body) is None:
@@ -355,6 +417,8 @@ class Scenario:
         self.hold_transfer()
         self.select_and_sync("Big video.mkv")
         self.wait(25, "the running job has staged bytes", device.has_part)
+        self.wait(10, "the Sync job holds the multicast lock for local discovery", self.multicast_lock_held)
+        self.check("the running Sync job holds the multicast lock for local discovery")
         self.transfer_screenshot("sync-running")
         self.pause_peer()
         ui.go_home()
@@ -595,6 +659,8 @@ class Scenario:
         self.check(f"Syncthing started in-process, phone device ID {self.phone_id}")
         self.verify_engine_mapping()
 
+        if self.peer_connections() is None:
+            raise Failure("could not start recording the peer's connections")
         self.peer_command("PUT", f"/rest/config/devices/{self.phone_id}",
                           {"deviceID": self.phone_id, "name": "e2e phone", "addresses": ["dynamic"]})
         devices = [{"deviceID": device_id} for device_id in (self.peer_id, self.phone_id)]
@@ -606,13 +672,19 @@ class Scenario:
         self.wait(30, "phone config has the peer with Syncthing Auto Accept off", device.phone_holds,
                   f"/rest/config/devices/{self.peer_id}", lambda d: d["autoAcceptFolders"] is False)
         self.check("peer device added through the app UI")
+        self.peer_address_local()
+        self.announce_peer()
+        self.wait(90, "phone connected to the peer", self.peer_connected)
+        self.check("phone and peer connected")
+        self.wait(30, "the phone reports a direct local connection", device.phone_holds,
+                  "/rest/system/connections", lambda d: direct_local(d["connections"][self.peer_id]))
+        self.check("the phone reaches the peer on the local network directly, never through a relay")
+        # The discovery cache ends with each Syncthing restart: later scenarios dial a static address.
         address = f"tcp://{os.environ['PEER_BEP']}"
         ok, _ = device.phone("PATCH", f"/rest/config/devices/{self.peer_id}", {"addresses": [address]})
         if ok is not True:
             raise Failure("could not set the peer address")
-        self.check(f"static peer address {address} set on the phone")
-        self.wait(90, "phone connected to the peer", self.peer_connected)
-        self.check("phone and peer connected")
+        self.check(f"static peer address {address} set on the phone for the later scenarios")
 
         self.wait(60, "Files screen opens automatically and lists the peer's files", ui.has,
                   "Clips" if playback else "Big video.mkv")
@@ -766,6 +838,7 @@ class Scenario:
             self.deselect_cases()
             self.sizes_case()
             self.verify_idle_sessions()
+        self.verify_direct_history()
         self.verify_crash_buffer()
         self.check("no crash in the crash buffer")
         device.shell(*demo, "exit")

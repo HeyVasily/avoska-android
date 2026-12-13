@@ -82,8 +82,12 @@ internal interface TransferBackend {
     fun connected(): Boolean
     fun alive(): Boolean = true
 
-    /** Acquire a hold that [release] balances even if waiting for startup is cancelled. */
-    suspend fun acquire()
+    /**
+     * Holds Syncthing for [request] and waits for its session; the session mode is the one this
+     * hold starts with. [taken] runs once the hold counts: from then on [release] balances it,
+     * even if waiting for the session is cancelled.
+     */
+    suspend fun acquire(request: TransferRequest, taken: () -> Unit)
     suspend fun release()
     suspend fun plan(request: TransferRequest): TransferPlan
     suspend fun stagedBytes(folderId: String): Long
@@ -126,6 +130,18 @@ internal class Transfers(
     val state: StateFlow<TransferState> = mutable.asStateFlow()
     private val waitingSync = MutableStateFlow<SyncStatus?>(null)
     val syncWaitingForNetwork = waitingSync.asStateFlow()
+
+    /**
+     * A Sync paused for the user to resume whose job Android refused. Another transfer may be
+     * shown meanwhile; the Sync shows again each time that one ends, until it is resumed or stopped.
+     */
+    private var pausedSync: SyncStatus? = null
+
+    /**
+     * Android refused the Sync's job: a start it dispatched before that ends without a transfer,
+     * until a Sync request is accepted. Other requests' cancellations leave it alone.
+     */
+    private var syncRefused = false
 
     private var running: Run? = null
     private var scheduled: TransferRequest? = null
@@ -219,6 +235,10 @@ internal class Transfers(
         }
         if (accepted) {
             if (cancelledStart?.first == request) cancelledStart = null
+            if (request == SYNC) {
+                pausedSync = null
+                syncRefused = false
+            }
             suppressUpdates = false
             if (select && request.kind == SyncKind.SINGLE_DOWNLOAD) request.refs.forEach(backend::select)
             if (queueAfterSync) {
@@ -228,7 +248,8 @@ internal class Transfers(
         } else {
             scheduled = pending
             scheduledId = previousId
-            mutable.value = if (active == null && pending == null && waitingSync.value == null) {
+            // A refused resume keeps the paused transfer shown, so it can be resumed again.
+            mutable.value = if (active == null && pending == null && waitingSync.value == null && previous.phase != TransferPhase.PAUSED) {
                 TransferState(failure = SyncFailure.OTHER)
             } else previous.copy(failure = SyncFailure.OTHER)
         }
@@ -330,6 +351,7 @@ internal class Transfers(
         val active = running?.takeIf { it.request.kind == target }
         val waiting = waitingSync.value?.takeIf { target == SyncKind.SYNC }
         val shown = current.request?.takeIf { it.kind == target }
+        if (target == SyncKind.SYNC && result == TransferResult.Stopped) pausedSync = null
         if (pending == null && active == null && waiting == null && shown == null) {
             if (result == TransferResult.Stopped) cancelScheduled(target)
             return@synchronized
@@ -365,6 +387,42 @@ internal class Transfers(
             SyncKind.UPDATE -> host.cancelScheduledUpdate()
         }
     }
+
+    /** A Sync is scheduled or waits for its network, and none runs. */
+    fun syncWaiting(): Boolean = synchronized(lock) {
+        running?.request != SYNC && (waitingSync.value != null || scheduled == SYNC)
+    }
+
+    /**
+     * Android refused the job the scheduled or waiting Sync needs: its job is cancelled, and the
+     * Sync stays paused for the user to resume.
+     */
+    fun syncNotRescheduled() = synchronized(lock) {
+        if (running?.request == SYNC) return@synchronized
+        val pending = scheduled == SYNC
+        val waiting = waitingSync.value
+        if (!pending && waiting == null) return@synchronized
+        host.cancelScheduledSync()
+        val current = mutable.value
+        val status = pausedStatus(SYNC, NETWORK_PAUSE, waiting ?: current.status?.takeIf { current.request == SYNC })
+        if (pending) scheduled = null
+        // A start Android already dispatched, for the scheduled job or a parked retry, ends
+        // without a transfer.
+        syncRefused = true
+        waitingSync.value = null
+        // Kept until resumed or stopped: a transfer shown now or later shows the Sync again when it ends.
+        pausedSync = status
+        if (current.request != null && current.request != SYNC && current.phase != TransferPhase.IDLE) {
+            // Another transfer is shown: it keeps the screen, and the Sync shows once it ends.
+            mutable.value = current.copy(next = if (pending) null else current.next)
+        } else {
+            mutable.value = TransferState(TransferPhase.PAUSED, SYNC, status, current.failure)
+        }
+        host.showSyncPause(status)
+    }
+
+    /** Android refused the Sync's job, and no Sync was requested since: a Sync start is stale. */
+    fun syncStartRefused(): Boolean = synchronized(lock) { syncRefused }
 
     fun waitingSyncConnectivityStopped(): Boolean = synchronized(lock) {
         waitingSync.value != null && systemStopped(SYNC, connectivity = true)
@@ -429,6 +487,7 @@ internal class Transfers(
         while (true) {
             var pendingDownload: Long? = null
             val previous = synchronized(lock) {
+                if (request == SYNC && syncRefused) return NETWORK_PAUSE
                 cancelledStart?.let { (cancelled, result) ->
                     if (cancelled == request) {
                         cancelledStart = null
@@ -571,8 +630,8 @@ internal class Transfers(
 
     private suspend fun awaitStartup(run: Run): TransferResult? = coroutineScope {
         val startup = async(start = CoroutineStart.UNDISPATCHED) {
-            run.holdTaken = true
-            backend.acquire()
+            // The run owns a hold only once the backend counted it: a cancelled acquire releases nothing.
+            backend.acquire(run.request) { run.holdTaken = true }
         }
         try {
             do {
@@ -820,7 +879,7 @@ internal class Transfers(
                 TransferState(TransferPhase.PAUSED, request, status)
             }
             else -> {
-                val waiting = waitingSync.value
+                val waiting = waitingSync.value ?: pausedSync
                 val failure = (result as? TransferResult.Failed)?.reason
                     ?: mutable.value.failure.takeIf { request?.kind == SyncKind.SINGLE_DOWNLOAD }
                 if (waiting == null) TransferState(failure = failure)

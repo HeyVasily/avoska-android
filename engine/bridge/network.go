@@ -20,6 +20,10 @@ type networkOptions struct {
 	DiscoveryServers []string `json:"discoveryServers"`
 	RelayServers     []string `json:"relayServers"`
 	STUNServers      []string `json:"stunServers"`
+	// LocalOnly starts a session that connects only over local networks:
+	// no discovery, relay or STUN servers, no NAT, TCP listeners only, and
+	// every device limited to the local subnets (see localNetworks).
+	LocalOnly bool `json:"localOnly"`
 }
 
 func parseNetwork(raw string) (networkOptions, error) {
@@ -32,11 +36,26 @@ func parseNetwork(raw string) (networkOptions, error) {
 		if token, _ := dec.Token(); token != json.Delim('{') {
 			return n, fmt.Errorf("network options must be an object")
 		}
+		seen := map[string]bool{}
 		for dec.More() {
 			token, _ := dec.Token() // Valid JSON guarantees an object key here.
 			key := token.(string)
+			if seen[key] {
+				return n, fmt.Errorf("duplicate network option %q", key)
+			}
+			seen[key] = true
 			var addresses *[]string
 			switch key {
+			case "localOnly":
+				var on *bool
+				if err := dec.Decode(&on); err != nil {
+					return n, fmt.Errorf("network option %q: %w", key, err)
+				}
+				if on == nil {
+					return n, fmt.Errorf("network option %q must be true or false", key)
+				}
+				n.LocalOnly = *on
+				continue
 			case "listenAddresses":
 				addresses = &n.ListenAddresses
 			case "discoveryServers":
@@ -47,9 +66,6 @@ func parseNetwork(raw string) (networkOptions, error) {
 				addresses = &n.STUNServers
 			default:
 				return n, fmt.Errorf("unknown network option %q", key)
-			}
-			if *addresses != nil {
-				return n, fmt.Errorf("duplicate network option %q", key)
 			}
 			if err := dec.Decode(addresses); err != nil {
 				return n, fmt.Errorf("network option %q: %w", key, err)
@@ -135,14 +151,16 @@ func ValidateNetwork(networkJSON string) (err error) {
 }
 
 func (n networkOptions) apply(o *config.OptionsConfiguration) {
+	if n.LocalOnly {
+		n.DiscoveryServers, n.RelayServers, n.STUNServers = []string{}, []string{}, []string{}
+	}
 	public := n.DiscoveryServers == nil && n.RelayServers == nil && n.STUNServers == nil
 	listeners := n.ListenAddresses
 	if listeners == nil {
-		for _, address := range config.DefaultListenAddresses {
-			if !strings.HasPrefix(address, "dynamic+") {
-				listeners = append(listeners, address)
-			}
-		}
+		listeners = directDefaults()
+	}
+	if n.LocalOnly {
+		listeners = tcpListeners(listeners)
 	}
 	if public {
 		n.DiscoveryServers = []string{"default"}
@@ -159,12 +177,39 @@ func (n networkOptions) apply(o *config.OptionsConfiguration) {
 	o.RelaysEnabled = len(n.RelayServers) > 0
 	o.RawStunServers = xmlAddresses(n.STUNServers)
 	o.StunKeepaliveStartS = 0
+	defaults := config.New(protocol.EmptyDeviceID).Options
+	o.NATEnabled = defaults.NATEnabled && !n.LocalOnly
 	if len(n.STUNServers) != 0 {
-		defaults := config.New(protocol.EmptyDeviceID).Options
-		o.NATEnabled = defaults.NATEnabled
 		o.StunKeepaliveStartS = defaults.StunKeepaliveStartS
 		o.StunKeepaliveMinS = defaults.StunKeepaliveMinS
 	}
+}
+
+// directDefaults is Syncthing's default listen list without the relay pool.
+func directDefaults() []string {
+	var direct []string
+	for _, address := range config.DefaultListenAddresses {
+		if !strings.HasPrefix(address, "dynamic+") {
+			direct = append(direct, address)
+		}
+	}
+	return direct
+}
+
+// tcpListeners keeps the TCP listen addresses, with "default" expanded. A
+// QUIC connection can move to another address after admission, so a
+// local-only session accepts only TCP; the phone still dials QUIC, which
+// ends with the run when the phone's own network changes.
+func tcpListeners(addresses []string) []string {
+	tcp := []string{}
+	for _, address := range addresses {
+		if address == "default" {
+			tcp = append(tcp, tcpListeners(directDefaults())...)
+		} else if u, err := url.Parse(address); err == nil && slices.Contains([]string{"tcp", "tcp4", "tcp6"}, u.Scheme) {
+			tcp = append(tcp, address)
+		}
+	}
+	return tcp
 }
 
 func xmlAddresses(addresses []string) []string {

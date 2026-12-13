@@ -56,6 +56,9 @@ func TestMain(m *testing.M) {
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
 
+	if out := os.Getenv(announceToEnv); out != "" {
+		os.Exit(writeAnnouncement(out, os.Getenv(announceEnv)))
+	}
 	if home := os.Getenv(helperHomeEnv); home != "" {
 		os.Exit(runHelper(home))
 	}
