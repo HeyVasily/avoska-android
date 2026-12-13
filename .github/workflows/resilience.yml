@@ -214,9 +214,7 @@ jobs:
           script: |
             touch "$RUNNER_TEMP/emulator-1/booted"
             bash dev/emulator-attempts.sh expect-page-size "$EXPECT_PAGE_SIZE"
-            if [ "$PROFILE" = rounds ]; then
-              bash dev/resilience-standby.sh || echo "::warning::Could not install the App Standby overlay"
-            fi
+            if [ "$PROFILE" = rounds ]; then bash dev/resilience-standby.sh || echo "::warning::Could not install the App Standby overlay"; fi
             python3 -I dev/emulator-memory.py --guest-reboot "$RUNNER_TEMP/emulator-1/boot-logcat.txt" ".build/emulator-memory/attempt-1" bash dev/resilience.sh --profile "$PROFILE" --seed "$SEED" --rounds "$ROUNDS"
       - name: Check that the emulator booted
         id: boot
@@ -246,9 +244,7 @@ jobs:
           script: |
             touch "$RUNNER_TEMP/emulator-2/booted"
             bash dev/emulator-attempts.sh expect-page-size "$EXPECT_PAGE_SIZE"
-            if [ "$PROFILE" = rounds ]; then
-              bash dev/resilience-standby.sh || echo "::warning::Could not install the App Standby overlay"
-            fi
+            if [ "$PROFILE" = rounds ]; then bash dev/resilience-standby.sh || echo "::warning::Could not install the App Standby overlay"; fi
             python3 -I dev/emulator-memory.py --guest-reboot "$RUNNER_TEMP/emulator-2/boot-logcat.txt" ".build/emulator-memory/attempt-2" bash dev/resilience.sh --profile "$PROFILE" --seed "$SEED" --rounds "$ROUNDS"
       - name: Check that the emulator booted on the second attempt
         id: boot2
