@@ -82,9 +82,12 @@ internal interface TransferBackend {
     fun connected(): Boolean
     fun alive(): Boolean = true
 
-    /** Acquire a hold that [release] balances even if waiting for startup is cancelled. */
-    /** Holds Syncthing for [request]; the session mode is the one this hold starts with. */
-    suspend fun acquire(request: TransferRequest)
+    /**
+     * Holds Syncthing for [request] and waits for its session; the session mode is the one this
+     * hold starts with. [taken] runs once the hold counts: from then on [release] balances it,
+     * even if waiting for the session is cancelled.
+     */
+    suspend fun acquire(request: TransferRequest, taken: () -> Unit)
     suspend fun release()
     suspend fun plan(request: TransferRequest): TransferPlan
     suspend fun stagedBytes(folderId: String): Long
@@ -128,7 +131,10 @@ internal class Transfers(
     private val waitingSync = MutableStateFlow<SyncStatus?>(null)
     val syncWaitingForNetwork = waitingSync.asStateFlow()
 
-    /** A Sync paused for the user to resume while another transfer is shown; shown when that one ends. */
+    /**
+     * A Sync paused for the user to resume whose job Android refused. Another transfer may be
+     * shown meanwhile; the Sync shows again each time that one ends, until it is resumed or stopped.
+     */
     private var pausedSync: SyncStatus? = null
 
     private var running: Run? = null
@@ -233,7 +239,8 @@ internal class Transfers(
         } else {
             scheduled = pending
             scheduledId = previousId
-            mutable.value = if (active == null && pending == null && waitingSync.value == null) {
+            // A refused resume keeps the paused transfer shown, so it can be resumed again.
+            mutable.value = if (active == null && pending == null && waitingSync.value == null && previous.phase != TransferPhase.PAUSED) {
                 TransferState(failure = SyncFailure.OTHER)
             } else previous.copy(failure = SyncFailure.OTHER)
         }
@@ -609,8 +616,8 @@ internal class Transfers(
 
     private suspend fun awaitStartup(run: Run): TransferResult? = coroutineScope {
         val startup = async(start = CoroutineStart.UNDISPATCHED) {
-            run.holdTaken = true
-            backend.acquire(run.request)
+            // The run owns a hold only once the backend counted it: a cancelled acquire releases nothing.
+            backend.acquire(run.request) { run.holdTaken = true }
         }
         try {
             do {
@@ -858,7 +865,7 @@ internal class Transfers(
                 TransferState(TransferPhase.PAUSED, request, status)
             }
             else -> {
-                val waiting = waitingSync.value ?: pausedSync.also { pausedSync = null }
+                val waiting = waitingSync.value ?: pausedSync
                 val failure = (result as? TransferResult.Failed)?.reason
                     ?: mutable.value.failure.takeIf { request?.kind == SyncKind.SINGLE_DOWNLOAD }
                 if (waiting == null) TransferState(failure = failure)

@@ -312,9 +312,27 @@ class TransfersTest {
         assertEquals(TransferPhase.PAUSED, f.transfers.state.value.phase)
         assertEquals(SYNC, f.transfers.state.value.request)
         assertEquals(syncId, f.transfers.state.value.status?.id)
+
+        // Another Download now does not lose the paused Sync.
+        val second = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ONE))
+        assertTrue(f.transfers.request(second))
+        assertEquals(TransferResult.Finished(1), f.transfers.run(second))
+        assertEquals(TransferPhase.PAUSED, f.transfers.state.value.phase)
+        assertEquals(syncId, f.transfers.state.value.status?.id)
+
+        // Nor does a resume that Android refuses.
+        f.host.accept = false
+        assertFalse(f.transfers.resume())
+        assertEquals(TransferPhase.PAUSED, f.transfers.state.value.phase)
+        assertEquals(SYNC, f.transfers.state.value.request)
+        assertEquals(syncId, f.transfers.state.value.status?.id)
+
+        f.host.accept = true
         assertTrue(f.transfers.resume())
         assertTrue(f.host.hasScheduledSync())
-        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+        // ONE came with the Download now runs: the resumed Sync has nothing left to fetch.
+        assertEquals(TransferResult.Finished(0), f.transfers.run(SYNC))
+        assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
     }
 
     @Test
@@ -324,6 +342,27 @@ class TransfersTest {
         assertEquals(0, f.host.cancelledSyncs)
         assertTrue(f.host.syncPauses.isEmpty())
         assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+    }
+
+    @Test
+    fun aRunStoppedBeforeItsHoldCountsReleasesNothing() = runTest {
+        val f = fixture(ONE)
+        f.backend.beforeHold = CompletableDeferred()
+        f.transfers.submit(SYNC)
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertEquals(listOf(SyncKind.SYNC), f.backend.acquired)
+        f.transfers.stop()
+        assertEquals(TransferResult.Stopped, sync.await())
+        assertEquals(0, f.backend.holds)
+        assertFalse("release" in f.backend.cleanup)
+
+        // The next Sync takes and releases exactly its own hold.
+        f.backend.beforeHold = null
+        f.transfers.submit(SYNC)
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+        assertEquals(0, f.backend.holds)
+        assertEquals(1, f.backend.cleanup.count { it == "release" })
     }
 
     @Test
@@ -1474,6 +1513,8 @@ class TransfersTest {
         var online = true
         var running = true
         var ready: CompletableDeferred<Unit>? = null
+        /** Holds acquire before the hold counts, like a backend that waits to take it. */
+        var beforeHold: CompletableDeferred<Unit>? = null
         var releaseGate: CompletableDeferred<Unit>? = null
         var stagingGate: CompletableDeferred<Unit>? = null
         var stagingReads = 0
@@ -1501,9 +1542,11 @@ class TransfersTest {
         override fun select(ref: FileRef) { kept += ref }
         override fun isKept(ref: FileRef) = ref in kept
 
-        override suspend fun acquire(request: TransferRequest) {
+        override suspend fun acquire(request: TransferRequest, taken: () -> Unit) {
             acquired += request.kind
+            beforeHold?.await()
             holds++
+            taken()
             maxHolds = maxOf(holds, maxHolds)
             ready?.await()
         }

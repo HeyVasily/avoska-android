@@ -125,7 +125,7 @@ internal class RestSyncEngine(
         indexedFolders = cached?.indexedFolders.orEmpty(),
     ))
     private val folders = MutableStateFlow<Map<String, FolderData>>(emptyMap())
-    private val sessionHolds: SessionHolds = SessionHolds(syncPolicy) { transfers.wake() }
+    private val sessionHolds = SessionHolds(syncPolicy)
     private val holds = sessionHolds.holds
     private val ready = MutableStateFlow(false)
     private val catalogueLock = Mutex()
@@ -154,15 +154,6 @@ internal class RestSyncEngine(
 
     /** Holds and the applied options change together, so a new hold never meets a pending restart. */
     private val holdLock = sessionHolds.lock
-
-    /**
-     * A session without local-only mode runs with its REST API, or none will run: the moment a
-     * change of the paired devices may be written.
-     */
-    private val normalSession get() = combine(sessionNetwork, api, visible, offline, live) { options, rest, shown, disabled, state ->
-        if (options != null) !isLocalOnlyOptions(options) && (rest != null || state.failure != null)
-        else rest == null && (!shown || disabled || state.failure != null)
-    }
     private var reconnectPending = false
 
     private fun reconnectAfterRemoval() = synchronized(holdLock) {
@@ -479,11 +470,7 @@ internal class RestSyncEngine(
     private suspend fun recoverFolderRemovals(rest: RestApi): Boolean =
         selection.folderRemovals().fold(false) { changed, id -> removeJournalledFolder(id, rest) || changed }
 
-    override suspend fun removeDevice(deviceId: String): Boolean = sessionHolds.changeDevices(normalSession) {
-        removeDeviceNow(deviceId)
-    }
-
-    private suspend fun removeDeviceNow(deviceId: String): Boolean {
+    override suspend fun removeDevice(deviceId: String): Boolean {
         val rest = api.value?.takeUnless { offline.value } ?: return false
         return withContext(Dispatchers.IO) {
             configLock.withLock {
@@ -592,10 +579,9 @@ internal class RestSyncEngine(
         Triple(rest.takeIf { state.listed != null }, disabled, state.failure != null)
     }.first { (rest, disabled, failed) -> rest != null || disabled || failed }
 
-    override suspend fun addDevice(deviceId: String, untrusted: Boolean): AddDeviceResult =
-        sessionHolds.changeDevices(normalSession) {
-            withContext(Dispatchers.IO) { addWhenReady(deviceId, untrusted) }
-        }
+    override suspend fun addDevice(deviceId: String, untrusted: Boolean): AddDeviceResult = withContext(Dispatchers.IO) {
+        addWhenReady(deviceId, untrusted)
+    }
 
     override fun retryEngineStart() {
         if (live.value.failure != null) {
@@ -1177,8 +1163,8 @@ internal class RestSyncEngine(
             return if (ready.value) neededBytes(plannedFiles(request, data), data) else 0L
         }
 
-        override suspend fun acquire(request: TransferRequest) {
-            sessionHolds.take(request.kind)
+        override suspend fun acquire(request: TransferRequest, taken: () -> Unit) {
+            sessionHolds.take(request.kind, taken)
             // Ready only counts for a session with the applied options and mode: one about to
             // restart for new options is not used.
             combine(ready, live, offline, sessionNetwork, appliedNetwork) { loaded, session, disabled, running, applied ->

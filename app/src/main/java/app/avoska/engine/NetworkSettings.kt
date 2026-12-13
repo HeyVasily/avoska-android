@@ -97,10 +97,6 @@ internal fun localOnlyOptions(options: String): String {
 internal fun sessionNetworkOptions(applied: String, held: HeldSession?): String =
     if (held?.localOnly == true) localOnlyOptions(applied) else applied
 
-/** Whether [options] start a local-only session. */
-internal fun isLocalOnlyOptions(options: String): Boolean =
-    options.isNotEmpty() && Json.parseToJsonElement(options).jsonObject["localOnly"] == JsonPrimitive(true)
-
 /**
  * What the Sync network setting asks of a Sync now, read from the current network and setting.
  * [localNetwork] is set when the Sync must run in a local-only session: it names the network
@@ -123,16 +119,15 @@ internal fun heldSession(kind: SyncKind, policy: SyncPolicy) =
 /**
  * Whether a run of [kind] may transfer. Download now ignores the network setting. The run that
  * holds the session keeps it only while the policy asks for the same session: a local-only one
- * on the same network, or a normal one while the setting allows the network. A local-only run
- * also ends while a change of the paired devices waits ([deviceChange]). Each end is a network
- * pause, and the next run picks its session afresh. Other runs follow the setting.
+ * on the same network, or a normal one while the setting allows the network. Otherwise it ends
+ * with a network pause, and the next run picks its session afresh. Other runs follow the setting.
  */
-internal fun transferGate(kind: SyncKind, offline: Boolean, held: HeldSession?, policy: SyncPolicy, deviceChange: Boolean): TransferPause? =
+internal fun transferGate(kind: SyncKind, offline: Boolean, held: HeldSession?, policy: SyncPolicy): TransferPause? =
     when {
         offline -> TransferPause.OFFLINE
         kind == SyncKind.SINGLE_DOWNLOAD -> null
         held?.kind == kind -> TransferPause.NETWORK.takeIf {
-            held.localNetwork != policy.localNetwork || (held.localOnly && deviceChange) || (!held.localOnly && policy.blocked)
+            held.localNetwork != policy.localNetwork || (!held.localOnly && policy.blocked)
         }
         policy.blocked -> TransferPause.NETWORK
         else -> null
