@@ -1,6 +1,6 @@
 ---
 title: Download directly from a computer on a local network
-priority: P1
+priority: P0
 assignee: agent
 ---
 

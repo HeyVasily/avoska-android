@@ -1,6 +1,6 @@
 ---
 title: Show data used over the local network and over the internet
-priority: P1
+priority: P0
 assignee: agent
 ---
 
