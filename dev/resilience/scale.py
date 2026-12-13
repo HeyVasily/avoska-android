@@ -214,6 +214,8 @@ def playback(run, target, offsets, fail):
             fail("VLC did not receive the large video's content URI", target.name)
 
     try:
+        # Match the end-to-end guest setup before VLC enters full-screen playback.
+        run.setting("secure", "immersive_mode_confirmations", "confirmed")
         player.prepare(run.args.vlc)
         run.open_app()
         open_video()

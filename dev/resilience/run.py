@@ -1008,7 +1008,7 @@ class Run:
     def play(self):
         if self.args.profile != "rounds":
             return self.play_scale()
-        self.log(f"resilience: seed {self.seed}, {self.args.rounds} rounds")
+        self.log(f"resilience: seed {self.seed}, {len(self.scenario['plan'])} rounds")
         with open(os.path.join(self.out, "scenario.json"), "w", encoding="utf-8") as f:
             json.dump(self.scenario, f, indent=1, ensure_ascii=False)
         self.setup_peer()
@@ -1129,7 +1129,7 @@ def main():
         if crashes:
             raise Failure("INVARIANT", "crash", "\n".join(crashes))
         verdict["result"] = "pass"
-        workload = f"{args.rounds} rounds" if args.profile == "rounds" else args.profile
+        workload = f"{len(verdict['round_seconds'])} rounds" if args.profile == "rounds" else args.profile
         run.log(f"RESILIENCE PASSED: seed {args.seed}, {workload}")
     except Exception as e:  # noqa: BLE001 - every error is a red run with the seed and replay
         site = traceback.extract_tb(e.__traceback__)[-1].name
