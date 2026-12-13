@@ -3,7 +3,7 @@ helper mode, as dev/e2e-emulator.sh runs it), with discovery, relays and NAT off
 send rate. The harness is the folder's only writer: the watcher and periodic rescans are off, every
 content is written outside the folder and renamed in, and each change is followed by a scan."""
 
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 import datetime
 import http.client
 import io
@@ -25,10 +25,13 @@ class PeerExited(RuntimeError):
     """The peer process ended during startup."""
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+def free_ports(count):
+    with ExitStack() as stack:
+        sockets = [stack.enter_context(socket.socket()) for _ in range(count)]
+        for listener in sockets:
+            listener.bind(("127.0.0.1", 0))
+        return [listener.getsockname()[1] for listener in sockets]
+
 
 
 def epoch(stamp, whole=True):
@@ -91,8 +94,8 @@ class Peer:
         self.home = os.path.join(run_dir, "home")
         self.folder = os.path.join(run_dir, "folder")
         self.incoming = os.path.join(run_dir, "incoming")
-        self.gui = f"127.0.0.1:{free_port()}"
-        port = free_port()
+        gui_port, port = free_ports(2)
+        self.gui = f"127.0.0.1:{gui_port}"
         self.listen = f"tcp://{bind_ip}:{port}"
         self.address = f"tcp://{host_ip}:{port}"
         self.key = secrets.token_hex(16)

@@ -7,7 +7,7 @@ import re
 import ssl
 from urllib.parse import parse_qs, urlsplit
 
-from peer import free_port, http_request
+from peer import free_ports, http_request
 import waits
 
 LOOPBACK = "127.0.0.1"
@@ -27,7 +27,8 @@ class Servers:
         self.state.mkdir(parents=True)
         self.guest_host = guest_host
         self.wait = wait
-        self.relay_port, self.status_port, self.discovery_port = (free_port() for _ in range(3))
+        self.relay_port, self.status_port, self.discovery_port, peer_port = free_ports(4)
+        self.peer_gui = f"{LOOPBACK}:{peer_port}"
         self.relay_id = self.discovery_id = None
         self.relay = self.discovery = None
         self.relay_boots = 0

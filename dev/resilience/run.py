@@ -830,13 +830,13 @@ class Run:
             return None, "staging could not be read"
         return snapshot["transfer"]["phase"] == "RUNNING" and bool(parts), f"{snapshot['transfer']}, parts {parts}"
 
-    def heal(self):
+    def heal(self, reconnect_limit=120):
         if self.wifi_off:
             self.wifi_on()
         if device.app_on_top()[0] is not True:
             self.open_app()
         # Connected again, by a connection set up after the last kill or reopen.
-        self.wait(120, "the peer is connected to the phone",
+        self.wait(reconnect_limit, "the peer is connected to the phone",
                   lambda: self.peer.connected_since(self.phone_id, self.disrupted))
         self.trace(op="heal")
 
@@ -985,8 +985,10 @@ class Run:
         computer = self.peer.rest("GET", "/rest/system/connections", expected=dict)
         if phone is None or computer is None:
             return None, detail
-        pair = [source.get("connections", {}).get(remote, {}) for source, remote in
+        pair = [source.get("connections", {}).get(remote) for source, remote in
                 ((phone, self.peer.device_id), (computer, self.phone_id))]
+        if any(not isinstance(link, dict) or type(link.get("connected")) is not bool for link in pair):
+            return None, "a peer omitted its connection state"
         for link in pair:
             if link.get("connected") and not relay.all_relay(link):
                 raise Failure("INVARIANT", None, "the private-network pair used a transport other than the relay")
@@ -997,7 +999,7 @@ class Run:
         servers = self.servers = relay.Servers(self.out, self.args.host_ip, self.wait)
         servers.start_relay()
         servers.start_discovery()
-        self.peer.listen, self.peer.address = servers.host_relay, servers.phone_relay
+        self.peer.listen, self.peer.address, self.peer.gui = servers.host_relay, servers.phone_relay, servers.peer_gui
         self.setup_peer()
 
         def registered():
@@ -1017,6 +1019,14 @@ class Run:
             raise Failure("HARNESS", None, "the computer did not start in the relay-only configuration")
 
         self.setup_device()
+        options_path = "/rest/config/options"
+        # An immediate retry can occur while the relay is down. Bound the next attempt as well.
+        ok, detail = device.phone_rest("PATCH", options_path, json.dumps({"relayReconnectIntervalM": 1}))
+        if not ok:
+            raise Failure("HARNESS", None, f"could not configure the phone's relay retry interval: {detail}")
+        self.wait(30, "the phone reports a one-minute relay retry interval",
+                  lambda: self.equals((device.phone_json(options_path)[0] or {}).get("relayReconnectIntervalM"), 1),
+                  "HARNESS")
         self.pair()
 
         def discovered():
@@ -1055,7 +1065,8 @@ class Run:
         self.disrupted = int(time.time()) + 1
         self.wait(3, "the clock reaches the next second", lambda: time.time() >= self.disrupted, "HARNESS")
         servers.start_relay()
-        self.heal()
+        self.wait(120, "the computer registers on the restarted relay", registered)
+        self.heal(reconnect_limit=180)
         self.wait(90, "the restored connection is relayed on both sides", lambda: self.relay_pair_state(True))
         self.converge()
         self.wait_for_copy(path)

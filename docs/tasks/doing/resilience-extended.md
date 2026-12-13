@@ -51,4 +51,4 @@ The default-branch nightly reporter groups failing jobs by signature. It opens a
 Successful eight-round samples on both APIs took 16:33 to 22:54 in the emulator run step. Nightly now uses eight rounds per seed and keeps the 30-minute emulator step cap.
 
 ## Next
-Verify the relay-only discovery and recovery lane and the rebased branch in CI. The private HTTPS discovery readiness check expects HTTP 204. A host run verified that uncredentialed announcements are refused, the computer certificate can register the guest relay alias, and the same record and relay identity survive a relay restart.
+Verify the relay-only discovery and recovery lane and the rebased branch in CI. The private HTTPS discovery readiness check expects HTTP 204. A host run verified that uncredentialed announcements are refused, the computer certificate can register the guest relay alias, and the same record and relay identity survive a relay restart. Verify explicit per-peer disconnect states and set a bounded relay retry interval through the phone REST API before the failure.
