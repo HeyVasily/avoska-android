@@ -60,10 +60,11 @@ PY
 mkdir -p "$OUT"
 cd "$ROOT"
 ./gradlew --console=plain "${AVOSKA_GRADLE_INFO:--q}" --dependency-verification strict \
-  ${AVOSKA_GRADLE_OFFLINE:+"--offline"} assembleDebug
+  ${AVOSKA_GRADLE_OFFLINE:+"--offline"} assembleDebug assembleDebugAndroidTest
 (cd engine && go test -c -tags noassets -o "$OUT/peer.test" .)
 
 run=(python3 "$ROOT/dev/resilience/run.py" "${args[@]}" --apk "$ROOT/app/build/outputs/apk/debug/app-debug.apk"
+  --viewer "$ROOT/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
   --peer "$OUT/peer.test" --out "$OUT" --host-ip "$HOST_IP" --bind-ip "$BIND_IP")
 if [ "$DEVICE_TOOL" = adb ]; then
   "${run[@]}"

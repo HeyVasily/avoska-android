@@ -7,6 +7,9 @@ touches:
   - dev/resilience/
   - dev/resilience.sh
   - .github/workflows/resilience.yml
+  - app/src/debug/java/app/avoska/DebugHooks.kt
+  - app/src/androidTest/AndroidManifest.xml
+  - app/src/androidTest/java/app/avoska/open/ResilienceViewerActivity.kt
   - docs/ci.md
   - docs/verification.md
 ---
@@ -17,7 +20,7 @@ The Resilience suite ([verification.md](../../verification.md#resilience-suite),
 ## Steps
 - [x] Faults: `adb reboot` with a dead-process snapshot of the files, then Doze, Battery Saver and the restricted standby bucket, each read back before the next step.
 - [x] Faults: a full disk (`fallocate` in `/data/local/tmp`) and the storage-low signal; mobile data only.
-- [ ] App actions: Download now and opening a file that is still downloading, with a test viewer that hashes what it reads.
+- [x] App actions: Download now and opening a file that is still downloading, with a test viewer that hashes what it reads.
 - [ ] Own discovery and relay servers (`stdiscosrv`, `strelaysrv`) on the runner, with the peer reachable only through the relay.
 - [ ] Scale runs: 100k files at the peer, resume of a multi-gigabyte file, VLC seeking past 4 GB.
 - [ ] Shrinking a failing seed to a minimal trace, kept in a corpus that is replayed every night.
@@ -30,5 +33,7 @@ Round one observes a download in flight before reboot. The dead-process snapshot
 
 After the first seeded checkpoint, fill the library's filesystem until fewer bytes than the new selection needs are free. Check `OUT_OF_SPACE` and the anchor, release the filler, then force Android's storage-low signal at normal free space. A fresh peer session on cellular with Wi-Fi off downloads the missing selection under that signal. Restore both network settings and confirm JobScheduler sees storage OK before running the full invariant check.
 
+With Sync network Off, the real row menu's Download now stages the requested file as a single-file transfer, selects it and publishes the peer's bytes while Sync remains blocked. With Sync network Any, tapping a separate file during its transfer must show the pending-open state before publication, including after any metered confirmation. The viewer in a separate APK receives one granted URI and reads exactly the peer's byte count and hash. A full checkpoint verifies recovery and both selections.
+
 ## Next
-Exercise Download now through the row menu with Sync network Off. Use a fresh file with no local copy, observe a single-file transfer for it, and verify that it becomes selected and published with the peer's hash while ordinary Sync remains off. Use a different fresh large file for the open action. Start Sync for it on Any network, observe its exact staging part and the absence of a published copy, then tap it and confirm the mobile-data dialog if shown. Require evidence that the open request was accepted while the copy was still incomplete. The test APK's viewer runs under a separate UID, records when it gets the granted content URI, and reports a byte count and hash after reading it to EOF. Reject an early, missing, duplicate or wrong-file handoff. Restore the normal Sync setting and check the regular invariants.
+Verify the first stage on API 34 and 36 in GitHub CI. Continue with the discovery and relay servers after the local-peers fixture changes are available.

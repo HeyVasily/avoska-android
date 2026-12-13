@@ -15,6 +15,7 @@ import os
 import random
 import sys
 import time
+from urllib.parse import unquote
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -321,6 +322,14 @@ class Run:
             self.wifi_off = True
         elif op == "wifi_on":
             self.wifi_on()
+        elif op == "download_now":
+            path = step["path"]
+            self.tap_text(f"More actions for {path}")
+            self.tap_text("Download now")
+            self.wait(90, f"Download now stages {path!r} as a single-file transfer",
+                      lambda: self.part_in_flight(path, "SINGLE_DOWNLOAD"))
+            self.model.select(path)
+            record.update(path=path, result="SINGLE_DOWNLOAD")
         self.trace(**record)
 
     def select(self, path, keep):
@@ -534,7 +543,7 @@ class Run:
                                        d["transfer"]["failure"] == "OUT_OF_SPACE"))
             self.trace(op="full_disk", path=path, available_before=free, available_after=remaining, accepted=ok, result=detail)
         finally:
-            self.device_command(f"rm -f -- {FILLER}")
+            self.device_command("rm -f -- /data/local/tmp/avoska-resilience-disk-fill")
             self.device_command("cmd devicestoragemonitor reset -f")
         restored = device.free_bytes()
         if restored is None or restored < size:
@@ -595,6 +604,118 @@ class Run:
                       lambda: self.equals(device.storage_not_low(), "true"), "HARNESS")
         self.trace(op="storage_low", manual_sync=path, cleared=True)
         self.checkpoint(label="storage-mobile")
+
+    def ui_position(self, *labels):
+        positions = {}
+
+        def find():
+            found = device.ui_positions(labels)
+            if found is None:
+                return None, "no accessibility tree"
+            positions.update(found)
+            return bool(positions), str(list(positions))
+        self.wait(25, f"a visible {', '.join(repr(label) for label in labels)}", find)
+        return next((label, positions[label]) for label in labels if label in positions)
+
+    def tap_text(self, label):
+        _, (x, y) = self.ui_position(label)
+        self.device_command(f"input tap {x} {y}")
+
+    def part_in_flight(self, path, kind):
+        snapshot = self.probe.read()
+        parts = device.staged_parts()
+        if snapshot is None or parts is None:
+            return None, "no probe or staging read"
+        transfer = snapshot["transfer"]
+        staged = device.part_name(FOLDER, path) in parts
+        return transfer["phase"] == "RUNNING" and transfer["kind"] == kind and staged, f"{transfer}, target staged={staged}"
+
+    def wait_for_copy(self, path):
+        def read():
+            digest = device.copy_sha(FOLDER, path)
+            if digest is None:
+                return None, "could not read the file"
+            if digest and not self.model.holds(path, digest):
+                raise Failure("INVARIANT", "copies", f"{path!r} was published with SHA-256 {digest}")
+            return bool(digest), f"SHA-256 {digest}" if digest else "not published yet"
+        self.wait(180, f"{path!r} is published with the peer's bytes", read)
+
+    def viewer_unopened(self):
+        def read():
+            events = device.viewer_events()
+            if events:
+                raise Failure("INVARIANT", None, f"the viewer opened before it should have: {events}")
+            return True if events is not None else None
+        self.wait(15, "the viewer has no handoff yet", read, "HARNESS")
+
+    def open_downloading(self, path):
+        self.sync_accepted()
+        self.wait(90, f"Sync is staging {path!r}", lambda: self.part_in_flight(path, "SYNC"))
+        if self.copy_sha(path):
+            raise Failure("STUCK", None, f"{path!r} was published before tapping the incomplete file")
+        self.tap_text(path)
+        pending = "Downloading… opens when ready"
+        label, (x, y) = self.ui_position(pending, "Download now")
+        if label == "Download now":
+            self.device_command(f"input tap {x} {y}")
+            self.ui_position(pending)
+        if self.copy_sha(path):
+            raise Failure("STUCK", None, f"{path!r} was published before the pending-open check")
+        self.viewer_unopened()
+        self.trace(op="open_downloading", path=path, pending=True)
+
+        def read_viewer():
+            events = device.viewer_events()
+            if events is None:
+                return None, "the viewer's report is unreadable"
+            if any(event.get("event") == "error" for event in events) or len(events) > 2:
+                raise Failure("INVARIANT", None, f"the viewer reported an error or duplicate handoff: {events}")
+            if len(events) < 2:
+                return False, str(events)
+            opened, read = events
+            expected = self.model.files[path]
+            uri = opened.get("uri") or ""
+            if (opened.get("event") != "opened" or not uri.startswith(f"content://{PKG}.files/")
+                    or not unquote(uri).endswith("/" + path)
+                    or read != {"event": "read", "bytes": expected["size"], "sha256": expected["sha256"]}):
+                raise Failure("INVARIANT", None, f"the viewer received the wrong URI or bytes for {path!r}: {events}")
+            return True, json.dumps(events, ensure_ascii=False)
+        report = self.wait(180, "the separate viewer reads the granted content URI to EOF", read_viewer)
+        self.trace(op="viewer", path=path, report=report)
+        self.device_command("input keyevent KEYCODE_BACK")
+        self.wait(30, "Back from the viewer returns to Avoska", device.app_on_top)
+        self.wait_for_copy(path)
+        return read_viewer
+
+    def app_actions(self):
+        adb("uninstall", device.VIEWER_PKG)
+        rc, out = adb("install", "-t", self.args.viewer, timeout=300)
+        if rc != 0:
+            raise Failure("HARNESS", None, f"the viewer APK did not install: {out.strip()[-300:]}")
+        self.device_command(device.app_shell("touch files/debug-resilience-viewer"))
+        self.step(self.scenario["download"])
+        download = self.model.new_path(self.scenario["download"])
+        self.phone_has_index()
+        self.command("syncNetwork", network="OFF")
+        try:
+            self.step({"op": "download_now", "path": download})
+            self.wait_for_copy(download)
+            self.wait(30, "the single-file transfer ends", self.probe.holds(lambda d: d["transfer"]["phase"] == "IDLE"))
+            ok, detail = self.command("sync")
+            if ok or detail != "the sync network setting is Off":
+                raise Failure("INVARIANT", None, f"ordinary Sync was not blocked by Off: {(ok, detail)}")
+            self.viewer_unopened()
+        finally:
+            self.command("syncNetwork", network="ANY")
+        self.step(self.scenario["opening"])
+        opening = self.model.new_path(self.scenario["opening"])
+        self.phone_has_index()
+        read_viewer = self.open_downloading(opening)
+        self.heal()
+        self.converge()
+        self.checkpoint(label="app-actions")
+        self.wait(15, "the viewer still has exactly one handoff", read_viewer)
+        self.device_command(device.app_shell("rm -f -- /data/user/0/app.avoska/files/debug-resilience-viewer"))
 
     # ------------------------------------------------------------------ round
     def kickoff(self, steps):
@@ -803,12 +924,15 @@ class Run:
             t_check = time.monotonic()
             if i == 1:
                 self.storage_and_mobile_faults()
+                self.app_actions()
+            t_cases = time.monotonic()
             self.end_session()
             done = time.monotonic()
             timings.append(round(done - t, 1))
             self.log(f"ROUND {i} ok in {done - t:.0f} s (kick-off and burst {t_burst - t:.0f} s, heal and converge "
                      f"{t_converge - t_burst:.0f} s with {syncs} Syncs, checkpoint {t_check - t_converge:.0f} s, "
-                     f"session end, checkpoint and reopen {done - t_check:.0f} s); "
+                     f"fixed storage and app cases {t_cases - t_check:.0f} s, "
+                     f"session end, checkpoint and reopen {done - t_cases:.0f} s); "
                      f"{len(self.model.files)} files, {len(self.model.selected_paths())} selected")
         return timings
 
@@ -847,6 +971,7 @@ def main():
     parser.add_argument("--seed", type=int)
     parser.add_argument("--rounds", type=int, default=3, help="rounds per run, at least 1")
     parser.add_argument("--apk")
+    parser.add_argument("--viewer")
     parser.add_argument("--peer")
     parser.add_argument("--out", default=".build/resilience")
     parser.add_argument("--host-ip", default="10.0.2.2")
@@ -862,8 +987,8 @@ def main():
         return 1 if violations else 0
     if args.rounds < 1:
         parser.error("--rounds must be at least 1")
-    if not (args.apk and args.peer):
-        parser.error("--apk and --peer are required for a run")
+    if not (args.apk and args.viewer and args.peer):
+        parser.error("--apk, --viewer and --peer are required for a run")
     if args.seed is None:
         args.seed = random.SystemRandom().randrange(1, 10**9)
     os.makedirs(args.out, exist_ok=True)

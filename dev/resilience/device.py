@@ -7,11 +7,13 @@ import json
 import os
 import re
 import shlex
+import xml.etree.ElementTree as ET
 from typing import NamedTuple
 
 import waits
 
 PKG = "app.avoska"
+VIEWER_PKG = f"{PKG}.test"
 PROBE = f"content://{PKG}.e2e"
 PROBE_STATE = f"content read --uri '{PROBE}/state'"
 COMMANDS = f"content://{PKG}.e2e.command"
@@ -478,6 +480,51 @@ def app_on_top():
 def app_left():
     on_top, focus = app_on_top()
     return (None if on_top is None else not on_top), focus
+
+
+def ui_positions(labels):
+    """Centers of visible text or descriptions in a fresh accessibility tree."""
+    path = "/data/local/tmp/avoska-resilience-ui.xml"
+    result = shell(f"uiautomator dump {path} && cat {path}")
+    if result is None:
+        return None
+    _, marker, xml = result.partition("<?xml")
+    if not marker:
+        return unread("uiautomator dump", "expected an accessibility XML tree")
+    try:
+        root = ET.fromstring(marker + xml)
+    except ET.ParseError:
+        return unread("uiautomator dump", "could not parse the accessibility tree")
+    if root.tag != "hierarchy" or root.find("node") is None:
+        return unread("uiautomator dump", "expected a nonempty accessibility hierarchy")
+    positions = {}
+    for node in root.iter("node"):
+        if node.get("package") != PKG or node.get("enabled") == "false":
+            continue
+        label = next((node.get(key) for key in ("text", "content-desc") if node.get(key) in labels), None)
+        if label is not None:
+            bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+            if bounds is None:
+                return unread("uiautomator dump", f"could not read bounds for {label!r}")
+            left, top, right, bottom = map(int, bounds.groups())
+            if left < right and top < bottom:
+                positions[label] = ((left + right) // 2, (top + bottom) // 2)
+    return positions
+
+
+def viewer_events():
+    path = "files/resilience-viewer.jsonl"
+    command = f"run-as {VIEWER_PKG} sh -c 'if [ -e {path} ]; then cat {path}; fi'"
+    out = shell(command)
+    if out is None:
+        return None
+    try:
+        events = [json.loads(line) for line in out.splitlines()]
+    except ValueError:
+        return unread(command, "could not parse the viewer's report")
+    if not all(isinstance(event, dict) for event in events):
+        return unread(command, "expected viewer event objects")
+    return events
 
 
 def crashes():

@@ -52,6 +52,20 @@ class InventoryTest(unittest.TestCase):
 
 
 class EvidenceTest(unittest.TestCase):
+    def test_ui_positions_use_enabled_nodes_in_avoska_and_reject_a_truncated_dump(self):
+        state = """UI hierarchy dumped to: /data/local/tmp/ui.xml
+<?xml version="1.0"?>
+<hierarchy>
+  <node text="Download now" package="android" bounds="[10,20][30,40]"/>
+  <node text="Download now" package="app.avoska" enabled="false" bounds="[20,30][40,50]"/>
+  <node text="Download now" package="app.avoska" enabled="true" bounds="[30,40][50,60]"/>
+</hierarchy>
+"""
+        with mock.patch.object(device, "shell", return_value=state):
+            self.assertEqual({"Download now": (40, 50)}, device.ui_positions(["Download now"]))
+        with mock.patch.object(device, "shell", return_value=state.split("</hierarchy>")[0]):
+            self.assertIsNone(device.ui_positions(["Download now"]))
+
     def test_mobile_transport_is_from_the_matching_default_network(self):
         state = ("Active default network: 105\n"
                  "  NetworkAgentInfo{network{104} nc{[ Transports: WIFI Capabilities: INTERNET]}}\n"
