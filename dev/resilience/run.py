@@ -106,8 +106,7 @@ class Run:
     def wait(self, limit, what, observer, kind="STUCK"):
         previous = self.progress
         if previous:
-            message = waits.timeout_description(limit, self.w.scale, what)
-            self.progress = dict(previous, wait=message, signature=replay.signature(kind, None, "wait", message))
+            self.progress = dict(previous, wait=what)
             replay.atomic_json(Path(self.out) / "progress.json", self.progress)
         try:
             last = self.w.wait(limit, what, observer)

@@ -174,8 +174,15 @@ class ReplayTest(unittest.TestCase):
             replay.recover_interrupted(root, 36, "revision", 19)
             evidence = json.loads((root / "corpus-candidate.json").read_text())
             verdict = json.loads((root / "verdict.json").read_text())
-            self.assertEqual((evidence["trace"], evidence["signature"], evidence["run_number"]), (trace, signature, 19))
-            self.assertEqual((verdict["round"], verdict["result"], verdict["api"]), (2, "fail", 36))
+            self.assertEqual((evidence["trace"], evidence["signature"], evidence["run_number"]),
+                             (trace, verdict["signature"], 19))
+            self.assertEqual((verdict["round"], verdict["result"], verdict["api"], verdict["kind"]),
+                             (2, "fail", 36, "INTERRUPTED"))
+            self.assertIn("the converging Sync job ends", verdict["message"])
+            confirmed = replay.carry_evidence(36, signature, full_trace(7), None, "revision", 18)
+            replay.atomic_json(root / "confirmed.json", [confirmed])
+            corpus = report.merge_corpus([root / "confirmed.json", root / "corpus-candidate.json"])
+            self.assertEqual(corpus, [confirmed, evidence])
             replay.recover_interrupted(root, 34, "other", 20)
             self.assertEqual(json.loads((root / "verdict.json").read_text()), verdict)
 
