@@ -110,7 +110,9 @@ bash dev/test-engine.sh                         # default suite
 bash dev/test-engine.sh -test.run TestPaused    # one test
 ```
 
-The script vets the module, builds the test binary into `.build/engine/` and,
+The script vets the module, builds the test binary and Syncthing's relay server
+(`cmd/strelaysrv` from the pinned module, for the local peer tests) into
+`.build/engine/` and,
 where `unshare -rn` and `ip` work, runs it in a network namespace that has only
 a loopback interface. Otherwise it prints a warning and runs without one; the
 tests then rely on their loopback-only configuration. Inside the namespace
@@ -141,7 +143,8 @@ Run the index scale test with
   bridge runs in a separate child process to test recovery after SIGKILL.
 - Both use temporary homes, static `tcp://127.0.0.1:<port>` addresses, and
   have global and local discovery, relays, NAT, usage and crash reporting,
-  upgrades and the browser turned off. The phone folder is receive-only and is
+  upgrades and the browser turned off. The local peer tests add a private relay
+  on loopback and, for the upgrade, local discovery. The phone folder is receive-only and is
   created paused, set to `*`, then unpaused.
 
 ## Pinned versions
