@@ -1018,6 +1018,12 @@ class Run:
                 options.get("globalAnnounceEnabled") or options.get("localAnnounceEnabled")):
             raise Failure("HARNESS", None, "the computer did not start in the relay-only configuration")
 
+        event_path = "/rest/events?events=DeviceConnected&since=0&timeout=0"
+
+        def subscription_ready():
+            return True if self.peer.rest("GET", event_path, expected=list) is not None else None
+        # Syncthing creates a filtered event subscription on its first read.
+        self.wait(30, "the computer is recording connection events before pairing", subscription_ready, "HARNESS")
         self.setup_device()
         options_path = "/rest/config/options"
         # An immediate retry can occur while the relay is down. Bound the next attempt as well.
@@ -1071,10 +1077,17 @@ class Run:
         self.converge()
         self.wait_for_copy(path)
         self.checkpoint(label="relay")
-        events = self.peer.rest("GET", "/rest/events?events=DeviceConnected&since=0&timeout=0", expected=list)
-        links = [event["data"].get("type", "") for event in events or [] if event["data"].get("id") == self.phone_id]
-        if len(links) < 2 or any(not link.startswith("relay-") for link in links):
-            raise Failure("INVARIANT", None, f"the computer did not report two exclusively relayed connections: {links}")
+        links = []
+
+        def relayed_events():
+            events = self.peer.rest("GET", event_path, expected=list)
+            if events is None:
+                return None, "no connection journal"
+            links[:] = [event["data"].get("type", "") for event in events if event["data"].get("id") == self.phone_id]
+            if any(not link.startswith("relay-") for link in links):
+                raise Failure("INVARIANT", None, f"the computer reported a non-relay connection: {links}")
+            return len(links) >= 2, str(links)
+        self.wait(30, "the computer recorded both relay connections", relayed_events)
         self.trace(op="relay_recovered", connection_types=links, path=path)
         total = time.monotonic() - started
         self.log(f"SCALE relay outage and recovery took {total:.0f} s")
