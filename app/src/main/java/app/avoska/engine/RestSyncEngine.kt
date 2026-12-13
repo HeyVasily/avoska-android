@@ -1110,11 +1110,16 @@ internal class RestSyncEngine(
         null
     }
 
+    /**
+     * Offers selected work to an automatic run while a computer is connected; a connection
+     * refreshes the list and offers it then, so no run holds Syncthing waiting for one.
+     */
     private fun offerUpdates() {
-        if (!offline.value) {
+        val connected = live.value.connected.isNotEmpty()
+        if (!offline.value && connected) {
             transfers.offerUpdates(
                 hasWork = folders.value.values.any { it.pending.isNotEmpty() },
-                expediteRetry = visible.value && live.value.connected.isNotEmpty() && networkBlock.value == null,
+                expediteRetry = visible.value && networkBlock.value == null,
             )
         }
     }

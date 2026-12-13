@@ -127,7 +127,7 @@ An explicit deletion from another device hides the local copy. If a new name has
 
 Everything selected downloads without pressing Sync: newly selected files, files that failed earlier, new files in selected folders and new versions of files on the device.
 
-1. When the app refreshes the list and something selected is not on the device, it queues WorkManager work. It waits for a network the sync setting allows and for battery and storage to be above their low thresholds.
+1. When the app refreshes the list with a computer connected and something selected is not on the device, it queues WorkManager work. It waits for a network the sync setting allows and for battery and storage to be above their low thresholds.
 2. The download continues after the app is closed. WorkManager can resume it across runs of about 10 minutes and after a network interruption. A paused run can say “Waiting for an allowed network”. Progress appears in each downloading row, in the bar like a Sync while the app is open, and in the notification.
 3. Sync or Download now while the automatic sync works takes over; partial downloads are reused. When it ends with selected content left, the automatic sync is queued again.
 4. Stop ends it until the app opens again or the user starts a transfer. With Sync network Off nothing downloads by itself.

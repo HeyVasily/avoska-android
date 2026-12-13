@@ -267,7 +267,8 @@ class Scenario:
     def automatic_sync(self, enabled):
         """Allows or holds automatic runs; the Sync button cases hold them so a selection waits for Sync."""
         state = "allowed" if enabled else "held"
-        self.wait(20, f"automatic sync {state}", self.device.command, "automaticSync", enabled=str(enabled).lower())
+        value = str(enabled).lower()
+        self.wait(20, f"automatic sync {state}", lambda: self.device.command("automaticSync", enabled=value))
 
     def synced_shown(self):
         return self.ui.query(lambda: any("Synced just now" in text for text in self.ui.texts))
