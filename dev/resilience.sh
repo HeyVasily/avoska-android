@@ -97,7 +97,11 @@ if [ "$shrink" = 1 ]; then
   [ -f "$OUT/peer.test" ] || { printf 'shrink requires the artifacts of the failing run\n' >&2; exit 2; }
   python3 "$ROOT/dev/resilience/replay.py" --source "$OUT" --output "$ROOT/.build/resilience-shrink" -- "${run[@]}"
 elif [ "$DEVICE_TOOL" = adb ]; then
-  "${run[@]}"
+  if [ -n "${RESILIENCE_ROUND_BUDGET:-}" ]; then
+    timeout --kill-after=10 "$RESILIENCE_ROUND_BUDGET" "${run[@]}"
+  else
+    "${run[@]}"
+  fi
 else
   android-broker run --device phone --api "${E2E_API:-36}" --wait 900 -- "${run[@]}"
 fi

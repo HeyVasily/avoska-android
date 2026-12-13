@@ -249,6 +249,7 @@ jobs:
           ROUNDS: ${{ needs.plan.outputs.rounds }}
           PROFILE: ${{ matrix.profile }}
           RESILIENCE_REPLAY: ${{ matrix.trace != null && '1' || '0' }}
+          RESILIENCE_ROUND_BUDGET: ${{ github.event_name == 'schedule' && matrix.profile == 'rounds' && '1380' || '' }}
           E2E_VLC_APK: ${{ matrix.profile == 'large' && format('{0}/vlc.apk', runner.temp) || '' }}
         with:
           api-level: ${{ matrix.image-api }}
@@ -280,6 +281,7 @@ jobs:
           ROUNDS: ${{ needs.plan.outputs.rounds }}
           PROFILE: ${{ matrix.profile }}
           RESILIENCE_REPLAY: ${{ matrix.trace != null && '1' || '0' }}
+          RESILIENCE_ROUND_BUDGET: ${{ github.event_name == 'schedule' && matrix.profile == 'rounds' && '1380' || '' }}
           E2E_VLC_APK: ${{ matrix.profile == 'large' && format('{0}/vlc.apk', runner.temp) || '' }}
         with:
           api-level: ${{ matrix.image-api }}
@@ -297,6 +299,14 @@ jobs:
         id: boot2
         if: steps.second.outcome == 'failure'
         run: bash dev/emulator-attempts.sh diagnose "$RUNNER_TEMP/emulator-2" .build/emulator-boot/attempt-2
+      - name: Recover an interrupted rounds replay
+        if: >-
+          always() && github.event_name == 'schedule' && matrix.profile == 'rounds' &&
+          (steps.first.outcome == 'failure' || steps.first.outcome == 'cancelled' ||
+          steps.second.outcome == 'failure' || steps.second.outcome == 'cancelled')
+        env:
+          API: ${{ matrix.api }}
+        run: python3 -B dev/resilience/replay.py --source .build/resilience --recover-interrupted "$API"
       - name: Check for a reducible failure
         id: reducible
         if: github.event_name == 'schedule' && (steps.first.outcome == 'failure' || steps.second.outcome == 'failure')

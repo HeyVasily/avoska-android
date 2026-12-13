@@ -70,6 +70,7 @@ class Run:
         self.api = None
         self.request_history_id = None
         self.standby_setup_failure = None
+        self.progress = None
 
     # ------------------------------------------------------------------ output
     def log(self, text):
@@ -91,11 +92,29 @@ class Run:
             options = "--trace replay-plan.json"
         return f"{api}bash dev/resilience.sh {options}"
 
+    def attempted_prefix(self):
+        return replay.initial_trace(self.seed, self.args.rounds, self.round, self.attempted)
+
+    def save_progress(self, phase):
+        self.progress = {
+            "trace": self.attempted_prefix(), "phase": phase, "replay": self.replay(),
+        }
+        replay.atomic_json(Path(self.out) / "progress.json", self.progress)
+
     def wait(self, limit, what, observer, kind="STUCK"):
+        previous = self.progress
+        if previous:
+            message = waits.timeout_description(limit, self.w.scale, what)
+            self.progress = dict(previous, wait=message, signature=replay.signature(kind, None, "wait", message))
+            replay.atomic_json(Path(self.out) / "progress.json", self.progress)
         try:
-            return self.w.wait(limit, what, observer)
+            last = self.w.wait(limit, what, observer)
         except waits.Timeout as e:
             raise Failure(kind, None, str(e)) from None
+        if previous:
+            self.progress = previous
+            replay.atomic_json(Path(self.out) / "progress.json", self.progress)
+        return last
 
     # ------------------------------------------------------------------ observations
     @staticmethod
@@ -1142,20 +1161,28 @@ class Run:
         for i, rnd in enumerate(self.scenario["plan"], 1):
             self.round = i
             t = time.monotonic()
+            self.save_progress("kickoff")
             self.kickoff(rnd["kickoff"])
             for index, step in enumerate(rnd["burst"]):
                 self.attempted.add((i, step.get("replay_index", index)))
+                self.save_progress(step["op"])
                 self.step(step)
             t_burst = time.monotonic()
+            self.save_progress("heal")
             self.heal()
+            self.save_progress("converge")
             syncs = self.converge()
             t_converge = time.monotonic()
+            self.save_progress("checkpoint")
             self.checkpoint()
             t_check = time.monotonic()
             if i == 1:
+                self.save_progress("storage and mobile faults")
                 self.storage_and_mobile_faults()
+                self.save_progress("app actions")
                 self.app_actions()
             t_cases = time.monotonic()
+            self.save_progress("session end")
             self.end_session()
             done = time.monotonic()
             if self.standby_setup_failure is not None:
@@ -1265,7 +1292,7 @@ def main():
         code = 1
         verdict.update(result="fail", kind=e.kind, invariant=e.invariant, round=run.round, message=str(e), signature=signature)
         if args.profile == "rounds" and run.round:
-            verdict["trace"] = replay.initial_trace(args.seed, args.rounds, run.round, run.attempted)
+            verdict["trace"] = run.attempted_prefix()
         run.log(f"RESILIENCE FAILED: seed {args.seed}, round {run.round}, {e.kind}"
                 f"{' ' + e.invariant + ' (' + oracle.INVARIANTS.get(e.invariant, '') + ')' if e.invariant else ''}\n{e}\n"
                 f"replay: {run.replay()}")

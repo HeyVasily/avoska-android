@@ -113,6 +113,22 @@ class ReplayTest(unittest.TestCase):
                   patch("builtins.print")):
                 self.assertEqual(run.main(), 1)
 
+    def test_interruption_preserves_attempted_prefix_and_does_not_replace_a_verdict(self):
+        with tempfile.TemporaryDirectory() as output:
+            root = Path(output)
+            trace = replay.initial_trace(7, 3, 2, {(1, 0), (2, 0)})
+            message = run.waits.timeout_description(600, 1, "the converging Sync job ends")
+            signature = replay.signature("STUCK", None, "wait", message)
+            replay.atomic_json(root / "progress.json", dict(trace=trace, phase="converge", replay="replay command",
+                                                             wait=message, signature=signature))
+            replay.recover_interrupted(root, 36, "revision", 19)
+            evidence = json.loads((root / "corpus-candidate.json").read_text())
+            verdict = json.loads((root / "verdict.json").read_text())
+            self.assertEqual((evidence["trace"], evidence["signature"], evidence["run_number"]), (trace, signature, 19))
+            self.assertEqual((verdict["round"], verdict["result"], verdict["api"]), (2, "fail", 36))
+            replay.recover_interrupted(root, 34, "other", 20)
+            self.assertEqual(json.loads((root / "verdict.json").read_text()), verdict)
+
     def test_sparse_clip_offsets_point_to_physical_clusters(self):
         with tempfile.TemporaryDirectory() as tmp:
             clip = Path(tmp) / "clip.mkv"

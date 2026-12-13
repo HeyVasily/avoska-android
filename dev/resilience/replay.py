@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import time
@@ -102,6 +103,25 @@ def atomic_json(path, data):
     temporary.replace(path)
 
 
+def recover_interrupted(output, api, revision, run_number):
+    progress = output / "progress.json"
+    verdict = output / "verdict.json"
+    if not progress.is_file() or verdict.is_file():
+        return
+    attempt = json.loads(progress.read_text(encoding="utf-8"))
+    trace, phase = attempt["trace"], attempt["phase"]
+    plan_for(trace)
+    message = f"The emulator workload was interrupted during {phase}"
+    if attempt.get("wait"):
+        message += f" with an outstanding wait: {attempt['wait']}"
+    sig = attempt.get("signature") or signature("WORKFLOW", None, phase, message)
+    evidence = carry_evidence(api, sig, trace, None, revision, run_number)
+    atomic_json(output / "corpus-candidate.json", evidence)
+    atomic_json(verdict, dict(result="fail", kind="WORKFLOW", invariant=None, signature=sig,
+                              message=message, api=api, profile="rounds", seed=trace["seed"],
+                              rounds=trace["rounds"], round=trace["until"], trace=trace, replay=attempt["replay"]))
+
+
 def carry_evidence(api, signature, trace, prior, revision, run_number=0):
     """Reuse reduction evidence only at the same commit, signature and trace."""
     entry = dict(api=api, signature=signature, trace=trace, revision=revision, run_number=run_number,
@@ -164,12 +184,18 @@ def shrink(entry, source, output, command, deadline):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--output", type=Path)
+    mode.add_argument("--recover-interrupted", type=int, choices=(34, 36, 37), metavar="API")
     parser.add_argument("--seconds", type=int, default=1260)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    candidate = args.source / "corpus-candidate.json"
-    if candidate.is_file():
-        entry = json.loads(candidate.read_text(encoding="utf-8"))
-        if not entry["minimal"]:
-            shrink(entry, args.source, args.output, args.command[1:], time.monotonic() + args.seconds)
+    if args.recover_interrupted:
+        recover_interrupted(args.source, args.recover_interrupted, os.environ.get("GITHUB_SHA"),
+                            int(os.environ.get("GITHUB_RUN_NUMBER", "0")))
+    else:
+        candidate = args.source / "corpus-candidate.json"
+        if candidate.is_file():
+            entry = json.loads(candidate.read_text(encoding="utf-8"))
+            if not entry["minimal"]:
+                shrink(entry, args.source, args.output, args.command[1:], time.monotonic() + args.seconds)
