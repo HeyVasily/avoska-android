@@ -29,6 +29,7 @@ import app.avoska.R
 import app.avoska.engine.Connection
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
+import app.avoska.engine.EngineStatus
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.LocalCopy
 import app.avoska.engine.NetworkMode
@@ -474,30 +475,51 @@ class AppNavigationTest {
     }
 
     @Test
-    fun aComputerAddedFromSettingsOpensItsWaitScreenOnceItsConfigIsPublished() {
-        val request = PendingDevice(DemoData.SCANNED_DEVICE_ID, "Incoming computer")
-        val demo = demoWithRequest(request, firstRun = false)
-        // The add's own config read failed: the computer appears with a later refresh.
+    fun computersAddedFromSettingsOpenTheirWaitScreensOnceTheConfigIsPublished() {
+        val first = PendingDevice(DemoData.SCANNED_DEVICE_ID, "First incoming computer")
+        val second = PendingDevice(DemoData.NAS_ID, "Second incoming computer")
+        val added = setOf(first.id, second.id)
+        val initial = DemoData.initialState()
+        val demo = DemoSyncEngine(CoroutineScope(Dispatchers.Main), initial = initial.copy(
+            devices = initial.devices.filterNot { it.id in added }, pendingDevices = listOf(first, second), connecting = false,
+        ), autoAdvance = false)
+        // The adds' own config reads failed: the computers appear with a later refresh.
         val published = MutableStateFlow(false)
-        val shown = MutableStateFlow(demo.status.value)
+        val requests = MutableStateFlow(listOf(first))
+        fun shown(status: EngineStatus, publish: Boolean, pending: List<PendingDevice>) = status.copy(
+            devices = status.devices.filter { publish || it.id !in added },
+            pendingDevices = pending.filter { request -> status.devices.none { it.id == request.id } },
+        )
+        val shown = MutableStateFlow(shown(demo.status.value, false, requests.value))
         val scope = CoroutineScope(Dispatchers.Main)
-        scope.launch {
-            combine(demo.status, published) { status, publish ->
-                if (publish) status else status.copy(devices = status.devices.filterNot { it.id == request.id })
-            }.collect { shown.value = it }
-        }
+        scope.launch { combine(demo.status, published, requests, ::shown).collect { shown.value = it } }
         val engine = object : SyncEngine by demo { override val status = shown }
-        try {
-            compose.setContent { AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.Settings), onExit = {}) } }
-            compose.onNodeWithText(label(R.string.add_device)).performScrollTo().performClick()
+        fun add(request: PendingDevice) {
             compose.onNodeWithText(label(R.string.add)).performScrollTo().performClick()
             compose.waitUntil(5_000) { demo.status.value.devices.any { it.id == request.id } }
             compose.waitForIdle()
             compose.onNodeWithText(label(R.string.confirm_on_computer)).assertDoesNotExist()
+        }
+        try {
+            compose.setContent { AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.Settings), onExit = {}) } }
+            // The first computer's request is accepted in Settings, the second one's on Add a device.
+            add(first)
+            compose.onNodeWithText(label(R.string.add_device)).performScrollTo().performClick()
+            compose.runOnIdle { requests.value = listOf(first, second) }
+            add(second)
             compose.onNodeWithText(label(R.string.add_a_device)).assertIsDisplayed()
-            compose.runOnIdle { published.value = true }
-            compose.onNodeWithText(label(R.string.confirm_on_computer)).assertIsDisplayed()
-            compose.onNodeWithText(label(R.string.done)).assertExists()
+            compose.runOnIdle {
+                added.forEach { demo.setDeviceConnected(it, true) }
+                published.value = true
+            }
+            // Each gets its confirmation; Done on the second returns to Settings, where the first one opens.
+            for (computer in listOf(second, first)) {
+                compose.onNodeWithText(label(R.string.confirm_on_computer)).assertIsDisplayed()
+                compose.onAllNodesWithText(checkNotNull(computer.name), substring = true)[0].assertIsDisplayed()
+                compose.onNodeWithText(label(R.string.done)).assertIsEnabled().performClick()
+            }
+            compose.onNodeWithText(label(R.string.confirm_on_computer)).assertDoesNotExist()
+            compose.onNodeWithText(label(R.string.section_devices)).performScrollTo().assertIsDisplayed()
         } finally {
             scope.cancel()
         }

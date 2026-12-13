@@ -213,8 +213,8 @@ internal fun AppNavigation(
     var passwordSelection by rememberSaveable { mutableStateOf<List<String>?>(null) }
     // Routes of password forms that submitted; their accept decides what follows.
     var submittedForms by rememberSaveable { mutableStateOf(emptyList<String>()) }
-    // A computer just added and the route of the screen it was added on: (device ID, route).
-    var pendingWait by rememberSaveable { mutableStateOf<List<String>?>(null) }
+    // Computers just added, each with the route of the screen it was added on: (device ID, route).
+    var pendingWaits by rememberSaveable { mutableStateOf(emptyList<List<String>>()) }
     fun reconcile(stack: List<Screen>): List<Screen> {
         val selection = passwordSelection?.let { (route, folderId) ->
             (Screen.fromRoute(route) as? Screen.FolderPassword)?.let { PasswordSelection(it, folderId) }
@@ -277,7 +277,7 @@ internal fun AppNavigation(
     /** A computer was added on [origin]: its wait screen opens there once the configuration has it. */
     fun requestWait(deviceId: String, origin: Screen) {
         UiLog.info("computer ${UiLog.shortId(deviceId)} added on ${UiLog.stack(listOf(origin))}")
-        pendingWait = listOf(deviceId, origin.route)
+        pendingWaits = pendingWaits.filter { it.first() != deviceId } + listOf(listOf(deviceId, origin.route))
     }
     fun openSettings() { push(Screen.Settings) }
     fun openFolder(id: String) {
@@ -312,16 +312,10 @@ internal fun AppNavigation(
     }
 
     // The add's own config read can fail; the wait screen opens once the configuration is published.
-    LaunchedEffect(pendingWait, status.devices, backStack.toList()) {
-        val (id, route) = pendingWait ?: return@LaunchedEffect
-        when (pendingWaitStep(PendingWait(id, route), backStack, status.devices)) {
-            WaitStep.WAIT -> Unit
-            WaitStep.DROP -> pendingWait = null
-            WaitStep.OPEN -> {
-                pendingWait = null
-                openWait(id, backStack.last())
-            }
-        }
+    LaunchedEffect(pendingWaits, status.devices, backStack.toList()) {
+        val (open, outstanding) = nextWait(pendingWaits.map { (id, route) -> PendingWait(id, route) }, backStack, status.devices)
+        pendingWaits = outstanding.map { listOf(it.deviceId, it.origin) }
+        if (open != null) openWait(open.deviceId, backStack.last())
     }
 
     LaunchedEffect(origin, pendingOffer) {

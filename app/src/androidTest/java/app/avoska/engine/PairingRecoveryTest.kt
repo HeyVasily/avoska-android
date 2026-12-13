@@ -1178,6 +1178,13 @@ class PairingRecoveryTest {
             assertEquals(setOf(first, second), folder.passwordDeviceIds)
             assertTrue(after.devices.single { it.id == second }.untrusted)
             assertFalse(after.devices.single { it.id == first }.untrusted)
+
+            // A stale form accepts the configured shares again: nothing about them changes.
+            assertTrue(engine.acceptFolder(encrypted, "stale form password"))
+            assertTrue(engine.acceptFolder(FolderOffer(FOLDER, "Media", first), "stale form password"))
+            assertTrue(runningPasswordMatches(second, "fixture password"))
+            assertTrue(runningPasswordMatches(first, "existing peer password"))
+            assertFalse(runningConfig().devices.single { it.id == first }.untrusted)
         }
     }
 

@@ -281,7 +281,10 @@ data class EngineStatus(
     /** Start of the current uninterrupted connection to at least one peer of each folder. */
     val folderConnections: Map<String, TimeMark> = emptyMap(),
     val hasSelectionOrCopies: Boolean = hasPendingFiles || onDeviceBytes > 0,
+    /** Every folder the user ever removed: a new offer of one needs an explicit accept. */
     val removedFolders: Set<String> = emptySet(),
+    /** Folders being removed now, until Syncthing's configuration no longer has them. */
+    val removingFolders: Set<String> = emptySet(),
     /** Advances on a fresh offer observation even if the observed list is identical. */
     val offerRefresh: Long = 0,
     val pendingDevices: List<PendingDevice> = emptyList(),

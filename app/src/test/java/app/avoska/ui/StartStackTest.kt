@@ -234,7 +234,10 @@ class StartStackTest {
             Row("restored storage screen, the live configuration removed the folder", listOf(Screen.Computers, files, Screen.Settings, onDevice),
                 onePc, listOf(Screen.Computers, Screen.Settings)),
             Row("files of a folder removed offline", listOf(files, Screen.Settings, onDevice),
-                nothing.copy(devices = listOf(pc), live = false, offersRead = false, removed = setOf("one")),
+                nothing.copy(devices = listOf(pc), live = false, offersRead = false, removing = setOf("one")),
+                listOf(Screen.Computers, Screen.Settings)),
+            Row("storage list when its last folder is removed offline", listOf(files, Screen.Settings, Screen.StorageFolders, onDevice),
+                nothing.copy(devices = listOf(pc), live = false, offersRead = false, removing = setOf("one")),
                 listOf(Screen.Computers, Screen.Settings)),
             Row("restored storage list, the startup cache lacks the folders",
                 listOf(Screen.Folders, Screen.Settings, Screen.StorageFolders, onDevice),
@@ -254,16 +257,40 @@ class StartStackTest {
     fun aComputerAddedOnAScreenOpensItsWaitThereOncePublished() {
         val origin = Screen.AddDevice()
         val stack = listOf(files, Screen.Settings, origin)
-        val pending = PendingWait(pc.id, origin.route)
+        val added = listOf(PendingWait(pc.id, origin.route))
+        val waiting = null to added
         // The add's own config read failed: the computer is not published yet.
-        assertEquals(WaitStep.WAIT, pendingWaitStep(pending, stack, emptyList()))
-        assertEquals(WaitStep.OPEN, pendingWaitStep(pending, stack, listOf(pc)))
+        assertEquals(waiting, nextWait(added, stack, emptyList()))
+        assertEquals(added.single() to emptyList<PendingWait>(), nextWait(added, stack, listOf(pc)))
         // My device ID opened above the form: the wait screen opens when the form is back on top.
-        assertEquals(WaitStep.WAIT, pendingWaitStep(pending, stack + Screen.DeviceId(), listOf(pc)))
+        assertEquals(waiting, nextWait(added, stack + Screen.DeviceId(), listOf(pc)))
         // The form was left with Back: nothing opens.
-        assertEquals(WaitStep.DROP, pendingWaitStep(pending, listOf(files, Screen.Settings), listOf(pc)))
-        // A request accepted in Settings.
-        assertEquals(WaitStep.OPEN, pendingWaitStep(PendingWait(pc.id, "settings"), listOf(files, Screen.Settings), listOf(pc)))
+        assertEquals(null to emptyList<PendingWait>(), nextWait(added, listOf(files, Screen.Settings), listOf(pc)))
+    }
+
+    @Test
+    fun aSecondAddKeepsTheFirstOnesConfirmation() {
+        val settings = listOf(files, Screen.Settings)
+        val first = PendingWait(pc.id, Screen.Settings.route)
+        val second = PendingWait(laptop.id, Screen.AddDevice().route)
+        val both = listOf(first, second)
+        assertEquals(null to both, nextWait(both, settings + Screen.AddDevice(), emptyList()))
+        assertEquals(second to listOf(first), nextWait(both, settings + Screen.AddDevice(), listOf(pc, laptop)))
+        // Done on the second confirmation returns to Settings.
+        assertEquals(first to emptyList<PendingWait>(), nextWait(listOf(first), settings, listOf(pc, laptop)))
+        // Two requests accepted on the same screen open one after the other.
+        val same = listOf(first, second.copy(origin = first.origin))
+        assertEquals(first to same.drop(1), nextWait(same, settings, listOf(pc, laptop)))
+    }
+
+    @Test
+    fun aFolderAcceptedAgainAfterARemovalKeepsItsRestoredStorageScreen() {
+        val stack = listOf(files, Screen.Settings, onDevice)
+        val starting = noFolders.copy(
+            devices = listOf(pc), listSource = ListSource.STARTING, offersRead = false, removedFolders = setOf("one"),
+        )
+        assertEquals(listOf(Screen.Computers) + stack, reconcileStack(stack, starting))
+        assertEquals(listOf(Screen.Computers, Screen.Settings), reconcileStack(stack, starting.copy(removingFolders = setOf("one"))))
     }
 
     @Test

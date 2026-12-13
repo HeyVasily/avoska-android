@@ -93,8 +93,9 @@ All decided on 2026-11-02.
   screen can be open in both places. The engine publishes when it has read Syncthing's pending
   offers; until then a restored wait screen and its password form stay, and the form's Accept
   waits for its offer. A manual accept re-reads the offer before writing: a new share needs the
-  current matching offer, and a configured share is accepted again only to finish an
-  interrupted accept or with the same password state. Pairing screens are
+  current matching offer. Accepting a share that is already configured succeeds and keeps its
+  password and the computer's trust; only that computer's own interrupted accept still finishes
+  its setup. Pairing screens are
   described in [flows.md](design/flows.md) flow 1.
 
 - **Device changes follow Syncthing (2026-12-10).** Add checks the running configuration and writes once. It uses PUT for a new computer and an empty PATCH for a computer with matching trust. Remove sends one DELETE in an active session. Only HTTP 200 confirms a save. Other responses show an error, and the device list follows the running configuration. On restart the app shows the devices Syncthing loaded. Device changes have no app journal.

@@ -664,9 +664,10 @@ internal class RestSyncEngine(
                 if (offer.folderId in selection.folderRemovals()) return@withLock unavailable
                 val before = readConfig(current)
                 if (automatic && !stillEligible(current, before, offer)) return@withLock changed
-                if (!automatic) {
+                val share = before.folders.firstOrNull { it.id == offer.folderId && offer.deviceId in it.deviceIds }
+                if (!automatic && share == null) {
                     val pending = parsePendingFolders(current.get("rest", "cluster", "pending", "folders"))
-                    if (!manualAcceptAllowed(before, pending, offer, password, ::needsAcceptRecovery)) {
+                    if (!newShareAllowed(before, pending, offer, password)) {
                         Log.w(TAG, "folder ${offer.folderId}: the offer changed before the accept")
                         return@withLock AutomaticFolderAcceptResult.Failed
                     }
@@ -677,9 +678,12 @@ internal class RestSyncEngine(
                     val boundary = current.latestEventId()
                     live.update { it.copy(removedThisSession = it.removedThisSession + (offer.folderId to boundary)) }
                 }
-                acceptFolder(current, before, offer, password)
+                if (share == null) addShare(current, before, offer, password)
+                else acceptExistingShare(current, before, share, acceptInterrupted(share, offer.deviceId))
                 val config = readConfig(current)
-                val accepted = config.folders.any { it.id == offer.folderId && offer.deviceId in it.deviceIds && !it.paused }
+                val accepted = config.folders.any {
+                    it.id == offer.folderId && offer.deviceId in it.deviceIds && (share != null || !it.paused)
+                }
                 if (accepted) {
                     live.update { it.copy(config = config) }
                     saveCache()
@@ -706,7 +710,8 @@ internal class RestSyncEngine(
         return !offer.remoteEncrypted && !offer.receiveEncrypted && offers.singleOrNull { it.deviceId == offer.deviceId } == offer
     }
 
-    private fun acceptFolder(api: RestApi, configBefore: ConfigSnapshot, offer: FolderOffer, password: String?) {
+    /** Creates the folder, or adds the offering computer to a folder that others share. */
+    private fun addShare(api: RestApi, configBefore: ConfigSnapshot, offer: FolderOffer, password: String?) {
         var before = configBefore
         before.folders.firstOrNull { it.id == offer.folderId && needsAcceptRecovery(it) }?.let {
             finishFolderAccept(api, before, it)
@@ -725,12 +730,7 @@ internal class RestSyncEngine(
             isManagedFolder(existing) &&
             canMarkUntrusted(before.copy(folders = before.folders - existing), offer.deviceId)
         if (pauseForTrust) savePendingFolderAccept(File(existing.path), offer.deviceId)
-        val saved = (offer.deviceId !in existing.deviceIds || password != null) &&
-            writeFolderDevice(api, offer.folderId, offer.deviceId, password, pauseForTrust)
-        if (!saved) {
-            // A previous attempt can have changed the running config before its save failed.
-            api.patch("rest", "config", "folders", offer.folderId, body = JsonObject(emptyMap()))
-        }
+        writeFolderDevice(api, offer.folderId, offer.deviceId, password, pauseForTrust)
         val config = readConfig(api)
         val folder = config.folders.firstOrNull { it.id == offer.folderId && offer.deviceId in it.deviceIds }
             ?: throw IOException("the accepted folder is missing from the config")
@@ -776,13 +776,12 @@ internal class RestSyncEngine(
                     val share = config.folders.firstOrNull {
                         it.id == folderId && deviceId in it.deviceIds && it.id !in selection.folderRemovals()
                     }
-                    val hasPassword = deviceId in share?.passwordDevices.orEmpty()
                     if (!forOffer) {
                         return@withLock share?.let { FolderPasswordRestore.Edit }
                             ?: FolderPasswordRestore.Unavailable
                     }
-                    val complete = share != null && hasPassword && !share.paused && !hasPendingFolderAccept(share) &&
-                        config.devices.any { it.id == deviceId } && !canMarkUntrusted(config, deviceId)
+                    // The same rule as an accept: a configured share is done unless its own accept was interrupted.
+                    val complete = share != null && !acceptInterrupted(share, deviceId)
                     val offer = share?.let { FolderOffer(it.id, it.label, deviceId) }
                         ?: parsePendingFolders(rest.get("rest", "cluster", "pending", "folders"))
                             .firstOrNull { it.folderId == folderId && it.deviceId == deviceId }
@@ -1089,6 +1088,9 @@ internal class RestSyncEngine(
     private fun needsAcceptRecovery(folder: ConfigFolder): Boolean =
         isManagedFolder(folder) && (folder.paused || hasPendingFolderAccept(folder))
 
+    private fun acceptInterrupted(folder: ConfigFolder, deviceId: String): Boolean =
+        isManagedFolder(folder) && isAcceptInterrupted(folder, deviceId)
+
     private fun isManagedFolder(folder: ConfigFolder): Boolean =
         File(folder.path).absoluteFile.parentFile == dataRoot.absoluteFile
 
@@ -1344,6 +1346,7 @@ internal class RestSyncEngine(
             offersRead = l.running && l.offersRead,
             offerRefresh = l.offerRefresh,
             removedFolders = selection.removedFolders(),
+            removingFolders = l.removing,
             sync = state.status,
             failure = state.failure,
             pendingBytes = views.sumOf { it.pendingBytes },

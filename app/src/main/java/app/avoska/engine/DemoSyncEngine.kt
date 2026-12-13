@@ -54,6 +54,8 @@ data class DemoState(
     val indexedFolders: Set<String> = folders.mapTo(mutableSetOf()) { it.id },
     val folderConnections: Map<String, TimeMark> = emptyMap(),
     val removedFolders: Set<String> = emptySet(),
+    /** Removed while Syncthing is stopped or starting, like the real engine's removal journal. */
+    val removingFolders: Set<String> = emptySet(),
     val pendingDevices: List<PendingDevice> = emptyList(),
     val discoveryIds: List<String> = emptyList(),
     val pairingDevices: Set<String> = emptySet(),
@@ -284,9 +286,13 @@ class DemoSyncEngine(
 
     private fun applyFolderAccept(offer: FolderOffer, password: String?) {
         mutate { s ->
+            // Like the real engine, an accept leaves a configured share as it is.
+            if (s.folders.any { it.id == offer.folderId && offer.deviceId in it.deviceIds }) {
+                return@mutate s.copy(offers = s.offers - offer)
+            }
             val folders = if (s.folders.any { it.id == offer.folderId }) {
                 s.folders.map {
-                    if (it.id != offer.folderId || offer.deviceId in it.deviceIds) it
+                    if (it.id != offer.folderId) it
                     else it.copy(deviceCount = it.deviceCount + 1, deviceIds = it.deviceIds + offer.deviceId)
                 }
             } else {
@@ -320,7 +326,7 @@ class DemoSyncEngine(
         val pending = state.pendingOffers.firstOrNull { it.folderId == folderId && it.deviceId == deviceId }
         val offer = pending ?: folder?.let { FolderOffer(it.id, it.label, deviceId) }
         return if (offer == null) FolderPasswordRestore.Unavailable
-        else FolderPasswordRestore.Offer(offer, configured = deviceId in folder?.passwordDeviceIds.orEmpty())
+        else FolderPasswordRestore.Offer(offer, configured = folder != null)
     }
 
     /** Debug scenes: reports a password problem on one of the device's shares. */
@@ -338,6 +344,7 @@ class DemoSyncEngine(
             .filter { offer -> s.folders.none { it.id == offer.folderId } && offer !in s.offers }
         s.copy(
             connecting = false,
+            removingFolders = if (s.offline) s.removingFolders else emptySet(),
             devices = s.devices.map {
                 if (it in newDevices) it.copy(name = it.name ?: DemoData.NEW_DEVICE_NAME, connected = true) else it
             },
@@ -374,6 +381,7 @@ class DemoSyncEngine(
             s.copy(
                 folders = s.folders.filterNot { it.id == folderId },
                 removedFolders = s.removedFolders + folderId,
+                removingFolders = if (s.offline || s.connecting) s.removingFolders + folderId else s.removingFolders,
                 indexedFolders = s.indexedFolders - folderId,
                 folderConnections = s.folderConnections - folderId,
                 files = s.files.filterKeys { it.folderId != folderId },
@@ -505,6 +513,7 @@ private fun DemoState.toStatus(): EngineStatus {
         },
         folderConnections = folderConnections,
         removedFolders = removedFolders,
+        removingFolders = removingFolders,
         hasSelectionOrCopies = files.values.any { it.keep || it.local != LocalCopy.NONE },
         connection = when {
             offline -> Connection.Disabled

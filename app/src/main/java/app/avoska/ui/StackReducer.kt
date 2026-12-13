@@ -17,8 +17,8 @@ internal data class NavState(
     val live: Boolean = true,
     /** Syncthing's pending offers were read in this session, so [offers] lists every one. */
     val offersRead: Boolean = true,
-    /** Folders the user removed on this device, which are gone whatever the cache lists. */
-    val removed: Set<String> = emptySet(),
+    /** Folders being removed on this device, which are gone before the configuration shows it. */
+    val removing: Set<String> = emptySet(),
 )
 
 internal fun EngineStatus.navState() = NavState(
@@ -28,7 +28,7 @@ internal fun EngineStatus.navState() = NavState(
     // The engine reads the configuration together with the offers.
     live = listSource == ListSource.LIVE || offersRead,
     offersRead = offersRead,
-    removed = removedFolders,
+    removing = removingFolders,
 )
 
 /** The folder the user picked on the password form [screen], which its key does not hold. */
@@ -44,17 +44,16 @@ internal data class FormInputs(
 /** A computer added on the screen with route [origin]; its wait screen opens there once published. */
 internal data class PendingWait(val deviceId: String, val origin: String)
 
-internal enum class WaitStep { WAIT, OPEN, DROP }
-
 /**
- * What to do with [pending] for [stack] and the published [devices]: open its wait screen once
- * the configuration has the computer and its origin is on top, wait while either is missing, and
- * drop it once the origin has left the stack.
+ * The wait of [pending] to open now, if any, and the ones still outstanding. A wait opens once the
+ * configuration has its computer and its origin is on top; it ends when its origin leaves [stack].
  */
-internal fun pendingWaitStep(pending: PendingWait, stack: List<Screen>, devices: List<Device>): WaitStep = when {
-    stack.none { it.route == pending.origin } -> WaitStep.DROP
-    devices.none { it.id == pending.deviceId } || stack.lastOrNull()?.route != pending.origin -> WaitStep.WAIT
-    else -> WaitStep.OPEN
+internal fun nextWait(pending: List<PendingWait>, stack: List<Screen>, devices: List<Device>): Pair<PendingWait?, List<PendingWait>> {
+    val outstanding = pending.filter { wait -> stack.any { it.route == wait.origin } }
+    val open = outstanding.firstOrNull { wait ->
+        stack.last().route == wait.origin && devices.any { it.id == wait.deviceId }
+    }
+    return open to outstanding.filter { it != open }
 }
 
 fun startStack(status: EngineStatus): List<Screen> = reconcileStack(emptyList(), status)
@@ -123,7 +122,7 @@ private fun passwordFormValid(screen: Screen.FolderPassword, state: NavState, in
  * - Files and the storage list while their folder exists, a wait screen while its computer is
  *   configured, and a password form while its offer is there or, once it submitted, its folder.
  *   Until the live configuration is read, a folder or computer missing from the cache counts as
- *   there, except a folder the user removed on this device.
+ *   there, except a folder being removed on this device.
  * - Settings and the rest always.
  */
 internal fun reduceStack(stack: List<Screen>, state: NavState, inputs: FormInputs = FormInputs()): List<Screen> {
@@ -140,9 +139,9 @@ internal fun reduceStack(stack: List<Screen>, state: NavState, inputs: FormInput
             is Screen.DeviceId -> !screen.firstRun || home == Screen.Computers || home is Screen.AddDevice
             is Screen.ConnectFolder -> !screen.firstRun && (!state.live || screen.deviceId in devices)
             is Screen.FolderPassword -> (!screen.firstRun || home != null) && passwordFormValid(screen, state, inputs)
-            // A startup cache can lack a folder: only the live configuration or a removal here shows it gone.
-            is Screen.Files -> screen.folderId in ids || (!state.live && screen.folderId !in state.removed)
-            Screen.StorageFolders -> ids.isNotEmpty() || !state.live
+            // A startup cache can lack a folder: only the live configuration or a running removal shows it gone.
+            is Screen.Files -> screen.folderId in ids || (!state.live && screen.folderId !in state.removing)
+            Screen.StorageFolders -> ids.isNotEmpty() || (!state.live && state.removing.isEmpty())
             Screen.Folders -> home == null
             else -> true
         }

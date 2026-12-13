@@ -1,6 +1,7 @@
 package app.avoska.engine
 
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -94,26 +95,28 @@ private fun prepareFolderDir(dir: File) {
     File(dir, ".stignore").writeText("*\n")
 }
 
+/** Whether an accept of [folder] from [deviceId] was interrupted between its write and the end of its setup. */
+internal fun isAcceptInterrupted(folder: ConfigFolder, deviceId: String): Boolean =
+    pendingAcceptFile(File(folder.path)).let { it.exists() && it.readText() == deviceId }
+
 /**
- * Whether a manual accept of [offer] with [password] still matches Syncthing's [config] and
- * [pending] offers. A new share needs the computer's current offer of the folder: one that keeps
- * the phone's copy readable and takes a password exactly when one comes. An existing share of the
- * computer is accepted again only to finish an [unfinished] accept or when it already has the same
- * password state, so a stale form cannot change its password or the computer's trust.
+ * Accepts a [folder] already shared with the offering computer. The share and the computer's trust
+ * stay as configured; an [interrupted] accept of this share finishes its own setup.
  */
-internal fun manualAcceptAllowed(
-    config: ConfigSnapshot,
-    pending: List<FolderOffer>,
-    offer: FolderOffer,
-    password: String?,
-    unfinished: (ConfigFolder) -> Boolean = { false },
-): Boolean {
+internal fun acceptExistingShare(api: RestApi, config: ConfigSnapshot, folder: ConfigFolder, interrupted: Boolean) {
+    if (interrupted) finishFolderAccept(api, config, folder)
+    // Changes nothing: it saves a share whose earlier write reached the running config but not the disk.
+    else api.patch("rest", "config", "folders", folder.id, body = JsonObject(emptyMap()))
+}
+
+/**
+ * Whether a manual accept of [offer] with [password] can create a share, by Syncthing's [config]
+ * and [pending] offers: the computer offers the folder now, keeps the phone's copy readable, and
+ * the offer takes a password exactly when one comes.
+ */
+internal fun newShareAllowed(config: ConfigSnapshot, pending: List<FolderOffer>, offer: FolderOffer, password: String?): Boolean {
     val device = config.devices.firstOrNull { it.id == offer.deviceId } ?: return false
-    val withPassword = !password.isNullOrEmpty()
-    config.folders.firstOrNull { it.id == offer.folderId && offer.deviceId in it.deviceIds }?.let { share ->
-        return unfinished(share) || (offer.deviceId in share.passwordDevices) == withPassword
-    }
     val current = pending.firstOrNull { it.folderId == offer.folderId && it.deviceId == offer.deviceId } ?: return false
     val needsPassword = current.remoteEncrypted || device.untrusted
-    return !current.receiveEncrypted && needsPassword == withPassword
+    return !current.receiveEncrypted && needsPassword == !password.isNullOrEmpty()
 }

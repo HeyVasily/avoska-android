@@ -199,7 +199,7 @@ class FolderPasswordViewModel(
     }
 
     private fun finishOffer(offer: FolderOffer, saved: Boolean) {
-        if (!saved) clearSubmission()
+        // A failed accept can have shared the folder. Its submission stays saved, so a restored form asks the engine.
         form.update {
             if (saved) it.copy(password = "", operation = PasswordFormOperation.SAVED, accepted = offer)
             else it.copy(operation = PasswordFormOperation.RETRY, offer = offer)

@@ -73,9 +73,10 @@ any home screen. A computer added from a pairing screen or from its requests sho
 rule's next screen. Every pairing screen, including Folder password and Discovery and relays
 opened from pairing, has a Settings action. Settings stays open above the home screen. What
 opens from it stays while its folder or computer is configured; until Syncthing's configuration
-is read, a folder missing from the startup cache counts as configured unless it was removed on
-the phone. A computer added there opens its wait screen above Settings once Syncthing's
-configuration lists it and that screen is still on top, and Done returns to Settings.
+is read, a folder missing from the startup cache counts as configured unless the phone is
+removing it. A computer added there opens its wait screen above Settings once Syncthing's
+configuration lists it and the screen it was added on is on top, and Done returns to Settings.
+Each of several computers added this way gets its wait screen in turn.
 
 Add a device lists up to five nearby devices with their identicons. Tap an ID to fill the
 field, then tap Add device. The app holds a multicast lock for local discovery while this screen is open.

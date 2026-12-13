@@ -118,43 +118,59 @@ class FolderAcceptTest {
         val untrusted = ConfigSnapshot(listOf(ConfigDevice("peer", "PC", untrusted = true)), emptyList())
         val plain = FolderOffer("media", "Media", "peer")
         val encrypted = plain.copy(remoteEncrypted = true)
-        assertTrue(manualAcceptAllowed(trusted, listOf(plain), plain, null))
-        assertTrue(manualAcceptAllowed(trusted, listOf(encrypted), encrypted, "password"))
-        assertTrue(manualAcceptAllowed(untrusted, listOf(plain), plain, "password"))
+        assertTrue(newShareAllowed(trusted, listOf(plain), plain, null))
+        assertTrue(newShareAllowed(trusted, listOf(encrypted), encrypted, "password"))
+        assertTrue(newShareAllowed(untrusted, listOf(plain), plain, "password"))
         // The computer now stores the phone's copy encrypted: only Ignore remains.
-        assertFalse(manualAcceptAllowed(trusted, listOf(encrypted.copy(receiveEncrypted = true)), encrypted, "password"))
+        assertFalse(newShareAllowed(trusted, listOf(encrypted.copy(receiveEncrypted = true)), encrypted, "password"))
         // The offer changed whether it needs a password, the computer became untrusted, or it is gone.
-        assertFalse(manualAcceptAllowed(trusted, listOf(plain), encrypted, "password"))
-        assertFalse(manualAcceptAllowed(trusted, listOf(encrypted), plain, null))
-        assertFalse(manualAcceptAllowed(untrusted, listOf(plain), plain, null))
-        assertFalse(manualAcceptAllowed(ConfigSnapshot(emptyList(), emptyList()), listOf(plain), plain, null))
+        assertFalse(newShareAllowed(trusted, listOf(plain), encrypted, "password"))
+        assertFalse(newShareAllowed(trusted, listOf(encrypted), plain, null))
+        assertFalse(newShareAllowed(untrusted, listOf(plain), plain, null))
+        assertFalse(newShareAllowed(ConfigSnapshot(emptyList(), emptyList()), listOf(plain), plain, null))
         // A withdrawn offer creates no folder, also when the app still holds it (a Retry in Files).
-        assertFalse(manualAcceptAllowed(trusted, emptyList(), plain, null))
-        assertFalse(manualAcceptAllowed(trusted, emptyList(), encrypted, "password"))
+        assertFalse(newShareAllowed(trusted, emptyList(), plain, null))
+        assertFalse(newShareAllowed(trusted, emptyList(), encrypted, "password"))
     }
 
     @Test
-    fun anExistingShareIsAcceptedAgainOnlyToFinishOrWithTheSamePasswordState() {
-        val plainShare = ConfigFolder("media", "Media", "/media", listOf("peer"))
-        val passwordShare = plainShare.copy(passwordDevices = setOf("peer"))
-        fun config(share: ConfigFolder) = ConfigSnapshot(listOf(ConfigDevice("peer", "PC")), listOf(share))
-        val encrypted = FolderOffer("media", "Media", "peer", remoteEncrypted = true)
-        // A stale password form cannot put a password on a plain trusted share, nor clear one.
-        assertFalse(manualAcceptAllowed(config(plainShare), emptyList(), encrypted, "password"))
-        assertFalse(manualAcceptAllowed(config(passwordShare), emptyList(), encrypted.copy(remoteEncrypted = false), null))
-        // Retrying an accept whose response was lost finds the share as it asked for.
-        assertTrue(manualAcceptAllowed(config(passwordShare), emptyList(), encrypted, "password"))
-        assertTrue(manualAcceptAllowed(config(plainShare), emptyList(), encrypted.copy(remoteEncrypted = false), null))
-        // An interrupted accept finishes with its password.
-        assertTrue(manualAcceptAllowed(config(plainShare.copy(paused = true)), emptyList(), encrypted, "password") { it.paused })
+    fun acceptingAConfiguredShareKeepsItsPasswordAndTrust() {
+        val dir = File(files.root, "media")
+        assertTrue(File(dir, ".stfolder").mkdirs())
+        val offer = FolderOffer("media", "Media", "peer")
+        val share = newFolderConfig(buildJsonObject {}, offer, dir.path, "working password")
+        val configured = JsonObject(share + ("paused" to JsonPrimitive(false)))
+        fun accept(fixture: Fixture) {
+            val config = parseConfig(fixture.config())
+            val folder = config.folders.single()
+            acceptExistingShare(fixture.api, config, folder, isAcceptInterrupted(folder, "peer"))
+        }
+        // Configured meanwhile, also when another computer's accept left a marker.
+        for (marker in listOf(null, "other")) {
+            marker?.let { savePendingFolderAccept(dir, it) }
+            val fixture = Fixture(configured)
+            accept(fixture)
+            assertEquals(listOf("save folder"), fixture.mutations)
+            assertEquals(Json.parseToJsonElement(configured.toString()), Json.parseToJsonElement(fixture.folder.toString()))
+            assertFalse(parseConfig(fixture.config()).devices.single().untrusted)
+        }
+        // This computer's own accept was interrupted: its setup finishes with the password it wrote.
+        savePendingFolderAccept(dir, "peer")
+        val interrupted = Fixture(share)
+        accept(interrupted)
+        assertEquals(listOf("PATCH trust", "POST ignores", "PATCH unpause"), interrupted.mutations)
+        assertEquals(configured["devices"], interrupted.folder?.get("devices"))
+        assertFalse(File(dir, ".stfolder/avoska-pending-accept").exists())
     }
 
     private class Fixture(
-        private var folder: JsonObject? = null,
+        folder: JsonObject? = null,
         private val other: List<JsonObject> = emptyList(),
         private val onPut: () -> Unit = {},
     ) {
         val mutations = mutableListOf<String>()
+        var folder = folder
+            private set
         private var untrusted = false
         private var diskUntrusted = false
         private var diskFolder = folder
@@ -169,8 +185,8 @@ class FolderAcceptTest {
                 "PUT /rest/config/folders/media" -> {
                     onPut()
                     mutations += "PUT folder"
-                    folder = request.bodyJson()
-                    diskFolder = folder
+                    this.folder = request.bodyJson()
+                    diskFolder = this.folder
                     throw SocketTimeoutException("the committed folder PUT did not return a response")
                 }
                 "PATCH /rest/config/devices/peer" -> {
@@ -184,10 +200,15 @@ class FolderAcceptTest {
                     "{}"
                 }
                 "PATCH /rest/config/folders/media" -> {
-                    val pause = request.bodyJson().getValue("paused").jsonPrimitive.content.toBooleanStrict()
-                    if (!pause) onUnpause()
-                    mutations += if (pause) "PATCH pause" else "PATCH unpause"
-                    folder = JsonObject(checkNotNull(folder) + ("paused" to JsonPrimitive(pause)))
+                    val patch = request.bodyJson()
+                    val pause = patch["paused"]?.jsonPrimitive?.content?.toBooleanStrict()
+                    if (pause == false) onUnpause()
+                    mutations += when (pause) {
+                        null -> "save folder"
+                        true -> "PATCH pause"
+                        false -> "PATCH unpause"
+                    }
+                    this.folder = JsonObject(checkNotNull(this.folder) + patch)
                     status = saveStatus()
                     "{}"
                 }
@@ -206,7 +227,7 @@ class FolderAcceptTest {
         private fun saveStatus(): Int {
             if (failSaves) return 500
             diskUntrusted = untrusted
-            diskFolder = folder
+            diskFolder = this.folder
             return 200
         }
 

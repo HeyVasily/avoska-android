@@ -160,6 +160,32 @@ class FolderPasswordViewModelTest {
     }
 
     @Test
+    fun aFormRestoredAfterAFailedAcceptFollowsTheShareThatAcceptWrote() = runBlocking {
+        val offer = offer()
+        for (applied in listOf(false, true)) {
+            val wrapped = object : SyncEngine by engine {
+                override suspend fun acceptFolder(offer: FolderOffer, password: String?): Boolean {
+                    if (applied) engine.acceptFolder(offer, password)
+                    return false
+                }
+            }
+            val original = SavedStateHandle()
+            val failed = model(wrapped, offer.folderId, offer.deviceId, offer = true, saved = original)
+            failed.onPassword(offer.folderId, passwordInput)
+            assertTrue(failed.save())
+            withTimeout(TIMEOUT) { failed.uiState.first { it.operation == PasswordFormOperation.RETRY } }
+            val snapshot = snapshot(original, offer.folderId, offer.deviceId)
+            failed.viewModelScope.cancel()
+
+            val restored = model(engine, offer.folderId, offer.deviceId, offer = true, saved = SavedStateHandle(snapshot))
+            val state = withTimeout(TIMEOUT) { restored.uiState.first { it.operation != PasswordFormOperation.RESTORING } }
+            // The share is there: the form completes. Without it, Retry takes the password again.
+            assertEquals(if (applied) PasswordFormOperation.SAVED else PasswordFormOperation.RETRY, state.operation)
+            assertEquals(offer.folderId.takeIf { applied }, restored.consumeAccepted()?.folderId)
+        }
+    }
+
+    @Test
     fun theSnapshotTakenOnTapRestoresOnlyLocalOfferSetup() = runBlocking {
         val offer = offer()
         val submitted = CompletableDeferred<Boolean>()
