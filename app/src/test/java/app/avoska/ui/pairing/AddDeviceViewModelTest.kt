@@ -189,6 +189,12 @@ class AddDeviceViewModelTest {
     fun addRejectsALabelledId() = checkAdd("Device ID: ${DemoData.SCANNED_DEVICE_ID}", expectedId = null)
 
     @Test
+    fun addRejectsAnIdWithAMarkdownBullet() = checkAdd("- ${DemoData.SCANNED_DEVICE_ID}", expectedId = null)
+
+    @Test
+    fun addRejectsAnIdWithATrailingDash() = checkAdd("${DemoData.SCANNED_DEVICE_ID}-", expectedId = null)
+
+    @Test
     fun addAcceptsASpacedId() = checkAdd(
         "  ${DemoData.SCANNED_DEVICE_ID.lowercase().replace('-', ' ')} ",
         expectedId = DemoData.SCANNED_DEVICE_ID,

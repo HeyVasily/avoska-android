@@ -7,16 +7,20 @@ package app.avoska.engine
 object DeviceIds {
     private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
     private const val CHUNK = 13
+    private const val BASE32_CHAR = "[A-Za-z2-7]"
+    private const val GROUP_PATTERN = "$BASE32_CHAR{7}"
     private val lineBreak = Regex("""[\r\n\u000B\u000C\u0085\u2028\u2029]""")
     private val horizontalWhitespace = Regex("""[\t\p{Zs}]+""")
     private val edgePunctuation = Regex("""^\p{P}+|\p{P}+$""")
-    private val idToken = Regex("""[A-Za-z2-7]{56}|[A-Za-z2-7]{7}(?:-[A-Za-z2-7]{7}){7}""")
-    private val groupToken = Regex("""[A-Za-z2-7]{7}""")
+    private val idToken = Regex("$BASE32_CHAR{56}|$GROUP_PATTERN(?:-$GROUP_PATTERN){7}")
+    private val spacedId = Regex("$GROUP_PATTERN(?: $GROUP_PATTERN){7}")
+    private val groupToken = Regex(GROUP_PATTERN)
 
     /** Returns the ID in canonical form, or null if [input] is not a valid device ID. */
     fun normalize(input: String): String? {
-        val raw = input.trim().filterNot { it == '-' || it == ' ' }
-        if (raw.length != 4 * (CHUNK + 1) || raw.any { it !in ALPHABET && it !in 'a'..'z' }) return null
+        val spelling = input.trim()
+        if (!idToken.matches(spelling) && !spacedId.matches(spelling)) return null
+        val raw = spelling.filterNot { it == '-' || it == ' ' }
         val upper = buildString(raw.length) {
             for (c in raw) append(if (c in 'a'..'z') 'A' + (c - 'a') else c)
         }

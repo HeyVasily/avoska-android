@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
@@ -75,25 +76,20 @@ class AddDeviceScreenTest {
     }
 
     @Test
-    fun pastingSeveralIdsShowsThePasteOneMessageAndKeepsTheField() {
-        val initialInput = "Existing field text"
-        showForm(
-            clipboard = clipboardWith(DemoData.HOME_PC_ID, DemoData.SCANNED_DEVICE_ID),
-            initialInput = initialInput,
-        )
-        compose.onNodeWithText(label(R.string.paste)).performScrollTo().performClick()
-        compose.onNodeWithText(label(R.string.paste_one_device_id)).performScrollTo().assertIsDisplayed()
-        assertField(initialInput)
-    }
+    fun pastingSeveralIdsShowsThePasteOneMessageAndKeepsTheField() =
+        assertPasteKeepsField(clipboardWith(DemoData.HOME_PC_ID, DemoData.SCANNED_DEVICE_ID))
 
     @Test
-    fun pastingWithoutAnIdShowsThePasteOneMessageAndKeepsTheField() {
-        val initialInput = "Existing field text"
-        showForm(clipboard = clipboardWith("No device ID here"), initialInput = initialInput)
-        compose.onNodeWithText(label(R.string.paste)).performScrollTo().performClick()
-        compose.onNodeWithText(label(R.string.paste_one_device_id)).performScrollTo().assertIsDisplayed()
-        assertField(initialInput)
-    }
+    fun pastingWithoutAnIdShowsThePasteOneMessageAndKeepsTheField() =
+        assertPasteKeepsField(clipboardWith("No device ID here"))
+
+    @Test
+    fun pastingFromAnEmptyClipboardShowsThePasteOneMessageAndKeepsTheField() =
+        assertPasteKeepsField(clipboardWith(null))
+
+    @Test
+    fun pastingANonTextClipShowsThePasteOneMessageAndKeepsTheField() =
+        assertPasteKeepsField(clipboardWith(ClipData.newRawUri("Attachment", Uri.parse("content://app.avoska.test/file"))))
 
     @Test
     fun addRejectsALabelledIdInTheField() {
@@ -171,11 +167,22 @@ class AddDeviceScreenTest {
             .assertExists()
     }
 
-    private fun clipboardWith(text: String, vararg moreText: String): Clipboard = object : Clipboard {
-        override val nativeClipboard = compose.activity.getSystemService(ClipboardManager::class.java)
-        private var entry: ClipEntry? = ClipEntry(ClipData.newPlainText(label(R.string.device_id), text).apply {
+    private fun assertPasteKeepsField(clipboard: Clipboard) {
+        val initialInput = "Existing field text"
+        showForm(clipboard = clipboard, initialInput = initialInput)
+        compose.onNodeWithText(label(R.string.paste)).performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.paste_one_device_id)).performScrollTo().assertIsDisplayed()
+        assertField(initialInput)
+    }
+
+    private fun clipboardWith(text: String, vararg moreText: String): Clipboard =
+        clipboardWith(ClipData.newPlainText(label(R.string.device_id), text).apply {
             moreText.forEach { addItem(ClipData.Item(it)) }
         })
+
+    private fun clipboardWith(clip: ClipData?): Clipboard = object : Clipboard {
+        override val nativeClipboard = compose.activity.getSystemService(ClipboardManager::class.java)
+        private var entry: ClipEntry? = clip?.let(::ClipEntry)
 
         override suspend fun getClipEntry(): ClipEntry? = entry
 

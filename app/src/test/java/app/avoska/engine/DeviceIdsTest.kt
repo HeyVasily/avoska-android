@@ -29,6 +29,15 @@ class DeviceIdsTest {
     }
 
     @Test
+    fun rejectsMixedRepeatedAndMisplacedSeparators() {
+        assertNull(DeviceIds.normalize(docsExample.replaceFirst("-", " ")))
+        assertNull(DeviceIds.normalize(docsExample.replaceFirst("-", "--")))
+        val spaced = docsExample.replace('-', ' ')
+        assertNull(DeviceIds.normalize(spaced.replaceFirst(" ", "  ")))
+        assertNull(DeviceIds.normalize(docsExample.replace("-", "").replaceFirst("MFZW", "MFZW-")))
+    }
+
+    @Test
     fun extractsIdsFromSharedText() {
         val expected = setOf(docsExample)
         assertEquals(expected, DeviceIds.extract("In Syncthing choose Add Remote Device and paste this ID\n$docsExample"))

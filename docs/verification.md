@@ -23,8 +23,9 @@ The `settings-folder-offer` and `add-device` scenes show Settings offers and nea
 
 `DeviceIdsTest` checks checksums, ASCII validation and line-bounded clipboard extraction.
 `AddDeviceViewModelTest` covers ambiguous, repeated and own IDs on Paste, and validation of a
-single ID on Add. `AddDeviceScreenTest` checks that Paste fills the canonical ID, preserves the
-field when the clipboard has zero or several IDs, and that Add rejects a labelled ID.
+single ID on Add, including rejection of a leading bullet or trailing dash. `AddDeviceScreenTest`
+checks that Paste fills the canonical ID and preserves the field when the clipboard has zero or several
+IDs, including an empty clipboard and a non-text clip. It also checks that Add rejects a labelled ID.
 `DeviceIdScreenTest` checks the instruction and ID in the share chooser's outgoing intent.
 
 ## Long labels
