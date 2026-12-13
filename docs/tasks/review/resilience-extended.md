@@ -52,5 +52,7 @@ Successful eight-round samples on both APIs took 16:33 to 22:54 in the emulator 
 
 The API 36 relay lane uses pinned private Syncthing services. The phone discovers the computer's guest-reachable relay endpoint through authenticated discovery while the computer has no direct listener. Both endpoints report relay-only connections and the relay records bytes in flight. Stopping it disconnects both peers before publication while the discovery record survives. Restarting it with the same keys gives a fresh relayed connection, the exact selected file and an invariant checkpoint. The filtered event subscription records both relay connections. The job took 10 minutes 34 seconds on the runner.
 
+The full Emulator workflow passed on the rebased branch. The branch history passes the secret scan.
+
 ## Next
-Finish the rebased Emulator check and the reporter dry-run on the final head.
+Review the verified branch for the single Resilience pull request.
