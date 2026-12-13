@@ -698,6 +698,9 @@ class Scenario:
                         and d["session"]["holds"] == 0 and not d["engine"]["running"])
         self.check("leaving the allowed network ends a periodic run")
 
+        # The phone's close cannot leave it without Wi-Fi, so the peer would hold the connection
+        # until its ping timeout; the gate drops it instead.
+        self.set_peer_gate("disconnect")
         self.wait_disconnected()
         self.open_peer_gate()
         device.shell("svc", "wifi", "enable")
