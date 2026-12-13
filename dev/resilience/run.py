@@ -1,7 +1,7 @@
 """Resilience run: one seed on one emulator. Started by dev/resilience.sh, which builds the app and
 the peer; see docs/verification.md, "Resilience suite".
 
-  python3 dev/resilience/run.py --seed N --rounds R --apk APK --peer PEER_BINARY --out DIR
+  python3 dev/resilience/run.py --seed N --rounds R --apk APK --viewer TEST_APK --peer PEER_BINARY --out DIR
   python3 dev/resilience/run.py --check SNAPSHOT.json   (the invariants on a saved snapshot)
 
 A run pairs the debug app with a host peer, then plays R rounds: a burst of seeded steps while a
@@ -508,9 +508,17 @@ class Run:
             self.trace(op="power_state", state=name, cleared=detail)
 
     def power_faults(self):
+        # The emulator workflow enables deep idle before the first boot's tests. DeviceIdleController
+        # stores that override in memory, so the reboot returns it to the image's default.
+        deep_enabled = "cmd deviceidle enabled deep"
+        initial = device.field(deep_enabled, r"^([01])$")
+        self.device_command("cmd deviceidle enable deep")
+        observed = self.wait(15, "deep idle is enabled on the new boot",
+                             lambda: self.equals(device.field(deep_enabled, r"^([01])$"), "1"), "HARNESS")
+        self.trace(op="deep_idle_enabled", before=initial, after=observed)
         self.device_command("dumpsys battery unplug")
         try:
-            self.power_state("Doze", "dumpsys deviceidle force-idle", "dumpsys deviceidle unforce",
+            self.power_state("Doze", "cmd deviceidle force-idle deep", "cmd deviceidle unforce",
                              device.jobs_idle, "true", "false")
             self.power_state("Battery Saver", "cmd power set-mode 1", "cmd power set-mode 0",
                              lambda: device.field("settings get global low_power", r"^([01])$"), "1", "0")
