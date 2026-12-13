@@ -203,6 +203,38 @@ class ReportTest(unittest.TestCase):
         self.signature = next(iter(self.groups))
         self.marker = f"<!-- resilience-signature:{self.signature} -->"
 
+    def test_nightly_report_requires_a_restored_corpus_or_a_confirmed_empty_cache(self):
+        cases = (
+            ("present", "success", "", False, False),
+            ("present", "success", "rc-v3-previous-1", False, False),
+            ("present", "success", "rc-v3-previous-1", True, True),
+            ("present", "failure", "rc-v3-previous-1", True, False),
+            ("", "skipped", "", False, False),
+            ("empty", "failure", "", False, False),
+            ("empty", "skipped", "", False, True),
+        )
+        prior = replay.carry_evidence(34, self.signature, full_trace(7), None, "revision", 16)
+        for lookup, restore, matched, file_present, ready in cases:
+            with self.subTest(lookup=lookup, restore=restore, matched=matched, file_present=file_present):
+                root = Path(tempfile.mkdtemp(dir=self.root))
+                corpus, output = root / "corpus.json", root / "output"
+                if file_present:
+                    replay.atomic_json(corpus, [prior])
+                args = ["report.py", "--artifacts", str(root), "--corpus", str(corpus), "--default-branch", "master"]
+                env = dict(GITHUB_EVENT_NAME="schedule", GITHUB_REF="refs/heads/master", GITHUB_REPOSITORY=REPO,
+                           GITHUB_RUN_ID="42", GITHUB_OUTPUT=str(output),
+                           CORPUS_LOOKUP=lookup, CORPUS_RESTORE=restore, CORPUS_MATCHED_KEY=matched)
+                with (patch.dict("os.environ", env), patch.object(sys, "argv", args),
+                      patch.object(report, "gh", return_value=[{"jobs": self.jobs}]),
+                      patch.object(report, "publish", return_value=[]) as publish, patch("builtins.print")):
+                    report.main()
+                publish.assert_called_once()
+                self.assertEqual(output.exists(), ready)
+                self.assertEqual(corpus.exists(), file_present or ready)
+                if ready:
+                    self.assertEqual(output.read_text(), "corpus-ready=true\n")
+                    self.assertEqual(json.loads(corpus.read_text()), [prior] if file_present else [])
+
     def test_signature_is_stable_across_timings_and_seed_specific_paths(self):
         signature = replay.signature
         message = "timed out after 12 s waiting for: 'Clip 001.mkv' is published; last observation: unknown"

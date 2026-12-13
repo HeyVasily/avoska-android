@@ -55,6 +55,14 @@ def merge_corpus(paths):
     return sorted(by_key.values(), key=lambda entry: entry.get("run_number", 0))[-CORPUS_LIMIT:]
 
 
+def can_replace_corpus(path):
+    lookup = os.environ.get("CORPUS_LOOKUP")
+    restore = os.environ.get("CORPUS_RESTORE")
+    matched = os.environ.get("CORPUS_MATCHED_KEY")
+    return (lookup == "present" and restore == "success" and bool(matched) and path.is_file()
+            or lookup == "empty" and restore == "skipped" and not matched and not path.exists())
+
+
 def gh(method, path, body=None, *, pages=False):
     args = ["gh", "api", "--method", method, path]
     if pages:
@@ -147,10 +155,12 @@ def main():
     jobs = (json.loads(args.fixture.read_text(encoding="utf-8")) if args.fixture else
             [job for page in gh("GET", f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100", pages=True)
              for job in page["jobs"]])
-    if not args.dry_run:
+    if not args.dry_run and can_replace_corpus(args.corpus):
         paths = sorted(args.artifacts.glob("*.corpus.json"))
         args.corpus.parent.mkdir(parents=True, exist_ok=True)
         replay.atomic_json(args.corpus, merge_corpus([args.corpus, *paths]))
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as outputs:
+            outputs.write("corpus-ready=true\n")
     changes = publish(repo, run_id, collect_failures(args.artifacts, jobs), dry_run=args.dry_run)
     print(json.dumps(changes, indent=1))
 
