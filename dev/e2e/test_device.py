@@ -144,7 +144,7 @@ class FakeDeviceTest(unittest.TestCase):
 """
         with self.fake({WINDOWS: [CLEAR_WINDOWS + wifi, 0, ""]}):
             with self.assertRaisesRegex(Failure, "WifiDialogActivity"):
-                UI(self.device, None).has("Sync")
+                UI(self.device, None, self.fail).has("Sync")
 
     def test_screenshot_script_rejects_a_dialog_appearing_during_capture(self):
         (self.out / "sleep").symlink_to("/bin/true")
@@ -242,7 +242,7 @@ class FakeDeviceTest(unittest.TestCase):
             self.assertEqual((None, None), self.device.phone("GET", "/rest/noauth/health"))
 
     def test_ui_rejects_a_truncated_fresh_dump(self):
-        ui = UI(self.device, None)
+        ui = UI(self.device, None, self.fail)
         dump = """<hierarchy>
           <node text="Notes.pdf" bounds="[10,10][50,30]" />
           <node checkable="true" checked="false" bounds="[80,10][110,30]" />
@@ -309,7 +309,7 @@ class FakeDeviceTest(unittest.TestCase):
               </node>
             </hierarchy>""",
         ]
-        ui = UI(device, lambda _, __, poll, *args: self.assertTrue(poll(*args)))
+        ui = UI(device, lambda _, __, poll, *args: self.assertTrue(poll(*args)), self.fail)
         ui.expand_notification("Waiting for an allowed network")
         device.shell.assert_called_once_with("input", "tap", "90", "70")
 
@@ -321,7 +321,7 @@ class FakeDeviceTest(unittest.TestCase):
             """<hierarchy><node text="System UI isn't responding" bounds="[0,0][100,30]" />
             <node text="Wait" bounds="[10,40][50,60]" /></hierarchy>""",
         ]
-        ui = UI(device, None)
+        ui = UI(device, None, self.fail)
         with self.assertRaisesRegex(Failure, "System UI isn't responding"):
             ui.dump()
         device.shell.assert_not_called()
@@ -336,7 +336,7 @@ class FakeDeviceTest(unittest.TestCase):
                 <node text="Sync" clickable="false" enabled="true" bounds="[10,10][50,30]" />
                 </node></hierarchy>""",
             ]
-            self.assertIs(UI(device, None).enabled("Sync"), expected)
+            self.assertIs(UI(device, None, self.fail).enabled("Sync"), expected)
 
     def test_capture_requires_complete_png_chunks(self):
         png = sample_png()
@@ -346,6 +346,31 @@ class FakeDeviceTest(unittest.TestCase):
                  patch.object(self.device, "adb", return_value=(0, raw)):
                 self.assertIs(self.device.capture(target), True if raw == png else None)
                 self.assertEqual(target.exists(), raw == png)
+
+    def test_pairing_types_and_logs_the_verified_device_id(self):
+        scenario = self.scenario()
+        typed = []
+
+        def read(command):
+            if command == "uiautomator dump /sdcard/ui.xml":
+                return "UI hierarchy dumped to: /sdcard/ui.xml"
+            self.assertEqual(command, "cat /sdcard/ui.xml")
+            field_text = "".join(typed)
+            return ('<hierarchy><node class="android.widget.EditText" focused="true" '
+                    f'text="{field_text}" bounds="[0,0][100,30]" /></hierarchy>')
+
+        def shell(*args):
+            if args[:2] == ("input", "text"):
+                typed.append(args[2])
+
+        with patch.object(scenario.device, "clear_focus", return_value="focus"), \
+             patch.object(scenario.device, "read", side_effect=read), \
+             patch.object(scenario.device, "shell", side_effect=shell):
+            scenario.ui.type_device_id("ABCDEFG-HIJKLMN", scenario.waits.until)
+
+        self.assertEqual(typed, ["ABCDEFGH", "IJKLMN"])
+        self.assertIn("typed the peer's device ID into the Add a device field (attempt 1)",
+                      (self.out / "result.txt").read_text())
 
     def test_series_staging_ignores_the_part_for_a_different_fixture(self):
         scenario = self.scenario()

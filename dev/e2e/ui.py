@@ -12,9 +12,10 @@ def center(node):
 
 
 class UI:
-    def __init__(self, device, wait):
+    def __init__(self, device, wait, log):
         self.device = device
         self.wait = wait
+        self.log = log
         self.nodes = []
         self.parents = {}
         self.texts = []

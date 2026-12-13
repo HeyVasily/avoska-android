@@ -55,7 +55,7 @@ class Scenario:
         self.out = out
         self.device = Device(out)
         self.waits = waits.Waits(out / "waits.jsonl")
-        self.ui = UI(self.device, self.wait)
+        self.ui = UI(self.device, self.wait, self.log)
         self.peer_id = os.environ["PEER_ID"]
         self.peer_dir = Path(os.environ["PEER_DIR"])
         self.phone_id = ""
