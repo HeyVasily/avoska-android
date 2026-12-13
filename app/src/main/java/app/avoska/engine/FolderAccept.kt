@@ -93,3 +93,17 @@ private fun prepareFolderDir(dir: File) {
     File(dir, ".stfolder").mkdirs()
     File(dir, ".stignore").writeText("*\n")
 }
+
+/**
+ * Whether a manual accept of [offer] with [password] still matches Syncthing's [config] and
+ * [pending] offers: the computer is configured, the phone keeps a readable copy, and a password
+ * comes exactly when the share needs one. Syncthing's current offer decides while it lists one;
+ * the app's copy otherwise. A share that already exists lets an earlier accept finish.
+ */
+internal fun manualAcceptAllowed(config: ConfigSnapshot, pending: List<FolderOffer>, offer: FolderOffer, password: String?): Boolean {
+    val device = config.devices.firstOrNull { it.id == offer.deviceId } ?: return false
+    if (config.folders.any { it.id == offer.folderId && offer.deviceId in it.deviceIds }) return true
+    val current = pending.firstOrNull { it.folderId == offer.folderId && it.deviceId == offer.deviceId } ?: offer
+    val needsPassword = current.remoteEncrypted || device.untrusted
+    return !current.receiveEncrypted && needsPassword == !password.isNullOrEmpty()
+}

@@ -285,6 +285,8 @@ data class EngineStatus(
     /** Advances on a fresh offer observation even if the observed list is identical. */
     val offerRefresh: Long = 0,
     val pendingDevices: List<PendingDevice> = emptyList(),
+    /** [pendingOffers] is this session's read of Syncthing's pending folders, not an empty start. */
+    val offersRead: Boolean = listSource == ListSource.LIVE,
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
 }

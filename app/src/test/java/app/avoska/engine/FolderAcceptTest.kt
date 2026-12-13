@@ -112,6 +112,30 @@ class FolderAcceptTest {
         assertFalse(pending.exists())
     }
 
+    @Test
+    fun aManualAcceptRechecksTheOfferBeforeWriting() {
+        val trusted = ConfigSnapshot(listOf(ConfigDevice("peer", "PC")), emptyList())
+        val untrusted = ConfigSnapshot(listOf(ConfigDevice("peer", "PC", untrusted = true)), emptyList())
+        val plain = FolderOffer("media", "Media", "peer")
+        val encrypted = plain.copy(remoteEncrypted = true)
+        assertTrue(manualAcceptAllowed(trusted, listOf(plain), plain, null))
+        assertTrue(manualAcceptAllowed(trusted, listOf(encrypted), encrypted, "password"))
+        assertTrue(manualAcceptAllowed(untrusted, listOf(plain), plain, "password"))
+        // The computer now stores the phone's copy encrypted: only Ignore remains.
+        assertFalse(manualAcceptAllowed(trusted, listOf(encrypted.copy(receiveEncrypted = true)), encrypted, "password"))
+        assertFalse(manualAcceptAllowed(trusted, emptyList(), encrypted.copy(receiveEncrypted = true), "password"))
+        // The offer changed whether it needs a password, the computer became untrusted, or it is gone.
+        assertFalse(manualAcceptAllowed(trusted, listOf(plain), encrypted, "password"))
+        assertFalse(manualAcceptAllowed(trusted, listOf(encrypted), plain, null))
+        assertFalse(manualAcceptAllowed(untrusted, emptyList(), plain, null))
+        assertFalse(manualAcceptAllowed(ConfigSnapshot(emptyList(), emptyList()), listOf(plain), plain, null))
+        // Syncthing no longer lists the offer: the app's copy decides.
+        assertTrue(manualAcceptAllowed(trusted, emptyList(), plain, null))
+        // An earlier accept that created the share finishes.
+        val shared = trusted.copy(folders = listOf(ConfigFolder("media", "Media", "/media", listOf("peer"))))
+        assertTrue(manualAcceptAllowed(shared, emptyList(), encrypted, "password"))
+    }
+
     private class Fixture(
         private var folder: JsonObject? = null,
         private val other: List<JsonObject> = emptyList(),

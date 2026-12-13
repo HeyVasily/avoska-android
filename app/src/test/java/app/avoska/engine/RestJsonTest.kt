@@ -49,6 +49,14 @@ class RestJsonTest {
     }
 
     @Test
+    fun lastSeenTrustsSyncthingsNeverOverTheCacheOnceRead() {
+        val cached = java.time.Instant.parse("2026-12-01T00:00:00Z")
+        val seen = parseLastSeen(json("""{"$peer":{"lastSeen":"1970-01-01T00:00:00Z"}}"""))
+        assertEquals(cached, lastSeenOf(null, peer, cached))
+        assertEquals(null, lastSeenOf(seen, peer, cached))
+    }
+
+    @Test
     fun parsesIncomingRequestsAndKeepsTheOriginalRequestWhenIgnoring() {
         val pending = json("""{"$peer":{"name":"Desktop","address":"192.168.0.1:22000","time":"2026-12-11T12:00:00Z"}}""").jsonObject
         assertEquals(listOf(PendingDevice(peer, "Desktop")), parsePendingDevices(pending))

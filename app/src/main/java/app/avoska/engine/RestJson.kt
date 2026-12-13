@@ -169,6 +169,13 @@ internal fun parseLastSeen(json: JsonElement): Map<String, Instant> =
         seen?.takeIf { it.epochSecond > 0 }?.let { id to it }
     }.toMap()
 
+/**
+ * When [id] was last seen: from Syncthing's statistics once they were [read], where a missing
+ * entry means never; before that from the startup [cached] value.
+ */
+internal fun lastSeenOf(read: Map<String, Instant>?, id: String, cached: Instant?): Instant? =
+    if (read != null) read[id] else cached
+
 /** GET /rest/cluster/pending/folders: one offer per folder and offering device. */
 fun parsePendingFolders(json: JsonElement): List<FolderOffer> =
     json.jsonObject.flatMap { (folderId, value) ->

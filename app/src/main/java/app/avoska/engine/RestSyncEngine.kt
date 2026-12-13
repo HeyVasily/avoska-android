@@ -90,10 +90,13 @@ internal class RestSyncEngine(
         val indexedFolders: Set<String> = emptySet(),
         val folderConnections: Map<String, TimeMark> = emptyMap(),
         val connected: Set<String> = emptySet(),
-        val lastSeen: Map<String, Instant> = emptyMap(),
+        /** Null until Syncthing's device statistics are first read; then only they count. */
+        val lastSeen: Map<String, Instant>? = null,
         val pendingDevices: List<PendingDevice> = emptyList(),
         val locallyDiscovered: Set<String> = emptySet(),
         val offers: List<FolderOffer> = emptyList(),
+        /** [offers] holds this session's read of Syncthing's pending folders. */
+        val offersRead: Boolean = false,
         val offerRefresh: Long = 0,
         /** Folder password results of this session. */
         val removing: Set<String> = emptySet(),
@@ -661,6 +664,13 @@ internal class RestSyncEngine(
                 if (offer.folderId in selection.folderRemovals()) return@withLock unavailable
                 val before = readConfig(current)
                 if (automatic && !stillEligible(current, before, offer)) return@withLock changed
+                if (!automatic) {
+                    val pending = parsePendingFolders(current.get("rest", "cluster", "pending", "folders"))
+                    if (!manualAcceptAllowed(before, pending, offer, password)) {
+                        Log.w(TAG, "folder ${offer.folderId}: the offer changed before the accept")
+                        return@withLock AutomaticFolderAcceptResult.Failed
+                    }
+                }
                 if (live.value.removedThisSession[offer.folderId] == Long.MAX_VALUE) {
                     // The watcher may still be delivering an old batch. Take the boundary from
                     // Syncthing's buffer before creating the new folder.
@@ -860,13 +870,13 @@ internal class RestSyncEngine(
             live.update { it.copy(running = false, failure = e.message ?: e.toString()) }
             return
         }
-        Log.i(TAG, "Syncthing started: device ${session.deviceId}, REST ${session.apiAddress}, ${millisSince(t0)} ms")
+        Log.i(TAG, "Syncthing started: device ${session.deviceId.take(7)}, REST ${session.apiAddress}, ${millisSince(t0)} ms")
         trace.started(session.deviceId, session::apiAddress)
         val rest = restApi(session)
         val requests = Channel<Set<String>?>(Channel.UNLIMITED)
         live.update {
             it.copy(running = true, settled = false, failure = null, deviceId = session.deviceId,
-                pendingDevices = emptyList(), locallyDiscovered = emptySet())
+                pendingDevices = emptyList(), locallyDiscovered = emptySet(), offers = emptyList(), offersRead = false)
         }
         refreshRequests = requests
         api.value = rest
@@ -931,7 +941,9 @@ internal class RestSyncEngine(
                 process.stop()
                 Log.i(TAG, "Syncthing stopped in ${millisSince(t1)} ms")
                 trace.stopped(apiAddress)
-                live.update { it.copy(running = false, listed = null, connected = emptySet(), offers = emptyList(), folderConnections = emptyMap()) }
+                live.update {
+                    it.copy(running = false, listed = null, connected = emptySet(), offers = emptyList(), offersRead = false, folderConnections = emptyMap())
+                }
                 peerLinks.value = PeerLinks.UNKNOWN
             }
         }
@@ -1005,6 +1017,7 @@ internal class RestSyncEngine(
                         connected = connected,
                         lastSeen = lastSeen ?: current.lastSeen,
                         offers = offers,
+                        offersRead = true,
                         pendingDevices = pendingDevices,
                         folderConnections = connectedFolderTimes(folderPeers, current.encryption.connected, current.folderConnections, now),
                         indexedFolders = current.indexedFolders intersect (folderPeers.keys + current.removing),
@@ -1281,7 +1294,7 @@ internal class RestSyncEngine(
                 password = l.encryption.problems[it.id],
                 introducer = it.introducer,
                 introducedBy = it.introducedBy,
-                lastSeen = l.lastSeen[it.id] ?: cached?.devices?.firstOrNull { cached -> cached.id == it.id }?.lastSeen,
+                lastSeen = lastSeenOf(l.lastSeen, it.id, cached?.devices?.firstOrNull { cached -> cached.id == it.id }?.lastSeen),
             )
         }
     } ?: cached?.devices.orEmpty()
@@ -1328,6 +1341,7 @@ internal class RestSyncEngine(
             folders = buildFolders(l),
             pendingDevices = if (l.running && !offline) l.pendingDevices.filterNot { pending -> devices.any { it.id == pending.id } } else emptyList(),
             pendingOffers = if (l.running) l.offers.filterNot { it.folderId in l.removing } else emptyList(),
+            offersRead = l.running && l.offersRead,
             offerRefresh = l.offerRefresh,
             removedFolders = selection.removedFolders(),
             sync = state.status,
