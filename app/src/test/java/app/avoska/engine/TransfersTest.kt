@@ -898,6 +898,22 @@ class TransfersTest {
     }
 
     @Test
+    fun syncRefusedForSpaceDuringAnAutomaticRunShowsOutOfSpaceAfterIt() = runTest {
+        val f = fixture(ONE)
+        f.backend.allowCompletion = false
+        val update = async { f.transfers.run(UPDATE) }
+        runCurrent()
+        f.backend.preview = 100
+        f.backend.available = 50
+        assertFalse(f.transfers.request(SYNC))
+        assertEquals(TransferPhase.RUNNING, f.transfers.state.value.phase)
+        // WorkManager stops the automatic run for low storage.
+        update.cancelAndJoin()
+        assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
+        assertEquals(SyncFailure.OUT_OF_SPACE, f.transfers.state.value.failure)
+    }
+
+    @Test
     fun prioritisesDownloadNowDuringSyncAndDropsDeselectedBatchMember() = runTest {
         val f = fixture(ONE, TWO)
         f.backend.allowCompletion = false

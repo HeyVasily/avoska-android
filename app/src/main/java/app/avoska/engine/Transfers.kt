@@ -209,7 +209,10 @@ internal class Transfers(
 
         val estimate = backend.estimate(request)
         if (estimate > backend.freeBytes()) {
-            if (active == null) mutable.value = mutable.value.copy(failure = SyncFailure.OUT_OF_SPACE)
+            // An automatic run would give way to this request: it shows the failure once it ends.
+            if (active == null || active.request.kind == SyncKind.UPDATE) {
+                mutable.value = mutable.value.copy(failure = SyncFailure.OUT_OF_SPACE)
+            }
             return null
         }
         val previous = mutable.value
@@ -899,8 +902,12 @@ internal class Transfers(
             }
             else -> {
                 val waiting = waitingSync.value ?: pausedSync
+                // An automatic run starts without a failure: one set meanwhile is a refused request's.
                 val failure = (result as? TransferResult.Failed)?.reason
-                    ?: mutable.value.failure.takeIf { request?.kind == SyncKind.SINGLE_DOWNLOAD }
+                    ?: mutable.value.failure.takeIf {
+                        request?.kind == SyncKind.SINGLE_DOWNLOAD ||
+                            (request?.kind == SyncKind.UPDATE && result !is TransferResult.Finished)
+                    }
                 if (waiting == null) TransferState(failure = failure)
                 else TransferState(TransferPhase.PAUSED, SYNC, waiting, failure)
             }
