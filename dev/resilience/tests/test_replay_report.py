@@ -67,13 +67,47 @@ class ReplayTest(unittest.TestCase):
         trace = full_trace(7)
         saved = Mock()
         replay.minimize(trace, lambda _: None, saved)
-        saved.assert_called_once_with(trace, False)
+        saved.assert_called_with(trace, False)
+        self.assertTrue(all(call.args == (trace, False) for call in saved.call_args_list))
+
+    def test_inconclusive_deletion_yields_to_fresh_work_on_the_next_run(self):
+        trace = full_trace(7)
+        deferred = []
+        first_run = Mock(side_effect=[None, replay.BudgetExhausted])
+        replay.minimize(trace, first_run, Mock(), deferred=deferred)
+        self.assertEqual(len(deferred), 1)
+        first, next_candidate = [call.args[0] for call in first_run.call_args_list]
+        self.assertNotEqual(first, next_candidate)
+        prior = dict(trace=trace, signature="a", revision="one", deferred=deferred, minimal=False)
+        carried = replay.carry_evidence(36, "a", trace, prior, "one")["deferred"]
+        next_run = Mock(side_effect=replay.BudgetExhausted)
+        replay.minimize(trace, next_run, Mock(), deferred=carried)
+        next_run.assert_called_once_with(next_candidate)
+
+    def test_revisits_inconclusive_deletions_before_marking_minimal(self):
+        trace = full_trace(7)
+        deferred = []
+        seen = []
+
+        def inconclusive_first(candidate):
+            seen.append(candidate)
+            return None if len(seen) == 1 else False
+
+        saved = Mock()
+        replay.minimize(trace, inconclusive_first, saved, deferred=deferred)
+        saved.assert_called_with(trace, False)
+        self.assertEqual(len(deferred), 1)
+        seen.clear()
+        replay.minimize(trace, lambda candidate: seen.append(candidate) or False, saved, deferred=deferred)
+        saved.assert_called_with(trace, True)
+        self.assertNotEqual(seen[0], seen[-1])
+        self.assertEqual(deferred, [])
 
     def test_a_later_reduction_does_not_repeat_completed_trials_at_the_same_commit(self):
         trace = full_trace(7)
         saved = Mock()
         rejected = set()
-        evaluate = Mock(side_effect=[False, None])
+        evaluate = Mock(side_effect=[False, replay.BudgetExhausted])
         replay.minimize(trace, evaluate, saved, rejected)
         first = evaluate.call_args_list[0].args[0]
         self.assertEqual(len(rejected), 1)

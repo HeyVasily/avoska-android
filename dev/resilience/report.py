@@ -29,12 +29,12 @@ def merge_corpus(paths):
         data = json.loads(path.read_text(encoding="utf-8"))
         for entry in data if isinstance(data, list) else [data]:
             api, key, trace = (entry[k] for k in ("api", "signature", "trace"))
-            rejected = entry.get("rejected", [])
             run_number = entry.get("run_number", 0)
             if (api not in (34, 36, 37) or not re.fullmatch(r"[0-9a-f]{24}", key)
-                    or type(entry["minimal"]) is not bool or not isinstance(rejected, list)
+                    or type(entry["minimal"]) is not bool
                     or type(run_number) is not int or run_number < 0
-                    or any(not re.fullmatch(r"[0-9a-f]{24}", item) for item in rejected)):
+                    or not replay.valid_deletions(entry.get("rejected", []))
+                    or not replay.valid_deletions(entry.get("deferred", []))):
                 raise ValueError("invalid corpus key")
             replay.plan_for(trace)
             prior = by_key.get((api, key))
@@ -45,7 +45,7 @@ def merge_corpus(paths):
                     if run_number < previous_number:
                         continue
                 else:
-                    if trace_cost(prior) < trace_cost(entry):
+                    if (trace_cost(prior), -previous_number) < (trace_cost(entry), -run_number):
                         entry = prior
                     newest = max(previous_number, run_number)
                     if newest != entry.get("run_number", 0):

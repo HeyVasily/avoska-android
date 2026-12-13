@@ -52,49 +52,65 @@ def initial_trace(seed, rounds, until, attempted):
     return dict(seed=seed, rounds=rounds, until=until, version=scenario.VERSION, keep=keep)
 
 
-def minimize(trace, evaluate, saved, rejected=None):
-    """Chunk deletions followed by single deletions, with observed same-signature trials only.
+class BudgetExhausted(Exception):
+    """The reducer has too little budget to start another trial."""
 
-    evaluate returns True for the original failure, False for a completed different result, or
-    None for an incomplete trial. A budget exit leaves the last confirmed trace on disk.
-    """
+
+def deletions(trace):
+    operations = [(r, i) for r, group in enumerate(trace["keep"]) for i in group]
+    candidates = {}
     granularity = 2
-    if rejected is None:
-        rejected = set()
-    saved(trace, False)
-    while True:
-        operations = [(r, i) for r, group in enumerate(trace["keep"]) for i in group]
-        if not operations:
-            break
+    while operations:
         chunk = (len(operations) + granularity - 1) // granularity
         for start in range(0, len(operations), chunk):
             removed = set(operations[start:start + chunk])
-            candidate = dict(trace, keep=[[i for i in group if (r, i) not in removed]
-                                          for r, group in enumerate(trace["keep"])])
-            key = hashlib.sha256(json.dumps(candidate["keep"]).encode()).hexdigest()[:24]
-            if key in rejected:
+            keep = [[i for i in group if (r, i) not in removed] for r, group in enumerate(trace["keep"])]
+            key = hashlib.sha256(json.dumps(keep).encode()).hexdigest()[:24]
+            candidates.setdefault(key, dict(trace, keep=keep))
+        if chunk == 1:
+            break
+        granularity *= 2
+    return candidates
+
+
+def minimize(trace, evaluate, saved, rejected=None, deferred=None):
+    """Try fresh deletions before revisiting incomplete ones in FIFO order."""
+    if rejected is None:
+        rejected = set()
+    if deferred is None:
+        deferred = []
+    saved(trace, False)
+    while True:
+        candidates = deletions(trace)
+        fresh = [key for key in candidates if key not in deferred]
+        for key in fresh + deferred:
+            if key in rejected or key not in candidates:
                 continue
+            candidate = candidates[key]
             try:
                 plan_for(candidate)
             except ValueError:
                 continue
-            result = evaluate(candidate)
-            if result is None:
+            try:
+                result = evaluate(candidate)
+            except BudgetExhausted:
                 return
+            if key in deferred:
+                deferred.remove(key)
             if result:
                 trace = candidate
                 rejected.clear()
+                deferred.clear()
                 saved(trace, False)
-                granularity = max(2, granularity - 1)
                 break
-            rejected.add(key)
+            if result is None:
+                deferred.append(key)
+            else:
+                rejected.add(key)
             saved(trace, False)
         else:
-            if chunk == 1:
-                break
-            granularity = min(len(operations), granularity * 2)
-            continue
-    saved(trace, True)
+            saved(trace, not deferred)
+            return
 
 
 def atomic_json(path, data):
@@ -122,17 +138,22 @@ def recover_interrupted(output, api, revision, run_number):
                               rounds=trace["rounds"], round=trace["until"], trace=trace, replay=attempt["replay"]))
 
 
+def valid_deletions(items):
+    return isinstance(items, list) and all(isinstance(item, str) and re.fullmatch(r"[0-9a-f]{24}", item)
+                                           for item in items) and len(items) == len(set(items))
+
+
 def carry_evidence(api, signature, trace, prior, revision, run_number=0):
     """Reuse reduction evidence only at the same commit, signature and trace."""
     entry = dict(api=api, signature=signature, trace=trace, revision=revision, run_number=run_number,
-                 rejected=[], minimal=False)
+                 rejected=[], deferred=[], minimal=False)
     if isinstance(prior, dict) and revision and prior.get("revision") == revision and prior.get("signature") == signature:
         if prior.get("trace") == trace:
             rejected = prior.get("rejected", [])
+            deferred = prior.get("deferred", [])
             minimal = prior.get("minimal", False)
-            if (isinstance(rejected, list) and all(isinstance(item, str) and re.fullmatch(r"[0-9a-f]{24}", item)
-                                                   for item in rejected) and type(minimal) is bool):
-                entry.update(rejected=rejected, minimal=minimal)
+            if valid_deletions(rejected) and valid_deletions(deferred) and type(minimal) is bool:
+                entry.update(rejected=rejected, deferred=deferred, minimal=minimal)
     return entry
 
 
@@ -153,6 +174,7 @@ def shrink(entry, source, output, command, deadline):
     """Run each candidate on the clean-app entry point of an already booted CI emulator."""
     signature, trace = entry["signature"], entry["trace"]
     rejected = set(entry["rejected"])
+    deferred = list(entry.get("deferred", []))
     plan_for(trace)
     output.mkdir(parents=True, exist_ok=True)
     number = 0
@@ -161,7 +183,7 @@ def shrink(entry, source, output, command, deadline):
         nonlocal number
         left = deadline - time.monotonic()
         if left < 45:
-            return None
+            raise BudgetExhausted
         number += 1
         trial = output / f"trial-{number}"
         trial.mkdir()
@@ -176,9 +198,9 @@ def shrink(entry, source, output, command, deadline):
 
     def saved(candidate, minimal):
         atomic_json(source / "corpus-candidate.json", dict(entry, trace=candidate, minimal=minimal,
-                                                           rejected=sorted(rejected)))
+                                                           rejected=sorted(rejected), deferred=deferred))
 
-    minimize(trace, evaluate, saved, rejected)
+    minimize(trace, evaluate, saved, rejected, deferred)
 
 
 if __name__ == "__main__":
