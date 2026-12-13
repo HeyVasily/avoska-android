@@ -52,6 +52,15 @@ class InventoryTest(unittest.TestCase):
 
 
 class EvidenceTest(unittest.TestCase):
+    def test_mobile_transport_is_from_the_matching_default_network(self):
+        state = ("Active default network: 105\n"
+                 "  NetworkAgentInfo{network{104} nc{[ Transports: WIFI Capabilities: INTERNET]}}\n"
+                 "  NetworkAgentInfo{network(105) nc{[ Transports: CELLULAR Capabilities: INTERNET]}}\n")
+        self.assertEqual("CELLULAR", device.parse_default_transport(state))
+        self.assertEqual("WIFI", device.parse_default_transport(state.replace("network: 105", "network: 104")))
+        self.assertEqual("none", device.parse_default_transport(state.replace("network: 105", "network: none")))
+        self.assertIsNone(device.parse_default_transport(state.replace("network: 105", "network: 106")))
+
     def test_rename_uses_probe_history_across_a_boot_change(self):
         runner = run.Run.__new__(run.Run)
         old, new = "Series/Clip 001.mkv", "Series/Clip 011.mkv"

@@ -119,7 +119,9 @@ def generate(seed, rounds=3):
                 burst.append({"op": "wifi_on"})
                 wifi_off_at = None
         plan.append({"kickoff": kickoff, "burst": burst})
-    return {"version": VERSION, "seed": seed, "rounds": rounds, "folder": FOLDER_ID, "initial": initial, "plan": plan}
+    storage = {"op": "create", **new_file(LARGE, "video", ""), "select": True}
+    return {"version": VERSION, "seed": seed, "rounds": rounds, "folder": FOLDER_ID, "initial": initial,
+            "plan": plan, "storage": storage}
 
 
 def is_kept(rules, path):

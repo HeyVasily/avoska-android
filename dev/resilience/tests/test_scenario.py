@@ -56,6 +56,7 @@ class GeneratorTest(unittest.TestCase):
         s = scenario.generate(3, 5)
         ids = [f["content"] for f in s["initial"]]
         ids += [x["content"] for rnd in s["plan"] for x in rnd["kickoff"] + rnd["burst"] if "content" in x]
+        ids.append(s["storage"]["content"])
         self.assertEqual(len(ids), len(set(ids)))
         self.assertNotEqual(scenario.content_bytes(3, 1, 64), scenario.content_bytes(3, 2, 64))
         self.assertEqual(scenario.content_bytes(3, 1, 64), scenario.content_bytes(3, 1, 64))

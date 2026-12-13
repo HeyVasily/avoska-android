@@ -28,6 +28,8 @@ from peer import Peer, PeerExited  # noqa: E402
 
 FOLDER = scenario.FOLDER_ID
 CONVERGE_SYNCS = 8
+FILLER = "/data/local/tmp/avoska-resilience-disk-fill"
+DISK_HEADROOM = 8 * 1024 * 1024
 
 
 class Failure(Exception):
@@ -512,6 +514,88 @@ class Run:
                          lambda: device.field(f"am get-standby-bucket {PKG}", r"^(\d+)$"), "45", "10")
         self.open_app()
 
+    def full_disk(self, path):
+        size = self.model.files[path]["size"]
+        tmp_dev = device.field("stat -c '%d' /data/local/tmp", r"^(\d+)$")
+        app_dev = device.field(device.app_shell("stat -c '%d' files"), r"^(\d+)$")
+        free = device.free_bytes()
+        if tmp_dev is None or tmp_dev != app_dev or free is None or free < size + DISK_HEADROOM:
+            raise Failure("HARNESS", None, f"need adequate space on the shared data filesystem: "
+                          f"scratch device {tmp_dev}, library device {app_dev}, available {free}")
+        self.device_command(f"test ! -e {FILLER}")
+        try:
+            self.device_command(f"fallocate -l {free - DISK_HEADROOM} {FILLER}", timeout=90)
+            remaining = device.free_bytes()
+            if remaining is None or remaining >= size:
+                raise Failure("HARNESS", None, f"fallocate left {remaining} bytes for a {size}-byte download")
+            ok, detail = self.command("sync")
+            self.wait(30, "the app reports out of space",
+                      self.probe.holds(lambda d: d["transfer"]["phase"] == "IDLE" and
+                                       d["transfer"]["failure"] == "OUT_OF_SPACE"))
+            self.trace(op="full_disk", path=path, available_before=free, available_after=remaining, accepted=ok, result=detail)
+        finally:
+            self.device_command(f"rm -f -- {FILLER}")
+            self.device_command("cmd devicestoragemonitor reset -f")
+        restored = device.free_bytes()
+        if restored is None or restored < size:
+            raise Failure("HARNESS", None, f"only {restored} bytes free after removing the filler")
+        if not self.model.holds(self.model.anchor, self.copy_sha(self.model.anchor)):
+            raise Failure("INVARIANT", "complete", "the anchor was lost during the full-disk fault")
+        if self.copy_sha(path):
+            raise Failure("INVARIANT", "copies", f"the refused Sync left a published copy of {path!r}")
+
+    def mobile_only(self, path):
+        data = device.mobile_data()
+        wifi = device.wifi_on()
+        if data is None or wifi is None:
+            raise Failure("HARNESS", None, "could not read the initial mobile data and Wi-Fi settings")
+        self.device_command("input keyevent KEYCODE_HOME")
+        self.wait(15, "Avoska is in the background before the network change", device.app_left)
+        self.wait(30, "Syncthing stops before switching to mobile data",
+                  self.probe.holds(lambda d: not d["engine"]["running"]))
+        try:
+            self.device_command("svc wifi disable && svc data enable")
+            self.wait(30, "Wi-Fi is disabled", lambda: self.equals(device.wifi_on(), False), "HARNESS")
+            self.wait(60, "the default network uses only cellular transport",
+                      lambda: self.equals(device.default_transport(), "CELLULAR"), "HARNESS")
+            self.disrupted = int(time.time()) + 1
+            self.wait(3, "the clock reaches the next second", lambda: time.time() >= self.disrupted, "HARNESS")
+            self.open_app()
+            self.wait(120, "a fresh connection over cellular reaches the peer",
+                      lambda: self.peer.connected_since(self.phone_id, self.disrupted))
+            self.converge()
+            if not self.model.holds(path, self.copy_sha(path)):
+                raise Failure("INVARIANT", "complete", f"Sync on cellular did not publish {path!r}")
+            self.wait(15, "the default network is still cellular after Sync",
+                      lambda: self.equals(device.default_transport(), "CELLULAR"), "HARNESS")
+            self.trace(op="mobile_only", path=path, transport="CELLULAR")
+        finally:
+            self.device_command(f"svc data {'enable' if data == '1' else 'disable'} && "
+                                f"svc wifi {'enable' if wifi else 'disable'}")
+            self.wait(30, "the original mobile data setting is restored", lambda: self.equals(device.mobile_data(), data), "HARNESS")
+            self.wait(30, "the original Wi-Fi setting is restored", lambda: self.equals(device.wifi_on(), wifi), "HARNESS")
+        self.heal()
+
+    def storage_and_mobile_faults(self):
+        step = self.scenario["storage"]
+        self.step(step)
+        path = self.model.new_path(step)
+        self.phone_has_index()
+        self.full_disk(path)
+        try:
+            self.device_command("cmd devicestoragemonitor force-low -f")
+            self.wait(30, "JobScheduler receives the storage-low signal",
+                      lambda: self.equals(device.storage_not_low(), "false"), "HARNESS")
+            self.mobile_only(path)
+            self.wait(15, "JobScheduler still sees storage low after the manual Sync",
+                      lambda: self.equals(device.storage_not_low(), "false"), "HARNESS")
+        finally:
+            self.device_command("cmd devicestoragemonitor reset -f")
+            self.wait(30, "JobScheduler receives the storage-ok signal",
+                      lambda: self.equals(device.storage_not_low(), "true"), "HARNESS")
+        self.trace(op="storage_low", manual_sync=path, cleared=True)
+        self.checkpoint(label="storage-mobile")
+
     # ------------------------------------------------------------------ round
     def kickoff(self, steps):
         self.step(steps[0])
@@ -634,7 +718,7 @@ class Run:
             return None, f"adb shell {device.PROBE_STATE}: " + ", ".join(changes)
         return dict(disk, probe=probe, active_jobs=jobs, session_ended=ended), ""
 
-    def checkpoint(self, ended=False):
+    def checkpoint(self, ended=False, label=None):
         """Waits until the phone is quiet (the idle invariant: transfer idle, no hold, nothing to
         fetch, no app job running or pending) on a consistent snapshot, then checks every invariant
         on that one snapshot. A violation fails at once: a later update must not erase it."""
@@ -670,7 +754,8 @@ class Run:
             ok, last = self.w.until(90, f"round {self.round}: the phone is quiet {when}", quiet)
         finally:
             if observed is not None:
-                name = f"checkpoint-round{self.round}{'-ended' if ended else ''}.json"
+                suffix = "-ended" if ended else f"-{label}" if label else ""
+                name = f"checkpoint-round{self.round}{suffix}.json"
                 with open(os.path.join(self.out, name), "w", encoding="utf-8") as f:
                     json.dump(observed, f, indent=1, ensure_ascii=False)
         if not ok:
@@ -716,6 +801,8 @@ class Run:
             t_converge = time.monotonic()
             self.checkpoint()
             t_check = time.monotonic()
+            if i == 1:
+                self.storage_and_mobile_faults()
             self.end_session()
             done = time.monotonic()
             timings.append(round(done - t, 1))

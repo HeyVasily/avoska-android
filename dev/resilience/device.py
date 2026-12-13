@@ -414,6 +414,41 @@ def jobs_idle():
     return field("dumpsys jobscheduler", r"^[ \t]*DeviceIdleJobsController:\s*\n\s*Idle mode: (true|false)$")
 
 
+def storage_not_low():
+    return field("dumpsys jobscheduler", r"^[ \t]*StorageController:\s*\n\s*Not low: (true|false)$")
+
+
+def free_bytes():
+    value = field(app_shell("stat -f -c '%a %S' files"), r"^(\d+ [1-9]\d*)$")
+    if value is None:
+        return None
+    available, block_size = map(int, value.split())
+    return available * block_size
+
+
+def mobile_data():
+    return field("settings get global mobile_data", r"^([01])$")
+
+
+def default_transport():
+    command = "dumpsys connectivity"
+    out = shell(command)
+    if out is None:
+        return None
+    return parse_default_transport(out) or unread(command, "could not identify the active network transport")
+
+
+def parse_default_transport(out):
+    active = re.search(r"^\s*Active default network: (\d+|none)$", out, re.M)
+    if active is None:
+        return None
+    if active[1] == "none":
+        return "none"
+    agent = re.search(rf"^\s*NetworkAgentInfo\{{[^\n]*\bnetwork[{{(]{active[1]}[}})][^\n]*"
+                      r"\bTransports: ([A-Z_|]+)\b", out, re.M)
+    return agent[1] if agent else None
+
+
 def wifi_on():
     """Settings.Global.WIFI_ON: 1 and 2 are on, 0 and 3 off; anything else is unknown."""
     command = "settings get global wifi_on"
