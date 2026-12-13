@@ -84,8 +84,6 @@ internal fun AddDeviceScreen(
     onRetryStart: (() -> Unit)? = null,
     onOpenDiscovery: (() -> Unit)? = null,
     deviceRequests: @Composable (untrusted: Boolean) -> Unit = {},
-    /** Folder offers, shown during pairing. */
-    offers: @Composable () -> Unit = {},
     /** Opens Settings from the top bar during pairing. */
     onOpenSettings: (() -> Unit)? = null,
     scanner: @Composable (onDismiss: () -> Unit, onUnavailable: () -> Unit, onScanned: (String) -> Unit) -> Unit =
@@ -160,7 +158,6 @@ internal fun AddDeviceScreen(
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 onTurnOffOffline?.let { OfflineBanner(it, R.string.pairing_offline_banner) }
                 onRetryStart?.let { PairingStartupFailure(it, onOpenDiscovery) }
-                offers()
                 deviceRequests(state.untrusted)
                 Text(
                     stringResource(R.string.add_device_intro),

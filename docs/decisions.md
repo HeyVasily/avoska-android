@@ -75,6 +75,18 @@ All decided on 2026-11-02.
   receive-only folder paused, installs ignore `*`, then resumes it and opens Files once the
   folder is configured. Syncthing's Auto Accept flag stays off.
 
+- **First-run navigation follows the state (2026-12-13).** One pure reducer maps the engine's
+  state flow (configured computers with their connection state, pending folder offers per
+  computer, configured folders, whether the configuration and offers have been read) and the
+  user's back stack to the back stack the state requires. It runs on start, on restore, after
+  every navigation and on every change of that state. A configured folder gives Files; a
+  configured computer with a pending offer gives its wait screen, where the offer is accepted
+  automatically when eligible; a configured computer without offers gives its wait screen;
+  nothing configured gives Add a device. The UI does not wait for particular events, so no
+  screen stays open once the state no longer calls for it. Settings stays reachable from every
+  first-run screen and stays open above the screen the state sets. Pairing screens are
+  described in [flows.md](design/flows.md) flow 1.
+
 - **Device changes follow Syncthing (2026-12-10).** Add checks the running configuration and writes once. It uses PUT for a new computer and an empty PATCH for a computer with matching trust. Remove sends one DELETE in an active session. Only HTTP 200 confirms a save. Other responses show an error, and the device list follows the running configuration. On restart the app shows the devices Syncthing loaded. Device changes have no app journal.
 - **Saving a folder password.** The form follows Syncthing's GUI and reports the local configuration save. A configured offer opens through the usual navigation. A later peer problem appears in the device row and on Files.
 

@@ -57,8 +57,6 @@ fun DeviceIdScreen(
     firstLaunch: Boolean = false,
     active: Boolean = true,
     deviceRequests: @Composable () -> Unit = {},
-    /** Folder offers, shown during pairing. */
-    offers: @Composable () -> Unit = {},
     /** Opens Settings from the top bar during pairing. */
     onOpenSettings: (() -> Unit)? = null,
 ) {
@@ -92,7 +90,6 @@ fun DeviceIdScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 24.dp),
             )
-            offers()
             deviceRequests()
             val description = stringResource(R.string.qr_code_description)
             Box(

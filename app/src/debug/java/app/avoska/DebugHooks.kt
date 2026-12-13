@@ -45,7 +45,7 @@ object DebugHooks {
     val scenes = listOf(
         "files-tap-download", "files-metered-download", "files-partly-selected",
         "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-remove", "files-offline", "files-no-player",
-        "settings", "sync-network", "data-used", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "add-device-offer", "pairing-waiting", "folder-offer", "settings-folder-offer",
+        "settings", "sync-network", "data-used", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
         "folder-password", "folder-password-wrong",
     )
 
@@ -56,7 +56,7 @@ object DebugHooks {
         val name = intent.getStringExtra(EXTRA)?.takeIf { it in scenes } ?: return null
         val engine = container.engine as? DemoSyncEngine ?: return null
         engine.autoAdvance = false
-        if (name in listOf("add-device", "add-device-offer", "folder-password", "pairing-waiting", "folder-offer")) {
+        if (name in listOf("add-device", "folder-password", "pairing-waiting", "folder-offer")) {
             engine.status.value.folders.forEach { engine.removeFolder(it.id) }
         }
         engine.connectPendingDevices()
@@ -120,12 +120,9 @@ object DebugHooks {
             }
             "device-id" -> settings + Screen.DeviceId
             "add-device" -> listOf(Screen.AddDevice).also {
+                // With a computer configured, pairing opens its wait screen.
+                runBlocking { engine.status.value.devices.forEach { engine.removeDevice(it.id) } }
                 engine.showNearbyDevices(listOf(DemoData.SCANNED_DEVICE_ID))
-            }
-            "add-device-offer" -> {
-                runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID) }
-                engine.connectPendingDevices()
-                listOf(Screen.AddDevice)
             }
             "folder-password" -> {
                 runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID, untrusted = true) }

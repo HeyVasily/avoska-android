@@ -66,12 +66,12 @@ amount to delete when known. A device confirmation says its folders stay on the 
 "Confirm on your computer" shows the phone's name and full device ID in numbered steps,
 with a reminder to leave the screen open while the computers connect. "No offer yet?"
 appears while the list is empty. Manual offer cards name their source. A single eligible offer
-from the awaited computer opens Files automatically. Use another ID returns to Add a device
-after Syncthing saves the removal. Both screens offer Turn off when Offline mode is on.
+from the awaited computer opens Files automatically. Use another ID removes the computer; with
+no other computer configured, Add a device follows. Both screens offer Turn off when Offline mode is on.
 
 When opened from Settings, the wait screen shows the new computer's offers above Done.
 During pairing, Add a device, the wait screen and My device ID have the Settings gear at the
-end of the top bar, and Add a device and My device ID show offer cards above the requests to connect.
+end of the top bar. The first-run wait screen has no back arrow.
 Requests to connect show the computer's name and short ID with Add and Ignore on Add a device,
 My device ID and in the Devices section in Settings. Nearby IDs have identicons and fill
 the Add a device field on tap. Files shows the one-time introducer offer as a banner.

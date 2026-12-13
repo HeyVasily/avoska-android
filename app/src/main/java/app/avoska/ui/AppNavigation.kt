@@ -5,8 +5,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.compose.runtime.mutableStateOf
@@ -27,10 +25,8 @@ import app.avoska.AppSettings
 import app.avoska.DebugHooks
 import app.avoska.R
 import app.avoska.engine.Connection
-import app.avoska.engine.Device
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.FolderOffer
-import app.avoska.engine.ListSource
 import app.avoska.engine.SyncEngine
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.drop
@@ -47,8 +43,6 @@ import app.avoska.ui.pairing.ConnectFolderScreen
 import app.avoska.ui.pairing.ConnectFolderViewModel
 import app.avoska.ui.pairing.DeviceRequests
 import app.avoska.ui.pairing.DeviceRequestsViewModel
-import app.avoska.ui.pairing.FirstRunOffers
-import app.avoska.ui.pairing.FolderOffersViewModel
 import app.avoska.ui.settings.DeviceIdScreen
 import app.avoska.ui.settings.DeviceIdViewModel
 import app.avoska.ui.settings.FolderPasswordScreen
@@ -130,89 +124,6 @@ sealed interface Screen {
     }
 }
 
-fun startStack(status: EngineStatus): List<Screen> = reconcileStack(emptyList(), status)
-
-/**
- * The first-run pairing screens of [stack]: from Add a device at the bottom up to Settings, which
- * opens above them. Empty when the stack does not start with Add a device.
- */
-internal fun pairingScreens(stack: List<Screen>): List<Screen> =
-    if (stack.firstOrNull() == Screen.AddDevice) stack.takeWhile { it != Screen.Settings } else emptyList()
-
-/**
- * The computer whose wait screen pairing shows: one with a folder offer, else a connected one,
- * else the first configured one.
- */
-internal fun awaitedDevice(status: EngineStatus, among: List<Device> = status.devices): String? {
-    val offering = status.pendingOffers.map { it.deviceId }.toSet()
-    return (among.firstOrNull { it.id in offering } ?: among.firstOrNull { it.connected } ?: among.firstOrNull())?.id
-}
-
-/**
- * Flow 1: while pairing shows Add a device or My device ID, a configured computer that starts
- * offering a folder or connects between [before] and [after] brings its wait screen back, so the
- * offer can be accepted there automatically. Returns that computer, or null.
- */
-internal fun returningWait(stack: List<Screen>, before: EngineStatus, after: EngineStatus): String? {
-    if (after.folders.isNotEmpty() || (stack != listOf(Screen.AddDevice) && stack != listOf(Screen.AddDevice, Screen.DeviceId))) {
-        return null
-    }
-    val offered = before.pendingOffers.map { it.deviceId }.toSet()
-    val connected = before.devices.filter { it.connected }.map { it.id }.toSet()
-    // A computer added just now opens its wait screen through Add.
-    val configured = before.devices.map { it.id }.toSet()
-    val fresh = after.devices.filter { device ->
-        device.id in configured && (
-            (device.connected && device.id !in connected) ||
-                (device.id !in offered && after.pendingOffers.any { it.deviceId == device.id })
-            )
-    }
-    return awaitedDevice(after, fresh)
-}
-
-internal fun reconcileStack(
-    stack: List<Screen>,
-    status: EngineStatus,
-    selectedPasswordFolder: (Screen.FolderPassword) -> String? = { null },
-): List<Screen> {
-    val ids = status.folders.map { it.id }.toSet()
-    val live = status.listSource == ListSource.LIVE
-    val devices = status.devices.map { it.id }.toSet()
-    // A removed computer takes its wait screen and its offer's password screen with it; during
-    // pairing, as Use another ID does, that returns to the form.
-    fun removed(screen: Screen) = live && (
-        (screen is Screen.ConnectFolder && screen.deviceId !in devices) ||
-            (screen is Screen.FolderPassword && screen.forOffer && screen.deviceId !in devices)
-        )
-    val waitRemoved = pairingScreens(stack).any { it is Screen.ConnectFolder && removed(it) }
-    val kept = (if (waitRemoved) listOf(Screen.AddDevice) + stack.drop(pairingScreens(stack).size) else stack)
-        .filterNot(::removed)
-    val pairing = pairingScreens(kept)
-    val firstRun = pairing.isNotEmpty()
-    if (ids.isEmpty()) {
-        if (firstRun || kept.any { it is Screen.FolderPassword && (it.forOffer || !live) }) return kept
-        val device = awaitedDevice(status)
-        return if (device == null) listOf(Screen.AddDevice) else listOf(Screen.AddDevice, Screen.ConnectFolder(device))
-    }
-    if (firstRun && kept.any { it is Screen.FolderPassword && it.forOffer }) return kept
-    // Pairing is complete: its wait screen gives way to Files, and so does everything under an open
-    // Settings. An open Add a device or My device ID stays, with Files beneath it.
-    val completedPairing = firstRun && (pairing.size < kept.size || pairing.any { it is Screen.ConnectFolder })
-    val remaining = (if (completedPairing) kept.drop(pairing.size) else kept).filter { screen ->
-        when (screen) {
-            is Screen.Files -> screen.folderId in ids
-            is Screen.FolderPassword -> screen.forOffer || status.listSource != ListSource.LIVE ||
-                screen.folderId.isEmpty() || screen.folderId in ids ||
-                status.folders.any { it.id == selectedPasswordFolder(screen) && screen.deviceId in it.deviceIds }
-            else -> true
-        }
-    }
-    val home = remaining.takeWhile { it == Screen.Folders || it is Screen.Files }
-    val files = home.filterIsInstance<Screen.Files>()
-    val root = if (ids.size == 1) files.ifEmpty { listOf(Screen.Files(ids.single())) } else listOf(Screen.Folders) + files
-    return root + remaining.drop(home.size)
-}
-
 internal fun storageScreen(status: EngineStatus): Screen? = when (status.folders.size) {
     0 -> null
     1 -> Screen.Files(status.folders.single().id, fromStorage = true)
@@ -282,24 +193,32 @@ internal fun AppNavigation(
             if (next.none { it.route == passwordSelection?.firstOrNull() }) passwordSelection = null
         }
     }
-    /** Opens [screen]; one already in the stack comes back to the top, since keys are unique. */
+    /**
+     * Opens [screen] as far as the state allows; one already in the stack comes back to the top,
+     * since keys are unique. Returns whether [screen] is on top.
+     */
     fun push(screen: Screen): Boolean {
         val index = backStack.indexOf(screen)
-        if (index >= 0) {
-            replaceStack(backStack.take(index + 1))
-            return true
+        val next = if (index >= 0) backStack.take(index + 1) else {
+            if (screen is Screen.FolderPassword) passwordSelection = null
+            backStack + screen
         }
-        if (screen is Screen.FolderPassword) passwordSelection = null
-        return backStack.add(screen)
+        replaceStack(reconcile(next))
+        return backStack.lastOrNull() == screen
     }
     fun pop() {
         if (backStack.size > 1) {
-            val removed = backStack.removeAt(backStack.lastIndex)
-            if (removed is Screen.FolderPassword) {
-                passwordSelection = null
-                replaceStack(reconcile(backStack))
-            }
+            val removed = backStack.last()
+            if (removed is Screen.FolderPassword) passwordSelection = null
+            replaceStack(reconcile(backStack.dropLast(1)))
         } else onExit()
+    }
+    /** The wait screen for a computer just added: during pairing it becomes the awaited one. */
+    fun openWait(deviceId: String): Boolean {
+        val screen = Screen.ConnectFolder(deviceId)
+        if (engine.status.value.folders.isNotEmpty()) return push(screen)
+        replaceStack(reconcile(listOf(screen)))
+        return true
     }
     fun openSettings() { push(Screen.Settings) }
     fun openFolder(id: String) {
@@ -308,7 +227,8 @@ internal fun AppNavigation(
     }
     fun openWhenConfigured(offer: FolderOffer) { pendingOffer = listOf(offer.folderId, offer.deviceId) }
 
-    LaunchedEffect(status.folders.map { it.id }, status.devices.map { it.id }, status.listSource == ListSource.LIVE) {
+    // Navigation follows the state: the reducer runs on every change of what it reads.
+    LaunchedEffect(status.navState()) {
         replaceStack(reconcile(backStack))
     }
 
@@ -316,24 +236,17 @@ internal fun AppNavigation(
         snapshotFlow { UiLog.stack(backStack.toList()) }.drop(1).collect { UiLog.info("stack $it") }
     }
 
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(engine, lifecycle) {
+    LaunchedEffect(engine) {
         var previous = engine.status.value
         engine.status.collect { current ->
             peerChanges(previous, current).forEach(UiLog::info)
-            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-                returningWait(backStack.toList(), previous, current)?.let { id ->
-                    UiLog.info("computer ${UiLog.shortId(id)} offers a folder or connected: back to its wait screen")
-                    replaceStack(listOf(Screen.AddDevice, Screen.ConnectFolder(id)))
-                }
-            }
             previous = current
         }
     }
 
     LaunchedEffect(requestAction.addedId, requestAction.addedFrom) {
         val id = requestAction.addedId ?: return@LaunchedEffect
-        if (backStack.lastOrNull()?.route == requestAction.addedFrom) push(Screen.ConnectFolder(id))
+        if (backStack.lastOrNull()?.route == requestAction.addedFrom) openWait(id)
         requests.consumeAdded()
     }
 
@@ -368,15 +281,6 @@ internal fun AppNavigation(
                 } else null
                 val deviceRequests: @Composable () -> Unit = {
                     DeviceRequests(requests, active, key.route)
-                }
-                val offerCards: @Composable () -> Unit = {
-                    FirstRunOffers(
-                        viewModel { FolderOffersViewModel(engine) },
-                        visible = firstLaunch,
-                        active = active,
-                        onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
-                        onFolderPassword = { push(Screen.FolderPassword(it.folderId, it.deviceId, forOffer = true)) },
-                    )
                 }
                 when (key) {
                     Screen.Folders, Screen.StorageFolders -> FoldersScreen(
@@ -432,7 +336,8 @@ internal fun AppNavigation(
                             FolderPasswordViewModel(engine, key.folderId, key.deviceId, key.forOffer, createSavedStateHandle())
                         },
                         onBack = { pop() },
-                        onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
+                        // During pairing the configured folder itself opens Files.
+                        onAccepted = { if (!firstLaunch && backStack.lastOrNull() == key) openWhenConfigured(it) },
                         active = active,
                         onTurnOffOffline = turnOffOffline,
                         onRetryStart = engine::retryEngineStart,
@@ -454,7 +359,6 @@ internal fun AppNavigation(
                         firstLaunch = firstLaunch,
                         active = active,
                         deviceRequests = deviceRequests,
-                        offers = offerCards,
                         onOpenSettings = pairingSettings,
                     )
                     Screen.AddDevice -> AddDeviceScreen(
@@ -463,10 +367,9 @@ internal fun AppNavigation(
                         onBack = { pop() },
                         onAdded = {
                             requests.clearFailure(it)
-                            backStack.lastOrNull() == key && push(Screen.ConnectFolder(it))
+                            backStack.lastOrNull() == key && openWait(it)
                         },
                         deviceRequests = { untrusted -> DeviceRequests(requests, active, key.route, untrusted) },
-                        offers = offerCards,
                         onOpenSettings = pairingSettings,
                         active = active,
                         onShowDeviceId = { push(Screen.DeviceId) },
@@ -477,8 +380,9 @@ internal fun AppNavigation(
                     is Screen.ConnectFolder -> ConnectFolderScreen(
                         viewModel = viewModel { ConnectFolderViewModel(engine, key.deviceId, firstLaunch) },
                         firstLaunch = firstLaunch,
-                        onBack = { pop() },
-                        onUseAnotherId = { if (backStack.lastOrNull() == key) replaceStack(listOf(Screen.AddDevice)) },
+                        // The first-run wait screen is the home screen while its computer is configured.
+                        onBack = { pop() }.takeUnless { firstLaunch },
+                        onUseAnotherId = { replaceStack(reconcile(backStack)) },
                         onOpenSettings = pairingSettings,
                         active = active,
                         onDone = {

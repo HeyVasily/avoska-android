@@ -53,7 +53,7 @@ import app.avoska.ui.theme.LocalStatusColors
 fun ConnectFolderScreen(
     viewModel: ConnectFolderViewModel,
     firstLaunch: Boolean,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     onUseAnotherId: () -> Unit,
     active: Boolean = true,
     onDone: () -> Unit,
@@ -204,7 +204,7 @@ private fun DeviceLine(name: String, status: String, connected: Boolean) {
 }
 
 @Composable
-internal fun OfferCard(folder: String, deviceName: String, onAccept: (() -> Unit)?, onIgnore: () -> Unit, accepting: Boolean) {
+private fun OfferCard(folder: String, deviceName: String, onAccept: (() -> Unit)?, onIgnore: () -> Unit, accepting: Boolean) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(16.dp),
@@ -252,7 +252,7 @@ internal fun OfferCard(folder: String, deviceName: String, onAccept: (() -> Unit
 }
 
 @Composable
-internal fun Hint(text: String) {
+private fun Hint(text: String) {
     Text(
         text,
         fontSize = 13.sp,
