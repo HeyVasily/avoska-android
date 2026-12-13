@@ -6,6 +6,7 @@ depends_on: []
 touches:
   - dev/resilience/
   - dev/resilience.sh
+  - dev/resilience-standby.sh
   - dev/emulator-memory.py
   - dev/test-emulator-memory.py
   - .github/workflows/resilience.yml
@@ -31,7 +32,7 @@ The Resilience suite ([verification.md](../../verification.md#resilience-suite),
 - [ ] Raise the nightly rounds from 6 once nightly job times are measured, keeping the run step within 30 minutes.
 
 ## Done
-Round one observes a download in flight before reboot. The dead-process snapshot checks the pre-published anchor and its catalogue row, whole published files, selection and existing catalogue rows. It permits staging only for selected paths and accounts for publication before the catalogue flush. The trace records both kernel boot IDs. Crash coverage starts again at zero on the new boot and CI's memory sampler reconnects across the reboot. Deep idle is enabled and read back after boot. The power faults read and restore JobScheduler idle, the low-power setting and the standby bucket. App Standby's framework overlay and its runtime switch are applied and read back on the boot under test.
+Round one observes a download in flight before reboot. The dead-process snapshot checks the pre-published anchor and its catalogue row, whole published files, selection and existing catalogue rows. It permits staging only for selected paths and accounts for publication before the catalogue flush. The trace records both kernel boot IDs. Crash coverage starts again at zero on the new boot and CI's memory sampler reconnects across the reboot. Deep idle is enabled and read back after boot. The power faults read and restore JobScheduler idle, the low-power setting and the standby bucket. CI places a static framework power-modes overlay in the disposable guest before the reboot. The harness requires the resource and App Standby service to be enabled before setting the bucket.
 
 After the first seeded checkpoint, fill the library's filesystem until fewer bytes than the new selection needs are free. Check `OUT_OF_SPACE` and the anchor, release the filler, then force Android's storage-low signal at normal free space. A fresh peer session on cellular with Wi-Fi off downloads the missing selection under that signal. Restore both network settings and confirm JobScheduler sees storage OK before running the full invariant check.
 

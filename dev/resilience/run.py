@@ -325,7 +325,11 @@ class Run:
             self.wifi_on()
         elif op == "download_now":
             path = step["path"]
-            self.tap_text(f"More actions for {path}")
+            menu = f"More actions for {path}"
+            label, (x, y) = self.ui_position(menu, "Dismiss")
+            self.device_command(f"input tap {x} {y}")
+            if label == "Dismiss":
+                self.tap_text(menu)
             self.tap_text("Download now")
             self.wait(90, f"Download now stages {path!r} as a single-file transfer",
                       lambda: self.part_in_flight(path, "SINGLE_DOWNLOAD"))
@@ -415,23 +419,13 @@ class Run:
             raise Failure("HARNESS", None, f"device command failed: {command}")
 
     def configure_app_standby(self):
-        # AOSP emulator images can compile out App Standby by disabling this framework resource.
-        # A shell-fabricated overlay can disappear at reboot, so install it on the boot under test.
         resource = "android:bool/config_enableAutoPowerModes"
         lookup = f"cmd overlay lookup --user 0 android {resource}"
-        initial = device.field(lookup, r"^(true|false)$")
-        if initial is None:
-            raise Failure("HARNESS", None, "could not read Android's power-modes resource")
-        if initial == "false":
-            self.device_command(f"su 0 cmd overlay fabricate --target android --name AvoskaResiliencePower {resource} 0x12 0x1")
-            self.device_command("su 0 cmd overlay enable --user 0 com.android.shell:AvoskaResiliencePower")
-            self.wait(15, "the emulator's App Standby overlay resolves to true",
-                      lambda: self.equals(device.field(lookup, r"^(true|false)$"), "true"), "HARNESS")
-        # Changing the runtime switch makes UsageStats re-read the overlaid framework resource.
-        self.setting("global", "app_standby_enabled", "0")
+        if device.field(lookup, r"^(true|false)$") != "true":
+            raise Failure("HARNESS", None, "the booted image does not enable the framework power-modes resource")
         self.setting("global", "adaptive_battery_management_enabled", "1")
         self.setting("global", "app_standby_enabled", "1")
-        self.trace(op="standby_configuration", power_modes_before=initial, power_modes_after="true")
+        self.trace(op="standby_configuration", power_modes="true")
         self.wait(15, "Android's App Standby service is enabled on the new boot",
                   lambda: self.equals(device.field("dumpsys usagestats is-app-standby-enabled", r"^(true|false)$"),
                                       "true"), "HARNESS")
@@ -965,14 +959,14 @@ class Run:
             t_cases = time.monotonic()
             self.end_session()
             done = time.monotonic()
+            if self.standby_setup_failure is not None:
+                raise self.standby_setup_failure
             timings.append(round(done - t, 1))
             self.log(f"ROUND {i} ok in {done - t:.0f} s (kick-off and burst {t_burst - t:.0f} s, heal and converge "
                      f"{t_converge - t_burst:.0f} s with {syncs} Syncs, checkpoint {t_check - t_converge:.0f} s, "
                      f"fixed storage and app cases {t_cases - t_check:.0f} s, "
                      f"session end, checkpoint and reopen {done - t_cases:.0f} s); "
                      f"{len(self.model.files)} files, {len(self.model.selected_paths())} selected")
-        if self.standby_setup_failure is not None:
-            raise self.standby_setup_failure
         return timings
 
 
@@ -994,6 +988,7 @@ def reject_violations(violations):
 def save_diagnostics(out):
     for name, args in (("logcat.txt", ["logcat", "-d"]), ("crash.txt", ["logcat", "-d", "-b", "crash"]),
                        ("overlays.txt", ["shell", "cmd", "overlay", "list", "--user", "0", "android"]),
+                       ("ui.xml", ["shell", "cat", "/data/local/tmp/avoska-resilience-ui.xml"]),
                        ("jobscheduler.txt", ["shell", "dumpsys", "jobscheduler", PKG]),
                        ("activities.txt", ["shell", "dumpsys", "activity", "activities"])):
         rc, text = adb(*args, timeout=60)

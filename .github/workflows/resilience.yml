@@ -183,10 +183,11 @@ jobs:
           arch: x86_64
           ram-size: ${{ matrix.ram }}
           emulator-boot-timeout: 300
-          emulator-options: ${{ matrix.memory-option }} -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-1/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-1/boot-logcat.txt
+          emulator-options: ${{ matrix.memory-option }} -writable-system -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-1/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-1/boot-logcat.txt
           script: |
             touch "$RUNNER_TEMP/emulator-1/booted"
             bash dev/emulator-attempts.sh expect-page-size "$EXPECT_PAGE_SIZE"
+            bash dev/resilience-standby.sh || echo "::warning::Could not install the App Standby overlay"
             python3 -I dev/emulator-memory.py --guest-reboot "$RUNNER_TEMP/emulator-1/boot-logcat.txt" ".build/emulator-memory/attempt-1" bash dev/resilience.sh --seed "$SEED" --rounds "$ROUNDS"
       - name: Check that the emulator booted
         id: boot
@@ -210,10 +211,11 @@ jobs:
           arch: x86_64
           ram-size: ${{ matrix.ram }}
           emulator-boot-timeout: 300
-          emulator-options: ${{ matrix.memory-option }} -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-2/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-2/boot-logcat.txt
+          emulator-options: ${{ matrix.memory-option }} -writable-system -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-2/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-2/boot-logcat.txt
           script: |
             touch "$RUNNER_TEMP/emulator-2/booted"
             bash dev/emulator-attempts.sh expect-page-size "$EXPECT_PAGE_SIZE"
+            bash dev/resilience-standby.sh || echo "::warning::Could not install the App Standby overlay"
             python3 -I dev/emulator-memory.py --guest-reboot "$RUNNER_TEMP/emulator-2/boot-logcat.txt" ".build/emulator-memory/attempt-2" bash dev/resilience.sh --seed "$SEED" --rounds "$ROUNDS"
       - name: Check that the emulator booted on the second attempt
         id: boot2

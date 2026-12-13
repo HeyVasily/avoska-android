@@ -445,16 +445,17 @@ class WaitsTest(unittest.TestCase):
         self.assertEqual(2, probe.call_count)
         self.assertIn("/await?", probe.call_args.args[0])
 
-    def test_standby_setup_overlays_the_resource_and_refreshes_the_runtime_switch(self):
+    def test_standby_setup_checks_the_framework_resource_before_the_runtime_switch(self):
         runner = run.Run.__new__(run.Run)
         runner.w = self.w
         runner.setting, runner.trace = mock.Mock(), mock.Mock()
-        with (mock.patch.object(run, "shell", return_value="") as shell,
-              mock.patch.object(device, "field", side_effect=["false", "true", "true"])):
+        with mock.patch.object(device, "field", return_value="false"):
+            with self.assertRaisesRegex(run.Failure, "does not enable"):
+                runner.configure_app_standby()
+        runner.setting.assert_not_called()
+        with mock.patch.object(device, "field", side_effect=["true", "true"]):
             runner.configure_app_standby()
-        shell.assert_any_call("su 0 cmd overlay enable --user 0 com.android.shell:AvoskaResiliencePower", timeout=60)
         self.assertEqual(runner.setting.call_args_list, [
-            mock.call("global", "app_standby_enabled", "0"),
             mock.call("global", "adaptive_battery_management_enabled", "1"),
             mock.call("global", "app_standby_enabled", "1"),
         ])
