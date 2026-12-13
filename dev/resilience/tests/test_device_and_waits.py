@@ -427,17 +427,20 @@ class WaitsTest(unittest.TestCase):
         runner.probe = device.Probe()
         runner.logcat = mock.Mock(spec=["start"])
         runner.open_app, runner.setting, runner.log = mock.Mock(), mock.Mock(), mock.Mock()
+        runner.trace = mock.Mock()
         runner.command = mock.Mock(return_value=(True, ""))
         stopped = {"boot": "first", "seq": 0, "engine": {"running": False, "starts": 0}}
         started = {"boot": "first", "seq": 1, "engine": {"running": True, "starts": 1},
                    "downloads": {"history": {"id": "journal", "names": []}}}
-        with (mock.patch.object(run, "shell", return_value="1"),
+        with (mock.patch.object(run, "shell", return_value="1") as shell,
+              mock.patch.object(device, "field", side_effect=["false", "true"]),
               mock.patch.object(run, "adb", return_value=(0, "")) as adb,
               mock.patch.object(device, "crash_log_cursor", return_value=(13, 0)),
               mock.patch.object(device, "probe_snapshot", side_effect=[stopped, started]) as probe,
               mock.patch.object(device, "phone_json", return_value=({"myID": "ABCD-EFGH"}, "")) as rest,
               mock.patch.object(waits.time, "sleep")):
             runner.setup_device()
+        shell.assert_any_call("su 0 cmd overlay enable --user 0 com.android.shell:AvoskaResiliencePower", timeout=60)
         runner.logcat.start.assert_called_once_with()
         adb.assert_any_call("logcat", "-b", "crash", "-G", "1M")
         rest.assert_called_once_with("/rest/system/status")
