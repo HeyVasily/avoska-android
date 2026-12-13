@@ -12,9 +12,11 @@ import app.avoska.MainActivity
 import app.avoska.R
 import app.avoska.engine.FileRef
 import app.avoska.engine.SyncKind
+import app.avoska.engine.TransferPause
 import app.avoska.engine.TransferRequest
 import app.avoska.engine.TransferResult
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Rule
 import org.junit.Test
@@ -37,8 +39,9 @@ class TransferCompletionTest {
         }
 
         override fun after() {
+            for (request in requests) notifications.clear(TransferNotifications.resultId(request.kind))
             notifications.clear(TransferNotifications.RESULT_ID)
-            notifications.clear(TransferNotifications.BACKGROUND_FINISHED_ID)
+            notifications.clearBackgroundCompletions()
         }
     }
 
@@ -47,9 +50,10 @@ class TransferCompletionTest {
         ActivityScenario.launch(MainActivity::class.java).use {
             for (request in requests) {
                 finish(request)
-                val result = awaitNotification(TransferNotifications.RESULT_ID)
+                val id = TransferNotifications.resultId(request.kind)
+                val result = awaitNotification(id)
                 assertEquals(3000L, result.timeoutAfter)
-                await { notification(TransferNotifications.RESULT_ID) == null }
+                await { notification(id) == null }
             }
         }
     }
@@ -60,7 +64,7 @@ class TransferCompletionTest {
             for (request in requests) {
                 scenario.moveToState(Lifecycle.State.CREATED)
                 finish(request)
-                val id = TransferNotifications.BACKGROUND_FINISHED_ID
+                val id = TransferNotifications.backgroundCompletionId(request.kind)
                 assertEquals(30_000L, awaitNotification(id).timeoutAfter)
                 scenario.moveToState(Lifecycle.State.RESUMED)
                 await { notification(id) == null }
@@ -68,8 +72,31 @@ class TransferCompletionTest {
         }
     }
 
+    @Test
+    fun eachTransferKeepsItsOwnResumeActionThroughSyncCompletion() {
+        ActivityScenario.launch(MainActivity::class.java).use {
+            val (sync, download) = requests
+            val update = TransferRequest(SyncKind.UPDATE)
+            instrumentation.runOnMainSync {
+                notifications.result(update, TransferResult.Paused(TransferPause.USER), status = null)
+                notifications.result(download, TransferResult.Paused(TransferPause.USER), status = null)
+            }
+            val downloadId = TransferNotifications.resultId(download.kind)
+            val updateId = TransferNotifications.resultId(update.kind)
+            await { notification(downloadId) != null && notification(updateId) != null }
+            assertNotEquals(resumeIntent(downloadId), resumeIntent(updateId))
+            finish(sync)
+            awaitNotification(TransferNotifications.resultId(sync.kind))
+            assertNotNull(resumeIntent(downloadId))
+            assertNotNull(resumeIntent(updateId))
+        }
+    }
+
+    private fun resumeIntent(id: Int) = requireNotNull(notification(id)).actions
+        .single { it.title == context.getString(R.string.resume) }.actionIntent
+
     private fun finish(request: TransferRequest) = instrumentation.runOnMainSync {
-        notifications.result(request, TransferResult.Finished(1), status = null, networkBlock = null)
+        notifications.result(request, TransferResult.Finished(1), status = null)
     }
 
     private fun notification(id: Int) = manager.activeNotifications.firstOrNull { it.id == id }?.notification

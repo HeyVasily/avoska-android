@@ -130,6 +130,16 @@ class UI:
         self.device.shell("cmd", "statusbar", "expand-notifications")
         self.wait(15, "the notification shade is open", self.shade_open)
 
+    def expand_notification(self, title):
+        self.wait(20, f"notification {title!r}", self.has, title)
+        row = self.named(title)
+        while row is not None and row.get("resource-id") != "android:id/status_bar_latest_event_content":
+            row = self.parents.get(row)
+        if row is not None:
+            button = next((node for node in row.iter("node") if node.get("content-desc") == "Expand"), None)
+            if button is not None:
+                self.tap_node(button)
+
     def close_shade(self):
         self.device.shell("cmd", "statusbar", "collapse")
         self.wait(15, "the notification shade is closed", negate(self.shade_open))

@@ -34,7 +34,8 @@ internal object TransferIntents {
 
     internal fun open(context: Context, request: TransferRequest? = null): PendingIntent {
         return PendingIntent.getActivity(
-            context, 0, activityIntent(context, request), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            context, request?.kind?.ordinal ?: 0, activityIntent(context, request),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
     }
 

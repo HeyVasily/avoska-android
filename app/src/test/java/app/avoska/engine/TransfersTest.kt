@@ -1,5 +1,6 @@
 package app.avoska.engine
 
+import app.avoska.transfer.SyncJobService
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -45,6 +46,8 @@ class TransfersTest {
         assertEquals(4L, f.transfers.state.value.status?.doneBytes)
 
         f.transfers.pause()
+        assertFalse(f.transfers.systemStopped(SYNC, connectivity = true))
+        assertFalse(f.host.hasScheduledSync())
         assertEquals(TransferResult.Paused(TransferPause.USER), sync.await())
         assertEquals(listOf("cancel", "flush", "release"), f.backend.cleanup)
         assertEquals(TransferPause.USER, f.transfers.state.value.status?.pauseReason)
@@ -63,9 +66,10 @@ class TransfersTest {
     }
 
     @Test
-    fun disallowedNetworkPausesSyncUntilResumeAndAllowsDownloadNow() = runTest {
+    fun networkPausedSyncResumesAfterDownloadNowWithoutANewRequest() = runTest {
         val f = fixture(ONE, TWO)
         f.backend.allowCompletion = false
+        val syncId = f.transfers.submit(SYNC)
         val sync = async { f.transfers.run(SYNC) }
         runCurrent()
         f.backend.networkAllowed = false
@@ -74,18 +78,34 @@ class TransfersTest {
         assertFalse(f.transfers.resume())
         assertFalse(f.transfers.request(SYNC))
 
-        f.backend.allowCompletion = true
         val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO))
         assertTrue(f.transfers.request(download))
-        assertEquals(TransferResult.Finished(1), f.transfers.run(download))
-        assertEquals(listOf(TWO), f.backend.fetched)
+        assertTrue(f.host.hasScheduledSync())
+        val userJob = async { f.transfers.run(download) }
+        runCurrent()
+        assertEquals(syncId, f.transfers.syncWaitingForNetwork.value?.id)
+        f.backend.networkAllowed = true
+        val retry = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertFalse(retry.isCompleted)
+        assertEquals(download, f.transfers.state.value.request)
+        assertEquals(listOf(SYNC, download), f.host.scheduled)
+
+        f.backend.allowCompletion = true
+        f.transfers.wake()
+        assertEquals(TransferResult.Finished(1), userJob.await())
+        assertEquals(TransferResult.Finished(1), retry.await())
+        assertEquals(listOf(TWO, ONE), f.backend.fetched)
+        assertEquals(1, f.backend.maxHolds)
+        assertEquals(null, f.transfers.syncWaitingForNetwork.value)
         assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
     }
 
     @Test
-    fun downloadNowReplacesSyncWhileNetworkPauseIsReleasingTheJob() = runTest {
+    fun downloadNowWaitsWhileNetworkPausedSyncReleasesItsHold() = runTest {
         val f = fixture(ONE, TWO)
         f.backend.allowCompletion = false
+        f.transfers.submit(SYNC)
         val sync = async { f.transfers.run(SYNC) }
         runCurrent()
         val release = CompletableDeferred<Unit>()
@@ -97,8 +117,8 @@ class TransfersTest {
 
         val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO))
         assertTrue(f.transfers.request(download))
-        assertEquals(listOf(download), f.host.scheduled)
-        f.transfers.systemStopped(SYNC, cancelledByApp = true)
+        assertEquals(listOf(SYNC, download), f.host.scheduled)
+        assertTrue(f.transfers.systemStopped(SYNC, connectivity = true))
         val userJob = async { f.transfers.run(download) }
         runCurrent()
         assertFalse(userJob.isCompleted)
@@ -110,7 +130,194 @@ class TransfersTest {
         assertEquals(TransferResult.Finished(1), userJob.await())
         assertEquals(listOf(TWO), f.backend.fetched)
         assertEquals(1, f.backend.maxHolds)
+        assertEquals(SYNC, f.transfers.state.value.request)
         assertFalse(f.transfers.resume())
+    }
+
+    @Test
+    fun stopWaitingSyncKeepsDownloadNowRunning() = runTest {
+        val f = fixture(ONE, TWO)
+        f.backend.allowCompletion = false
+        f.transfers.submit(SYNC)
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertTrue(f.transfers.systemStopped(SYNC, connectivity = true))
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
+
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO))
+        assertTrue(f.transfers.request(download))
+        val userJob = async { f.transfers.run(download) }
+        runCurrent()
+        f.transfers.stopSync()
+        assertEquals(1, f.host.cancelledSyncs)
+        assertFalse(f.host.hasScheduledSync())
+        assertEquals(0, f.host.cancelledDownloads)
+        assertEquals(null, f.transfers.syncWaitingForNetwork.value)
+        assertEquals(download, f.transfers.state.value.request)
+
+        f.backend.allowCompletion = true
+        f.transfers.wake()
+        assertEquals(TransferResult.Finished(1), userJob.await())
+        assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
+    }
+
+    @Test
+    fun connectivityStopBeforeSyncStartsLeavesItsRetryEligible() = runTest {
+        val f = fixture(ONE)
+        val id = f.transfers.submit(SYNC)
+        assertTrue(f.transfers.systemStopped(SYNC, connectivity = true))
+        assertEquals(id, f.transfers.syncWaitingForNetwork.value?.id)
+        assertFalse(f.transfers.resume())
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+    }
+
+    @Test
+    fun queuedConnectivityStopKeepsRetryAfterTheRunFinishesUnlessTheUserCancelled() = runTest {
+        val commands = listOf<((Transfers) -> Unit)?>(null, { it.pause() }, { it.stop() })
+        for (command in commands) {
+            val f = fixture(ONE)
+            f.backend.allowCompletion = false
+            assertTrue(f.transfers.request(SYNC))
+            val job = SyncJobService.RunningJob(SYNC, f.transfers, "WIFI")
+            val sync = async { f.transfers.run(SYNC) }
+            runCurrent()
+
+            f.backend.networkAllowed = false
+            f.transfers.wake()
+            assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
+            command?.invoke(f.transfers)
+
+            // The run has settled, and Android handles the stop before the queued finish reply.
+            assertFalse(job.connectivityStoppedAfterFinish(SYNC, "ANY"))
+            assertEquals(command == null, job.connectivityStoppedAfterFinish(SYNC, "WIFI"))
+            assertEquals(command == null, f.host.hasScheduledSync())
+        }
+    }
+
+    @Test
+    fun undispatchedSyncWaitsOnItsOriginalJobAndDoesNotTransferOnMeteredData() = runTest {
+        val f = fixture(ONE, TWO)
+        val id = f.transfers.submit(SYNC)
+        f.backend.networkAllowed = false
+        f.transfers.wake()
+        assertEquals(TransferPhase.PAUSED, f.transfers.state.value.phase)
+        assertEquals(id, f.transfers.syncWaitingForNetwork.value?.id)
+        assertTrue(f.host.hasScheduledSync())
+        assertTrue(f.backend.starts.isEmpty())
+
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO))
+        assertTrue(f.transfers.request(download))
+        assertEquals(TransferResult.Finished(1), f.transfers.run(download))
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), f.transfers.run(SYNC))
+        assertEquals(listOf(TWO), f.backend.fetched)
+        assertTrue(f.host.hasScheduledSync())
+        assertEquals(id, f.transfers.syncWaitingForNetwork.value?.id)
+
+        f.backend.networkAllowed = true
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+        assertEquals(listOf(TWO, ONE), f.backend.fetched)
+        assertEquals(listOf(SYNC, download), f.host.scheduled)
+    }
+
+    @Test
+    fun pauseAfterConnectivityStopCancelsTheSchedulerRetryAndKeepsTheManualResume() = runTest {
+        val f = fixture(ONE)
+        val id = f.transfers.submit(SYNC)
+        assertTrue(f.transfers.systemStopped(SYNC, connectivity = true))
+
+        f.transfers.pause(SyncKind.SYNC)
+        assertFalse(f.transfers.systemStopped(SYNC, connectivity = true))
+        assertFalse(f.host.hasScheduledSync())
+        assertEquals(null, f.transfers.syncWaitingForNetwork.value)
+        assertEquals(TransferPause.USER, f.transfers.state.value.status?.pauseReason)
+        assertEquals(id, f.transfers.state.value.status?.id)
+        assertEquals(listOf(TransferPause.USER), f.host.syncPauses)
+        assertTrue(f.transfers.resume())
+        assertEquals(id, f.transfers.state.value.status?.id)
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+    }
+
+    @Test
+    fun offlineDuringTheWaitCancelsTheJobAndUsesManualResume() = runTest {
+        val f = fixture(ONE)
+        val id = f.transfers.submit(SYNC)
+        assertTrue(f.transfers.systemStopped(SYNC, connectivity = true))
+
+        f.backend.offline = true
+        f.transfers.wake()
+        assertFalse(f.host.hasScheduledSync())
+        assertEquals(null, f.transfers.syncWaitingForNetwork.value)
+        assertEquals(id, f.transfers.state.value.status?.id)
+        assertEquals(listOf(TransferPause.OFFLINE), f.host.syncPauses)
+        assertFalse(f.transfers.resume())
+
+        f.backend.offline = false
+        assertTrue(f.transfers.resume())
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+    }
+
+    @Test
+    fun offlineDuringDownloadAlsoPublishesTheWaitingSyncsManualPause() = runTest {
+        val f = fixture(ONE, TWO)
+        f.transfers.submit(SYNC)
+        assertTrue(f.transfers.systemStopped(SYNC, connectivity = true))
+        f.backend.allowCompletion = false
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO))
+        assertTrue(f.transfers.request(download))
+        val downloader = async { f.transfers.run(download) }
+        runCurrent()
+
+        f.backend.offline = true
+        f.transfers.wake()
+        assertFalse(f.host.hasScheduledSync())
+        assertEquals(listOf(TransferPause.OFFLINE), f.host.syncPauses)
+        assertEquals(TransferResult.Paused(TransferPause.OFFLINE), downloader.await())
+        assertEquals(download, f.transfers.state.value.request)
+    }
+
+    @Test
+    fun terminalStopWhileRetryWaitsBehindDownloadKeepsTheDownloadAndClearsTheSync() = runTest {
+        val f = fixture(ONE, TWO)
+        val id = f.transfers.submit(SYNC)
+        assertTrue(f.transfers.systemStopped(SYNC, connectivity = true))
+        f.backend.allowCompletion = false
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO))
+        assertTrue(f.transfers.request(download))
+        val downloader = async { f.transfers.run(download) }
+        runCurrent()
+        var stopped = false
+        val retry = async { f.transfers.run(SYNC, isStopped = { stopped }) }
+        runCurrent()
+        assertFalse(retry.isCompleted)
+
+        stopped = true
+        f.host.pendingSync = false
+        assertFalse(f.transfers.systemStopped(SYNC))
+        assertEquals(null, f.transfers.syncWaitingForNetwork.value)
+        assertEquals(download, f.transfers.state.value.request)
+        assertEquals(0, f.host.cancelledDownloads)
+        f.backend.allowCompletion = true
+        f.transfers.wake()
+        assertEquals(TransferResult.Finished(1), downloader.await())
+        assertEquals(TransferResult.Failed(SyncFailure.OTHER), retry.await())
+        assertEquals(SyncFailure.OTHER, f.transfers.state.value.failure)
+        assertNotEquals(id, f.transfers.submit(SYNC))
+        assertEquals(null, f.transfers.state.value.failure)
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+    }
+
+    @Test
+    fun nextSyncTapReplacesTheWaitingStateWhenAndroidDroppedItsJob() = runTest {
+        val f = fixture(ONE)
+        val id = f.transfers.submit(SYNC)
+        assertTrue(f.transfers.systemStopped(SYNC, connectivity = true))
+        f.host.pendingSync = false
+
+        val next = f.transfers.submit(SYNC)
+        assertTrue(next != null)
+        assertNotEquals(id, next)
+        assertEquals(null, f.transfers.syncWaitingForNetwork.value)
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
     }
 
     @Test
@@ -162,7 +369,7 @@ class TransfersTest {
     }
 
     @Test
-    fun aDownloadReplacingANetworkPausedSyncHasItsIdFromTheRequest() = runTest {
+    fun aDownloadQueuedDuringNetworkPauseHasItsIdFromTheRequest() = runTest {
         val f = fixture(ONE, TWO)
         f.backend.allowCompletion = false
         val syncId = f.transfers.submit(SYNC)!!
@@ -180,7 +387,7 @@ class TransfersTest {
         // The sync still holds the job and is shown, but the download is already present.
         assertEquals(syncId, f.transfers.state.value.status?.id)
         assertTrue(f.transfers.state.value.has(id))
-        f.transfers.systemStopped(SYNC, cancelledByApp = true)
+        assertTrue(f.transfers.systemStopped(SYNC, connectivity = true))
         val userJob = async { f.transfers.run(download) }
         runCurrent()
         assertTrue(f.transfers.state.value.has(id))
@@ -196,7 +403,7 @@ class TransfersTest {
     }
 
     @Test
-    fun stoppingADownloadThatWaitsToReplaceASyncEndsItAtOnce() = runTest {
+    fun stoppingAQueuedDownloadLeavesTheSyncRetryEligible() = runTest {
         val f = fixture(ONE, TWO)
         f.backend.allowCompletion = false
         f.transfers.submit(SYNC)
@@ -208,12 +415,49 @@ class TransfersTest {
         f.transfers.wake()
         runCurrent()
 
-        val id = f.transfers.submit(TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO)))!!
-        f.transfers.stop()
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO))
+        val id = f.transfers.submit(download)!!
+        f.transfers.stop(download.kind)
         assertFalse(f.transfers.state.value.has(id))
+        assertEquals(1, f.host.cancelledDownloads)
+        assertEquals(0, f.host.cancelledSyncs)
         release.complete(Unit)
-        sync.await()
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
         assertFalse(f.transfers.state.value.has(id))
+        assertTrue(f.host.hasScheduledSync())
+        f.backend.networkAllowed = true
+        f.backend.allowCompletion = true
+        assertEquals(TransferResult.Finished(2), f.transfers.run(SYNC))
+    }
+
+    @Test
+    fun terminalStopOverridesProvisionalNetworkPauseWhileSyncReleasesItsHold() = runTest {
+        val f = fixture(ONE, TWO)
+        f.backend.allowCompletion = false
+        f.transfers.submit(SYNC)
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        val release = CompletableDeferred<Unit>()
+        f.backend.releaseGate = release
+        f.backend.networkAllowed = false
+        f.transfers.wake()
+        runCurrent()
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO))
+        assertTrue(f.transfers.request(download)) // Sets the provisional network-pause instruction.
+        val downloader = async { f.transfers.run(download) }
+        runCurrent()
+
+        f.host.pendingSync = false
+        assertFalse(f.transfers.systemStopped(SYNC))
+        release.complete(Unit)
+        f.backend.allowCompletion = true
+        assertEquals(TransferResult.Failed(SyncFailure.OTHER), sync.await())
+        assertEquals(TransferResult.Finished(1), downloader.await())
+        assertEquals(null, f.transfers.syncWaitingForNetwork.value)
+        assertEquals(SyncFailure.OTHER, f.transfers.state.value.failure)
+        f.backend.networkAllowed = true
+        assertTrue(f.transfers.request(SYNC))
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
     }
 
     @Test
@@ -246,6 +490,42 @@ class TransfersTest {
         assertEquals(TransferResult.Failed(SyncFailure.OUT_OF_SPACE), f.transfers.run(SYNC))
         assertEquals(listOf(listOf(ONE)), f.backend.starts)
         assertEquals(SyncFailure.OUT_OF_SPACE, f.transfers.state.value.failure)
+    }
+
+    @Test
+    fun connectivityStopWhileReadingStagedBytesStartsNoBatch() = runTest {
+        val f = fixture(ONE)
+        val staged = CompletableDeferred<Unit>()
+        f.backend.stagingGate = staged
+        assertTrue(f.transfers.request(SYNC))
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertEquals(1, f.backend.stagingReads)
+
+        f.backend.networkAllowed = false
+        assertTrue(f.transfers.systemStopped(SYNC, connectivity = true))
+        staged.complete(Unit)
+
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
+        assertEquals(0, f.backend.startAttempts)
+        assertTrue(f.backend.starts.isEmpty())
+    }
+
+    @Test
+    fun networkLossWhileWaitingForTheStartLockStartsNoBatch() = runTest {
+        val f = fixture(ONE)
+        val start = CompletableDeferred<Unit>()
+        f.backend.startGate = start
+        assertTrue(f.transfers.request(SYNC))
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertEquals(1, f.backend.startAttempts)
+
+        f.backend.networkAllowed = false
+        start.complete(Unit)
+
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
+        assertTrue(f.backend.starts.isEmpty())
     }
 
     @Test
@@ -367,12 +647,13 @@ class TransfersTest {
     fun systemStopMapsNetworkAndConnectionAndCancellationLetsWorkerRetry() = runTest {
         val f = fixture(ONE)
         f.backend.allowCompletion = false
+        f.transfers.submit(SYNC)
         val uidt = async { f.transfers.run(SYNC) }
         runCurrent()
         f.transfers.systemStopped(SYNC, connectivity = true)
         assertEquals(TransferResult.Paused(TransferPause.NETWORK), uidt.await())
 
-        assertTrue(f.transfers.resume())
+        assertFalse(f.transfers.resume())
         val restarted = async { f.transfers.run(SYNC) }
         runCurrent()
         f.backend.online = false
@@ -381,7 +662,7 @@ class TransfersTest {
 
         f.backend.online = true
         f.backend.automatic += ONE
-        val worker = launch { f.transfers.run(UPDATE) { true } }
+        val worker = launch { f.transfers.run(UPDATE, stoppedForConnectivity = { true }) }
         runCurrent()
         worker.cancelAndJoin()
         assertEquals(TransferPause.NETWORK, f.transfers.state.value.status?.pauseReason)
@@ -426,6 +707,19 @@ class TransfersTest {
         assertTrue(f.host.scheduled.isEmpty())
         f.backend.allowCompletion = true
         assertEquals(TransferResult.Finished(1), f.transfers.run(UPDATE))
+    }
+
+    @Test
+    fun stoppingNetworkPausedUpdateCancelsItsWorkerWithoutTouchingSync() = runTest {
+        val f = fixture(ONE)
+        f.backend.networkAllowed = false
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), f.transfers.run(UPDATE))
+        f.transfers.offerUpdates(true)
+        assertTrue(f.host.pendingUpdate)
+        f.transfers.stop(SyncKind.UPDATE)
+        assertFalse(f.host.pendingUpdate)
+        assertEquals(0, f.host.cancelledSyncs)
+        assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
     }
 
     @Test
@@ -1006,22 +1300,42 @@ class TransfersTest {
         var updates = 0
         var resumedUpdates = 0
         var cancelledDownloads = 0
+        var cancelledSyncs = 0
+        var pendingSync = false
+        var pendingUpdate = false
+        val syncPauses = mutableListOf<TransferPause>()
         val scheduled = mutableListOf<TransferRequest>()
         val expediteRequests = mutableListOf<Boolean>()
         override fun schedule(request: TransferRequest, estimatedBytes: Long): Boolean {
             scheduled += request
+            if (accept && request == SYNC) pendingSync = true
             return accept
         }
 
         override fun cancelScheduledDownload() { cancelledDownloads++ }
 
+        override fun cancelScheduledSync() {
+            cancelledSyncs++
+            pendingSync = false
+        }
+
+        override fun hasScheduledSync() = pendingSync
+
+        override fun showSyncPause(status: SyncStatus) {
+            syncPauses += checkNotNull(status.pauseReason)
+        }
+
+        override fun cancelScheduledUpdate() { pendingUpdate = false }
+
         override fun enqueueUpdate(expediteRetry: Boolean) {
             updates++
+            pendingUpdate = true
             expediteRequests += expediteRetry
         }
 
         override fun resumeUpdate(): Boolean {
             resumedUpdates++
+            pendingUpdate = true
             return true
         }
     }
@@ -1045,6 +1359,8 @@ class TransfersTest {
         var releaseGate: CompletableDeferred<Unit>? = null
         var stagingGate: CompletableDeferred<Unit>? = null
         var stagingReads = 0
+        var startGate: CompletableDeferred<Unit>? = null
+        var startAttempts = 0
         var finishGate: CompletableDeferred<Unit>? = null
         var allowCompletion = true
         var preview = 0L
@@ -1107,7 +1423,10 @@ class TransfersTest {
             return stage[folderId] ?: 0L
         }
 
-        override suspend fun start(folderId: String, names: List<String>): String {
+        override suspend fun start(folderId: String, names: List<String>, canStart: () -> Boolean): String? {
+            startAttempts++
+            startGate?.await()
+            if (!canStart()) return null
             current = names.map { FileRef(folderId, it) }
             starts += current
             cancelled = false

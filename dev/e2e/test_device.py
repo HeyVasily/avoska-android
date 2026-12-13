@@ -8,10 +8,12 @@ import struct
 import tempfile
 import unittest
 import zlib
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from dev.e2e.device import Device, Failure, PROBE_STATE, REFUSED, negate, waits
-from dev.e2e.run import FOLDER, SERIES_FILES, Scenario, background_transfer_finished
+from dev.e2e.run import (
+    FOLDER, SERIES_FILES, Scenario, background_sync_restarted, background_transfer_finished, sync_published_with_reuse,
+)
 from dev.e2e.ui import UI
 from dev.e2e.vlc import CLIP, CLIP_PATH, Playback
 
@@ -193,24 +195,43 @@ class FakeDeviceTest(unittest.TestCase):
         with self.assertRaisesRegex(Failure, "reached a diagnostic log"):
             scenario.wait(3, "log access", lambda: scenario.verify_crash_buffer())
 
-    def test_network_pause_matches_a_line_in_notification_accessibility_text(self):
+    def test_network_pause_matches_the_reason_in_the_sync_bar(self):
         with patch.dict(os.environ, {"PEER_DIR": str(self.out), "PEER_ID": "peer"}):
             scenario = Scenario(self.out)
         for reason, expected in (("Sync is set to Wi-Fi only", True),
-                                 ("The network connection was lost", True), ("Device paused", False)):
+                                 ("No network connection", True), ("Device paused", False)):
             xml = f"""<hierarchy>
               <node text="Sync paused" bounds="[10,10][50,30]" />
-              <node text="{reason}&#10;Tap Resume to continue in the app." bounds="[10,40][100,70]" />
+              <node text="{reason}" bounds="[10,40][100,70]" />
             </hierarchy>"""
             with self.subTest(reason=reason), self.fake({
                 "uiautomator dump /sdcard/ui.xml": ["UI hierarchy dumped to: /sdcard/ui.xml", 0, ""],
                 "cat /sdcard/ui.xml": [xml, 0, ""],
             }):
-                self.assertIs(scenario.paused_for_network("The network connection was lost"), expected)
+                self.assertIs(scenario.paused_for_network(), expected)
 
     def scenario(self):
         with patch.dict(os.environ, {"PEER_DIR": str(self.out), "PEER_ID": "peer"}):
             return Scenario(self.out)
+
+    def test_expanding_a_notification_targets_its_own_row(self):
+        device = Mock()
+        device.out = self.out
+        device.read.side_effect = [
+            "UI hierarchy dumped to: /sdcard/ui.xml",
+            """<hierarchy>
+              <node resource-id="android:id/status_bar_latest_event_content" bounds="[0,0][100,50]">
+                <node content-desc="Expand" bounds="[80,10][100,30]" />
+              </node>
+              <node resource-id="android:id/status_bar_latest_event_content" bounds="[0,50][100,100]">
+                <node text="Waiting for an allowed network" bounds="[0,50][80,80]" />
+                <node content-desc="Expand" bounds="[80,60][100,80]" />
+              </node>
+            </hierarchy>""",
+        ]
+        ui = UI(device, lambda _, __, poll, *args: self.assertTrue(poll(*args)), Mock())
+        ui.expand_notification("Waiting for an allowed network")
+        device.shell.assert_called_once_with("input", "tap", "90", "70")
 
     def test_leaf_wait_button_is_tapped_for_a_system_anr(self):
         device = Mock()
@@ -358,6 +379,49 @@ class FakeDeviceTest(unittest.TestCase):
             with self.subTest(group=group, field=field):
                 snapshot = {**finished, group: {**finished[group], field: value}}
                 self.assertFalse(background_transfer_finished(snapshot, before, file_verified=True))
+
+    def test_wifi_resume_accepts_a_new_probe_but_still_requires_background_start_and_block_reuse(self):
+        before = {"boot": "old", "job": {"starts": 6}, "downloads": {"published": 4}}
+        after = {
+            "boot": "new", "job": {"starts": 1}, "transfer": {"phase": "RUNNING"},
+            "session": {"visible": False}, "downloads": {"published": 1, "last": "Big resume.mkv", "reused": 3},
+        }
+        self.assertTrue(background_sync_restarted(after, before))
+        self.assertTrue(sync_published_with_reuse(after, before, "Big resume.mkv"))
+        same = {**after, "boot": "old"}
+        self.assertFalse(background_sync_restarted(same, before))
+        self.assertFalse(sync_published_with_reuse(same, before, "Big resume.mkv"))
+        self.assertTrue(background_sync_restarted({**same, "job": {"starts": 7}}, before))
+        self.assertTrue(sync_published_with_reuse(
+            {**same, "downloads": {**after["downloads"], "published": 5}}, before, "Big resume.mkv",
+        ))
+        self.assertFalse(background_sync_restarted({**after, "session": {"visible": True}}, before))
+        self.assertFalse(sync_published_with_reuse(
+            {**after, "downloads": {**after["downloads"], "reused": 0}}, before, "Big resume.mkv",
+        ))
+
+    def test_wifi_setup_associates_before_turning_off_mobile_data(self):
+        scenario = self.scenario()
+        scenario.device = Mock()
+        scenario.device.read.side_effect = [
+            "1", "Wifi is enabled\nWifi is not connected", "Wifi is enabled\nWifi is connected to AndroidWifi",
+        ]
+        scenario.wait = lambda seconds, description, predicate: self.assertTrue(predicate(), description)
+        scenario.prepare_wifi()
+        self.assertEqual(scenario.device.method_calls, [
+            call.shell("svc", "wifi", "enable"), call.read("settings get global wifi_on"),
+            call.read("cmd wifi status"), call.shell("cmd", "wifi", "connect-network", "AndroidWifi", "open"),
+            call.read("cmd wifi status"), call.shell("svc", "data", "disable"),
+        ])
+
+    def test_wifi_setup_reports_missing_association_before_turning_off_mobile_data(self):
+        scenario = self.scenario()
+        scenario.device = Mock()
+        scenario.device.read.side_effect = ["1", "Wifi is enabled", "Wifi is enabled"]
+        scenario.wait = lambda seconds, description, predicate: self.assertTrue(predicate(), description)
+        with self.assertRaisesRegex(AssertionError, "associates with Wi-Fi before pairing"):
+            scenario.prepare_wifi()
+        self.assertNotIn(call.shell("svc", "data", "disable"), scenario.device.method_calls)
 
     def test_background_completion_retains_verified_publication_when_the_replacement_has_no_work(self):
         before = {"boot": "first", "engine": {"stops": 0}, "job": {"ends": 1}, "downloads": {"published": 1}}

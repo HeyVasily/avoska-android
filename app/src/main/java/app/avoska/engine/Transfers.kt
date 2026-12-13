@@ -87,7 +87,8 @@ internal interface TransferBackend {
     suspend fun release()
     suspend fun plan(request: TransferRequest): TransferPlan
     suspend fun stagedBytes(folderId: String): Long
-    suspend fun start(folderId: String, names: List<String>): String
+    /** Check [canStart] after acquiring the backend's lock, just before starting the batch. */
+    suspend fun start(folderId: String, names: List<String>, canStart: () -> Boolean): String?
     suspend fun progress(id: String): TransferProgress
     suspend fun cancel(id: String)
     /** Records a published file; false when it was deselected meanwhile and has been removed. */
@@ -103,6 +104,11 @@ internal interface TransferBackend {
 internal interface TransferHost {
     fun schedule(request: TransferRequest, estimatedBytes: Long): Boolean
     fun cancelScheduledDownload() = Unit
+    fun cancelScheduledSync() = Unit
+    fun cancelScheduledUpdate() = Unit
+    fun clearResult(kind: SyncKind) = Unit
+    fun hasScheduledSync(): Boolean = false
+    fun showSyncPause(status: SyncStatus) = Unit
     fun enqueueUpdate(expediteRetry: Boolean)
     fun resumeUpdate(): Boolean
 }
@@ -118,6 +124,8 @@ internal class Transfers(
     private val mutable = MutableStateFlow(TransferState())
     private val selectionChanges = MutableStateFlow(0L)
     val state: StateFlow<TransferState> = mutable.asStateFlow()
+    private val waitingSync = MutableStateFlow<SyncStatus?>(null)
+    val syncWaitingForNetwork = waitingSync.asStateFlow()
 
     private var running: Run? = null
     private var scheduled: TransferRequest? = null
@@ -157,15 +165,17 @@ internal class Transfers(
 
     /** A resumed request keeps the current selection: an explicit deselect wins. */
     private fun submit(request: TransferRequest, select: Boolean): Long? = synchronized(lock) {
+        refreshWaitingSync()
         val pending = scheduled
-        if (backend.gate(request) != null || (pending != null && pending.kind != SyncKind.UPDATE)) return null
+        if (backend.gate(request) != null || (pending != null && pending.kind != SyncKind.UPDATE) ||
+            (request == SYNC && waitingSync.value != null)) return null
         val active = running
-        var replaceSync = false
+        var queueAfterSync = false
         if (active != null && active.request.kind != SyncKind.UPDATE) {
             if (active.request.kind != SyncKind.SYNC || request.kind != SyncKind.SINGLE_DOWNLOAD) return null
-            replaceSync = active.instruction == NETWORK_PAUSE ||
+            queueAfterSync = active.instruction == NETWORK_PAUSE ||
                 (active.instruction == null && backend.gate(active.request) == TransferPause.NETWORK)
-            if (!replaceSync) {
+            if (!queueAfterSync) {
                 if (active.instruction != null || active.closed) return null
                 request.refs.forEach(backend::select)
                 active.priorities = (request.refs + active.priorities).distinct()
@@ -210,15 +220,16 @@ internal class Transfers(
             if (cancelledStart?.first == request) cancelledStart = null
             suppressUpdates = false
             if (select && request.kind == SyncKind.SINGLE_DOWNLOAD) request.refs.forEach(backend::select)
-            if (replaceSync) {
+            if (queueAfterSync) {
                 checkNotNull(active).instruction = NETWORK_PAUSE
                 active.wake.trySend(Unit)
             }
         } else {
             scheduled = pending
             scheduledId = previousId
-            mutable.value = if (active == null && pending == null) TransferState(failure = SyncFailure.OTHER)
-                else previous.copy(failure = SyncFailure.OTHER)
+            mutable.value = if (active == null && pending == null && waitingSync.value == null) {
+                TransferState(failure = SyncFailure.OTHER)
+            } else previous.copy(failure = SyncFailure.OTHER)
         }
         if (accepted) id else null
     }
@@ -243,6 +254,7 @@ internal class Transfers(
         if (current.phase == TransferPhase.PAUSED && running == null && scheduled == null &&
             current.request?.let(::orphaned) == true) {
             setOutcome(current.request, TransferResult.Stopped)
+            host.clearResult(SyncKind.SINGLE_DOWNLOAD)
         }
         selectionChanges.value++
         running?.wake?.trySend(Unit)
@@ -251,6 +263,7 @@ internal class Transfers(
     fun appOpened() = synchronized(lock) {
         suppressUpdates = false
         if (cancelledStart?.first == UPDATE) cancelledStart = null
+        refreshWaitingSync()
     }
 
     fun setUpdatesEnabled(enabled: Boolean) = synchronized(lock) {
@@ -272,52 +285,134 @@ internal class Transfers(
         }
     }
 
-    fun wake() {
-        synchronized(lock) { running?.wake?.trySend(Unit) }
+    fun wake() = synchronized(lock) {
+        refreshWaitingSync()
+        running?.wake?.trySend(Unit)
+        Unit
     }
 
-    fun pause() = command(TransferResult.Paused(TransferPause.USER))
+    private fun refreshWaitingSync() {
+        val gate = backend.gate(SYNC)
+        val waiting = waitingSync.value
+        if (waiting != null) {
+            if (gate == TransferPause.OFFLINE) {
+                command(TransferResult.Paused(TransferPause.OFFLINE), SyncKind.SYNC)
+            } else if (!host.hasScheduledSync()) {
+                waitingSync.value = null
+                if (mutable.value.status == waiting) mutable.value = TransferState(failure = mutable.value.failure)
+            }
+        } else if (scheduled == SYNC && gate == TransferPause.NETWORK && host.hasScheduledSync()) {
+            scheduled = null
+            parkSync()
+        }
+    }
 
-    fun stop() = command(TransferResult.Stopped)
+    private fun parkSync() {
+        val current = mutable.value
+        val status = current.status?.takeIf { current.request == SYNC } ?: initialStatus(SYNC, scheduledId, 0)
+        val waiting = pausedStatus(SYNC, NETWORK_PAUSE, status)
+        waitingSync.value = waiting
+        mutable.value = if (running == null) TransferState(TransferPhase.PAUSED, SYNC, waiting)
+        else current.copy(next = null)
+    }
 
-    private fun command(result: TransferResult) = synchronized(lock) {
+    fun pause(kind: SyncKind? = null) = command(TransferResult.Paused(TransferPause.USER), kind)
+
+    fun stop(kind: SyncKind? = null) = command(TransferResult.Stopped, kind)
+
+    fun stopSync() = stop(SyncKind.SYNC)
+
+    private fun command(result: TransferResult, kind: SyncKind?) = synchronized(lock) {
+        val current = mutable.value
+        val target = kind ?: current.request?.kind ?: return@synchronized
+        val pending = scheduled?.takeIf { it.kind == target }
+        val active = running?.takeIf { it.request.kind == target }
+        val waiting = waitingSync.value?.takeIf { target == SyncKind.SYNC }
+        val shown = current.request?.takeIf { it.kind == target }
+        if (pending == null && active == null && waiting == null && shown == null) {
+            if (result == TransferResult.Stopped) cancelScheduled(target)
+            return@synchronized
+        }
         suppressUpdates = true
-        val pending = scheduled
-        scheduled = null
-        if (pending != null) cancelledStart = pending to result
-        val active = running
+        if (pending != null) {
+            scheduled = null
+            cancelledStart = pending to result
+            mutable.value = current.copy(next = null)
+        }
+        if (waiting != null) {
+            waitingSync.value = null
+            cancelledStart = SYNC to result
+        }
         if (active != null) {
-            if (pending != null) mutable.value = mutable.value.copy(next = null)
             active.instruction = result
             active.wake.trySend(Unit)
-        } else {
-            setOutcome(pending ?: mutable.value.request, result)
         }
+        if (target == SyncKind.SYNC || result == TransferResult.Stopped ||
+            (target == SyncKind.SINGLE_DOWNLOAD && pending != null)) cancelScheduled(target)
+        if (active == null) {
+            if (shown != null) setOutcome(shown, result)
+            if (waiting != null && result is TransferResult.Paused) {
+                host.showSyncPause(pausedStatus(SYNC, result, waiting))
+            }
+        }
+    }
+
+    private fun cancelScheduled(kind: SyncKind) {
+        when (kind) {
+            SyncKind.SYNC -> host.cancelScheduledSync()
+            SyncKind.SINGLE_DOWNLOAD -> host.cancelScheduledDownload()
+            SyncKind.UPDATE -> host.cancelScheduledUpdate()
+        }
+    }
+
+    fun waitingSyncConnectivityStopped(): Boolean = synchronized(lock) {
+        waitingSync.value != null && systemStopped(SYNC, connectivity = true)
     }
 
     fun systemStopped(
         request: TransferRequest,
         connectivity: Boolean = false,
         cancelledByApp: Boolean = false,
-    ) = synchronized(lock) {
+        replaced: Boolean = false,
+    ): Boolean = synchronized(lock) {
         val active = running
-        val result = if (cancelledByApp) TransferResult.Stopped else systemResult(request, connectivity)
+        val result = if (cancelledByApp) TransferResult.Stopped else systemResult(request, connectivity || replaced)
         if (active?.request == request) {
-            if (active.instruction == null) active.instruction = result
+            if (active.instruction == null || active.instruction == NETWORK_PAUSE) active.instruction = result
             active.wake.trySend(Unit)
-        } else if (scheduled == request) {
-            scheduled = null
-            cancelledStart = request to result
-            if (active == null) setOutcome(request, result) else mutable.value = mutable.value.copy(next = null)
+            return connectivity && request == SYNC && active.instruction == NETWORK_PAUSE
         }
+        val pending = scheduled == request
+        val waiting = waitingSync.value?.takeIf { request == SYNC }
+        if (!pending && waiting == null) return false
+        if (pending) scheduled = null
+        if (request == SYNC && result == NETWORK_PAUSE) {
+            if (pending) parkSync()
+            return connectivity
+        }
+        if (waiting != null) waitingSync.value = null
+        cancelledStart = request to result
+        val current = mutable.value
+        if (current.request == request && active == null) {
+            setOutcome(request, result)
+        } else {
+            mutable.value = current.copy(
+                next = if (pending) null else current.next,
+                failure = (result as? TransferResult.Failed)?.reason ?: current.failure,
+            )
+        }
+        if (waiting != null && result is TransferResult.Paused) {
+            host.showSyncPause(pausedStatus(SYNC, result, waiting))
+        }
+        false
     }
 
     private fun systemResult(request: TransferRequest, connectivity: Boolean): TransferResult {
         val gate = backend.gate(request)
         return when {
             gate == TransferPause.OFFLINE -> TransferResult.Paused(TransferPause.OFFLINE)
-            request.kind != SyncKind.SINGLE_DOWNLOAD && (connectivity || gate == TransferPause.NETWORK) ->
-                TransferResult.Paused(TransferPause.NETWORK)
+            (request == SYNC && connectivity) || (request == UPDATE && (connectivity || gate == TransferPause.NETWORK)) ->
+                NETWORK_PAUSE
             request.kind == SyncKind.UPDATE -> TransferResult.Stopped
             !backend.connected() -> TransferResult.Failed(SyncFailure.CONNECTION_LOST)
             else -> TransferResult.Failed(SyncFailure.OTHER)
@@ -327,9 +422,11 @@ internal class Transfers(
     suspend fun run(
         request: TransferRequest,
         stoppedForConnectivity: () -> Boolean = { false },
+        isStopped: () -> Boolean = { false },
     ): TransferResult {
         var started: Run? = null
         while (true) {
+            var pendingDownload: Long? = null
             val previous = synchronized(lock) {
                 cancelledStart?.let { (cancelled, result) ->
                     if (cancelled == request) {
@@ -337,15 +434,24 @@ internal class Transfers(
                         return if (orphaned(request)) TransferResult.Stopped else result
                     }
                 }
+                if (isStopped()) return TransferResult.Stopped
                 val active = running
-                val replacingPausedSync = scheduled == request && request.kind == SyncKind.SINGLE_DOWNLOAD &&
-                    active?.instruction == NETWORK_PAUSE
+                // A Sync retry and Download now have separate jobs, and share one engine hold.
+                if (request == SYNC && active != null && active.request.kind != SyncKind.UPDATE) {
+                    return@synchronized active
+                }
+                if (request == SYNC && scheduled?.kind == SyncKind.SINGLE_DOWNLOAD) {
+                    pendingDownload = scheduledId
+                    return@synchronized null
+                }
+                val queuedAfterSync = scheduled == request && request.kind == SyncKind.SINGLE_DOWNLOAD &&
+                    active?.request == SYNC
                 if (request.kind == SyncKind.UPDATE) {
                     if (!updatesEnabled || suppressUpdates) return TransferResult.Stopped
                     val paused = mutable.value.phase == TransferPhase.PAUSED
                     if (active != null || (scheduled != null && scheduled != request) ||
                         (paused && mutable.value.request?.kind != SyncKind.UPDATE)) return TransferResult.Busy
-                } else if ((active != null && active.request.kind != SyncKind.UPDATE && !replacingPausedSync) ||
+                } else if ((active != null && active.request.kind != SyncKind.UPDATE && !queuedAfterSync) ||
                     (scheduled != null && scheduled != request && scheduled?.kind != SyncKind.UPDATE)) {
                     return TransferResult.Busy
                 }
@@ -353,6 +459,7 @@ internal class Transfers(
                 if (active == null) {
                     val current = mutable.value
                     val shown = current.status?.takeIf { current.request == request }
+                        ?: if (request == SYNC) waitingSync.value else null
                     // A transfer keeps the ID it was requested, or paused, with.
                     val id = when {
                         scheduled == request -> scheduledId
@@ -365,12 +472,19 @@ internal class Transfers(
                         phase = TransferPhase.RUNNING,
                         request = request,
                         status = initialStatus(request, id, shown?.totalBytes ?: 0L),
+                        failure = current.failure.takeIf { request.kind == SyncKind.SINGLE_DOWNLOAD },
                     )
+                    if (request == SYNC) waitingSync.value = null
                 } else if (!active.closed) {
                     if (active.instruction == null) active.instruction = TransferResult.Stopped
                     active.wake.trySend(Unit)
                 }
                 active
+            }
+            val downloadId = pendingDownload
+            if (downloadId != null) {
+                state.first { it.phase != TransferPhase.STARTING || !it.has(downloadId) }
+                continue
             }
             if (previous == null) break
             awaitSelected(request) { previous.ended.await() } ?: return TransferResult.Stopped
@@ -414,11 +528,15 @@ internal class Transfers(
                             if (scheduled == null) {
                                 setOutcome(request, result)
                             } else {
+                                if (request == SYNC && result == NETWORK_PAUSE) {
+                                    waitingSync.value = pausedStatus(request, NETWORK_PAUSE, mutable.value.status)
+                                }
                                 val next = checkNotNull(scheduled)
                                 mutable.value = TransferState(
                                     phase = TransferPhase.STARTING,
                                     request = next,
                                     status = initialStatus(next, scheduledId, 0, starting = true),
+                                    failure = (result as? TransferResult.Failed)?.reason ?: mutable.value.failure,
                                 )
                             }
                         }
@@ -498,16 +616,22 @@ internal class Transfers(
                     (files.sumOf { it.size } - backend.stagedBytes(folder)).coerceAtLeast(0)
                 }
             } ?: return TransferResult.Stopped
+            interruption(run)?.let { return it }
             if (bytesRequired > backend.freeBytes()) return TransferResult.Failed(SyncFailure.OUT_OF_SPACE)
 
             val folder = plan.first().ref.folderId
             val files = plan.asSequence().filter { it.ref.folderId == folder }.take(MAX_BATCH).toList()
             if (needsReplan(run, priorities, files)) continue
             publish(run, plan, files)
+            var blocked: TransferResult? = null
             val batch = try {
                 // Capture the ID before a concurrent host cancellation can unwind the run.
                 withContext(NonCancellable) {
-                    Batch(backend.start(folder, files.map { it.ref.path }), folder, files).also { run.batch = it }
+                    val id = backend.start(folder, files.map { it.ref.path }) {
+                        blocked = instruction(run) ?: backend.gate(run.request)?.let { TransferResult.Paused(it) }
+                        blocked == null
+                    }
+                    id?.let { Batch(it, folder, files).also { run.batch = it } }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -518,6 +642,7 @@ internal class Transfers(
                 if (++startFailures >= MAX_START_ATTEMPTS) return TransferResult.Failed(SyncFailure.OTHER)
                 continue
             }
+            if (batch == null) return checkNotNull(blocked)
             startFailures = 0
 
             val result = watch(run, batch, plan, priorities)
@@ -683,22 +808,34 @@ internal class Transfers(
         mutable.value = when (result) {
             is TransferResult.Paused -> {
                 if (request == null) return
-                val status = mutable.value.status ?: initialStatus(request, ++lastId, 0)
-                TransferState(
-                    phase = TransferPhase.PAUSED,
-                    request = request,
-                    status = status.copy(
-                        paused = true,
-                        pauseReason = result.reason,
-                        starting = false,
-                        waitingForDevice = false,
-                    ),
-                )
+                val status = pausedStatus(request, result, mutable.value.status)
+                if (request == SYNC && result == NETWORK_PAUSE) waitingSync.value = status
+                TransferState(TransferPhase.PAUSED, request, status)
             }
-            is TransferResult.Failed -> TransferState(failure = result.reason)
-            else -> TransferState()
+            else -> {
+                val waiting = waitingSync.value
+                val failure = (result as? TransferResult.Failed)?.reason
+                    ?: mutable.value.failure.takeIf { request?.kind == SyncKind.SINGLE_DOWNLOAD }
+                if (waiting == null) TransferState(failure = failure)
+                else TransferState(TransferPhase.PAUSED, SYNC, waiting, failure)
+            }
         }
     }
+
+    fun restoreWaitingSync() = synchronized(lock) {
+        if (mutable.value.phase == TransferPhase.IDLE) {
+            setOutcome(SYNC, NETWORK_PAUSE)
+            refreshWaitingSync()
+        }
+    }
+
+    private fun pausedStatus(request: TransferRequest, result: TransferResult.Paused, status: SyncStatus?) =
+        (status ?: initialStatus(request, ++lastId, 0)).copy(
+            paused = true,
+            pauseReason = result.reason,
+            starting = false,
+            waitingForDevice = false,
+        )
 
     private fun initialStatus(request: TransferRequest, id: Long, bytes: Long, starting: Boolean = false) =
         SyncStatus(request.kind, 0, bytes, 0, 0, paused = false, starting = starting, id = id)
@@ -709,6 +846,7 @@ internal class Transfers(
         const val POLL_MILLIS = 1_000L
         const val CONNECTION_TIMEOUT_MILLIS = 5 * 60 * 1_000L
         val UPDATE = TransferRequest(SyncKind.UPDATE)
+        val SYNC = TransferRequest(SyncKind.SYNC)
         val NETWORK_PAUSE = TransferResult.Paused(TransferPause.NETWORK)
 
         fun inside(file: FileRef, root: FileRef): Boolean = file.folderId == root.folderId &&
