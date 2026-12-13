@@ -49,6 +49,8 @@ Stage 2: background runs.
 ## Done
 - Stage 1 (one plan for Sync and automatic runs, re-offer after Sync and Download now, automatic runs shown as Sync, "Synced … ago" per folder): JVM tests in `TransfersTest`, `ReconcilerTest`, `SelectionStoreTest`, `StatusCacheTest`, `SyncedAgoTest`; flows 3, 5, 5a, 7, 9 and `ui.md` updated. The end-to-end runner holds automatic runs with the debug `automaticSync` command for the Sync button cases and checks that a selected file downloads by itself and the header says "Synced just now".
 - Per-row progress and the sync bar already covered every run kind; the background notification with files and megabytes is stage 2.
+- Automatic runs are offered only while a computer is connected. A Sync refused for space while an automatic run ends shows "out of space" once it ends (`TransfersTest`).
+- Stage 1 at `cd3b24b`: Emulator workflow green (https://github.com/HeyVasily/avoska-android/actions/runs/49164391172), Resilience rounds green on API 34 and 36 (https://github.com/HeyVasily/avoska-android/actions/runs/49164394975).
 
 ## Next
-Stage 1 in CI: the Emulator workflow and Resilience on the pushed branch. Then stage 2: periodic and fallback work, connect window, continuation, background notification, Settings switch, restricted background.
+Stage 2: periodic and fallback work, connect window, continuation, background notification, Settings switch, restricted background.
