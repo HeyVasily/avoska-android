@@ -486,6 +486,17 @@ class FakeDeviceTest(unittest.TestCase):
         self.assertIn("typed the peer's device ID into the Add a device field (attempt 1)",
                       (self.out / "result.txt").read_text())
 
+    def test_pairing_process_absence_requires_completed_pidof(self):
+        scenario = self.scenario()
+        for answer, mode, expected in (
+            (["", 1, ""], "", True),
+            (["123 456\n", 0, ""], "", False),
+            (["", 0, ""], "", None),
+            (["", 1, ""], "offline", None),
+        ):
+            with self.subTest(answer=answer, mode=mode), self.fake({"pidof app.avoska": answer}, mode):
+                self.assertIs(scenario.process_stopped(), expected)
+
     def test_series_staging_ignores_the_part_for_a_different_fixture(self):
         scenario = self.scenario()
         names = [hashlib.sha256(f"{FOLDER}\0{name}".encode()).hexdigest() + ".part" for name in SERIES_FILES]

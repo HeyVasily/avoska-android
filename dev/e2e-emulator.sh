@@ -2,7 +2,7 @@
 # End-to-end check on an Android emulator: the debug app runs Syncthing in-process,
 # pairs with a computer-side peer (Syncthing from the same pin, run on this host), automatically accepts the
 # peer's folder through the app's UI and lists the peer's files, and nothing is downloaded.
-# It also verifies Sync, background completion, Stop and resume, a network pause and deselect,
+# It also verifies Sync, background completion, Stop and resume, a network pause, deselect and interrupted pairing,
 # or, with E2E_VLC_APK, opening and seeking a video in VLC. See docs/verification.md.
 #
 # Usage: bash dev/e2e-emulator.sh [--screenshots]

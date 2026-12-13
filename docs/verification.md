@@ -192,7 +192,18 @@ The script checks, in order:
 17. Offline mode stops Syncthing within 5 s. A cold start preserves the stopped session and the Offline mode label. Turning Offline mode off starts Syncthing and reconnects the static peer.
 18. Every connection of the phone that the peer recorded since pairing (`DeviceConnected` events) was direct; none went through the relay.
 19. No crash in the crash buffer: the crash buffer, read whole after the checks, has no entry of the app after the marker the script wrote into it when the device phase began. A buffer without the marker was cleared or rotated, and the check fails (`dev/crash-coverage.py`).
+
 `SizesTest` verifies size formatting. `FilesScreenTest` verifies the rendered row size and the idle free-space hint. `NetworkServersScreenTest`, the network settings tests, and `TestCustomNetworkAndDisabledServers` cover the Discovery and relays controls and configuration. `ReconcilerTest` and the Resilience rename invariant cover moving a local copy with its selection and reusing its bytes.
+
+### Interrupted pairing
+
+The Syncthing job runs these cases after the existing transfer and lifecycle checks. Each starts with fresh app data and an unshared host folder. The app adds the computer through the UI, and the host peer sees the phone as a pending device before the runner accepts it and enables the share.
+
+- **Leave and confirm later.** Use Back from Confirm on your computer and leave Add a device visible while the host accepts and shares. In a separate run, also press Home before the host accepts and shares, then reopen the app.
+- **Restart while pending.** Leave the waiting app in the background and kill its process. Confirm it stays gone while the peer saves the share, then open the app.
+- **Settings during first run.** Open Settings from Confirm on your computer, Add a device and My device ID with the computer still awaiting confirmation. Verify the computer's row under Devices and return to the originating screen. Finish pairing after the three checks.
+
+In each case the app must open the Test media file list without a folder acceptance tap. The runner selects `Notes.pdf`, starts Sync and compares the published file's SHA-256 with the host's. The result log records each case's outcome and elapsed time and the total added time.
 
 ### VLC playback
 

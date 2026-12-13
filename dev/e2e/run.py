@@ -8,6 +8,7 @@ import random
 import re
 import secrets
 import shlex
+from time import monotonic
 
 from dev.e2e.device import DEV, PKG, Device, Failure, evaluate, negate, waits
 from dev.e2e.ui import UI
@@ -21,6 +22,7 @@ STOP_REASON_TIMEOUT = 3
 ANNOUNCEMENT = "/data/local/tmp/avoska-announcement.bin"
 ANNOUNCEMENTS = 3
 MULTICAST_LOCK = "Avoska local discovery"
+PAIRING_FILE = "Notes.pdf"
 
 
 def direct_local(connection):
@@ -651,27 +653,48 @@ class Scenario:
                 return
         raise Failure(f"libgojni.so (base.apk bytes {start}:{end}) is not mapped in the app process")
 
-    def pair(self, playback):
-        ui, device = self.ui, self.device
-        ui.open_app()
+    def start_pairing(self):
+        self.ui.open_app()
         self.wait_probe(60, "Syncthing started in the app", lambda d: d["engine"]["running"] and d["engine"]["deviceId"])
-        self.phone_id = device.snapshot["engine"]["deviceId"]
+        self.phone_id = self.device.snapshot["engine"]["deviceId"]
         self.check(f"Syncthing started in-process, phone device ID {self.phone_id}")
         self.verify_engine_mapping()
 
-        if self.peer_connections() is None:
-            raise Failure("could not start recording the peer's connections")
+    def share_with_phone(self):
         self.peer_command("PUT", f"/rest/config/devices/{self.phone_id}",
                           {"deviceID": self.phone_id, "name": "e2e phone", "addresses": ["dynamic"]})
         devices = [{"deviceID": device_id} for device_id in (self.peer_id, self.phone_id)]
         self.peer_command("PATCH", f"/rest/config/folders/{FOLDER}", {"devices": devices})
+        self.wait(20, f"peer saved the share of {LABEL!r} with the phone", self.peer_folder_shared)
         self.check(f"peer shares {LABEL!r} with the phone")
+
+    def peer_folder_shared(self):
+        return evaluate(self.peer("GET", f"/rest/config/folders/{FOLDER}"),
+                        lambda folder: any(device["deviceID"] == self.phone_id for device in folder["devices"]))
+
+    def add_peer_in_ui(self):
+        ui, device = self.ui, self.device
         self.wait(30, "Add a device screen", ui.has, "Add device")
         ui.type_device_id(self.peer_id, self.waits.until)
         ui.key("ENTER")
         self.wait(30, "phone config has the peer with Syncthing Auto Accept off", device.phone_holds,
                   f"/rest/config/devices/{self.peer_id}", lambda d: d["autoAcceptFolders"] is False)
         self.check("peer device added through the app UI")
+
+    def set_static_peer_address(self):
+        address = f"tcp://{os.environ['PEER_BEP']}"
+        ok, _ = self.device.phone("PATCH", f"/rest/config/devices/{self.peer_id}", {"addresses": [address]})
+        if ok is not True:
+            raise Failure("could not set the peer address")
+        self.check(f"static peer address {address} set on the phone for the later scenarios")
+
+    def pair(self, playback):
+        ui, device = self.ui, self.device
+        self.start_pairing()
+        if self.peer_connections() is None:
+            raise Failure("could not start recording the peer's connections")
+        self.share_with_phone()
+        self.add_peer_in_ui()
         self.peer_address_local()
         self.announce_peer()
         self.wait(90, "phone connected to the peer", self.peer_connected)
@@ -680,11 +703,7 @@ class Scenario:
                   "/rest/system/connections", lambda d: direct_local(d["connections"][self.peer_id]))
         self.check("the phone reaches the peer on the local network directly, never through a relay")
         # The discovery cache ends with each Syncthing restart: later scenarios dial a static address.
-        address = f"tcp://{os.environ['PEER_BEP']}"
-        ok, _ = device.phone("PATCH", f"/rest/config/devices/{self.peer_id}", {"addresses": [address]})
-        if ok is not True:
-            raise Failure("could not set the peer address")
-        self.check(f"static peer address {address} set on the phone for the later scenarios")
+        self.set_static_peer_address()
 
         self.wait(60, "Files screen opens automatically and lists the peer's files", ui.has,
                   "Clips" if playback else "Big video.mkv")
@@ -701,6 +720,151 @@ class Scenario:
         self.check("subdirectory Series lists both episodes")
         ui.key("BACK")
         self.wait(20, "Files screen after Back", ui.has, "Notes.pdf")
+
+    def prepare_interrupted_pairing(self):
+        self.peer_command("PATCH", f"/rest/config/folders/{FOLDER}", {"devices": [{"deviceID": self.peer_id}]})
+        if self.phone_id:
+            self.peer_command("DELETE", f"/rest/config/devices/{self.phone_id}")
+        if self.device.shell("pm", "clear", PKG).strip() != "Success":
+            raise Failure("could not clear the app data for a fresh pairing")
+        self.device.shell("am", "wait-for-broadcast-barrier")
+        self.device.shell("pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS")
+        self.start_pairing()
+        self.add_peer_in_ui()
+        self.wait(30, "Confirm on your computer before the phone is accepted on the peer",
+                  self.ui.has, "Confirm on your computer")
+        # Discovery needs a fresh announcement after each engine restart. Keep the runner
+        # endpoint across Home and process death, with the computer still withholding the share.
+        self.peer_address_local()
+        self.set_static_peer_address()
+        self.wait(60, "the peer sees the phone as a pending device", self.peer_sees_pending_phone)
+
+    def peer_sees_pending_phone(self):
+        return evaluate(self.peer("GET", "/rest/cluster/pending/devices"), lambda devices: self.phone_id in devices)
+
+    def leave_pairing_wait(self):
+        self.ui.tap("Back")
+        self.wait(20, "Back from Confirm on your computer returns to Add a device", self.ui.has, "Add a device")
+
+    def confirm_after_home(self):
+        self.ui.go_home()
+        self.share_with_phone()
+        self.ui.open_app()
+
+    def process_stopped(self):
+        answer = self.device.completed(f"pidof {PKG}")
+        if answer is None:
+            return None
+        status, output = answer
+        if status == 1 and not output.strip():
+            return True
+        if status == 0 and re.fullmatch(rb"[0-9]+(?: [0-9]+)*", output.strip()):
+            return False
+        return None
+
+    def confirm_during_process_death(self):
+        pid = self.cursor()["pid"]
+        if type(pid) is not int or pid <= 0:
+            raise Failure(f"invalid app process ID {pid!r}")
+        self.ui.go_home()
+        self.device.shell("run-as", PKG, "kill", "-9", str(pid))
+        self.wait(20, "the app process is gone before the peer shares", self.process_stopped)
+        self.share_with_phone()
+        self.wait(20, "the app process is still gone after the peer shares", self.process_stopped)
+        self.ui.open_app()
+
+    def settings_while_pairing(self):
+        ui = self.ui
+        prefix = self.peer_id.split("-", 1)[0]
+        failures = []
+
+        def verify_settings(screen):
+            try:
+                self.wait(15, f"Settings action from {screen}", ui.enabled, "Settings")
+                ui.tap_node(ui.named("Settings"))
+                self.wait(20, f"Settings from {screen} lists the paired computer",
+                          ui.query, lambda: ui.named("Devices") is not None
+                          and any(ui.named(name) is not None for name in (prefix, "Test computer")))
+                self.check(f"Settings from {screen} lists the paired computer")
+            except (Failure, waits.Timeout) as error:
+                failures.append(str(error))
+                self.log(f"CHECK FAILED: {error}")
+            if ui.has("Devices") is True:
+                ui.tap("Back")
+            self.wait(20, f"{screen} after checking Settings", ui.has, screen)
+
+        verify_settings("Confirm on your computer")
+        self.leave_pairing_wait()
+        verify_settings("Add a device")
+        ui.tap("Show my device ID")
+        self.wait(20, "My device ID screen", ui.has, "My device ID")
+        verify_settings("My device ID")
+        ui.tap("Back")
+        self.add_peer_in_ui()
+        self.wait(30, "back to Confirm on your computer for the Settings scenario", ui.has, "Confirm on your computer")
+        self.share_with_phone()
+        return failures
+
+    def paired_files(self):
+        ui = self.ui
+
+        def file_list():
+            return (ui.named(LABEL) is not None and ui.named(PAIRING_FILE) is not None,
+                    f"visible UI labels: {ui.texts!r}")
+
+        self.wait(90, "the phone connected after the peer shared the folder", self.peer_connected)
+        self.wait(30, "the phone sees the peer's folder offer or has already accepted it", self.phone_sees_share)
+        self.wait(60, f"Files opens automatically and lists {PAIRING_FILE}", ui.query, file_list)
+        self.wait(15, f"{PAIRING_FILE} is absent before Sync", negate(self.device.library_has), PAIRING_FILE)
+        ui.tap_switch(PAIRING_FILE)
+        self.wait(25, f"Sync is enabled for {PAIRING_FILE}", ui.enabled, "Sync")
+        ui.tap("Sync")
+        self.wait(60, f"{PAIRING_FILE} arrives with the peer's SHA-256", self.matches_peer_file, PAIRING_FILE)
+        self.check(f"Files listed {PAIRING_FILE} and Sync downloaded the peer's bytes")
+
+    def phone_sees_share(self):
+        pending = self.device.phone_holds("/rest/cluster/pending/folders",
+                                          lambda folders: self.peer_id in folders.get(FOLDER, {}).get("offeredBy", {}))
+        if pending is True:
+            return True
+        accepted = self.device.phone_holds(f"/rest/config/folders/{FOLDER}", lambda folder: any(
+            device["deviceID"] == self.peer_id for device in folder["devices"]
+        ))
+        return None if accepted is not True and pending is None else accepted
+
+    def interrupted_pairing_cases(self):
+        def confirm_after_back():
+            self.leave_pairing_wait()
+            self.share_with_phone()
+
+        def confirm_after_back_and_home():
+            self.leave_pairing_wait()
+            self.confirm_after_home()
+
+        cases = (
+            ("leave and confirm later (Back)", confirm_after_back),
+            ("leave and confirm later (Back and Home)", confirm_after_back_and_home),
+            ("restart while pending", self.confirm_during_process_death),
+            ("Settings during first run", self.settings_while_pairing),
+        )
+        start = monotonic()
+        failed = []
+        for name, confirm in cases:
+            case_start = monotonic()
+            self.log(f"SCENARIO start: {name}")
+            try:
+                self.prepare_interrupted_pairing()
+                errors = confirm()
+                self.paired_files()
+                if errors:
+                    raise Failure("; ".join(errors))
+            except (Failure, waits.Timeout) as error:
+                failed.append(name)
+                self.log(f"CHECK FAILED: {name}: {error}")
+            result = "failed" if name in failed else "passed"
+            self.log(f"SCENARIO {result}: {name} ({monotonic() - case_start:.1f} s)")
+        self.log(f"Interrupted pairing added {monotonic() - start:.1f} s")
+        return failed
 
     def verify_selective_sync(self):
         ui, device = self.ui, self.device
@@ -839,9 +1003,13 @@ class Scenario:
             self.sizes_case()
             self.verify_idle_sessions()
         self.verify_direct_history()
+        self.log("SCENARIO passed: " + ("VLC playback" if apk else "existing Syncthing checks"))
+        failed = [] if apk else self.interrupted_pairing_cases()
         self.verify_crash_buffer()
         self.check("no crash in the crash buffer")
         device.shell(*demo, "exit")
+        if failed:
+            raise Failure(f"interrupted pairing scenarios failed: {', '.join(failed)}")
 
 
 def main():
