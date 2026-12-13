@@ -291,8 +291,14 @@ func TestRelayConnectionUpgradesToLocalAddress(t *testing.T) {
 // and returns how long Start took.
 func startBridgePhone(t *testing.T, p *pair, relay string, localOnly bool) time.Duration {
 	t.Helper()
-	network := fmt.Sprintf(`{"listenAddresses":["tcp://%s"],"discoveryServers":[],"relayServers":[%q],"localOnly":%v}`,
-		p.phone.bepAddr, relay, localOnly)
+	return startBridgeNetwork(t, p, fmt.Sprintf(`{"listenAddresses":["tcp://%s"],"discoveryServers":[],"relayServers":[%q],"localOnly":%v}`,
+		p.phone.bepAddr, relay, localOnly))
+}
+
+// startBridgeNetwork starts the phone through the bridge with these network
+// options and returns how long Start took.
+func startBridgeNetwork(t *testing.T, p *pair, network string) time.Duration {
+	t.Helper()
 	t0 := time.Now()
 	if err := bridge.Start(p.phone.home, network, ""); err != nil {
 		t.Fatal(err)
@@ -340,12 +346,18 @@ func holdDisconnected(t *testing.T, p *pair, id string, relay *testRelay, before
 		if c := p.phone.connectionsTo(p.peer); c.Connected {
 			t.Fatalf("local-only session connected through %+v", c.all())
 		}
+		if c := p.peer.connectionsTo(p.phone); c.Connected {
+			t.Fatalf("computer connected to the local-only session through %+v", c.all())
+		}
 		if id == "" {
 			continue
 		}
 		if progress := readProgress(t, id); progress.State != "running" || progress.BytesDone != done {
 			t.Fatalf("job moved without a local link: %+v, was at %d bytes", progress, done)
 		}
+	}
+	if relay == nil {
+		return
 	}
 	if now := relay.counters(t); now.BytesProxied != before.BytesProxied || now.NumProxies != before.NumProxies {
 		t.Fatalf("relay counters moved: %+v, before %+v", now, before)
@@ -454,9 +466,6 @@ func TestLocalOnlyConnectsOnlyInsideTheLocalNetworks(t *testing.T) {
 	}, true)
 	p.peer.scan()
 	holdDisconnected(t, p, "", relay, relay.counters(t))
-	if c := p.peer.connectionsTo(p.phone); c.Connected {
-		t.Fatalf("computer connected through %+v", c.all())
-	}
 
 	if err := p.phone.do("PATCH", "/rest/config/devices/"+p.peer.id.String(),
 		map[string]any{"addresses": []string{"tcp://" + proxy.addr}}, nil); err != nil {
@@ -473,6 +482,94 @@ func TestLocalOnlyConnectsOnlyInsideTheLocalNetworks(t *testing.T) {
 	root := p.phone.downloadTempDir()
 	finishedDownload(t, startDownload(t, root, "clip.bin"))
 	assertFile(t, root, "clip.bin", clip)
+}
+
+// setLocalNetworks makes the next local-only starts allow these networks.
+func setLocalNetworks(t *testing.T, networksJSON string) {
+	t.Helper()
+	if err := bridge.SetLocalNetworksForTest(networksJSON); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = bridge.SetLocalNetworksForTest("") })
+}
+
+// listenerPair starts a computer that listens only on computerListen, and
+// prepares a bridge phone that listens only on phoneListen. With phoneDials
+// only the phone knows the other's address, otherwise only the computer
+// does. Both redial every 5 seconds; discovery and relays are off.
+func listenerPair(t *testing.T, computerListen, phoneListen func(*node) string, phoneDials bool) *pair {
+	t.Helper()
+	p := &pair{phone: newNode(t, "phone"), peer: newNode(t, "computer")}
+	computerAddresses, phoneAddresses := []string{"dynamic"}, []string{phoneListen(p.phone)}
+	if phoneDials {
+		computerAddresses, phoneAddresses = []string{computerListen(p.peer)}, []string{"dynamic"}
+	}
+	pc := p.peer.baseConfig(p.phone)
+	pc.Options.RawListenAddresses = []string{computerListen(p.peer)}
+	pc.Options.ReconnectIntervalS = 5
+	setAddresses(&pc, p.phone, phoneAddresses)
+	p.peer.writeConfig(pc)
+	fc := p.phone.baseConfig(p.peer)
+	fc.Options.ReconnectIntervalS = 5
+	setAddresses(&fc, p.peer, computerAddresses)
+	p.phone.writeConfig(fc)
+	t.Cleanup(func() {
+		if t.Failed() {
+			out, _ := os.ReadFile(filepath.Join(p.peer.home, "process.log"))
+			t.Logf("computer log:\n%s", out)
+		}
+	})
+	p.peer.startSubprocess()
+	return p
+}
+
+func listenOptions(listen string, localOnly bool) string {
+	return fmt.Sprintf(`{"listenAddresses":[%q],"discoveryServers":[],"relayServers":[],"localOnly":%v}`, listen, localOnly)
+}
+
+// TestLocalOnlySessionNeverUsesQUIC: with a computer that speaks only QUIC,
+// a local-only session neither dials it nor accepts its dial, over two
+// redial intervals; a normal session then connects over QUIC (the control).
+// A QUIC connection can move to another address after admission.
+func TestLocalOnlySessionNeverUsesQUIC(t *testing.T) {
+	setLocalNetworks(t, `["127.0.0.0/8"]`)
+	for _, phoneDials := range []bool{true, false} {
+		t.Run(fmt.Sprintf("phoneDials=%v", phoneDials), func(t *testing.T) {
+			computer, phone := fmt.Sprintf("quic://127.0.0.1:%d", freeUDPPort(t)), fmt.Sprintf("quic://127.0.0.1:%d", freeUDPPort(t))
+			p := listenerPair(t, func(*node) string { return computer }, func(*node) string { return phone }, phoneDials)
+			startBridgeNetwork(t, p, listenOptions(phone, true))
+			holdDisconnected(t, p, "", nil, relayCounters{})
+			p.phone.stop()
+			startBridgeNetwork(t, p, listenOptions(phone, false))
+			lag := waitFor(t, waitTimeout, "the normal session connects over QUIC", func() bool {
+				c := p.phone.connectionsTo(p.peer)
+				return c.Connected && strings.HasPrefix(c.Primary.Type, "quic-")
+			})
+			result(t, "phone dials %v: local-only session not connected over %v; normal session connected over %s after %v",
+				phoneDials, redialHold, p.phone.connectionsTo(p.peer).Primary.Type, lag.Round(time.Millisecond))
+		})
+	}
+}
+
+// TestLocalOnlyAcceptsOnlyInsideTheLocalNetworks: the phone is the listener
+// and only the computer knows an address. A local-only session whose local
+// networks exclude the computer's source address refuses its dial; one that
+// includes it accepts the same dial.
+func TestLocalOnlyAcceptsOnlyInsideTheLocalNetworks(t *testing.T) {
+	tcp := func(n *node) string { return "tcp://" + n.bepAddr }
+	p := listenerPair(t, tcp, tcp, false)
+	setLocalNetworks(t, `["127.0.0.2/32"]`)
+	startBridgeNetwork(t, p, listenOptions(tcp(p.phone), true))
+	holdDisconnected(t, p, "", nil, relayCounters{})
+	p.phone.stop()
+	setLocalNetworks(t, `["127.0.0.1/32"]`)
+	startBridgeNetwork(t, p, listenOptions(tcp(p.phone), true))
+	lag := waitFor(t, waitTimeout, "the computer's dial is accepted", func() bool {
+		c := p.phone.connectionsTo(p.peer)
+		return c.Connected && c.Primary.Type == "tcp-server"
+	})
+	result(t, "dial from 127.0.0.1 refused while 127.0.0.2/32 is allowed for %v; accepted %v after 127.0.0.1/32 is allowed",
+		redialHold, lag.Round(time.Millisecond))
 }
 
 // proxy forwards TCP connections to a target, optionally pausing after each

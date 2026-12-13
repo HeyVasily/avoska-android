@@ -22,10 +22,17 @@ var (
 	localNetworks   = interfaceNetworks
 )
 
+// interfaceAddrs lists the addresses of the running interfaces that are not
+// point-to-point; tests replace it.
+var interfaceAddrs = func() ([]*net.IPNet, error) { return osutil.GetInterfaceAddrs(false) }
+
 func interfaceNetworks() ([]string, error) {
-	nets, err := osutil.GetInterfaceAddrs(false)
+	nets, err := interfaceAddrs()
 	if err != nil {
 		return nil, err
+	}
+	if len(nets) == 0 {
+		return nil, errors.New("no running network interface")
 	}
 	list := []string{"127.0.0.0/8", "::1/128", "169.254.0.0/16", "fe80::/10"}
 	for _, n := range nets {
