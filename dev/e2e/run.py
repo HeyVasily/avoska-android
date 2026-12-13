@@ -248,13 +248,24 @@ class Scenario:
         return bool(re.search(pattern, note))
 
     def battery(self, charging):
-        """Plugs in a charging battery at half charge, or unplugs it."""
+        """
+        Plugs in a charging battery, or unplugs it, and waits until JobScheduler sees it. Android
+        counts a plugged battery as charging once its level rises or reaches 90 %: plugged in at
+        50 % it stays "not charging", so the level stays at 95 %.
+        """
         if charging:
-            for key, value in (("level", "50"), ("ac", "1"), ("status", "2")):
+            for key, value in (("level", "95"), ("ac", "1"), ("status", "2")):
                 self.device.shell("dumpsys", "battery", "set", key, value)
         else:
             self.device.shell("dumpsys", "battery", "unplug")
             self.device.shell("dumpsys", "battery", "set", "status", "3")
+        state = "charging" if charging else "not charging"
+        self.wait(30, f"JobScheduler considers the battery {state}", self.jobs_see_charging, charging)
+
+    def jobs_see_charging(self, charging):
+        dump = self.device.dump("dumpsys jobscheduler")
+        match = re.search(r"^\s*Considered charging: (true|false)$", dump or "", re.MULTILINE)
+        return None if match is None else (match.group(1) == "true") == charging
 
     def app_process_gone(self):
         answer = self.device.completed(f"pidof {PKG}")
