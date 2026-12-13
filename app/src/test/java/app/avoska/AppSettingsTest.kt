@@ -1,5 +1,6 @@
 package app.avoska
 
+import app.avoska.engine.DataUsed
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.NetworkServers
 import org.junit.Assert.assertEquals
@@ -9,10 +10,27 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.time.YearMonth
 
 class AppSettingsTest {
     @get:Rule
     val tmp = TemporaryFolder()
+
+    @Test
+    fun monthlyDataUsedAddsUpAndSurvivesRestart() {
+        val file = File(tmp.root, "settings.properties")
+        val december = YearMonth.of(2026, 12)
+        val november = YearMonth.of(2026, 11)
+        AppSettings(file).apply {
+            addDataUsed(november, DataUsed(local = 5, internet = 7))
+            addDataUsed(december, DataUsed(local = 100, internet = 1))
+            addDataUsed(december, DataUsed(local = 20, internet = 2))
+        }
+        val expected = mapOf(november to DataUsed(5, 7), december to DataUsed(120, 3))
+        assertEquals(expected, AppSettings(file).preferences.value.dataUsed)
+        file.appendText("dataUsed=2026-10 1 2\\nnot a month 1 2\\n2026-09 x 2\n")
+        assertEquals(mapOf(YearMonth.of(2026, 10) to DataUsed(1, 2)), AppSettings(file).preferences.value.dataUsed)
+    }
 
     @Test
     fun introducerOfferDecisionSurvivesRestart() {

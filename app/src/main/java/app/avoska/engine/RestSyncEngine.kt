@@ -66,6 +66,8 @@ internal class RestSyncEngine(
     private val trace: EngineTrace = EngineTrace.NONE,
     private val deviceName: String,
     private val restApi: (SyncthingSession) -> RestApi = { RestApi(it) },
+    /** Receives the data that transfers used since the previous reading. */
+    private val dataUsed: (DataUsed) -> Unit = {},
 ) : SyncEngine {
     private data class Live(
         val running: Boolean = false,
@@ -120,6 +122,7 @@ internal class RestSyncEngine(
     private val localRemovalRevision = MutableStateFlow(0L)
     private val removals = Removals(selection, catalogue, process) { message, error -> Log.w(TAG, message, error) }
     private val removalFailed = MutableStateFlow(false)
+    private val usage = DataUsageCounter()
 
     /** Journalled roots whose last removal failed; the warning stays while any is left. */
     private val failedRemovals = mutableSetOf<Pair<String, String>>()
@@ -857,6 +860,15 @@ internal class RestSyncEngine(
                     live.update { it.copy(settled = true) }
                 }
                 launch { watchEvents(rest, requests) }
+                // While a transfer holds the session, count its data now and then; release counts the rest.
+                launch {
+                    holds.map { it > 0 }.distinctUntilChanged().collectLatest { held ->
+                        while (held) {
+                            delay(DATA_USAGE_MILLIS)
+                            countDataUsed(rest)
+                        }
+                    }
+                }
                 requests.send(null)
                 for (first in requests) {
                     // Events come in bursts; one refresh covers a burst. null means everything.
@@ -1012,6 +1024,18 @@ internal class RestSyncEngine(
         }
     }
 
+    /** Adds the growth of Syncthing's connection byte counters since the last reading. */
+    private suspend fun countDataUsed(rest: RestApi) = withContext(Dispatchers.IO) {
+        try {
+            val used = usage.read(parsePeerConnections(rest.get("rest", "system", "connections")))
+            if (used.total > 0) dataUsed(used)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "data used: $e")
+        }
+    }
+
     /** Finishes interrupted accepts and reports which folders need another recovery attempt. */
     private fun resumeInterruptedAccepts(rest: RestApi, config: ConfigSnapshot): Set<String> = buildSet {
         config.folders.filter { it.id !in selection.folderRemovals() && needsAcceptRecovery(it) }.forEach { f ->
@@ -1134,6 +1158,7 @@ internal class RestSyncEngine(
         }
 
         override suspend fun release() {
+            api.value?.let { countDataUsed(it) }
             synchronized(holdLock) {
                 holds.update { it - 1 }
                 applyNetwork()
@@ -1302,6 +1327,7 @@ internal class RestSyncEngine(
         const val SETTLE_MILLIS = 15_000L
         const val REFRESH_DELAY_MILLIS = 250L
         const val RETRY_MILLIS = 1_000L
+        const val DATA_USAGE_MILLIS = 10 * 60_000L
 
         fun millisSince(t0: Long) = (System.nanoTime() - t0) / 1_000_000
 
