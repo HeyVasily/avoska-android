@@ -398,14 +398,138 @@ class Run:
         self.wait(20, "Wi-Fi is on", lambda: self.equals(device.wifi_on(), True), "HARNESS")
         self.wifi_off = False
 
+    def device_command(self, command, timeout=60):
+        if shell(command, timeout=timeout) is None:
+            raise Failure("HARNESS", None, f"device command failed: {command}")
+
+    def reboot(self):
+        """Check storage before any app component can replay journals or repair it."""
+        old_boot = device.boot_id()
+        if old_boot is None:
+            raise Failure("HARNESS", None, "could not read the kernel boot ID before reboot")
+        crashes = self.wait_for_crashes("before reboot")
+        with open(os.path.join(self.out, "crash-before-reboot.txt"), "w", encoding="utf-8") as f:
+            f.write("\n".join(crashes))
+        reject_violations([("crash", line) for line in crashes])
+        self.logcat.stop()
+        self.disrupted = int(time.time()) + 1
+        if adb("reboot", timeout=30)[0] != 0:
+            raise Failure("HARNESS", None, "adb reboot did not succeed")
+        boot = {}
+
+        def unlocked_after_reboot():
+            boot["id"] = device.boot_id()
+            if boot["id"] is None:
+                return None, "no boot ID"
+            if boot["id"] == old_boot:
+                return False, "still on the old boot"
+            completed = device.field("getprop sys.boot_completed", r"^([01])$", timeout=5)
+            unlocked = device.field("am get-started-user-state 0", r"^(RUNNING_[A-Z_]+)$", timeout=5)
+            if completed is None or unlocked is None:
+                return None, "could not read Android boot and user state"
+            return completed == "1" and unlocked == "RUNNING_UNLOCKED", f"boot completed={completed}, user={unlocked}"
+
+        self.wait(300, "a new kernel boot has completed with user 0 unlocked", unlocked_after_reboot, "HARNESS")
+        if adb("logcat", "-b", "crash", "-G", "1M")[0] != 0:
+            raise Failure("HARNESS", None, "could not size the new crash log buffer to 1M")
+        # A new logd may reuse the old PID. Validate coverage from zero on this boot. Do not clear it.
+        self.wait(30, "logd on the new boot can be read", self.begin_boot_crash_coverage, "HARNESS")
+        self.logcat.start()
+        old_probe = self.probe.last["boot"]
+        disk = {}
+
+        def read_dead():
+            before = device.pid()
+            if before is None:
+                return None, "could not read the app PID"
+            if before:
+                raise Failure("STUCK", None, f"the app already runs after reboot: PID {before}")
+            snap = self.disk_snapshot()
+            after = device.pid()
+            if after is None or snap is None:
+                return None, "could not complete the dead-process snapshot"
+            if after:
+                raise Failure("STUCK", None, f"the app started during the reboot snapshot: PID {after}")
+            disk.update(snap)
+            return True, "app absent before and after the disk reads"
+
+        self.wait(60, "the dead-process library and metadata after reboot", read_dead, "HARNESS")
+        disk.update(interrupted_required=[self.model.anchor], requested_renames=[], crashes=self.wait_for_crashes("after reboot"))
+        with open(os.path.join(self.out, "checkpoint-reboot.json"), "w", encoding="utf-8") as f:
+            json.dump(disk, f, indent=1, ensure_ascii=False)
+        reject_violations(oracle.check(disk))
+        self.trace(op="reboot", before=old_boot, after=boot["id"], snapshot="checkpoint-reboot.json")
+        self.device_command("input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard")
+        self.open_app()
+        self.wait(90, "the app starts a new visible engine session after reboot",
+                  self.probe.holds(lambda d: d["boot"] != old_probe and d["session"]["visible"] and d["engine"]["running"]))
+        self.heal()
+
+    def begin_boot_crash_coverage(self):
+        cursor = device.crash_log_cursor()
+        if cursor is None:
+            return None, "could not read logd on the new boot"
+        self.crash_cursor = device.CrashLogCursor(cursor.pid, 0, 0)
+        return True, ""
+
+    def wait_for_crashes(self, when):
+        crashes = None
+
+        def read():
+            nonlocal crashes
+            crashes = self.read_crashes()
+            return True if crashes is not None else None
+        self.wait(30, f"the crash buffer can be verified {when}", read, "HARNESS")
+        return crashes
+
+    def power_state(self, name, apply, undo, read, on, off):
+        def observed(wanted):
+            got = read()
+            return self.equals(got, wanted), f"read {got!r}"
+
+        try:
+            self.device_command(apply)
+            detail = self.wait(30, f"{name} is applied", lambda: observed(on), "HARNESS")
+            self.trace(op="power_state", state=name, applied=detail)
+        finally:
+            self.device_command(undo)
+            detail = self.wait(30, f"{name} is cleared", lambda: observed(off), "HARNESS")
+            self.trace(op="power_state", state=name, cleared=detail)
+
+    def power_faults(self):
+        self.device_command("dumpsys battery unplug")
+        try:
+            self.power_state("Doze", "dumpsys deviceidle force-idle", "dumpsys deviceidle unforce",
+                             device.jobs_idle, "true", "false")
+            self.power_state("Battery Saver", "cmd power set-mode 1", "cmd power set-mode 0",
+                             lambda: device.field("settings get global low_power", r"^([01])$"), "1", "0")
+        finally:
+            self.device_command("dumpsys battery reset")
+        self.device_command("input keyevent KEYCODE_HOME")
+        self.wait(15, "Avoska is in the background for restricted standby", device.app_left)
+        self.power_state("restricted standby bucket", f"am set-standby-bucket {PKG} restricted",
+                         f"am set-standby-bucket {PKG} active",
+                         lambda: device.field(f"am get-standby-bucket {PKG}", r"^(\d+)$"), "45", "10")
+        self.open_app()
+
     # ------------------------------------------------------------------ round
     def kickoff(self, steps):
-        for step in steps[:-1]:
+        self.step(steps[0])
+        if self.round == 1:
+            self.converge()
+            if not self.model.holds(self.model.anchor, self.copy_sha(self.model.anchor)):
+                raise Failure("INVARIANT", "complete", "the anchor was not published before the reboot fault")
+        for step in steps[1:-1]:
             self.step(step)
         self.phone_has_index()
         self.sync_accepted()
         self.wait(120, "a download is in flight (transfer RUNNING, a part with bytes)", self.in_flight)
         self.trace(op="gate", active=self.active_paths())
+        if self.round == 1:
+            self.reboot()
+            self.sync_accepted()
+            self.wait(120, "a download is in flight again after reboot", self.in_flight)
+            self.power_faults()
 
     def sync_accepted(self):
         def observe():
@@ -479,20 +603,13 @@ class Run:
         self.crash_cursor = before
         return crashes
 
-    def snapshot(self, ended=False):
-        before = device.probe_snapshot(device.PROBE_STATE)
+    def disk_snapshot(self):
         files = device.inventory(FOLDER)
         catalogue, read1 = device.read_json("files/catalogue.json")
         selection, read2 = device.read_json("files/selection.json")
-        jobs = device.app_jobs()
-        probe = device.probe_snapshot(device.PROBE_STATE)
         index = self.peer.index(FOLDER)
-        if None in (before, probe, files, jobs, index) or not (read1 and read2):
-            return None, ""
-        changes = [f"{field} {before[field]} -> {probe[field]}" for field in ("boot", "seq")
-                   if before[field] != probe[field]]
-        if changes:
-            return None, f"adb shell {device.PROBE_STATE}: " + ", ".join(changes)
+        if files is None or index is None or not (read1 and read2):
+            return None
         m = self.model
         return {
             "model": {"files": {p: {"size": e["size"], "sha256": e["sha256"], "mtime": e["mtime"]} for p, e in m.files.items()},
@@ -502,8 +619,20 @@ class Run:
             "library": {k: files[k] for k in ("files", "staging", "other")},
             "app_files": files["app_files"],
             "catalogue": catalogue, "selection": selection,
-            "probe": probe, "active_jobs": jobs, "session_ended": ended,
-        }, ""
+        }
+
+    def snapshot(self, ended=False):
+        before = device.probe_snapshot(device.PROBE_STATE)
+        disk = self.disk_snapshot()
+        jobs = device.app_jobs()
+        probe = device.probe_snapshot(device.PROBE_STATE)
+        if None in (before, probe, disk, jobs):
+            return None, ""
+        changes = [f"{field} {before[field]} -> {probe[field]}" for field in ("boot", "seq")
+                   if before[field] != probe[field]]
+        if changes:
+            return None, f"adb shell {device.PROBE_STATE}: " + ", ".join(changes)
+        return dict(disk, probe=probe, active_jobs=jobs, session_ended=ended), ""
 
     def checkpoint(self, ended=False):
         """Waits until the phone is quiet (the idle invariant: transfer idle, no hold, nothing to

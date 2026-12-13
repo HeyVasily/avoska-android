@@ -66,6 +66,20 @@ class OracleTest(unittest.TestCase):
         s["catalogue"]["folders"]["resilience"].pop()
         self.assertEqual(["complete"], [i for i, _ in oracle.check(s)], "kept, so it must be there")
 
+    def test_interrupted_snapshot_still_requires_the_anchor_and_whole_copies(self):
+        s = load("good.json")
+        pending = "Series/Clip 003.mkv"
+        s["interrupted_required"] = ["Clip 001.mkv"]
+        s.pop("probe")
+        s["library"]["files"].pop(pending)
+        s["catalogue"]["folders"]["resilience"] = [r for r in s["catalogue"]["folders"]["resilience"] if r["name"] != pending]
+        s["library"]["staging"] = [f"library/.avoska-parts-ab/{oracle.staged_stem(pending)}.part"]
+        self.assertEqual([], oracle.check(s))
+        s["library"]["files"]["Clip 001.mkv"]["sha256"] = "0" * 64
+        self.assertEqual(["copies"], [i for i, _ in oracle.check(s)])
+        s["library"]["files"].pop("Clip 001.mkv")
+        self.assertEqual({"complete", "catalogue"}, {i for i, _ in oracle.check(s)})
+
     def test_selection_values_load_as_the_app_loads_them(self):
         s = load("good.json")
         s["selection"]["folders"]["resilience"]["Clip 001.mkv"] = "false"

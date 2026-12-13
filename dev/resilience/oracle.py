@@ -136,6 +136,7 @@ def check(s, *, require_evidence=True):
     # The expected selection against the app's selection and its copies.
     library = s["library"]["files"]
     expected = model.get("expected", {})
+    interrupted_required = s.get("interrupted_required")
     for path in sorted(live):
         want = expected.get(path, False)
         kept = is_kept(rules, path)
@@ -143,7 +144,7 @@ def check(s, *, require_evidence=True):
         if want is True:
             if not kept:
                 v.append(("selection", f"{path!r} is selected, but the app does not keep it"))
-            if not present:
+            if not present and (interrupted_required is None or path in interrupted_required):
                 v.append(("complete", f"{path!r} is selected and indexed but not on the phone"))
         elif want is False:
             if kept:
@@ -223,10 +224,12 @@ def check(s, *, require_evidence=True):
         if as_int(by_name[name].get("size")) != library[name]["size"]:
             v.append(("catalogue", f"the row of {name!r} says {by_name[name].get('size')} bytes, the file has {library[name]['size']}"))
 
-    deleted_stems = {staged_stem(p) for p in deleted}
+    allowed_stems = {staged_stem(p) for p in deleted}
+    if interrupted_required is not None:
+        allowed_stems.update(staged_stem(p) for p in live if expected.get(p) is True)
     for path in s["library"].get("staging", []):
         stem = os.path.basename(path).split(".", 1)[0]
-        if not ended and stem in deleted_stems:
+        if not ended and stem in allowed_stems:
             continue
         v.append(("staging", f"staged data is left: {path}"))
 
@@ -252,4 +255,4 @@ def check(s, *, require_evidence=True):
         v.extend(("crash", line) for line in crashes)
     elif require_evidence:
         v.append(("evidence", "crash buffer evidence is incomplete"))
-    return v
+    return v if interrupted_required is None else [(name, msg) for name, msg in v if name != "idle"]

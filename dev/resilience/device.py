@@ -397,6 +397,23 @@ def pid():
     return out.strip() if out is not None else None
 
 
+def field(command, pattern, *, timeout=ADB_TIMEOUT):
+    """Read one recognized shell field, or None when the state is unknown."""
+    out = shell(command, timeout=timeout)
+    if out is None:
+        return None
+    match = re.search(pattern, out.strip(), re.M)
+    return match[1] if match else unread(command, "expected a recognized state in the response")
+
+
+def boot_id():
+    return field("cat /proc/sys/kernel/random/boot_id", r"^([0-9a-f-]{36})$", timeout=5)
+
+
+def jobs_idle():
+    return field("dumpsys jobscheduler", r"^[ \t]*DeviceIdleJobsController:\s*\n\s*Idle mode: (true|false)$")
+
+
 def wifi_on():
     """Settings.Global.WIFI_ON: 1 and 2 are on, 0 and 3 off; anything else is unknown."""
     command = "settings get global wifi_on"
@@ -462,7 +479,7 @@ class Logcat:
         self.process = None
 
     def start(self):
-        with open(self.path, "wb") as stream:
+        with open(self.path, "ab") as stream:
             self.process = waits.start(["adb", "logcat", "-b", "main,system,crash", "-D", "-v", "epoch"], stream)
 
     def stop(self):
