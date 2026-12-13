@@ -948,13 +948,18 @@ class Scenario:
                 self.wait(20, "the app process is still gone after the second peer shares", self.process_stopped)
                 self.ui.open_app()
             else:
+                # Save the share before the offline check so starting the second computer is
+                # the only action that makes its offer available to the visible app.
+                self.ui.go_home()
+                self.wait(30, f"{second} sees the phone disconnect at Home", negate(self.peer_connected), peers[second])
+                self.share_with_phone(peers[second])
                 peers[second].stop()
+                self.ui.open_app()
                 self.wait(40, "Your computers lists both peers with an offline state", self.ui.query,
                           lambda: len(rows()) == 2 and all(offline(status) for status in rows().values()))
                 self.check(f"Your computers states with both peers stopped: {rows()}")
                 peers[second].launch_configured()
                 self.wait(30, f"{second} starts with its saved configuration", peers[second].listeners_ready)
-                self.share_with_phone(peers[second])
             self.paired_files(peers[second])
         finally:
             for peer in peers.values():
