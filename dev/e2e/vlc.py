@@ -50,7 +50,7 @@ class Playback:
 
     def vlc_playing(self):
         top = self.device.top_activity()
-        if top is None:
+        if top is None or self.device.clear_focus() is None:
             return None
         if re.search(r"ResolverActivity|ChooserActivity|intentresolver", top):
             self.log("VLC: the system asked which app opens the clip")
@@ -167,7 +167,7 @@ ls -l && echo AVOSKA-LISTED || echo "AVOSKA-DENIED $PWD"
         cache = self.cache_walk()
         if not cache or "AVOSKA-DENIED" in cache:
             raise Failure("the VLC stage needs a root shell that lists VLC's private data")
-        device.shell("am", "start", "-W", "-n", f"{VLC}/.StartActivity")
+        ui.act("am", "start", "-W", "-n", f"{VLC}/.StartActivity")
         self.wait(120, "VLC builds its font cache on its first start", self.font_cache_built)
         self.log(f"VLC: font cache {self.font_cache}")
         device.shell("am", "force-stop", VLC)
