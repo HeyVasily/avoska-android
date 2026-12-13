@@ -137,6 +137,12 @@ internal class Transfers(
      */
     private var pausedSync: SyncStatus? = null
 
+    /**
+     * Android refused the Sync's job: a start it dispatched before that ends without a transfer,
+     * until a Sync request is accepted. Other requests' cancellations leave it alone.
+     */
+    private var syncRefused = false
+
     private var running: Run? = null
     private var scheduled: TransferRequest? = null
     private var scheduledId = 0L
@@ -229,7 +235,10 @@ internal class Transfers(
         }
         if (accepted) {
             if (cancelledStart?.first == request) cancelledStart = null
-            if (request == SYNC) pausedSync = null
+            if (request == SYNC) {
+                pausedSync = null
+                syncRefused = false
+            }
             suppressUpdates = false
             if (select && request.kind == SyncKind.SINGLE_DOWNLOAD) request.refs.forEach(backend::select)
             if (queueAfterSync) {
@@ -399,7 +408,7 @@ internal class Transfers(
         if (pending) scheduled = null
         // A start Android already dispatched, for the scheduled job or a parked retry, ends
         // without a transfer.
-        cancelledStart = SYNC to NETWORK_PAUSE
+        syncRefused = true
         waitingSync.value = null
         // Kept until resumed or stopped: a transfer shown now or later shows the Sync again when it ends.
         pausedSync = status
@@ -411,6 +420,9 @@ internal class Transfers(
         }
         host.showSyncPause(status)
     }
+
+    /** Android refused the Sync's job, and no Sync was requested since: a Sync start is stale. */
+    fun syncStartRefused(): Boolean = synchronized(lock) { syncRefused }
 
     fun waitingSyncConnectivityStopped(): Boolean = synchronized(lock) {
         waitingSync.value != null && systemStopped(SYNC, connectivity = true)
@@ -475,6 +487,7 @@ internal class Transfers(
         while (true) {
             var pendingDownload: Long? = null
             val previous = synchronized(lock) {
+                if (request == SYNC && syncRefused) return NETWORK_PAUSE
                 cancelledStart?.let { (cancelled, result) ->
                     if (cancelled == request) {
                         cancelledStart = null

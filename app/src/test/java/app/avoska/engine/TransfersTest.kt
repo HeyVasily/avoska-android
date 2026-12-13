@@ -273,6 +273,7 @@ class TransfersTest {
 
         // Android started the parked Sync's retry; the refusal lands before its start runs.
         f.transfers.syncNotRescheduled()
+        assertTrue(f.transfers.syncStartRefused())
         f.backend.networkAllowed = true
         assertEquals(TransferResult.Paused(TransferPause.NETWORK), f.transfers.run(SYNC))
         assertTrue(f.backend.acquired.isEmpty())
@@ -280,9 +281,50 @@ class TransfersTest {
         assertFalse(f.transfers.syncWaiting())
         assertEquals(TransferPhase.PAUSED, f.transfers.state.value.phase)
         assertEquals(id, f.transfers.state.value.status?.id)
+        // A later stale start is refused too: the job service ends it without a retry and keeps
+        // the refusal's notification.
+        assertTrue(f.transfers.syncStartRefused())
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), f.transfers.run(SYNC))
+        assertTrue(f.backend.acquired.isEmpty())
+
+        // A resume Android refuses keeps the guard; an accepted one lifts it.
+        f.host.accept = false
+        assertFalse(f.transfers.resume())
+        assertTrue(f.transfers.syncStartRefused())
+        f.host.accept = true
+        assertTrue(f.transfers.resume())
+        assertFalse(f.transfers.syncStartRefused())
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+    }
+
+    @Test
+    fun stoppingAPendingDownloadNowKeepsTheRefusalOfTheSyncWaitingForIt() = runTest {
+        val f = fixture(ONE, TWO)
+        val id = f.transfers.submit(SYNC)
+        f.backend.networkAllowed = false
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), f.transfers.run(SYNC))
+        f.backend.acquired.clear()
+
+        // A Download now is pending, and the parked Sync's retry waits for it.
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO))
+        assertTrue(f.transfers.request(download))
+        val retry = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertFalse(retry.isCompleted)
+
+        // Android refuses the Sync's job, then the user stops the pending download.
+        f.transfers.syncNotRescheduled()
+        f.backend.networkAllowed = true
+        f.transfers.stop(SyncKind.SINGLE_DOWNLOAD)
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), retry.await())
+        assertTrue(f.backend.acquired.isEmpty())
+        assertTrue(f.transfers.syncStartRefused())
+        assertEquals(TransferPhase.PAUSED, f.transfers.state.value.phase)
+        assertEquals(SYNC, f.transfers.state.value.request)
+        assertEquals(id, f.transfers.state.value.status?.id)
 
         assertTrue(f.transfers.resume())
-        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+        assertEquals(TransferResult.Finished(2), f.transfers.run(SYNC))
     }
 
     @Test
