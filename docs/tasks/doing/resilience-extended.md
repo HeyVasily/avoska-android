@@ -6,6 +6,8 @@ depends_on: []
 touches:
   - dev/resilience/
   - dev/resilience.sh
+  - dev/emulator-memory.py
+  - dev/test-emulator-memory.py
   - .github/workflows/resilience.yml
   - app/src/debug/java/app/avoska/DebugHooks.kt
   - app/src/androidTest/AndroidManifest.xml
@@ -29,7 +31,7 @@ The Resilience suite ([verification.md](../../verification.md#resilience-suite),
 - [ ] Raise the nightly rounds from 6 once nightly job times are measured, keeping the run step within 30 minutes.
 
 ## Done
-Round one observes a download in flight before reboot. The dead-process snapshot checks the pre-published anchor, whole published files, selection and catalogue, and permits staging only for selected paths. The trace records both kernel boot IDs. Crash coverage starts again at zero on the new boot. Deep idle is explicitly enabled and read back after boot because the initial emulator setup's in-memory override is lost. The power faults read and restore JobScheduler idle, the low-power setting and the standby bucket.
+Round one observes a download in flight before reboot. The dead-process snapshot checks the pre-published anchor, whole published files, selection and catalogue, and permits staging only for selected paths. The trace records both kernel boot IDs. Crash coverage starts again at zero on the new boot and CI's memory sampler reconnects across the reboot. Deep idle is explicitly enabled and read back after boot because the initial emulator setup's in-memory override is lost. The power faults read and restore JobScheduler idle, the low-power setting and the standby bucket.
 
 After the first seeded checkpoint, fill the library's filesystem until fewer bytes than the new selection needs are free. Check `OUT_OF_SPACE` and the anchor, release the filler, then force Android's storage-low signal at normal free space. A fresh peer session on cellular with Wi-Fi off downloads the missing selection under that signal. Restore both network settings and confirm JobScheduler sees storage OK before running the full invariant check.
 

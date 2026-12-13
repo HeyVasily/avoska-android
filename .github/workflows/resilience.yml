@@ -187,8 +187,7 @@ jobs:
           script: |
             touch "$RUNNER_TEMP/emulator-1/booted"
             bash dev/emulator-attempts.sh expect-page-size "$EXPECT_PAGE_SIZE"
-            adb shell cmd deviceidle enable deep
-            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-1/boot-logcat.txt" ".build/emulator-memory/attempt-1" bash dev/resilience.sh --seed "$SEED" --rounds "$ROUNDS"
+            python3 -I dev/emulator-memory.py --guest-reboot "$RUNNER_TEMP/emulator-1/boot-logcat.txt" ".build/emulator-memory/attempt-1" bash dev/resilience.sh --seed "$SEED" --rounds "$ROUNDS"
       - name: Check that the emulator booted
         id: boot
         if: steps.first.outcome == 'failure'
@@ -215,8 +214,7 @@ jobs:
           script: |
             touch "$RUNNER_TEMP/emulator-2/booted"
             bash dev/emulator-attempts.sh expect-page-size "$EXPECT_PAGE_SIZE"
-            adb shell cmd deviceidle enable deep
-            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-2/boot-logcat.txt" ".build/emulator-memory/attempt-2" bash dev/resilience.sh --seed "$SEED" --rounds "$ROUNDS"
+            python3 -I dev/emulator-memory.py --guest-reboot "$RUNNER_TEMP/emulator-2/boot-logcat.txt" ".build/emulator-memory/attempt-2" bash dev/resilience.sh --seed "$SEED" --rounds "$ROUNDS"
       - name: Check that the emulator booted on the second attempt
         id: boot2
         if: steps.second.outcome == 'failure'

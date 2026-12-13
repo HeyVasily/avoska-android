@@ -18,8 +18,13 @@ from pathlib import Path
 import signal
 import sys
 
-if sys.argv[2].startswith("while "):
-    Path(os.environ["SAMPLER_PID"]).write_text(str(os.getpid()))
+if sys.argv[-1].startswith("while "):
+    sampler = Path(os.environ["SAMPLER_PID"])
+    sampler.write_text(str(os.getpid()))
+    if "wait-for-device" in sys.argv:
+        sampler.with_suffix(".reconnected").touch()
+    elif os.environ["FAKE_REBOOT"] == "1":
+        sys.exit(255)
     signal.pause()
 if sys.argv[2:] == ["pm", "path", "app.avoska"]:
     if os.environ["FAKE_INSTALL"] == "1" and Path(os.environ["WORKLOAD_CALLS"]).exists():
@@ -39,6 +44,10 @@ calls, sampler, result = sys.argv[1:]
 if result == "signal":
     while not Path(sampler).exists():
         time.sleep(0.01)
+if result == "reboot":
+    while not Path(sampler).with_suffix(".reconnected").exists():
+        time.sleep(0.01)
+    result = "0"
 with Path(calls).open("a") as out:
     print("workload", file=out)
 if result == "signal":
@@ -61,8 +70,9 @@ class EmulatorMemoryTest(unittest.TestCase):
         adb.chmod(0o700)
 
     def run_workload(self, result, install=False):
+        opts = ["--guest-reboot"] if result == "reboot" else []
         run = subprocess.run(
-            [sys.executable, "-I", SCRIPT, self.capture, self.out, sys.executable, "-c",
+            [sys.executable, "-I", SCRIPT, *opts, self.capture, self.out, sys.executable, "-c",
              WORKLOAD, self.calls, self.sampler, str(result)],
             env={
                 **os.environ,
@@ -70,6 +80,7 @@ class EmulatorMemoryTest(unittest.TestCase):
                 "SAMPLER_PID": str(self.sampler),
                 "WORKLOAD_CALLS": str(self.calls),
                 "FAKE_INSTALL": "1" if install else "0",
+                "FAKE_REBOOT": "1" if result == "reboot" else "0",
             },
             capture_output=True, text=True, timeout=10,
         )
@@ -153,6 +164,15 @@ class EmulatorMemoryTest(unittest.TestCase):
         self.capture.touch()
         result = self.run_workload("signal")
         self.assertEqual(result.returncode, 143, result.stderr)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(self.sampler.read_text()), 0)
+
+    def test_guest_reboot_restarts_and_reaps_the_sampler(self):
+        self.capture.touch()
+        result = self.run_workload("reboot")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Sampler disconnected with status 255", (self.out / "proc-meminfo.txt").read_text())
+        self.assertNotIn("sampler exited early", result.stderr)
         with self.assertRaises(ProcessLookupError):
             os.kill(int(self.sampler.read_text()), 0)
 

@@ -508,8 +508,7 @@ class Run:
             self.trace(op="power_state", state=name, cleared=detail)
 
     def power_faults(self):
-        # The emulator workflow enables deep idle before the first boot's tests. DeviceIdleController
-        # stores that override in memory, so the reboot returns it to the image's default.
+        # DeviceIdleController stores this override in memory. Apply it on the boot being tested.
         deep_enabled = "cmd deviceidle enabled deep"
         initial = device.field(deep_enabled, r"^([01])$")
         self.device_command("cmd deviceidle enable deep")
