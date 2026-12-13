@@ -102,7 +102,9 @@ def command(method, **extras):
     call failed."""
     args = ["content", "call", "--uri", COMMANDS, "--method", method]
     for key, value in extras.items():
-        args += ["--extra", f"{key}:s:{value}"]
+        # Android's content command parses colons and backslashes after shlex quoting.
+        escaped = str(value).replace("\\", "\\\\").replace(":", "\\:")
+        args += ["--extra", f"{key}:s:{escaped}"]
     command = shlex.join(args)
     out = shell(command)
     if out is None:

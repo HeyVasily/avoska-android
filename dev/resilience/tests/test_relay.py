@@ -1,6 +1,7 @@
 """Oracles for the private relay and discovery fixture."""
 
 from pathlib import Path
+import shlex
 import sys
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import device
 import relay
 
 
@@ -35,3 +37,9 @@ class RelayTest(unittest.TestCase):
                 request.assert_called_once_with("POST", "/", {"addresses": [address]}, peer_home=peer.home)
             with patch.object(fixture, "discover", return_value=(200, {"addresses": [address]})):
                 self.assertEqual(fixture.addresses("computer"), [address])
+
+    def test_android_content_extras_preserve_the_private_service_urls(self):
+        with patch.object(device, "shell", return_value="Result: Bundle[{ok=true}]") as shell:
+            success, _ = device.command("privateNetworkServers", discovery="https://10.0.2.2:8043/?noannounce")
+        self.assertTrue(success)
+        self.assertIn(r"discovery:s:https\://10.0.2.2\:8043/?noannounce", shlex.split(shell.call_args.args[0]))
