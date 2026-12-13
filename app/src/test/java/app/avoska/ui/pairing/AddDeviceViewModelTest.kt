@@ -145,16 +145,23 @@ class AddDeviceViewModelTest {
     fun pastingThisPhoneAndOneComputerWaitsForThePhoneId() = checkPaste(
         "Phone: ${DemoData.THIS_DEVICE_ID}\nComputer: ${DemoData.SCANNED_DEVICE_ID}",
         expectedId = DemoData.SCANNED_DEVICE_ID,
-        phoneIdArrivesLate = true,
+        startsWithoutPhoneId = true,
     )
 
-    private fun checkPaste(input: String, expectedId: String?, phoneIdArrivesLate: Boolean = false) = runTest {
+    @Test
+    fun threeIdsAreAmbiguousEvenBeforeThePhoneIdArrives() = checkPaste(
+        "Phone: ${DemoData.THIS_DEVICE_ID}\nHome PC: ${DemoData.HOME_PC_ID}\nComputer: ${DemoData.SCANNED_DEVICE_ID}",
+        expectedId = null,
+        startsWithoutPhoneId = true,
+    )
+
+    private fun checkPaste(input: String, expectedId: String?, startsWithoutPhoneId: Boolean = false) = runTest {
         val demo = DemoSyncEngine(backgroundScope, autoAdvance = false)
         val running = demo.status.value
         val submitted = mutableListOf<String>()
         val engine = object : SyncEngine by demo {
             override val status = MutableStateFlow(
-                if (phoneIdArrivesLate) running.copy(thisDeviceId = "", connection = Connection.Connecting) else running,
+                if (startsWithoutPhoneId) running.copy(thisDeviceId = "", connection = Connection.Connecting) else running,
             )
             override suspend fun addDevice(deviceId: String, untrusted: Boolean): AddDeviceResult {
                 submitted += deviceId
@@ -167,7 +174,7 @@ class AddDeviceViewModelTest {
             model.onInput(input)
             model.add()
             runCurrent()
-            if (phoneIdArrivesLate) {
+            if (startsWithoutPhoneId && expectedId != null) {
                 assertTrue(model.uiState.value.adding)
                 assertNull(model.uiState.value.inputError)
                 assertTrue(submitted.isEmpty())

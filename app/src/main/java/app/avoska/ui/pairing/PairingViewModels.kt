@@ -71,10 +71,16 @@ class AddDeviceViewModel(private val engine: SyncEngine) : ViewModel() {
             state.update { it.copy(inputError = DeviceIdInputError.INVALID) }
             return
         }
+        val phoneId = engine.status.value.thisDeviceId
+        val waitsForPhoneId = phoneId.isEmpty() && ids.size == 2
+        if (!waitsForPhoneId && (ids - phoneId).size > 1) {
+            state.update { it.copy(inputError = DeviceIdInputError.MULTIPLE_IDS, refusal = null) }
+            return
+        }
         state.update { it.copy(adding = true, inputError = null, refusal = null) }
         viewModelScope.launch {
             if (submission.refusal == AddDeviceResult.EngineUnavailable) engine.retryEngineStart()
-            val status = if (ids.size > 1) {
+            val status = if (waitsForPhoneId) {
                 engine.status.first { it.thisDeviceId.isNotEmpty() || it.connection != Connection.Connecting }
             } else engine.status.value
             // A bare own ID still goes through the engine's existing refusal path.
