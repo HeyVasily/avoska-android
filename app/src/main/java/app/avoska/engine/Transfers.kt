@@ -396,14 +396,15 @@ internal class Transfers(
         host.cancelScheduledSync()
         val current = mutable.value
         val status = pausedStatus(SYNC, NETWORK_PAUSE, waiting ?: current.status?.takeIf { current.request == SYNC })
-        if (pending) {
-            scheduled = null
-            cancelledStart = SYNC to NETWORK_PAUSE
-        }
+        if (pending) scheduled = null
+        // A start Android already dispatched, for the scheduled job or a parked retry, ends
+        // without a transfer.
+        cancelledStart = SYNC to NETWORK_PAUSE
         waitingSync.value = null
+        // Kept until resumed or stopped: a transfer shown now or later shows the Sync again when it ends.
+        pausedSync = status
         if (current.request != null && current.request != SYNC && current.phase != TransferPhase.IDLE) {
             // Another transfer is shown: it keeps the screen, and the Sync shows once it ends.
-            pausedSync = status
             mutable.value = current.copy(next = if (pending) null else current.next)
         } else {
             mutable.value = TransferState(TransferPhase.PAUSED, SYNC, status, current.failure)

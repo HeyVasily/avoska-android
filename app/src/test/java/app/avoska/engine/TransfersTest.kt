@@ -264,6 +264,28 @@ class TransfersTest {
     }
 
     @Test
+    fun aRetryDispatchedBeforeTheRefusalOfAParkedSyncEndsWithoutATransfer() = runTest {
+        val f = fixture(ONE)
+        val id = f.transfers.submit(SYNC)
+        f.backend.networkAllowed = false
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), f.transfers.run(SYNC))
+        f.backend.acquired.clear()
+
+        // Android started the parked Sync's retry; the refusal lands before its start runs.
+        f.transfers.syncNotRescheduled()
+        f.backend.networkAllowed = true
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), f.transfers.run(SYNC))
+        assertTrue(f.backend.acquired.isEmpty())
+        assertEquals(null, f.transfers.syncWaitingForNetwork.value)
+        assertFalse(f.transfers.syncWaiting())
+        assertEquals(TransferPhase.PAUSED, f.transfers.state.value.phase)
+        assertEquals(id, f.transfers.state.value.status?.id)
+
+        assertTrue(f.transfers.resume())
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+    }
+
+    @Test
     fun refusedJobForAScheduledSyncCancelsItBeforeItStarts() = runTest {
         val f = fixture(ONE)
         f.transfers.submit(SYNC)
@@ -332,6 +354,31 @@ class TransfersTest {
         assertTrue(f.host.hasScheduledSync())
         // ONE came with the Download now runs: the resumed Sync has nothing left to fetch.
         assertEquals(TransferResult.Finished(0), f.transfers.run(SYNC))
+        assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
+    }
+
+    @Test
+    fun refusalBeforeDownloadNowKeepsTheSyncPausedForAfterIt() = runTest {
+        val f = fixture(ONE, TWO)
+        val id = f.transfers.submit(SYNC)
+        f.backend.networkAllowed = false
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), f.transfers.run(SYNC))
+        f.transfers.syncNotRescheduled()
+        assertEquals(TransferPhase.PAUSED, f.transfers.state.value.phase)
+        assertEquals(id, f.transfers.state.value.status?.id)
+
+        // Download now takes the screen from the paused Sync and gives it back when it ends.
+        f.backend.networkAllowed = true
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO))
+        assertTrue(f.transfers.request(download))
+        assertEquals(download, f.transfers.state.value.request)
+        assertEquals(TransferResult.Finished(1), f.transfers.run(download))
+        assertEquals(TransferPhase.PAUSED, f.transfers.state.value.phase)
+        assertEquals(SYNC, f.transfers.state.value.request)
+        assertEquals(id, f.transfers.state.value.status?.id)
+
+        assertTrue(f.transfers.resume())
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
         assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
     }
 
