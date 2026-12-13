@@ -57,17 +57,29 @@ import app.avoska.engine.PublicServers
 import app.avoska.engine.ServerList
 import app.avoska.engine.ServerProblem
 import app.avoska.ui.common.AppTopBar
+import app.avoska.ui.common.SettingsAction
 import kotlinx.coroutines.launch
 
 /** Flow 9, Discovery and relays: public, no or the user's own internet servers. */
 @Composable
-fun NetworkServersScreen(viewModel: NetworkServersViewModel, onBack: () -> Unit) {
+fun NetworkServersScreen(
+    viewModel: NetworkServersViewModel,
+    onBack: () -> Unit,
+    /** First run: Settings opens from this editor too. */
+    onOpenSettings: (() -> Unit)? = null,
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val unsaved by viewModel.unsaved.collectAsStateWithLifecycle()
     val back = { if (viewModel.requestBack()) onBack() }
     BackHandler(enabled = unsaved, onBack = back)
     Scaffold(
-        topBar = { AppTopBar(stringResource(R.string.network_servers), onBack = back) },
+        topBar = {
+            AppTopBar(
+                stringResource(R.string.network_servers),
+                onBack = back,
+                actions = { onOpenSettings?.let { SettingsAction(it) } },
+            )
+        },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         Column(

@@ -15,7 +15,9 @@ class StartStackTest {
     private val one = SharedFolder("one", "One", 0)
     private val two = SharedFolder("two", "Two", 0)
     private val files = Screen.Files(one.id)
-    private val firstRun = Screen.AddDevice
+    private val firstRun = Screen.AddDevice(firstRun = true)
+    private val myId = Screen.DeviceId(firstRun = true)
+    private val discovery = Screen.NetworkServers(firstRun = true)
     private val waiting = Screen.ConnectFolder("peer")
     private val noFolders = DemoSyncEngine(CoroutineScope(EmptyCoroutineContext), autoAdvance = false)
         .status.value.copy(folders = emptyList(), devices = emptyList())
@@ -64,40 +66,46 @@ class StartStackTest {
         val password = Screen.fromRoute(Screen.FolderPassword(movies.folderId, "peer", forOffer = false).route)
         val books = SharedFolder("books", "Books", 1, listOf("peer"))
         val onlyBooks = single.copy(folders = listOf(books))
-        val restored = reconcileStack(listOf(movies, password), onlyBooks) { screen ->
-            "books".takeIf { screen.route == password.route }
-        }
+        val restored = reconcileStack(listOf(movies, password), onlyBooks, PasswordSelection(password as Screen.FolderPassword, "books"))
         assertEquals(listOf(Screen.Files("books"), password), restored)
+        assertEquals(listOf(Screen.Files("books")), reconcileStack(listOf(movies, password), onlyBooks))
     }
 
     @Test
-    fun restoredPasswordOfferOutsidePairingKeepsItsOriginUntilItCanReadConfig() {
+    fun restoredPasswordOfferFromSettingsStaysUntilTheConfigIsRead() {
         val password = Screen.FolderPassword(two.id, "peer", forOffer = true)
         val fromSettings = listOf(files, Screen.Settings, waiting, password)
-        assertEquals(fromSettings, reconcileStack(fromSettings, noFolders.copy(listSource = ListSource.STARTING)))
+        val starting = noFolders.copy(listSource = ListSource.STARTING)
+        assertEquals(listOf(firstRun, Screen.Settings, waiting, password), reconcileStack(fromSettings, starting))
+        // The live configuration brings the folder back under Settings.
+        assertEquals(fromSettings, reconcileStack(reconcileStack(fromSettings, starting), single))
     }
 
     @Test
     fun settingsPairingStaysOpenAndItsKeysRoundTrip() {
-        val stack = listOf(files, Screen.Settings, firstRun, waiting)
+        val stack = listOf(files, Screen.Settings, Screen.AddDevice(), waiting)
         assertEquals(stack, reconcileStack(stack, single))
-        assertEquals("add-device", firstRun.route)
+        assertEquals("add-device", Screen.AddDevice().route)
         assertEquals("connect-folder\npeer", waiting.route)
         for (screen in stack + Screen.Folders + files.copy(dir = "a\nb")) {
             assertEquals(screen, Screen.fromRoute(screen.route))
         }
-        assertEquals(firstRun, Screen.fromRoute("add-device\ntrue"))
-        assertEquals(waiting, Screen.fromRoute("connect-folder\npeer\nfalse"))
+        assertEquals("first-run\nadd-device", firstRun.route)
+        val pairing = listOf(firstRun, myId, discovery, Screen.Computers, waiting.copy(firstRun = true),
+            Screen.FolderPassword("a\nb", "peer", forOffer = true, firstRun = true))
+        for (screen in pairing) assertEquals(screen, Screen.fromRoute(screen.route))
     }
 
     private val pc = Device("PCPCPCP-AAAAAAA", "PC", connected = false)
     private val laptop = Device("LAPTOPX-BBBBBBB", "Laptop", connected = false)
-    private val pcWait = Screen.ConnectFolder(pc.id)
-    private val laptopWait = Screen.ConnectFolder(laptop.id)
+    private val pcWait = Screen.ConnectFolder(pc.id, firstRun = true)
+    private val laptopWait = Screen.ConnectFolder(laptop.id, firstRun = true)
     private val media = FolderOffer("media", "Media", pc.id)
     private val notes = FolderOffer("notes", "Notes", laptop.id)
     private val secret = FolderOffer("secret", "Secret", pc.id, remoteEncrypted = true)
-    private val secretPassword = Screen.FolderPassword(secret.folderId, pc.id, forOffer = true)
+    private val secretPassword = Screen.FolderPassword(secret.folderId, pc.id, forOffer = true, firstRun = true)
+    private val notesSecret = FolderOffer("diary", "Diary", laptop.id, remoteEncrypted = true)
+    private val notesSecretPassword = Screen.FolderPassword(notesSecret.folderId, laptop.id, forOffer = true, firstRun = true)
     private val nothing = NavState(devices = emptyList(), offers = emptyList(), folders = emptyList())
     private val onePc = nothing.copy(devices = listOf(pc))
     private val twoPcs = nothing.copy(devices = listOf(laptop, pc))
@@ -110,14 +118,14 @@ class StartStackTest {
         val pcOnline = pc.copy(connected = true)
         val rows = listOf(
             Row("nothing configured", emptyList(), nothing, listOf(firstRun)),
-            Row("nothing configured, My device ID open", listOf(firstRun, Screen.DeviceId), nothing, listOf(firstRun, Screen.DeviceId)),
+            Row("nothing configured, My device ID open", listOf(firstRun, myId), nothing, listOf(firstRun, myId)),
             Row("nothing configured, Settings open", listOf(firstRun, Screen.Settings), nothing, listOf(firstRun, Screen.Settings)),
             Row("computer configured", emptyList(), onePc, listOf(Screen.Computers)),
-            Row("computer configured, cold start before Syncthing runs", emptyList(), onePc.copy(offersKnown = false), listOf(Screen.Computers)),
+            Row("computer configured, cold start before Syncthing runs", emptyList(), onePc.copy(offersRead = false), listOf(Screen.Computers)),
             Row("computer added on the form", listOf(firstRun, pcWait), onePc, listOf(Screen.Computers)),
             Row("restored on the form of an older version", listOf(firstRun), twoPcs, listOf(Screen.Computers)),
-            Row("restored on My device ID above the form", listOf(firstRun, Screen.DeviceId), onePc, listOf(Screen.Computers)),
-            Row("Add another computer open", listOf(Screen.Computers, firstRun, Screen.DeviceId), onePc, listOf(Screen.Computers, firstRun, Screen.DeviceId)),
+            Row("restored on My device ID above the form", listOf(firstRun, myId), onePc, listOf(Screen.Computers, myId)),
+            Row("Add another computer open", listOf(Screen.Computers, firstRun, myId), onePc, listOf(Screen.Computers, firstRun, myId)),
             Row("Add another computer open, an offer arrives", listOf(Screen.Computers, firstRun), onePc.copy(offers = listOf(media)), listOf(pcWait)),
             Row("left the wait screen, then an offer arrives", listOf(firstRun), onePc.copy(devices = listOf(pcOnline), offers = listOf(media)), listOf(pcWait)),
             Row("offer arrives while Settings is open", listOf(Screen.Computers, Screen.Settings), onePc.copy(offers = listOf(media)), listOf(pcWait, Screen.Settings)),
@@ -135,15 +143,71 @@ class StartStackTest {
             Row("removed computer, another one stays", listOf(pcWait), nothing.copy(devices = listOf(laptop)), listOf(Screen.Computers)),
             Row("removed computer with its offer password open", listOf(pcWait, secretPassword), nothing, listOf(firstRun)),
             Row("offer needing a password", listOf(pcWait, secretPassword), onePc.copy(offers = listOf(secret)), listOf(pcWait, secretPassword)),
-            Row("offer needing a password, Syncthing restarting", listOf(pcWait, secretPassword), onePc.copy(offersKnown = false), listOf(pcWait, secretPassword)),
+            Row("offer needing a password, Syncthing restarting", listOf(pcWait, secretPassword), onePc.copy(offersRead = false), listOf(pcWait, secretPassword)),
             Row("offer needing a password, offer gone", listOf(pcWait, secretPassword), onePc, listOf(Screen.Computers)),
             Row("offer needing a password, folder configured", listOf(pcWait, secretPassword), onePc.copy(folders = listOf(one)), listOf(files)),
             Row("folder shared by the computer directly", listOf(Screen.Computers), onePc.copy(folders = listOf(one)), listOf(files)),
             Row("folder shared directly while waiting on an offer", listOf(pcWait), onePc.copy(folders = listOf(one), offers = listOf(media)), listOf(files)),
             Row("folders shared directly", listOf(Screen.Computers), onePc.copy(folders = listOf(one, two)), listOf(Screen.Folders)),
             Row("folder shared directly while Settings is open", listOf(Screen.Computers, Screen.Settings), onePc.copy(folders = listOf(one)), listOf(files, Screen.Settings)),
-            Row("folder shared directly while My device ID is open", listOf(firstRun, Screen.DeviceId), nothing.copy(folders = listOf(one)), listOf(files)),
-            Row("discovery repair stays open", listOf(Screen.Computers, Screen.NetworkServers), onePc, listOf(Screen.Computers, Screen.NetworkServers)),
+            Row("folder shared directly while My device ID is open", listOf(firstRun, myId), nothing.copy(folders = listOf(one)), listOf(files)),
+            Row("discovery repair stays open", listOf(Screen.Computers, discovery), onePc, listOf(Screen.Computers, discovery)),
+            // Review round 1.
+            Row("open password form, the offer turns to encrypted storage", listOf(pcWait, secretPassword),
+                onePc.copy(offers = listOf(secret.copy(receiveEncrypted = true))), listOf(pcWait)),
+            Row("open password form, the offer no longer needs a password", listOf(pcWait, secretPassword),
+                onePc.copy(offers = listOf(secret.copy(remoteEncrypted = false))), listOf(pcWait)),
+            Row("open password form, the computer is untrusted", listOf(pcWait, secretPassword),
+                onePc.copy(devices = listOf(pc.copy(untrusted = true)), offers = listOf(secret.copy(remoteEncrypted = false))),
+                listOf(pcWait, secretPassword)),
+            Row("second computer's password offer opened while the first one's is shown", listOf(laptopWait, secretPassword),
+                twoPcs.copy(offers = listOf(notesSecret, secret)), listOf(laptopWait, secretPassword)),
+            Row("first computer's offer gone under the second one's password form", listOf(laptopWait, secretPassword),
+                twoPcs.copy(offers = listOf(secret)), listOf(pcWait, secretPassword)),
+            Row("first computer's password form, its offer gone, the second one offers", listOf(laptopWait, notesSecretPassword),
+                twoPcs.copy(offers = listOf(secret)), listOf(pcWait)),
+            Row("cold start, offers read while every computer is connecting", emptyList(),
+                twoPcs.copy(offers = listOf(media)), listOf(pcWait)),
+            Row("restored password form, cache lacks the computer, config loading", listOf(pcWait, secretPassword),
+                nothing.copy(live = false, offersRead = false), listOf(pcWait, secretPassword)),
+            Row("restored password form, config read with the computer and its offer", listOf(pcWait, secretPassword),
+                onePc.copy(offers = listOf(secret)), listOf(pcWait, secretPassword)),
+            Row("restored password form, config read without the computer", listOf(pcWait, secretPassword),
+                nothing, listOf(firstRun)),
+            Row("Add device from Settings above the first-run form", listOf(firstRun, Screen.Settings, Screen.AddDevice()),
+                nothing, listOf(firstRun, Screen.Settings, Screen.AddDevice())),
+            Row("computer added from Settings above the computers", listOf(Screen.Computers, Screen.Settings, Screen.AddDevice(), Screen.ConnectFolder(pc.id)),
+                onePc, listOf(Screen.Computers, Screen.Settings, Screen.AddDevice(), Screen.ConnectFolder(pc.id))),
+            Row("computer added from Settings offers a folder", listOf(Screen.Computers, Screen.Settings, Screen.AddDevice(), Screen.ConnectFolder(pc.id)),
+                onePc.copy(offers = listOf(media)), listOf(pcWait, Screen.Settings, Screen.AddDevice(), Screen.ConnectFolder(pc.id))),
+            Row("Settings open above a first-run password form", listOf(pcWait, secretPassword, Screen.Settings),
+                onePc.copy(offers = listOf(secret)), listOf(pcWait, secretPassword, Screen.Settings)),
+            Row("discovery repair stays open when an offer arrives", listOf(Screen.Computers, discovery),
+                onePc.copy(offers = listOf(media)), listOf(pcWait, discovery)),
+            Row("discovery repair stays open when the last computer is removed", listOf(pcWait, discovery),
+                nothing, listOf(firstRun, discovery)),
+            Row("discovery repair stays open when a folder is shared", listOf(Screen.Computers, discovery),
+                onePc.copy(folders = listOf(one)), listOf(files, discovery)),
+            Row("last folder removed with its storage open from Settings", listOf(files, Screen.Settings, files.copy(fromStorage = true)),
+                onePc, listOf(Screen.Computers, Screen.Settings)),
+            Row("last folder removed with the storage list open from Settings",
+                listOf(Screen.Folders, Screen.Settings, Screen.StorageFolders, files.copy(fromStorage = true)),
+                onePc, listOf(Screen.Computers, Screen.Settings)),
+            Row("last folder removed under an offer password from Files, offer gone",
+                listOf(files, Screen.FolderPassword(secret.folderId, pc.id, forOffer = true)), onePc, listOf(Screen.Computers)),
+            Row("last folder removed under an offer password from Files, offer pending",
+                listOf(files, Screen.FolderPassword(secret.folderId, pc.id, forOffer = true)), onePc.copy(offers = listOf(secret)),
+                listOf(pcWait, Screen.FolderPassword(secret.folderId, pc.id, forOffer = true))),
+            Row("Settings password form of a computer that shares no folder any more",
+                listOf(files, Screen.Settings, Screen.FolderPassword("", pc.id, forOffer = false)),
+                onePc.copy(folders = listOf(one.copy(deviceIds = listOf(laptop.id)))), listOf(files, Screen.Settings)),
+            Row("Settings password form of a removed computer",
+                listOf(files, Screen.Settings, Screen.FolderPassword("", pc.id, forOffer = false)),
+                nothing.copy(devices = listOf(laptop), folders = listOf(one.copy(deviceIds = listOf(laptop.id)))), listOf(files, Screen.Settings)),
+            Row("Settings password form of a computer sharing a folder",
+                listOf(files, Screen.Settings, Screen.FolderPassword("", pc.id, forOffer = false)),
+                onePc.copy(folders = listOf(one.copy(deviceIds = listOf(pc.id)))),
+                listOf(files, Screen.Settings, Screen.FolderPassword("", pc.id, forOffer = false))),
         )
         for (row in rows) {
             assertEquals(row.name, row.expected, reduceStack(row.stack, row.state))
@@ -152,11 +216,24 @@ class StartStackTest {
     }
 
     @Test
-    fun pairingScreensEndWhereSettingsOpens() {
-        assertEquals(listOf(pcWait, secretPassword), pairingScreens(listOf(pcWait, secretPassword, Screen.Settings, Screen.AddDevice)))
-        assertEquals(listOf(Screen.Computers, firstRun), pairingScreens(listOf(Screen.Computers, firstRun, Screen.Settings)))
-        assertEquals(listOf(firstRun, Screen.DeviceId), pairingScreens(listOf(firstRun, Screen.DeviceId)))
-        assertEquals(emptyList<Screen>(), pairingScreens(listOf(files, Screen.Settings, firstRun, waiting)))
+    fun offerReadinessComesFromTheEngineNotTheConnection() {
+        val connecting = noFolders.copy(
+            devices = listOf(pc, laptop),
+            pendingOffers = listOf(media),
+            connection = app.avoska.engine.Connection.Connecting,
+            listSource = ListSource.STARTING,
+            offersRead = true,
+        )
+        assertEquals(listOf(pcWait), startStack(connecting))
+        // Connected, but the offers are not read yet: the restored form stays.
+        val unread = connecting.copy(
+            devices = listOf(pc.copy(connected = true)),
+            pendingOffers = emptyList(),
+            connection = app.avoska.engine.Connection.Online(1, 1),
+            offersRead = false,
+        )
+        assertEquals(listOf(pcWait, secretPassword), reconcileStack(listOf(pcWait, secretPassword), unread))
+        assertEquals(listOf(Screen.Computers), reconcileStack(listOf(pcWait, secretPassword), unread.copy(offersRead = true)))
     }
 
     @Test
@@ -167,6 +244,7 @@ class StartStackTest {
             pendingOffers = listOf(media),
             connection = app.avoska.engine.Connection.Online(1, 2),
             listSource = ListSource.LIVE,
+            offersRead = true,
         )
         assertEquals(
             "computers=2 [PCPCPCP connected, LAPTOPX offline last seen 2026-12-13T08:30:00Z], offers=1 [media from PCPCPCP], " +
@@ -187,6 +265,9 @@ class StartStackTest {
             listOf("computer PCPCPCP removed", "computer PCPCPCP disconnected", "offer of media from PCPCPCP disappeared"),
             peerChanges(after, before.copy(devices = emptyList())),
         )
-        assertEquals("connect-folder(PCPCPCP) > settings", UiLog.stack(listOf(pcWait, Screen.Settings)))
+        assertEquals(
+            "computers > first-run add-device > first-run connect-folder(PCPCPCP) > settings > connect-folder(PCPCPCP)",
+            UiLog.stack(listOf(Screen.Computers, firstRun, pcWait, Screen.Settings, Screen.ConnectFolder(pc.id))),
+        )
     }
 }

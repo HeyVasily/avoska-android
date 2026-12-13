@@ -17,13 +17,17 @@ internal object UiLog {
 
     /** [stack] without folder paths or full device IDs. */
     fun stack(stack: List<Screen>): String = stack.joinToString(" > ") { screen ->
-        when (screen) {
+        val name = when (screen) {
             is Screen.Files -> if (screen.fromStorage) "on-device" else "files"
             is Screen.ConnectFolder -> "connect-folder(${shortId(screen.deviceId)})"
             is Screen.FolderPassword -> "folder-password(${shortId(screen.deviceId)}${if (screen.forOffer) ", offer" else ""})"
             is Screen.LicenseDetail -> "license-detail"
+            is Screen.AddDevice -> "add-device"
+            is Screen.DeviceId -> "device-id"
+            is Screen.NetworkServers -> "network-servers"
             else -> screen.route
         }
+        if (screen.firstRun && screen != Screen.Computers) "first-run $name" else name
     }
 }
 
@@ -38,7 +42,7 @@ internal fun UiLog.state(status: EngineStatus): String {
     val nav = status.navState()
     return "computers=${status.devices.size} [$computers], offers=${status.pendingOffers.size} [$offers], " +
         "folders=${status.folders.size}, config=${if (nav.live) "live" else status.listSource.name.lowercase()}, " +
-        "offers ${if (nav.offersKnown) "read" else "not read"}, connection=${status.connection::class.simpleName?.lowercase()}"
+        "offers ${if (nav.offersRead) "read" else "not read"}, connection=${status.connection::class.simpleName?.lowercase()}"
 }
 
 /** What changed for configured computers and their folder offers between [before] and [after]. */

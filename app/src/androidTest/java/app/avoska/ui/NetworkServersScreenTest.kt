@@ -47,7 +47,7 @@ class NetworkServersScreenTest {
     fun openScreen() {
         container = AppContainer(compose.activity.applicationContext, demo = true)
         compose.setContent {
-            AvoskaTheme { AppNavigation(container, listOf(Screen.Settings, Screen.NetworkServers), onExit = {}) }
+            AvoskaTheme { AppNavigation(container, listOf(Screen.Settings, Screen.NetworkServers()), onExit = {}) }
         }
     }
 

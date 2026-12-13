@@ -30,8 +30,8 @@ The app follows the Syncthing model. It can be connected to any number of device
 
 ### 1. Pairing (first launch)
 
-1. To add a device, scan its QR code or enter its ID and tap Add. Paste fills the field in dashed form when the clipboard contains exactly one distinct valid ID after excluding the phone's own ID when known. The ID can be in a message. Otherwise, Paste keeps the field as it is and shows “Paste one device ID”. Add accepts the ID alone as 56 characters or as eight groups of seven joined by single dashes throughout or single spaces throughout. Syncthing on a computer shows its QR code under Actions > Show ID. Tapping Scan requests camera permission, and Paste remains available if permission is refused. A valid scan adds the device and opens the confirmation screen.
-2. After Syncthing saves the device, the app shows "Confirm on your computer". In Syncthing's New Device notice, find the phone's name, match the full device ID starting with its first seven characters, then click Add Device. Open Sharing, tick the folder and click Save. Keep the screen open while the devices connect. The app keeps the screen awake for up to 10 minutes while waiting. The phone's ID is also available as QR code and text under "Show my device ID".
+1. To add a device, scan its QR code or enter its ID and tap Add. Paste fills the field in dashed form when the clipboard contains exactly one distinct valid ID after excluding the phone's own ID when known. The ID can be in a message. Otherwise, Paste keeps the field as it is and shows “Paste one device ID”. Add accepts the ID alone as 56 characters or as eight groups of seven joined by single dashes throughout or single spaces throughout. Syncthing on a computer shows its QR code under Actions > Show ID. Tapping Scan requests camera permission, and Paste remains available if permission is refused. A valid scan adds the device.
+2. After Syncthing saves the device, the app shows Your computers until the computer offers a folder, then "Confirm on your computer" for it. In Syncthing's New Device notice, find the phone's name, match the full device ID starting with its first seven characters, then click Add Device. Open Sharing, tick the folder and click Save. Keep the screen open while the devices connect. The app keeps the screen awake for up to 10 minutes while waiting. The phone's ID is also available as QR code and text under "Show my device ID".
 3. When the awaited trusted computer connects and its only offer stays eligible for one second, Avoska accepts it automatically. The share must be password-free on both sides. The app adds it as receive-only with ignore `*` and an empty selection. Syncthing's Auto Accept flag stays off. Offers for previously removed folders and other offers that need a decision remain as cards with the folder name and offering device.
    - The device was added with the Untrusted device switch on, or it holds the folder encrypted: Accept opens Folder password first. The password is saved with the folder in one step.
    - The device would store the phone's copy encrypted, so it treats the phone as untrusted: the offer explains that the app cannot show such a folder and offers only Ignore.
@@ -55,8 +55,9 @@ folder offers and configured folders, one rule sets the screen:
 - No folder and a computer with a pending offer: Confirm on your computer for that computer,
   where its sole eligible offer is accepted automatically. The computer already shown keeps
   the screen while it offers; otherwise a connected one comes first. Syncthing keeps pending
-  offers across restarts, so a restart returns here once Syncthing runs. Above it, only the
-  Folder password screen of one of its offers can stay open.
+  offers across restarts, so a restart returns here once Syncthing runs and the app has read
+  them. Until then a restored wait screen stays. The Folder password screen of a pending offer
+  of any configured computer can stay open above it while the offer still takes a password.
 - No folder, computers configured, no offer: Your computers. It lists every configured
   computer as Connected, Connecting… while Syncthing starts, or Offline with when Syncthing
   last saw it, says what to do next, and shows the phone's name and ID with the pairing steps.
@@ -64,19 +65,23 @@ folder offers and configured folders, one rule sets the screen:
 - No folder and no computer: Add a device, with My device ID above it.
 
 The screen the rule sets is the home screen of pairing: it has no back arrow, and Back leaves
-the app. Screens opened above it stay only while the rule keeps that home screen; Discovery
-and relays stays above any of them. A computer added from the form or from a request shows up
-in the rule's next screen. Every pairing screen has a Settings action, so the configured
-devices can be seen and removed; Settings and what opens from it stay open above the home
-screen, and a removed computer takes its wait and offer password screens with it.
+the app. Every screen above it stays, in order, while the state still supports it: Add a
+device above Your computers, My device ID above Your computers or Add a device, a Folder
+password form while its offer is pending and takes a password, and Discovery and relays above
+any home screen. A computer added from a pairing screen or from its requests shows up in the
+rule's next screen. Every pairing screen, including Folder password and Discovery and relays
+opened from pairing, has a Settings action. Settings stays open above the home screen. What
+opens from it stays while its folder or computer is configured; a computer added there opens
+its wait screen above Settings, and Done returns to Settings.
 
 Add a device lists up to five nearby devices with their identicons. Tap an ID to fill the
 field, then tap Add device. The app holds a multicast lock for local discovery while this screen is open.
 
 Requests to connect appear in Add a device, My device ID and under Devices in Settings. Add
-opens Confirm on your computer. Ignore tells Syncthing to ignore future attempts from that
-computer. On first run, My device ID asks the user to add the phone in Syncthing and keep
-the screen open.
+on a pairing screen adds the computer to pairing, which shows Your computers until it offers a
+folder; Add in Settings opens Confirm on your computer above Settings. Ignore tells Syncthing
+to ignore future attempts from that computer. On first run, My device ID asks the user to add
+the phone in Syncthing and keep the screen open.
 
 When adding a computer from Settings, Confirm on your computer shows that computer's offers
 above Done. Accept or ignore each offer on that screen. Done becomes available when the device

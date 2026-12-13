@@ -36,6 +36,7 @@ import app.avoska.engine.Connection
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.PasswordCheck
 import app.avoska.ui.common.AppTopBar
+import app.avoska.ui.common.SettingsAction
 import app.avoska.ui.files.OfflineBanner
 import app.avoska.ui.pairing.PairingStartupFailure
 import app.avoska.ui.theme.LocalStatusColors
@@ -51,6 +52,8 @@ fun FolderPasswordScreen(
     onRetryStart: () -> Unit = {},
     onOpenDiscovery: (() -> Unit)? = null,
     onFolderSelected: (String) -> Unit = {},
+    /** First run: Settings opens from this form too. */
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(state.accepted, active) {
@@ -63,7 +66,13 @@ fun FolderPasswordScreen(
         }
     }
     Scaffold(
-        topBar = { AppTopBar(stringResource(R.string.folder_password), onBack = onBack) },
+        topBar = {
+            AppTopBar(
+                stringResource(R.string.folder_password),
+                onBack = onBack,
+                actions = { onOpenSettings?.let { SettingsAction(it) } },
+            )
+        },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         Column(

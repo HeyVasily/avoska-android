@@ -10,7 +10,6 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
-import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -32,6 +31,7 @@ import app.avoska.ui.theme.AvoskaTheme
 import app.avoska.ui.common.formatSize
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.files.FilesList
+import app.avoska.ui.reconcileStack
 import app.avoska.ui.startStack
 import app.avoska.ui.settings.FolderPasswordViewModel
 import app.avoska.ui.settings.PasswordFormOperation
@@ -117,6 +117,7 @@ class PairingRecoveryTest {
         }
     }
 
+    /** A wait screen restored before Syncthing's offers are read stays until they are. */
     @Test
     fun restoredWaitOpensFilesWhenTheFirstAcceptedFolderWasMissingFromCache() =
         checkRestoredWait(offline = false)
@@ -131,8 +132,9 @@ class PairingRecoveryTest {
         val allowStart = CountDownLatch(1)
         withEngine(process = delayStartUntil(allowStart)) { engine ->
             try {
-                val initial = startStack(engine.status.value)
-                assertEquals(Screen.ConnectFolder(peer), initial.last())
+                val wait = listOf(Screen.ConnectFolder(peer, firstRun = true))
+                val initial = reconcileStack(wait, engine.status.value)
+                assertEquals(wait, initial)
                 val settings = AppSettings()
                 settings.setOfflineMode(offline)
                 engine.setOffline(offline)
@@ -165,13 +167,13 @@ class PairingRecoveryTest {
     }
 
     @Test
-    fun coldRecoveryKeepsTheEmptyDeviceIdFieldFocusedAndAddsABackArrow() {
+    fun coldRecoveryKeepsTheDeviceIdFieldFocusedUntilTheLoadedFolderOpensFiles() {
         seedFolderMissingFromCache(cachedPeer = false)
         val allowStart = CountDownLatch(1)
         withEngine(process = delayStartUntil(allowStart)) { engine ->
             try {
                 val initial = startStack(engine.status.value)
-                assertEquals(listOf(Screen.AddDevice), initial)
+                assertEquals(listOf(Screen.AddDevice(firstRun = true)), initial)
                 val settings = AppSettings()
                 engine.setAppVisible(true)
                 runAndroidComposeUiTest<ComponentActivity> {
@@ -180,13 +182,14 @@ class PairingRecoveryTest {
                     val input = onNode(hasSetTextAction())
                     input.performClick().assertIsFocused()
                     assertFalse(Bridge.running())
-                    allowStart.countDown()
-                    val back = onNodeWithContentDescription(resources.getString(R.string.back))
-                    waitUntil(timeoutMillis = 60_000) { back.isDisplayed() }
-                    input.assertIsFocused().performTextInput(DemoData.HOME_PC_ID)
+                    input.performTextInput(DemoData.HOME_PC_ID)
                     onNodeWithText(DemoData.HOME_PC_ID).assertIsDisplayed()
-                    back.performClick()
-                    onNodeWithText(resources.getString(R.string.tab_all_files)).assertIsDisplayed()
+                    input.assertIsFocused()
+                    allowStart.countDown()
+                    // The folder Syncthing loads is configured, so Files replaces the form.
+                    val files = onNodeWithText(resources.getString(R.string.tab_all_files))
+                    waitUntil(timeoutMillis = 60_000) { files.isDisplayed() }
+                    onNodeWithContentDescription(resources.getString(R.string.back)).assertDoesNotExist()
                 }
             } finally {
                 allowStart.countDown()
@@ -195,7 +198,7 @@ class PairingRecoveryTest {
     }
 
     @Test
-    fun useAnotherIdIsDisabledDuringStartupThenRemovesTheDevice() {
+    fun restoredWaitGivesWayToTheComputersThenToTheFormWhenTheComputerIsRemoved() {
         val peer = DemoData.SCANNED_DEVICE_ID
         val phone = prepareSyncthing { configurePeer(it, peer) }
         cache.save(CachedStatus(phone, listOf(Device(peer, "Computer", connected = false)), emptyList()))
@@ -203,18 +206,20 @@ class PairingRecoveryTest {
         withEngine(process = delayStartUntil(allowStart)) { engine ->
             try {
                 val settings = AppSettings()
-                val initial = startStack(engine.status.value)
-                assertEquals(Screen.ConnectFolder(peer), initial.last())
+                assertEquals(listOf(Screen.Computers), startStack(engine.status.value))
+                val wait = listOf(Screen.ConnectFolder(peer, firstRun = true))
+                val initial = reconcileStack(wait, engine.status.value)
+                assertEquals(wait, initial)
                 engine.setAppVisible(true)
                 runAndroidComposeUiTest<ComponentActivity> {
                     setContent { AvoskaTheme { AppNavigation(engine, settings, initial, onExit = {}) } }
                     val resources = checkNotNull(activity).resources
-                    val remove = hasText(resources.getString(R.string.use_another_id))
-                    onNode(remove).assertIsNotEnabled()
+                    onNodeWithText(resources.getString(R.string.use_another_id)).assertIsNotEnabled()
                     allowStart.countDown()
-                    val enabled = remove and isEnabled()
-                    waitUntil(timeoutMillis = 60_000) { onAllNodes(enabled).fetchSemanticsNodes().size == 1 }
-                    onNode(enabled).performClick()
+                    // Syncthing runs and offers nothing, so the computers list replaces the wait screen.
+                    val computers = hasText(resources.getString(R.string.computers_title))
+                    waitUntil(timeoutMillis = 60_000) { onAllNodes(computers).fetchSemanticsNodes().isNotEmpty() }
+                    assertTrue(runBlocking { engine.removeDevice(peer) })
                     val form = hasText(resources.getString(R.string.add_a_device))
                     waitUntil(timeoutMillis = 60_000) { onAllNodes(form).fetchSemanticsNodes().isNotEmpty() }
                     onNode(form).assertIsDisplayed()
