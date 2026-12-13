@@ -86,7 +86,7 @@ class Servers:
             if not match:
                 return None, "discovery certificate ID is not available"
             self.discovery_id = match[1]
-            return self.discover("GET", "/ping")[0] == 200
+            return self.discover("GET", "/ping")[0] == 204
 
         self.wait(60, "the private discovery server identifies itself and answers HTTPS", ready, "HARNESS")
 
