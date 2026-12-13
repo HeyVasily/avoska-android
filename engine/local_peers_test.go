@@ -4,12 +4,16 @@ package engine
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -26,8 +30,34 @@ import (
 // from the pinned module (cmd/strelaysrv).
 const relayBinEnv = "ENGINE_RELAY_BIN"
 
-// startRelay runs a private relay on loopback and returns its relay:// URL.
-func startRelay(t *testing.T) string {
+type testRelay struct {
+	uri    string
+	status string
+}
+
+// relayCounters are the relay's own counters (cmd/strelaysrv status.go).
+type relayCounters struct {
+	NumConnections int64 `json:"numConnections"`
+	NumProxies     int64 `json:"numProxies"`
+	BytesProxied   int64 `json:"bytesProxied"`
+}
+
+func (r *testRelay) counters(t *testing.T) relayCounters {
+	t.Helper()
+	resp, err := httpClient.Get("http://" + r.status + "/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var c relayCounters
+	if err := json.NewDecoder(resp.Body).Decode(&c); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// startRelay runs a private relay on loopback, with its status server.
+func startRelay(t *testing.T) *testRelay {
 	t.Helper()
 	bin := os.Getenv(relayBinEnv)
 	if bin == "" {
@@ -43,7 +73,8 @@ func startRelay(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(bin, "-listen", addr, "-keys", dir, "-pools=", "-status-srv=", "-protocol", "tcp4")
+	status := freeAddr(t)
+	cmd := exec.Command(bin, "-listen", addr, "-keys", dir, "-pools=", "-status-srv="+status, "-protocol", "tcp4")
 	cmd.Stdout = logf
 	cmd.Stderr = logf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
@@ -69,7 +100,14 @@ func startRelay(t *testing.T) string {
 		}
 		return err == nil
 	})
-	return "relay://" + addr + "/?id=" + protocol.NewDeviceID(cert.Certificate[0]).String()
+	waitFor(t, waitTimeout, "relay status", func() bool {
+		resp, err := httpClient.Get("http://" + status + "/status")
+		if err == nil {
+			resp.Body.Close()
+		}
+		return err == nil
+	})
+	return &testRelay{uri: "relay://" + addr + "/?id=" + protocol.NewDeviceID(cert.Certificate[0]).String(), status: status}
 }
 
 type connectionInfo struct {
@@ -188,7 +226,7 @@ func relayPairWithFiles(t *testing.T, relay string, files map[string][]byte, pho
 // that connection as local. The relay is not used, also after a redial
 // interval.
 func TestLocalAddressPreferredOverRelay(t *testing.T) {
-	relay := startRelay(t)
+	relay := startRelay(t).uri
 	p := relayPair(t, relay, func(cfg *config.Configuration, c *node) {
 		cfg.Options.ReconnectIntervalS = 5
 		setAddresses(cfg, c, []string{relay, "tcp://" + c.bepAddr})
@@ -213,7 +251,7 @@ func TestLocalAddressPreferredOverRelay(t *testing.T) {
 // the relay link closes. The relay link itself is reported as not local.
 // Syncthing's default redial timing applies.
 func TestRelayConnectionUpgradesToLocalAddress(t *testing.T) {
-	relay := startRelay(t)
+	relay := startRelay(t).uri
 	port := freeUDPPort(t)
 	p := relayPair(t, relay, func(cfg *config.Configuration, c *node) {
 		cfg.Options.LocalAnnEnabled = true
@@ -249,72 +287,288 @@ func TestRelayConnectionUpgradesToLocalAddress(t *testing.T) {
 	waitFor(t, waitTimeout, "computer sees only the local link", func() bool { return p.peer.connectionsTo(p.phone).onlyDirectLocal() })
 }
 
-// TestLocalOnlyDownloadUsesOnlyLocalLinks: with SetLocalOnly the bridge
-// sends no block request for a sync job to a computer that Syncthing
-// reaches through a relay, and downloads from it once it is reached
-// locally. Other jobs use the relay.
-func TestLocalOnlyDownloadUsesOnlyLocalLinks(t *testing.T) {
-	relay := startRelay(t)
-	first, second, single := randomData(41, 3<<20), randomData(42, 3<<20), randomData(43, 1<<20)
-	p := relayPairWithFiles(t, relay, map[string][]byte{"first.bin": first, "second.bin": second, "single.bin": single},
+// startBridgePhone starts the phone as the app does, through the bridge,
+// and returns how long Start took.
+func startBridgePhone(t *testing.T, p *pair, relay string, localOnly bool) time.Duration {
+	t.Helper()
+	network := fmt.Sprintf(`{"listenAddresses":["tcp://%s"],"discoveryServers":[],"relayServers":[%q],"localOnly":%v}`,
+		p.phone.bepAddr, relay, localOnly)
+	t0 := time.Now()
+	if err := bridge.Start(p.phone.home, network, ""); err != nil {
+		t.Fatal(err)
+	}
+	took := time.Since(t0)
+	p.phone.usingBridge = true
+	p.phone.apiAddr, p.phone.apiKey = bridge.APIAddress(), bridge.APIKey()
+	p.phone.waitAPI()
+	return took
+}
+
+// localOnlyPair: a computer that listens directly and on the relay, and a
+// phone in the bridge that knows it by the addresses and redials every 5
+// seconds. The phone's folder ignores everything; downloads go through the
+// bridge.
+func localOnlyPair(t *testing.T, relay string, files map[string][]byte, addresses func(computer *node) []string, localOnly bool) *pair {
+	t.Helper()
+	return relayPairWithFiles(t, relay, files,
 		func(cfg *config.Configuration, c *node) {
-			setAddresses(cfg, c, []string{relay})
+			cfg.Options.ReconnectIntervalS = 5
+			setAddresses(cfg, c, addresses(c))
 			for i := range cfg.Folders {
 				cfg.Folders[i].Paused = true
 			}
 		},
 		func(p *pair) {
-			network := fmt.Sprintf(`{"listenAddresses":["tcp://%s"],"discoveryServers":[],"relayServers":[%q]}`, p.phone.bepAddr, relay)
-			if err := bridge.Start(p.phone.home, network, ""); err != nil {
-				t.Fatal(err)
-			}
-			p.phone.usingBridge = true
-			p.phone.apiAddr, p.phone.apiKey = bridge.APIAddress(), bridge.APIKey()
-			p.phone.waitAPI()
+			startBridgePhone(t, p, relay, localOnly)
 			p.phone.setIgnoreAll()
 			p.phone.patchFolder(map[string]any{"paused": false})
 		})
+}
+
+// redialHold is two of the phone's redial intervals.
+const redialHold = 12 * time.Second
+
+// holdDisconnected checks for redialHold that the phone stays disconnected,
+// the job (if any) does not move and the relay carries nothing.
+func holdDisconnected(t *testing.T, p *pair, id string, relay *testRelay, before relayCounters) {
+	t.Helper()
+	var done int64
+	if id != "" {
+		done = readProgress(t, id).BytesDone
+	}
+	for end := time.Now().Add(redialHold); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+		if c := p.phone.connectionsTo(p.peer); c.Connected {
+			t.Fatalf("local-only session connected through %+v", c.all())
+		}
+		if id == "" {
+			continue
+		}
+		if progress := readProgress(t, id); progress.State != "running" || progress.BytesDone != done {
+			t.Fatalf("job moved without a local link: %+v, was at %d bytes", progress, done)
+		}
+	}
+	if now := relay.counters(t); now.BytesProxied != before.BytesProxied || now.NumProxies != before.NumProxies {
+		t.Fatalf("relay counters moved: %+v, before %+v", now, before)
+	}
+}
+
+// TestLocalOnlySessionNeverUsesTheRelay: a computer reached only through a
+// relay serves a normal session there (the control), while a local-only
+// session never connects to it: the job stays at zero bytes and the relay
+// proxies nothing, over two redial intervals.
+func TestLocalOnlySessionNeverUsesTheRelay(t *testing.T) {
+	relay := startRelay(t)
+	first, second := randomData(41, 2<<20), randomData(42, 2<<20)
+	p := localOnlyPair(t, relay.uri, map[string][]byte{"first.bin": first, "second.bin": second},
+		func(*node) []string { return []string{relay.uri} }, false)
 	p.peer.scan()
 	p.waitIndex()
 	if c := p.phone.connectionsTo(p.peer); !c.onlyRelay() {
 		t.Fatalf("phone reaches the computer through %+v, want only the relay", c.all())
 	}
-
-	if err := bridge.SetLocalOnly(true); err != nil {
-		t.Fatal(err)
+	joined := relay.counters(t)
+	if joined.NumConnections < 1 || joined.NumProxies < 1 {
+		t.Fatalf("the relay carries no session: %+v", joined)
 	}
 	root := p.phone.downloadTempDir()
-	id := startDownload(t, root, "first.bin")
-	held := time.Now().Add(5 * time.Second)
-	for time.Now().Before(held) {
-		if progress := readProgress(t, id); progress.State != "running" || progress.BytesDone != 0 {
-			t.Fatalf("local-only download through the relay: %+v", progress)
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
-	if err := bridge.SetLocalOnly(false); err != nil {
-		t.Fatal(err)
-	}
-	finishedDownload(t, id)
+	finishedDownload(t, startDownload(t, root, "first.bin"))
 	assertFile(t, root, "first.bin", first)
+	control := relay.counters(t)
+	if control.BytesProxied-joined.BytesProxied < int64(len(first)) {
+		t.Fatalf("relay proxied %d bytes for a %d-byte file", control.BytesProxied-joined.BytesProxied, len(first))
+	}
+	result(t, "normal session over the relay: %d bytes proxied for %d", control.BytesProxied-joined.BytesProxied, len(first))
 
-	if err := bridge.SetLocalOnly(true); err != nil {
+	p.phone.stop()
+	waitFor(t, waitTimeout, "relay session closed", func() bool { return relay.counters(t).NumProxies == 0 })
+	startBridgePhone(t, p, relay.uri, true)
+	before := relay.counters(t)
+	id := startDownload(t, root, "second.bin")
+	holdDisconnected(t, p, id, relay, before)
+	if progress := readProgress(t, id); progress.BytesDone != 0 {
+		t.Fatalf("local-only job through the relay: %+v", progress)
+	}
+	result(t, "local-only session over %v: not connected, 0 bytes, relay %+v", redialHold, relay.counters(t))
+}
+
+// TestLocalOnlyHandoffWaitsForTheLocalLink: a local-only session that loses
+// its direct link does not fall back to the relay the computer is also on;
+// the job waits and finishes once the direct link is back. It also measures
+// the session restarts that enter and leave local-only mode.
+func TestLocalOnlyHandoffWaitsForTheLocalLink(t *testing.T) {
+	relay := startRelay(t)
+	movie := randomData(43, 8<<20)
+	proxy := startProxy(t, "127.0.0.1:0", 50*time.Millisecond)
+	p := localOnlyPair(t, relay.uri, map[string][]byte{"movie.bin": movie}, func(c *node) []string {
+		proxy.setTarget(c.bepAddr)
+		return []string{relay.uri, "tcp://" + proxy.addr}
+	}, false)
+	p.peer.scan()
+	p.waitIndex()
+	if c := p.phone.connectionsTo(p.peer); !c.onlyDirectLocal() {
+		t.Fatalf("normal session connected through %+v, want the direct link", c.all())
+	}
+
+	restart := func(localOnly bool) {
+		t0 := time.Now()
+		stopped := p.phone.stop()
+		started := startBridgePhone(t, p, relay.uri, localOnly)
+		connected := waitFor(t, waitTimeout, "reconnect after the restart", func() bool { return p.phone.connectionsTo(p.peer).onlyDirectLocal() })
+		result(t, "restart into local-only=%v: stop %v, start %v, reconnected %v after start, total %v", localOnly,
+			stopped.Round(time.Millisecond), started.Round(time.Millisecond), connected.Round(time.Millisecond), time.Since(t0).Round(time.Millisecond))
+	}
+	restart(true)
+
+	before := relay.counters(t)
+	root := p.phone.downloadTempDir()
+	id := startDownload(t, root, "movie.bin")
+	waitFor(t, waitTimeout, "first bytes over the direct link", func() bool { return readProgress(t, id).BytesDone > 0 })
+	proxy.stop()
+	waitFor(t, waitTimeout, "the direct link closes", func() bool { return !p.phone.connectionsTo(p.peer).Connected })
+	holdDisconnected(t, p, id, relay, before)
+	frozen := readProgress(t, id).BytesDone
+	proxy.restart(t)
+	finishedDownload(t, id)
+	assertFile(t, root, "movie.bin", movie)
+	if now := relay.counters(t); now.BytesProxied != before.BytesProxied || now.NumProxies != 0 {
+		t.Fatalf("relay counters moved: %+v, before %+v", now, before)
+	}
+	result(t, "handoff: job held at %d of %d bytes for %v without a direct link; relay %+v", frozen, len(movie), redialHold, relay.counters(t))
+	restart(false)
+}
+
+// TestLocalOnlyConnectsOnlyInsideTheLocalNetworks: a local-only session
+// neither dials nor accepts an address outside the local networks it started
+// with, and connects once the computer is reachable inside them.
+func TestLocalOnlyConnectsOnlyInsideTheLocalNetworks(t *testing.T) {
+	if err := bridge.SetLocalNetworksForTest(`["127.0.0.2/32"]`); err != nil {
 		t.Fatal(err)
 	}
-	id, err := bridge.StartDownload(folderID, `["single.bin"]`, root, false)
+	t.Cleanup(func() { _ = bridge.SetLocalNetworksForTest("") })
+	relay := startRelay(t)
+	clip := randomData(44, 1<<20)
+	proxy := startProxy(t, "127.0.0.2:0", 0)
+	p := localOnlyPair(t, relay.uri, map[string][]byte{"clip.bin": clip}, func(c *node) []string {
+		proxy.setTarget(c.bepAddr)
+		return []string{"tcp://" + c.bepAddr}
+	}, true)
+	p.peer.scan()
+	holdDisconnected(t, p, "", relay, relay.counters(t))
+	if c := p.peer.connectionsTo(p.phone); c.Connected {
+		t.Fatalf("computer connected through %+v", c.all())
+	}
+
+	if err := p.phone.do("PATCH", "/rest/config/devices/"+p.peer.id.String(),
+		map[string]any{"addresses": []string{"tcp://" + proxy.addr}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	p.waitIndex()
+	var device config.DeviceConfiguration
+	if err := p.phone.do("GET", "/rest/config/devices/"+p.peer.id.String(), nil, &device); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(device.AllowedNetworks, []string{"127.0.0.2/32"}) {
+		t.Fatalf("an address change dropped the allow list: %v", device.AllowedNetworks)
+	}
+	root := p.phone.downloadTempDir()
+	finishedDownload(t, startDownload(t, root, "clip.bin"))
+	assertFile(t, root, "clip.bin", clip)
+}
+
+// proxy forwards TCP connections to a target, optionally pausing after each
+// 32 KiB towards the client, and can drop everything and come back on the
+// same address.
+type proxy struct {
+	addr  string
+	pause time.Duration
+
+	mu     sync.Mutex
+	target string
+	ln     net.Listener
+	conns  []net.Conn
+}
+
+func startProxy(t *testing.T, listen string, pause time.Duration) *proxy {
+	t.Helper()
+	ln, err := net.Listen("tcp4", listen)
 	if err != nil {
 		t.Fatal(err)
 	}
-	finishedDownload(t, id)
-	assertFile(t, root, "single.bin", single)
+	p := &proxy{addr: ln.Addr().String(), pause: pause}
+	p.serve(ln)
+	t.Cleanup(p.stop)
+	return p
+}
 
-	if err := p.phone.do("PATCH", "/rest/config/devices/"+p.peer.id.String(),
-		map[string]any{"addresses": []string{relay, "tcp://" + p.peer.bepAddr}}, nil); err != nil {
+func (p *proxy) setTarget(target string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.target = target
+}
+
+func (p *proxy) serve(ln net.Listener) {
+	p.mu.Lock()
+	p.ln = ln
+	p.mu.Unlock()
+	go func() {
+		for {
+			client, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			p.mu.Lock()
+			target := p.target
+			p.mu.Unlock()
+			server, err := net.Dial("tcp4", target)
+			if err != nil {
+				client.Close()
+				continue
+			}
+			p.mu.Lock()
+			p.conns = append(p.conns, client, server)
+			p.mu.Unlock()
+			go func() { _, _ = io.Copy(server, client); server.Close() }()
+			go func() {
+				buf := make([]byte, 32<<10)
+				for {
+					n, err := server.Read(buf)
+					if n > 0 {
+						if _, werr := client.Write(buf[:n]); werr != nil {
+							break
+						}
+						time.Sleep(p.pause)
+					}
+					if err != nil {
+						break
+					}
+				}
+				client.Close()
+			}()
+		}
+	}()
+}
+
+// stop closes the listener and every forwarded connection.
+func (p *proxy) stop() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ln != nil {
+		p.ln.Close()
+		p.ln = nil
+	}
+	for _, c := range p.conns {
+		c.Close()
+	}
+	p.conns = nil
+}
+
+func (p *proxy) restart(t *testing.T) {
+	t.Helper()
+	ln, err := net.Listen("tcp4", p.addr)
+	if err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, waitTimeout, "upgrade to the local address", func() bool { return p.phone.connectionsTo(p.peer).onlyDirectLocal() })
-	finishedDownload(t, startDownload(t, root, "second.bin"))
-	assertFile(t, root, "second.bin", second)
+	p.serve(ln)
 }
 
 func freeUDPPort(t *testing.T) int {

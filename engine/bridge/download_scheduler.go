@@ -78,6 +78,9 @@ type downloadSession struct {
 	ctx   context.Context
 	reads sync.WaitGroup
 	peers map[protocol.DeviceID]*peerWindow
+	// devices, when set, are the only providers: those configured when a
+	// local-only session started.
+	devices map[protocol.DeviceID]bool
 }
 
 func (s *downloadSession) peer(id protocol.DeviceID) *peerWindow {
@@ -315,6 +318,9 @@ func (s *downloadScheduler) probe(f *scheduledFile, now time.Time, interval time
 	}
 	f.providers = f.providers[:0]
 	for _, a := range available {
+		if s.job.session.devices != nil && !s.job.session.devices[a.ID] {
+			continue
+		}
 		if !a.FromTemporary && !slices.Contains(f.providers, a.ID) {
 			f.providers = append(f.providers, a.ID)
 			if s.peers[a.ID] == nil {
@@ -404,15 +410,9 @@ func (s *downloadScheduler) mayHaveLocalCopy(f *scheduledFile) bool {
 	return !errors.Is(partErr, fs.ErrNotExist) || !errors.Is(dstErr, fs.ErrNotExist)
 }
 
-// allowed applies the job's peer policy; it is checked for every block
-// request, so a provider that stops qualifying gets no further requests.
-func (s *downloadScheduler) allowed(id protocol.DeviceID) bool {
-	return s.job.allowPeer == nil || s.job.allowPeer(id)
-}
-
 func (s *downloadScheduler) hasFreeProvider(f *scheduledFile, now time.Time) bool {
 	for _, id := range f.providers {
-		if s.peers[id].allows(1, now) && s.allowed(id) {
+		if s.peers[id].allows(1, now) {
 			return true
 		}
 	}
@@ -576,7 +576,7 @@ func (s *downloadScheduler) bestPeer(f *scheduledFile, i int, now time.Time) (pr
 	var bestBytes int
 	for _, id := range f.providers {
 		p := s.peers[id]
-		if p.allows(f.info.Blocks[i].Size, now) && f.eligible(id, i) && s.allowed(id) {
+		if p.allows(f.info.Blocks[i].Size, now) && f.eligible(id, i) {
 			if bytes := p.outstandingBytes(); best == nil || bytes < bestBytes {
 				peer, best, bestBytes = id, p, bytes
 			}

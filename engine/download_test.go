@@ -85,7 +85,7 @@ func decodeBridge[T any](t *testing.T, data string, err error) T {
 
 func startDownload(t *testing.T, root string, names ...string) string {
 	t.Helper()
-	id, err := bridge.StartDownload(folderID, jsonNames(t, names...), root, true)
+	id, err := bridge.StartDownload(folderID, jsonNames(t, names...), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,14 +224,14 @@ func TestBridgeBrowseAndDownload(t *testing.T) {
 	}
 	root := p.phone.downloadTempDir()
 	for _, names := range []string{`["../escape"]`, `["video"]`, `["video/big.mkv","not-indexed"]`} {
-		if _, err := bridge.StartDownload(folderID, names, root, true); err == nil {
+		if _, err := bridge.StartDownload(folderID, names, root); err == nil {
 			t.Fatalf("invalid or partial-index download list %s succeeded", names)
 		}
 	}
 	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
 		t.Fatalf("a rejected job wrote files: %v %v", entries, err)
 	}
-	if _, err := bridge.StartDownload(folderID, `["video/big.mkv"]`, p.phone.dir, true); err == nil {
+	if _, err := bridge.StartDownload(folderID, `["video/big.mkv"]`, p.phone.dir); err == nil {
 		t.Fatal("download target inside the synced folder was accepted")
 	}
 	if err := os.Symlink(t.TempDir(), filepath.Join(root, "video")); err != nil {
@@ -357,7 +357,7 @@ func TestBridgeRejectsTargetsOutsideAppBase(t *testing.T) {
 	}
 	for _, target := range []string{filepath.Join(outside, "target"), filepath.Join(link, "target")} {
 		const want = "inside the app-private directory containing the engine home"
-		if _, err := bridge.StartDownload(folderID, `["movie"]`, target, true); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := bridge.StartDownload(folderID, `["movie"]`, target); err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("outside target %q returned %v", target, err)
 		}
 		if _, err := bridge.StagedBytes(target); err == nil || !strings.Contains(err.Error(), want) {
@@ -394,7 +394,7 @@ func TestBridgeCancelDownload(t *testing.T) {
 		progress := readProgress(t, id)
 		return progress.BytesDone > 0 && progress.BytesDone < progress.BytesTotal
 	})
-	if _, err := bridge.StartDownload(folderID, `["movie.mkv"]`, root, true); err == nil {
+	if _, err := bridge.StartDownload(folderID, `["movie.mkv"]`, root); err == nil {
 		t.Fatal("a second job started while the first was running")
 	}
 	if got := readStagedFiles(t, root); len(got) != 1 || got[0].Name != name || !got[0].Busy {

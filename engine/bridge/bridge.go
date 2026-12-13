@@ -63,8 +63,6 @@ type running struct {
 	previousLogger *slog.Logger
 	apiKey         string
 	myID           string
-	localOnly      atomic.Bool
-	links          localLinks
 }
 
 func init() {
@@ -225,10 +223,8 @@ func start(home string, network networkOptions, deviceName string) (*running, er
 		apiKey:    randomKey(),
 		myID:      myID.String(),
 	}
-	r.links.read = r.readLocalLinks
 	evLogger := events.NewLogger()
 	r.serve(ctx, evLogger)
-	r.links.watch(ctx, evLogger)
 	cfg, err := syncthing.LoadConfigAtStartup(locations.Get(locations.ConfigFile), cert, evLogger, false, true)
 	if err != nil {
 		r.shutdown()
@@ -239,6 +235,13 @@ func start(home string, network networkOptions, deviceName string) (*running, er
 	if err := force(cfg, r.apiKey, network, myID, deviceName); err != nil {
 		r.shutdown()
 		return nil, fmt.Errorf("config: %w", err)
+	}
+	if network.LocalOnly {
+		// Devices paired later in this session serve no blocks.
+		r.downloads.devices = make(map[protocol.DeviceID]bool)
+		for id := range cfg.Devices() {
+			r.downloads.devices[id] = true
+		}
 	}
 	sdb, err := syncthing.OpenDatabase(locations.Get(locations.Database), deleteRetention)
 	if err != nil {
@@ -268,6 +271,10 @@ func force(cfg config.Wrapper, apiKey string, network networkOptions, myID proto
 	if gui := cfg.GUI(); gui.User != guiUser || gui.Password == "" || gui.AuthMode != config.AuthModeStatic {
 		password = randomKey() + randomKey()
 	}
+	allowed, err := allowedNetworks(network, cfg.Options())
+	if err != nil {
+		return err
+	}
 	var hashErr error
 	hostname, _ := os.Hostname()
 	w, err := cfg.Modify(func(c *config.Configuration) {
@@ -291,6 +298,7 @@ func force(cfg config.Wrapper, apiKey string, network networkOptions, myID proto
 		o.AutoUpgradeIntervalH = 0
 		o.StartBrowser = false
 		network.apply(o)
+		restrictDevices(c, myID, allowed)
 	})
 	if err != nil {
 		return err
