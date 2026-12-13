@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOn
@@ -65,11 +66,42 @@ class AddDeviceScreenTest {
     }
 
     @Test
-    fun severalDeviceIdsShowThePasteOneMessage() {
-        showForm(clipboard = clipboardWith("${DemoData.HOME_PC_ID}\n${DemoData.SCANNED_DEVICE_ID}"))
+    fun pastingOneIdFromAMessageReplacesTheFieldWithTheCanonicalId() {
+        val spaced = DemoData.SCANNED_DEVICE_ID.lowercase().replace('-', ' ')
+        showForm(clipboard = clipboardWith("Desktop\n$spaced "), initialInput = "Existing field text")
         compose.onNodeWithText(label(R.string.paste)).performScrollTo().performClick()
-        compose.onNodeWithText(label(R.string.add_device)).performScrollTo().performClick()
+        assertField(DemoData.SCANNED_DEVICE_ID)
+        compose.onNodeWithText(label(R.string.paste_one_device_id)).assertDoesNotExist()
+    }
+
+    @Test
+    fun pastingSeveralIdsShowsThePasteOneMessageAndKeepsTheField() {
+        val initialInput = "Existing field text"
+        showForm(
+            clipboard = clipboardWith(DemoData.HOME_PC_ID, DemoData.SCANNED_DEVICE_ID),
+            initialInput = initialInput,
+        )
+        compose.onNodeWithText(label(R.string.paste)).performScrollTo().performClick()
         compose.onNodeWithText(label(R.string.paste_one_device_id)).performScrollTo().assertIsDisplayed()
+        assertField(initialInput)
+    }
+
+    @Test
+    fun pastingWithoutAnIdShowsThePasteOneMessageAndKeepsTheField() {
+        val initialInput = "Existing field text"
+        showForm(clipboard = clipboardWith("No device ID here"), initialInput = initialInput)
+        compose.onNodeWithText(label(R.string.paste)).performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.paste_one_device_id)).performScrollTo().assertIsDisplayed()
+        assertField(initialInput)
+    }
+
+    @Test
+    fun addRejectsALabelledIdInTheField() {
+        val initialInput = "Computer: ${DemoData.SCANNED_DEVICE_ID}"
+        showForm(initialInput = initialInput)
+        compose.onNodeWithText(label(R.string.add_device)).performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.invalid_device_id)).performScrollTo().assertIsDisplayed()
+        assertField(initialInput)
     }
 
     @Test
@@ -134,9 +166,16 @@ class AddDeviceScreenTest {
         untrusted.assertIsOn()
     }
 
-    private fun clipboardWith(text: String): Clipboard = object : Clipboard {
+    private fun assertField(text: String) {
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(text)))
+            .assertExists()
+    }
+
+    private fun clipboardWith(text: String, vararg moreText: String): Clipboard = object : Clipboard {
         override val nativeClipboard = compose.activity.getSystemService(ClipboardManager::class.java)
-        private var entry: ClipEntry? = ClipEntry(ClipData.newPlainText(label(R.string.device_id), text))
+        private var entry: ClipEntry? = ClipEntry(ClipData.newPlainText(label(R.string.device_id), text).apply {
+            moreText.forEach { addItem(ClipData.Item(it)) }
+        })
 
         override suspend fun getClipEntry(): ClipEntry? = entry
 
@@ -148,8 +187,10 @@ class AddDeviceScreenTest {
     private fun showForm(
         registryOwner: ActivityResultRegistryOwner = compose.activity,
         clipboard: Clipboard? = null,
+        initialInput: String = "",
     ) {
         val model = AddDeviceViewModel(AppContainer(compose.activity.applicationContext, demo = true).engine)
+        model.onInput(initialInput)
         compose.setContent {
             AvoskaTheme {
                 CompositionLocalProvider(

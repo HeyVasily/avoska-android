@@ -2,7 +2,6 @@ package app.avoska.ui.pairing
 
 import androidx.lifecycle.viewModelScope
 import app.avoska.engine.AddDeviceResult
-import app.avoska.engine.Connection
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.SyncEngine
@@ -103,7 +102,7 @@ class AddDeviceViewModelTest {
         val model = AddDeviceViewModel(engine)
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {
-            model.onInput("In Syncthing choose Add Remote Device and paste this ID\n${DemoData.SCANNED_DEVICE_ID}")
+            model.onPaste("In Syncthing choose Add Remote Device and paste this ID\n${DemoData.SCANNED_DEVICE_ID}")
             model.add()
             assertTrue(model.uiState.first().adding)
             // The old collector is gone while the engine completes the write.
@@ -124,51 +123,87 @@ class AddDeviceViewModelTest {
     }
 
     @Test
-    fun pastingTwoDifferentComputerIdsLeavesTheFormOpen() = checkPaste(
+    fun pastingTwoDifferentComputerIdsKeepsTheField() = checkPaste(
         "Old computer: ${DemoData.HOME_PC_ID}\nNew computer: ${DemoData.SCANNED_DEVICE_ID}",
         expectedId = null,
     )
 
     @Test
-    fun pastingDashedAndSpacedComputerIdsLeavesTheFormOpen() = checkPaste(
+    fun pastingDashedAndSpacedComputerIdsKeepsTheField() = checkPaste(
         "Old computer: ${DemoData.SCANNED_DEVICE_ID}\nNew computer: ${DemoData.HOME_PC_ID.replace('-', ' ')}",
         expectedId = null,
     )
 
     @Test
-    fun pastingTheSameComputerIdTwiceAddsItOnce() = checkPaste(
+    fun pastingTheSameComputerIdTwiceFillsItOnce() = checkPaste(
         "Device ID: ${DemoData.SCANNED_DEVICE_ID}\nAgain: ${DemoData.SCANNED_DEVICE_ID.lowercase().replace("-", "")}",
         expectedId = DemoData.SCANNED_DEVICE_ID,
     )
 
     @Test
-    fun pastingThisPhoneAndOneComputerAddsTheComputer() = checkPaste(
+    fun pastingThisPhoneAndOneComputerFillsTheComputerId() = checkPaste(
         "Phone: ${DemoData.THIS_DEVICE_ID}\nComputer: ${DemoData.SCANNED_DEVICE_ID}",
         expectedId = DemoData.SCANNED_DEVICE_ID,
     )
 
     @Test
-    fun pastingThisPhoneAndOneComputerWaitsForThePhoneId() = checkPaste(
+    fun pastingTwoIdsWithUnknownPhoneIdShowsTheMessageImmediately() = checkPaste(
         "Phone: ${DemoData.THIS_DEVICE_ID}\nComputer: ${DemoData.SCANNED_DEVICE_ID}",
-        expectedId = DemoData.SCANNED_DEVICE_ID,
-        startsWithoutPhoneId = true,
-    )
-
-    @Test
-    fun threeIdsAreAmbiguousEvenBeforeThePhoneIdArrives() = checkPaste(
-        "Phone: ${DemoData.THIS_DEVICE_ID}\nHome PC: ${DemoData.HOME_PC_ID}\nComputer: ${DemoData.SCANNED_DEVICE_ID}",
         expectedId = null,
         startsWithoutPhoneId = true,
+    )
+
+    @Test
+    fun pastingWithoutARemoteIdKeepsTheField() {
+        checkPaste("No device ID here", expectedId = null)
+        checkPaste("${DemoData.THIS_DEVICE_ID.replace('-', ' ')}\nBONSGYY LTMRWAD", expectedId = null)
+    }
+
+    @Test
+    fun pastingASpacedIdWithAHeadingFillsTheCanonicalId() = checkPaste(
+        "Windows Backups\n${DemoData.SCANNED_DEVICE_ID.lowercase().replace('-', ' ')} ",
+        expectedId = DemoData.SCANNED_DEVICE_ID,
     )
 
     private fun checkPaste(input: String, expectedId: String?, startsWithoutPhoneId: Boolean = false) = runTest {
         val demo = DemoSyncEngine(backgroundScope, autoAdvance = false)
         val running = demo.status.value
-        val submitted = mutableListOf<String>()
         val engine = object : SyncEngine by demo {
             override val status = MutableStateFlow(
-                if (startsWithoutPhoneId) running.copy(thisDeviceId = "", connection = Connection.Connecting) else running,
+                if (startsWithoutPhoneId) running.copy(thisDeviceId = "") else running,
             )
+            override suspend fun addDevice(deviceId: String, untrusted: Boolean): AddDeviceResult =
+                error("Paste must only fill the field")
+        }
+        val model = AddDeviceViewModel(engine)
+        val previousInput = "Existing field text"
+        model.onInput(previousInput)
+        model.onPaste(input)
+        assertEquals(expectedId ?: previousInput, model.uiState.value.input)
+        assertNull(model.consumeAdded())
+        assertFalse(model.uiState.value.adding)
+        assertEquals(DeviceIdInputError.PASTE_ONE_ID.takeIf { expectedId == null }, model.uiState.value.inputError)
+    }
+
+    @Test
+    fun addRejectsALabelledId() = checkAdd("Device ID: ${DemoData.SCANNED_DEVICE_ID}", expectedId = null)
+
+    @Test
+    fun addAcceptsASpacedId() = checkAdd(
+        "  ${DemoData.SCANNED_DEVICE_ID.lowercase().replace('-', ' ')} ",
+        expectedId = DemoData.SCANNED_DEVICE_ID,
+    )
+
+    @Test
+    fun addAcceptsAnUnseparatedId() = checkAdd(
+        DemoData.SCANNED_DEVICE_ID.replace("-", ""),
+        expectedId = DemoData.SCANNED_DEVICE_ID,
+    )
+
+    private fun checkAdd(input: String, expectedId: String?) = runTest {
+        val demo = DemoSyncEngine(backgroundScope, autoAdvance = false)
+        val submitted = mutableListOf<String>()
+        val engine = object : SyncEngine by demo {
             override suspend fun addDevice(deviceId: String, untrusted: Boolean): AddDeviceResult {
                 submitted += deviceId
                 return demo.addDevice(deviceId, untrusted)
@@ -180,17 +215,10 @@ class AddDeviceViewModelTest {
             model.onInput(input)
             model.add()
             runCurrent()
-            if (startsWithoutPhoneId && expectedId != null) {
-                assertTrue(model.uiState.value.adding)
-                assertNull(model.uiState.value.inputError)
-                assertTrue(submitted.isEmpty())
-                engine.status.value = running
-                runCurrent()
-            }
             assertEquals(listOfNotNull(expectedId), submitted)
             assertEquals(expectedId, model.consumeAdded())
             assertFalse(model.uiState.value.adding)
-            assertEquals(DeviceIdInputError.MULTIPLE_IDS.takeIf { expectedId == null }, model.uiState.value.inputError)
+            assertEquals(DeviceIdInputError.INVALID.takeIf { expectedId == null }, model.uiState.value.inputError)
         } finally {
             model.viewModelScope.cancel()
             runCurrent()

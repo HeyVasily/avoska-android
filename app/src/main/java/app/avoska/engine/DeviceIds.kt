@@ -15,7 +15,7 @@ object DeviceIds {
 
     /** Returns the ID in canonical form, or null if [input] is not a valid device ID. */
     fun normalize(input: String): String? {
-        val raw = input.filterNot { it == '-' || it.isWhitespace() }
+        val raw = input.trim().filterNot { it == '-' || it == ' ' }
         if (raw.length != 4 * (CHUNK + 1) || raw.any { it !in ALPHABET && it !in 'a'..'z' }) return null
         val upper = buildString(raw.length) {
             for (c in raw) append(if (c in 'a'..'z') 'A' + (c - 'a') else c)
@@ -29,7 +29,7 @@ object DeviceIds {
 
     fun isValid(input: String): Boolean = normalize(input) != null
 
-    /** Returns distinct IDs with valid check characters, each found entirely on one line. */
+    /** Finds distinct valid IDs in clipboard text, each entirely on one line. */
     fun extract(input: String): Set<String> = buildSet {
         val groups = mutableListOf<String>()
         fun finishGroupRun() {

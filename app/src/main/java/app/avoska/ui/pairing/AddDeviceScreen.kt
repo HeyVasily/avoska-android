@@ -200,8 +200,10 @@ internal fun AddDeviceScreen(
                         enabled = !state.adding,
                         onClick = {
                             scope.launch {
-                                val text = clipboard.getClipEntry()?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
-                                if (text != null) viewModel.onInput(text.toString())
+                                val text = clipboard.getClipEntry()?.clipData?.let { clip ->
+                                    (0 until clip.itemCount).joinToString("\n") { clip.getItemAt(it).text ?: "" }
+                                }.orEmpty()
+                                viewModel.onPaste(text)
                             }
                         },
                     ) { Text(stringResource(R.string.paste), fontSize = 16.sp) }
@@ -226,7 +228,7 @@ internal fun AddDeviceScreen(
                 }
                 val error = when (state.inputError) {
                     DeviceIdInputError.INVALID -> R.string.invalid_device_id
-                    DeviceIdInputError.MULTIPLE_IDS -> R.string.paste_one_device_id
+                    DeviceIdInputError.PASTE_ONE_ID -> R.string.paste_one_device_id
                     null -> when (val refusal = state.refusal) {
                         AddDeviceResult.OwnId -> R.string.pairing_own_id
                         is AddDeviceResult.TrustConflict ->

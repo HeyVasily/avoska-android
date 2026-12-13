@@ -4,7 +4,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.avoska.engine.AddDeviceResult
 import app.avoska.engine.AutomaticFolderAcceptResult
-import app.avoska.engine.Connection
 import app.avoska.engine.Device
 import app.avoska.engine.DeviceIds
 import app.avoska.engine.EngineStatus
@@ -19,13 +18,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class DeviceIdInputError { INVALID, MULTIPLE_IDS }
+enum class DeviceIdInputError { INVALID, PASTE_ONE_ID }
 
 data class AddDeviceUiState(
     val input: String = "",
@@ -56,6 +54,16 @@ class AddDeviceViewModel(private val engine: SyncEngine) : ViewModel() {
 
     fun onInput(text: String) = state.update { it.copy(input = text, inputError = null, refusal = null) }
 
+    fun onPaste(text: String) {
+        if (state.value.adding) return
+        val id = (DeviceIds.extract(text) - engine.status.value.thisDeviceId).singleOrNull()
+        if (id == null) {
+            state.update { it.copy(inputError = DeviceIdInputError.PASTE_ONE_ID, refusal = null) }
+        } else {
+            onInput(id)
+        }
+    }
+
     fun onScannedId(id: String) {
         onInput(id)
         add()
@@ -66,36 +74,18 @@ class AddDeviceViewModel(private val engine: SyncEngine) : ViewModel() {
     fun add() {
         val submission = state.value
         if (submission.adding || submission.addedId != null) return
-        val ids = DeviceIds.extract(submission.input)
-        if (ids.isEmpty()) {
-            state.update { it.copy(inputError = DeviceIdInputError.INVALID) }
-            return
-        }
-        val phoneId = engine.status.value.thisDeviceId
-        val waitsForPhoneId = phoneId.isEmpty() && ids.size == 2
-        if (!waitsForPhoneId && (ids - phoneId).size > 1) {
-            state.update { it.copy(inputError = DeviceIdInputError.MULTIPLE_IDS, refusal = null) }
+        val id = DeviceIds.normalize(submission.input)
+        if (id == null) {
+            state.update { it.copy(inputError = DeviceIdInputError.INVALID, refusal = null) }
             return
         }
         state.update { it.copy(adding = true, inputError = null, refusal = null) }
         viewModelScope.launch {
             if (submission.refusal == AddDeviceResult.EngineUnavailable) engine.retryEngineStart()
-            val status = if (waitsForPhoneId) {
-                engine.status.first { it.thisDeviceId.isNotEmpty() || it.connection != Connection.Connecting }
-            } else engine.status.value
-            // A bare own ID still goes through the engine's existing refusal path.
-            val id = ids.singleOrNull() ?: (ids - status.thisDeviceId).singleOrNull()
-            val inputError = DeviceIdInputError.MULTIPLE_IDS.takeIf { id == null && status.thisDeviceId.isNotEmpty() }
-            val result = when {
-                id != null -> engine.addDevice(id, submission.untrusted)
-                inputError != null -> null
-                status.connection == Connection.Disabled -> AddDeviceResult.Offline
-                else -> AddDeviceResult.EngineUnavailable
-            }
+            val result = engine.addDevice(id, submission.untrusted)
             state.update {
                 it.copy(
                     adding = false,
-                    inputError = inputError,
                     addedId = id.takeIf { result == AddDeviceResult.Added },
                     refusal = result.takeUnless { it == AddDeviceResult.Added },
                 )

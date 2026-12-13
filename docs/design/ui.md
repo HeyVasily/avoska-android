@@ -86,8 +86,10 @@ Screens without a mockup follow the Sync network screen:
 - Add a device keeps the Untrusted device switch and its hint under a collapsed Advanced row.
   “Needs Syncthing on your computer” has a Share action for the Syncthing download link. Add shows
   progress while Syncthing starts. The form explains Offline mode, a conflicting trust setting,
-  or the phone's own ID. Pasted messages are accepted when they identify one other device.
-  Repeated copies of an ID count once. With several other IDs, the form asks for one.
+  or the phone's own ID. Paste replaces the field with the dashed ID if the clipboard identifies one device,
+  excluding the phone's own ID when known. Repeated copies of an ID count once. With zero or several IDs,
+  the field stays as it is and shows “Paste one device ID”. Add shows the invalid-ID message if the field
+  contains surrounding text or an invalid ID.
   An accepted folder opens in Files once configured.
 - Files shows a password problem as a banner like the offer banner, with a Fix action.
 - No player for a video: a dialog with Get VLC, and the address with Copy when no app opens it.

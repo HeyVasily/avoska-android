@@ -25,6 +25,7 @@ class DeviceIdsTest {
         assertFalse(DeviceIds.isValid(docsExample.dropLast(1)))
         assertFalse(DeviceIds.isValid(docsExample.replace('B', '8')))
         assertFalse(DeviceIds.isValid(""))
+        assertNull(DeviceIds.normalize(docsExample.replaceFirst("-", "\n")))
     }
 
     @Test

@@ -21,10 +21,11 @@ introducer fields. The host tests verify an incoming dial and its pending-device
 a local announcement in the discovery cache and a device received through an introducer.
 The `settings-folder-offer` and `add-device` scenes show Settings offers and nearby IDs.
 
-`DeviceIdsTest` checks checksums and extracts IDs independently on each line of pasted text.
-`AddDeviceViewModelTest` covers several computer IDs, repeated IDs and a message containing
-both the phone's ID and a computer's ID. `DeviceIdScreenTest` checks the instruction and ID
-in the share chooser's outgoing intent.
+`DeviceIdsTest` checks checksums, ASCII validation and line-bounded clipboard extraction.
+`AddDeviceViewModelTest` covers ambiguous, repeated and own IDs on Paste, and validation of a
+single ID on Add. `AddDeviceScreenTest` checks that Paste fills the canonical ID, preserves the
+field when the clipboard has zero or several IDs, and that Add rejects a labelled ID.
+`DeviceIdScreenTest` checks the instruction and ID in the share chooser's outgoing intent.
 
 ## Long labels
 
