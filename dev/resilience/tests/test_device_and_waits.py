@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,23 @@ class InventoryTest(unittest.TestCase):
 
 
 class EvidenceTest(unittest.TestCase):
+    def test_dump_marker_cannot_validate_an_old_file_if_the_writer_fails(self):
+        guest_path = "/data/local/tmp/avoska-resilience-ui.xml"
+        with tempfile.TemporaryDirectory() as output:
+            stale = Path(output) / "old.xml"
+            stale.write_text('<?xml version="1.0"?><hierarchy><node text="Download now" '
+                             'package="app.avoska" bounds="[30,40][50,60]"/></hierarchy>')
+
+            def shell(command):
+                # The writer prints success without replacing the old tree. The shell's
+                # removal stub leaves the old file in place, even though it exits successfully.
+                script = f'function rm() {{ :; }}\nfunction uiautomator() {{ echo "UI hierchary dumped to: {stale}"; }}\n'
+                rc, out = waits.run(["bash", "-c", script + command.replace(guest_path, str(stale))], timeout=5)
+                return out.replace(str(stale), guest_path) if rc == 0 else None
+
+            with mock.patch.object(device, "shell", side_effect=shell):
+                self.assertIsNone(device.ui_positions(("Download now",)))
+
     def test_opening_row_is_revealed_from_behind_the_toolbar_before_tapping(self):
         path = "Action 019.mkv"
         runner = run.Run.__new__(run.Run)

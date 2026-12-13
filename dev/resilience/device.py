@@ -488,7 +488,8 @@ def app_left():
 def ui_positions(labels):
     """Centers of visible text or descriptions in a fresh accessibility tree."""
     path = "/data/local/tmp/avoska-resilience-ui.xml"
-    result = shell(f"uiautomator dump {path} && cat {path}")
+    # Android can print a successful dump marker even when its XML writer fails.
+    result = shell(f"rm -f -- {path} && test ! -e {path} && test ! -L {path} && uiautomator dump {path} && cat {path}")
     if result is None:
         return None
     status, marker, xml = result.partition("<?xml")
