@@ -35,6 +35,10 @@ From top to bottom:
 4. File rows: type icon, name, size and state, a "keep on device" switch, a menu button.
 5. Bottom bar: size waiting for download, free space and Sync. With no selection or local copies it says "Turn on what you want on this phone, then press Sync". During a sync it shows progress, Pause and Stop.
 
+Each tab has half the width. The label is centred and can wrap within its tab. The Sync bar
+puts the buttons below the text when the row is too narrow. Offer and password banners put
+their actions below the message.
+
 An empty All files tab shows a spinner while Syncthing starts or while a connected computer's
 first index is due. Without a connected folder peer, it asks the user to connect that computer.
 Offline mode, an unavailable list and a removed folder each have their own message.
@@ -43,6 +47,7 @@ A successful empty browse shows "This folder is empty" after an index arrives or
 Row menu: Download now, Open, Remove from device, Details.
 
 Folder rows show the full size. A partly selected folder shows “2.9 of 8.4 GB selected”.
+Files with an older local copy show “Update available” in the row and details.
 
 Tapping a remote file starts its download on an unmetered network. On a metered or unknown network, the confirmation dialog shows the file size. A change in size requires confirmation again. The download message offers Cancel until the file is ready to open.
 
@@ -52,6 +57,7 @@ Tapping a row opens the file, or downloads and then opens it if it is not on the
 
 ## Other screens
 
+Settings puts the value below its title when the two would exceed the row width.
 Tapping a device or folder in Settings opens a bottom sheet with the item name, icon, ID and
 state. The device ID is selectable. Folder sheets show how much data is on the phone and
 have an Open action. Remove opens a confirmation dialog. For a folder, the dialog gives the
@@ -68,6 +74,8 @@ Requests to connect show the computer's name and short ID with Add and Ignore on
 My device ID and in the Devices section in Settings. Nearby IDs have identicons and fill
 the Add a device field on tap. Files shows the one-time introducer offer as a banner.
 A device sheet shows the Introducer switch and the name of the device that introduced it.
+On My device ID, Share sends the device ID with the line “In Syncthing choose Add Remote
+Device and paste this ID”. Copy copies the ID alone.
 
 Screens without a mockup follow the Sync network screen:
 
@@ -78,7 +86,8 @@ Screens without a mockup follow the Sync network screen:
 - Add a device keeps the Untrusted device switch and its hint under a collapsed Advanced row.
   “Needs Syncthing on your computer” has a Share action for the Syncthing download link. Add shows
   progress while Syncthing starts. The form explains Offline mode, a conflicting trust setting,
-  or the phone's own ID. An accepted folder opens in Files once configured.
+  or the phone's own ID. Pasted messages are accepted when they contain a valid device ID.
+  An accepted folder opens in Files once configured.
 - Files shows a password problem as a banner like the offer banner, with a Fix action.
 - No player for a video: a dialog with Get VLC, and the address with Copy when no app opens it.
 

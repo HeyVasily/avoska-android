@@ -21,6 +21,15 @@ introducer fields. The host tests verify an incoming dial and its pending-device
 a local announcement in the discovery cache and a device received through an introducer.
 The `settings-folder-offer` and `add-device` scenes show Settings offers and nearby IDs.
 
+`DeviceIdsTest` checks checksum validation and ID extraction from pasted text.
+`AddDeviceViewModelTest` submits a shared message through the Add a device form.
+
+## Long labels
+
+`LongLabelsTest` uses a 360 dp layout and English samples as long as German and Russian
+labels. It checks where the paused Sync bar and Files offer banner place their actions,
+where a long Settings row places its value, and that the On device label fits its tab.
+
 ## Toolchain
 
 - JDK 17, Android SDK with platform `android-37.2` and build-tools `37.0.0` (`ANDROID_HOME`).

@@ -26,4 +26,21 @@ class DeviceIdsTest {
         assertFalse(DeviceIds.isValid(docsExample.replace('B', '8')))
         assertFalse(DeviceIds.isValid(""))
     }
+
+    @Test
+    fun extractsIdsFromSharedText() {
+        assertEquals(docsExample, DeviceIds.extract("In Syncthing choose Add Remote Device and paste this ID\n$docsExample"))
+        assertEquals(docsExample, DeviceIds.extract("Device ID (${docsExample.replace("-", "").lowercase()})."))
+        assertEquals(docsExample, DeviceIds.extract("Device ID:\n${docsExample.replaceRange(31, 32, "\n")}"))
+    }
+
+    @Test
+    fun skipsInvalidCandidatesAndRequiresTokenBoundaries() {
+        val invalid = docsExample.replaceRange(0, 1, "N")
+        assertEquals(docsExample, DeviceIds.extract("Old ID: $invalid\nNew ID: $docsExample"))
+        assertNull(DeviceIds.extract("ID: $invalid"))
+        assertNull(DeviceIds.extract("https://example.test/a$docsExample"))
+        assertNull(DeviceIds.extract("ID: $docsExample-AAAAAAA"))
+        assertNull(DeviceIds.extract("No device ID here"))
+    }
 }

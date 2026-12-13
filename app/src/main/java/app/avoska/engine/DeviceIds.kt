@@ -7,6 +7,10 @@ package app.avoska.engine
 object DeviceIds {
     private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
     private const val CHUNK = 13
+    private val embeddedId = Regex(
+        """(?<![\p{L}\p{N}-])(?:[A-Z2-7]{7}(?:[\s-]+[A-Z2-7]{7}){7}|[A-Z2-7]{56})(?![\p{L}\p{N}-])""",
+        RegexOption.IGNORE_CASE,
+    )
 
     /** Returns the ID in canonical form, or null if [input] is not a valid device ID. */
     fun normalize(input: String): String? {
@@ -20,6 +24,10 @@ object DeviceIds {
     }
 
     fun isValid(input: String): Boolean = normalize(input) != null
+
+    /** Accepts a bare ID or the first checksum-valid ID in copied text. */
+    fun extract(input: String): String? = normalize(input)
+        ?: embeddedId.findAll(input).firstNotNullOfOrNull { normalize(it.value) }
 
     private fun luhnBase32(s: String): Char {
         var factor = 1

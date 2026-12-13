@@ -2,7 +2,9 @@ package app.avoska.ui.files
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -49,6 +51,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
@@ -57,9 +60,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -304,8 +308,14 @@ private fun Tabs(state: FilesUiState, onSelect: (FilesTab) -> Unit) {
                 onClick = { onSelect(tab) },
                 selectedContentColor = MaterialTheme.colorScheme.primary,
                 unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                text = { Text(labels[i], fontSize = 14.sp, fontWeight = FontWeight.Medium) },
-            )
+            ) {
+                Box(
+                    Modifier.heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(labels[i], style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center)
+                }
+            }
         }
     }
 }
@@ -431,9 +441,7 @@ private fun secondLine(row: FileRow) = buildAnnotatedString {
             if (state.queued) R.string.state_waiting else R.string.state_waiting_for_sync,
         ) to MaterialTheme.colorScheme.primary
         EntryState.OnDevice -> (if (onDeviceTab) null else stringResource(R.string.state_on_device)) to status.ok
-        EntryState.Outdated -> stringResource(
-            if (onDeviceTab) R.string.state_outdated_short else R.string.state_outdated,
-        ) to status.warn
+        EntryState.Outdated -> stringResource(R.string.state_outdated) to status.warn
         is EntryState.Downloading -> null to dim
     }
     if (text != null) {
@@ -468,28 +476,22 @@ internal fun SyncBottomBar(
 @Composable
 private fun IdleBar(bar: SyncBar.Idle, onSync: () -> Unit, onSyncNetwork: () -> Unit) {
     val networkBlocked = bar.block.isNetworkBlock()
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                when {
-                    bar.pendingBytes > 0 -> stringResource(R.string.to_download, formatSize(bar.pendingBytes))
-                    bar.showSelectionHint -> stringResource(R.string.select_before_sync)
-                    else -> stringResource(R.string.nothing_to_download)
-                },
-                fontSize = 16.sp,
-            )
-            val hint = when {
-                bar.block == SyncBlock.NOT_ENOUGH_SPACE ->
-                    stringResource(R.string.block_not_enough_space, formatSize(bar.spaceRequired - bar.freeBytes))
-                bar.failure == SyncFailure.CONNECTION_LOST -> stringResource(R.string.failure_connection_lost)
-                bar.failure == SyncFailure.OUT_OF_SPACE -> stringResource(R.string.failure_out_of_space)
-                bar.failure == SyncFailure.OTHER -> stringResource(R.string.failure_other)
-                bar.block == null || bar.block == SyncBlock.NOTHING_TO_DOWNLOAD ->
-                    stringResource(R.string.free_on_device, formatSize(bar.freeBytes))
-                else -> blockText(bar.block, bar.networkBlock)
-            }
-            Text(hint, fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+    val title = when {
+        bar.pendingBytes > 0 -> stringResource(R.string.to_download, formatSize(bar.pendingBytes))
+        bar.showSelectionHint -> stringResource(R.string.select_before_sync)
+        else -> stringResource(R.string.nothing_to_download)
+    }
+    val detail = when {
+        bar.block == SyncBlock.NOT_ENOUGH_SPACE ->
+            stringResource(R.string.block_not_enough_space, formatSize(bar.spaceRequired - bar.freeBytes))
+        bar.failure == SyncFailure.CONNECTION_LOST -> stringResource(R.string.failure_connection_lost)
+        bar.failure == SyncFailure.OUT_OF_SPACE -> stringResource(R.string.failure_out_of_space)
+        bar.failure == SyncFailure.OTHER -> stringResource(R.string.failure_other)
+        bar.block == null || bar.block == SyncBlock.NOTHING_TO_DOWNLOAD ->
+            stringResource(R.string.free_on_device, formatSize(bar.freeBytes))
+        else -> blockText(bar.block, bar.networkBlock)
+    }
+    SyncBarRow(title, detail) {
         Button(
             onClick = if (networkBlocked) onSyncNetwork else onSync,
             enabled = bar.block == null || networkBlocked,
@@ -529,19 +531,7 @@ private fun RunningBar(
             bar.fileCount,
         )
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 16.sp)
-            Text(detail, fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            bar.secondsLeft?.let { seconds ->
-                Text(
-                    timeLeftText(LocalResources.current, seconds),
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+    SyncBarRow(title, detail, bar.secondsLeft) {
         if (!bar.starting && (networkBlocked || !autoNetworkPause)) {
             AccentOutlinedButton(
                 onClick = when {
@@ -560,7 +550,6 @@ private fun RunningBar(
                 }
                 Text(stringResource(label), fontSize = 15.sp)
             }
-            Spacer(Modifier.width(8.dp))
         }
         AccentOutlinedButton(
             onClick = onStop,
@@ -572,6 +561,41 @@ private fun RunningBar(
         progress = bar.doneBytes.toFloat() / bar.totalBytes.coerceAtLeast(1),
         modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
     )
+}
+
+@Composable
+private fun SyncBarRow(title: String, detail: String, secondsLeft: Long? = null, actions: @Composable () -> Unit) {
+    Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
+            Column {
+                Text(title, fontSize = 16.sp)
+                val color = MaterialTheme.colorScheme.onSurfaceVariant
+                Text(detail, fontSize = 13.sp, lineHeight = 18.sp, color = color)
+                secondsLeft?.let {
+                    Text(timeLeftText(LocalResources.current, it), fontSize = 13.sp, lineHeight = 18.sp, color = color)
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) { actions() }
+        },
+    ) { (text, buttons), constraints ->
+        val width = constraints.maxWidth
+        val gap = 8.dp.roundToPx()
+        val buttonsWidth = buttons.maxIntrinsicWidth(Constraints.Infinity)
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val actionRow = buttons.measure(loose)
+        val inlineWidth = width - actionRow.width - gap
+        val stacked = buttonsWidth > width || text.maxIntrinsicWidth(Constraints.Infinity) > inlineWidth
+        val labels = text.measure(loose.copy(maxWidth = if (stacked) width else inlineWidth))
+        val height = if (stacked) labels.height + gap + actionRow.height else maxOf(labels.height, actionRow.height)
+        layout(width, height) {
+            labels.placeRelative(0, if (stacked) 0 else (height - labels.height) / 2)
+            actionRow.placeRelative(
+                width - actionRow.width,
+                if (stacked) labels.height + gap else (height - actionRow.height) / 2,
+            )
+        }
+    }
 }
 
 private fun SyncBlock?.isNetworkBlock() = this == SyncBlock.NETWORK_OFF || this == SyncBlock.NETWORK_NOT_ALLOWED

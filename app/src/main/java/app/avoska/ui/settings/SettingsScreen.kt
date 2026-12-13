@@ -2,7 +2,9 @@ package app.avoska.ui.settings
 
 import android.widget.Toast
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -205,13 +207,19 @@ internal fun SettingsRow(
             AppIcon(icon, tint = iconTint)
             Spacer(Modifier.width(16.dp))
         }
-        Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 16.sp, lineHeight = 22.sp, color = titleColor)
-            if (hint != null) {
-                Text(hint, fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        FlowRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.padding(end = if (value != null) 8.dp else 0.dp)) {
+                Text(title, fontSize = 16.sp, lineHeight = 22.sp, color = titleColor)
+                if (hint != null) {
+                    Text(hint, fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
+            if (value != null) Text(value, fontSize = 13.sp, color = valueColor)
         }
-        if (value != null) Text(value, fontSize = 13.sp, color = valueColor)
         if (chevron) {
             Spacer(Modifier.width(12.dp))
             AppIcon(R.drawable.ic_next, tint = MaterialTheme.colorScheme.onSurface)

@@ -30,7 +30,7 @@ The app follows the Syncthing model. It can be connected to any number of device
 
 ### 1. Pairing (first launch)
 
-1. The user adds a device: scans the QR code of its device ID, or pastes the ID. Syncthing on a computer shows this QR code under Actions > Show ID. The camera permission is requested when the user taps Scan; if it is refused, pasting still works. A valid scan adds the device and opens the confirmation screen.
+1. To add a device, scan its QR code or paste its ID, either by itself or in a message. Syncthing on a computer shows this QR code under Actions > Show ID. The camera permission is requested when the user taps Scan; if it is refused, pasting still works. A valid scan adds the device and opens the confirmation screen.
 2. After Syncthing saves the device, the app shows "Confirm on your computer". In Syncthing's New Device notice, find the phone's name, match the full device ID starting with its first seven characters, then click Add Device. Open Sharing, tick the folder and click Save. Keep the screen open while the devices connect. The app keeps the screen awake for up to 10 minutes while waiting. The phone's ID is also available as QR code and text under "Show my device ID".
 3. When the awaited trusted computer connects and its only offer stays eligible for one second, Avoska accepts it automatically. The share must be password-free on both sides. The app adds it as receive-only with ignore `*` and an empty selection. Syncthing's Auto Accept flag stays off. Offers for previously removed folders and other offers that need a decision remain as cards with the folder name and offering device.
    - The device was added with the Untrusted device switch on, or it holds the folder encrypted: Accept opens Folder password first. The password is saved with the folder in one step.
@@ -89,7 +89,7 @@ Accept opens that folder once it is configured.
 - Sort by name, size or modification date. The default is name. There is no search.
 - Each row shows name, size and state. Folders show their total size. A partly selected folder shows how much of the total is selected.
 - Each row has a "keep on device" toggle. Toggling a folder applies to everything inside it, including files added to it later.
-- File states: not selected, selected and waiting for sync, downloading, on device, on device but outdated.
+- File states: not selected, selected and waiting for sync, downloading, on device, update available.
 - The bottom bar shows "Turn on what you want on this phone, then press Sync" when the selection and local library are empty. While bytes remain to download it shows the pending size. When the selected files are on the phone it says "Everything is on the device". The second line shows free space when Sync is available and can show why Sync is blocked when a network restriction applies.
 - An empty All files tab distinguishes a first index wait, Offline mode, a missing folder connection, an unavailable list and a removed folder. A successful empty browse shows "This folder is empty" after an index arrives or after about 30 seconds with a connected folder peer.
 - Each row has a menu: Download now (flow 6), Open, Remove from device, Details. Only the actions that apply to the file's state are shown.
@@ -172,7 +172,7 @@ If every device stays disconnected for five minutes, the transfer stops and the 
   Syncthing's configuration and deletion of the folder directory when a session starts again.
   Removing the last folder opens the wait screen if a computer remains, or Add a device otherwise.
   The computer can offer the folder again when it reconnects. That offer needs manual acceptance.
-- This phone's device ID: QR code and text.
+- This phone's device ID is available as a QR code and text. Share includes a line explaining where to paste the ID in Syncthing.
 - Sync network: off; Wi-Fi (default, any unmetered network); Wi-Fi and mobile data except roaming; any network. It applies to Sync and automatic updates. Off means there is no Sync and no automatic updates, only single-file downloads. Periodic background sync, when it is added after the first release, will obey the same setting.
 - Discovery and relays: Public servers (default), Off, or Your servers with lists of discovery, relay and STUN servers, up to eight each; redirects from your servers are followed. Public servers can show the addresses it uses, collapsed by default, to select, copy or open in the browser. Save checks them and confirms with "Saved"; with a transfer running the change waits for it to end. Leaving with changes not saved asks whether to discard them.
 - Untrusted devices: the row says Untrusted device. Its sheet provides Folder password when a shared folder uses or needs it. A password problem shows in the row and as a banner on Files: Wrong folder password, Folder password needed, or Holds no encrypted data. Folder password never shows the stored password; typing replaces it, and a Show button reveals what is typed. After Save, the form shows Saved when Syncthing saves the password. A later password problem appears in the device row and on Files.

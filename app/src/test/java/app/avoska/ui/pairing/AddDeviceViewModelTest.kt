@@ -87,7 +87,7 @@ class AddDeviceViewModelTest {
     }
 
     @Test
-    fun theViewModelRetainsAnAddedIdAcrossRecollectionAndConsumesItOnce() = runTest {
+    fun addingASharedIdRetainsTheResultAcrossRecollectionAndConsumesItOnce() = runTest {
         val demo = DemoSyncEngine(backgroundScope, autoAdvance = false)
         val finish = CompletableDeferred<Unit>()
         var attempts = 0
@@ -101,7 +101,7 @@ class AddDeviceViewModelTest {
         val model = AddDeviceViewModel(engine)
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {
-            model.onInput(DemoData.SCANNED_DEVICE_ID)
+            model.onInput("In Syncthing choose Add Remote Device and paste this ID\n${DemoData.SCANNED_DEVICE_ID}")
             model.add()
             assertTrue(model.uiState.first().adding)
             // The old collector is gone while the engine completes the write.

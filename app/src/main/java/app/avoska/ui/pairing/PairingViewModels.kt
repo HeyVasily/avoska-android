@@ -62,7 +62,7 @@ class AddDeviceViewModel(private val engine: SyncEngine) : ViewModel() {
     fun add() {
         val submission = state.value
         if (submission.adding || submission.addedId != null) return
-        val id = DeviceIds.normalize(submission.input)
+        val id = DeviceIds.extract(submission.input)
         if (id == null) {
             state.update { it.copy(invalid = true) }
             return
