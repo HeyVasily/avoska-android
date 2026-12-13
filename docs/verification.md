@@ -197,13 +197,15 @@ The script checks, in order:
 
 ### Interrupted pairing
 
-The Syncthing job runs these cases after the existing transfer and lifecycle checks. Each starts with fresh app data and an unshared host folder. The app adds the computer through the UI, and the host peer sees the phone as a pending device before the runner accepts it and enables the share.
+The Syncthing job runs these cases after the existing transfer and lifecycle checks. Each starts with fresh app data and unshared host folders. The app adds each computer through the UI, and the host peers see the phone as a pending device before the runner accepts it.
 
-- **Leave and confirm later.** Use Back from Confirm on your computer and leave Add a device visible while the host accepts and shares. In separate runs, go Home from Confirm on your computer and from Add a device after Back. Reopen the app once the peer shares.
-- **Restart while pending.** Leave the waiting app in the background and kill its process. Confirm it stays gone while the peer saves the share, then open the app.
-- **Settings during first run.** Open Settings from Confirm on your computer, Add a device and My device ID with the computer still awaiting confirmation. Verify the computer's row under Devices and return to the originating screen. Finish pairing after the three checks.
+- **Leave and confirm later.** Leave Your computers with Back or Home in separate runs. Reopen the app once the peer accepts the phone and shares the folder.
+- **Restart while pending.** Leave Your computers in the background and kill the app process. Confirm it stays gone while the peer saves the share, then open the app.
+- **Settings during first run.** Open Settings from Your computers, Add a device, My device ID, Confirm on your computer and Folder password. Verify the computer's row under Devices and return to the originating screen. An untrusted computer keeps its offer visible for the confirmation and password checks. Replace it with the same computer added as trusted to finish pairing.
+- **Two computers, cold start.** Add both computers and connect them without a share. Stop the first computer listed, verify both rows show their respective connection states, kill the app, and have the second computer offer the folder. Cold-start the app while only the second computer is available.
+- **Two computers, both offline.** Stop both computers and verify Your computers lists both with offline states. Start only the second computer using its saved configuration and enable its share while the app stays open.
 
-In each case the app must open the Test media file list without a folder acceptance tap. The runner selects `Café menu.txt`, starts Sync and compares the published file's SHA-256 with the host's. The result log records each case's outcome and elapsed time and the total added time.
+Each case requires the Test media file list to open automatically once the trusted computer shares. The runner selects `Café menu.txt`, starts Sync and compares the published file's SHA-256 with the host's. The result log records each case's outcome and elapsed time and the total added time. Failures save the available screen capture and UI dump alongside the logcat stream.
 
 ### VLC playback
 
