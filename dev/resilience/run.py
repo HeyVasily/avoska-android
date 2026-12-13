@@ -1320,8 +1320,7 @@ def main():
         if args.profile != "rounds":
             parser.error("--trace requires the rounds profile")
         try:
-            trace = json.loads(args.trace.read_text(encoding="utf-8"))
-            replay.plan_for(trace)
+            trace = replay.load_trace(args.trace)
         except (OSError, ValueError, TypeError, KeyError) as e:
             parser.error(f"invalid replay trace: {e}")
         args.seed, args.rounds, args.trace = trace["seed"], trace["rounds"], trace

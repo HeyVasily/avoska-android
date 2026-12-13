@@ -179,6 +179,26 @@ class ReplayTest(unittest.TestCase):
             replay.recover_interrupted(root, 34, "other", 20)
             self.assertEqual(json.loads((root / "verdict.json").read_text()), verdict)
 
+    def test_interrupted_replay_carries_only_matching_valid_reduction_state(self):
+        with tempfile.TemporaryDirectory() as output:
+            root = Path(output)
+            trace = full_trace(7)
+            progress = dict(trace=trace, phase="converge", wait="the converging Sync job ends", replay="replay command")
+            replay.atomic_json(root / "progress.json", progress)
+            replay.recover_interrupted(root, 36, "revision", 19)
+            prior = json.loads((root / "corpus-candidate.json").read_text())
+            prior.update(rejected=["1" * 24], deferred=["2" * 24])
+            for reduction, expected in ((prior, (["1" * 24], ["2" * 24])),
+                                        (dict(prior, revision="older"), ([], [])),
+                                        (dict(prior, deferred=["bad"]), ([], []))):
+                with self.subTest(reduction=reduction):
+                    replay_dir = Path(tempfile.mkdtemp(dir=root))
+                    replay.atomic_json(replay_dir / "progress.json", progress)
+                    replay.atomic_json(replay_dir / "replay-plan.json", dict(trace, reduction=reduction))
+                    replay.recover_interrupted(replay_dir, 36, "revision", 20)
+                    updated = json.loads((replay_dir / "corpus-candidate.json").read_text())
+                    self.assertEqual((updated["rejected"], updated["deferred"]), expected)
+
     def test_sparse_clip_offsets_point_to_physical_clusters(self):
         with tempfile.TemporaryDirectory() as tmp:
             clip = Path(tmp) / "clip.mkv"

@@ -45,6 +45,12 @@ def plan_for(trace):
     return plan
 
 
+def load_trace(path):
+    trace = json.loads(path.read_text(encoding="utf-8"))
+    plan_for(trace)
+    return trace
+
+
 def initial_trace(seed, rounds, until, attempted):
     generated = scenario.generate(seed, rounds)
     keep = [[i for i in range(len(r["burst"])) if (n, i) in attempted]
@@ -131,7 +137,11 @@ def recover_interrupted(output, api, revision, run_number):
     if attempt.get("wait"):
         message += f" with an outstanding wait: {attempt['wait']}"
     sig = attempt.get("signature") or signature("WORKFLOW", None, phase, message)
-    evidence = carry_evidence(api, sig, trace, None, revision, run_number)
+    try:
+        prior = load_trace(output / "replay-plan.json").get("reduction")
+    except (OSError, ValueError, TypeError, KeyError):
+        prior = None
+    evidence = carry_evidence(api, sig, trace, prior, revision, run_number)
     atomic_json(output / "corpus-candidate.json", evidence)
     atomic_json(verdict, dict(result="fail", kind="WORKFLOW", invariant=None, signature=sig,
                               message=message, api=api, profile="rounds", seed=trace["seed"],
