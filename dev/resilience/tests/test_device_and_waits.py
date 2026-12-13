@@ -53,7 +53,7 @@ class InventoryTest(unittest.TestCase):
 
 class EvidenceTest(unittest.TestCase):
     def test_ui_positions_use_enabled_nodes_in_avoska_and_reject_a_truncated_dump(self):
-        state = """UI hierarchy dumped to: /data/local/tmp/ui.xml
+        state = """UI hierchary dumped to: /data/local/tmp/avoska-resilience-ui.xml
 <?xml version="1.0"?>
 <hierarchy>
   <node text="Download now" package="android" bounds="[10,20][30,40]"/>
@@ -66,6 +66,9 @@ class EvidenceTest(unittest.TestCase):
         with mock.patch.object(device, "shell", return_value=state):
             self.assertEqual({"Download now": (40, 50)}, device.ui_positions(["Download now"]))
         with mock.patch.object(device, "shell", return_value=state.split("</hierarchy>")[0]):
+            self.assertIsNone(device.ui_positions(["Download now"]))
+        stale = "ERROR: could not get idle state.\n" + state.split("\n", 1)[1]
+        with mock.patch.object(device, "shell", return_value=stale):
             self.assertIsNone(device.ui_positions(["Download now"]))
 
     def test_mobile_transport_is_from_the_matching_default_network(self):
@@ -424,6 +427,7 @@ class WaitsTest(unittest.TestCase):
 
     def test_device_setup_uses_probe_and_rest_while_the_stream_is_empty(self):
         runner = run.Run.__new__(run.Run)
+        runner.progress = None
         runner.w, runner.seed = self.w, 1
         runner.args = mock.Mock(apk="debug.apk", rounds=1, profile="rounds", trace=None)
         runner.servers = None
@@ -450,6 +454,7 @@ class WaitsTest(unittest.TestCase):
 
     def test_standby_setup_checks_the_framework_resource_before_the_runtime_switch(self):
         runner = run.Run.__new__(run.Run)
+        runner.progress = None
         runner.w = self.w
         runner.setting, runner.trace = mock.Mock(), mock.Mock()
         with mock.patch.object(device, "field", return_value="false"):
@@ -465,6 +470,7 @@ class WaitsTest(unittest.TestCase):
 
     def kill_with_probe(self, state, shell):
         runner = run.Run.__new__(run.Run)
+        runner.progress = None
         runner.w = self.w
         runner.app_pid = mock.Mock(return_value="1879")
         runner.probe = device.Probe()

@@ -490,9 +490,9 @@ def ui_positions(labels):
     result = shell(f"uiautomator dump {path} && cat {path}")
     if result is None:
         return None
-    _, marker, xml = result.partition("<?xml")
-    if not marker:
-        return unread("uiautomator dump", "expected an accessibility XML tree")
+    status, marker, xml = result.partition("<?xml")
+    if not marker or not any(line.endswith(f" dumped to: {path}") for line in status.splitlines()):
+        return unread("uiautomator dump", "expected a successful fresh accessibility dump")
     try:
         root = ET.fromstring(marker + xml)
     except ET.ParseError:

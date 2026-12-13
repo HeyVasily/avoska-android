@@ -90,6 +90,8 @@ class Run:
         options = f"--profile {self.args.profile} --seed {self.seed} --rounds {self.args.rounds}"
         if self.args.trace:
             options = "--trace replay-plan.json"
+        if self.args.profile == "relay":
+            return f"E2E_CONNECTED=1 bash dev/resilience.sh {options}"
         return f"{api}bash dev/resilience.sh {options}"
 
     def attempted_prefix(self):

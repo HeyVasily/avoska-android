@@ -8,7 +8,8 @@
 #   --rounds R  rounds per run (default 3)
 # Env: ANDROID_HOME, ANDROID_NDK_HOME (as for dev/build-app.sh).
 #   E2E_CONNECTED=1 uses a connected x86_64 emulator (select with ANDROID_SERIAL); otherwise the
-#   script leases one from android-broker (E2E_API, default 36).
+#   script leases one from android-broker (E2E_API, default 36). The relay profile requires the
+#   connected emulator and its runner loopback alias.
 #   E2E_HOST_IP overrides the address the emulator dials (as in dev/e2e-emulator.sh).
 #   E2E_TIMEOUT_SCALE (default 1) multiplies every wait's timeout.
 # Results: .build/resilience/ (result.txt, verdict.json, scenario.json, trace.jsonl, waits.jsonl,
@@ -31,7 +32,15 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     --trace)
-      args+=("$1" "${2:?option needs a value}")
+      trace="$(realpath -m -- "${2:?--trace needs a value}")"
+      output="$(realpath -m -- "$OUT")"
+      case "$trace" in
+        "$output"|"$output/"*)
+          printf 'Copy the trace outside .build/resilience before replaying it\n' >&2
+          exit 2
+          ;;
+      esac
+      args+=("$1" "$trace")
       shift 2
       ;;
     --seed|--rounds)
@@ -45,6 +54,10 @@ done
 
 DEVICE_TOOL=android-broker
 if [ "${E2E_CONNECTED:-0}" = 1 ]; then DEVICE_TOOL=adb; fi
+if [ "$profile" = relay ] && [ "$DEVICE_TOOL" != adb ]; then
+  printf 'The relay profile needs a connected emulator with runner loopback at 10.0.2.2. Set E2E_CONNECTED=1.\n' >&2
+  exit 2
+fi
 for tool in "$DEVICE_TOOL" python3 go; do
   command -v "$tool" >/dev/null || { printf '%s is required\n' "$tool" >&2; exit 1; }
 done

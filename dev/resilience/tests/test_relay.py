@@ -4,6 +4,7 @@ from pathlib import Path
 import shlex
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -11,9 +12,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import device
 import relay
+import run
 
 
 class RelayTest(unittest.TestCase):
+    def test_printed_relay_replay_uses_a_connected_emulator(self):
+        args = SimpleNamespace(profile="relay", host_ip="10.0.2.2", bind_ip="127.0.0.1", seed=7, rounds=3,
+                               trace=None, out="/nonexistent", peer="peer")
+        self.assertEqual(run.Run(args).replay(), "E2E_CONNECTED=1 bash dev/resilience.sh --profile relay --seed 7 --rounds 3")
+
     def test_requires_a_connected_relay_and_checks_every_link(self):
         relayed = {"type": "relay-server"}
         direct = {"type": "tcp-server"}

@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -27,6 +28,21 @@ def full_trace(seed):
 
 
 class ReplayTest(unittest.TestCase):
+    def test_in_place_trace_is_rejected_before_removing_evidence(self):
+        with tempfile.TemporaryDirectory() as output:
+            root = Path(output)
+            artifact = root / ".build/resilience/replay-plan.json"
+            artifact.parent.mkdir(parents=True)
+            artifact.write_text("saved evidence", encoding="utf-8")
+            alias = root / "alias.json"
+            alias.symlink_to(artifact)
+            launcher = root / "dev/resilience.sh"
+            launcher.parent.mkdir()
+            shutil.copyfile(Path(run.__file__).resolve().parents[1] / "resilience.sh", launcher)
+            code, _ = run.waits.run(["bash", str(launcher), "--trace", str(alias)], timeout=5)
+            self.assertEqual(code, 2)
+            self.assertEqual(artifact.read_text(), "saved evidence")
+
     def test_round_prefix_retains_the_original_file_ids(self):
         trace = full_trace(7)
         plan = replay.plan_for(trace)
