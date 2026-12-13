@@ -31,16 +31,29 @@ internal class Removals(
     fun isKept(folderId: String, path: String): Boolean = SelectionStore.isKept(selection.snapshot(folderId).rules, path)
 
     /** Removes what is not kept at or under [root] and clears its journal entry. False if a deletion failed. */
-    fun finish(folderId: String, root: String): Boolean {
-        val local = try {
-            catalogue.remove(folderId, root, selection) { isKept(folderId, it) }
+    fun finish(folderId: String, root: String): Boolean = root in finishAll(folderId, listOf(root))
+
+    /**
+     * [finish] for all [roots] together: deletes their copies, then saves the catalogue once and
+     * clears the finished roots from the journal in one write. Until that write the journal lists
+     * every root, so a start after a crash repeats the rest; files already gone are skipped.
+     * A root deselected again during the cleanup keeps its newer journal entry. Returns the
+     * finished roots.
+     */
+    fun finishAll(folderId: String, roots: Collection<String>): Set<String> {
+        val requested = roots.toSet()
+        // The requests this cleanup serves; one journalled again meanwhile stays for its own cleanup.
+        val serving = selection.removalGenerations(folderId).filterKeys { it in requested }
+        val done = try {
+            catalogue.remove(folderId, requested, selection) { isKept(folderId, it) }
         } catch (e: Exception) {
             report("remove local copies under a deselected root", e)
-            false
+            emptySet()
         }
-        discard(folderId) { it.isAtOrUnder(root) && !isKept(folderId, it) }
-        if (local) selection.endRemoval(folderId, root) else report("a deselected copy could not be deleted", null)
-        return local
+        discard(folderId) { it.isAtOrUnderAny(requested) && !isKept(folderId, it) }
+        if (done.size < requested.size) report("a deselected copy could not be deleted", null)
+        selection.endRemovals(folderId, serving.filterKeys { it in done })
+        return done
     }
 
     /**
@@ -50,7 +63,7 @@ internal class Removals(
      */
     fun recover(folderIds: Collection<String> = emptyList()): Boolean {
         val journalled = selection.removals().entries.fold(true) { ok, (folderId, roots) ->
-            roots.fold(ok) { all, root -> finish(folderId, root) && all }
+            finishAll(folderId, roots).size == roots.size && ok
         }
         if (!selection.intact) return journalled
         return folderIds.fold(journalled) { ok, folderId ->

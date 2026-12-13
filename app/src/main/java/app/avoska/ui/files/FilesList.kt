@@ -7,7 +7,12 @@ import kotlin.time.Duration.Companion.seconds
 
 sealed interface FilesList {
     data object Removed : FilesList
-    data class Rows(val entries: List<FileRow>, val selectHint: Boolean) : FilesList
+    /** [groups] holds the same [entries] on the On device tab, by parent folder. */
+    data class Rows(
+        val entries: List<FileRow>,
+        val selectHint: Boolean,
+        val groups: List<OnDeviceGroup>? = null,
+    ) : FilesList
     data object NothingKept : FilesList
     data object Empty : FilesList
     data object Offline : FilesList

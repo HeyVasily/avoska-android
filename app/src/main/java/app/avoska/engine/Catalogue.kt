@@ -31,6 +31,8 @@ class Catalogue(
     private val file: File,
     libraryRoot: File,
     private val onReadError: (Exception) -> Unit = {},
+    /** Writes the file atomically; tests pass one that counts or fails. */
+    private val write: (File, JsonObject) -> Unit = ::writeAtomicJson,
 ) {
     private data class Record(val identity: FileIdentity, val from: String? = null)
 
@@ -165,36 +167,46 @@ class Catalogue(
      * crash leaves at most a row whose file is missing, which loading drops. Flushes once.
      * Returns false if any deletion failed; what could be removed is removed.
      */
-    fun remove(folderId: String, root: String, selection: SelectionStore, isKept: (String) -> Boolean): Boolean = synchronized(lock) {
+    fun remove(folderId: String, root: String, selection: SelectionStore, isKept: (String) -> Boolean): Boolean =
+        root in remove(folderId, listOf(root), selection, isKept)
+
+    /**
+     * [remove] for all [roots] together, with one flush. Returns the roots whose removal is
+     * complete: every deletion at or under them succeeded and the catalogue was saved.
+     */
+    fun remove(folderId: String, roots: Collection<String>, selection: SelectionStore, isKept: (String) -> Boolean): Set<String> = synchronized(lock) {
         recoverMoves(selection)
         val folder = targetDirectory(folderId)
         val copies = folders[folderId]
-        var complete = true
+        val requested = roots.toSet()
+        val failed = mutableListOf<String>()
         fun delete(path: File): Boolean = try {
             Files.deleteIfExists(path.toPath())
             syncDirectory(checkNotNull(path.parentFile))
             pruneDirectories(checkNotNull(path.parentFile), folder)
             true
         } catch (_: IOException) {
-            complete = false
             false
         }
         if (copies != null) {
-            for (name in copies.keys.filter { it.isAtOrUnder(root) }) {
+            for (name in copies.keys.filter { it.isAtOrUnderAny(requested) }) {
                 if (isKept(name)) continue
                 val path = localPath(FileRef(folderId, name))
-                if (path != null && !delete(path)) continue
+                if (path != null && !delete(path)) {
+                    failed += name
+                    continue
+                }
                 copies.remove(name)
                 dirty = true
             }
         }
-        if (!removeUntracked(folderId, root, isKept, ::delete)) complete = false
+        val incomplete = requested.filterTo(mutableSetOf()) { root -> !removeUntracked(folderId, root, isKept, ::delete) }
         try {
             flush()
         } catch (_: IOException) {
-            complete = false
+            return@synchronized emptySet()
         }
-        complete
+        requested.filterTo(mutableSetOf()) { root -> root !in incomplete && failed.none { it.isAtOrUnder(root) } }
     }
 
     /**
@@ -265,7 +277,7 @@ class Catalogue(
                 })
             }))
         }
-        writeAtomicJson(file, json)
+        write(file, json)
         dirty = false
     }
 

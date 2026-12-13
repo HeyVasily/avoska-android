@@ -145,6 +145,82 @@ class SelectionStoreTest {
     }
 
     @Test
+    fun severalFilesAreDeselectedAndJournalledTogetherOrNotAtAll() {
+        val file = File(tmp.root, "selection.json")
+        val s = store(file)
+        s.set("media", "Series", true)
+        val season = listOf("Series/Episode 01.mkv", "Series/Episode 02.mkv")
+        // A failed write leaves every file selected and nothing journalled.
+        assertTrue(File(file.path + ".tmp").mkdir())
+        assertFalse(s.beginRemovals("media", season))
+        assertTrue(season.all { s.kept("media", it) })
+        assertEquals(emptyMap<String, Set<String>>(), store(file).removals())
+        assertTrue(File(file.path + ".tmp").delete())
+
+        assertTrue(s.beginRemovals("media", season))
+        val reloaded = store(file)
+        assertEquals(mapOf("media" to season.toSet()), reloaded.removals())
+        assertTrue(season.none { reloaded.kept("media", it) })
+        // Only those files: the rest of the folder, and files added to it later, stay selected.
+        assertTrue(reloaded.kept("media", "Series/Episode 03.mkv"))
+        assertTrue(reloaded.kept("media", "Series/Season 2/Episode 01.mkv"))
+    }
+
+    @Test
+    fun aLargeAlbumIsJournalledInOnePassWhileOtherCallsKeepGoing() {
+        val file = File(tmp.root, "selection.json")
+        val s = store(file)
+        s.set("media", "Album", true)
+        val photos = (1..12_000).map { "Album/photo $it.jpg" }
+        var slowest = 0L
+        var done = false
+        val batch = Thread {
+            assertTrue(s.beginRemovals("media", photos))
+            done = true
+        }
+        batch.start()
+        // Another selection action meanwhile, as a Keep tap does through the engine.
+        while (batch.isAlive) {
+            val start = System.nanoTime()
+            s.folderRemovals()
+            slowest = maxOf(slowest, System.nanoTime() - start)
+        }
+        batch.join()
+        assertTrue(done)
+        assertTrue("a call waited ${slowest / 1_000_000} ms", slowest < 1_000_000_000L)
+        val reloaded = store(file)
+        assertEquals(photos.toSet(), reloaded.removals()["media"])
+        assertTrue(photos.none { reloaded.kept("media", it) })
+        assertTrue("the album's other photos stay selected", reloaded.kept("media", "Album/photo 12001.jpg"))
+    }
+
+    @Test
+    fun aBatchKeepsInheritedChoicesAndCoversNestedPaths() {
+        val file = File(tmp.root, "selection.json")
+        val s = store(file)
+        s.set("media", "Series", true)
+        s.set("media", "Series/Season 2", false)
+        s.set("media", "Series/Season 2/e1.mkv", true)
+        assertTrue(s.beginRemovals("media", listOf("Series/Season 1", "Series/Season 1/e1.mkv", "Series/Season 2/e1.mkv")))
+        val reloaded = store(file)
+        // A requested path inside another requested path is covered by it.
+        assertEquals(setOf("Series/Season 1", "Series/Season 2/e1.mkv"), reloaded.removals()["media"])
+        // Season 2 was already off, so its file needs no rule of its own.
+        assertEquals(mapOf("Series" to true, "Series/Season 2" to false, "Series/Season 1" to false), reloaded.rules.value["media"])
+        assertTrue(reloaded.kept("media", "Series/Season 3/e1.mkv"))
+    }
+
+    @Test
+    fun aPathIsAtOrUnderAnyOfSeveralRoots() {
+        val roots = setOf("Series/Season 1", "a.mkv")
+        assertTrue("Series/Season 1/e.mkv".isAtOrUnderAny(roots))
+        assertTrue("a.mkv".isAtOrUnderAny(roots))
+        assertFalse("Series/Season 10/e.mkv".isAtOrUnderAny(roots))
+        assertFalse("Series".isAtOrUnderAny(roots))
+        assertTrue("anything".isAtOrUnderAny(setOf("")))
+    }
+
+    @Test
     fun aRemovalOfSomethingNotSelectedIsStillJournalled() {
         val file = File(tmp.root, "selection.json")
         val s = store(file)

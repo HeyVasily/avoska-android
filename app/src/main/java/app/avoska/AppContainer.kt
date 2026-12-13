@@ -107,9 +107,9 @@ class AppContainer(context: Context, demo: Boolean) {
             dataRoot = File(files, "folders"),
             selection = SelectionStore(File(files, "selection.json")),
             cache = StatusCache(File(files, "status.json")),
-            catalogue = Catalogue(File(files, "catalogue.json"), File(files, "library")) {
+            catalogue = Catalogue(File(files, "catalogue.json"), File(files, "library"), onReadError = {
                 android.util.Log.w("AvoskaEngine", "Could not read the file catalogue", it)
-            },
+            }),
             networkBlock = networkBlock,
             transferHost = checkNotNull(host),
             network = settings.preferences.map { it.networkJson() }

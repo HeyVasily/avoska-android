@@ -16,7 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FilesListTest {
-    private val row = FileRow(Entry(FileRef("media", "video.mkv"), FileKind.VIDEO, 1, 0, false, EntryState.NotSelected, 0, hasLocalCopy = false), null)
+    private val row = FileRow(Entry(FileRef("media", "video.mkv"), FileKind.VIDEO, 1, 0, false, EntryState.NotSelected, 0, hasLocalCopy = false))
 
     @Test
     fun anIndexedFolderWithNoSharingDevicePointsToPairingWhenEmpty() {

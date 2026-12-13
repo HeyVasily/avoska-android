@@ -86,7 +86,7 @@ object DebugHooks {
                 val entry = runBlocking {
                     engine.fileList(DemoData.FOLDER_ID, "").first().entries.single { it.name == "Drone footage raw.mov" }
                 }
-                filesAction = { it.openFile(FileRow(entry, null), metered = name == "files-metered-download") }
+                filesAction = { it.openFile(FileRow(entry), metered = name == "files-metered-download") }
             }
             "files-menu" -> files.also { filesAction = { it.showMenu(ref("Conference talk.mp4")) } }
             "files-remove" -> files.also { filesAction = { it.requestRemove(ref("Altai trip 2024.mp4")) } }

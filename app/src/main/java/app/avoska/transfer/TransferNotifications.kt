@@ -19,6 +19,7 @@ import app.avoska.engine.TransferRequest
 import app.avoska.engine.TransferResult
 import app.avoska.ui.common.formatProgress
 import app.avoska.ui.common.percent
+import app.avoska.ui.common.timeLeftText
 
 private const val PAUSE = "app.avoska.transfer.PAUSE"
 private const val STOP = "app.avoska.transfer.STOP"
@@ -63,7 +64,7 @@ internal class TransferNotifications(private val context: Context) {
             setOnlyAlertOnce(true)
             setProgress(100, status.progressPercent(), starting)
             if (!starting) {
-                setContentText(if (waiting) context.getString(R.string.sync_waiting_for_device) else status?.sizeText())
+                setContentText(if (waiting) context.getString(R.string.sync_waiting_for_device) else status.progressText())
                 addAction(action(R.string.pause, broadcast(PAUSE, request.kind)))
             }
             addAction(action(R.string.stop, broadcast(STOP, request.kind)))
@@ -181,6 +182,12 @@ internal class TransferNotifications(private val context: Context) {
     )
 
     private fun SyncStatus?.progressPercent() = if (this == null) 0 else percent(doneBytes, totalBytes)
+
+    /** "2.3 of 6.8 GB · about 12 min left" while the rate is known. */
+    private fun SyncStatus.progressText(): String {
+        val left = secondsLeft?.let { context.getString(R.string.separator) + timeLeftText(context.resources, it) }
+        return sizeText() + left.orEmpty()
+    }
 
     private fun SyncStatus.sizeText(): String {
         val (done, total) = formatProgress(doneBytes, totalBytes, context.resources.configuration.locales[0])

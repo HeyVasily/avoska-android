@@ -47,9 +47,9 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
 - [x] **Settings order.** Sync (Sync network, Offline mode), Devices, Folders, Storage, Advanced (Discovery and relays, My device ID), About. Storage opens On device sorted by size; with several folders it opens the folder list. Check: the `settings` scene.
 - [x] **Status.** The status without a connected device reads "No computer connected", and the status line opens a sheet that lists the devices with advice. "Syncthing could not start" has Retry, and a link to Discovery and relays when its saved choice is unreadable. Check: view model tests.
 - [x] **Folder password.** After Save or Accept, show "Saving…" while Syncthing saves the change. A successful Save shows "Saved". A successfully configured offer follows the normal offer navigation. If saving fails, keep the form open for Retry. If Syncthing later reports a password problem, show the device warning and let the user reopen Folder password from Files or Settings. Opened from a folder's banner, the form preselects that folder and keeps the other choices visible. The hint reads "Use the folder password set on your computer." Check: `FolderPasswordViewModelTest` and the password persistence and offer recovery tests.
-- [ ] **Sort and tab.** The sort order is saved in the app settings and applies in every folder. The app opens on On device when offline mode is on or the phone is without a network. Check: `AppSettingsTest`; a view model test.
-- [ ] **Time remaining.** The bar and the notification show "about 12 min left", from a smoothed rate. Check: a unit test with a virtual clock.
-- [ ] **On device groups.** On device is grouped by parent folder (for example a season), headed by the path inside the shared folder, each group with "Remove (14.2 GB)" and one confirmation. Check: `FilesModelTest`; the `files-on-device` scene.
+- [x] **Sort and tab.** The sort order is saved in the app settings and applies in every folder. The app opens on On device when offline mode is on or the phone is without a network. Check: `AppSettingsTest`; a view model test.
+- [x] **Time remaining.** The bar and the notification show "about 12 min left", from a smoothed rate. Check: a unit test with a virtual clock.
+- [x] **On device groups.** On device is grouped by parent folder (for example a season), headed by the path inside the shared folder, each group with "Remove (14.2 GB)" and one confirmation. Check: `FilesModelTest`; the `files-on-device` scene.
 - [ ] **Long texts.** At 360 dp width: the sync bar puts its buttons under the text when they are too wide for one row; a Files banner puts its buttons under the text, as the offer card does; a Settings row puts the value under the title; the On device tab label fits its half. Check: Compose tests with English sample labels as long as the German and Russian ones: 25, 10 and 5 characters in the paused bar, 10 and 8 on a banner, a 27-character Settings title, a 23-character tab label.
 - [ ] **Wording.** Pasted text that contains a device ID is accepted. Share on My device ID sends the ID with one line: "In Syncthing choose Add Remote Device and paste this ID". The row state "On device, outdated" reads "Update available". Check: `DeviceIdsTest`.
 - [ ] **Batch 3 close.** Flows 2, 3 and 9, `docs/design/ui.md` and the screenshots match the app. `bash dev/check.sh` passes.
@@ -149,6 +149,20 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
   Files and Settings. The form preselects the banner's folder and keeps other choices visible.
   View-model, password persistence and offer recovery tests cover the flow. The light and dark
   scenes show the offer form and the Files warning.
+- The sort order is saved in the app settings and applies in every folder; Storage still opens
+  sorted by size. A folder root opens on On device in offline mode or without a network.
+  `AppSettingsTest` and `FilesViewModelTest` cover both.
+- A running sync or download shows "about 12 min left" in the bar and the notification, from a
+  rate smoothed over about 20 seconds, after 5 seconds of measuring; from an hour on it rounds
+  to 5 minutes. After 15 seconds without progress it disappears until new bytes are measured
+  afresh. `RemainingTimeTest` drives the estimate, a stall and the recovery with a virtual clock.
+- On device groups its files by parent folder, headed by the path inside the shared folder or
+  the folder's name for its root files, in the chosen sort order. Each group's "Remove (14.2 GB)"
+  removes exactly the listed files after one confirmation: one journal write deselects them all,
+  a restart finishes the removal, and the confirmation closes for good once those files are gone.
+  `FilesModelTest`, `FilesViewModelTest`, `SelectionStoreTest` and `RemovalsTest` cover the
+  groups; the `files-on-device`, `files-offline`, `files-syncing` and `files-tap-download` scenes
+  show groups, the offline start on On device and the time left in both themes.
 
 ## Next
 - Network resume in its own pull request.

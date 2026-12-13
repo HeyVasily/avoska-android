@@ -7,6 +7,7 @@ import app.avoska.AppSettings
 import app.avoska.R
 import app.avoska.engine.Device
 import app.avoska.Preferences
+import app.avoska.SortOrder
 import app.avoska.SyncNetwork
 import app.avoska.engine.Connection
 import app.avoska.engine.FileList
@@ -74,6 +75,8 @@ sealed interface SyncBar {
         val starting: Boolean = false,
         val waitingForDevice: Boolean = false,
         val networkBlock: SyncNetworkBlock? = null,
+        /** Seconds left at the recent download rate, null while the rate is not known. */
+        val secondsLeft: Long? = null,
     ) : SyncBar
 }
 
@@ -130,6 +133,10 @@ data class FilesUiState(
     val passwordProblem: PasswordProblem? = null,
     val menu: FileRow? = null,
     val confirmRemove: FileRow? = null,
+    /** An On device group whose Remove waits for confirmation: the requested files still on the device. */
+    val confirmRemoveGroup: OnDeviceGroup? = null,
+    /** The shared folder's label, the heading of its root files on the On device tab. */
+    val folderLabel: String = title,
     val details: FileRow? = null,
     val message: FilesMessage? = null,
     val confirmDownload: Entry? = null,
@@ -149,6 +156,9 @@ data class FilesUiState(
 
 class TapDownload(val ref: FileRef)
 
+/** Identity matters: a new Remove press is a new request even for the same files. */
+class RemoveGroupRequest(val path: String, val refs: Set<FileRef>)
+
 /** A file to open and what the engine found for it: null when no copy is on the device. */
 data class OpenRequest(val ref: FileRef, val target: OpenTarget?)
 
@@ -159,9 +169,12 @@ private data class LocalUi(
     val introducerAttempt: IntroducerOffer? = null,
     val accepted: FolderOffer? = null,
     val tab: FilesTab = FilesTab.ALL,
-    val sort: SortOrder = SortOrder.NAME,
+    /** Storage's size order for this screen; otherwise the saved order applies. */
+    val sort: SortOrder? = null,
     val menu: FileRef? = null,
     val remove: FileRef? = null,
+    /** The On device group to remove and the files it held when the user pressed Remove. */
+    val removeGroup: RemoveGroupRequest? = null,
     val details: FileRef? = null,
     val message: FilesMessage? = null,
     val confirmDownload: Entry? = null,
@@ -180,7 +193,13 @@ class FilesViewModel(
     fromStorage: Boolean = false,
 ) : ViewModel() {
     private val local = MutableStateFlow(
-        if (fromStorage && dir.isEmpty()) LocalUi(tab = FilesTab.ON_DEVICE, sort = SortOrder.SIZE) else LocalUi(),
+        when {
+            dir.isNotEmpty() -> LocalUi()
+            fromStorage -> LocalUi(tab = FilesTab.ON_DEVICE, sort = SortOrder.SIZE)
+            // Without a network only the files on the device open.
+            settings.preferences.value.offlineMode || isNetworkMetered() == null -> LocalUi(tab = FilesTab.ON_DEVICE)
+            else -> LocalUi()
+        },
     )
     private val offerRetries = mutableMapOf<Pair<String, String>, FilesMessage.FolderAcceptFailed>()
     private var pendingOpen: Job? = null
@@ -216,7 +235,15 @@ class FilesViewModel(
             engine.fileList(folderId, dir).map<FileList, FileList?> { it }.onStart { emit(null) },
             local,
             indexDeadline,
-        ) { status, prefs, listing, ui, _ -> build(status, prefs, listing, ui) }
+        ) { status, prefs, listing, ui, _ ->
+            build(status, prefs, listing, ui).also { state ->
+                // A request whose files have all left the device expires, so it never reopens for others.
+                val request = ui.removeGroup
+                if (request != null && listing != null && state.confirmRemoveGroup == null) {
+                    local.update { if (it.removeGroup === request) it.copy(removeGroup = null) else it }
+                }
+            }
+        }
             .flowOn(Dispatchers.Default)
             .stateIn(
                 viewModelScope,
@@ -257,7 +284,10 @@ class FilesViewModel(
     fun selectTab(tab: FilesTab) = local.update { it.copy(tab = tab) }
     fun retryEngineStart() = engine.retryEngineStart()
 
-    fun selectSort(sort: SortOrder) = local.update { it.copy(sort = sort) }
+    fun selectSort(sort: SortOrder) {
+        settings.setSortOrder(sort)
+        local.update { it.copy(sort = null) }
+    }
 
     fun toggleKeep(row: FileRow, keep: Boolean) {
         when {
@@ -398,6 +428,28 @@ class FilesViewModel(
     }
 
     fun dismissRemove() = local.update { it.copy(remove = null) }
+
+    fun requestRemoveGroup(group: OnDeviceGroup) = local.update {
+        it.copy(removeGroup = RemoveGroupRequest(group.path, group.rows.mapTo(mutableSetOf()) { row -> row.entry.ref }))
+    }
+
+    /**
+     * Removes exactly the [shown] files, as listed when the user confirmed, in one engine
+     * operation away from the main thread.
+     */
+    fun confirmRemoveGroup(shown: OnDeviceGroup) {
+        if (local.value.removeGroup?.path != shown.path) return
+        local.update { it.copy(removeGroup = null) }
+        val refs = shown.rows.map { it.entry.ref }
+        // Deselecting the tapped file ends its download, so it does not open later by itself.
+        if (pendingRef in refs) cancelPendingOpen()
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) { engine.removeLocal(folderId, refs.map { it.path }) }
+            if (!saved) local.update { it.copy(message = FilesMessage.SelectionNotSaved) }
+        }
+    }
+
+    fun dismissRemoveGroup() = local.update { it.copy(removeGroup = null) }
     fun dismissDetails() = local.update { it.copy(details = null) }
     fun messageShown() = local.update { it.copy(message = null) }
 
@@ -469,22 +521,27 @@ class FilesViewModel(
         val onDevice = listing?.onDevice?.let { files ->
             if (dir.isEmpty()) files else files.filter { it.ref.path.startsWith("$dir/") }
         }
-        val rows = if (ui.tab == FilesTab.ALL) listing?.entries?.map { FileRow(it, location = null) }
-            else onDevice?.map { FileRow(it, location = locationOf(it, label)) }
+        val sort = ui.sort ?: prefs.sortOrder
+        val rows = if (ui.tab == FilesTab.ALL) listing?.entries?.map { FileRow(it) }
+            else onDevice?.map { FileRow(it, onDeviceTab = true) }
         val list = if (listing?.acceptFailed == true && ui.tab == FilesTab.ALL && status.listSource != ListSource.OFFLINE) {
             FilesList.Unavailable
         } else filesList(
-            ui.tab, status.listSource, folder != null, listing?.listing, rows?.let { sortRows(it, ui.sort) },
+            ui.tab, status.listSource, folder != null, listing?.listing, rows?.let { sortRows(it, sort) },
             status.folderConnections[folderId]?.elapsedNow(), !status.hasSelectionOrCopies,
             source?.let { it.name ?: it.id.substringBefore('-') },
             withoutSharingDevice = folder?.deviceCount == 0,
-        )
+        ).let { found ->
+            if (ui.tab != FilesTab.ON_DEVICE || found !is FilesList.Rows) return@let found
+            val groups = groupOnDevice(found.entries, sort)
+            found.copy(entries = groups.flatMap { it.rows }, groups = groups)
+        }
         val byRef = (list as? FilesList.Rows)?.entries.orEmpty().associateBy { it.entry.ref }
         return FilesUiState(
             title = if (dir.isEmpty()) label else dir.substringAfterLast('/'),
             connectionDetails = status.connectionDetails(prefs),
             tab = ui.tab,
-            sort = ui.sort,
+            sort = sort,
             list = list,
             onDeviceBytes = onDevice?.sumOf { it.localBytes },
             bar = syncBar(status, prefs),
@@ -497,6 +554,12 @@ class FilesViewModel(
                 ?.let { PasswordProblem(it.id, it.name ?: it.id.substringBefore('-'), it.password!!) },
             menu = ui.menu?.let(byRef::get),
             confirmRemove = ui.remove?.let(byRef::get),
+            confirmRemoveGroup = ui.removeGroup?.let { request ->
+                (list as? FilesList.Rows)?.groups?.firstOrNull { it.path == request.path }
+                    ?.let { group -> group.copy(rows = group.rows.filter { it.entry.ref in request.refs }) }
+                    ?.takeIf { it.rows.isNotEmpty() }
+            },
+            folderLabel = label,
             details = ui.details?.let(byRef::get),
             message = ui.message,
             confirmDownload = ui.confirmDownload,
@@ -544,6 +607,7 @@ internal fun syncBar(status: EngineStatus, prefs: Preferences): SyncBar {
             starting = run.starting,
             waitingForDevice = run.waitingForDevice,
             networkBlock = status.networkBlock,
+            secondsLeft = run.secondsLeft.takeUnless { run.paused || run.starting || run.waitingForDevice },
         )
     }
     val block = when {

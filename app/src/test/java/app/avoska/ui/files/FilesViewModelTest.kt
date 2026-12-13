@@ -3,6 +3,7 @@ package app.avoska.ui.files
 import androidx.lifecycle.viewModelScope
 import app.avoska.AppSettings
 import app.avoska.R
+import app.avoska.SortOrder
 import app.avoska.engine.Connection
 import java.io.File
 import app.avoska.engine.DemoData
@@ -69,8 +70,94 @@ class FilesViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun modelFor(engine: SyncEngine, settings: AppSettings, folderId: String, dir: String) =
-        FilesViewModel(engine, settings, folderId, dir).also(models::add)
+    private fun modelFor(
+        engine: SyncEngine,
+        settings: AppSettings,
+        folderId: String,
+        dir: String,
+        isNetworkMetered: () -> Boolean? = { false },
+        fromStorage: Boolean = false,
+    ) = FilesViewModel(engine, settings, folderId, dir, isNetworkMetered, fromStorage).also(models::add)
+
+    @Test
+    fun theChosenSortOrderIsSavedAndAppliesInEveryFolder() {
+        val settings = AppSettings()
+        val root = modelFor(engine, settings, DemoData.FOLDER_ID, "")
+        root.selectSort(SortOrder.SIZE)
+        assertEquals(SortOrder.SIZE, settings.preferences.value.sortOrder)
+        val series = modelFor(engine, settings, DemoData.FOLDER_ID, "Series")
+        val rows = runBlocking { withTimeout(TIMEOUT) { series.uiState.first { !it.rows.isNullOrEmpty() } } }
+        assertEquals(SortOrder.SIZE, rows.sort)
+        assertEquals(sortRows(rows.rows!!, SortOrder.SIZE), rows.rows)
+        // Storage shows sizes first without changing the saved order; a choice there is saved.
+        settings.setSortOrder(SortOrder.DATE)
+        val storage = modelFor(engine, settings, DemoData.FOLDER_ID, "", fromStorage = true)
+        assertEquals(SortOrder.SIZE, storage.uiState.value.sort)
+        assertEquals(SortOrder.DATE, settings.preferences.value.sortOrder)
+        storage.selectSort(SortOrder.NAME)
+        assertEquals(SortOrder.NAME, settings.preferences.value.sortOrder)
+        assertEquals(SortOrder.NAME, runBlocking { withTimeout(TIMEOUT) { storage.uiState.first { it.sort == SortOrder.NAME } } }.sort)
+    }
+
+    @Test
+    fun anOnDeviceGroupIsRemovedAfterOneConfirmation() {
+        viewModel.selectTab(FilesTab.ON_DEVICE)
+        val shown = runBlocking { withTimeout(TIMEOUT) { viewModel.uiState.first { (it.list as? FilesList.Rows)?.groups != null } } }
+        val groups = (shown.list as FilesList.Rows).groups!!
+        assertEquals(listOf("", "Series"), groups.map { it.path })
+        assertEquals(groups.flatMap { it.rows }, shown.rows)
+        assertEquals(DemoData.FOLDER_LABEL, shown.folderLabel)
+        val series = groups[1]
+        viewModel.requestRemoveGroup(series)
+        // The state is combined on another dispatcher: wait for each change.
+        runBlocking { withTimeout(TIMEOUT) { viewModel.uiState.first { it.confirmRemoveGroup == series } } }
+        viewModel.confirmRemoveGroup(series)
+        val after = runBlocking {
+            withTimeout(TIMEOUT) {
+                viewModel.uiState.first { s -> s.confirmRemoveGroup == null && (s.list as? FilesList.Rows)?.groups?.size == 1 }
+            }
+        }
+        assertEquals(listOf(""), (after.list as FilesList.Rows).groups!!.map { it.path })
+        // A confirmation without a request does nothing.
+        viewModel.confirmRemoveGroup(groups[0])
+        val onDevice = runBlocking { engine.fileList(DemoData.FOLDER_ID, "").first() }.onDevice.map { it.ref }
+        assertEquals(groups[0].rows.map { it.entry.ref }, groups[0].rows.map { it.entry.ref }.filter { it in onDevice })
+    }
+
+    @Test
+    fun aGroupConfirmationExpiresWhenItsFilesLeaveAndStaysClosedWhenTheyReturn() {
+        fun groups(state: FilesUiState) = (state.list as? FilesList.Rows)?.groups
+        fun await(condition: (FilesUiState) -> Boolean) =
+            runBlocking { withTimeout(TIMEOUT) { viewModel.uiState.first(condition) } }
+        viewModel.selectTab(FilesTab.ON_DEVICE)
+        val series = groups(await { groups(it)?.size == 2 })!!.single { it.path == "Series" }
+        viewModel.requestRemoveGroup(series)
+        await { it.confirmRemoveGroup == series }
+
+        // The copies leave the device some other way: the confirmation closes for good.
+        assertTrue(engine.removeLocal(DemoData.FOLDER_ID, series.rows.map { it.entry.ref.path }))
+        await { it.confirmRemoveGroup == null && groups(it)?.size == 1 }
+
+        // The same files downloaded again do not reopen it.
+        engine.setKeep(FileRef(DemoData.FOLDER_ID, "Series"), true)
+        assertTrue(engine.startSync())
+        // One file per step, the sync's other files included.
+        repeat(20) { engine.advance(20_000 * MB) }
+        val back = await { groups(it)?.any { g -> g.path == "Series" && g.rows.size == series.rows.size } == true }
+        assertNull(back.confirmRemoveGroup)
+        assertNull(viewModel.uiState.value.confirmRemoveGroup)
+    }
+
+    @Test
+    fun theFolderOpensOnOnDeviceInOfflineModeOrWithoutANetwork() {
+        assertEquals(FilesTab.ALL, modelFor(engine, AppSettings(), DemoData.FOLDER_ID, "").uiState.value.tab)
+        assertEquals(FilesTab.ALL, modelFor(engine, AppSettings(), DemoData.FOLDER_ID, "", { true }).uiState.value.tab)
+        val offline = AppSettings().apply { setOfflineMode(true) }
+        assertEquals(FilesTab.ON_DEVICE, modelFor(engine, offline, DemoData.FOLDER_ID, "").uiState.value.tab)
+        assertEquals(FilesTab.ON_DEVICE, modelFor(engine, AppSettings(), DemoData.FOLDER_ID, "", { null }).uiState.value.tab)
+        // A subfolder is opened from All files, so it stays there.
+        assertEquals(FilesTab.ALL, modelFor(engine, offline, DemoData.FOLDER_ID, "Series", { null }).uiState.value.tab)
+    }
 
     private fun row(name: String) = runBlocking {
         withTimeout(TIMEOUT) { viewModel.uiState.first { s -> s.rows.orEmpty().any { it.entry.name == name } } }

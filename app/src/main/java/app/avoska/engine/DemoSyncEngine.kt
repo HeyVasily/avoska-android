@@ -110,6 +110,11 @@ class DemoSyncEngine(
         return true
     }
 
+    override fun removeLocal(folderId: String, paths: List<String>): Boolean {
+        mutate { s -> paths.fold(s) { state, path -> keepChanged(state, FileRef(folderId, path), keep = false) } }
+        return true
+    }
+
     private fun keepChanged(s: DemoState, ref: FileRef, keep: Boolean): DemoState {
         val affected = s.filesUnder(ref).map { it.ref }.toSet()
         return if (keep) {
@@ -482,6 +487,9 @@ private fun DemoState.finishRunsWithoutWork(): DemoState = copy(
 private fun DemoState.received(file: DemoFile): Long =
     if (file.local == LocalCopy.CURRENT) file.sizeBytes else partial[file.ref] ?: 0L
 
+/** The rate the demo shows its time left at, as over a home Wi-Fi network. */
+private const val DEMO_BYTES_PER_SECOND = 12L * MB
+
 /** The run shown to the user: the active one, or the paused sync set aside. */
 private val DemoState.shownRun: DemoRun? get() = active ?: suspended
 
@@ -511,14 +519,17 @@ private fun DemoState.toStatus(): EngineStatus {
         sync = shownRun?.let { run ->
             val queued = run.queue.mapNotNull { files[it] }
             val current = currentOf(run)
+            val done = queued.sumOf { received(it) }
+            val total = queued.sumOf { it.sizeBytes }
             SyncStatus(
                 kind = run.kind,
-                doneBytes = queued.sumOf { received(it) },
-                totalBytes = queued.sumOf { it.sizeBytes },
+                doneBytes = done,
+                totalBytes = total,
                 fileNumber = (queued.indexOf(current) + 1).coerceAtLeast(1),
                 fileCount = queued.size,
                 paused = run.paused || active == null,
                 id = run.id,
+                secondsLeft = (total - done) / DEMO_BYTES_PER_SECOND,
             )
         },
         failure = failure,

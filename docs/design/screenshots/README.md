@@ -10,13 +10,13 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Files, first selection | `files-first-light.png` | `files-first-dark.png` | none |
 | Files, getting the first list | `files-getting-list-light.png` | `files-getting-list-dark.png` | none |
 | Files, empty folder | `files-empty-light.png` | `files-empty-dark.png` | none |
-| Files, On device tab | `files-on-device-light.png` | `files-on-device-dark.png` | `files.html` |
+| Files, On device tab grouped by folder | `files-on-device-light.png` | `files-on-device-dark.png` | `files.html` |
 | Tap to open, downloading | `files-tap-download-light.png` | `files-tap-download-dark.png` | none |
 | Tap to open, metered confirmation | `files-metered-download-light.png` | `files-metered-download-dark.png` | none |
-| Files, syncing | `files-syncing-light.png` | `files-syncing-dark.png` | `files.html` |
+| Files, syncing with the time left | `files-syncing-light.png` | `files-syncing-dark.png` | `files.html` |
 | File menu, file on device and outdated | `files-menu-light.png` | `files-menu-dark.png` | `files-states.html` |
 | Remove confirmation | `files-remove-light.png` | `files-remove-dark.png` | `files-states.html` |
-| Offline mode | `files-offline-light.png` | `files-offline-dark.png` | `files-states.html` |
+| Offline mode, opened on On device | `files-offline-light.png` | `files-offline-dark.png` | `files-states.html` |
 | No player for a video | `files-no-player-light.png` | `files-no-player-dark.png` | none |
 | Settings | `settings-light.png` | `settings-dark.png` | `settings.html` |
 | Sync network | `sync-network-light.png` | `sync-network-dark.png` | `settings.html` |
