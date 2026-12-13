@@ -156,7 +156,7 @@ Every emulator job writes the emulator's own output (`-stdouterr-file`, with ker
 
 `.github/workflows/resilience.yml` runs `dev/resilience.sh` ([verification.md](verification.md#resilience-suite)) on GitHub's hosted runners, one seed per job, on the images of the [instrumented jobs](#emulator): API 34 `aosp_atd` (4 KB pages, 2048 MiB, `-lowram`, deep idle enabled) and API 36 AOSP `default` (4 KB pages, 3072 MiB, deep idle enabled), with `fail-fast` off.
 
-The workflow starts the disposable emulator with writable system partitions so it can install the static App Standby overlay in the vendor partition. Android loads it on the suite's intentional reboot.
+The workflow starts the disposable emulator with writable system partitions so it can install the static App Standby overlay in the vendor partition. If the first remount requires an initial reboot to enable overlayfs, the workflow confirms that boot before installing the overlay. Android loads the overlay on the suite's intentional reboot.
 
 - **Nightly** at 01:43 UTC when `master` has changed since the last completed, not cancelled, scheduled run of this workflow: 3 seeds of 6 rounds on each API, six jobs of at most 60 minutes, at most 6 runner-hours.
   - **Measured:** setup and build take 3.5 to 5.5 minutes; the system image and the boot 1.3 to 1.9 minutes; the suite's own setup and pairing about 2 minutes; a round 23 to 183 seconds, growing with the selected data. A job of 3 rounds takes 9 to 14 minutes.

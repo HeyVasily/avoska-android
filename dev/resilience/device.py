@@ -497,12 +497,21 @@ def ui_positions(labels):
         return unread("uiautomator dump", "could not parse the accessibility tree")
     if root.tag != "hierarchy" or root.find("node") is None:
         return unread("uiautomator dump", "expected a nonempty accessibility hierarchy")
+    parents = {child: parent for parent in root.iter() for child in parent}
+
+    def enabled(node):
+        while node is not None:
+            if node.get("enabled") == "false":
+                return False
+            node = parents.get(node)
+        return True
+
     positions = {}
     for node in root.iter("node"):
-        if node.get("package") != PKG or node.get("enabled") == "false":
+        if node.get("package") != PKG:
             continue
         label = next((node.get(key) for key in ("text", "content-desc") if node.get(key) in labels), None)
-        if label is not None:
+        if label is not None and enabled(node):
             bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
             if bounds is None:
                 return unread("uiautomator dump", f"could not read bounds for {label!r}")

@@ -330,7 +330,7 @@ class Run:
             self.device_command(f"input tap {x} {y}")
             if label == "Dismiss":
                 self.tap_text(menu)
-            self.tap_text("Download now")
+            self.tap_text("Download now", limit=90)
             self.wait(90, f"Download now stages {path!r} as a single-file transfer",
                       lambda: self.part_in_flight(path, "SINGLE_DOWNLOAD"))
             self.model.select(path)
@@ -636,7 +636,7 @@ class Run:
         self.trace(op="storage_low", manual_sync=path, cleared=True)
         self.checkpoint(label="storage-mobile")
 
-    def ui_position(self, *labels):
+    def ui_position(self, *labels, limit=25):
         positions = {}
 
         def find():
@@ -645,11 +645,11 @@ class Run:
                 return None, "no accessibility tree"
             positions.update(found)
             return bool(positions), str(list(positions))
-        self.wait(25, f"a visible {', '.join(repr(label) for label in labels)}", find)
+        self.wait(limit, f"a visible and enabled {', '.join(repr(label) for label in labels)}", find)
         return next((label, positions[label]) for label in labels if label in positions)
 
-    def tap_text(self, label):
-        _, (x, y) = self.ui_position(label)
+    def tap_text(self, label, limit=25):
+        _, (x, y) = self.ui_position(label, limit=limit)
         self.device_command(f"input tap {x} {y}")
 
     def part_in_flight(self, path, kind):

@@ -57,8 +57,10 @@ class EvidenceTest(unittest.TestCase):
 <?xml version="1.0"?>
 <hierarchy>
   <node text="Download now" package="android" bounds="[10,20][30,40]"/>
-  <node text="Download now" package="app.avoska" enabled="false" bounds="[20,30][40,50]"/>
   <node text="Download now" package="app.avoska" enabled="true" bounds="[30,40][50,60]"/>
+  <node package="app.avoska" clickable="true" enabled="false">
+    <node text="Download now" package="app.avoska" enabled="true" bounds="[20,30][40,50]"/>
+  </node>
 </hierarchy>
 """
         with mock.patch.object(device, "shell", return_value=state):
