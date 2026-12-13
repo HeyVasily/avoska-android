@@ -1270,21 +1270,22 @@ def main():
                 f"{' ' + e.invariant + ' (' + oracle.INVARIANTS.get(e.invariant, '') + ')' if e.invariant else ''}\n{e}\n"
                 f"replay: {run.replay()}")
     finally:
-        run.trace(op="end", result=verdict.get("result", "error"))
-        save_diagnostics(args.out)
-        run.logcat.stop()
-        run.peer.stop()
-        if run.servers:
-            run.servers.stop()
         verdict["replay"] = run.replay()  # with the API the run observed
         verdict["api"] = int(run.api) if run.api and run.api.isdecimal() else None
+        replay.atomic_json(Path(args.out) / "verdict.json", verdict)
         if verdict.get("trace") and verdict["api"] in (34, 36, 37):
             prior = args.trace.get("reduction") if args.trace else None
             evidence = replay.carry_evidence(verdict["api"], verdict["signature"], verdict["trace"],
                                              prior, os.environ.get("GITHUB_SHA"))
             replay.atomic_json(Path(args.out) / "corpus-candidate.json", evidence)
-        with open(os.path.join(args.out, "verdict.json"), "w", encoding="utf-8") as f:
-            json.dump(verdict, f, indent=1)
+        run.trace(op="end", result=verdict.get("result", "error"))
+        try:
+            save_diagnostics(args.out)
+        finally:
+            run.logcat.stop()
+            run.peer.stop()
+            if run.servers:
+                run.servers.stop()
         with open(os.path.join(args.out, "waits-summary.txt"), "w", encoding="utf-8") as f:
             f.write(waits.summary(os.path.join(args.out, "waits.jsonl")))
     return code

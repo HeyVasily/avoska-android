@@ -115,6 +115,19 @@ def carry_evidence(api, signature, trace, prior, revision):
     return entry
 
 
+def trial_result(verdict, signature):
+    """Treat a trial that stopped in setup or the harness as inconclusive."""
+    result = verdict.get("result")
+    if result == "pass":
+        return False
+    if result == "fail":
+        if verdict.get("signature") == signature:
+            return True
+        if verdict.get("kind") in ("INVARIANT", "STUCK") and verdict.get("round", 0) > 0:
+            return False
+    return None
+
+
 def shrink(entry, source, output, command, deadline):
     """Run each candidate on the clean-app entry point of an already booted CI emulator."""
     signature, trace = entry["signature"], entry["trace"]
@@ -138,7 +151,7 @@ def shrink(entry, source, output, command, deadline):
         result = trial / "verdict.json"
         if status is None or not result.is_file():
             return None
-        return json.loads(result.read_text(encoding="utf-8")).get("signature") == signature
+        return trial_result(json.loads(result.read_text(encoding="utf-8")), signature)
 
     def saved(candidate, minimal):
         atomic_json(source / "corpus-candidate.json", dict(entry, trace=candidate, minimal=minimal,

@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import replay
 import report
+import run
 import scale
 import scenario
 
@@ -82,6 +83,35 @@ class ReplayTest(unittest.TestCase):
         prior = dict(trace=trace, signature="a", revision="one", rejected=sorted(rejected), minimal=False)
         self.assertEqual(replay.carry_evidence(36, "a", trace, prior, "one")["rejected"], sorted(rejected))
         self.assertEqual(replay.carry_evidence(36, "a", trace, prior, "two")["rejected"], [])
+
+    def test_a_trial_must_reach_a_workload_verdict_to_rule_out_a_deletion(self):
+        target = "original failure"
+        harness = {"result": "fail", "kind": "HARNESS", "round": 0, "signature": "failed install"}
+        self.assertIsNone(replay.trial_result(harness, target))
+        self.assertIsNone(replay.trial_result(dict(harness, round=1), target))
+        self.assertTrue(replay.trial_result(dict(harness, signature=target), target))
+        self.assertFalse(replay.trial_result(dict(harness, kind="INVARIANT", round=1), target))
+        self.assertFalse(replay.trial_result({"result": "pass"}, target))
+
+    def test_observed_failure_is_saved_before_device_diagnostics(self):
+        def fail_in_round(runner):
+            runner.api, runner.round = "36", 1
+            raise run.Failure("INVARIANT", "copies", "a download was corrupted")
+
+        with tempfile.TemporaryDirectory() as output:
+            root = Path(output)
+
+            def diagnostics(_):
+                verdict = json.loads((root / "verdict.json").read_text())
+                candidate = json.loads((root / "corpus-candidate.json").read_text())
+                self.assertEqual(verdict["result"], "fail")
+                self.assertEqual(candidate["signature"], verdict["signature"])
+
+            with (patch.object(run.Run, "play", fail_in_round), patch.object(run, "save_diagnostics", diagnostics),
+                  patch.object(sys, "argv", ["run.py", "--seed", "7", "--out", output,
+                                             "--apk", "debug.apk", "--viewer", "viewer.apk", "--peer", "peer"]),
+                  patch("builtins.print")):
+                self.assertEqual(run.main(), 1)
 
     def test_sparse_clip_offsets_point_to_physical_clusters(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -166,3 +196,13 @@ class ReportTest(unittest.TestCase):
         replay.atomic_json(current, [dict(entry, trace=short, minimal=True)])
         replay.atomic_json(candidate, dict(entry, trace=complete, minimal=False))
         self.assertEqual(report.merge_corpus([current, candidate]), [dict(entry, trace=short, minimal=True)])
+
+    def test_corpus_prefers_a_confirmed_trace_from_the_current_commit(self):
+        trace = full_trace(7)
+        old = {"api": 36, "signature": self.signature, "trace": dict(trace, keep=[[], []]),
+               "revision": "old", "minimal": True}
+        current = dict(old, revision="current", trace=trace, minimal=False)
+        previous_file, candidate_file = [self.root / name for name in ("corpus.json", "candidate.json")]
+        replay.atomic_json(previous_file, [old])
+        replay.atomic_json(candidate_file, current)
+        self.assertEqual(report.merge_corpus([previous_file, candidate_file]), [current])

@@ -32,13 +32,13 @@ def merge_corpus(paths):
             replay.plan_for(trace)
             prior = by_key.get((api, key))
             if prior is not None:
-                old = (prior["trace"]["until"], sum(map(len, prior["trace"]["keep"])))
-                new = (trace["until"], sum(map(len, trace["keep"])))
+                # The earlier reproducer may pass at this commit. Current evidence takes priority.
                 if prior.get("revision") == entry.get("revision"):
-                    old += (not prior["minimal"], -len(prior.get("rejected", [])))
-                    new += (not entry["minimal"], -len(rejected))
-                if old < new:
-                    continue
+                    old = (prior["trace"]["until"], sum(map(len, prior["trace"]["keep"])),
+                           not prior["minimal"], -len(prior.get("rejected", [])))
+                    new = (trace["until"], sum(map(len, trace["keep"])), not entry["minimal"], -len(rejected))
+                    if old < new:
+                        continue
                 del by_key[(api, key)]
             by_key[(api, key)] = entry
     return list(by_key.values())[-CORPUS_LIMIT:]
