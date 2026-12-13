@@ -265,7 +265,10 @@ def api37_permission(run, fail):
                 return None, f"{details}; {link_details}"
             dial = status.get("lastDialStatus", {}).get(run.peer.address, {})
             error = str(dial.get("error", "")).lower()
-            return not link and any(word in error for word in ("not permitted", "permission denied")), str(dial)
+            # Android drops restricted TCP packets, which can time out instead of returning EPERM.
+            # The peer was connected before changing the AppOp and must reconnect after restoring it.
+            blocked = any(word in error for word in ("not permitted", "permission denied", "i/o timeout"))
+            return not link and blocked, f"dial={dial}, peer={link_details}"
 
         evidence = run.wait(90, "the engine's fresh direct dial is denied by the local network gate", denied)
         run.trace(op="local_network_denied", app_op="ignore", dial=evidence)

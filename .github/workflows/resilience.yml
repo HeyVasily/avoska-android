@@ -150,10 +150,13 @@ jobs:
                   for n in range(count):
                       add(level, int(seed) if seed else run_id * 100 + len(runs) + 1, profile, profile)
           corpus = Path(".build/resilience-corpus/corpus.json")
-          if os.environ["GITHUB_EVENT_NAME"] == "schedule" and corpus.is_file():
-              for n, entry in enumerate(json.loads(corpus.read_text(encoding="utf-8")), 1):
-                  trace = entry["trace"]
-                  add(str(entry["api"]), trace["seed"], f"replay {n}", "rounds", trace)
+          if os.environ["GITHUB_EVENT_NAME"] == "schedule":
+              if seeds:
+                  add("37", run_id * 100 + len(runs) + 1, "api37", "api37")
+              if corpus.is_file():
+                  for n, entry in enumerate(json.loads(corpus.read_text(encoding="utf-8")), 1):
+                      trace = entry["trace"]
+                      add(str(entry["api"]), trace["seed"], f"replay {n}", "rounds", trace)
           print(json.dumps(runs))
           PY
           )"
