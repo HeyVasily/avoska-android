@@ -31,3 +31,15 @@ internal fun folderTimesAfterEvents(
     }
     return times
 }
+
+/** How long the index exchange stays quiet before a background run plans from it. */
+internal const val INDEX_QUIET_MILLIS = 5_000L
+
+/**
+ * Whether a connected computer's cluster configuration arrived ([configured]) and no cluster
+ * configuration or remote index arrived for [INDEX_QUIET_MILLIS] since [lastActivity]. Syncthing
+ * sends a computer's changes right after its cluster configuration and sends nothing when there
+ * are none, so a quiet exchange means the index is current.
+ */
+internal fun indexesQuiet(connected: Set<String>, configured: Set<String>, lastActivity: Long?, now: Long): Boolean =
+    connected.any(configured::contains) && lastActivity != null && now - lastActivity >= INDEX_QUIET_MILLIS

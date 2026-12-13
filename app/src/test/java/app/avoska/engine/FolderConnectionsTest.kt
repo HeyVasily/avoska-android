@@ -24,4 +24,14 @@ class FolderConnectionsTest {
         assertEquals(0.seconds, elapsed(disconnectA, connectB))
         assertEquals(null, elapsed(disconnectA, SyncthingEvent("DeviceConnected", "other")))
     }
+
+    @Test
+    fun theIndexIsCurrentOnceAConnectedComputersExchangeIsQuiet() {
+        val quiet = INDEX_QUIET_MILLIS
+        assertEquals(true, indexesQuiet(setOf("A", "B"), setOf("B"), 1_000, 1_000 + quiet))
+        assertEquals(false, indexesQuiet(setOf("A", "B"), setOf("B"), 1_000, 999 + quiet))
+        // A cluster configuration from a computer that is no longer connected does not count.
+        assertEquals(false, indexesQuiet(setOf("A"), setOf("B"), 1_000, 1_000 + quiet))
+        assertEquals(false, indexesQuiet(emptySet(), emptySet(), null, quiet))
+    }
 }

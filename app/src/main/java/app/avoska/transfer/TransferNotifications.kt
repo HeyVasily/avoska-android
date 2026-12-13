@@ -46,9 +46,11 @@ internal class TransferNotifications(private val context: Context) {
 
     fun clear(id: Int) = manager.cancel(id)
 
+    /** Notices meant for a user away from Avoska: background completions and a waiting update. */
     fun clearBackgroundCompletions() {
         clear(backgroundCompletionId(SyncKind.SYNC))
         clear(backgroundCompletionId(SyncKind.SINGLE_DOWNLOAD))
+        clear(UPDATE_WAITING_ID)
     }
 
     fun running(request: TransferRequest, status: SyncStatus? = null): Notification {
@@ -58,16 +60,38 @@ internal class TransferNotifications(private val context: Context) {
             starting -> context.getString(R.string.sync_starting)
             else -> context.getString(R.string.syncing_percent, status.progressPercent())
         }
+        val automatic = request.kind == SyncKind.UPDATE
         return builder(title).apply {
-            setOngoing(request.kind != SyncKind.UPDATE)
+            setOngoing(!automatic)
             setOnlyAlertOnce(true)
             setProgress(100, status.progressPercent(), starting)
             if (!starting) {
-                setContentText(if (waiting) context.getString(R.string.sync_waiting_for_device) else status.progressText())
-                addAction(action(R.string.pause, broadcast(PAUSE, request.kind)))
+                setContentText(
+                    when {
+                        waiting -> context.getString(R.string.sync_waiting_for_device)
+                        automatic -> status.filesText()
+                        else -> status.progressText()
+                    },
+                )
+                // An automatic run only stops: it runs again with the next period.
+                if (!automatic) addAction(action(R.string.pause, broadcast(PAUSE, request.kind)))
             }
             addAction(action(R.string.stop, broadcast(STOP, request.kind)))
         }.build()
+    }
+
+    /**
+     * Android restricts Avoska's background use, so no background period runs: one notice says an
+     * update waits, and Sync now opens Avoska and starts a Sync.
+     */
+    fun updateWaiting() {
+        val sync = TransferIntents.open(context, TransferRequest(SyncKind.SYNC))
+        show(UPDATE_WAITING_ID, builder(R.string.update_waiting).apply {
+            text(context.getString(R.string.update_waiting_text))
+            setContentIntent(sync)
+            setAutoCancel(true)
+            addAction(action(R.string.sync_now, sync))
+        }.build())
     }
 
     fun waitingForNetwork(status: SyncStatus?) {
@@ -117,7 +141,7 @@ internal class TransferNotifications(private val context: Context) {
                 }
             }
 
-            TransferResult.Busy, TransferResult.Stopped -> return
+            TransferResult.Busy, TransferResult.Stopped, TransferResult.Continued, TransferResult.Unreachable -> return
         }
         show(id, notification.build())
     }
@@ -186,6 +210,11 @@ internal class TransferNotifications(private val context: Context) {
         return sizeText() + left.orEmpty()
     }
 
+    /** "3 of 12 files · 120 of 800 MB". */
+    private fun SyncStatus.filesText(): String =
+        context.resources.getQuantityString(R.plurals.files_done, fileCount, filesDone, fileCount) +
+            context.getString(R.string.separator) + sizeText()
+
     private fun SyncStatus.sizeText(): String {
         val (done, total) = formatProgress(doneBytes, totalBytes, context.resources.configuration.locales[0])
         return context.getString(R.string.progress_sizes, done, total)
@@ -201,6 +230,7 @@ internal class TransferNotifications(private val context: Context) {
         const val RESULT_ID = 716
         private const val DOWNLOAD_RESULT_ID = 717
         private const val DOWNLOAD_BACKGROUND_FINISHED_ID = 718
+        const val UPDATE_WAITING_ID = 719
 
         fun resultId(kind: SyncKind): Int = when (kind) {
             SyncKind.SYNC -> SYNC_RESULT_ID

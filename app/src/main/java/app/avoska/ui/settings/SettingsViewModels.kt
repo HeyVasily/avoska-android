@@ -39,6 +39,7 @@ private fun build(status: EngineStatus, prefs: Preferences) = SettingsUiState(
     syncNetwork = prefs.syncNetwork,
     networkMode = prefs.networkServers.mode.takeUnless { prefs.networkUnreadable },
     offlineMode = prefs.offlineMode,
+    backgroundSync = prefs.backgroundSync,
     usedBytes = status.onDeviceBytes,
     freeBytes = status.freeBytes,
     canEditDevices = status.listSource == ListSource.LIVE,
@@ -51,6 +52,7 @@ data class SettingsUiState(
     /** Null when the saved choice could not be read. */
     val networkMode: NetworkMode?,
     val offlineMode: Boolean,
+    val backgroundSync: Boolean = true,
     val usedBytes: Long,
     val freeBytes: Long,
     val canEditDevices: Boolean = false,
@@ -185,6 +187,8 @@ class SettingsViewModel(private val engine: SyncEngine, private val settings: Ap
     }
 
     fun setOfflineMode(enabled: Boolean) = settings.setOfflineMode(enabled)
+
+    fun setBackgroundSync(enabled: Boolean) = settings.setBackgroundSync(enabled)
 }
 
 class SyncNetworkViewModel(private val settings: AppSettings) : ViewModel() {

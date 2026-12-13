@@ -55,9 +55,12 @@ Tapping a row opens the file, or downloads and then opens it if it is not on the
 
 “Sync finished” shows for about 3 seconds when Avoska is on screen. A background completion disappears after 30 seconds or when Avoska opens. Tapping the notification opens Avoska.
 
+An automatic sync's notification reads “Syncing · N%” over “3 of 12 files · 120 of 800 MB”, with Stop. “Update waiting” says “Android limits Avoska in the background. Tap Sync now to download the selected files.” with Sync now; opening Avoska removes it.
+
 ## Other screens
 
 Settings puts the value below its title when the two would exceed the row width.
+Background sync and Offline mode are switch rows with a hint, under Sync network.
 Tapping a device or folder in Settings opens a bottom sheet with the item name, icon, ID and
 state. The device ID is selectable. Folder sheets show how much data is on the phone and
 have an Open action. Remove opens a confirmation dialog. For a folder, the dialog gives the

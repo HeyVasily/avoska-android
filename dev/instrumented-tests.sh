@@ -110,7 +110,9 @@ RUNNER="$PKG.test/androidx.test.runner.AndroidJUnitRunner"
 UIDT_FIXTURE=app.avoska.transfer.UidtIndexFixture
 UIDT_JOB_TEST=app.avoska.transfer.SyncJobTest
 UIDT_HOME_TEST=app.avoska.transfer.SyncThenHomeTest
-SEPARATE="app.avoska.engine.EngineDatabaseTest,app.avoska.engine.GoCrashTest,app.avoska.transfer.BackgroundSyncTest,$UIDT_FIXTURE,$UIDT_JOB_TEST,$UIDT_HOME_TEST"
+# BackgroundScheduleTest replaces the process's WorkManager with WorkManager's test implementation.
+SCHEDULE_TEST=app.avoska.transfer.BackgroundScheduleTest
+SEPARATE="app.avoska.engine.EngineDatabaseTest,app.avoska.engine.GoCrashTest,app.avoska.transfer.BackgroundSyncTest,$SCHEDULE_TEST,$UIDT_FIXTURE,$UIDT_JOB_TEST,$UIDT_HOME_TEST"
 start=$(date +%s)
 adb shell am instrument -w -e pageSize "$expected" -e gojniRange "$range" -e notClass "$SEPARATE" \
   "$RUNNER" | tr -d '\r' | tee "$OUT/instrument.txt"
@@ -158,6 +160,9 @@ check_crashes() { #@after
   crash_interval_start
 }
 check_crashes "in the instrumented tests" tests
+adb shell am instrument -w -e class "$SCHEDULE_TEST" "$RUNNER" | tr -d '\r' | tee "$OUT/instrument-schedule.txt"
+grep -qE '^OK \([1-9][0-9]* tests?\)$' "$OUT/instrument-schedule.txt" || fail "background schedule tests failed (see above)"
+check_crashes "in the background schedule tests" schedule
 
 # probe_until <seconds> <expression>: waits until the debug app's state probe
 # (app.avoska.probe.EngineProbeProvider, docs/verification.md#state-probe) answers a snapshot for

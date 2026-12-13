@@ -28,22 +28,22 @@ Stage 1: one sync of selected content.
 - Last synced: when any run finishes, each folder with a connected peer and nothing selected left to fetch records the wall-clock time in the status cache. The folder list row and the Files top bar show "Synced … ago", refreshed every 30 seconds.
 
 Stage 2: background runs.
-- Periodic unique work every 6 hours: charging, unmetered, battery and storage not low; it runs the same `UPDATE` request. A fallback one-time unique work waits 12 hours, on the sync network setting without charging; each finished background run re-enqueues it with a fresh 12 hours from the last run time kept in settings, so it fires only after 12 hours without a run.
-- Connect window: the run holds Syncthing (a normal, never local-only, session), waits up to 2 minutes until a paired computer connects and each folder shared with a connected computer has its index (`indexedFolders`) or, with several computers, until the window ends after the first one; with none it ends successfully. Then it plans from the fresh index, so files changed while the app was closed download.
-- Continuation: before Android's 10-minute limit the run stops its batch, keeps the parts and appends the same request to its unique work (`APPEND_OR_REPLACE`) with the same constraints, until the plan is empty or the constraints fail; a stop for constraints leaves WorkManager's own retry.
-- Notification while it works: files and megabytes done of the total, updated every few seconds, with Stop. Stop cancels the run and its continuation; the next period runs again.
-- Settings switch "Background sync", on by default: off cancels the periodic and fallback work; Sync network Off cancels them too.
-- Restricted background (`ActivityManager.isBackgroundRestricted`): no periodic work runs; when the app leaves the screen with selected work pending, one notification says an update is waiting and offers Sync now, which opens the app and starts a Sync.
-- Local-only sessions stay a Sync job feature; background runs use the unmetered tier or the setting's network request and a normal session.
+- Two periodic unique works start the same `UPDATE` run in the unique work `updates` (`BackgroundWorker`, tier in the input data and a `tier:` tag): `background-periodic` every 6 hours while charging on an unmetered network, and `background-fallback` every 12 hours on the sync network setting without charging; both need battery and storage not low and first run one period after they are scheduled. A finished sync (a later "Synced" time on any folder) re-enqueues the fallback (`CANCEL_AND_REENQUEUE`), so it fires only after 12 hours without one. A process start keeps both periods (`KEEP`), so the start a period's own worker causes never touches it; a setting change updates the fallback's constraint and keeps its time (`UPDATE`). A period does nothing while nothing is selected, background sync is off, the setting is Off or Offline mode is on; it lifts an earlier Stop of an automatic run.
+- Connect window: every `UPDATE` run holds Syncthing in a normal session and waits up to 2 minutes until a connected computer's cluster configuration arrived in this session and no cluster configuration or remote index arrived for 5 seconds (`indexesQuiet`). Syncthing sends a computer's changes right after its cluster configuration and nothing when there are none, and exposes no "index current" signal, so quiet is the signal. With several computers the first one ends the wait. With none connected the run ends `Unreachable` (success, no retry, no "Synced"); a connected computer still sending is used as it is.
+- Continuation: after 9 minutes (`UPDATE_BUDGET_MILLIS`) a run ends `Continued`, cancelling its batch and keeping the parts; the worker appends the same tier to `updates` (`APPEND_OR_REPLACE`), which starts once this work succeeds. A stop for constraints keeps WorkManager's retry. A new sync network setting replaces a waiting run with one of the same tier.
+- Notification: shown once the run has files to download, refreshed every 2 seconds: "Syncing · N%" over "3 of 12 files · 120 of 800 MB", with Stop only. Stop cancels the run and its continuation (`updates` is cancelled); the next period runs again.
+- Settings switch "Background sync", on by default, in the Sync section; off or Sync network Off cancels both periods. Automatic runs while the app refreshes the list stay.
+- Restricted background (`ActivityManager.isBackgroundRestricted`): when the app leaves the screen with selected files pending, no transfer shown, background sync on and downloads allowed, one notification "Update waiting" offers Sync now, which opens the app and starts a Sync; opening the app removes it.
+- Local-only sessions stay a Sync job feature.
 
 ## Steps
 - [x] One sync of selected content: newly selected files, files that failed earlier, new files in selected folders and new versions of files on the device. It starts by itself when the app refreshes the list and the network is allowed, and from the Sync button at once.
-- [ ] Progress in each downloading file's row, in the sync bar and in the notification.
-- [ ] Background runs: periodic work every 6 hours while charging on an unmetered network; after 12 hours without such a run, on the sync network setting without charging. A run connects to any paired computer within 2 minutes or ends; otherwise it downloads everything selected and continues in a new run at once while work remains and its constraints hold.
-- [ ] Notification while a background run works: files and megabytes done of the total, updated periodically, with Stop.
-- [ ] Settings switch "Background sync", on by default; with Sync network Off nothing downloads by itself.
+- [x] Progress in each downloading file's row, in the sync bar and in the notification.
+- [x] Background runs: periodic work every 6 hours while charging on an unmetered network; after 12 hours without such a run, on the sync network setting without charging. A run connects to any paired computer within 2 minutes or ends; otherwise it downloads everything selected and continues in a new run at once while work remains and its constraints hold.
+- [x] Notification while a background run works: files and megabytes done of the total, updated periodically, with Stop.
+- [x] Settings switch "Background sync", on by default; with Sync network Off nothing downloads by itself.
 - [x] "Synced … ago" per folder in the folder list and the folder header, updated when any run finishes.
-- [ ] When the user restricted the app's background use, one notification says an update is waiting and offers Sync now.
+- [x] When the user restricted the app's background use, one notification says an update is waiting and offers Sync now.
 - [ ] Checks: JVM tests with virtual time (connect window, continuation, constraint tiers, Stop, a run meeting a manual Sync or Download now); WorkManager tests on the emulator; an end-to-end run in CI where an edited file on the peer arrives with the app process killed, a run interrupted mid-file resumes from its parts, and unplugging or leaving the allowed network stops the run.
 
 ## Done
@@ -51,6 +51,7 @@ Stage 2: background runs.
 - Per-row progress and the sync bar already covered every run kind; the background notification with files and megabytes is stage 2.
 - Automatic runs are offered only while a computer is connected. A Sync refused for space while an automatic run ends shows "out of space" once it ends (`TransfersTest`).
 - Stage 1 at `cd3b24b`: Emulator workflow green (https://github.com/HeyVasily/avoska-android/actions/runs/49164391172), Resilience rounds green on API 34 and 36 (https://github.com/HeyVasily/avoska-android/actions/runs/49164394975).
+- Stage 2 (periods, connect window, continuation, notification, switch, restricted background): JVM tests in `TransfersTest` (connect window, budget hand-over, a Sync during the window, the next period after a Stop), `FolderConnectionsTest`, `BackgroundWorkTest`, `AppSettingsTest`; `BackgroundScheduleTest` on WorkManager's test implementation; end-to-end items 13 and 14 in `verification.md`; flows 5a, 7 and 9, `ui.md` and the Settings screenshots updated.
 
 ## Next
-Stage 2: periodic and fallback work, connect window, continuation, background notification, Settings switch, restricted background.
+Checks in CI: the Emulator workflow and Resilience on the final head.

@@ -8,6 +8,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -898,6 +899,92 @@ class TransfersTest {
     }
 
     @Test
+    fun automaticRunWaitsUpToTwoMinutesForAComputerAndItsIndex() = runTest {
+        val f = fixture(ONE)
+        f.backend.online = false
+        val alone = async { f.transfers.run(UPDATE) }
+        advanceTimeBy(119_000)
+        assertFalse(alone.isCompleted)
+        advanceTimeBy(2_000)
+        // Nobody connected: the run ends without reading the index, failing, or recording a sync.
+        assertEquals(TransferResult.Unreachable, alone.await())
+        assertEquals(0, f.backend.plans)
+        assertEquals(0, f.backend.holds)
+        assertTrue(f.backend.finished.isEmpty())
+        assertEquals(null, f.transfers.state.value.failure)
+
+        // A computer connects after 30 seconds; the run plans once its index exchange is quiet.
+        f.backend.indexes = false
+        val start = currentTime
+        val fresh = async { f.transfers.run(UPDATE) }
+        advanceTimeBy(30_000)
+        f.backend.online = true
+        advanceTimeBy(20_000)
+        assertEquals(0, f.backend.plans)
+        f.backend.indexes = true
+        assertEquals(TransferResult.Finished(1), fresh.await())
+        assertTrue(currentTime - start in 50_000..52_000)
+        assertEquals(setOf(ONE), f.backend.catalogue)
+
+        // An index that keeps changing is used as it is once the window ends.
+        val g = fixture(TWO)
+        g.backend.indexes = false
+        val busy = async { g.transfers.run(UPDATE) }
+        advanceTimeBy(119_000)
+        assertEquals(0, g.backend.plans)
+        assertEquals(TransferResult.Finished(1), busy.await())
+    }
+
+    @Test
+    fun automaticRunHandsOverAtItsBudgetKeepingItsPartsAndTheContinuationFinishes() = runTest {
+        val f = fixture(ONE, TWO)
+        // ONE completes; TWO then downloads until the budget ends the run.
+        f.backend.onPlan = { if (ONE in f.backend.catalogue) f.backend.allowCompletion = false }
+        val run = async { f.transfers.run(UPDATE, budgetMillis = 60_000) }
+        advanceTimeBy(30_000)
+        val status = checkNotNull(f.transfers.state.value.status)
+        assertEquals(1 to 2, status.filesDone to status.fileCount)
+        assertEquals(TransferResult.Continued, run.await())
+        assertTrue(currentTime in 60_000..62_000)
+        assertEquals(listOf("cancel", "flush", "release"), f.backend.cleanup.takeLast(3))
+        assertTrue(f.backend.discarded.isEmpty())
+        // A hand-over is not a Stop: automatic runs are still offered.
+        f.transfers.offerUpdates(hasWork = true)
+        assertEquals(1, f.host.updates)
+
+        f.backend.onPlan = null
+        f.backend.allowCompletion = true
+        assertEquals(TransferResult.Finished(1), f.transfers.run(UPDATE, budgetMillis = 60_000))
+        assertEquals(setOf(ONE, TWO), f.backend.catalogue)
+    }
+
+    @Test
+    fun syncEndsAnAutomaticRunInItsWindowAndAfterAStopTheNextPeriodRunsAgain() = runTest {
+        val f = fixture(ONE)
+        f.backend.online = false
+        val waiting = async { f.transfers.run(UPDATE) }
+        advanceTimeBy(10_000)
+        assertTrue(f.transfers.request(SYNC))
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertEquals(TransferResult.Stopped, waiting.await())
+        f.backend.online = true
+        assertEquals(TransferResult.Finished(1), sync.await())
+
+        val g = fixture(TWO)
+        g.backend.allowCompletion = false
+        val update = async { g.transfers.run(UPDATE) }
+        runCurrent()
+        g.transfers.stop(SyncKind.UPDATE)
+        assertEquals(TransferResult.Stopped, update.await())
+        assertEquals(TransferResult.Stopped, g.transfers.run(UPDATE))
+        // The next background period lifts the Stop.
+        g.transfers.backgroundRunDue()
+        g.backend.allowCompletion = true
+        assertEquals(TransferResult.Finished(1), g.transfers.run(UPDATE))
+    }
+
+    @Test
     fun syncRefusedForSpaceDuringAnAutomaticRunShowsOutOfSpaceAfterIt() = runTest {
         val f = fixture(ONE)
         f.backend.allowCompletion = false
@@ -1718,6 +1805,9 @@ class TransfersTest {
         override fun freeBytes() = available
         override fun estimate(request: TransferRequest) = preview
         override fun connected() = online
+        /** Whether the connected computer's index exchange went quiet. */
+        var indexes = true
+        override fun indexesCurrent() = online && indexes
         override fun alive() = running
         override fun select(ref: FileRef) { kept += ref }
         override fun isKept(ref: FileRef) = ref in kept

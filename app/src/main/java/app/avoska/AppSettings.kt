@@ -19,6 +19,8 @@ enum class SortOrder { NAME, SIZE, DATE }
 
 data class Preferences(
     val syncNetwork: SyncNetwork = SyncNetwork.WIFI,
+    /** Periodic background runs; the sync network setting still decides whether anything downloads. */
+    val backgroundSync: Boolean = true,
     val offlineMode: Boolean = false,
     val notificationPermissionAsked: Boolean = false,
     val networkServers: NetworkServers = NetworkServers(),
@@ -52,6 +54,7 @@ class AppSettings(private val file: File? = null) {
     val preferences: StateFlow<Preferences> = mutable.asStateFlow()
 
     fun setSyncNetwork(network: SyncNetwork) = update { it.copy(syncNetwork = network) }
+    fun setBackgroundSync(enabled: Boolean) = update { it.copy(backgroundSync = enabled) }
     fun setOfflineMode(enabled: Boolean) = update { it.copy(offlineMode = enabled) }
     fun setNetworkServers(servers: NetworkServers) =
         update { it.copy(networkServers = servers, networkUnreadable = false) }
@@ -84,6 +87,7 @@ class AppSettings(private val file: File? = null) {
             tmp.outputStream().use { out ->
                 Properties().apply {
                     setProperty(KEY_NETWORK, p.syncNetwork.name)
+                    setProperty(KEY_BACKGROUND, p.backgroundSync.toString())
                     setProperty(KEY_OFFLINE, p.offlineMode.toString())
                     setProperty(KEY_NOTIFICATION, p.notificationPermissionAsked.toString())
                     setProperty(KEY_INTRODUCER_OFFER, p.introducerOfferAnswered.toString())
@@ -110,6 +114,7 @@ class AppSettings(private val file: File? = null) {
     private companion object {
         const val TAG = "AvoskaSettings"
         const val KEY_NETWORK = "syncNetwork"
+        const val KEY_BACKGROUND = "backgroundSync"
         const val KEY_OFFLINE = "offlineMode"
         const val KEY_INTRODUCER_OFFER = "introducerOfferAnswered"
         const val KEY_NOTIFICATION = "notificationPermissionAsked"
@@ -143,6 +148,7 @@ class AppSettings(private val file: File? = null) {
             Preferences(
                 syncNetwork = props.getProperty(KEY_NETWORK)
                     ?.let { name -> SyncNetwork.entries.firstOrNull { it.name == name } } ?: defaults.syncNetwork,
+                backgroundSync = props.getProperty(KEY_BACKGROUND)?.toBooleanStrictOrNull() ?: defaults.backgroundSync,
                 offlineMode = props.getProperty(KEY_OFFLINE)?.toBooleanStrictOrNull() ?: defaults.offlineMode,
                 notificationPermissionAsked = props.getProperty(KEY_NOTIFICATION)?.toBooleanStrictOrNull() ?: false,
                 networkUnreadable = knownMode == null,

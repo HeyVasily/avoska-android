@@ -80,8 +80,12 @@ class AppSettingsTest {
         AppSettings(file).apply {
             setOfflineMode(true)
             setSyncNetwork(SyncNetwork.ANY)
+            setBackgroundSync(false)
         }
-        assertEquals(Preferences(SyncNetwork.ANY, offlineMode = true), AppSettings(file).preferences.value)
+        assertEquals(
+            Preferences(SyncNetwork.ANY, backgroundSync = false, offlineMode = true),
+            AppSettings(file).preferences.value,
+        )
         val custom = NetworkServers(
             NetworkMode.CUSTOM,
             discovery = listOf("https://d1.example.org", "https://d2.example.org"),
@@ -89,7 +93,7 @@ class AppSettingsTest {
         )
         AppSettings(file).setNetworkServers(custom)
         assertEquals(custom, AppSettings(file).preferences.value.networkServers)
-        file.writeText("syncNetwork=NOPE\nofflineMode=maybe\nnetworkServers=OFF\n")
+        file.writeText("syncNetwork=NOPE\nofflineMode=maybe\nbackgroundSync=maybe\nnetworkServers=OFF\n")
         assertEquals("invalid values fall back to the defaults", Preferences(networkServers = NetworkServers(NetworkMode.OFF)), AppSettings(file).preferences.value)
         // A truncated file has no network choice: fail closed, never the public servers.
         for (truncated in listOf("", "syncNetwork=WIFI\n")) {

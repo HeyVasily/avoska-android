@@ -67,6 +67,10 @@ internal sealed interface TransferResult {
     data class Failed(val reason: SyncFailure) : TransferResult
     data object Stopped : TransferResult
     data object Busy : TransferResult
+    /** An automatic run used its time budget with work left: a continuation takes over. */
+    data object Continued : TransferResult
+    /** No computer connected within an automatic run's connect window. */
+    data object Unreachable : TransferResult
 }
 
 /** Files still to fetch, with completeness from the configured folders read for this plan. */
@@ -80,6 +84,11 @@ internal interface TransferBackend {
     fun select(ref: FileRef)
     fun isKept(ref: FileRef): Boolean
     fun connected(): Boolean
+    /**
+     * A connected computer sent its cluster configuration in this session and its index exchange
+     * has gone quiet, so a plan reads files changed while the app was closed.
+     */
+    fun indexesCurrent(): Boolean = connected()
     fun alive(): Boolean = true
 
     /**
@@ -156,7 +165,7 @@ internal class Transfers(
     private var suppressUpdates = false
     private var updatesEnabled = true
 
-    private class Run(val request: TransferRequest, val id: Long) {
+    private class Run(val request: TransferRequest, val id: Long, val deadline: Long?) {
         val wake = Channel<Unit>(Channel.CONFLATED)
         val ended = CompletableDeferred<Unit>()
         var instruction: TransferResult? = null
@@ -294,6 +303,12 @@ internal class Transfers(
         suppressUpdates = false
         if (cancelledStart?.first == UPDATE) cancelledStart = null
         refreshWaitingSync()
+    }
+
+    /** A background period is due: a Stop of an earlier automatic run no longer holds it back. */
+    fun backgroundRunDue() = synchronized(lock) {
+        suppressUpdates = false
+        if (cancelledStart?.first == UPDATE) cancelledStart = null
     }
 
     fun setUpdatesEnabled(enabled: Boolean) {
@@ -499,10 +514,16 @@ internal class Transfers(
         }
     }
 
+    /**
+     * Runs [request] in the caller's job. An automatic run waits up to [CONNECT_WINDOW_MILLIS] for
+     * a computer's index first, and with [budgetMillis] it ends [TransferResult.Continued] once that
+     * time is used, keeping its parts for a continuation.
+     */
     suspend fun run(
         request: TransferRequest,
         stoppedForConnectivity: () -> Boolean = { false },
         isStopped: () -> Boolean = { false },
+        budgetMillis: Long? = null,
     ): TransferResult {
         var started: Run? = null
         while (true) {
@@ -548,7 +569,7 @@ internal class Transfers(
                         else -> ++lastId
                     }
                     if (scheduled == request) scheduled = null
-                    started = Run(request, id).also { running = it }
+                    started = Run(request, id, budgetMillis?.let { nowMillis() + it }).also { running = it }
                     mutable.value = TransferState(
                         phase = TransferPhase.RUNNING,
                         request = request,
@@ -576,7 +597,8 @@ internal class Transfers(
         // deselect since the request wins, and the plan below skips what is no longer selected.
         var result: TransferResult = TransferResult.Failed(SyncFailure.OTHER)
         try {
-            result = interruption(run, starting = true) ?: awaitStartup(run) ?: execute(run)
+            result = interruption(run, starting = true) ?: awaitStartup(run)
+                ?: (if (request.kind == SyncKind.UPDATE) awaitComputer(run) else null) ?: execute(run)
         } catch (e: CancellationException) {
             result = instruction(run) ?: systemResult(request, stoppedForConnectivity())
             throw e
@@ -668,6 +690,21 @@ internal class Transfers(
             null
         } finally {
             startup.cancel()
+        }
+    }
+
+    /**
+     * Waits until a computer connected and its index exchange went quiet, so the plan reads what
+     * changed while the app was closed. With several computers the first one ends the wait. When
+     * the window ends, a connected computer's index is used as it is; with none the run ends.
+     */
+    private suspend fun awaitComputer(run: Run): TransferResult? {
+        val end = nowMillis() + CONNECT_WINDOW_MILLIS
+        while (true) {
+            interruption(run)?.let { return it }
+            if (backend.indexesCurrent()) return null
+            if (nowMillis() >= end) return if (backend.connected()) null else TransferResult.Unreachable
+            waitForChange(run)
         }
     }
 
@@ -815,6 +852,7 @@ internal class Transfers(
         if (run.batch == null && orphaned(run.request)) return TransferResult.Stopped
         backend.gate(run.request)?.let { return TransferResult.Paused(it) }
         if (!starting && !backend.alive()) return TransferResult.Failed(SyncFailure.OTHER)
+        if (!starting && run.deadline != null && nowMillis() >= run.deadline) return TransferResult.Continued
         val connected = backend.connected()
         synchronized(lock) {
             val current = mutable.value
@@ -880,6 +918,7 @@ internal class Transfers(
                     total,
                     minOf(run.filesDone + 1, count),
                     count,
+                    filesDone = run.filesDone,
                     paused = false,
                     waitingForDevice = waitingForDevice,
                     id = run.id,
@@ -937,6 +976,7 @@ internal class Transfers(
         const val MAX_START_ATTEMPTS = 3
         const val POLL_MILLIS = 1_000L
         const val CONNECTION_TIMEOUT_MILLIS = 5 * 60 * 1_000L
+        const val CONNECT_WINDOW_MILLIS = 2 * 60 * 1_000L
         val UPDATE = TransferRequest(SyncKind.UPDATE)
         val SYNC = TransferRequest(SyncKind.SYNC)
         val NETWORK_PAUSE = TransferResult.Paused(TransferPause.NETWORK)

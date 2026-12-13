@@ -5,10 +5,12 @@ import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
 import android.util.Log
-import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequest
+import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import app.avoska.SyncNetwork
@@ -18,8 +20,11 @@ import app.avoska.engine.TransferHost
 import app.avoska.engine.TransferPause
 import app.avoska.engine.TransferRequest
 import app.avoska.engine.TransferResult
+import java.util.concurrent.TimeUnit
 
-private const val UPDATES = "updates"
+internal const val UPDATES = "updates"
+internal const val BACKGROUND_PERIODIC = "background-periodic"
+internal const val BACKGROUND_FALLBACK = "background-fallback"
 internal const val TRANSFER_LOG_TAG = "AvoskaTransfers"
 
 internal class AndroidTransferHost(
@@ -103,9 +108,8 @@ internal class AndroidTransferHost(
             pending.addListener({
                 synchronized(this) {
                     if (this.setting != setting) return@synchronized
-                    if (runCatching { pending.get().any { !it.state.isFinished } }.getOrDefault(false)) {
-                        enqueue(setting, ExistingWorkPolicy.REPLACE)
-                    }
+                    val waiting = runCatching { pending.get().firstOrNull { !it.state.isFinished } }.getOrNull()
+                    if (waiting != null) enqueue(setting, ExistingWorkPolicy.REPLACE, UpdateTier.ofTags(waiting.tags))
                 }
             }, context.mainExecutor)
         }
@@ -133,6 +137,59 @@ internal class AndroidTransferHost(
         }
     }
 
+    /**
+     * Starts an automatic run of [tier] for a background period. A run that waits for its
+     * constraints is kept; one that waits for a retry gives way, as the visible app's offer does.
+     */
+    fun startBackgroundUpdate(tier: UpdateTier): Boolean {
+        val network = synchronized(this) { setting } ?: return false
+        if (tier.network(network) == null) return false
+        val retrying = runCatching {
+            work.getWorkInfosForUniqueWork(UPDATES).get()
+                .any { updatePolicy(it.state, it.runAttemptCount) == ExistingWorkPolicy.REPLACE }
+        }.getOrDefault(false)
+        synchronized(this) {
+            if (setting != network) return false
+            enqueue(network, if (retrying) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, tier)
+        }
+        return true
+    }
+
+    /**
+     * Appends a continuation of [tier] after the running automatic run, with the same constraints:
+     * it starts once that run succeeds, and the unique work never holds two of them.
+     */
+    @Synchronized
+    fun continueUpdate(tier: UpdateTier): Boolean {
+        val network = setting ?: return false
+        if (tier.network(network) == null) return false
+        work.enqueueUniqueWork(UPDATES, ExistingWorkPolicy.APPEND_OR_REPLACE, updateRequest(network, tier))
+        return true
+    }
+
+    /**
+     * Schedules the background periods, or cancels them when [enabled] is off or [setting] allows
+     * no download. A start keeps scheduled periods as they are, also the one whose worker started
+     * the process; a new [setting] gives the fallback its constraint and keeps its time; a finished
+     * sync starts the fallback's 12 hours again.
+     */
+    fun scheduleBackground(enabled: Boolean, setting: SyncNetwork, change: BackgroundChange) {
+        if (!backgroundScheduled(enabled, setting)) {
+            work.cancelUniqueWork(BACKGROUND_PERIODIC)
+            work.cancelUniqueWork(BACKGROUND_FALLBACK)
+            return
+        }
+        work.enqueueUniquePeriodicWork(
+            BACKGROUND_PERIODIC, ExistingPeriodicWorkPolicy.KEEP, backgroundRequest(UpdateTier.PERIODIC, setting),
+        )
+        val policy = when (change) {
+            BackgroundChange.START -> ExistingPeriodicWorkPolicy.KEEP
+            BackgroundChange.SETTING -> ExistingPeriodicWorkPolicy.UPDATE
+            BackgroundChange.SYNCED -> ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE
+        }
+        work.enqueueUniquePeriodicWork(BACKGROUND_FALLBACK, policy, backgroundRequest(UpdateTier.FALLBACK, setting))
+    }
+
     @Synchronized
     override fun resumeUpdate(): Boolean {
         val network = setting ?: return false
@@ -145,15 +202,28 @@ internal class AndroidTransferHost(
         TransferNotifications(context).clear(TransferNotifications.resultId(kind))
     }
 
-    private fun enqueue(setting: SyncNetwork, policy: ExistingWorkPolicy) {
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkRequest(transferNetworkRequest(setting), NetworkType.CONNECTED)
-            .setRequiresBatteryNotLow(true)
-            .setRequiresStorageNotLow(true)
-            .build()
-        val request = OneTimeWorkRequestBuilder<UpdateWorker>().setConstraints(constraints).build()
-        work.enqueueUniqueWork(UPDATES, policy, request)
+    private fun enqueue(setting: SyncNetwork, policy: ExistingWorkPolicy, tier: UpdateTier = UpdateTier.AUTOMATIC) {
+        work.enqueueUniqueWork(UPDATES, policy, updateRequest(setting, tier))
     }
+}
+
+/** An automatic run of [tier] under [setting], which must allow downloads. */
+internal fun updateRequest(setting: SyncNetwork, tier: UpdateTier): OneTimeWorkRequest =
+    OneTimeWorkRequestBuilder<UpdateWorker>()
+        .setConstraints(updateConstraints(checkNotNull(tier.network(setting)), tier.charging))
+        .setInputData(tier.data())
+        .addTag(tier.tag)
+        .build()
+
+/** The background period of [tier]: its first run comes one period after it is scheduled. */
+internal fun backgroundRequest(tier: UpdateTier, setting: SyncNetwork): PeriodicWorkRequest {
+    val hours = if (tier == UpdateTier.PERIODIC) PERIOD_HOURS else FALLBACK_HOURS
+    return PeriodicWorkRequestBuilder<BackgroundWorker>(hours, TimeUnit.HOURS)
+        .setInitialDelay(hours, TimeUnit.HOURS)
+        .setConstraints(updateConstraints(checkNotNull(tier.network(setting)), tier.charging))
+        .setInputData(tier.data())
+        .addTag(tier.tag)
+        .build()
 }
 
 internal fun updatePolicy(state: WorkInfo.State, attempts: Int): ExistingWorkPolicy =

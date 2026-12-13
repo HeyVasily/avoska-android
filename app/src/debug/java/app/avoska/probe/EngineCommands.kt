@@ -19,6 +19,8 @@ internal class EngineCommands(
     private val settings: AppSettings,
     /** Allows or holds automatic runs, as the sync network setting does; for end-to-end cases of the Sync button. */
     private val automaticSync: (Boolean) -> Unit = {},
+    /** Does what a due background period of the named tier does; true when it started a run. */
+    private val backgroundPeriod: suspend (String) -> Boolean = { false },
 ) {
     /** What a command did: [ok] is the engine's own answer, [detail] says why it is false. */
     data class Result(val ok: Boolean, val detail: String = "")
@@ -48,6 +50,8 @@ internal class EngineCommands(
                 settings.preferences.value.syncNetwork == SyncNetwork.OFF -> Result(false, "the sync network setting is Off")
                 else -> Result(true).also { automaticSync(true) }
             }
+            "backgroundPeriod" -> if (backgroundPeriod(arg("tier"))) Result(true)
+                else Result(false, "no run started: background sync off, nothing selected, or no such tier")
             "privateNetworkServers" -> Result(true).also {
                 settings.setNetworkServers(NetworkServers(NetworkMode.CUSTOM, listOf(arg("discovery")), listOf(arg("relay"))))
             }

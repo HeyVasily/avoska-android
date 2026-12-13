@@ -249,6 +249,8 @@ data class SyncStatus(
     val id: Long,
     /** Seconds left at the recent download rate, null while the rate is not known. */
     val secondsLeft: Long? = null,
+    /** Files this transfer has finished; [fileNumber] is the one in progress. */
+    val filesDone: Int = 0,
 )
 
 /** Flow 7: why the last sync ended without finishing. */

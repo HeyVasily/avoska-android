@@ -114,6 +114,10 @@
         <item quantity="other">%1$d devices</item>
     </plurals>
     <string name="sync_network">Sync network</string>
+    <!-- Settings switch: selected files also download while Avoska is closed. -->
+    <string name="background_sync">Background sync</string>
+    <!-- Hint under "Background sync": when background runs happen. Keep under 80 characters. -->
+    <string name="background_sync_hint">Downloads changes with Avoska closed, mostly while charging on Wi-Fi</string>
     <string name="offline_mode">Offline mode</string>
     <string name="offline_mode_hint">The app uses no network</string>
     <string name="show_my_device_id">Show my device ID</string>
@@ -270,6 +274,19 @@
         <item quantity="other">%1$d files downloaded</item>
     </plurals>
 
+    <!-- Text of a sync running in the background, after the "Syncing · N%" title: files done of all files, then the sizes ("120 of 800 MB"). Keep both numbers in every plural form; the form follows %2$d. -->
+    <plurals name="files_done">
+        <item quantity="one">%1$d of %2$d file</item>
+        <item quantity="other">%1$d of %2$d files</item>
+    </plurals>
+
+    <!-- Notification title when Android restricts Avoska's background use and selected files wait. Keep under 30 characters. -->
+    <string name="update_waiting">Update waiting</string>
+    <!-- Text of that notification. "Sync now" must be the same words as the button (string sync_now). -->
+    <string name="update_waiting_text">Android limits Avoska in the background. Tap Sync now to download the selected files.</string>
+    <!-- Notification button: opens Avoska and starts a Sync. -->
+    <string name="sync_now">Sync now</string>
+
     <!-- Second line of the expanded "Sync paused" notification when the network or offline mode paused the sync. The sync does not continue by itself: the Resume button opens the app and continues there. "Resume" must be the same word as the button (string resume). -->
     <string name="notification_resume_hint">Tap Resume to continue in the app.</string>
 
@@ -352,7 +369,7 @@
     <!-- State of a file row: selected, will download by itself (automatic update or part of the running sync). -->
     <string name="state_waiting">Waiting</string>
 
-    <!-- State of a file row: selected by the user, downloads when the user presses Sync. -->
+    <!-- State of a file row: selected by the user and not on the device yet; it downloads by itself on an allowed network, or with Sync. -->
     <string name="state_waiting_for_sync">Waiting for sync</string>
     <!-- Discovery and relays: a Settings row and its screen. It chooses the internet servers that help this phone find and reach the user's computer when they are not on the same local network. "Discovery", "relay" and "STUN" are Syncthing terms; keep them if your language's Syncthing translation does. -->
     <string name="network_servers">Discovery and relays</string>

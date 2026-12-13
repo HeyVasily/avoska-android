@@ -27,6 +27,10 @@ internal interface EngineTrace {
     fun jobStarted() = Unit
     fun jobStopped(reason: Int) = Unit
     fun jobEnded(result: TransferResult) = Unit
+    /** An automatic run's worker started, for the background period or offer of [tier]. */
+    fun workerStarted(tier: String) = Unit
+    fun workerStopped(reason: Int) = Unit
+    fun workerEnded(result: TransferResult) = Unit
 
     companion object {
         val NONE = object : EngineTrace {}

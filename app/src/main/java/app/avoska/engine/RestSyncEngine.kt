@@ -78,6 +78,7 @@ internal class RestSyncEngine(
     /** Emits when an input of [syncPolicy] changes, so waiting and running transfers check it again. */
     private val policyChanges: Flow<Any?> = networkBlock,
     private val wallClock: () -> Long = System::currentTimeMillis,
+    private val monotonicMillis: () -> Long = { System.nanoTime() / 1_000_000 },
 ) : SyncEngine {
     private data class Live(
         val running: Boolean = false,
@@ -102,6 +103,10 @@ internal class RestSyncEngine(
         val encryption: EncryptionWatch = EncryptionWatch(),
         /** Wall-clock time each folder was last synced, by folder ID. */
         val syncedAt: Map<String, Long> = emptyMap(),
+        /** Devices whose cluster configuration arrived in this session. */
+        val configured: Set<String> = emptySet(),
+        /** When this session last received a cluster configuration or a remote index ([monotonicMillis]). */
+        val indexActivityAt: Long? = null,
     )
 
     /** One folder's global tree and local copies, as last read. */
@@ -292,6 +297,9 @@ internal class RestSyncEngine(
 
     private fun visibleFolder(id: String): Boolean =
         id !in selection.folderRemovals() && buildFolders(live.value).any { it.id == id }
+
+    /** Whether anything is selected for the device: otherwise a background run has nothing to fetch. */
+    internal fun hasSelection(): Boolean = selection.rules.value.values.any { rules -> rules.values.any { it } }
 
     override fun setKeep(ref: FileRef, keep: Boolean): Boolean {
         if (!visibleFolder(ref.folderId)) return false
@@ -869,7 +877,7 @@ internal class RestSyncEngine(
         val requests = Channel<Set<String>?>(Channel.UNLIMITED)
         live.update {
             it.copy(running = true, settled = false, failure = null, deviceId = session.deviceId,
-                pendingDevices = emptyList(), locallyDiscovered = emptySet())
+                pendingDevices = emptyList(), locallyDiscovered = emptySet(), configured = emptySet(), indexActivityAt = null)
         }
         refreshRequests = requests
         api.value = rest
@@ -948,8 +956,12 @@ internal class RestSyncEngine(
                 since = batch.lastId
                 if (batch.encryption.isNotEmpty() || batch.remoteIndexes.isNotEmpty()) {
                     val now = TimeSource.Monotonic.markNow()
+                    val configs = batch.encryption.filter { it.type == "ClusterConfigReceived" }.mapNotNull { it.device }
+                    val indexActivity = if (configs.isNotEmpty() || batch.remoteIndexes.isNotEmpty()) monotonicMillis() else null
                     live.update { current ->
                         current.copy(
+                            configured = current.configured + configs,
+                            indexActivityAt = indexActivity ?: current.indexActivityAt,
                             encryption = current.encryption.reduce(batch.encryption),
                             indexedFolders = current.indexedFolders + batch.remoteIndexes.filter { (folder, eventId) ->
                                 folder !in current.removing && eventId > (current.removedThisSession[folder] ?: 0L)
@@ -1165,6 +1177,9 @@ internal class RestSyncEngine(
         override fun select(ref: FileRef) { setKeep(ref, true) }
         override fun isKept(ref: FileRef) = SelectionStore.isKept(selection.rules.value[ref.folderId].orEmpty(), ref.path)
         override fun connected() = live.value.connected.isNotEmpty()
+        override fun indexesCurrent(): Boolean = live.value.let {
+            indexesQuiet(it.connected, it.configured, it.indexActivityAt, monotonicMillis())
+        }
         override fun alive() = process.isRunning()
         override fun report(error: Exception) { Log.w(TAG, "transfer operation", error) }
         override fun estimate(request: TransferRequest): Long {
