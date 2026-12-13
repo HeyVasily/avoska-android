@@ -28,6 +28,7 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Files, device password warning | `folder-password-wrong-light.png` | `folder-password-wrong-dark.png` | none |
 | My device ID | `device-id-light.png` | `device-id-dark.png` | `settings.html` |
 | Add a device, nearby IDs | `add-device-light.png` | `add-device-dark.png` | `first-launch.html` |
+| Add a device, folder offer after leaving the wait | `add-device-offer-light.png` | `add-device-offer-dark.png` | none |
 | Confirm on your computer | `pairing-waiting-light.png` | `pairing-waiting-dark.png` | `first-launch.html` |
 | Folder offer for manual acceptance | `folder-offer-light.png` | `folder-offer-dark.png` | `first-launch.html` |
 | Folder offer from Settings | `settings-folder-offer-light.png` | `settings-folder-offer-dark.png` | none |
@@ -70,7 +71,7 @@ Run `bash dev/screenshots.sh` (or `bash dev/screenshots.sh <scene>...` for some 
 - The On device tab lists every kept file across subfolders, so it shows Episode 01 to 08 where the mockup shows two.
 - The waiting step of pairing shows the phone's name and full device ID with steps to confirm the request in Syncthing on the computer.
 - The manual offer scene shows "Office PC" offering "Photos". Office PC is untrusted in this scene, so Accept opens Folder password.
-- The back arrow on "Confirm on your computer" returns to Add a device.
+- The back arrow on "Confirm on your computer" returns to Add a device. The pairing screens have a Settings action in the top bar.
 - My device ID shows a QR code generated with `io.nayuki:qrcodegen` and the ID in two lines of four groups.
 - Fonts and spacing follow Android's Roboto and the Material 3 components, so text sits a few pixels differently than in the browser mockups.
 - The emulator screen is 1080 x 1920, shorter than the 390 x 844 mockup frame, so Settings is cut off and scrolls.

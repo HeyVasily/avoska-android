@@ -424,6 +424,65 @@ class AppNavigationTest {
 
     private fun label(id: Int) = compose.activity.getString(id)
 
+    /** First run with one computer configured, not connected yet; [connected] connects it with an offer. */
+    private fun pairingWithComputer(connected: Boolean = false): DemoSyncEngine {
+        val engine = DemoSyncEngine(CoroutineScope(Dispatchers.Main), initial = DemoData.initialState().copy(
+            devices = emptyList(),
+            folders = emptyList(),
+            connecting = false,
+        ), autoAdvance = false)
+        runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID) }
+        if (connected) engine.connectPendingDevices()
+        return engine
+    }
+
+    @Test
+    fun settingsOpensFromEveryFirstRunScreenAndBackReturnsThere() {
+        openPairing(pairingWithComputer())
+        val gear = compose.onNodeWithContentDescription(label(R.string.settings))
+        val devices = compose.onNodeWithText(label(R.string.section_devices))
+        fun openSettingsAndReturn(screen: String) {
+            compose.onNodeWithText(screen).assertIsDisplayed()
+            gear.performClick()
+            devices.performScrollTo().assertIsDisplayed()
+            compose.onNodeWithContentDescription(label(R.string.back)).performClick()
+            compose.onNodeWithText(screen).assertIsDisplayed()
+        }
+        openSettingsAndReturn(label(R.string.confirm_on_computer))
+        compose.onNodeWithContentDescription(label(R.string.back)).performClick()
+        openSettingsAndReturn(label(R.string.add_a_device))
+        compose.onNodeWithText(label(R.string.show_my_device_id)).performClick()
+        openSettingsAndReturn(label(R.string.my_device_id))
+    }
+
+    @Test
+    fun anOfferAfterLeavingTheWaitScreenBringsItBackAndOpensFiles() {
+        val engine = pairingWithComputer()
+        openPairing(engine)
+        compose.onNodeWithContentDescription(label(R.string.back)).performClick()
+        compose.onNodeWithText(label(R.string.add_a_device)).assertIsDisplayed()
+        compose.runOnIdle { engine.connectPendingDevices() }
+        val files = hasText(label(R.string.tab_all_files))
+        compose.waitUntil(5_000) { compose.onAllNodes(files).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(files).assertIsDisplayed()
+        assertTrue(engine.status.value.folders.any { it.id == DemoData.OFFERED_FOLDER_ID })
+    }
+
+    @Test
+    fun firstRunFormAndDeviceIdShowOffersAndAcceptOpensFiles() {
+        val engine = pairingWithComputer(connected = true)
+        compose.setContent { AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.AddDevice), onExit = {}) } }
+        val offer = compose.onNodeWithText(DemoData.OFFERED_FOLDER_LABEL)
+        offer.performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.show_my_device_id)).performClick()
+        compose.onNodeWithText(label(R.string.my_device_id)).assertIsDisplayed()
+        offer.performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.accept)).performScrollTo().performClick()
+        val files = hasText(label(R.string.tab_all_files))
+        compose.waitUntil(5_000) { compose.onAllNodes(files).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription(label(R.string.back)).assertDoesNotExist()
+    }
+
     @Test
     fun aPendingBooksPasswordStaysOpenAfterMoviesIsRemovedAndTheStackIsRestored() {
         val demo = DemoSyncEngine(CoroutineScope(Dispatchers.Main), autoAdvance = false).apply { connectPendingDevices() }

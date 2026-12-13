@@ -47,7 +47,18 @@ screen and returns to the form after Syncthing saves the removal. The back arrow
 In Offline mode, both pairing screens offer to turn it off. When the live configuration first
 shows a folder, the wait screen and its Folder password screen give way to Files, or to the
 folder list if there are several. If Add a device or My device ID is open, it stays open and
-Back leads to Files or the folder list.
+Back leads to Files or the folder list. A Settings screen opened during pairing also stays
+open, with Files or the folder list beneath it.
+
+During pairing, Add a device and My device ID show the same offer cards as the wait screen;
+Accept opens Files once the folder is configured. While either is open in the foreground, a
+configured computer that connects or starts offering a folder brings back its wait screen,
+so its sole offer can be accepted automatically. The wait screen, at start or brought back,
+is for a computer with an offer, otherwise a connected one, otherwise the first configured one.
+
+Add a device, the wait screen and My device ID have a Settings action during pairing, so the
+configured devices can be seen and removed. Removing the computer of the wait screen returns
+pairing to Add a device.
 
 Add a device lists up to five nearby devices with their identicons. Tap an ID to fill the
 field, then tap Add device. The app holds a multicast lock for local discovery while this screen is open.
@@ -85,7 +96,7 @@ If Syncthing could not start, the sheet offers Retry. It also offers Discovery a
 - With several shared folders the app opens on the folder list. Each row shows the folder name
   and device count. Tap a row to open its Files screen. Back at the folder root returns to the list.
 - With one folder the app opens straight into Files and the folder root has no back arrow.
-  With no folders the app opens pairing, or the wait screen if a computer is configured.
+  With no folders the app opens pairing, or a wait screen if a computer is configured.
 - The folder list and Files show the same global Sync bar.
 - Two tabs: "All files" and "On device". Files opens on On device when Offline mode is on or the phone has no network. The tab label shows the total size of files on the device.
 - On device groups files by their parent folder. Each heading shows the path in the share, or the share name for files at its root. The group's Remove action shows its size and confirms the removal of the listed files together. A single journal write deselects the group so startup can finish an interrupted removal.

@@ -70,6 +70,8 @@ from the awaited computer opens Files automatically. Use another ID returns to A
 after Syncthing saves the removal. Both screens offer Turn off when Offline mode is on.
 
 When opened from Settings, the wait screen shows the new computer's offers above Done.
+During pairing, Add a device, the wait screen and My device ID have the Settings gear at the
+end of the top bar, and Add a device and My device ID show offer cards above the requests to connect.
 Requests to connect show the computer's name and short ID with Add and Ignore on Add a device,
 My device ID and in the Devices section in Settings. Nearby IDs have identicons and fill
 the Add a device field on tap. Files shows the one-time introducer offer as a banner.

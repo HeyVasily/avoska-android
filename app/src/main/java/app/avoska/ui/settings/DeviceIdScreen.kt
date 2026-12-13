@@ -44,6 +44,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.avoska.R
 import app.avoska.ui.common.AccentOutlinedButton
 import app.avoska.ui.common.AppTopBar
+import app.avoska.ui.common.SettingsAction
 import app.avoska.ui.pairing.KeepScreenOnWhileWaiting
 import app.avoska.ui.pairing.encodeDeviceQrCode
 import kotlinx.coroutines.launch
@@ -56,6 +57,10 @@ fun DeviceIdScreen(
     firstLaunch: Boolean = false,
     active: Boolean = true,
     deviceRequests: @Composable () -> Unit = {},
+    /** Folder offers, shown during pairing. */
+    offers: @Composable () -> Unit = {},
+    /** Opens Settings from the top bar during pairing. */
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     KeepScreenOnWhileWaiting(firstLaunch && active)
     val id by viewModel.deviceId.collectAsStateWithLifecycle()
@@ -63,7 +68,13 @@ fun DeviceIdScreen(
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     Scaffold(
-        topBar = { AppTopBar(stringResource(R.string.my_device_id), onBack = onBack) },
+        topBar = {
+            AppTopBar(
+                stringResource(R.string.my_device_id),
+                onBack = onBack,
+                actions = { onOpenSettings?.let { SettingsAction(it) } },
+            )
+        },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         Column(
@@ -81,6 +92,7 @@ fun DeviceIdScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 24.dp),
             )
+            offers()
             deviceRequests()
             val description = stringResource(R.string.qr_code_description)
             Box(

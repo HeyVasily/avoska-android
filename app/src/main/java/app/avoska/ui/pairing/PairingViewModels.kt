@@ -10,6 +10,7 @@ import app.avoska.engine.EngineStatus
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.ListSource
 import app.avoska.engine.SyncEngine
+import app.avoska.ui.UiLog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -159,9 +160,10 @@ class ConnectFolderViewModel(
         status.listSource == ListSource.LIVE && !attempt.accepting && !removal.running && !removal.removed
 
     suspend fun autoAcceptWhileWaiting() {
-        combine(engine.status, acceptance, removal, rejectedAt, ::automaticCandidate)
-            .distinctUntilChanged().collectLatest { candidate ->
-                if (candidate == null) return@collectLatest
+        combine(engine.status, acceptance, removal, rejectedAt, ::automaticDecision)
+            .distinctUntilChanged().collectLatest { decision ->
+                decision.skipped?.let { UiLog.info("auto-accept skipped for ${UiLog.shortId(deviceId)}: $it") }
+                val candidate = decision.candidate ?: return@collectLatest
                 delay(1_000L)
                 if (candidate == automaticCandidate(engine.status.value, acceptance.value, removal.value, rejectedAt.value)) {
                     startAccept(candidate.offer, automatic = true)
@@ -171,19 +173,47 @@ class ConnectFolderViewModel(
 
     private data class AutomaticCandidate(val offer: FolderOffer, val rejectedAt: Long)
 
+    /** The offer to accept automatically, or why the offers waiting on this screen are not accepted. */
+    private data class AutomaticDecision(val candidate: AutomaticCandidate? = null, val skipped: String? = null)
+
     private fun automaticCandidate(
         status: EngineStatus,
         attempt: OfferAcceptance,
         removal: DeviceRemoval,
         rejectedAt: Long,
-    ): AutomaticCandidate? {
-        if (status.offerRefresh <= rejectedAt) return null
-        if (!canRemove(status, attempt, removal) || removal.failed || status.folders.isNotEmpty()) return null
-        if (status.devices.none { it.id == deviceId && it.connected && !it.untrusted }) return null
-        return status.pendingOffers.singleOrNull { it.deviceId == deviceId }?.takeIf {
-            it != attempt.failed && !it.remoteEncrypted && !it.receiveEncrypted && it.folderId !in status.removedFolders &&
-                (it.folderId to it.deviceId) !in ignoredOffers
-        }?.let { AutomaticCandidate(it, rejectedAt) }
+    ): AutomaticCandidate? = automaticDecision(status, attempt, removal, rejectedAt).candidate
+
+    private fun automaticDecision(
+        status: EngineStatus,
+        attempt: OfferAcceptance,
+        removal: DeviceRemoval,
+        rejectedAt: Long,
+    ): AutomaticDecision {
+        if (status.pendingOffers.isEmpty()) return AutomaticDecision()
+        val offers = status.pendingOffers.filter { it.deviceId == deviceId }
+        val device = status.devices.firstOrNull { it.id == deviceId }
+        val offer = offers.singleOrNull()
+        val skipped = when {
+            offers.isEmpty() -> "offers only from other computers"
+            status.offerRefresh <= rejectedAt -> "the offer changed during the last attempt"
+            status.listSource != ListSource.LIVE -> "configuration not loaded"
+            attempt.accepting -> "an acceptance is running"
+            removal.running || removal.removed -> "the computer is being removed"
+            removal.failed -> "removing the computer failed"
+            status.folders.isNotEmpty() -> "a folder is configured"
+            device == null -> "the computer is not configured"
+            !device.connected -> "the computer is not connected"
+            device.untrusted -> "the computer is untrusted"
+            offer == null -> "${offers.size} offers"
+            offer == attempt.failed -> "the last attempt failed"
+            offer.remoteEncrypted -> "the computer holds the folder encrypted"
+            offer.receiveEncrypted -> "the computer would store the phone's copy encrypted"
+            offer.folderId in status.removedFolders -> "the folder was removed before"
+            (offer.folderId to offer.deviceId) in ignoredOffers -> "the offer was ignored"
+            else -> null
+        }
+        return if (skipped != null || offer == null) AutomaticDecision(skipped = skipped)
+        else AutomaticDecision(candidate = AutomaticCandidate(offer, rejectedAt))
     }
 
     fun useAnotherId() {

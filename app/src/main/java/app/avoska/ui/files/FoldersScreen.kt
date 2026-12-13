@@ -13,59 +13,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewModelScope
 import app.avoska.AppSettings
 import app.avoska.R
 import app.avoska.engine.Connection
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.SyncEngine
-import app.avoska.ui.pairing.OfferAcceptance
+import app.avoska.ui.pairing.FolderOffersViewModel
 import app.avoska.ui.settings.SettingsRow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.getAndUpdate
-import kotlinx.coroutines.launch
 
-class FoldersViewModel(private val engine: SyncEngine, private val settings: AppSettings) : ViewModel() {
-    val status = engine.status
+class FoldersViewModel(private val engine: SyncEngine, private val settings: AppSettings) : FolderOffersViewModel(engine) {
     val preferences = settings.preferences
-    private val attempt = MutableStateFlow(OfferAcceptance())
-    val acceptance = attempt.asStateFlow()
-    private var acceptingOffer: FolderOffer? = null
-
-    fun accept(offer: FolderOffer) {
-        if (attempt.value.accepting || attempt.value.accepted != null) return
-        val pending = OfferAcceptance(accepting = true)
-        acceptingOffer = offer
-        attempt.value = pending
-        viewModelScope.launch {
-            val accepted = engine.acceptFolder(offer)
-            if (attempt.value !== pending) return@launch
-            acceptingOffer = null
-            attempt.value = if (accepted) OfferAcceptance(accepted = offer) else OfferAcceptance(failed = offer)
-        }
-    }
-
-    fun ignore(offer: FolderOffer) {
-        val current = acceptingOffer ?: attempt.value.failed
-        if (current?.offerKey == offer.offerKey) {
-            acceptingOffer = null
-            attempt.value = OfferAcceptance()
-        }
-        engine.ignoreFolder(offer)
-    }
-
-    fun consumeAccepted() = attempt.getAndUpdate { it.copy(accepted = null) }.accepted
-
-    fun finishRetry(offer: FolderOffer, retry: Boolean) {
-        if (attempt.value.failed != offer) return
-        attempt.value = OfferAcceptance()
-        if (retry) accept(offer)
-    }
 
     fun retryEngineStart() = engine.retryEngineStart()
     fun turnOffOffline() = settings.setOfflineMode(false)

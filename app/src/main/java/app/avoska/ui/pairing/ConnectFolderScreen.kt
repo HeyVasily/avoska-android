@@ -42,6 +42,7 @@ import app.avoska.R
 import app.avoska.engine.FolderOffer
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AppTopBar
+import app.avoska.ui.common.SettingsAction
 import app.avoska.ui.files.OfflineBanner
 import app.avoska.ui.theme.LocalStatusColors
 
@@ -62,6 +63,8 @@ fun ConnectFolderScreen(
     onTurnOffOffline: (() -> Unit)? = null,
     onRetryStart: (() -> Unit)? = null,
     onOpenDiscovery: (() -> Unit)? = null,
+    /** Opens Settings from the top bar during pairing. */
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -83,6 +86,7 @@ fun ConnectFolderScreen(
             AppTopBar(
                 stringResource(R.string.confirm_on_computer),
                 onBack = onBack,
+                actions = { onOpenSettings?.let { SettingsAction(it) } },
             )
         },
         containerColor = MaterialTheme.colorScheme.background,
@@ -200,7 +204,7 @@ private fun DeviceLine(name: String, status: String, connected: Boolean) {
 }
 
 @Composable
-private fun OfferCard(folder: String, deviceName: String, onAccept: (() -> Unit)?, onIgnore: () -> Unit, accepting: Boolean) {
+internal fun OfferCard(folder: String, deviceName: String, onAccept: (() -> Unit)?, onIgnore: () -> Unit, accepting: Boolean) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(16.dp),
@@ -248,7 +252,7 @@ private fun OfferCard(folder: String, deviceName: String, onAccept: (() -> Unit)
 }
 
 @Composable
-private fun Hint(text: String) {
+internal fun Hint(text: String) {
     Text(
         text,
         fontSize = 13.sp,

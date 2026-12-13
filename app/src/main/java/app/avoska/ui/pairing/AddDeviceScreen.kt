@@ -67,10 +67,11 @@ import app.avoska.engine.AddDeviceResult
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AccentOutlinedButton
 import app.avoska.ui.common.AppTopBar
+import app.avoska.ui.common.SettingsAction
 import app.avoska.ui.files.OfflineBanner
 import kotlinx.coroutines.launch
 
-/** Flow 1, step 1. On first launch there is no back arrow. */
+/** Flow 1, step 1. On first launch there is no back arrow; Settings opens from the top bar. */
 @Composable
 internal fun AddDeviceScreen(
     viewModel: AddDeviceViewModel,
@@ -83,6 +84,10 @@ internal fun AddDeviceScreen(
     onRetryStart: (() -> Unit)? = null,
     onOpenDiscovery: (() -> Unit)? = null,
     deviceRequests: @Composable (untrusted: Boolean) -> Unit = {},
+    /** Folder offers, shown during pairing. */
+    offers: @Composable () -> Unit = {},
+    /** Opens Settings from the top bar during pairing. */
+    onOpenSettings: (() -> Unit)? = null,
     scanner: @Composable (onDismiss: () -> Unit, onUnavailable: () -> Unit, onScanned: (String) -> Unit) -> Unit =
         { onDismiss, onUnavailable, onScanned -> DeviceQrScanner(onDismiss, onUnavailable, onScanned) },
 ) {
@@ -134,7 +139,13 @@ internal fun AddDeviceScreen(
         )
     }
     Scaffold(
-        topBar = { AppTopBar(stringResource(R.string.add_a_device), onBack = onBack.takeUnless { firstLaunch }) },
+        topBar = {
+            AppTopBar(
+                stringResource(R.string.add_a_device),
+                onBack = onBack.takeUnless { firstLaunch },
+                actions = { onOpenSettings?.let { SettingsAction(it) } },
+            )
+        },
         snackbarHost = { SnackbarHost(snackbar) },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
@@ -149,6 +160,7 @@ internal fun AddDeviceScreen(
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 onTurnOffOffline?.let { OfflineBanner(it, R.string.pairing_offline_banner) }
                 onRetryStart?.let { PairingStartupFailure(it, onOpenDiscovery) }
+                offers()
                 deviceRequests(state.untrusted)
                 Text(
                     stringResource(R.string.add_device_intro),

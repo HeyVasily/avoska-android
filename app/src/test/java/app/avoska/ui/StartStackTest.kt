@@ -2,6 +2,7 @@ package app.avoska.ui
 
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.Device
+import app.avoska.engine.FolderOffer
 import app.avoska.engine.ListSource
 import app.avoska.engine.SharedFolder
 import kotlinx.coroutines.CoroutineScope
@@ -17,8 +18,9 @@ class StartStackTest {
     private val waiting = Screen.ConnectFolder("peer")
     private val noFolders = DemoSyncEngine(CoroutineScope(EmptyCoroutineContext), autoAdvance = false)
         .status.value.copy(folders = emptyList(), devices = emptyList())
-    private val single = noFolders.copy(folders = listOf(one), listSource = ListSource.LIVE)
-    private val several = noFolders.copy(folders = listOf(one, two))
+    private val peer = Device("peer", null, false)
+    private val single = noFolders.copy(folders = listOf(one), listSource = ListSource.LIVE, devices = listOf(peer))
+    private val several = noFolders.copy(folders = listOf(one, two), devices = listOf(peer))
 
     @Test
     fun startsAtPairingFilesOrTheFolderList() {
@@ -118,5 +120,110 @@ class StartStackTest {
         }
         assertEquals(firstRun, Screen.fromRoute("add-device\ntrue"))
         assertEquals(waiting, Screen.fromRoute("connect-folder\npeer\nfalse"))
+    }
+
+    private val pc = Device("PCPCPCP-AAAAAAA", "PC", connected = false)
+    private val laptop = Device("LAPTOPX-BBBBBBB", "Laptop", connected = false)
+    private val pcWait = Screen.ConnectFolder(pc.id)
+    private val pcOffer = FolderOffer("media", "Media", pc.id)
+    private val pairing = noFolders.copy(listSource = ListSource.LIVE, devices = listOf(laptop, pc))
+
+    @Test
+    fun anOfferAfterLeavingTheWaitScreenBringsItBack() {
+        val offered = pairing.copy(pendingOffers = listOf(pcOffer), offerRefresh = 1)
+        for (stack in listOf(listOf(firstRun), listOf(firstRun, Screen.DeviceId))) {
+            assertEquals(stack, reconcileStack(stack, offered))
+            assertEquals(pc.id, returningWait(stack, pairing, offered))
+        }
+        // Only a change brings it back, so Back from the wait screen stays on the form.
+        assertEquals(null, returningWait(listOf(firstRun), offered, offered.copy(offerRefresh = 2)))
+        for (stack in listOf(listOf(firstRun, pcWait), listOf(firstRun, Screen.Settings), listOf(firstRun, Screen.NetworkServers))) {
+            assertEquals(null, returningWait(stack, pairing, offered))
+        }
+        assertEquals(null, returningWait(listOf(firstRun), pairing, offered.copy(folders = listOf(one))))
+    }
+
+    @Test
+    fun aComputerConnectingWhilePairingBringsItsWaitScreenBack() {
+        val connected = pairing.copy(devices = listOf(laptop, pc.copy(connected = true)))
+        assertEquals(pc.id, returningWait(listOf(firstRun), pairing, connected))
+        assertEquals(null, returningWait(listOf(firstRun), connected, connected))
+        // A computer added just now opens its wait screen through Add.
+        val added = Device("ADDEDXX-CCCCCCC", null, connected = true)
+        assertEquals(null, returningWait(listOf(firstRun), pairing, pairing.copy(devices = pairing.devices + added)))
+    }
+
+    @Test
+    fun restartWithAPendingOfferOpensTheOfferingComputersWaitScreen() {
+        assertEquals(listOf(firstRun, Screen.ConnectFolder(laptop.id)), startStack(pairing))
+        assertEquals(listOf(firstRun, pcWait), startStack(pairing.copy(pendingOffers = listOf(pcOffer))))
+        assertEquals(listOf(firstRun, pcWait), startStack(pairing.copy(devices = listOf(laptop, pc.copy(connected = true)))))
+        val bothConnected = listOf(laptop.copy(connected = true), pc.copy(connected = true))
+        assertEquals(listOf(firstRun, pcWait), startStack(pairing.copy(devices = bothConnected, pendingOffers = listOf(pcOffer))))
+    }
+
+    @Test
+    fun twoComputersPreferTheOneWithAnOffer() {
+        val laptopOffer = pcOffer.copy(folderId = "notes", deviceId = laptop.id)
+        val both = pairing.copy(
+            devices = listOf(laptop.copy(connected = true), pc.copy(connected = true)),
+            pendingOffers = listOf(pcOffer),
+        )
+        assertEquals(pc.id, returningWait(listOf(firstRun), pairing, both))
+        assertEquals(laptop.id, returningWait(listOf(firstRun), both, both.copy(pendingOffers = listOf(pcOffer, laptopOffer))))
+        // The wait screen for one computer stays when another one offers.
+        val laptopWait = listOf(firstRun, Screen.ConnectFolder(laptop.id))
+        assertEquals(laptopWait, reconcileStack(laptopWait, both))
+        assertEquals(null, returningWait(laptopWait, pairing, both))
+    }
+
+    @Test
+    fun removingTheAwaitedComputerDropsItsWaitScreen() {
+        val password = Screen.FolderPassword(pcOffer.folderId, pc.id, forOffer = true)
+        val removed = pairing.copy(devices = listOf(laptop))
+        assertEquals(listOf(firstRun), reconcileStack(listOf(firstRun, pcWait), removed))
+        assertEquals(listOf(firstRun), reconcileStack(listOf(firstRun, pcWait, password), removed))
+        assertEquals(listOf(firstRun, Screen.Settings), reconcileStack(listOf(firstRun, pcWait, Screen.Settings), removed))
+        assertEquals(listOf(firstRun), reconcileStack(listOf(firstRun, Screen.DeviceId, pcWait), removed))
+        assertEquals(
+            listOf(firstRun, Screen.Settings),
+            reconcileStack(listOf(firstRun, Screen.DeviceId, pcWait, Screen.Settings), removed),
+        )
+        assertEquals(listOf(firstRun, Screen.DeviceId), reconcileStack(listOf(firstRun, Screen.DeviceId), removed))
+        assertEquals(listOf(firstRun, pcWait), reconcileStack(listOf(firstRun, pcWait), pairing))
+        // Until the configuration is read, the wait screen stays.
+        val starting = removed.copy(listSource = ListSource.STARTING)
+        assertEquals(listOf(firstRun, pcWait), reconcileStack(listOf(firstRun, pcWait), starting))
+        // The last computer removed outside pairing leaves the form.
+        assertEquals(listOf(firstRun), reconcileStack(listOf(files, Screen.Settings), pairing.copy(devices = emptyList())))
+    }
+
+    @Test
+    fun settingsOpenedWhilePairingStaysOpenAboveFilesOnceAFolderArrives() {
+        val withFolder = pairing.copy(folders = listOf(one))
+        assertEquals(listOf(firstRun, pcWait), pairingScreens(listOf(firstRun, pcWait, Screen.Settings, Screen.DeviceId)))
+        assertEquals(emptyList<Screen>(), pairingScreens(listOf(files, Screen.Settings, firstRun)))
+        for (stack in listOf(listOf(firstRun, Screen.Settings), listOf(firstRun, pcWait, Screen.Settings))) {
+            assertEquals(stack, reconcileStack(stack, pairing))
+            assertEquals(listOf(files, Screen.Settings), reconcileStack(stack, withFolder))
+        }
+        val deviceId = listOf(firstRun, Screen.DeviceId, Screen.Settings, Screen.NetworkServers)
+        assertEquals(listOf(files, Screen.Settings, Screen.NetworkServers), reconcileStack(deviceId, withFolder))
+        val fromSettings = listOf(firstRun, Screen.Settings, pcWait)
+        assertEquals(listOf(files, Screen.Settings, pcWait), reconcileStack(fromSettings, withFolder))
+    }
+
+    @Test
+    fun peerChangesNameComputersByShortIds() {
+        val after = pairing.copy(devices = listOf(laptop, pc.copy(connected = true)), pendingOffers = listOf(pcOffer))
+        assertEquals(
+            listOf("computer PCPCPCP connected", "offer of media from PCPCPCP appeared"),
+            peerChanges(pairing, after),
+        )
+        assertEquals(
+            listOf("computer PCPCPCP removed", "computer PCPCPCP disconnected", "offer of media from PCPCPCP disappeared"),
+            peerChanges(after, pairing.copy(devices = listOf(laptop))),
+        )
+        assertEquals("add-device > connect-folder(PCPCPCP) > settings", UiLog.stack(listOf(firstRun, pcWait, Screen.Settings)))
     }
 }
