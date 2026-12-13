@@ -267,6 +267,17 @@ class Scenario:
         match = re.search(r"^\s*Considered charging: (true|false)$", dump or "", re.MULTILINE)
         return None if match is None else (match.group(1) == "true") == charging
 
+    def kill_app_process(self):
+        """
+        Ends the app process the way a low-memory kill does. `am kill` is recorded as a request
+        of the user, which WorkManager takes for a force stop and answers by rescheduling all
+        work, cancelling the job of a worker that has just started.
+        """
+        pid = self.device.read(f"pidof {PKG}")
+        if not pid or not pid.strip().isdigit():
+            return None
+        return self.device.app_read("kill", "-9", pid.strip()) is not None
+
     def app_process_gone(self):
         answer = self.device.completed(f"pidof {PKG}")
         if answer is None:
@@ -649,7 +660,7 @@ class Scenario:
         # periodic worker before its time, so the period is started through its debug command.
         self.wait(20, "a due background period starts a run that waits for charging",
                   lambda: device.command("backgroundPeriod", tier="PERIODIC"))
-        device.shell("am", "kill", PKG)
+        self.wait(20, "the app process is killed", self.kill_app_process)
         self.wait(20, "the app process is gone", self.app_process_gone)
         self.battery(charging=True)
         self.wait(180, "charging starts the app process for the run", negate(self.app_process_gone))
