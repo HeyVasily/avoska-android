@@ -38,7 +38,7 @@
     <string name="empty_on_device">Nothing is kept on this device yet. Turn on the switch next to a file to keep it.</string>
     <string name="getting_file_list">Getting the file list…</string>
     <string name="getting_file_list_from">Getting the file list from %1$s…</string>
-    <string name="select_before_sync">Turn on what you want on this phone, then press Sync</string>
+    <string name="select_before_sync">Turn on what you want on this phone. It downloads by itself.</string>
     <string name="file_list_unavailable">The file list is unavailable</string>
     <string name="file_list_no_peer">Connect a computer that shares this folder</string>
     <string name="file_list_no_named_peer">Connect %1$s to get the file list</string>
@@ -233,19 +233,25 @@
     <!-- Hint in the sync bar and notification title when a sync ended because of an unexpected problem. One line: keep under 30 characters. -->
     <string name="failure_other">Sync failed</string>
 
-    <!-- Files: automatic updates (flow 5a) -->
+    <!-- Files: automatic sync of selected content (flow 5a) -->
 
-    <!-- Title in the sync bar and in the notification while the app downloads new versions of the user's files by itself, without the Sync button. It is about the user's files, never about updating the app. %1$d is a whole percentage; add the space your language needs before the percent sign. One line: keep under 30 characters. -->
-    <string name="updating_percent">Updating files · %1$d%%</string>
+    <!-- Under a folder's name in the folder list and after the connection status on the Files screen: when the last sync left nothing selected to download in this folder. Keep under 25 characters. -->
+    <string name="synced_just_now">Synced just now</string>
+    <plurals name="synced_minutes_ago">
+        <item quantity="one">Synced %1$d min ago</item>
+        <item quantity="other">Synced %1$d min ago</item>
+    </plurals>
+    <plurals name="synced_hours_ago">
+        <item quantity="one">Synced %1$d h ago</item>
+        <item quantity="other">Synced %1$d h ago</item>
+    </plurals>
+    <plurals name="synced_days_ago">
+        <item quantity="one">Synced %1$d day ago</item>
+        <item quantity="other">Synced %1$d days ago</item>
+    </plurals>
 
-    <!-- Title in the sync bar and in the notification when that automatic download of new file versions is paused. One line: keep under 30 characters. -->
-    <string name="update_paused">File update paused</string>
-
-    <!-- Text under "File update paused" when the current network is not one the "Sync network" setting allows. The download continues by itself on an allowed network; the user has nothing to do. -->
+    <!-- Text under "Sync paused" when the current network is not one the "Sync network" setting allows. The download continues by itself on an allowed network; the user has nothing to do. -->
     <string name="update_waiting_network">Waiting for an allowed network</string>
-
-    <!-- Notification title when the automatic download of new file versions completed. Shown for about 3 seconds. -->
-    <string name="update_finished">Files updated</string>
 
     <!-- Sync notification -->
 
@@ -258,7 +264,7 @@
     <!-- Notification title when a sync or a single download completed. Shown for about 3 seconds in the foreground or 30 seconds in the background. Keep under 30 characters. -->
     <string name="sync_finished">Sync finished</string>
 
-    <!-- Notification text under "Sync finished" or "Files updated". %1$d is the number of downloaded files, never zero. File names are never shown. Keep the number in every plural form. -->
+    <!-- Notification text under "Sync finished". %1$d is the number of downloaded files, never zero. File names are never shown. Keep the number in every plural form. -->
     <plurals name="files_downloaded">
         <item quantity="one">%1$d file downloaded</item>
         <item quantity="other">%1$d files downloaded</item>

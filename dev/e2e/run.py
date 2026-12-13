@@ -264,6 +264,14 @@ class Scenario:
         self.wait(60, "the emulator associates with Wi-Fi before pairing", self.wifi_associated)
         self.device.shell("svc", "data", "disable")
 
+    def automatic_sync(self, enabled):
+        """Allows or holds automatic runs; the Sync button cases hold them so a selection waits for Sync."""
+        state = "allowed" if enabled else "held"
+        self.wait(20, f"automatic sync {state}", self.device.command, "automaticSync", enabled=str(enabled).lower())
+
+    def synced_shown(self):
+        return self.ui.query(lambda: any("Synced just now" in text for text in self.ui.texts))
+
     def select_and_sync(self, name):
         self.wait(25, "the previous transfer has left the Sync bar", self.ui.has, "Sync")
         self.ui.tap_switch(name)
@@ -404,13 +412,16 @@ class Scenario:
         ui, device = self.ui, self.device
         self.wait(25, "Sync available for Notes.pdf", ui.enabled, "Sync")
         before = self.cursor()
-        ui.tap("Sync")
-        self.wait(45, "Notes.pdf published", self.matches_peer_file, "Notes.pdf")
-        self.wait_probe(30, "the Sync job for Notes.pdf ends", lambda d: d["job"]["ends"] > before["job"]["ends"])
-        self.expect("Sync publishes exactly Notes.pdf", lambda d: d["job"]["result"] == "Finished(files=1)"
-                    and d["downloads"]["published"] == before["downloads"]["published"] + 1
-                    and d["downloads"]["last"] == "Notes.pdf")
-        self.check("Sync publishes the selected file byte-for-byte, and only that file")
+        self.automatic_sync(True)
+        self.wait(90, "Notes.pdf downloads by itself", self.matches_peer_file, "Notes.pdf")
+        self.wait(25, "the automatic sync has ended", ui.has, "Sync")
+        self.wait(20, "the folder header says it was synced just now", self.synced_shown)
+        self.cursor()
+        self.expect("the automatic sync publishes exactly Notes.pdf without a Sync job",
+                    lambda d: d["downloads"]["published"] == before["downloads"]["published"] + 1
+                    and d["downloads"]["last"] == "Notes.pdf" and d["job"]["starts"] == before["job"]["starts"])
+        self.check("a selected file downloads by itself byte-for-byte, only that file, and the folder shows Synced just now")
+        self.automatic_sync(False)
 
         self.wait(20, "Big video.mkv is absent before background Sync", negate(self.device.library_has), "Big video.mkv")
         before = self.cursor()
@@ -535,11 +546,13 @@ class Scenario:
 
     def update_and_delete(self):
         ui, device = self.ui, self.device
+        self.automatic_sync(True)
         (self.peer_dir / "Notes.pdf").write_bytes(os.urandom(230000))
         self.peer_command("POST", f"/rest/db/scan?folder={FOLDER}")
         self.wait(90, "WorkManager replaces edited Notes.pdf without Sync", self.matches_peer_file, "Notes.pdf")
         self.wait(25, "the automatic update has ended", ui.has, "Sync")
         self.check("a selected file is updated by WorkManager without pressing Sync")
+        self.automatic_sync(False)
         (self.peer_dir / "Notes.pdf").rename(self.peer_dir.parent / "deleted-notes.pdf")
         self.peer_command("POST", f"/rest/db/scan?folder={FOLDER}")
         self.wait(45, "phone receives an explicit tombstone", device.phone_holds,
@@ -709,6 +722,7 @@ class Scenario:
         self.wait(30, "phone folder ignores *", device.phone_holds, f"/rest/db/ignores?folder={FOLDER}",
                   lambda d: d["ignore"] == ["*"])
         self.check("phone folder: receive-only, ignores [*]")
+        self.automatic_sync(False)
         ui.tap_switch("Notes.pdf")
         self.wait(20, "Notes.pdf switch turns on", ui.checked, "Notes.pdf")
         self.wait(20, "selection stored in files/selection.json", device.device_json_holds, "files/selection.json",

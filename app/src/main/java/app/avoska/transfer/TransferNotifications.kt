@@ -56,7 +56,6 @@ internal class TransferNotifications(private val context: Context) {
         val starting = !waiting && (status == null || status.starting)
         val title = when {
             starting -> context.getString(R.string.sync_starting)
-            request.kind == SyncKind.UPDATE -> context.getString(R.string.updating_percent, status.progressPercent())
             else -> context.getString(R.string.syncing_percent, status.progressPercent())
         }
         return builder(title).apply {
@@ -95,11 +94,10 @@ internal class TransferNotifications(private val context: Context) {
 
             is TransferResult.Finished -> {
                 if (result.files == 0) return
-                val title = if (request.kind == SyncKind.UPDATE) R.string.update_finished else R.string.sync_finished
                 val background = request.kind != SyncKind.UPDATE &&
                     (context.applicationContext as AvoskaApp).container().visibleActivities == 0
                 if (background) id = backgroundCompletionId(request.kind)
-                builder(title).apply {
+                builder(R.string.sync_finished).apply {
                     setContentText(context.resources.getQuantityString(R.plurals.files_downloaded, result.files, result.files))
                     setTimeoutAfter(if (background) 30_000 else 3_000)
                     setAutoCancel(true)
@@ -132,7 +130,6 @@ internal class TransferNotifications(private val context: Context) {
     ): Notification.Builder {
         val automatic = request.kind == SyncKind.UPDATE
         val resumesAutomatically = automatic && reason == TransferPause.NETWORK
-        val title = if (automatic && reason != TransferPause.OFFLINE) R.string.update_paused else R.string.sync_paused
         val body = when (reason) {
             TransferPause.USER -> status?.sizeText()
             TransferPause.OFFLINE -> context.getString(R.string.block_offline_mode)
@@ -145,7 +142,7 @@ internal class TransferNotifications(private val context: Context) {
                 },
             )
         }
-        return builder(title).apply {
+        return builder(R.string.sync_paused).apply {
             if (status != null && status.totalBytes > 0) setProgress(100, status.progressPercent(), false)
             if (body != null) {
                 if (!resumesAutomatically && reason != TransferPause.USER) {

@@ -110,10 +110,10 @@ internal class EngineProbe(
         if (n % CHECKS_LOGGED == 0L) log("$CHECKS_LINE $n")
     }
 
-    override fun reconciled(folderId: String, moves: Int, auto: Int) = record {
+    override fun reconciled(folderId: String, moves: Int, pending: Int) = record {
         reads++
         this.moves += moves
-        this.auto[folderId] = auto
+        this.auto[folderId] = pending
     }
 
     override fun published(name: String, reused: Int, fetched: Int) {

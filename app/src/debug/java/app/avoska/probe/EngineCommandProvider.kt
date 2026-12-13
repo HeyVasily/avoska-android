@@ -37,7 +37,9 @@ class EngineCommandProvider : ContentProvider() {
             withTimeout(TIMEOUT_SECONDS * 1_000) {
                 withContext(Dispatchers.Main) {
                     val container = app.container()
-                    EngineCommands(container.engine, container.settings).run(method, args)
+                    EngineCommands(container.engine, container.settings) { enabled ->
+                        container.transfers?.setUpdatesEnabled(enabled)
+                    }.run(method, args)
                 }
             }
         }

@@ -21,6 +21,7 @@ import app.avoska.R
 import app.avoska.engine.Connection
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.SyncEngine
+import app.avoska.ui.common.syncedAgo
 import app.avoska.ui.pairing.OfferAcceptance
 import app.avoska.ui.settings.SettingsRow
 import kotlinx.coroutines.flow.Flow
@@ -130,6 +131,7 @@ fun FoldersScreen(
                 SettingsRow(
                     title = folder.label,
                     icon = R.drawable.ic_folder,
+                    hint = syncedAgo(folder.syncedAtMillis),
                     value = pluralStringResource(R.plurals.folder_devices, folder.deviceCount, folder.deviceCount),
                     onClick = { onOpenFolder(folder.id) },
                 )

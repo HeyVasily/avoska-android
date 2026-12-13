@@ -73,7 +73,6 @@ import app.avoska.engine.EntryState
 import app.avoska.engine.FileKind
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.SyncFailure
-import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.TransferPause
 import app.avoska.open.FileOpener
@@ -160,7 +159,7 @@ fun FilesScreen(
             Column {
                 FilesTopBar(
                     state.title, state.connectionDetails, onBack, onOpenSettings,
-                    viewModel::retryEngineStart, onOpenNetworkServers,
+                    viewModel::retryEngineStart, onOpenNetworkServers, state.syncedAtMillis,
                 )
                 FolderBanners(
                     viewModel.folderId, state.connection, state.offers, state.passwordProblem, viewModel::turnOffOfflineMode,
@@ -511,10 +510,7 @@ private fun RunningBar(
     val networkBlocked = bar.resumeBlock.isNetworkBlock()
     val title = when {
         bar.starting -> stringResource(R.string.sync_starting)
-        bar.paused && bar.kind == SyncKind.UPDATE && bar.pauseReason != TransferPause.OFFLINE ->
-            stringResource(R.string.update_paused)
         bar.paused -> stringResource(R.string.sync_paused)
-        bar.kind == SyncKind.UPDATE -> stringResource(R.string.updating_percent, percent(bar.doneBytes, bar.totalBytes))
         else -> stringResource(R.string.syncing_percent, percent(bar.doneBytes, bar.totalBytes))
     }
     val detail = when {

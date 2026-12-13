@@ -158,6 +158,16 @@ class Device:
         outcome, _ = self.phone_request("GET", "/rest/noauth/health", address)
         return None if outcome is None else outcome is REFUSED
 
+    def command(self, method, **extras):
+        """Runs a debug engine command (EngineCommandProvider): the app's ok answer, or None when
+        the call or its answer was incomplete."""
+        args = ["content", "call", "--uri", f"content://{PKG}.e2e.command", "--method", method]
+        for key, value in extras.items():
+            args += ["--extra", f"{key}:s:{value}"]
+        out = self.read(shlex.join(args))
+        match = re.search(r"\bok=(true|false)", out or "")
+        return None if match is None else match.group(1) == "true"
+
     def probe_holds(self, predicate):
         last = self.snapshot or {"seq": -1, "boot": ""}
         query = f"after={last['seq']}&boot={last['boot']}&timeout=1000"

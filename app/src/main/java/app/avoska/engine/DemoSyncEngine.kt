@@ -478,11 +478,17 @@ private fun DemoRun.without(refs: Set<FileRef>): DemoRun? = copy(queue = queue -
 
 private fun DemoState.currentOf(run: DemoRun): DemoFile? = run.queue.firstNotNullOfOrNull { ref -> files[ref]?.takeIf { it.needsDownload } }
 
-/** Ends runs with nothing left to download. */
-private fun DemoState.finishRunsWithoutWork(): DemoState = copy(
-    active = active?.takeIf { currentOf(it) != null },
-    suspended = suspended?.takeIf { currentOf(it) != null },
-)
+/** Ends runs with nothing left to download; a run that ends marks the folders it covered synced. */
+private fun DemoState.finishRunsWithoutWork(): DemoState {
+    val ended = active?.takeIf { currentOf(it) == null }
+    val now = System.currentTimeMillis()
+    val synced = ended?.queue.orEmpty().mapTo(mutableSetOf()) { it.folderId }
+    return copy(
+        active = active?.takeIf { it !== ended },
+        suspended = suspended?.takeIf { currentOf(it) != null },
+        folders = folders.map { if (it.id in synced) it.copy(syncedAtMillis = now) else it },
+    )
+}
 
 private fun DemoState.received(file: DemoFile): Long =
     if (file.local == LocalCopy.CURRENT) file.sizeBytes else partial[file.ref] ?: 0L

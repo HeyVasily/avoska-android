@@ -83,7 +83,7 @@ class FolderRemovalTest {
             assertFalse(library.exists())
             assertTrue(catalogue.entries(id).isEmpty())
             assertTrue(parts.isEmpty())
-            assertTrue(selection.snapshot(id).rules.isEmpty())
+            assertTrue(selection.snapshot(id).isEmpty())
             assertTrue(selection.folderRemovals().isEmpty())
             assertFalse(configured)
         }

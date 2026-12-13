@@ -37,16 +37,18 @@ Stage 2: background runs.
 - Local-only sessions stay a Sync job feature; background runs use the unmetered tier or the setting's network request and a normal session.
 
 ## Steps
-- [ ] One sync of selected content: newly selected files, files that failed earlier, new files in selected folders and new versions of files on the device. It starts by itself when the app refreshes the list and the network is allowed, and from the Sync button at once.
+- [x] One sync of selected content: newly selected files, files that failed earlier, new files in selected folders and new versions of files on the device. It starts by itself when the app refreshes the list and the network is allowed, and from the Sync button at once.
 - [ ] Progress in each downloading file's row, in the sync bar and in the notification.
 - [ ] Background runs: periodic work every 6 hours while charging on an unmetered network; after 12 hours without such a run, on the sync network setting without charging. A run connects to any paired computer within 2 minutes or ends; otherwise it downloads everything selected and continues in a new run at once while work remains and its constraints hold.
 - [ ] Notification while a background run works: files and megabytes done of the total, updated periodically, with Stop.
 - [ ] Settings switch "Background sync", on by default; with Sync network Off nothing downloads by itself.
-- [ ] "Synced … ago" per folder in the folder list and the folder header, updated when any run finishes.
+- [x] "Synced … ago" per folder in the folder list and the folder header, updated when any run finishes.
 - [ ] When the user restricted the app's background use, one notification says an update is waiting and offers Sync now.
 - [ ] Checks: JVM tests with virtual time (connect window, continuation, constraint tiers, Stop, a run meeting a manual Sync or Download now); WorkManager tests on the emulator; an end-to-end run in CI where an edited file on the peer arrives with the app process killed, a run interrupted mid-file resumes from its parts, and unplugging or leaving the allowed network stops the run.
 
 ## Done
+- Stage 1 (one plan for Sync and automatic runs, re-offer after Sync and Download now, automatic runs shown as Sync, "Synced … ago" per folder): JVM tests in `TransfersTest`, `ReconcilerTest`, `SelectionStoreTest`, `StatusCacheTest`, `SyncedAgoTest`; flows 3, 5, 5a, 7, 9 and `ui.md` updated. The end-to-end runner holds automatic runs with the debug `automaticSync` command for the Sync button cases and checks that a selected file downloads by itself and the header says "Synced just now".
+- Per-row progress and the sync bar already covered every run kind; the background notification with files and megabytes is stage 2.
 
 ## Next
-Implement stage 1: one plan for Sync and automatic runs, re-offer after Sync and Download now, unified bar text, "Synced … ago" per folder; then JVM tests, docs (flows 3, 5, 5a; ui.md), screenshot scenes, E2E adaptation.
+Stage 1 in CI: the Emulator workflow and Resilience on the pushed branch. Then stage 2: periodic and fallback work, connect window, continuation, background notification, Settings switch, restricted background.

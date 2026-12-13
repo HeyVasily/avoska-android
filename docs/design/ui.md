@@ -21,19 +21,19 @@ Standalone HTML files in [mockups/](mockups/), each showing three screens in the
 
 ## Folder list
 
-With several shared folders, Avoska opens a list with a folder icon, name and device count on
-each row. Its top bar shows the app name, connection state and Settings. The list shares
+With several shared folders, Avoska opens a list with a folder icon, name, "Synced … ago" and
+device count on each row. Its top bar shows the app name, connection state and Settings. The list shares
 the offline and offer banners and the global Sync bar with Files.
 
 ## Files screen
 
 From top to bottom:
 
-1. Top bar: folder name, connection status and Settings. The back arrow appears in a subfolder or when the folder list is beneath Files.
+1. Top bar: folder name, connection status with "Synced … ago" after it, and Settings. The back arrow appears in a subfolder or when the folder list is beneath Files.
 2. Tabs: "All files" and "On device" with the size kept on the device.
 3. Sort row: Name, Size, Date as chips.
 4. File rows: type icon, name, size and state, a "keep on device" switch, a menu button.
-5. Bottom bar: size waiting for download, free space and Sync. With no selection or local copies it says "Turn on what you want on this phone, then press Sync". During a sync it shows progress, Pause and Stop.
+5. Bottom bar: size waiting for download, free space and Sync. With no selection or local copies it says "Turn on what you want on this phone. It downloads by itself." During a sync, started with Sync or by itself, it shows progress, Pause and Stop.
 
 Each tab has half the width. The label is centred and can wrap within its tab. The Sync bar
 puts the buttons below the text when the row is too narrow. Offline, offer and password

@@ -25,8 +25,8 @@ data class LocalMove(val from: String, val to: FileIdentity)
 data class Reconciliation(
     val local: Map<String, LocalCopy>,
     val tombstones: Set<String>,
-    val manual: List<RemoteEntry>,
-    val auto: List<RemoteEntry>,
+    /** Selected files to download: not on the device, or with an outdated copy. */
+    val pending: List<RemoteEntry>,
     val moves: List<LocalMove>,
     val metadata: List<FileIdentity>,
 )
@@ -54,7 +54,6 @@ object Reconciler {
         held: Map<String, FileIdentity>,
         indexed: Map<String, IndexedFile>,
         rules: Map<String, Boolean>,
-        manualRoots: Set<String>,
         active: Set<String> = emptySet(),
     ): Reconciliation {
         val local = mutableMapOf<String, LocalCopy>()
@@ -80,8 +79,7 @@ object Reconciler {
         val sources = tombstones.sorted().map(held::getValue).filter { it.blocksHash.isNotEmpty() }
             .groupBy { it.blocksHash to it.size }.mapValues { (_, files) -> files.toMutableSet() }
         val moves = mutableListOf<LocalMove>()
-        val manual = mutableListOf<RemoteEntry>()
-        val auto = mutableListOf<RemoteEntry>()
+        val pending = mutableListOf<RemoteEntry>()
         for (entry in tree.filterNot { it.isDirectory }.sortedBy { it.path }) {
             val path = entry.path
             if (path in tombstones || local[path] == LocalCopy.CURRENT) continue
@@ -101,10 +99,8 @@ object Reconciler {
                 }
             }
 
-            if (kept) {
-                if (manualRoots.any { path.isAtOrUnder(it) }) manual += entry else auto += entry
-            }
+            if (kept) pending += entry
         }
-        return Reconciliation(local, tombstones, manual, auto, moves, metadata)
+        return Reconciliation(local, tombstones, pending, moves, metadata)
     }
 }

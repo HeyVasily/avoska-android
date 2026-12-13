@@ -77,6 +77,7 @@ internal class RestSyncEngine(
     private val syncPolicy: () -> SyncPolicy = { SyncPolicy(blocked = networkBlock.value != null) },
     /** Emits when an input of [syncPolicy] changes, so waiting and running transfers check it again. */
     private val policyChanges: Flow<Any?> = networkBlock,
+    private val wallClock: () -> Long = System::currentTimeMillis,
 ) : SyncEngine {
     private data class Live(
         val running: Boolean = false,
@@ -99,6 +100,8 @@ internal class RestSyncEngine(
         /** Ignore index events through this ID for folders deleted in this session. */
         val removedThisSession: Map<String, Long> = emptyMap(),
         val encryption: EncryptionWatch = EncryptionWatch(),
+        /** Wall-clock time each folder was last synced, by folder ID. */
+        val syncedAt: Map<String, Long> = emptyMap(),
     )
 
     /** One folder's global tree and local copies, as last read. */
@@ -106,8 +109,8 @@ internal class RestSyncEngine(
         val tree: List<RemoteEntry>,
         val local: Map<String, LocalCopy>,
         val held: Map<String, FileIdentity>,
-        val manual: List<RemoteEntry>,
-        val auto: List<RemoteEntry>,
+        /** Selected files to download, whichever run fetches them. */
+        val pending: List<RemoteEntry>,
         val staged: Long?,
         /** Null for data read from the catalogue alone. */
         val listing: Listing? = null,
@@ -123,6 +126,7 @@ internal class RestSyncEngine(
         deviceId = cached?.thisDeviceId.orEmpty(),
         removing = selection.folderRemovals(),
         indexedFolders = cached?.indexedFolders.orEmpty(),
+        syncedAt = cached?.folders.orEmpty().mapNotNull { f -> f.syncedAtMillis?.let { f.id to it } }.toMap(),
     ))
     private val folders = MutableStateFlow<Map<String, FolderData>>(emptyMap())
     private val sessionHolds = SessionHolds(syncPolicy)
@@ -184,7 +188,7 @@ internal class RestSyncEngine(
     private val api = MutableStateFlow<RestApi?>(null)
     @Volatile private var refreshRequests: Channel<Set<String>?>? = null
 
-    val transfers: Transfers = Transfers(transferBackend(), transferHost, trace = trace)
+    val transfers: Transfers = Transfers(transferBackend(), transferHost, trace = trace, offerPending = ::offerUpdates)
 
     private val availability = combine(offline, networkBlock, removalFailed, network, appliedNetwork) { o, b, r, wanted, applied ->
         Availability(o, b, r, wanted != applied)
@@ -267,7 +271,7 @@ internal class RestSyncEngine(
     private fun folderView(id: String, data: FolderData, rules: Map<String, Boolean>, state: TransferState) =
         FolderView(
             id, data.tree, rules, data.local, data.held,
-            data.auto.map { it.path }.toSet() + state.queued.filter { it.folderId == id }.map { it.path },
+            data.pending.map { it.path }.toSet() + state.queued.filter { it.folderId == id }.map { it.path },
             state.progress.filterKeys { it.folderId == id }.mapKeys { it.key.path },
         )
 
@@ -275,7 +279,7 @@ internal class RestSyncEngine(
         val held = catalogue.entries(folderId)
         return FolderData(
             held.values.map { RemoteEntry(it.name, false, it.size, it.modifiedMillis) },
-            held.mapValues { LocalCopy.CURRENT }, held, emptyList(), emptyList(), readStagedBytes(folderId),
+            held.mapValues { LocalCopy.CURRENT }, held, emptyList(), readStagedBytes(folderId),
         )
     }
 
@@ -1002,6 +1006,7 @@ internal class RestSyncEngine(
                         pendingDevices = pendingDevices,
                         folderConnections = connectedFolderTimes(folderPeers, current.encryption.connected, current.folderConnections, now),
                         indexedFolders = current.indexedFolders intersect (folderPeers.keys + current.removing),
+                        syncedAt = current.syncedAt.filterKeys { it in folderPeers },
                     )
                 }
                 saveCache()
@@ -1087,16 +1092,16 @@ internal class RestSyncEngine(
         val matches = if (candidates.isEmpty()) emptyMap()
             else process.globalFiles(id, candidates.toList()).associateBy { it.name }
         val selected = selection.snapshot(id)
-        val result = Reconciler.plan(tree, held, indexed + matches, selected.rules, selected.manualRoots, active)
+        val result = Reconciler.plan(tree, held, indexed + matches, selected, active)
         catalogue.apply(id, result, selection, cleanup)
-        trace.reconciled(id, result.moves.size, result.auto.size)
+        trace.reconciled(id, result.moves.size, result.pending.size)
         val current = catalogue.entries(id)
         val visibleTree = tree.filterNot { it.path in result.tombstones }.toMutableList()
         val listed = visibleTree.mapTo(hashSetOf()) { it.path }
         current.values.filter { it.name !in listed && it.name !in result.tombstones }.forEach { entry ->
             visibleTree.add(RemoteEntry(entry.name, false, entry.size, entry.modifiedMillis))
         }
-        FolderData(visibleTree, result.local.filterKeys { it in current }, current, result.manual, result.auto,
+        FolderData(visibleTree, result.local.filterKeys { it in current }, current, result.pending,
             readStagedBytes(id), listing = listingForBrowse(indexReceived, tree))
     } catch (e: CancellationException) {
         throw e
@@ -1108,7 +1113,7 @@ internal class RestSyncEngine(
     private fun offerUpdates() {
         if (!offline.value) {
             transfers.offerUpdates(
-                hasWork = folders.value.values.any { it.auto.isNotEmpty() },
+                hasWork = folders.value.values.any { it.pending.isNotEmpty() },
                 expediteRetry = visible.value && live.value.connected.isNotEmpty() && networkBlock.value == null,
             )
         }
@@ -1117,8 +1122,7 @@ internal class RestSyncEngine(
     private fun plannedFiles(request: TransferRequest, data: Map<String, FolderData>): List<TransferFile> =
         data.flatMap { (id, folder) ->
             val paths = when (request.kind) {
-                SyncKind.SYNC -> folder.manual + folder.auto
-                SyncKind.UPDATE -> folder.auto
+                SyncKind.SYNC, SyncKind.UPDATE -> folder.pending
                 SyncKind.SINGLE_DOWNLOAD -> folder.tree.filter { file ->
                     !file.isDirectory && folder.local[file.path] != LocalCopy.CURRENT &&
                         request.refs.any { it.folderId == id && under(file.path, it.path) }
@@ -1233,10 +1237,17 @@ internal class RestSyncEngine(
         override suspend fun flush() = withContext(Dispatchers.IO) { catalogueLock.withLock { catalogue.flush() } }
 
         override suspend fun finish(request: TransferRequest) = withContext(Dispatchers.IO) {
-            catalogueLock.withLock {
-                for ((id, roots) in selection.manualRoots.value) {
-                    val data = folders.value[id] ?: continue
-                    selection.markSynced(id, roots.filter { root -> data.manual.none { under(it.path, root) } }.toSet())
+            // A folder is synced when a peer of it is connected and nothing selected is left to fetch.
+            val now = wallClock()
+            val connected = live.value.folderConnections.keys
+            val synced = folders.value.filter { (id, data) ->
+                id in connected && data.listing != null && data.pending.isEmpty()
+            }.keys
+            if (synced.isNotEmpty()) {
+                // The refresh writes the cache under the same lock.
+                configLock.withLock {
+                    live.update { it.copy(syncedAt = it.syncedAt + synced.associateWith { now }) }
+                    saveCache()
                 }
             }
         }
@@ -1283,7 +1294,7 @@ internal class RestSyncEngine(
         ?.map { f ->
             f.deviceIds.filter { it != l.deviceId }.let { ids -> SharedFolder(f.id, f.label, ids.size, ids, f.passwordDevices) }
         }
-        ?: cached?.folders.orEmpty()).filterNot { it.id in l.removing }
+        ?: cached?.folders.orEmpty()).filterNot { it.id in l.removing }.map { it.copy(syncedAtMillis = l.syncedAt[it.id]) }
 
     private fun buildStatus(
         l: Live,

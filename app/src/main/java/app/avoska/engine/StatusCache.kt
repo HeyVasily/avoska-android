@@ -9,6 +9,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.File
 import java.io.IOException
@@ -56,7 +57,12 @@ internal fun encodeStatus(s: CachedStatus): String = buildJsonObject {
     }))
     put(
         "folders",
-        JsonArray(s.folders.map { f -> buildJsonObject { put("id", f.id); put("label", f.label); put("deviceCount", f.deviceCount) } }),
+        JsonArray(s.folders.map { f -> buildJsonObject {
+            put("id", f.id)
+            put("label", f.label)
+            put("deviceCount", f.deviceCount)
+            f.syncedAtMillis?.let { put("syncedAt", it) }
+        } }),
     )
 }.toString()
 
@@ -79,7 +85,10 @@ internal fun decodeStatus(text: String): CachedStatus {
         },
         folders = (root["folders"] as? JsonArray).orEmpty().map {
             val o = it.jsonObject
-            SharedFolder(o.s("id").orEmpty(), o.s("label").orEmpty(), (o["deviceCount"] as? JsonPrimitive)?.intOrNull ?: 0)
+            SharedFolder(
+                o.s("id").orEmpty(), o.s("label").orEmpty(), (o["deviceCount"] as? JsonPrimitive)?.intOrNull ?: 0,
+                syncedAtMillis = (o["syncedAt"] as? JsonPrimitive)?.longOrNull,
+            )
         },
     )
 }

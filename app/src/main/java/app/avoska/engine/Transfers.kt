@@ -123,6 +123,11 @@ internal class Transfers(
     private val host: TransferHost,
     private val trace: EngineTrace = EngineTrace.NONE,
     private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000L },
+    /**
+     * Offers selected work that waits to an automatic run: after a Sync or Download now ends, and
+     * when automatic runs are allowed again.
+     */
+    private val offerPending: () -> Unit = {},
 ) {
     private val lock = Any()
     private val mutable = MutableStateFlow(TransferState())
@@ -288,11 +293,24 @@ internal class Transfers(
         refreshWaitingSync()
     }
 
-    fun setUpdatesEnabled(enabled: Boolean) = synchronized(lock) {
-        updatesEnabled = enabled
-        if (!enabled && scheduled == UPDATE) {
-            scheduled = null
-            if (running == null) setOutcome(UPDATE, TransferResult.Stopped)
+    fun setUpdatesEnabled(enabled: Boolean) {
+        val allowed = synchronized(lock) {
+            val was = updatesEnabled
+            updatesEnabled = enabled
+            if (!enabled && scheduled == UPDATE) {
+                scheduled = null
+                if (running == null) setOutcome(UPDATE, TransferResult.Stopped)
+            }
+            enabled && !was
+        }
+        if (allowed) offerPendingWork()
+    }
+
+    private fun offerPendingWork() {
+        try {
+            offerPending()
+        } catch (e: Exception) {
+            backend.report(e)
         }
     }
 
@@ -602,6 +620,7 @@ internal class Transfers(
                         }
                         run.wake.close()
                         run.ended.complete(Unit)
+                        if (request.kind != SyncKind.UPDATE) offerPendingWork()
                     }
                 }
             }

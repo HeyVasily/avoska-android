@@ -14,7 +14,12 @@ import app.avoska.engine.SyncEngine
  * or settings method that the app's screens call for the same action, so a test drives the app
  * without tapping. [EngineCommandProvider] exposes them to the shell.
  */
-internal class EngineCommands(private val engine: SyncEngine, private val settings: AppSettings) {
+internal class EngineCommands(
+    private val engine: SyncEngine,
+    private val settings: AppSettings,
+    /** Allows or holds automatic runs, as the sync network setting does; for end-to-end cases of the Sync button. */
+    private val automaticSync: (Boolean) -> Unit = {},
+) {
     /** What a command did: [ok] is the engine's own answer, [detail] says why it is false. */
     data class Result(val ok: Boolean, val detail: String = "")
 
@@ -37,6 +42,11 @@ internal class EngineCommands(private val engine: SyncEngine, private val settin
             "syncNetwork" -> when (val network = SyncNetwork.entries.firstOrNull { it.name == arg("network") }) {
                 null -> Result(false, "not one of ${SyncNetwork.entries.joinToString()}")
                 else -> Result(true).also { settings.setSyncNetwork(network) }
+            }
+            "automaticSync" -> when {
+                arg("enabled") != "true" -> Result(true).also { automaticSync(false) }
+                settings.preferences.value.syncNetwork == SyncNetwork.OFF -> Result(false, "the sync network setting is Off")
+                else -> Result(true).also { automaticSync(true) }
             }
             "privateNetworkServers" -> Result(true).also {
                 settings.setNetworkServers(NetworkServers(NetworkMode.CUSTOM, listOf(arg("discovery")), listOf(arg("relay"))))

@@ -194,6 +194,8 @@ data class SharedFolder(
     val deviceIds: List<String> = emptyList(),
     /** Devices this folder is shared with under a folder password. */
     val passwordDeviceIds: Set<String> = emptySet(),
+    /** Wall-clock time a finished run last left nothing selected to fetch here, with a peer connected. */
+    val syncedAtMillis: Long? = null,
 )
 
 /** A folder a connected device wants to share with this phone. */

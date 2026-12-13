@@ -55,6 +55,8 @@ object DemoData {
     const val LAPTOP_ID = "L3WA3RA-ZVKBTPX-P3SL4BG-7WU4PDT-A4WHDEF-3VP7HLR-OCEJPG5-4D5FBAC"
     const val NAS_ID = "AR66B5K-DY7RVSR-25W3PIO-MXZMGAX-2XOIFGH-3FEEPYD-IYUX24M-KPNADAC"
 
+    private const val MINUTE_MILLIS = 60_000L
+
     fun initialState() = DemoState(
         thisDeviceId = THIS_DEVICE_ID,
         files = files().associateBy { it.ref },
@@ -64,8 +66,14 @@ object DemoData {
             Device(NAS_ID, "NAS", connected = false),
         ),
         folders = listOf(
-            SharedFolder(FOLDER_ID, FOLDER_LABEL, deviceCount = 3, deviceIds = listOf(HOME_PC_ID, LAPTOP_ID, NAS_ID)),
-            SharedFolder("books", "Books", deviceCount = 1, deviceIds = listOf(HOME_PC_ID)),
+            SharedFolder(
+                FOLDER_ID, FOLDER_LABEL, deviceCount = 3, deviceIds = listOf(HOME_PC_ID, LAPTOP_ID, NAS_ID),
+                syncedAtMillis = System.currentTimeMillis() - 25 * MINUTE_MILLIS,
+            ),
+            SharedFolder(
+                "books", "Books", deviceCount = 1, deviceIds = listOf(HOME_PC_ID),
+                syncedAtMillis = System.currentTimeMillis() - 3 * 60 * MINUTE_MILLIS,
+            ),
         ),
         offers = emptyList(),
         connecting = true,

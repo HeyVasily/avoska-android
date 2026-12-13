@@ -59,10 +59,10 @@ class RemoveLocalTest {
         failJournal = true
         assertFalse(engine.removeLocal(FOLDER, group))
         // Nothing changed, in memory or on disk, so a restart has nothing half done.
-        assertTrue(group.all { SelectionStore.isKept(selection.snapshot(FOLDER).rules, it) })
+        assertTrue(group.all { SelectionStore.isKept(selection.snapshot(FOLDER), it) })
         val restarted = SelectionStore(selectionFile)
         assertEquals(emptyMap<String, Set<String>>(), restarted.removals())
-        assertTrue(group.all { SelectionStore.isKept(restarted.snapshot(FOLDER).rules, it) })
+        assertTrue(group.all { SelectionStore.isKept(restarted.snapshot(FOLDER), it) })
         assertTrue(Removals(restarted, Catalogue(File(tmp.root, "catalogue.json"), library), NoProcess).recover(listOf(FOLDER)))
         assertTrue(photos.all { it.exists() })
 
@@ -76,7 +76,7 @@ class RemoveLocalTest {
         }
         assertEquals(setOf("Album/c.jpg"), catalogue.entries(FOLDER).keys)
         assertTrue(other.exists())
-        assertTrue(SelectionStore.isKept(SelectionStore(selectionFile).snapshot(FOLDER).rules, "Album/c.jpg"))
+        assertTrue(SelectionStore.isKept(SelectionStore(selectionFile).snapshot(FOLDER), "Album/c.jpg"))
     }
 
     private fun publish(catalogue: Catalogue, name: String): File =

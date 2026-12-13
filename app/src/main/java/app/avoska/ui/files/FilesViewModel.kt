@@ -120,6 +120,8 @@ internal fun EngineStatus.connectionDetails(prefs: Preferences) =
 data class FilesUiState(
     val title: String,
     val connectionDetails: ConnectionDetails,
+    /** When this folder was last synced; null when never. */
+    val syncedAtMillis: Long? = null,
     val tab: FilesTab = FilesTab.ALL,
     val sort: SortOrder = SortOrder.NAME,
     val list: FilesList = FilesList.Getting(),
@@ -540,6 +542,7 @@ class FilesViewModel(
         return FilesUiState(
             title = if (dir.isEmpty()) label else dir.substringAfterLast('/'),
             connectionDetails = status.connectionDetails(prefs),
+            syncedAtMillis = status.folders.firstOrNull { it.id == folderId }?.syncedAtMillis,
             tab = ui.tab,
             sort = sort,
             list = list,
