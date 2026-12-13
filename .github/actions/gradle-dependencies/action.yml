@@ -28,11 +28,11 @@ runs:
         CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
       run: |
         echo 'AVOSKA_CI_MAVEN_MIRROR=true' >> "$GITHUB_ENV"
+        echo 'GRADLE_OPTS=-Dorg.gradle.internal.repository.max.tentatives=4 -Dorg.gradle.internal.repository.initial.backoff=5000' >> "$GITHUB_ENV"
         if [[ "$CACHE_HIT" == true ]]; then
-          echo 'Gradle dependency cache matched. Builds will use --offline.'
+          echo 'Gradle dependency cache matched. Build jobs will use --offline.'
           echo 'AVOSKA_GRADLE_OFFLINE=1' >> "$GITHUB_ENV"
         else
           echo 'Gradle will resolve any missing dependencies online with up to four attempts.'
           echo 'AVOSKA_GRADLE_INFO=--info' >> "$GITHUB_ENV"
-          echo 'GRADLE_OPTS=-Dorg.gradle.internal.repository.max.tentatives=4 -Dorg.gradle.internal.repository.initial.backoff=5000' >> "$GITHUB_ENV"
         fi
