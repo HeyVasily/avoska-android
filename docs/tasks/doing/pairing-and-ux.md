@@ -48,8 +48,8 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
 - [x] **Sort and tab.** The sort order is saved in the app settings and applies in every folder. The app opens on On device when offline mode is on or the phone is without a network. Check: `AppSettingsTest`; a view model test.
 - [x] **Time remaining.** The bar and the notification show "about 12 min left", from a smoothed rate. Check: a unit test with a virtual clock.
 - [x] **On device groups.** On device is grouped by parent folder (for example a season), headed by the path inside the shared folder, each group with "Remove (14.2 GB)" and one confirmation. Check: `FilesModelTest`; the `files-on-device` scene.
-- [ ] **Long texts.** At 360 dp width: the sync bar puts its buttons under the text when they are too wide for one row; a Files banner puts its buttons under the text, as the offer card does; a Settings row puts the value under the title; the On device tab label fits its half. Check: Compose tests with English sample labels as long as the German and Russian ones: 25, 10 and 5 characters in the paused bar, 10 and 8 on a banner, a 27-character Settings title, a 23-character tab label.
-- [ ] **Wording.** Pasted text that contains a device ID is accepted. Share on My device ID sends the ID with one line: "In Syncthing choose Add Remote Device and paste this ID". The row state "On device, outdated" reads "Update available". Check: `DeviceIdsTest`.
+- [x] **Long texts.** At 360 dp width: the sync bar puts its buttons under the text when they are too wide for one row; a Files banner puts its buttons under the text, as the offer card does; a Settings row puts the value under the title; the On device tab label fits its half. Check: Compose tests with English sample labels as long as the German and Russian ones: 25, 10 and 5 characters in the paused bar, 10 and 8 on a banner, a 27-character Settings title, a 23-character tab label.
+- [x] **Wording.** Pasted text that contains a device ID is accepted. Share on My device ID sends the ID with one line: "In Syncthing choose Add Remote Device and paste this ID". The row state "On device, outdated" reads "Update available". Check: `DeviceIdsTest`.
 
 ## Pull requests
 - Long texts and wording, in one pull request.
@@ -161,5 +161,8 @@ Every new engine call goes through `SyncEngine` and has a `DemoSyncEngine` versi
 
 - Network resume (#101): Sync job 71 carries the Sync network constraint and asks Android to retry on a connectivity stop; Download now runs as job 72; the waiting notification has Stop and the bar has Change.
 
+- Long label layout and device ID wording are implemented. The focused Compose tests,
+  `DeviceIdsTest`, the affected view-model tests and debug lint passed.
+
 ## Next
-Long texts and Wording, for v0.1.0.
+Finish the affected light and dark screenshots and delete the completed task file.

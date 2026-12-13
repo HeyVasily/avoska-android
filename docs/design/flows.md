@@ -50,7 +50,7 @@ folder list if there are several. If Add a device or My device ID is open, it st
 Back leads to Files or the folder list.
 
 Add a device lists up to five nearby devices with their identicons. Tap an ID to fill the
-field, then tap Add device. The phone listens for local discovery while this screen is open.
+field, then tap Add device. The app holds a multicast lock for local discovery while this screen is open.
 
 Requests to connect appear in Add a device, My device ID and under Devices in Settings. Add
 opens Confirm on your computer. Ignore tells Syncthing to ignore future attempts from that
@@ -71,12 +71,14 @@ introduced device, the name of its introducer.
 
 1. The folder list or Files opens at once according to the folder count. Files shows any local copies and a "Connecting" status. A spinner shows while Syncthing starts and reads the list.
 2. When at least one device connects, the list refreshes and the status shows how many devices are connected.
-3. With no device connected the status is "Offline". Downloaded files stay usable, selection stays editable, and Sync and Download are disabled.
+3. With no device connected the status is "No computer connected". Downloaded files stay usable, selection stays editable, and Sync and Download are disabled.
 4. In offline mode the app does not connect. The status is "Offline mode" with an action to turn it off, and the screen behaves as in step 3.
 5. For an empty listing still waiting for its first index, Files asks the user to connect a computer that shares the folder. With a folder peer connected, it shows progress for up to 30 seconds. After that it shows an empty folder if a browse succeeded, or "The file list is unavailable" if it could not read the list. A failed start or first refresh also shows the unavailable message when there is no listing to show.
 
 A folder offered later by any device appears as a banner on Files and on the folder list.
 Accept opens that folder once it is configured.
+Tapping the connection status opens a sheet with each computer and advice for connecting.
+If Syncthing could not start, the sheet offers Retry. It also offers Discovery and relays when the saved choice is unreadable.
 
 ### 3. Browsing and selecting
 
@@ -85,8 +87,9 @@ Accept opens that folder once it is configured.
 - With one folder the app opens straight into Files and the folder root has no back arrow.
   With no folders the app opens pairing, or the wait screen if a computer is configured.
 - The folder list and Files show the same global Sync bar.
-- Two tabs: "All files" and "On device". "On device" lists only the files kept on the device, across subfolders, with their total size in the tab label.
-- Sort by name, size or modification date. The default is name. There is no search.
+- Two tabs: "All files" and "On device". Files opens on On device when Offline mode is on or the phone has no network. The tab label shows the total size of files on the device.
+- On device groups files by their parent folder. Each heading shows the path in the share, or the share name for files at its root. The group's Remove action shows its size and confirms the removal of the listed files together. A single journal write deselects the group so startup can finish an interrupted removal.
+- Sort by name, size or modification date. The app saves the order across folders. The default is name. There is no search.
 - Each row shows name, size and state. Folders show their total size. A partly selected folder shows how much of the total is selected.
 - Each row has a "keep on device" toggle. Toggling a folder applies to everything inside it, including files added to it later.
 - File states: not selected, selected and waiting for sync, downloading, on device, update available.
@@ -108,7 +111,7 @@ Sync uses a user-initiated data transfer (UIDT) job and downloads everything sel
 
 1. The user presses Sync. On first use the app asks for the notification permission. If it is refused, sync still runs, and the app explains that progress is visible only in the app.
 2. If the pending download exceeds free space after counting staged bytes, sync does not start and the app says how much is missing.
-3. The bottom bar becomes a progress bar with downloaded and total size, plus Pause and Stop. Rows show per-file progress.
+3. The bottom bar becomes a progress bar with downloaded and total size, plus Pause and Stop. Rows show per-file progress. The bar and notification show the estimated time left after five seconds of rate measurement. The estimate smooths short changes in speed and disappears after 15 seconds without progress.
 4. The user may leave the app. Sync continues.
 5. On completion the bar returns to idle. The notification shows “Sync finished” for about 3 seconds while the app is visible. If Sync finishes in the background, the notification disappears after 30 seconds or when Avoska opens.
 
@@ -177,7 +180,7 @@ If every device stays disconnected for five minutes, the transfer stops and the 
 - Discovery and relays: Public servers (default), Off, or Your servers with lists of discovery, relay and STUN servers, up to eight each; redirects from your servers are followed. Public servers can show the addresses it uses, collapsed by default, to select, copy or open in the browser. Save checks them and confirms with "Saved"; with a transfer running the change waits for it to end. Leaving with changes not saved asks whether to discard them.
 - Untrusted devices: the row says Untrusted device. Its sheet provides Folder password when a shared folder uses or needs it. A password problem shows in the row and as a banner on Files: Wrong folder password, Folder password needed, or Holds no encrypted data. Folder password never shows the stored password; typing replaces it, and a Show button reveals what is typed. After Save, the form shows Saved when Syncthing saves the password. A later password problem appears in the device row and on Files.
 - Offline mode: a toggle. When on, the app uses no network.
-- Storage: space used by downloaded files, free space.
+- Storage shows space used by downloaded files and free space. It opens On device sorted by size, via the folder list when several folders are configured.
 - Data used: approximate data received and sent while syncing, for this month and earlier months, over the local network and over the internet. Every 10 minutes during a transfer and when it ends, the app adds the growth of Syncthing's per-connection byte counters; relayed connections count as internet, connections Syncthing marks as LAN as local network.
 - About: version, open-source licences.
 

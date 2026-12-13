@@ -16,7 +16,9 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.MultiParagraph
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -46,17 +48,28 @@ class LongLabelsTest {
     @Test
     fun pausedBarPlacesLongActionsBelowTheText() {
         val title = "Synchronization is paused"
+        val detail = "1 of 2 files"
         val resume = "Keep going"
         val stop = "Abort"
-        show(mapOf(R.string.sync_paused to title, R.string.resume to resume, R.string.stop to stop)) {
-            SyncBottomBar(SyncBar.Running(1, 2, 1, 1, paused = true, resumeBlock = null), {}, {}, {}, {}, {})
+        show(mapOf(R.string.sync_paused to title, R.string.sync_file_progress to detail, R.string.resume to resume, R.string.stop to stop)) {
+            PausedBar()
         }
-        val titleBounds = visibleText(title)
+        visibleText(title)
+        val detailBounds = visibleText(detail)
         val resumeBounds = visibleText(resume)
         val stopBounds = visibleText(stop)
-        assertTrue(resumeBounds.top >= titleBounds.bottom)
-        assertTrue(stopBounds.top >= titleBounds.bottom)
+        assertTrue("Resume is below the bar text", resumeBounds.top >= detailBounds.bottom)
+        assertTrue("Stop is below the bar text", stopBounds.top >= detailBounds.bottom)
         assertTrue(resumeBounds.right <= stopBounds.left)
+    }
+
+    @Test
+    fun pausedBarKeepsShortActionsBesideTheText() {
+        val detail = "1 of 2 files"
+        show(mapOf(R.string.sync_file_progress to detail)) { PausedBar() }
+        val detailBounds = visibleText(detail)
+        val resumeBounds = visibleText(compose.activity.getString(R.string.resume))
+        assertTrue("Resume is beside the bar text", resumeBounds.top < detailBounds.bottom)
     }
 
     @Test
@@ -108,9 +121,22 @@ class LongLabelsTest {
         .also {
             val layouts = mutableListOf<TextLayoutResult>()
             it.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { get -> get(layouts) }
-            assertFalse("Text overflows: $text", layouts.single().hasVisualOverflow)
+            val layout = layouts.single()
+            // Semantics reconstructs the paragraph with the incoming constraints. Use the text's measured size.
+            val paragraph = MultiParagraph(
+                layout.multiParagraph.intrinsics,
+                constraints = Constraints(maxWidth = layout.size.width, maxHeight = layout.size.height),
+                maxLines = layout.layoutInput.maxLines,
+                overflow = layout.layoutInput.overflow,
+            )
+            assertFalse("Text is clipped: $text", paragraph.didExceedMaxLines || paragraph.height > layout.size.height)
         }
         .getUnclippedBoundsInRoot()
+
+    @Composable
+    private fun PausedBar() {
+        SyncBottomBar(SyncBar.Running(1, 2, 1, 2, paused = true, resumeBlock = null), {}, {}, {}, {}, {})
+    }
 
     @Suppress("DEPRECATION")
     private fun show(labels: Map<Int, String> = emptyMap(), content: @Composable () -> Unit) {
