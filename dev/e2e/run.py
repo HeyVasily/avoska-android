@@ -21,6 +21,8 @@ STOP_REASON_TIMEOUT = 3
 ANNOUNCEMENT = "/data/local/tmp/avoska-announcement.bin"
 ANNOUNCEMENTS = 3
 MULTICAST_LOCK = "Avoska local discovery"
+# The Files banner; the status line also carries when the folder was synced.
+OFFLINE_BANNER = "Offline mode is on. The list is from the last connection."
 
 
 def direct_local(connection):
@@ -802,13 +804,13 @@ class Scenario:
         self.wait(30, "REST closed in offline mode", device.phone_closed)
         self.wait(30, "peer sees the phone disconnected in offline mode", negate(self.peer_connected))
         ui.key("BACK")
-        self.wait(20, "Files screen in offline mode", ui.has, "Offline mode")
+        self.wait(20, "Files screen in offline mode", ui.has, OFFLINE_BANNER)
         self.check("offline mode: Syncthing stopped and stays stopped, Files says Offline mode")
 
         boot = self.cursor()["boot"]
         device.shell("am", "force-stop", PKG)
         ui.open_app()
-        self.wait(20, "Files screen after a cold start", ui.has, "Offline mode")
+        self.wait(20, "Files screen after a cold start", ui.has, OFFLINE_BANNER)
         self.wait_probe(20, "the new process evaluates visible and offline without starting Syncthing",
                         lambda d: d["boot"] != boot and d["session"]["visible"] and d["session"]["offline"]
                         and d["session"]["startDecisions"] == d["engine"]["starts"] == 0)
