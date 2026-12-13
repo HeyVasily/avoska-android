@@ -1,9 +1,9 @@
 name: Resilience
 
 # Seeded rounds of peer changes, app actions and faults during sync on emulators, each round
-# checked against the invariants (docs/verification.md, "Resilience suite"). Nightly when master
-# has changed since the last scheduled run: 3 seeds of 6 rounds on API 34 and on API 36. On demand:
-# any number of seeds and rounds, or one seed to replay. A failure prints its seed and replay command.
+# checked against the invariants (docs/verification.md, "Resilience suite"). Nightly: replay the
+# corpus, and on a changed default branch run 3 seeds of 8 rounds on API 34 and 36 and one API 37
+# permission and sync workload. On demand: choose the rounds, profile, seed or a replay trace.
 # An emulator that does not boot gets its diagnostics kept and one more attempt (docs/ci.md).
 on:
   schedule:
@@ -88,7 +88,7 @@ jobs:
           SHA: ${{ github.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          seeds=3 rounds=6 api=both seed='' profile=rounds
+          seeds=3 rounds=8 api=both seed='' profile=rounds
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             if ! [[ "$SEEDS" =~ ^[0-9]+$ ]] || [ "$SEEDS" -lt 1 ] || [ "$SEEDS" -gt 20 ]; then
               echo "::error::seeds must be a number from 1 to 20, not '$SEEDS'"
@@ -168,14 +168,10 @@ jobs:
     needs: plan
     if: needs.plan.outputs.runs != '[]'
     runs-on: ubuntu-24.04
-    # Nightly: at most 60 minutes per job (docs/ci.md, "Resilience"). Setup and the build take up
-    # to 6 minutes and the system image at most 6. Each run step starts the emulator, which boots
-    # within 5 minutes, and runs the suite: 6 rounds at the slowest measured 183 s plus 2 minutes
-    # of setup take about 21, within the step's 30. A failed first boot costs at most 7 minutes, so a job
-    # with a retry ends within about 50 minutes; the 10 left for the diagnostics, the report and
-    # the artifact are an estimate. An optional failure reducer has a separate 30-minute cap.
-    # On demand: up to 30 rounds, 150 minutes per step.
-    timeout-minutes: ${{ github.event_name == 'schedule' && 90 || 180 }}
+    # Nightly runs are capped at 30 minutes per emulator attempt. A failed boot has a
+    # 5-minute timeout and a reducer has a separate 30-minute cap. The full job also
+    # covers image installation, the build and diagnostics (docs/ci.md, "Resilience").
+    timeout-minutes: ${{ github.event_name == 'schedule' && 90 || matrix.profile == 'rounds' && 180 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -241,7 +237,7 @@ jobs:
       - name: Run the resilience rounds
         id: first
         continue-on-error: true
-        timeout-minutes: ${{ github.event_name == 'schedule' && 30 || 150 }}
+        timeout-minutes: ${{ (github.event_name == 'schedule' || matrix.profile != 'rounds') && 30 || 150 }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           ANDROID_ADB_LOG_PATH: ${{ runner.temp }}/emulator-1/adb-server.log
@@ -272,7 +268,7 @@ jobs:
         id: second
         if: steps.boot.outputs.booted == 'false'
         continue-on-error: true
-        timeout-minutes: ${{ github.event_name == 'schedule' && 30 || 150 }}
+        timeout-minutes: ${{ (github.event_name == 'schedule' || matrix.profile != 'rounds') && 30 || 150 }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           ANDROID_ADB_LOG_PATH: ${{ runner.temp }}/emulator-2/adb-server.log

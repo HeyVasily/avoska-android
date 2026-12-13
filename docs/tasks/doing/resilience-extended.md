@@ -31,7 +31,7 @@ The Resilience suite ([verification.md](../../verification.md#resilience-suite),
 - [x] Shrinking a failing seed to a minimal trace, kept in a corpus that is replayed every night.
 - [x] An issue opened or commented per failure signature from a failed nightly run.
 - [ ] An API 37 lane once the SDK has the image: a long sync and the local network permission flow.
-- [ ] Raise the nightly rounds from 6 once nightly job times are measured, keeping the run step within 30 minutes.
+- [x] Raise the nightly rounds from 6 once nightly job times are measured, keeping the run step within 30 minutes.
 
 ## Done
 Round one observes a download in flight before reboot. The dead-process snapshot checks the pre-published anchor and its catalogue row, whole published files, selection and existing catalogue rows. It permits staging only for selected paths and accounts for publication before the catalogue flush. The trace records both kernel boot IDs. Crash coverage starts again at zero on the new boot and CI's memory sampler reconnects across the reboot. Deep idle is enabled and read back after boot. The power faults read and restore JobScheduler idle, the low-power setting and the standby bucket. CI places a static framework power-modes overlay in the disposable guest before the reboot. The harness requires the resource and App Standby service to be enabled before setting the bucket.
@@ -42,15 +42,15 @@ With Sync network Off, the real row menu's Download now must be enabled before t
 
 The `index` and `large` CI profiles isolate the scale workloads. The index case requires both peer and phone to report 100,000 files and downloads the final root file by name. CI verified that case in 9 minutes 23 seconds of runner time. The large case records fsynced staging bitmap bits, kills the owning process, requires the replacement process to resume the existing Sync and checks reuse and new fetches, and verifies one published file by length and full SHA-256. VLC must open that file's Avoska URI and seek across the 4 GiB Matroska gap faster than normal playback. The `api37` dispatch profile targets Google's stable `system-images;android-37.0;default;x86_64` image. The yard SDK lacks the installed image, and GitHub CI installed and booted it. The lane runs on changed default-branch commits and on dispatch. CI changes and reads Android's local network AppOp, requires a fresh direct dial to fail while access is denied, then restores access, reconnects and verifies a 48 MiB sync under the existing target SDK.
 
-Failed rounds now record the attempted prefix with generated operation IDs and a normalized failure signature. The bounded reducer runs on a separate guest and replaces a candidate only after observing that signature. Nightly planning includes the replay corpus even for an unchanged commit. Preserve completed deletion trials for the same signature, plan and commit so another night can continue a search interrupted by its deadline. The scheduled reporter persists the newest twelve API/signature combinations across runs and prefers shorter confirmed traces.
+Failed rounds now record the attempted prefix with generated operation IDs and a normalized failure signature. The bounded reducer runs on a separate guest and replaces a candidate only after observing that signature. Nightly planning includes the replay corpus even for an unchanged commit. Completed deletion trials are kept for the same signature, plan and commit so another night can continue a search interrupted by its deadline. The scheduled reporter persists the newest twelve API/signature combinations across runs and prefers shorter confirmed traces.
 
 On the 320 × 640 API 34 guest, the peer invitation can cover the file label during Sync. The pending-open test dismisses the invitation on the actual screen and verifies its absence before opening the test files.
 
 The default-branch nightly reporter groups failing jobs by signature. It opens an issue once for each signature and leaves one comment for later workflow runs, including against a closed issue. Workflow reruns share a run marker. Dispatching `profile=report-dry-run` exercises the grouping path with fixture evidence and read-only job permissions.
 
-## Next
-Stage two covers scale, failure reduction and nightly reporting. Relay and discovery wait for the local-peers fixture from PR #109.
+Successful eight-round samples on both APIs took 16:33 to 20:21 in the emulator run step. Nightly now uses eight rounds per seed and keeps the 30-minute emulator step cap.
 
-- Count 100,000 distinct indexed files. Require the phone to see the peer sequence and index count, keep a file near the end of the fixture and verify its exact bytes while untouched files remain unselected. Create and scan the fixture in bulk.
+## Next
+Verify the large-file VLC case, the full API 37 permission recovery and the recorded trace replay in CI. Relay and discovery wait for the local-peers fixture from PR #109.
+
 - Generate the large transfer on disk in bounded chunks. Interrupt after an incomplete range is durably staged. Reopen a new process and require observed reuse, less than a full file fetched after interruption, the final size and a full digest. Prove a VLC seek crosses a physical 4 GiB offset with identifiable video frames on opposite sides and a media session from the real content URI. Keep scale outside the nightly run step and measure each case's CI cost.
-- Confirm stable API 37 x86_64 image installation and test the permission gate without changing the shipping API 36 permission policy. Measure nightly-sized rounds on the pushed branch before raising the scheduled count within 30 minutes.
