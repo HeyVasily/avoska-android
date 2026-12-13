@@ -44,10 +44,12 @@ def merge_corpus(paths):
                     # An older scheduled run can finish or rerun after a newer revision.
                     if run_number < previous_number:
                         continue
-                elif trace_cost(prior) < trace_cost(entry):
-                    if run_number <= previous_number:
-                        continue
-                    entry = dict(prior, run_number=run_number)
+                else:
+                    if trace_cost(prior) < trace_cost(entry):
+                        entry = prior
+                    newest = max(previous_number, run_number)
+                    if newest != entry.get("run_number", 0):
+                        entry = dict(entry, run_number=newest)
                 del by_key[(api, key)]
             by_key[(api, key)] = entry
     return sorted(by_key.values(), key=lambda entry: entry.get("run_number", 0))[-CORPUS_LIMIT:]

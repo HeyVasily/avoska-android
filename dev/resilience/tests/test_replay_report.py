@@ -210,3 +210,11 @@ class ReportTest(unittest.TestCase):
         replay.atomic_json(previous_file, [current])
         replay.atomic_json(candidate_file, old)
         self.assertEqual(report.merge_corpus([previous_file, candidate_file]), [current])
+
+        shorter_on_same_commit = dict(old, revision="current")
+        replay.atomic_json(candidate_file, shorter_on_same_commit)
+        expected = dict(shorter_on_same_commit, run_number=current["run_number"])
+        self.assertEqual(report.merge_corpus([previous_file, candidate_file]), [expected])
+        replay.atomic_json(previous_file, [shorter_on_same_commit])
+        replay.atomic_json(candidate_file, current)
+        self.assertEqual(report.merge_corpus([previous_file, candidate_file]), [expected])
