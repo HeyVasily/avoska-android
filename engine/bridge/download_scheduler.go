@@ -404,9 +404,15 @@ func (s *downloadScheduler) mayHaveLocalCopy(f *scheduledFile) bool {
 	return !errors.Is(partErr, fs.ErrNotExist) || !errors.Is(dstErr, fs.ErrNotExist)
 }
 
+// allowed applies the job's peer policy; it is checked for every block
+// request, so a provider that stops qualifying gets no further requests.
+func (s *downloadScheduler) allowed(id protocol.DeviceID) bool {
+	return s.job.allowPeer == nil || s.job.allowPeer(id)
+}
+
 func (s *downloadScheduler) hasFreeProvider(f *scheduledFile, now time.Time) bool {
 	for _, id := range f.providers {
-		if s.peers[id].allows(1, now) {
+		if s.peers[id].allows(1, now) && s.allowed(id) {
 			return true
 		}
 	}
@@ -570,7 +576,7 @@ func (s *downloadScheduler) bestPeer(f *scheduledFile, i int, now time.Time) (pr
 	var bestBytes int
 	for _, id := range f.providers {
 		p := s.peers[id]
-		if p.allows(f.info.Blocks[i].Size, now) && f.eligible(id, i) {
+		if p.allows(f.info.Blocks[i].Size, now) && f.eligible(id, i) && s.allowed(id) {
 			if bytes := p.outstandingBytes(); best == nil || bytes < bestBytes {
 				peer, best, bestBytes = id, p, bytes
 			}

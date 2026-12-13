@@ -54,6 +54,8 @@ type downloadJob struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 	session *downloadSession
+	// allowPeer, when set, decides whether a provider may serve block requests.
+	allowPeer func(protocol.DeviceID) bool
 
 	// Serializes progress, cancellation and publication of a finished file.
 	mu       sync.Mutex
@@ -63,8 +65,9 @@ type downloadJob struct {
 // StartDownload starts one job for a folder. namesJSON is a nonempty array
 // of folder-relative file names. targetDir is an absolute path under the
 // engine home's parent, outside the engine home and Syncthing's folders.
+// A sync job follows SetLocalOnly; other jobs use any connection.
 // The result is the job ID.
-func StartDownload(folder, namesJSON, targetDir string) (id string, err error) {
+func StartDownload(folder, namesJSON, targetDir string, sync bool) (id string, err error) {
 	defer recoverTo(&err)
 	mu.Lock()
 	defer mu.Unlock()
@@ -130,6 +133,9 @@ func StartDownload(folder, namesJSON, targetDir string) (id string, err error) {
 		job.parts[part] = true
 		job.progress.Files[i] = fileProgress{Name: fi.Name, BytesTotal: fi.Size, fileIdentity: indexedIdentity(fi)}
 		job.progress.BytesTotal += fi.Size
+	}
+	if sync {
+		job.allowPeer = r.allowPeer
 	}
 	r.job = job
 	go job.run(ctx, in, folder, root, files)

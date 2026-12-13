@@ -81,9 +81,18 @@ class SyncJobService : JobService() {
                 if (active[params.jobId] === job) {
                     active.remove(params.jobId)
                     if (!job.stopped) {
-                        // Android can deliver a stop that was queued before this finish reply.
-                        if (retry) finishingSync = job
-                        jobFinished(params, retry)
+                        // Wait for the network the setting needs now: Android stops this job for its replacement.
+                        val refresh = if (retry && job.constraint != container.syncConstraint().name) {
+                            container.refreshSyncJob()
+                        } else SyncJobRefresh.KEPT
+                        if (refresh == SyncJobRefresh.REFUSED) {
+                            transfers.syncNotRescheduled()
+                            jobFinished(params, false)
+                        } else if (refresh == SyncJobRefresh.KEPT) {
+                            // Android can deliver a stop that was queued before this finish reply.
+                            if (retry) finishingSync = job
+                            jobFinished(params, retry)
+                        }
                     }
                 }
             }

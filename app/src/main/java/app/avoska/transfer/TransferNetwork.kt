@@ -25,8 +25,8 @@ private fun SyncNetwork.requiredCapability(): Int? = when (this) {
 
 /**
  * Whether [setting] allows a sync on this default network. Wi-Fi also allows a metered default
- * network while every connection goes to a device on a local network ([links]), since such
- * transfers use no mobile data.
+ * network while every connected device has a local link ([links]); the bridge then requests
+ * blocks only over local links ([localLinksOnly]), so the transfer uses no mobile data.
  */
 fun NetworkState?.block(setting: SyncNetwork, links: PeerLinks = PeerLinks.UNKNOWN): SyncNetworkBlock? = when {
     setting == SyncNetwork.OFF -> SyncNetworkBlock.OFF
@@ -36,6 +36,10 @@ fun NetworkState?.block(setting: SyncNetwork, links: PeerLinks = PeerLinks.UNKNO
     setting == SyncNetwork.WIFI_AND_MOBILE && roaming -> SyncNetworkBlock.ROAMING
     else -> null
 }
+
+/** Whether a Sync on this network may download only over local links. */
+fun NetworkState?.localLinksOnly(setting: SyncNetwork): Boolean =
+    setting == SyncNetwork.WIFI && block(setting) != null
 
 /**
  * The network a Sync job requires. When only local connections let the Wi-Fi setting allow the

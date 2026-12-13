@@ -113,7 +113,8 @@ class RestJsonTest {
         assertEquals(PeerLinks.NONE, peerLinksOf(emptyMap()))
         assertEquals(PeerLinks.LOCAL, peerLinksOf(mapOf(peer to listOf(true, true), phone to listOf(true))))
         assertEquals(PeerLinks.INTERNET, peerLinksOf(mapOf(peer to listOf(true), phone to listOf(false))))
-        assertEquals(PeerLinks.INTERNET, peerLinksOf(mapOf(peer to listOf(true, false))))
+        assertEquals(PeerLinks.LOCAL, peerLinksOf(mapOf(peer to listOf(true, false))))
+        assertEquals(PeerLinks.INTERNET, peerLinksOf(mapOf(peer to listOf(false, false))))
     }
 
     @Test

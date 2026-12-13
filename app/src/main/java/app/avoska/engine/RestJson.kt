@@ -93,10 +93,14 @@ internal fun parseConnections(json: JsonElement): Map<String, List<Boolean>> =
         id to listOf(primary.bool("isLocal")) + device.arr("secondary").map { (it as? JsonObject)?.bool("isLocal") == true }
     }.toMap()
 
-/** How the connected devices are reached, from [parseConnections]. */
+/**
+ * How the connected devices are reached, from [parseConnections]. A device with a local link
+ * counts as local: Syncthing closes its worse links at once, and the bridge checks every link
+ * again before each block request.
+ */
 internal fun peerLinksOf(connections: Map<String, List<Boolean>>): PeerLinks = when {
     connections.isEmpty() -> PeerLinks.NONE
-    connections.values.all { links -> links.all { it } } -> PeerLinks.LOCAL
+    connections.values.all { links -> true in links } -> PeerLinks.LOCAL
     else -> PeerLinks.INTERNET
 }
 

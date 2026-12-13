@@ -670,7 +670,7 @@ class PairingRecoveryTest {
             override fun globalFiles(folderId: String, names: List<String>) =
                 names.map { IndexedFile(it, IndexState.FILE, identity) }
 
-            override fun startDownload(folderId: String, names: List<String>, target: File) = "gated-download"
+            override fun startDownload(folderId: String, names: List<String>, target: File, sync: Boolean) = "gated-download"
             override fun downloadProgress(id: String): TransferProgress {
                 if (!allowPublication.get()) return TransferProgress("running", files = emptyList())
                 if (published.compareAndSet(false, true)) {
@@ -864,7 +864,7 @@ class PairingRecoveryTest {
                 browses.incrementAndGet()
                 return emptyList()
             }
-            override fun startDownload(folderId: String, names: List<String>, target: File): String {
+            override fun startDownload(folderId: String, names: List<String>, target: File, sync: Boolean): String {
                 check(folderId == other && names == listOf(file))
                 return "held-download"
             }

@@ -17,9 +17,11 @@ import app.avoska.engine.StatusCache
 import app.avoska.engine.SyncEngine
 import app.avoska.engine.SyncNetworkBlock
 import app.avoska.transfer.AndroidTransferHost
+import app.avoska.transfer.SyncJobRefresh
 import app.avoska.transfer.TransferNetwork
 import app.avoska.transfer.TransferNotifications
 import app.avoska.transfer.block
+import app.avoska.transfer.localLinksOnly
 import app.avoska.transfer.syncConstraint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,9 +63,18 @@ class AppContainer(context: Context, demo: Boolean) {
         combine(network, settings.preferences, peerLinks) { state, prefs, links -> state.block(prefs.syncNetwork, links) }
             .stateIn(appScope, SharingStarted.Eagerly, network.value.block(settings.preferences.value.syncNetwork))
     }
+    /** Sync downloads on the current network use only local links; the bridge enforces it. */
+    private val localOnly: StateFlow<Boolean> = if (network == null) MutableStateFlow(false) else {
+        combine(network, settings.preferences) { state, prefs -> state.localLinksOnly(prefs.syncNetwork) }
+            .stateIn(appScope, SharingStarted.Eagerly, network.value.localLinksOnly(settings.preferences.value.syncNetwork))
+    }
     /** The network the Sync job requires now. */
-    private fun syncConstraint(): SyncNetwork =
+    internal fun syncConstraint(): SyncNetwork =
         network?.value.syncConstraint(settings.preferences.value.syncNetwork, peerLinks.value)
+
+    /** Gives a waiting Sync job the network it requires now. */
+    internal fun refreshSyncJob(): SyncJobRefresh =
+        host?.refreshSyncConstraint(syncConstraint(), transfers?.syncWaiting() == true) ?: SyncJobRefresh.KEPT
     private val host = if (demo) null else AndroidTransferHost(context, ::syncConstraint) {
         context.mainExecutor.execute { requestNotificationPermission() }
     }.apply { updateConstraints(settings.preferences.value.syncNetwork) }
@@ -89,9 +100,10 @@ class AppContainer(context: Context, demo: Boolean) {
                 if (it == SyncNetwork.OFF) transfers?.stopSync()
             }
         }
-        if (network != null) appScope.launch(Dispatchers.Main.immediate) {
-            combine(network, settings.preferences, peerLinks) { state, prefs, links -> state.syncConstraint(prefs.syncNetwork, links) }
-                .distinctUntilChanged().collect { if (it != SyncNetwork.OFF) host?.refreshSyncConstraint(it) }
+        // A refused replacement is tried again on the next change; the job's own constraint tells what Android holds.
+        val waiting = transfers?.syncWaitingForNetwork
+        if (network != null && waiting != null) appScope.launch(Dispatchers.Main.immediate) {
+            combine(network, settings.preferences, peerLinks, waiting) { _, _, _, _ -> }.collect { refreshSyncJob() }
         }
         if (transfers != null) appScope.launch(Dispatchers.Main.immediate) {
             val notifications = TransferNotifications(context)
@@ -129,6 +141,7 @@ class AppContainer(context: Context, demo: Boolean) {
             trace = DebugHooks.engineTrace,
             dataUsed = { settings.addDataUsed(YearMonth.now(), it) },
             peerLinks = peerLinks,
+            localOnly = localOnly,
             deviceName = preferredDeviceName(
                 Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME),
                 Build.MODEL,

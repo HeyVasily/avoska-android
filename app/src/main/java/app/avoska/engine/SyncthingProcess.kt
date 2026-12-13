@@ -37,7 +37,11 @@ internal interface SyncthingProcess : Staging {
 
     fun globalTree(folderId: String): List<RemoteEntry>
     fun globalFiles(folderId: String, names: List<String>): List<IndexedFile>
-    fun startDownload(folderId: String, names: List<String>, target: File): String
+    /** A [sync] download follows [setLocalOnly]; other downloads use any connection. */
+    fun startDownload(folderId: String, names: List<String>, target: File, sync: Boolean): String
+
+    /** While on, sync downloads request blocks only from devices Syncthing reaches over local links. */
+    fun setLocalOnly(on: Boolean)
     fun downloadProgress(id: String): TransferProgress
     fun cancelDownload(id: String)
     fun stagedBytes(target: File): Long
@@ -82,8 +86,10 @@ internal object BridgeProcess : SyncthingProcess {
             } else null)
         }
 
-    override fun startDownload(folderId: String, names: List<String>, target: File): String =
-        Bridge.startDownload(folderId, namesJson(names), target.absolutePath)
+    override fun startDownload(folderId: String, names: List<String>, target: File, sync: Boolean): String =
+        Bridge.startDownload(folderId, namesJson(names), target.absolutePath, sync)
+
+    override fun setLocalOnly(on: Boolean) = Bridge.setLocalOnly(on)
 
     override fun downloadProgress(id: String): TransferProgress {
         val result = Json.parseToJsonElement(Bridge.downloadProgress(id)).jsonObject

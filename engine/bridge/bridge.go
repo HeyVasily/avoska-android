@@ -63,6 +63,8 @@ type running struct {
 	previousLogger *slog.Logger
 	apiKey         string
 	myID           string
+	localOnly      atomic.Bool
+	links          localLinks
 }
 
 func init() {
@@ -223,8 +225,10 @@ func start(home string, network networkOptions, deviceName string) (*running, er
 		apiKey:    randomKey(),
 		myID:      myID.String(),
 	}
+	r.links.read = r.readLocalLinks
 	evLogger := events.NewLogger()
 	r.serve(ctx, evLogger)
+	r.links.watch(ctx, evLogger)
 	cfg, err := syncthing.LoadConfigAtStartup(locations.Get(locations.ConfigFile), cert, evLogger, false, true)
 	if err != nil {
 		r.shutdown()

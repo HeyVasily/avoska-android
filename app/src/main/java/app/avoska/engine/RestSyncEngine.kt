@@ -70,6 +70,8 @@ internal class RestSyncEngine(
     private val dataUsed: (DataUsed) -> Unit = {},
     /** The engine publishes here how Syncthing reaches its connected devices. */
     private val peerLinks: MutableStateFlow<PeerLinks> = MutableStateFlow(PeerLinks.UNKNOWN),
+    /** Sync downloads on this network may use only local links; the bridge enforces it per block request. */
+    private val localOnly: StateFlow<Boolean> = MutableStateFlow(false),
 ) : SyncEngine {
     private data class Live(
         val running: Boolean = false,
@@ -172,8 +174,6 @@ internal class RestSyncEngine(
     /** The running session's API, or null between sessions. */
     private val api = MutableStateFlow<RestApi?>(null)
     @Volatile private var refreshRequests: Channel<Set<String>?>? = null
-    /** A connected device has both local and other links: Syncthing is replacing the worse ones. */
-    @Volatile private var upgrading = false
 
     val transfers = Transfers(transferBackend(), transferHost, trace = trace)
 
@@ -226,6 +226,8 @@ internal class RestSyncEngine(
         scope.launch { network.collect { applyNetwork() } }
         if (trace !== EngineTrace.NONE) scope.launch { transfers.state.collect(trace::transfer) }
         scope.launch { networkBlock.collect { transfers.wake(); offerUpdates() } }
+        // A stopped Syncthing refuses; every download start applies the current value again.
+        scope.launch(Dispatchers.IO) { localOnly.collect { runCatching { process.setLocalOnly(it) } } }
     }
 
     override fun setAppVisible(visible: Boolean) {
@@ -887,12 +889,6 @@ internal class RestSyncEngine(
                     if (!refresh(rest, changed)) {
                         delay(RETRY_MILLIS)
                         requests.trySend(if (live.value.listed == true) changed else emptySet())
-                    } else if (upgrading) {
-                        // Syncthing reports no event when the worse link of an upgraded connection closes.
-                        launch {
-                            delay(RETRY_MILLIS)
-                            requests.trySend(emptySet())
-                        }
                     }
                 }
                 // The channel closes only when Syncthing stopped by itself.
@@ -984,7 +980,6 @@ internal class RestSyncEngine(
                 val connections = parseConnections(rest.get("rest", "system", "connections"))
                 val connected = connections.keys
                 peerLinks.value = peerLinksOf(connections)
-                upgrading = connections.values.any { links -> true in links && false in links }
                 val offers = parsePendingFolders(rest.get("rest", "cluster", "pending", "folders"))
                 val pendingDevices = parsePendingDevices(rest.get("rest", "cluster", "pending", "devices"))
                 val now = TimeSource.Monotonic.markNow()
@@ -1132,13 +1127,16 @@ internal class RestSyncEngine(
     internal suspend fun startDownload(
         folderId: String,
         names: List<String>,
+        sync: Boolean = true,
         canStart: () -> Boolean = { true },
     ): String? = withContext(Dispatchers.IO) {
         catalogueLock.withLock {
             check(folderId !in selection.folderRemovals()) { "Folder is being removed" }
             val target = catalogue.targetDirectory(folderId)
             trace.requested(names)
-            if (canStart()) process.startDownload(folderId, names, target) else null
+            if (!canStart()) return@withLock null
+            if (sync) process.setLocalOnly(localOnly.value)
+            process.startDownload(folderId, names, target, sync)
         }
     }
 
@@ -1195,8 +1193,8 @@ internal class RestSyncEngine(
             process.stagedBytes(catalogue.targetDirectory(folderId))
         }
 
-        override suspend fun start(folderId: String, names: List<String>, canStart: () -> Boolean): String? =
-            startDownload(folderId, names, canStart)
+        override suspend fun start(folderId: String, names: List<String>, sync: Boolean, canStart: () -> Boolean): String? =
+            startDownload(folderId, names, sync, canStart)
 
         override suspend fun progress(id: String): TransferProgress = withContext(Dispatchers.IO) { process.downloadProgress(id) }
         override suspend fun cancel(id: String) = withContext(Dispatchers.IO) { process.cancelDownload(id) }

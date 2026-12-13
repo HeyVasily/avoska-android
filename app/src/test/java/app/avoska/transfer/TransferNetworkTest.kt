@@ -90,4 +90,16 @@ class TransferNetworkTest {
             assertEquals(links.name, SyncNetwork.WIFI, unmetered.syncConstraint(SyncNetwork.WIFI, links))
         }
     }
+
+    @Test
+    fun syncDownloadsUseOnlyLocalLinksWhereTheWifiSettingNeedsThem() {
+        val metered = NetworkState(metered = true, roaming = false)
+        val unmetered = NetworkState(metered = false, roaming = false)
+        assertEquals(true, metered.localLinksOnly(SyncNetwork.WIFI))
+        assertEquals(true, null.localLinksOnly(SyncNetwork.WIFI))
+        assertEquals(false, unmetered.localLinksOnly(SyncNetwork.WIFI))
+        for (setting in SyncNetwork.entries - SyncNetwork.WIFI) {
+            assertEquals(setting.name, false, metered.localLinksOnly(setting))
+        }
+    }
 }

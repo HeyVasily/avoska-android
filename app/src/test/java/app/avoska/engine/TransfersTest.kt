@@ -220,6 +220,59 @@ class TransfersTest {
     }
 
     @Test
+    fun syncWaitsOnlyWhileScheduledOrPausedForItsNetwork() = runTest {
+        val f = fixture(ONE)
+        f.backend.allowCompletion = false
+        assertFalse(f.transfers.syncWaiting())
+        f.transfers.submit(SYNC)
+        assertTrue(f.transfers.syncWaiting())
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        // A running job keeps the constraint it runs under.
+        assertFalse(f.transfers.syncWaiting())
+        f.backend.networkAllowed = false
+        f.transfers.wake()
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
+        assertTrue(f.transfers.syncWaiting())
+
+        f.backend.networkAllowed = true
+        f.backend.allowCompletion = true
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+        // A finished Sync gets no replacement job, so Android does not run it again.
+        assertFalse(f.transfers.syncWaiting())
+    }
+
+    @Test
+    fun refusedSyncJobLeavesTheSyncPausedForTheUser() = runTest {
+        val f = fixture(ONE)
+        val id = f.transfers.submit(SYNC)
+        f.backend.networkAllowed = false
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), f.transfers.run(SYNC))
+        assertEquals(id, f.transfers.syncWaitingForNetwork.value?.id)
+
+        f.transfers.syncNotRescheduled()
+        assertFalse(f.transfers.syncWaiting())
+        assertEquals(null, f.transfers.syncWaitingForNetwork.value)
+        assertEquals(listOf(TransferPause.NETWORK), f.host.syncPauses)
+        assertEquals(TransferPhase.PAUSED, f.transfers.state.value.phase)
+        assertEquals(id, f.transfers.state.value.status?.id)
+
+        f.backend.networkAllowed = true
+        assertTrue(f.transfers.resume())
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+    }
+
+    @Test
+    fun onlySyncBatchesFollowTheSyncNetworkRule() = runTest {
+        val f = fixture(ONE, TWO)
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ONE))
+        assertTrue(f.transfers.request(download))
+        assertEquals(TransferResult.Finished(1), f.transfers.run(download))
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+        assertEquals(listOf(false, true), f.backend.syncStarts)
+    }
+
+    @Test
     fun pauseAfterConnectivityStopCancelsTheSchedulerRetryAndKeepsTheManualResume() = runTest {
         val f = fixture(ONE)
         val id = f.transfers.submit(SYNC)
@@ -1346,6 +1399,7 @@ class TransfersTest {
         val automatic = mutableSetOf<FileRef>()
         val kept = refs.toMutableSet()
         val starts = mutableListOf<List<FileRef>>()
+        val syncStarts = mutableListOf<Boolean>()
         val fetched = mutableListOf<FileRef>()
         val stage = mutableMapOf<String, Long>()
         val terminal = ArrayDeque<TransferProgress>()
@@ -1423,12 +1477,13 @@ class TransfersTest {
             return stage[folderId] ?: 0L
         }
 
-        override suspend fun start(folderId: String, names: List<String>, canStart: () -> Boolean): String? {
+        override suspend fun start(folderId: String, names: List<String>, sync: Boolean, canStart: () -> Boolean): String? {
             startAttempts++
             startGate?.await()
             if (!canStart()) return null
             current = names.map { FileRef(folderId, it) }
             starts += current
+            syncStarts += sync
             cancelled = false
             if (startFailures > 0) {
                 startFailures--

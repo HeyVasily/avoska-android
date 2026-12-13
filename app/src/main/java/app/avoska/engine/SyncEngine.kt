@@ -227,9 +227,9 @@ enum class PeerLinks {
     /** Syncthing is not running. */
     UNKNOWN,
     NONE,
-    /** At least one device is connected, and every link of every connected device is local. */
+    /** At least one device is connected, and every connected device has a local link. */
     LOCAL,
-    /** Some link goes over the internet or a relay. */
+    /** Some connected device has only links over the internet or a relay. */
     INTERNET,
 }
 

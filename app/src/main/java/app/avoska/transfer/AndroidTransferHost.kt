@@ -77,11 +77,18 @@ internal class AndroidTransferHost(
         )
     }
 
-    fun refreshSyncConstraint(network: SyncNetwork) {
-        val pending = jobs.getPendingJob(SyncJobService.JOB_ID) ?: return
-        if (pending.extras.getString(SYNC_CONSTRAINT) == network.name) return
-        val request = TransferIntents.decode(pending.extras) ?: return
-        scheduleJob(request, pending.estimatedNetworkDownloadBytes, network)
+    /**
+     * Gives the installed Sync job [network] while a Sync waits for it ([waiting]). The installed
+     * job's own constraint is what Android accepted.
+     */
+    fun refreshSyncConstraint(network: SyncNetwork, waiting: Boolean): SyncJobRefresh {
+        val pending = jobs.getPendingJob(SyncJobService.JOB_ID) ?: return SyncJobRefresh.KEPT
+        val replacement = syncJobReplacement(pending.extras.getString(SYNC_CONSTRAINT), network, waiting)
+            ?: return SyncJobRefresh.KEPT
+        val request = TransferIntents.decode(pending.extras) ?: return SyncJobRefresh.KEPT
+        if (scheduleJob(request, pending.estimatedNetworkDownloadBytes, replacement)) return SyncJobRefresh.REPLACED
+        Log.i(TRANSFER_LOG_TAG, "Sync job keeps its network constraint: Android refused $replacement")
+        return SyncJobRefresh.REFUSED
     }
 
     @Synchronized
@@ -153,6 +160,15 @@ internal fun updatePolicy(state: WorkInfo.State, attempts: Int): ExistingWorkPol
     if (state == WorkInfo.State.ENQUEUED && attempts > 0) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
 
 internal const val SYNC_CONSTRAINT = "syncConstraint"
+
+internal enum class SyncJobRefresh { KEPT, REPLACED, REFUSED }
+
+/**
+ * The constraint to install on the Sync job, or null to keep the [installed] one: only a Sync
+ * that waits for its network gets another, so a finished Sync is never scheduled again.
+ */
+internal fun syncJobReplacement(installed: String?, intended: SyncNetwork, waiting: Boolean): SyncNetwork? =
+    intended.takeIf { installed != null && waiting && intended != SyncNetwork.OFF && installed != intended.name }
 
 internal fun buildTransferJob(
     context: Context,

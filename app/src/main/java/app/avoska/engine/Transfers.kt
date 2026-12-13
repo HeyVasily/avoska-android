@@ -87,8 +87,8 @@ internal interface TransferBackend {
     suspend fun release()
     suspend fun plan(request: TransferRequest): TransferPlan
     suspend fun stagedBytes(folderId: String): Long
-    /** Check [canStart] after acquiring the backend's lock, just before starting the batch. */
-    suspend fun start(folderId: String, names: List<String>, canStart: () -> Boolean): String?
+    /** Check [canStart] after acquiring the backend's lock, just before starting the batch. A [sync] batch follows the Sync network rule. */
+    suspend fun start(folderId: String, names: List<String>, sync: Boolean, canStart: () -> Boolean): String?
     suspend fun progress(id: String): TransferProgress
     suspend fun cancel(id: String)
     /** Records a published file; false when it was deselected meanwhile and has been removed. */
@@ -366,6 +366,18 @@ internal class Transfers(
         }
     }
 
+    /** A Sync is scheduled or waits for its network, and none runs. */
+    fun syncWaiting(): Boolean = synchronized(lock) {
+        running?.request != SYNC && (waitingSync.value != null || scheduled == SYNC)
+    }
+
+    /** Android refused the job that would resume the waiting Sync: it stays paused for the user to resume. */
+    fun syncNotRescheduled() = synchronized(lock) {
+        val waiting = waitingSync.value ?: return@synchronized
+        waitingSync.value = null
+        host.showSyncPause(waiting)
+    }
+
     fun waitingSyncConnectivityStopped(): Boolean = synchronized(lock) {
         waitingSync.value != null && systemStopped(SYNC, connectivity = true)
     }
@@ -628,7 +640,8 @@ internal class Transfers(
             val batch = try {
                 // Capture the ID before a concurrent host cancellation can unwind the run.
                 withContext(NonCancellable) {
-                    val id = backend.start(folder, files.map { it.ref.path }) {
+                    val sync = run.request.kind != SyncKind.SINGLE_DOWNLOAD
+                    val id = backend.start(folder, files.map { it.ref.path }, sync) {
                         blocked = instruction(run) ?: backend.gate(run.request)?.let { TransferResult.Paused(it) }
                         blocked == null
                     }
