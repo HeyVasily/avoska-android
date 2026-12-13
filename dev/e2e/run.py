@@ -61,6 +61,7 @@ class Scenario:
         self.phone_id = ""
         self.log_process = None
         self.log_output = None
+        self.startup_ready = False
         self.lane = os.environ.get("E2E_LANE", "normal")
         seed = os.environ.get("E2E_DELAY_SEED")
         self.delay_seed = int(seed) if seed else None
@@ -252,6 +253,7 @@ class Scenario:
 
     def device_setup(self):
         self.wait(600, "System UI ready", self.device.system_ui_ready)
+        self.startup_ready = True
         for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
             self.setting("global", key, "0")
         self.setting("global", "stay_on_while_plugged_in", "7")
@@ -317,13 +319,14 @@ class Scenario:
 
     def collect_diagnostics(self, success):
         self.log_access()
-        try:
-            captured = self.device.capture(self.out / ("final.png" if success else "failure.png"))
-            if success and captured is None:
-                raise Failure("could not capture final.png with System UI ready and the screen clear")
-        except Failure as error:
-            self.log(f"CHECK FAILED: {error}")
-            success = False
+        if self.startup_ready:
+            try:
+                captured = self.device.capture(self.out / ("final.png" if success else "failure.png"))
+                if success and captured is None:
+                    raise Failure("could not capture final.png with System UI ready and the screen clear")
+            except Failure as error:
+                self.log(f"CHECK FAILED: {error}")
+                success = False
         rc, result = self.device.adb("logcat", "-d")
         if rc == 0:
             (self.out / "logcat.txt").write_text(result)

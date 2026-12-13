@@ -22,6 +22,11 @@ ADB_TIMEOUT = int(os.environ.get("ADB_TIMEOUT", "60"))
 WINDOWS = "dumpsys window displays && dumpsys window windows"
 WINDOW_HEADER = r"^  Window #\d+ Window\{(\S+) u\d+ ([^\n]+)\}:[ \t]*$"
 SYSTEM_DIALOG_TYPES = {"SYSTEM_DIALOG", "SYSTEM_ALERT", "SYSTEM_ERROR", "KEYGUARD_DIALOG"}
+PERMISSION_CONTROLLERS = {"com.android.permissioncontroller", "com.google.android.permissioncontroller"}
+PERMISSION_DIALOGS = {
+    "GrantPermissionsActivity", "ReviewPermissionsActivity", "PermissionRationaleActivity",
+    "PermissionDialogStreamingBlockedActivity",
+}
 
 
 class Failure(RuntimeError):
@@ -231,15 +236,19 @@ class Device:
             system_ui = re.search(r"\bpackage=com\.android\.systemui\b", details) or title.startswith(
                 "com.android.systemui/"
             )
-            kind = re.search(r"\bty=(\w+)", details)
-            if title == "StatusBar" and kind and kind[1] == "STATUS_BAR":
-                status_bar = visible if starting else True
+            match = re.search(r"\bty=(\w+)", details)
+            kind = match[1] if match else ""
+            if title == "StatusBar" and kind == "STATUS_BAR":
+                status_bar = not starting or (visible and bool(re.search(r"\bmDrawState=HAS_DRAWN\b", details)))
             if visible or focused:
-                dialog_type = kind and kind[1] in SYSTEM_DIALOG_TYPES
+                owner, _, component = title.partition("/")
+                permission_dialog = owner in PERMISSION_CONTROLLERS and component.rsplit(".", 1)[-1] in PERMISSION_DIALOGS
+                volume_overlay = system_ui and kind == "VOLUME_OVERLAY"
                 named_dialog = re.match(r"Application (?:Not Responding|Error):", title)
                 wifi_dialog = re.search(r"(?i)wifi[^ /]*dialog|wifi\.dialog", title)
                 unexpected_system_ui = focused and system_ui and title not in {"NotificationShade", "StatusBar"}
-                if dialog_type or named_dialog or wifi_dialog or unexpected_system_ui:
+                if (kind in SYSTEM_DIALOG_TYPES or named_dialog or wifi_dialog
+                        or permission_dialog or volume_overlay or unexpected_system_ui):
                     raise Failure(f"system dialog is showing: {title}")
         return focus[0].strip() if status_bar and focus_found else None
 
@@ -248,7 +257,7 @@ class Device:
         if boot != "1":
             return (False if boot is not None else None), "Android boot has not completed"
         ready = self.clear_focus(starting=True) is not None
-        return ready, "waiting for the System UI status bar and a focused window" if not ready else ""
+        return ready, "waiting for the System UI status bar to draw and a window to have focus" if not ready else ""
 
     def require_clear_screen(self):
         if self.clear_focus() is None:

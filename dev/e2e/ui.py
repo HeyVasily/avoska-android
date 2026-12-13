@@ -43,9 +43,6 @@ class UI:
         self.texts = [node.get(k) for node in nodes for k in ("text", "content-desc") if node.get(k)]
         (self.device.out / "ui.xml").write_text(raw)
         (self.device.out / "ui-texts.txt").write_text("\n".join(self.texts) + "\n")
-        for text in self.texts:
-            if text.endswith(" isn't responding"):
-                raise Failure(f"system dialog is showing: {text}")
         return True if self.device.clear_focus() is not None else None
 
     def named(self, text):

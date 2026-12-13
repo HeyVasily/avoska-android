@@ -166,7 +166,7 @@ The relay then closes the phone-side stream with its allowance still held.
 After the action reaches its state barrier, the relay and peer open again.
 Outside those stages the peer transfers at full speed.
 
-Before device setup, the E2E runner waits for Android boot, a visible System UI status bar and an unobstructed focused window. Device setup sets each setting and reads it back: animations off, the screen awake on any power source, the "Viewing full screen" note confirmed, the demo status bar allowed and night mode off. If a system dialog appears, such as an ANR or a Wi-Fi alert, the guard fails with its window title before UI input, assertions or screenshot publication. The screenshot script uses the same guard. When the device phase ends, the script collects `logcat.txt` and attempts to save `final.png` or `failure.png` if the screen is clear.
+Before device setup, the E2E runner waits for Android boot, a visible System UI status bar that has drawn and an unobstructed focused window. Device setup sets each setting and reads it back: animations off, the screen awake on any power source, the "Viewing full screen" note confirmed, the demo status bar allowed and night mode off. If a system dialog appears, such as an ANR, a permission prompt, a volume overlay or a Wi-Fi alert, the guard fails with its window title before UI input, assertions or screenshot publication. The screenshot script uses the same guard. When the device phase ends, the script collects `logcat.txt` and attempts to save `final.png` or `failure.png` if startup readiness passed and the screen is clear.
 
 ### Rules for the script
 
