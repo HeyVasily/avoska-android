@@ -68,8 +68,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build/resilience-corpus/corpus.json
-          key: resilience-corpus-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: resilience-corpus-v1- # gitleaks:allow
+          key: rc-v3-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: rc-v3-
       # Nightly: the runs only when master has changed since the last completed scheduled run that
       # was not cancelled. Saved failures replay on every schedule, including unchanged commits.
       # Seeds are the run ID times 100 plus the run's number, so each is new.
@@ -401,8 +401,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build/resilience-corpus/corpus.json
-          key: resilience-corpus-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: resilience-corpus-v1- # gitleaks:allow
+          key: rc-v3-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: rc-v3-
       - name: Read current attempt's failure evidence
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -420,7 +420,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build/resilience-corpus/corpus.json
-          key: resilience-corpus-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: rc-v3-${{ github.run_id }}-${{ github.run_attempt }}
 
   report-dry-run:
     name: Dry-run the failure reporter
