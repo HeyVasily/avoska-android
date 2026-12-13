@@ -4,7 +4,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -51,7 +50,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
@@ -63,7 +61,6 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -82,6 +79,7 @@ import app.avoska.engine.TransferPause
 import app.avoska.open.FileOpener
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AccentOutlinedButton
+import app.avoska.ui.common.TextAndActions
 import app.avoska.ui.common.ThinProgress
 import app.avoska.ui.common.formatProgress
 import app.avoska.ui.common.formatSelection
@@ -565,37 +563,17 @@ private fun RunningBar(
 
 @Composable
 private fun SyncBarRow(title: String, detail: String, secondsLeft: Long? = null, actions: @Composable () -> Unit) {
-    Layout(
-        modifier = Modifier.fillMaxWidth(),
-        content = {
-            Column {
-                Text(title, fontSize = 16.sp)
-                val color = MaterialTheme.colorScheme.onSurfaceVariant
-                Text(detail, fontSize = 13.sp, lineHeight = 18.sp, color = color)
-                secondsLeft?.let {
-                    Text(timeLeftText(LocalResources.current, it), fontSize = 13.sp, lineHeight = 18.sp, color = color)
-                }
+    TextAndActions(
+        text = {
+            Text(title, fontSize = 16.sp)
+            val color = MaterialTheme.colorScheme.onSurfaceVariant
+            Text(detail, fontSize = 13.sp, lineHeight = 18.sp, color = color)
+            secondsLeft?.let {
+                Text(timeLeftText(LocalResources.current, it), fontSize = 13.sp, lineHeight = 18.sp, color = color)
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) { actions() }
         },
-    ) { (text, buttons), constraints ->
-        val width = constraints.maxWidth
-        val gap = 8.dp.roundToPx()
-        val buttonsWidth = buttons.maxIntrinsicWidth(Constraints.Infinity)
-        val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val actionRow = buttons.measure(loose)
-        val inlineWidth = width - actionRow.width - gap
-        val stacked = buttonsWidth > width || text.maxIntrinsicWidth(Constraints.Infinity) > inlineWidth
-        val labels = text.measure(loose.copy(maxWidth = if (stacked) width else inlineWidth))
-        val height = if (stacked) labels.height + gap + actionRow.height else maxOf(labels.height, actionRow.height)
-        layout(width, height) {
-            labels.placeRelative(0, if (stacked) 0 else (height - labels.height) / 2)
-            actionRow.placeRelative(
-                width - actionRow.width,
-                if (stacked) labels.height + gap else (height - actionRow.height) / 2,
-            )
-        }
-    }
+        actions = actions,
+    )
 }
 
 private fun SyncBlock?.isNetworkBlock() = this == SyncBlock.NETWORK_OFF || this == SyncBlock.NETWORK_NOT_ALLOWED

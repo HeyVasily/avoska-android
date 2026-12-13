@@ -1,8 +1,6 @@
 package app.avoska.ui.files
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -34,6 +32,7 @@ import app.avoska.engine.FolderOffer
 import app.avoska.ui.theme.LocalStatusColors
 import app.avoska.engine.Connection
 import app.avoska.ui.common.AppTopBar
+import app.avoska.ui.common.TextAndActions
 import app.avoska.ui.settings.SettingsRow
 import app.avoska.ui.settings.passwordProblem
 
@@ -122,7 +121,7 @@ internal fun FolderBanners(
         OfflineBanner(onTurnOff = onTurnOff)
     }
     problem?.let { problem ->
-        OfferBanner(
+        Banner(
             text = stringResource(
                 R.string.password_banner,
                 problem.deviceName,
@@ -146,7 +145,7 @@ internal fun PendingFolderBanner(
     onFolderPassword: (String, String, Boolean) -> Unit,
 ) {
     val offer = item.offer
-    OfferBanner(
+    Banner(
         text = if (offer.receiveEncrypted) {
             stringResource(R.string.offer_banner_untrusted_phone, item.deviceName, offer.label)
         } else {
@@ -177,21 +176,8 @@ private fun connectionText(status: Connection): String = when (status) {
 
 @Composable
 internal fun OfflineBanner(onTurnOff: () -> Unit, text: Int = R.string.offline_banner) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp, end = 4.dp)) {
-            Text(
-                stringResource(text),
-                modifier = Modifier.weight(1f).padding(vertical = 10.dp),
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            TextButton(onClick = onTurnOff) { Text(stringResource(R.string.turn_off), fontSize = 15.sp) }
-        }
+    Banner(stringResource(text)) {
+        TextButton(onClick = onTurnOff) { Text(stringResource(R.string.turn_off), fontSize = 15.sp) }
     }
 }
 
@@ -223,23 +209,24 @@ internal fun IntroducerBanner(offer: IntroducerOffer, onAnswer: (Boolean) -> Uni
 }
 
 @Composable
-private fun OfferBanner(text: String, actions: @Composable () -> Unit) {
+private fun Banner(text: String, actions: @Composable () -> Unit) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
-        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 10.dp)) {
-            Text(
-                text,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-            ) { actions() }
-        }
+        TextAndActions(
+            text = {
+                Text(
+                    text,
+                    modifier = Modifier.padding(vertical = 10.dp),
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            modifier = Modifier.padding(start = 16.dp, end = 4.dp),
+            actions = actions,
+        )
     }
 }

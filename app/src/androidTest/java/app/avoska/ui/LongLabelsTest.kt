@@ -19,6 +19,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.MultiParagraph
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -29,6 +30,7 @@ import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FolderOffer
 import app.avoska.ui.files.FilesScreen
 import app.avoska.ui.files.FilesViewModel
+import app.avoska.ui.files.OfflineBanner
 import app.avoska.ui.files.OfferItem
 import app.avoska.ui.files.PendingFolderBanner
 import app.avoska.ui.files.SyncBar
@@ -90,6 +92,45 @@ class LongLabelsTest {
     }
 
     @Test
+    fun offerBannerKeepsActionsBesideTextAt360Dp() = checkOfferBanner(360.dp, stacked = false)
+
+    @Test
+    fun offerBannerStacksActionsAt280Dp() = checkOfferBanner(280.dp, stacked = true)
+
+    private fun checkOfferBanner(width: Dp, stacked: Boolean) {
+        val message = "Photos from Home PC"
+        val offer = FolderOffer("photos", "Photos", DemoData.HOME_PC_ID)
+        show(mapOf(R.string.offer_banner to message), width = width) {
+            PendingFolderBanner(OfferItem(offer, "Home PC", needsPassword = false), {}, {}, { _, _, _ -> })
+        }
+        checkActionPlacement(message, R.string.ignore, stacked)
+        checkActionPlacement(message, R.string.accept, stacked)
+    }
+
+    @Test
+    fun offlineBannerKeepsItsActionBesideTextAt360Dp() = checkOfflineBanner(360.dp, stacked = false)
+
+    @Test
+    fun offlineBannerStacksItsActionAt280Dp() = checkOfflineBanner(280.dp, stacked = true)
+
+    private fun checkOfflineBanner(width: Dp, stacked: Boolean) {
+        val message = "Offline mode shows the last file list."
+        show(mapOf(R.string.offline_banner to message), width = width) { OfflineBanner(onTurnOff = {}) }
+        checkActionPlacement(message, R.string.turn_off, stacked)
+    }
+
+    private fun checkActionPlacement(message: String, action: Int, stacked: Boolean) {
+        val messageBounds = visibleText(message)
+        val buttonBounds = visibleText(compose.activity.getString(action))
+        if (stacked) {
+            assertTrue("Action is below the message", buttonBounds.top >= messageBounds.bottom)
+        } else {
+            assertTrue("Action is to the right of the message", buttonBounds.left >= messageBounds.right)
+            assertTrue("Action overlaps the message vertically", buttonBounds.top < messageBounds.bottom)
+        }
+    }
+
+    @Test
     fun settingsPlacesTheValueBelowALongTitle() {
         val title = "Nearby device configuration"
         val value = "Automatic discovery and relays"
@@ -139,7 +180,7 @@ class LongLabelsTest {
     }
 
     @Suppress("DEPRECATION")
-    private fun show(labels: Map<Int, String> = emptyMap(), content: @Composable () -> Unit) {
+    private fun show(labels: Map<Int, String> = emptyMap(), width: Dp = 360.dp, content: @Composable () -> Unit) {
         val base = compose.activity.resources
         val resources = object : Resources(base.assets, base.displayMetrics, base.configuration) {
             override fun getString(id: Int) = labels[id] ?: base.getString(id)
@@ -147,7 +188,7 @@ class LongLabelsTest {
         }
         compose.setContent {
             CompositionLocalProvider(LocalResources provides resources) {
-                AvoskaTheme { Box(Modifier.requiredWidth(360.dp)) { content() } }
+                AvoskaTheme { Box(Modifier.requiredWidth(width)) { content() } }
             }
         }
     }

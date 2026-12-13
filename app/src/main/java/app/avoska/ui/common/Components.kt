@@ -2,7 +2,10 @@ package app.avoska.ui.common
 
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -18,15 +21,51 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.avoska.R
 import app.avoska.ui.theme.LocalStatusColors
+
+/** Puts the actions below the text when they need more than the available width. */
+@Composable
+internal fun TextAndActions(
+    text: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    actions: @Composable () -> Unit,
+) {
+    Layout(
+        modifier = modifier.fillMaxWidth(),
+        content = {
+            Column { text() }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) { actions() }
+        },
+    ) { (text, buttons), constraints ->
+        val width = constraints.maxWidth
+        val gap = 8.dp.roundToPx()
+        val buttonsWidth = buttons.maxIntrinsicWidth(Constraints.Infinity)
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val actionRow = buttons.measure(loose)
+        val inlineWidth = width - actionRow.width - gap
+        val stacked = buttonsWidth > width || text.maxIntrinsicWidth(Constraints.Infinity) > inlineWidth
+        val labels = text.measure(loose.copy(maxWidth = if (stacked) width else inlineWidth))
+        val height = if (stacked) labels.height + gap + actionRow.height else maxOf(labels.height, actionRow.height)
+        layout(width, height) {
+            labels.placeRelative(0, if (stacked) 0 else (height - labels.height) / 2)
+            actionRow.placeRelative(
+                width - actionRow.width,
+                if (stacked) labels.height + gap else (height - actionRow.height) / 2,
+            )
+        }
+    }
+}
 
 /** The plain top bar used on every screen: optional back, title, optional status line and actions. */
 @OptIn(ExperimentalMaterial3Api::class)
