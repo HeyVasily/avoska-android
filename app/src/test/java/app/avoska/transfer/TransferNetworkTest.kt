@@ -1,6 +1,7 @@
 package app.avoska.transfer
 
 import app.avoska.SyncNetwork
+import app.avoska.engine.PeerLinks
 import app.avoska.engine.SyncNetworkBlock
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -33,5 +34,60 @@ class TransferNetworkTest {
         val network = NetworkState(metered = false, roaming = true)
         assertEquals(null, network.block(SyncNetwork.WIFI))
         assertEquals(SyncNetworkBlock.ROAMING, network.block(SyncNetwork.WIFI_AND_MOBILE))
+    }
+
+    @Test
+    fun wifiAllowsAMeteredNetworkWhileEveryConnectionIsLocal() {
+        val hotspotOnMobileData = NetworkState(metered = true, roaming = false)
+        val expected = mapOf(
+            PeerLinks.UNKNOWN to SyncNetworkBlock.WIFI_ONLY,
+            PeerLinks.NONE to SyncNetworkBlock.WIFI_ONLY,
+            PeerLinks.LOCAL to null,
+            PeerLinks.INTERNET to SyncNetworkBlock.WIFI_ONLY,
+        )
+        for ((links, block) in expected) {
+            assertEquals(links.name, block, hotspotOnMobileData.block(SyncNetwork.WIFI, links))
+        }
+        val roaming = NetworkState(metered = true, roaming = true)
+        assertEquals(null, roaming.block(SyncNetwork.WIFI, PeerLinks.LOCAL))
+    }
+
+    @Test
+    fun localConnectionsNeedADefaultNetwork() {
+        val none: NetworkState? = null
+        assertEquals(SyncNetworkBlock.WIFI_ONLY, none.block(SyncNetwork.WIFI, PeerLinks.LOCAL))
+        assertEquals(SyncNetwork.WIFI, none.syncConstraint(SyncNetwork.WIFI, PeerLinks.LOCAL))
+    }
+
+    @Test
+    fun otherSettingsIgnoreConnections() {
+        val networks = listOf(
+            null,
+            NetworkState(metered = false, roaming = false),
+            NetworkState(metered = true, roaming = false),
+            NetworkState(metered = true, roaming = true),
+        )
+        for (setting in listOf(SyncNetwork.OFF, SyncNetwork.WIFI_AND_MOBILE, SyncNetwork.ANY)) {
+            for (network in networks) {
+                for (links in PeerLinks.entries) {
+                    assertEquals("$setting $network $links", network.block(setting), network.block(setting, links))
+                    assertEquals("$setting $network $links", setting, network.syncConstraint(setting, links))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun syncJobTakesAnyNetworkOnlyWhenLocalConnectionsAllowIt() {
+        val metered = NetworkState(metered = true, roaming = false)
+        val unmetered = NetworkState(metered = false, roaming = false)
+        assertEquals(SyncNetwork.ANY, metered.syncConstraint(SyncNetwork.WIFI, PeerLinks.LOCAL))
+        for (links in listOf(PeerLinks.UNKNOWN, PeerLinks.NONE, PeerLinks.INTERNET)) {
+            assertEquals(links.name, SyncNetwork.WIFI, metered.syncConstraint(SyncNetwork.WIFI, links))
+        }
+        // An unmetered network satisfies the Wi-Fi request whatever the connections.
+        for (links in PeerLinks.entries) {
+            assertEquals(links.name, SyncNetwork.WIFI, unmetered.syncConstraint(SyncNetwork.WIFI, links))
+        }
     }
 }

@@ -9,6 +9,7 @@ import android.net.NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING
 import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import app.avoska.SyncNetwork
+import app.avoska.engine.PeerLinks
 import app.avoska.engine.SyncNetworkBlock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,13 +23,28 @@ private fun SyncNetwork.requiredCapability(): Int? = when (this) {
     SyncNetwork.ANY, SyncNetwork.OFF -> null
 }
 
-fun NetworkState?.block(setting: SyncNetwork): SyncNetworkBlock? = when {
+/**
+ * Whether [setting] allows a sync on this default network. Wi-Fi also allows a metered default
+ * network while every connection goes to a device on a local network ([links]), since such
+ * transfers use no mobile data.
+ */
+fun NetworkState?.block(setting: SyncNetwork, links: PeerLinks = PeerLinks.UNKNOWN): SyncNetworkBlock? = when {
     setting == SyncNetwork.OFF -> SyncNetworkBlock.OFF
-    setting == SyncNetwork.WIFI && this?.metered != false -> SyncNetworkBlock.WIFI_ONLY
+    setting == SyncNetwork.WIFI && this?.metered != false && !(this != null && links == PeerLinks.LOCAL) ->
+        SyncNetworkBlock.WIFI_ONLY
     this == null -> SyncNetworkBlock.NO_NETWORK
     setting == SyncNetwork.WIFI_AND_MOBILE && roaming -> SyncNetworkBlock.ROAMING
     else -> null
 }
+
+/**
+ * The network a Sync job requires. When only local connections let the Wi-Fi setting allow the
+ * current metered network, the job takes any network, so it runs on it; the transfer itself
+ * pauses once a connection is no longer local.
+ */
+fun NetworkState?.syncConstraint(setting: SyncNetwork, links: PeerLinks): SyncNetwork =
+    if (setting == SyncNetwork.WIFI && block(setting) != null && block(setting, links) == null) SyncNetwork.ANY
+    else setting
 
 internal fun transferNetworkRequest(setting: SyncNetwork): NetworkRequest {
     require(setting != SyncNetwork.OFF)

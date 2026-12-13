@@ -78,10 +78,27 @@ fun parseConfig(json: JsonElement): ConfigSnapshot {
 }
 
 /** GET /rest/system/connections: the IDs of connected devices. */
-fun parseConnectedDevices(json: JsonElement): Set<String> =
-    json.jsonObject.obj("connections").orEmpty()
-        .filterValues { (it as? JsonObject)?.get("connected")?.let { c -> (c as? JsonPrimitive)?.booleanOrNull } == true }
-        .keys
+fun parseConnectedDevices(json: JsonElement): Set<String> = parseConnections(json).keys
+
+/**
+ * GET /rest/system/connections: each connected device with Syncthing's `isLocal` for each of its
+ * links, the primary first.
+ */
+internal fun parseConnections(json: JsonElement): Map<String, List<Boolean>> =
+    json.jsonObject.obj("connections").orEmpty().mapNotNull { (id, value) ->
+        val device = value as? JsonObject
+        if (device == null || !device.bool("connected")) return@mapNotNull null
+        // Without per-link details the top level mirrors the primary link.
+        val primary = device.obj("primary") ?: device
+        id to listOf(primary.bool("isLocal")) + device.arr("secondary").map { (it as? JsonObject)?.bool("isLocal") == true }
+    }.toMap()
+
+/** How the connected devices are reached, from [parseConnections]. */
+internal fun peerLinksOf(connections: Map<String, List<Boolean>>): PeerLinks = when {
+    connections.isEmpty() -> PeerLinks.NONE
+    connections.values.all { links -> links.all { it } } -> PeerLinks.LOCAL
+    else -> PeerLinks.INTERNET
+}
 
 /** Where a connection to a peer goes. */
 enum class ConnectionNetwork { LOCAL, INTERNET }

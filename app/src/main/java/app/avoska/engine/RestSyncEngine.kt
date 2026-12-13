@@ -68,6 +68,8 @@ internal class RestSyncEngine(
     private val restApi: (SyncthingSession) -> RestApi = { RestApi(it) },
     /** Receives the data that transfers used since the previous reading. */
     private val dataUsed: (DataUsed) -> Unit = {},
+    /** The engine publishes here how Syncthing reaches its connected devices. */
+    private val peerLinks: MutableStateFlow<PeerLinks> = MutableStateFlow(PeerLinks.UNKNOWN),
 ) : SyncEngine {
     private data class Live(
         val running: Boolean = false,
@@ -170,6 +172,8 @@ internal class RestSyncEngine(
     /** The running session's API, or null between sessions. */
     private val api = MutableStateFlow<RestApi?>(null)
     @Volatile private var refreshRequests: Channel<Set<String>?>? = null
+    /** A connected device has both local and other links: Syncthing is replacing the worse ones. */
+    @Volatile private var upgrading = false
 
     val transfers = Transfers(transferBackend(), transferHost, trace = trace)
 
@@ -883,6 +887,12 @@ internal class RestSyncEngine(
                     if (!refresh(rest, changed)) {
                         delay(RETRY_MILLIS)
                         requests.trySend(if (live.value.listed == true) changed else emptySet())
+                    } else if (upgrading) {
+                        // Syncthing reports no event when the worse link of an upgraded connection closes.
+                        launch {
+                            delay(RETRY_MILLIS)
+                            requests.trySend(emptySet())
+                        }
                     }
                 }
                 // The channel closes only when Syncthing stopped by itself.
@@ -915,6 +925,7 @@ internal class RestSyncEngine(
                 Log.i(TAG, "Syncthing stopped in ${millisSince(t1)} ms")
                 trace.stopped(apiAddress)
                 live.update { it.copy(running = false, listed = null, connected = emptySet(), offers = emptyList(), folderConnections = emptyMap()) }
+                peerLinks.value = PeerLinks.UNKNOWN
             }
         }
     }
@@ -970,7 +981,10 @@ internal class RestSyncEngine(
             val complete = configLock.withLock {
                 if (live.value.listed == null) reconnect = recoverFolderRemovals(rest)
                 val config = readConfig(rest)
-                val connected = parseConnectedDevices(rest.get("rest", "system", "connections"))
+                val connections = parseConnections(rest.get("rest", "system", "connections"))
+                val connected = connections.keys
+                peerLinks.value = peerLinksOf(connections)
+                upgrading = connections.values.any { links -> true in links && false in links }
                 val offers = parsePendingFolders(rest.get("rest", "cluster", "pending", "folders"))
                 val pendingDevices = parsePendingDevices(rest.get("rest", "cluster", "pending", "devices"))
                 val now = TimeSource.Monotonic.markNow()
