@@ -122,6 +122,50 @@ class AddDeviceViewModelTest {
     }
 
     @Test
+    fun pastingTwoDifferentComputerIdsLeavesTheFormOpen() = checkPaste(
+        "Old computer: ${DemoData.HOME_PC_ID}\nNew computer: ${DemoData.SCANNED_DEVICE_ID}",
+        expectedId = null,
+    )
+
+    @Test
+    fun pastingTheSameComputerIdTwiceAddsItOnce() = checkPaste(
+        "Device ID: ${DemoData.SCANNED_DEVICE_ID}\nAgain: ${DemoData.SCANNED_DEVICE_ID.lowercase().replace("-", "")}",
+        expectedId = DemoData.SCANNED_DEVICE_ID,
+    )
+
+    @Test
+    fun pastingThisPhoneAndOneComputerAddsTheComputer() = checkPaste(
+        "Phone: ${DemoData.THIS_DEVICE_ID}\nComputer: ${DemoData.SCANNED_DEVICE_ID}",
+        expectedId = DemoData.SCANNED_DEVICE_ID,
+    )
+
+    private fun checkPaste(input: String, expectedId: String?) = runTest {
+        val demo = DemoSyncEngine(backgroundScope, autoAdvance = false)
+        val submitted = mutableListOf<String>()
+        val engine = object : SyncEngine by demo {
+            override suspend fun addDevice(deviceId: String, untrusted: Boolean): AddDeviceResult {
+                submitted += deviceId
+                return demo.addDevice(deviceId, untrusted)
+            }
+        }
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val model = AddDeviceViewModel(engine)
+        try {
+            model.onInput(input)
+            model.add()
+            runCurrent()
+            assertEquals(listOfNotNull(expectedId), submitted)
+            assertEquals(expectedId, model.consumeAdded())
+            assertFalse(model.uiState.value.adding)
+            assertEquals(DeviceIdInputError.MULTIPLE_IDS.takeIf { expectedId == null }, model.uiState.value.inputError)
+        } finally {
+            model.viewModelScope.cancel()
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
     fun retryStartsTheEngineAgainBeforeSubmittingTheDevice() = runTest {
         val demo = DemoSyncEngine(backgroundScope, autoAdvance = false)
         var restarted = false

@@ -184,7 +184,7 @@ internal fun AddDeviceScreen(
                         value = state.input,
                         onValueChange = { viewModel.onInput(it) },
                         placeholder = { Text(stringResource(R.string.device_id_placeholder)) },
-                        isError = state.invalid || state.refusal == AddDeviceResult.OwnId,
+                        isError = state.inputError != null || state.refusal == AddDeviceResult.OwnId,
                         enabled = !state.adding,
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
@@ -224,14 +224,18 @@ internal fun AddDeviceScreen(
                         }
                     }
                 }
-                val error = if (state.invalid) R.string.invalid_device_id else when (val refusal = state.refusal) {
-                    AddDeviceResult.OwnId -> R.string.pairing_own_id
-                    is AddDeviceResult.TrustConflict ->
-                        if (refusal.existingUntrusted) R.string.pairing_already_untrusted else R.string.pairing_already_trusted
-                    AddDeviceResult.Offline -> R.string.pairing_offline.takeIf { onTurnOffOffline == null && !firstLaunch }
-                    AddDeviceResult.EngineUnavailable -> R.string.pairing_engine_unavailable.takeIf { onRetryStart == null }
-                    AddDeviceResult.Failed -> R.string.pairing_save_failed
-                    else -> null
+                val error = when (state.inputError) {
+                    DeviceIdInputError.INVALID -> R.string.invalid_device_id
+                    DeviceIdInputError.MULTIPLE_IDS -> R.string.paste_one_device_id
+                    null -> when (val refusal = state.refusal) {
+                        AddDeviceResult.OwnId -> R.string.pairing_own_id
+                        is AddDeviceResult.TrustConflict ->
+                            if (refusal.existingUntrusted) R.string.pairing_already_untrusted else R.string.pairing_already_trusted
+                        AddDeviceResult.Offline -> R.string.pairing_offline.takeIf { onTurnOffOffline == null && !firstLaunch }
+                        AddDeviceResult.EngineUnavailable -> R.string.pairing_engine_unavailable.takeIf { onRetryStart == null }
+                        AddDeviceResult.Failed -> R.string.pairing_save_failed
+                        else -> null
+                    }
                 }
                 if (error != null) {
                     Text(

@@ -29,18 +29,25 @@ class DeviceIdsTest {
 
     @Test
     fun extractsIdsFromSharedText() {
-        assertEquals(docsExample, DeviceIds.extract("In Syncthing choose Add Remote Device and paste this ID\n$docsExample"))
-        assertEquals(docsExample, DeviceIds.extract("Device ID (${docsExample.replace("-", "").lowercase()})."))
-        assertEquals(docsExample, DeviceIds.extract("Device ID:\n${docsExample.replaceRange(31, 32, "\n")}"))
+        val expected = setOf(docsExample)
+        assertEquals(expected, DeviceIds.extract("In Syncthing choose Add Remote Device and paste this ID\n$docsExample"))
+        assertEquals(expected, DeviceIds.extract("Device ID (${docsExample.replace("-", "").lowercase()})."))
+        assertEquals(expected, DeviceIds.extract("Device ID:\n${docsExample.replaceRange(31, 32, "\n")}"))
+    }
+
+    @Test
+    fun findsTheSpacedIdAfterAnOverlappingInvalidCandidate() {
+        val spaced = docsExample.replace("-", " ")
+        assertEquals(setOf(docsExample), DeviceIds.extract("Desktop\n$spaced"))
     }
 
     @Test
     fun skipsInvalidCandidatesAndRequiresTokenBoundaries() {
         val invalid = docsExample.replaceRange(0, 1, "N")
-        assertEquals(docsExample, DeviceIds.extract("Old ID: $invalid\nNew ID: $docsExample"))
-        assertNull(DeviceIds.extract("ID: $invalid"))
-        assertNull(DeviceIds.extract("https://example.test/a$docsExample"))
-        assertNull(DeviceIds.extract("ID: $docsExample-AAAAAAA"))
-        assertNull(DeviceIds.extract("No device ID here"))
+        assertEquals(setOf(docsExample), DeviceIds.extract("Old ID: $invalid\nNew ID: $docsExample"))
+        assertTrue(DeviceIds.extract("ID: $invalid").isEmpty())
+        assertTrue(DeviceIds.extract("https://example.test/a$docsExample").isEmpty())
+        assertTrue(DeviceIds.extract("ID: $docsExample-AAAAAAA").isEmpty())
+        assertTrue(DeviceIds.extract("No device ID here").isEmpty())
     }
 }

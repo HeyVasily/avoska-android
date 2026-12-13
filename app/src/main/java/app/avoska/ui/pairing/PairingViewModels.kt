@@ -23,9 +23,11 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+enum class DeviceIdInputError { INVALID, MULTIPLE_IDS }
+
 data class AddDeviceUiState(
     val input: String = "",
-    val invalid: Boolean = false,
+    val inputError: DeviceIdInputError? = null,
     val adding: Boolean = false,
     val addedId: String? = null,
     val refusal: AddDeviceResult? = null,
@@ -50,7 +52,7 @@ class AddDeviceViewModel(private val engine: SyncEngine) : ViewModel() {
         }
     }
 
-    fun onInput(text: String) = state.update { it.copy(input = text, invalid = false, refusal = null) }
+    fun onInput(text: String) = state.update { it.copy(input = text, inputError = null, refusal = null) }
 
     fun onScannedId(id: String) {
         onInput(id)
@@ -62,12 +64,16 @@ class AddDeviceViewModel(private val engine: SyncEngine) : ViewModel() {
     fun add() {
         val submission = state.value
         if (submission.adding || submission.addedId != null) return
-        val id = DeviceIds.extract(submission.input)
+        val ids = DeviceIds.extract(submission.input)
+        val remoteIds = ids - engine.status.value.thisDeviceId
+        // A bare own ID still goes through the engine's existing refusal path.
+        val id = remoteIds.singleOrNull() ?: ids.singleOrNull()
         if (id == null) {
-            state.update { it.copy(invalid = true) }
+            val error = if (remoteIds.size > 1) DeviceIdInputError.MULTIPLE_IDS else DeviceIdInputError.INVALID
+            state.update { it.copy(inputError = error) }
             return
         }
-        state.update { it.copy(adding = true, refusal = null) }
+        state.update { it.copy(adding = true, inputError = null, refusal = null) }
         viewModelScope.launch {
             if (submission.refusal == AddDeviceResult.EngineUnavailable) engine.retryEngineStart()
             val result = engine.addDevice(id, submission.untrusted)
