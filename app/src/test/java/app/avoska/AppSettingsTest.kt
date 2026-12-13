@@ -11,6 +11,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.time.YearMonth
+import kotlin.concurrent.thread
 
 class AppSettingsTest {
     @get:Rule
@@ -30,6 +31,26 @@ class AppSettingsTest {
         assertEquals(expected, AppSettings(file).preferences.value.dataUsed)
         file.appendText("dataUsed=2026-10 1 2\\nnot a month 1 2\\n2026-09 x 2\n")
         assertEquals(mapOf(YearMonth.of(2026, 10) to DataUsed(1, 2)), AppSettings(file).preferences.value.dataUsed)
+    }
+
+    @Test
+    fun aWriterWaitingForTheFileNeverRevertsANewerChange() {
+        val file = File(tmp.root, "settings.properties")
+        val settings = AppSettings(file)
+        val month = YearMonth.of(2026, 12)
+        // Writes take the settings' own lock; holding it parks the usage writer at the write.
+        val usageWriter = synchronized(settings) {
+            val writer = thread { settings.addDataUsed(month, DataUsed(local = 1, internet = 2)) }
+            while (writer.state != Thread.State.BLOCKED) Thread.yield()
+            // The user turns Offline mode on meanwhile (the lock is reentrant for this thread).
+            settings.setOfflineMode(true)
+            writer
+        }
+        usageWriter.join()
+        val reopened = AppSettings(file).preferences.value
+        assertTrue("the older snapshot did not overwrite Offline mode", reopened.offlineMode)
+        assertEquals(DataUsed(local = 1, internet = 2), reopened.dataUsed[month])
+        assertEquals(settings.preferences.value, reopened)
     }
 
     @Test

@@ -8,6 +8,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -48,5 +49,40 @@ class DataUsedViewModelTest {
             runCurrent()
             Dispatchers.resetMain()
         }
+    }
+
+    @Test
+    fun aNewMonthAppearsOnAnOpenScreenWithoutNewCounts() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val settings = AppSettings()
+        settings.addDataUsed(december, DataUsed(local = 5, internet = 6))
+        var now = december
+        val model = DataUsedViewModel(settings) { now }
+        try {
+            val collector = launch { model.months.collect {} }
+            runCurrent()
+            assertEquals(listOf(MonthDataUsed(december, DataUsed(5, 6))), model.months.value)
+            now = december.plusMonths(1)
+            advanceTimeBy(MONTH_CHECK_MILLIS + 1)
+            assertEquals(
+                listOf(MonthDataUsed(december.plusMonths(1), DataUsed()), MonthDataUsed(december, DataUsed(5, 6))),
+                model.months.value,
+            )
+            collector.cancel()
+        } finally {
+            model.viewModelScope.cancel()
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun theCurrentMonthComesFirstEvenWithALaterMonthStored() {
+        val later = december.plusMonths(1)
+        val november = december.minusMonths(1)
+        assertEquals(
+            listOf(MonthDataUsed(december, DataUsed()), MonthDataUsed(later, DataUsed(1, 1)), MonthDataUsed(november, DataUsed(2, 2))),
+            dataUsedMonths(mapOf(november to DataUsed(2, 2), later to DataUsed(1, 1)), december),
+        )
     }
 }

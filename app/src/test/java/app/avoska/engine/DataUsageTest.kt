@@ -1,10 +1,25 @@
 package app.avoska.engine
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class DataUsageTest {
+    /** One reading of [connections]: the growth it accounts, or nothing. */
+    private fun DataUsageCounter.read(connections: List<PeerConnection>): DataUsed = runBlocking {
+        var used = DataUsed()
+        count({ connections }) { used += it }
+        used
+    }
+
     private fun connections(vararg devices: String) = parsePeerConnections(
         Json.parseToJsonElement("""{"connections":{${devices.joinToString(",")}},"total":{"inBytesTotal":1}}"""),
     )
@@ -62,5 +77,39 @@ class DataUsageTest {
             counter.read(connections(device("A", conn("tcp-client", true, 1_500, 500, started = "2026-12-13T11:00:00Z")))),
         )
         assertEquals(DataUsed(), counter.read(connections()))
+    }
+
+    @Test
+    fun connectionsSharingAKeyAreMatchedOneToOne() {
+        // Two connections to one device on the same transport, address and start second.
+        val counter = DataUsageCounter()
+        fun read(vararg bytes: Long) = counter.read(
+            connections(device("A", conn("tcp-client", true, bytes[0], 0), *bytes.drop(1).map { conn("tcp-client", true, it, 0) }.toTypedArray())),
+        )
+        assertEquals(DataUsed(local = 120), read(100, 20))
+        assertEquals("an unchanged reading adds nothing", DataUsed(), read(100, 20))
+        assertEquals("only the growth of each", DataUsed(local = 15), read(110, 25))
+        assertEquals("a sibling closed: the other grew by 5", DataUsed(local = 5), read(30))
+        assertEquals(DataUsed(), read(30))
+    }
+
+    @Test
+    fun aReadingWaitsForTheOneBeforeItSoAnOlderSnapshotIsNeverAccountedLater() = runTest {
+        val counter = DataUsageCounter()
+        var total = DataUsed()
+        fun snapshot(bytes: Long) = connections(device("A", conn("relay-client", false, bytes, 0)))
+        counter.count({ snapshot(100) }) { total += it }
+        // The timer's request is slow to answer; the finish reading starts meanwhile.
+        val timerResponse = CompletableDeferred<List<PeerConnection>>()
+        var finishRead = false
+        launch { counter.count({ timerResponse.await() }) { total += it } }
+        launch { counter.count({ finishRead = true; snapshot(130) }) { total += it } }
+        runCurrent()
+        assertFalse("the finish reading waits for the timer's", finishRead)
+        timerResponse.complete(snapshot(120))
+        runCurrent()
+        assertEquals(DataUsed(internet = 130), total)
+        counter.count({ snapshot(140) }) { total += it }
+        assertEquals(DataUsed(internet = 140), total)
     }
 }

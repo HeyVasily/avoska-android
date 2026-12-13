@@ -1027,8 +1027,7 @@ internal class RestSyncEngine(
     /** Adds the growth of Syncthing's connection byte counters since the last reading. */
     private suspend fun countDataUsed(rest: RestApi) = withContext(Dispatchers.IO) {
         try {
-            val used = usage.read(parsePeerConnections(rest.get("rest", "system", "connections")))
-            if (used.total > 0) dataUsed(used)
+            usage.count({ parsePeerConnections(rest.get("rest", "system", "connections")) }, dataUsed)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

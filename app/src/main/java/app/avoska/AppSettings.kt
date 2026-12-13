@@ -7,7 +7,7 @@ import app.avoska.engine.NetworkServers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.flow.update
 import java.io.File
 import java.time.YearMonth
 import java.util.Properties
@@ -51,22 +51,31 @@ class AppSettings(private val file: File? = null) {
     private val mutable = MutableStateFlow(file?.let(::load) ?: Preferences())
     val preferences: StateFlow<Preferences> = mutable.asStateFlow()
 
-    fun setSyncNetwork(network: SyncNetwork) = save(mutable.updateAndGet { it.copy(syncNetwork = network) })
-    fun setOfflineMode(enabled: Boolean) = save(mutable.updateAndGet { it.copy(offlineMode = enabled) })
+    fun setSyncNetwork(network: SyncNetwork) = update { it.copy(syncNetwork = network) }
+    fun setOfflineMode(enabled: Boolean) = update { it.copy(offlineMode = enabled) }
     fun setNetworkServers(servers: NetworkServers) =
-        save(mutable.updateAndGet { it.copy(networkServers = servers, networkUnreadable = false) })
-    fun markNotificationPermissionAsked() = save(mutable.updateAndGet { it.copy(notificationPermissionAsked = true) })
+        update { it.copy(networkServers = servers, networkUnreadable = false) }
+    fun markNotificationPermissionAsked() = update { it.copy(notificationPermissionAsked = true) }
 
-    fun setSortOrder(order: SortOrder) = save(mutable.updateAndGet { it.copy(sortOrder = order) })
+    fun setSortOrder(order: SortOrder) = update { it.copy(sortOrder = order) }
 
-    fun answerIntroducerOffer() = save(mutable.updateAndGet { it.copy(introducerOfferAnswered = true) })
+    fun answerIntroducerOffer() = update { it.copy(introducerOfferAnswered = true) }
 
-    fun addDataUsed(month: YearMonth, used: DataUsed) = save(
-        mutable.updateAndGet { it.copy(dataUsed = it.dataUsed + (month to (it.dataUsed[month] ?: DataUsed()) + used)) },
-    )
+    fun addDataUsed(month: YearMonth, used: DataUsed) = update {
+        it.copy(dataUsed = it.dataUsed + (month to (it.dataUsed[month] ?: DataUsed()) + used))
+    }
+
+    /**
+     * Changes and writes under one lock, so each write has every change made before it and an
+     * older snapshot never overwrites a newer one on disk.
+     */
+    @Synchronized
+    private fun update(change: (Preferences) -> Preferences) {
+        mutable.update(change)
+        save(mutable.value)
+    }
 
     /** Written synchronously: a few bytes, and a setting must not be lost if the process dies next. */
-    @Synchronized
     private fun save(p: Preferences) {
         val target = file ?: return
         try {
