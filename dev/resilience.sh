@@ -17,10 +17,15 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/.build/resilience"
 args=()
+shrink=0
 while [ $# -gt 0 ]; do
   case $1 in
-    --profile)
-      args+=("$1" "${2:?--profile needs a value}")
+    --shrink)
+      shrink=1
+      shift
+      ;;
+    --profile|--trace)
+      args+=("$1" "${2:?option needs a value}")
       shift 2
       ;;
     --seed|--rounds)
@@ -48,8 +53,10 @@ fi
 BIND_IP="$HOST_IP"
 if [ "$DEVICE_TOOL" = adb ] && [ "$HOST_IP" = 10.0.2.2 ]; then BIND_IP=127.0.0.1; fi
 
-# This directory holds only what the previous run of this script wrote.
-python3 -I - "$ROOT" <<'PY'
+cd "$ROOT"
+if [ "$shrink" = 0 ]; then
+  # This directory holds only what the previous run of this script wrote.
+  python3 -I - "$ROOT" <<'PY'
 from pathlib import Path
 from shutil import rmtree
 import sys
@@ -61,16 +68,21 @@ if build.is_symlink() or out.is_symlink():
 if out.exists():
     rmtree(out)
 PY
-mkdir -p "$OUT"
-cd "$ROOT"
-./gradlew --console=plain "${AVOSKA_GRADLE_INFO:--q}" --dependency-verification strict \
-  ${AVOSKA_GRADLE_OFFLINE:+"--offline"} assembleDebug assembleDebugAndroidTest
-(cd engine && go test -c -tags noassets -o "$OUT/peer.test" .)
+  mkdir -p "$OUT"
+  ./gradlew --console=plain "${AVOSKA_GRADLE_INFO:--q}" --dependency-verification strict \
+    ${AVOSKA_GRADLE_OFFLINE:+"--offline"} assembleDebug assembleDebugAndroidTest
+  (cd engine && go test -c -tags noassets -o "$OUT/peer.test" .)
+fi
 
+if [ "${RESILIENCE_REPLAY:-0}" = 1 ]; then args+=(--trace "$ROOT/.build/resilience-replay.json"); fi
 run=(python3 "$ROOT/dev/resilience/run.py" "${args[@]}" --apk "$ROOT/app/build/outputs/apk/debug/app-debug.apk"
   --viewer "$ROOT/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
   --peer "$OUT/peer.test" --out "$OUT" --host-ip "$HOST_IP" --bind-ip "$BIND_IP")
-if [ "$DEVICE_TOOL" = adb ]; then
+if [ "$shrink" = 1 ]; then
+  [ "$DEVICE_TOOL" = adb ] || { printf 'shrink requires a connected CI emulator\n' >&2; exit 2; }
+  [ -f "$OUT/peer.test" ] || { printf 'shrink requires the artifacts of the failing run\n' >&2; exit 2; }
+  python3 "$ROOT/dev/resilience/replay.py" --source "$OUT" --output "$ROOT/.build/resilience-shrink" -- "${run[@]}"
+elif [ "$DEVICE_TOOL" = adb ]; then
   "${run[@]}"
 else
   android-broker run --device phone --api "${E2E_API:-36}" --wait 900 -- "${run[@]}"

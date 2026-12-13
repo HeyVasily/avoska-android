@@ -425,7 +425,7 @@ class WaitsTest(unittest.TestCase):
     def test_device_setup_uses_probe_and_rest_while_the_stream_is_empty(self):
         runner = run.Run.__new__(run.Run)
         runner.w, runner.seed = self.w, 1
-        runner.args = mock.Mock(apk="debug.apk", rounds=1)
+        runner.args = mock.Mock(apk="debug.apk", rounds=1, profile="rounds", trace=None)
         runner.probe = device.Probe()
         runner.logcat = mock.Mock(spec=["start"])
         runner.open_app, runner.setting, runner.log = mock.Mock(), mock.Mock(), mock.Mock()

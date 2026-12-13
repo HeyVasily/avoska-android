@@ -16,6 +16,7 @@ from pathlib import Path
 import random
 import sys
 import time
+import traceback
 from urllib.parse import unquote
 
 sys.dont_write_bytecode = True
@@ -23,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import device  # noqa: E402
 import oracle  # noqa: E402
+import replay  # noqa: E402
 import scale  # noqa: E402
 import scenario  # noqa: E402
 import waits  # noqa: E402
@@ -49,7 +51,8 @@ class Run:
         self.args = args
         self.out = args.out
         self.seed = args.seed
-        self.scenario = scenario.generate(self.seed, args.rounds)
+        self.scenario = replay.plan_for(args.trace) if args.trace else scenario.generate(self.seed, args.rounds)
+        self.attempted = set()
         self.model = scenario.Model(self.seed)
         self.w = waits.Waits(os.path.join(self.out, "waits.jsonl"))
         self.probe = device.Probe()
@@ -81,7 +84,10 @@ class Run:
         """The seed reproduces the plan and every file's bytes; which file a step aimed at "the
         file being downloaded" hits depends on the staging the phone shows, as the trace records."""
         api = f"E2E_API={self.api} " if self.api else ""
-        return f"{api}bash dev/resilience.sh --profile {self.args.profile} --seed {self.seed} --rounds {self.args.rounds}"
+        options = f"--profile {self.args.profile} --seed {self.seed} --rounds {self.args.rounds}"
+        if self.args.trace:
+            options = "--trace replay-plan.json"
+        return f"{api}bash dev/resilience.sh {options}"
 
     def wait(self, limit, what, observer, kind="STUCK"):
         try:
@@ -150,6 +156,9 @@ class Run:
         for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
             self.setting("global", key, "0")
         self.setting("global", "stay_on_while_plugged_in", "7")
+        if self.args.trace:
+            shell("svc wifi enable")
+            self.wait(30, "the replay starts with Wi-Fi enabled", lambda: device.wifi_on(), "HARNESS")
         shell("input keyevent KEYCODE_WAKEUP")
         shell("wm dismiss-keyguard")
         self.api = (shell("getprop ro.build.version.sdk") or "").strip() or None
@@ -736,6 +745,11 @@ class Run:
         self.wait_for_copy(path)
         return read_viewer
 
+    @staticmethod
+    def invitation_dismissed():
+        positions = device.ui_positions(("Dismiss",))
+        return None if positions is None else not positions
+
     def app_actions(self):
         adb("uninstall", device.VIEWER_PKG)
         rc, out = adb("install", "-t", self.args.viewer, timeout=300)
@@ -745,6 +759,12 @@ class Run:
         self.step(self.scenario["download"])
         download = self.model.new_path(self.scenario["download"])
         self.phone_has_index()
+        # The peer invitation banner can cover the first rows on the 320 x 640 ATD image.
+        menu = f"More actions for {download}"
+        label, (x, y) = self.ui_position("Dismiss", menu)
+        if label == "Dismiss":
+            self.device_command(f"input tap {x} {y}")
+            self.wait(25, "the peer invitation is dismissed", self.invitation_dismissed)
         self.command("syncNetwork", network="OFF")
         try:
             self.step({"op": "download_now", "path": download})
@@ -999,7 +1019,8 @@ class Run:
             self.round = i
             t = time.monotonic()
             self.kickoff(rnd["kickoff"])
-            for step in rnd["burst"]:
+            for index, step in enumerate(rnd["burst"]):
+                self.attempted.add((i, step.get("replay_index", index)))
                 self.step(step)
             t_burst = time.monotonic()
             self.heal()
@@ -1058,6 +1079,7 @@ def save_diagnostics(out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--profile", choices=("rounds", "index", "large", "api37"), default="rounds")
+    parser.add_argument("--trace", type=Path, help="replay a minimized trace JSON file")
     parser.add_argument("--vlc", default=os.environ.get("E2E_VLC_APK"))
     parser.add_argument("--seed", type=int)
     parser.add_argument("--rounds", type=int, default=3, help="rounds per run, at least 1")
@@ -1078,13 +1100,24 @@ def main():
         return 1 if violations else 0
     if args.profile == "large" and not args.vlc:
         parser.error("--vlc or E2E_VLC_APK is required for the large profile")
-    if args.rounds < 1:
-        parser.error("--rounds must be at least 1")
+    if args.trace:
+        if args.profile != "rounds":
+            parser.error("--trace requires the rounds profile")
+        try:
+            trace = json.loads(args.trace.read_text(encoding="utf-8"))
+            replay.plan_for(trace)
+        except (OSError, ValueError, TypeError, KeyError) as e:
+            parser.error(f"invalid replay trace: {e}")
+        args.seed, args.rounds, args.trace = trace["seed"], trace["rounds"], trace
+    if not 1 <= args.rounds <= 30:
+        parser.error("--rounds must be between 1 and 30")
     if not (args.apk and args.viewer and args.peer):
         parser.error("--apk, --viewer and --peer are required for a run")
     if args.seed is None:
         args.seed = random.SystemRandom().randrange(1, 10**9)
     os.makedirs(args.out, exist_ok=True)
+    if args.trace:
+        replay.atomic_json(Path(args.out) / "replay-plan.json", args.trace)
     run = Run(args)
     verdict = {"seed": args.seed, "rounds": args.rounds, "replay": run.replay()}
     code = 0
@@ -1098,11 +1131,16 @@ def main():
         verdict["result"] = "pass"
         run.log(f"RESILIENCE PASSED: seed {args.seed}, {args.rounds} rounds")
     except Exception as e:  # noqa: BLE001 - every error is a red run with the seed and replay
+        site = traceback.extract_tb(e.__traceback__)[-1].name
+        problem = str(e)
         if not isinstance(e, Failure):
-            import traceback
+            problem = f"{type(e).__name__}: {problem}"
             e = Failure("HARNESS", None, traceback.format_exc())
+        signature = replay.signature(e.kind, e.invariant, site, problem)
         code = 1
-        verdict.update(result="fail", kind=e.kind, invariant=e.invariant, round=run.round, message=str(e))
+        verdict.update(result="fail", kind=e.kind, invariant=e.invariant, round=run.round, message=str(e), signature=signature)
+        if args.profile == "rounds" and run.round:
+            verdict["trace"] = replay.initial_trace(args.seed, args.rounds, run.round, run.attempted)
         run.log(f"RESILIENCE FAILED: seed {args.seed}, round {run.round}, {e.kind}"
                 f"{' ' + e.invariant + ' (' + oracle.INVARIANTS.get(e.invariant, '') + ')' if e.invariant else ''}\n{e}\n"
                 f"replay: {run.replay()}")
@@ -1112,6 +1150,10 @@ def main():
         run.logcat.stop()
         run.peer.stop()
         verdict["replay"] = run.replay()  # with the API the run observed
+        verdict["api"] = int(run.api) if run.api and run.api.isdecimal() else None
+        if verdict.get("trace") and verdict["api"] in (34, 36, 37):
+            replay.atomic_json(Path(args.out) / "corpus-candidate.json",
+                               dict(api=verdict["api"], signature=verdict["signature"], trace=verdict["trace"], minimal=False))
         with open(os.path.join(args.out, "verdict.json"), "w", encoding="utf-8") as f:
             json.dump(verdict, f, indent=1)
         with open(os.path.join(args.out, "waits-summary.txt"), "w", encoding="utf-8") as f:
