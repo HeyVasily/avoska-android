@@ -16,6 +16,11 @@ BOT = "github-actions[bot]"
 CORPUS_LIMIT = 12
 
 
+def trace_cost(entry):
+    trace = entry["trace"]
+    return (trace["until"], sum(map(len, trace["keep"])), not entry["minimal"], -len(entry.get("rejected", [])))
+
+
 def merge_corpus(paths):
     by_key = {}
     for path in paths:
@@ -25,23 +30,27 @@ def merge_corpus(paths):
         for entry in data if isinstance(data, list) else [data]:
             api, key, trace = (entry[k] for k in ("api", "signature", "trace"))
             rejected = entry.get("rejected", [])
+            run_number = entry.get("run_number", 0)
             if (api not in (34, 36, 37) or not re.fullmatch(r"[0-9a-f]{24}", key)
                     or type(entry["minimal"]) is not bool or not isinstance(rejected, list)
+                    or type(run_number) is not int or run_number < 0
                     or any(not re.fullmatch(r"[0-9a-f]{24}", item) for item in rejected)):
                 raise ValueError("invalid corpus key")
             replay.plan_for(trace)
             prior = by_key.get((api, key))
             if prior is not None:
-                # The earlier reproducer may pass at this commit. Current evidence takes priority.
-                if prior.get("revision") == entry.get("revision"):
-                    old = (prior["trace"]["until"], sum(map(len, prior["trace"]["keep"])),
-                           not prior["minimal"], -len(prior.get("rejected", [])))
-                    new = (trace["until"], sum(map(len, trace["keep"])), not entry["minimal"], -len(rejected))
-                    if old < new:
+                previous_number = prior.get("run_number", 0)
+                if prior.get("revision") != entry.get("revision"):
+                    # An older scheduled run can finish or rerun after a newer revision.
+                    if run_number < previous_number:
                         continue
+                elif trace_cost(prior) < trace_cost(entry):
+                    if run_number <= previous_number:
+                        continue
+                    entry = dict(prior, run_number=run_number)
                 del by_key[(api, key)]
             by_key[(api, key)] = entry
-    return list(by_key.values())[-CORPUS_LIMIT:]
+    return sorted(by_key.values(), key=lambda entry: entry.get("run_number", 0))[-CORPUS_LIMIT:]
 
 
 def gh(method, path, body=None, *, pages=False):

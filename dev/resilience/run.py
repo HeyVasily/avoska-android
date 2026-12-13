@@ -1276,7 +1276,8 @@ def main():
         if verdict.get("trace") and verdict["api"] in (34, 36, 37):
             prior = args.trace.get("reduction") if args.trace else None
             evidence = replay.carry_evidence(verdict["api"], verdict["signature"], verdict["trace"],
-                                             prior, os.environ.get("GITHUB_SHA"))
+                                             prior, os.environ.get("GITHUB_SHA"),
+                                             int(os.environ.get("GITHUB_RUN_NUMBER", "0")))
             replay.atomic_json(Path(args.out) / "corpus-candidate.json", evidence)
         run.trace(op="end", result=verdict.get("result", "error"))
         try:

@@ -200,9 +200,13 @@ class ReportTest(unittest.TestCase):
     def test_corpus_prefers_a_confirmed_trace_from_the_current_commit(self):
         trace = full_trace(7)
         old = {"api": 36, "signature": self.signature, "trace": dict(trace, keep=[[], []]),
-               "revision": "old", "minimal": True}
-        current = dict(old, revision="current", trace=trace, minimal=False)
+               "revision": "old", "run_number": 10, "minimal": True}
+        current = dict(old, revision="current", trace=trace, run_number=11, minimal=False)
         previous_file, candidate_file = [self.root / name for name in ("corpus.json", "candidate.json")]
         replay.atomic_json(previous_file, [old])
         replay.atomic_json(candidate_file, current)
+        self.assertEqual(report.merge_corpus([previous_file, candidate_file]), [current])
+
+        replay.atomic_json(previous_file, [current])
+        replay.atomic_json(candidate_file, old)
         self.assertEqual(report.merge_corpus([previous_file, candidate_file]), [current])

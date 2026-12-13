@@ -102,9 +102,10 @@ def atomic_json(path, data):
     temporary.replace(path)
 
 
-def carry_evidence(api, signature, trace, prior, revision):
+def carry_evidence(api, signature, trace, prior, revision, run_number=0):
     """Reuse reduction evidence only at the same commit, signature and trace."""
-    entry = dict(api=api, signature=signature, trace=trace, revision=revision, rejected=[], minimal=False)
+    entry = dict(api=api, signature=signature, trace=trace, revision=revision, run_number=run_number,
+                 rejected=[], minimal=False)
     if isinstance(prior, dict) and revision and prior.get("revision") == revision and prior.get("signature") == signature:
         if prior.get("trace") == trace:
             rejected = prior.get("rejected", [])
