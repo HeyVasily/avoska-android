@@ -70,6 +70,11 @@ boot_completed() {
   [ "$boot" = 1 ]
 }
 wait_until 300 "Android completes boot" boot_completed || die "Android did not complete boot"
+# A system dialog such as "System UI isn't responding" holds input focus, so keys the tests inject
+# reach it instead of the app. Wait for System UI with the screen clear; a dialog fails here.
+mkdir -p "$OUT/system-ui"
+(cd "$ROOT" && python3 -B -m dev.e2e.device wait "$OUT/system-ui") ||
+  die "System UI is not ready or a system dialog is showing"
 page="$(device_read 'getconf PAGE_SIZE')" || die "could not read the page size"
 [[ "$page" =~ ^[1-9][0-9]*$ ]] || die "invalid page size: $page"
 abi="$(device_read 'getprop ro.product.cpu.abi')" || die "could not read the device ABI"
