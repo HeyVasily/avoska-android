@@ -32,13 +32,21 @@ class DeviceIdsTest {
         val expected = setOf(docsExample)
         assertEquals(expected, DeviceIds.extract("In Syncthing choose Add Remote Device and paste this ID\n$docsExample"))
         assertEquals(expected, DeviceIds.extract("Device ID (${docsExample.replace("-", "").lowercase()})."))
-        assertEquals(expected, DeviceIds.extract("Device ID:\n${docsExample.replaceRange(31, 32, "\n")}"))
+        assertTrue(DeviceIds.extract("Device ID:\n${docsExample.replaceRange(31, 32, "\n")}").isEmpty())
     }
 
     @Test
-    fun findsTheSpacedIdAfterAnOverlappingInvalidCandidate() {
+    fun findsTheSpacedIdAfterAHeadingOnAnotherLine() {
         val spaced = docsExample.replace("-", " ")
         assertEquals(setOf(docsExample), DeviceIds.extract("Desktop\n$spaced"))
+        assertEquals(setOf(docsExample), DeviceIds.extract("Windows Backups\n$spaced"))
+    }
+
+    @Test
+    fun invalidDeviceLineDoesNotBorrowGroupsFromTheNextLine() {
+        val invalidPhone = DemoData.THIS_DEVICE_ID.replaceRange(0, 1, "A").replace('-', ' ')
+        val spaced = docsExample.replace('-', ' ')
+        assertEquals(setOf(docsExample), DeviceIds.extract("$invalidPhone\n$spaced"))
     }
 
     @Test
@@ -51,6 +59,29 @@ class DeviceIdsTest {
     fun repeatedSpacedIdsOnConsecutiveLinesCountOnce() {
         val spaced = docsExample.replace('-', ' ')
         assertEquals(setOf(docsExample), DeviceIds.extract("$spaced\n$spaced"))
+    }
+
+    @Test
+    fun extractsOnlyCompleteRunsOfEightGroupsWithinTheirBoundaries() {
+        val spaced = docsExample.replace('-', ' ')
+        assertEquals(setOf(docsExample), DeviceIds.extract("($spaced)"))
+        assertTrue(DeviceIds.extract("Windows Backups $spaced").isEmpty())
+        assertTrue(DeviceIds.extract("$spaced BONSGYY LTMRWAD").isEmpty())
+        assertTrue(DeviceIds.extract(spaced.replaceFirst(" ", "  ")).isEmpty())
+    }
+
+    @Test
+    fun countsOnlyIdsWithCheckCharacters() {
+        val unchecked = docsExample.replace("-", "").chunked(14).joinToString("") { it.dropLast(1) }
+        assertTrue(DeviceIds.extract(unchecked).isEmpty())
+        assertTrue(DeviceIds.extract(docsExample.replaceFirst("-", "--")).isEmpty())
+    }
+
+    @Test
+    fun extractsTwoBoundedIdsSeparately() {
+        val phoneId = DemoData.THIS_DEVICE_ID
+        assertEquals(setOf(phoneId, docsExample), DeviceIds.extract("Phone: $phoneId\nComputer: $docsExample"))
+        assertEquals(setOf(phoneId, docsExample), DeviceIds.extract("$phoneId, $docsExample"))
     }
 
     @Test

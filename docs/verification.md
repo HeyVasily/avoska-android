@@ -21,7 +21,7 @@ introducer fields. The host tests verify an incoming dial and its pending-device
 a local announcement in the discovery cache and a device received through an introducer.
 The `settings-folder-offer` and `add-device` scenes show Settings offers and nearby IDs.
 
-`DeviceIdsTest` checks checksum validation and overlapping candidates in pasted text.
+`DeviceIdsTest` checks checksums and extracts IDs independently on each line of pasted text.
 `AddDeviceViewModelTest` covers several computer IDs, repeated IDs and a message containing
 both the phone's ID and a computer's ID. `DeviceIdScreenTest` checks the instruction and ID
 in the share chooser's outgoing intent.

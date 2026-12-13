@@ -7,8 +7,12 @@ package app.avoska.engine
 object DeviceIds {
     private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
     private const val CHUNK = 13
-    private val embeddedId = Regex(
-        """(?<![\p{L}\p{N}-])(?:[A-Z2-7]{7}(?:[\s-]+[A-Z2-7]{7}){7}|[A-Z2-7]{56})(?![\p{L}\p{N}-])""",
+    private val idToken = Regex(
+        """(?<![\p{L}\p{N}-])(?:[A-Z2-7]{52}(?:[A-Z2-7]{4})?|[A-Z2-7]{7}(?:-[A-Z2-7]{7}){7})(?![\p{L}\p{N}-])""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val groupRun = Regex(
+        """(?<![\p{L}\p{N} -])[A-Z2-7]{7}(?:[ -][A-Z2-7]{7}){7}(?![\p{L}\p{N} -])""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -25,23 +29,11 @@ object DeviceIds {
 
     fun isValid(input: String): Boolean = normalize(input) != null
 
-    /** Returns the distinct checksum-valid IDs in copied text in canonical form. */
-    fun extract(input: String): Set<String> {
-        normalize(input)?.let { return setOf(it) }
-        return buildSet {
-            var match = embeddedId.find(input)
-            while (match != null) {
-                val id = normalize(match.value)
-                match = if (id == null) {
-                    // A failed candidate can start before a real ID, such as a seven-letter heading.
-                    embeddedId.find(input, match.range.first + 1)
-                } else {
-                    add(id)
-                    match.next()
-                }
-            }
-        }
-    }
+    /** Returns distinct IDs with valid check characters, each found entirely on one line. */
+    fun extract(input: String): Set<String> = input.lineSequence()
+        .flatMap { line -> idToken.findAll(line) + groupRun.findAll(line) }
+        .mapNotNull { normalize(it.value) }
+        .toSet()
 
     private fun luhnBase32(s: String): Char {
         var factor = 1
