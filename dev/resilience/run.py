@@ -129,6 +129,7 @@ class Run:
             out = shell("getprop sys.boot_completed")
             return self.equals(None if out is None else out.strip(), "1")
         self.wait(600, "the emulator has booted", booted, "HARNESS")
+        self.configure_app_standby()
         for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
             self.setting("global", key, "0")
         self.setting("global", "stay_on_while_plugged_in", "7")
@@ -413,6 +414,23 @@ class Run:
         if shell(command, timeout=timeout) is None:
             raise Failure("HARNESS", None, f"device command failed: {command}")
 
+    def configure_app_standby(self):
+        # AOSP emulator images can compile out App Standby by disabling this framework resource.
+        # The guest reboot reloads the enabled runtime overlay in system_server.
+        resource = "android:bool/config_enableAutoPowerModes"
+        lookup = f"cmd overlay lookup --user 0 android {resource}"
+        initial = device.field(lookup, r"^(true|false)$")
+        if initial is None:
+            raise Failure("HARNESS", None, "could not read Android's power-modes resource")
+        if initial == "false":
+            self.device_command(f"su 0 cmd overlay fabricate --target android --name AvoskaResiliencePower {resource} 0x12 0x1")
+            self.device_command("su 0 cmd overlay enable --user 0 com.android.shell:AvoskaResiliencePower")
+            self.wait(15, "the emulator's App Standby overlay resolves to true",
+                      lambda: self.equals(device.field(lookup, r"^(true|false)$"), "true"), "HARNESS")
+        self.setting("global", "app_standby_enabled", "1")
+        self.setting("global", "adaptive_battery_management_enabled", "1")
+        self.trace(op="standby_configuration", power_modes_before=initial, power_modes_after="true")
+
     def reboot(self):
         """Check storage before any app component can replay journals or repair it."""
         old_boot = device.boot_id()
@@ -521,13 +539,16 @@ class Run:
                              device.jobs_idle, "true", "false")
             self.power_state("Battery Saver", "cmd power set-mode 1", "cmd power set-mode 0",
                              lambda: device.field("settings get global low_power", r"^([01])$"), "1", "0")
+            self.wait(15, "Android's App Standby service is enabled on the new boot",
+                      lambda: self.equals(device.field("dumpsys usagestats is-app-standby-enabled", r"^(true|false)$"),
+                                          "true"), "HARNESS")
+            self.device_command("input keyevent KEYCODE_HOME")
+            self.wait(15, "Avoska is in the background for restricted standby", device.app_left)
+            self.power_state("restricted standby bucket", f"am set-standby-bucket {PKG} restricted",
+                             f"am set-standby-bucket {PKG} active",
+                             lambda: device.field(f"am get-standby-bucket {PKG}", r"^(\d+)$"), "45", "10")
         finally:
             self.device_command("dumpsys battery reset")
-        self.device_command("input keyevent KEYCODE_HOME")
-        self.wait(15, "Avoska is in the background for restricted standby", device.app_left)
-        self.power_state("restricted standby bucket", f"am set-standby-bucket {PKG} restricted",
-                         f"am set-standby-bucket {PKG} active",
-                         lambda: device.field(f"am get-standby-bucket {PKG}", r"^(\d+)$"), "45", "10")
         self.open_app()
 
     def full_disk(self, path):
@@ -961,6 +982,7 @@ def reject_violations(violations):
 
 def save_diagnostics(out):
     for name, args in (("logcat.txt", ["logcat", "-d"]), ("crash.txt", ["logcat", "-d", "-b", "crash"]),
+                       ("overlays.txt", ["shell", "cmd", "overlay", "list", "--user", "0", "android"]),
                        ("jobscheduler.txt", ["shell", "dumpsys", "jobscheduler", PKG]),
                        ("activities.txt", ["shell", "dumpsys", "activity", "activities"])):
         rc, text = adb(*args, timeout=60)

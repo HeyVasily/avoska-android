@@ -129,14 +129,15 @@ def check(s, *, require_evidence=True):
     rules, problem = load_selection(s.get("selection")) if "selection.json" in app_files else ({}, None)
     if problem:
         v.append(("selection", problem))
-    for name in ("selection.json.tmp", "catalogue.json.tmp"):
+    interrupted_required = s.get("interrupted_required")
+    temporary = ("selection.json.tmp", "catalogue.json.tmp") if interrupted_required is None else ("selection.json.tmp",)
+    for name in temporary:
         if name in app_files:
             v.append(("selection" if name.startswith("selection") else "catalogue", f"{name} is left in files/"))
 
     # The expected selection against the app's selection and its copies.
     library = s["library"]["files"]
     expected = model.get("expected", {})
-    interrupted_required = s.get("interrupted_required")
     for path in sorted(live):
         want = expected.get(path, False)
         kept = is_kept(rules, path)
@@ -218,7 +219,10 @@ def check(s, *, require_evidence=True):
             v.append(("catalogue", f"the row of {name!r} is a pending local move from {row['from']!r}"))
     for name in sorted(set(by_name) - set(library), key=str):
         v.append(("catalogue", f"a catalogue row for {name!r}, which is not on the phone"))
-    for name in sorted(set(library) - set(by_name)):
+    # Native publication can precede the catalogue flush. A new copy with the right bytes may wait
+    # for recovery, while a copy settled before the interruption must still have its durable row.
+    required_rows = set(library) if interrupted_required is None else set(interrupted_required)
+    for name in sorted((set(library) & required_rows) - set(by_name)):
         v.append(("catalogue", f"{name!r} is on the phone without a catalogue row"))
     for name in sorted(set(library) & set(by_name)):
         if as_int(by_name[name].get("size")) != library[name]["size"]:

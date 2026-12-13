@@ -75,6 +75,9 @@ class OracleTest(unittest.TestCase):
         s["catalogue"]["folders"]["resilience"] = [r for r in s["catalogue"]["folders"]["resilience"] if r["name"] != pending]
         s["library"]["staging"] = [f"library/.avoska-parts-ab/{oracle.staged_stem(pending)}.part"]
         self.assertEqual([], oracle.check(s))
+        s["library"]["files"][pending] = load("good.json")["library"]["files"][pending]
+        s["app_files"].append("catalogue.json.tmp")
+        self.assertEqual([], oracle.check(s), "a new publication can precede the atomic catalogue flush")
         s["library"]["files"]["Clip 001.mkv"]["sha256"] = "0" * 64
         self.assertEqual(["copies"], [i for i, _ in oracle.check(s)])
         s["library"]["files"].pop("Clip 001.mkv")
