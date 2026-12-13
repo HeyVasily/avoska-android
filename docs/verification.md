@@ -199,11 +199,11 @@ The script checks, in order:
 
 The Syncthing job runs these cases after the existing transfer and lifecycle checks. Each starts with fresh app data and an unshared host folder. The app adds the computer through the UI, and the host peer sees the phone as a pending device before the runner accepts it and enables the share.
 
-- **Leave and confirm later.** Use Back from Confirm on your computer and leave Add a device visible while the host accepts and shares. In a separate run, also press Home before the host accepts and shares, then reopen the app.
+- **Leave and confirm later.** Use Back from Confirm on your computer and leave Add a device visible while the host accepts and shares. In separate runs, go Home from Confirm on your computer and from Add a device after Back. Reopen the app once the peer shares.
 - **Restart while pending.** Leave the waiting app in the background and kill its process. Confirm it stays gone while the peer saves the share, then open the app.
 - **Settings during first run.** Open Settings from Confirm on your computer, Add a device and My device ID with the computer still awaiting confirmation. Verify the computer's row under Devices and return to the originating screen. Finish pairing after the three checks.
 
-In each case the app must open the Test media file list without a folder acceptance tap. The runner selects `Notes.pdf`, starts Sync and compares the published file's SHA-256 with the host's. The result log records each case's outcome and elapsed time and the total added time.
+In each case the app must open the Test media file list without a folder acceptance tap. The runner selects `Café menu.txt`, starts Sync and compares the published file's SHA-256 with the host's. The result log records each case's outcome and elapsed time and the total added time.
 
 ### VLC playback
 

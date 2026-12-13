@@ -22,7 +22,8 @@ STOP_REASON_TIMEOUT = 3
 ANNOUNCEMENT = "/data/local/tmp/avoska-announcement.bin"
 ANNOUNCEMENTS = 3
 MULTICAST_LOCK = "Avoska local discovery"
-PAIRING_FILE = "Notes.pdf"
+# The existing suite deletes Notes.pdf. Use a fixture it leaves on the peer.
+PAIRING_FILE = "Café menu.txt"
 
 
 def direct_local(connection):
@@ -843,6 +844,7 @@ class Scenario:
 
         cases = (
             ("leave and confirm later (Back)", confirm_after_back),
+            ("leave and confirm later (Home)", self.confirm_after_home),
             ("leave and confirm later (Back and Home)", confirm_after_back_and_home),
             ("restart while pending", self.confirm_during_process_death),
             ("Settings during first run", self.settings_while_pairing),

@@ -16,7 +16,7 @@ The end-to-end run pairs the app with a real Syncthing peer through interrupted 
 - [ ] Scenarios run in the existing Emulator end-to-end job (pull request dispatch, twice-daily master schedule) within its time budget; record the added time.
 
 ## Done
-- The Syncthing harness runs fresh pairing fixtures for Back, Back and Home, process death, and Settings. It records each outcome and the added run time.
+- The Syncthing harness runs fresh pairing fixtures for Back, Home, Back and Home, process death, and Settings. It records each outcome and the added run time.
 
 ## Next
 Run the host checks and dispatch Emulator on the branch. Verify the existing scenarios and identify each interrupted pairing outcome on the app before the first-run navigation fix.
