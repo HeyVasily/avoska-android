@@ -748,6 +748,28 @@ class Run:
             return True if events is not None else None
         self.wait(15, "the viewer has no handoff yet", read, "HARNESS")
 
+    def tap_opening_row(self, path):
+        # Both action fixtures sort first by name. Settings can leave the top rows scrolled
+        # underneath the toolbar on the small guest, so reveal the start of the list if needed.
+        def tap_when_visible():
+            positions = device.ui_positions((path, "Sort by", "Pause"))
+            if positions is None:
+                return None, "no accessibility tree"
+            if "Sort by" not in positions or "Pause" not in positions:
+                return False, "the Files toolbar or running Sync bar is missing"
+            left, top = positions["Sort by"]
+            bottom = positions["Pause"][1]
+            margin = (bottom - top) // 4
+            row = positions.get(path)
+            if row and top + margin // 4 < row[1] < bottom:
+                self.device_command(f"input tap {row[0]} {row[1]}")
+                return True
+            if margin > 0:
+                self.device_command(f"input swipe {left} {top + margin} {left} {bottom - margin} 300")
+            return False, "scrolling the first files below the toolbar"
+
+        self.wait(25, f"the downloading row {path!r} is visible and tapped", tap_when_visible)
+
     def open_downloading(self, path):
         # Freeze the indexed peer before starting this new file. The phone can open the part
         # and queue its block requests, but publication cannot race the pending-open checks.
@@ -755,7 +777,7 @@ class Run:
             self.sync_accepted()
             self.wait(90, f"Sync opens staging for {path!r}", lambda: self.part_in_flight(path, "SYNC", nonempty=False))
             self.require_absent(path, "before the pending-open tap")
-            self.tap_text(path)
+            self.tap_opening_row(path)
             pending = "Downloading… opens when ready"
             label, (x, y) = self.ui_position(pending, "Download now")
             if label == "Download now":

@@ -52,6 +52,23 @@ class InventoryTest(unittest.TestCase):
 
 
 class EvidenceTest(unittest.TestCase):
+    def test_opening_row_is_revealed_from_behind_the_toolbar_before_tapping(self):
+        path = "Action 019.mkv"
+        runner = run.Run.__new__(run.Run)
+        runner.device_command = mock.Mock()
+        bars = {"Sort by": (38, 138), "Pause": (187, 574)}
+
+        def until(_, __, observe):
+            self.assertFalse(observe()[0])
+            self.assertTrue(observe())
+
+        runner.wait = until
+        with mock.patch.object(device, "ui_positions", side_effect=[dict(bars, **{path: (110, 102)}),
+                                                                  dict(bars, **{path: (113, 238)})]):
+            runner.tap_opening_row(path)
+        self.assertEqual(runner.device_command.call_args_list, [mock.call("input swipe 38 247 38 465 300"),
+                                                                mock.call("input tap 113 238")])
+
     def test_ui_positions_use_enabled_nodes_in_avoska_and_reject_a_truncated_dump(self):
         state = """UI hierchary dumped to: /data/local/tmp/avoska-resilience-ui.xml
 <?xml version="1.0"?>
