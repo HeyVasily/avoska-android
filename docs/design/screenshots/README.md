@@ -14,7 +14,7 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Tap to open, downloading | `files-tap-download-light.png` | `files-tap-download-dark.png` | none |
 | Tap to open, metered confirmation | `files-metered-download-light.png` | `files-metered-download-dark.png` | none |
 | Files, syncing with the time left | `files-syncing-light.png` | `files-syncing-dark.png` | `files.html` |
-| File menu, file on device and outdated | `files-menu-light.png` | `files-menu-dark.png` | `files-states.html` |
+| File menu, update available | `files-menu-light.png` | `files-menu-dark.png` | `files-states.html` |
 | Remove confirmation | `files-remove-light.png` | `files-remove-dark.png` | `files-states.html` |
 | Offline mode, opened on On device | `files-offline-light.png` | `files-offline-dark.png` | `files-states.html` |
 | No player for a video | `files-no-player-light.png` | `files-no-player-dark.png` | none |

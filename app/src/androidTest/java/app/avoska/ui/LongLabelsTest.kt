@@ -1,0 +1,199 @@
+package app.avoska.ui
+
+import android.content.res.Resources
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.MultiParagraph
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import app.avoska.AppSettings
+import app.avoska.R
+import app.avoska.engine.DemoData
+import app.avoska.engine.DemoSyncEngine
+import app.avoska.engine.FolderOffer
+import app.avoska.ui.files.FilesScreen
+import app.avoska.ui.files.FilesViewModel
+import app.avoska.ui.files.OfflineBanner
+import app.avoska.ui.files.OfferItem
+import app.avoska.ui.files.PendingFolderBanner
+import app.avoska.ui.files.SyncBar
+import app.avoska.ui.files.SyncBottomBar
+import app.avoska.ui.settings.SettingsRow
+import app.avoska.ui.theme.AvoskaTheme
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class LongLabelsTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun pausedBarPlacesLongActionsBelowTheText() {
+        val title = "Synchronization is paused"
+        val detail = "1 of 2 files"
+        val resume = "Keep going"
+        val stop = "Abort"
+        show(mapOf(R.string.sync_paused to title, R.string.sync_file_progress to detail, R.string.resume to resume, R.string.stop to stop)) {
+            PausedBar()
+        }
+        visibleText(title)
+        val detailBounds = visibleText(detail)
+        val resumeBounds = visibleText(resume)
+        val stopBounds = visibleText(stop)
+        assertTrue("Resume is below the bar text", resumeBounds.top >= detailBounds.bottom)
+        assertTrue("Stop is below the bar text", stopBounds.top >= detailBounds.bottom)
+        assertTrue(resumeBounds.right <= stopBounds.left)
+    }
+
+    @Test
+    fun pausedBarKeepsShortActionsBesideTheText() {
+        val detail = "1 of 2 files"
+        show(mapOf(R.string.sync_file_progress to detail)) { PausedBar() }
+        val detailBounds = visibleText(detail)
+        val resumeBounds = visibleText(compose.activity.getString(R.string.resume))
+        assertTrue("Resume is beside the bar text", resumeBounds.top < detailBounds.bottom)
+    }
+
+    @Test
+    fun offerBannerPlacesBothActionsBelowTheMessage() {
+        val ignore = "Ignore now"
+        val accept = "Allow it"
+        val offer = FolderOffer("photos", "Holiday photographs", DemoData.HOME_PC_ID)
+        val message = compose.activity.getString(R.string.offer_banner, "Home PC", offer.label)
+        show(mapOf(R.string.ignore to ignore, R.string.accept to accept)) {
+            PendingFolderBanner(OfferItem(offer, "Home PC", needsPassword = false), {}, {}, { _, _, _ -> })
+        }
+        val messageBounds = visibleText(message)
+        val ignoreBounds = visibleText(ignore)
+        val acceptBounds = visibleText(accept)
+        assertTrue(ignoreBounds.top >= messageBounds.bottom)
+        assertTrue(acceptBounds.top >= messageBounds.bottom)
+        assertTrue(ignoreBounds.right <= acceptBounds.left)
+    }
+
+    @Test
+    fun offerBannerKeepsActionsBesideTextAt360Dp() = checkOfferBanner(360.dp, stacked = false)
+
+    @Test
+    fun offerBannerStacksActionsAt280Dp() = checkOfferBanner(280.dp, stacked = true)
+
+    private fun checkOfferBanner(width: Dp, stacked: Boolean) {
+        val message = "Photos from Home PC"
+        val offer = FolderOffer("photos", "Photos", DemoData.HOME_PC_ID)
+        show(mapOf(R.string.offer_banner to message), width = width) {
+            PendingFolderBanner(OfferItem(offer, "Home PC", needsPassword = false), {}, {}, { _, _, _ -> })
+        }
+        checkActionPlacement(message, R.string.ignore, stacked)
+        checkActionPlacement(message, R.string.accept, stacked)
+    }
+
+    @Test
+    fun offlineBannerKeepsItsActionBesideTextAt360Dp() = checkOfflineBanner(360.dp, stacked = false)
+
+    @Test
+    fun offlineBannerStacksItsActionAt280Dp() = checkOfflineBanner(280.dp, stacked = true)
+
+    private fun checkOfflineBanner(width: Dp, stacked: Boolean) {
+        val message = "Offline mode shows the last file list."
+        show(mapOf(R.string.offline_banner to message), width = width) { OfflineBanner(onTurnOff = {}) }
+        checkActionPlacement(message, R.string.turn_off, stacked)
+    }
+
+    private fun checkActionPlacement(message: String, action: Int, stacked: Boolean) {
+        val messageBounds = visibleText(message)
+        val buttonBounds = visibleText(compose.activity.getString(action))
+        if (stacked) {
+            assertTrue("Action is below the message", buttonBounds.top >= messageBounds.bottom)
+        } else {
+            assertTrue("Action is to the right of the message", buttonBounds.left >= messageBounds.right)
+            assertTrue("Action overlaps the message vertically", buttonBounds.top < messageBounds.bottom)
+        }
+    }
+
+    @Test
+    fun settingsPlacesTheValueBelowALongTitle() {
+        val title = "Nearby device configuration"
+        val value = "Automatic discovery and relays"
+        show {
+            SettingsRow(title, icon = R.drawable.ic_pc, value = value, chevron = true, onClick = {})
+        }
+        val titleBounds = visibleText(title)
+        val valueBounds = visibleText(value)
+        assertTrue(valueBounds.top >= titleBounds.bottom)
+        assertTrue(titleBounds.left == valueBounds.left)
+    }
+
+    @Test
+    fun onDeviceLabelFitsItsHalf() {
+        val label = "Stored here · 123.45 GB"
+        show(mapOf(R.string.tab_on_device to label, R.string.tab_on_device_plain to label)) {
+            val scope = rememberCoroutineScope()
+            val engine = remember { DemoSyncEngine(scope, autoAdvance = false) }
+            val model = viewModel { FilesViewModel(engine, AppSettings(), DemoData.FOLDER_ID, "") }
+            FilesScreen(model, onBack = {}, onOpenFolder = {}, onOpenSettings = {})
+        }
+        val labelBounds = visibleText(label)
+        val viewport = compose.onNodeWithTag("label viewport").getUnclippedBoundsInRoot()
+        val midpoint = (viewport.left + viewport.right) / 2f
+        assertTrue("$labelBounds starts in the right half of $viewport", labelBounds.left >= midpoint)
+        assertTrue("$labelBounds ends inside $viewport", labelBounds.right <= viewport.right)
+    }
+
+    private fun visibleText(text: String) = compose.onNodeWithText(text, useUnmergedTree = true)
+        .assertIsDisplayed()
+        .also {
+            val layouts = mutableListOf<TextLayoutResult>()
+            it.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { get -> get(layouts) }
+            val layout = layouts.single()
+            // Semantics reconstructs the paragraph with the incoming constraints. Use the text's measured size.
+            val paragraph = MultiParagraph(
+                layout.multiParagraph.intrinsics,
+                constraints = Constraints(maxWidth = layout.size.width, maxHeight = layout.size.height),
+                maxLines = layout.layoutInput.maxLines,
+                overflow = layout.layoutInput.overflow,
+            )
+            assertFalse("Text is clipped: $text", paragraph.didExceedMaxLines || paragraph.height > layout.size.height)
+        }
+        .getUnclippedBoundsInRoot()
+
+    @Composable
+    private fun PausedBar() {
+        SyncBottomBar(SyncBar.Running(1, 2, 1, 2, paused = true, resumeBlock = null), {}, {}, {}, {}, {})
+    }
+
+    @Suppress("DEPRECATION")
+    private fun show(labels: Map<Int, String> = emptyMap(), width: Dp = 360.dp, content: @Composable () -> Unit) {
+        val base = compose.activity.resources
+        val resources = object : Resources(base.assets, base.displayMetrics, base.configuration) {
+            override fun getString(id: Int) = labels[id] ?: base.getString(id)
+            override fun getString(id: Int, vararg formatArgs: Any?) = labels[id] ?: base.getString(id, *formatArgs)
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalResources provides resources) {
+                AvoskaTheme { Box(Modifier.requiredWidth(width).testTag("label viewport")) { content() } }
+            }
+        }
+    }
+}

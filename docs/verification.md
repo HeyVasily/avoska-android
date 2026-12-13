@@ -21,6 +21,20 @@ introducer fields. The host tests verify an incoming dial and its pending-device
 a local announcement in the discovery cache and a device received through an introducer.
 The `settings-folder-offer` and `add-device` scenes show Settings offers and nearby IDs.
 
+`DeviceIdsTest` checks checksums, ASCII validation and line-bounded clipboard extraction.
+`AddDeviceViewModelTest` covers ambiguous, repeated and own IDs on Paste, and validation of a
+single ID on Add, including rejection of a leading bullet or trailing dash. `AddDeviceScreenTest`
+checks that Paste fills the canonical ID and preserves the field when the clipboard has zero or several
+IDs, including an empty clipboard and a non-text clip. It also checks that Add rejects a labelled ID.
+`DeviceIdScreenTest` checks the instruction and ID in the share chooser's outgoing intent.
+
+## Long labels
+
+`LongLabelsTest` uses a 360 dp layout and English samples as long as German and Russian
+labels. It checks where the paused Sync bar places its actions, where a long Settings
+row places its value, and that the On device label fits its tab. It also checks inline
+and stacked actions in offline and offer banners at 360 dp and 280 dp.
+
 ## Toolchain
 
 - JDK 17, Android SDK with platform `android-37.2` and build-tools `37.0.0` (`ANDROID_HOME`).

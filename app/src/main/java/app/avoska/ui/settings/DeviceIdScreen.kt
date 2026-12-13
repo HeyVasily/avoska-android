@@ -106,13 +106,14 @@ fun DeviceIdScreen(
                     .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(12.dp))
                     .padding(vertical = 14.dp, horizontal = 12.dp),
             )
+            val shareText = stringResource(R.string.share_device_id, id)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth().padding(top = 24.dp),
             ) {
                 AccentOutlinedButton(
                     onClick = {
-                        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, id)
+                        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, shareText)
                         context.startActivity(Intent.createChooser(send, null))
                     },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),

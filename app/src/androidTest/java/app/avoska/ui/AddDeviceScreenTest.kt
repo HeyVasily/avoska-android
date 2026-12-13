@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
@@ -18,12 +19,14 @@ import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.window.Dialog
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.avoska.AppContainer
@@ -48,23 +51,12 @@ class AddDeviceScreenTest {
     @Test
     fun refusingCameraAccessKeepsPastingAvailable() {
         var requestedPermission: Any? = null
-        val clipboard = object : Clipboard {
-            override val nativeClipboard = compose.activity.getSystemService(ClipboardManager::class.java)
-            private var entry: ClipEntry? =
-                ClipEntry(ClipData.newPlainText(label(R.string.device_id), DemoData.SCANNED_DEVICE_ID))
-
-            override suspend fun getClipEntry(): ClipEntry? = entry
-
-            override suspend fun setClipEntry(clipEntry: ClipEntry?) {
-                entry = clipEntry
-            }
-        }
         showForm(
             registryOwner = cameraRegistry {
                 requestedPermission = it
                 Activity.RESULT_CANCELED
             },
-            clipboard = clipboard,
+            clipboard = clipboardWith(DemoData.SCANNED_DEVICE_ID),
         )
         compose.runOnIdle { assertNull(requestedPermission) }
         compose.onNodeWithText(label(R.string.scan_qr_code)).performClick()
@@ -72,6 +64,40 @@ class AddDeviceScreenTest {
         compose.onNodeWithText(label(R.string.scan_camera_permission)).assertIsDisplayed()
         compose.onNodeWithText(label(R.string.paste)).performClick()
         compose.onNodeWithText(DemoData.SCANNED_DEVICE_ID).assertIsDisplayed()
+    }
+
+    @Test
+    fun pastingOneIdFromAMessageReplacesTheFieldWithTheCanonicalId() {
+        val spaced = DemoData.SCANNED_DEVICE_ID.lowercase().replace('-', ' ')
+        showForm(clipboard = clipboardWith("Desktop\n$spaced "), initialInput = "Existing field text")
+        compose.onNodeWithText(label(R.string.paste)).performScrollTo().performClick()
+        assertField(DemoData.SCANNED_DEVICE_ID)
+        compose.onNodeWithText(label(R.string.paste_one_device_id)).assertDoesNotExist()
+    }
+
+    @Test
+    fun pastingSeveralIdsShowsThePasteOneMessageAndKeepsTheField() =
+        assertPasteKeepsField(clipboardWith(DemoData.HOME_PC_ID, DemoData.SCANNED_DEVICE_ID))
+
+    @Test
+    fun pastingWithoutAnIdShowsThePasteOneMessageAndKeepsTheField() =
+        assertPasteKeepsField(clipboardWith("No device ID here"))
+
+    @Test
+    fun pastingFromAnEmptyClipboardShowsThePasteOneMessageAndKeepsTheField() =
+        assertPasteKeepsField(clipboardWith(null))
+
+    @Test
+    fun pastingANonTextClipShowsThePasteOneMessageAndKeepsTheField() =
+        assertPasteKeepsField(clipboardWith(ClipData.newRawUri("Attachment", Uri.parse("content://app.avoska.test/file"))))
+
+    @Test
+    fun addRejectsALabelledIdInTheField() {
+        val initialInput = "Computer: ${DemoData.SCANNED_DEVICE_ID}"
+        showForm(initialInput = initialInput)
+        compose.onNodeWithText(label(R.string.add_device)).performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.invalid_device_id)).performScrollTo().assertIsDisplayed()
+        assertField(initialInput)
     }
 
     @Test
@@ -136,11 +162,42 @@ class AddDeviceScreenTest {
         untrusted.assertIsOn()
     }
 
+    private fun assertField(text: String) {
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(text)))
+            .assertExists()
+    }
+
+    private fun assertPasteKeepsField(clipboard: Clipboard) {
+        val initialInput = "Existing field text"
+        showForm(clipboard = clipboard, initialInput = initialInput)
+        compose.onNodeWithText(label(R.string.paste)).performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.paste_one_device_id)).performScrollTo().assertIsDisplayed()
+        assertField(initialInput)
+    }
+
+    private fun clipboardWith(text: String, vararg moreText: String): Clipboard =
+        clipboardWith(ClipData.newPlainText(label(R.string.device_id), text).apply {
+            moreText.forEach { addItem(ClipData.Item(it)) }
+        })
+
+    private fun clipboardWith(clip: ClipData?): Clipboard = object : Clipboard {
+        override val nativeClipboard = compose.activity.getSystemService(ClipboardManager::class.java)
+        private var entry: ClipEntry? = clip?.let(::ClipEntry)
+
+        override suspend fun getClipEntry(): ClipEntry? = entry
+
+        override suspend fun setClipEntry(clipEntry: ClipEntry?) {
+            entry = clipEntry
+        }
+    }
+
     private fun showForm(
         registryOwner: ActivityResultRegistryOwner = compose.activity,
         clipboard: Clipboard? = null,
+        initialInput: String = "",
     ) {
         val model = AddDeviceViewModel(AppContainer(compose.activity.applicationContext, demo = true).engine)
+        model.onInput(initialInput)
         compose.setContent {
             AvoskaTheme {
                 CompositionLocalProvider(

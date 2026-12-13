@@ -23,9 +23,11 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+enum class DeviceIdInputError { INVALID, PASTE_ONE_ID }
+
 data class AddDeviceUiState(
     val input: String = "",
-    val invalid: Boolean = false,
+    val inputError: DeviceIdInputError? = null,
     val adding: Boolean = false,
     val addedId: String? = null,
     val refusal: AddDeviceResult? = null,
@@ -50,7 +52,17 @@ class AddDeviceViewModel(private val engine: SyncEngine) : ViewModel() {
         }
     }
 
-    fun onInput(text: String) = state.update { it.copy(input = text, invalid = false, refusal = null) }
+    fun onInput(text: String) = state.update { it.copy(input = text, inputError = null, refusal = null) }
+
+    fun onPaste(text: String) {
+        if (state.value.adding) return
+        val id = (DeviceIds.extract(text) - engine.status.value.thisDeviceId).singleOrNull()
+        if (id == null) {
+            state.update { it.copy(inputError = DeviceIdInputError.PASTE_ONE_ID, refusal = null) }
+        } else {
+            onInput(id)
+        }
+    }
 
     fun onScannedId(id: String) {
         onInput(id)
@@ -64,10 +76,10 @@ class AddDeviceViewModel(private val engine: SyncEngine) : ViewModel() {
         if (submission.adding || submission.addedId != null) return
         val id = DeviceIds.normalize(submission.input)
         if (id == null) {
-            state.update { it.copy(invalid = true) }
+            state.update { it.copy(inputError = DeviceIdInputError.INVALID, refusal = null) }
             return
         }
-        state.update { it.copy(adding = true, refusal = null) }
+        state.update { it.copy(adding = true, inputError = null, refusal = null) }
         viewModelScope.launch {
             if (submission.refusal == AddDeviceResult.EngineUnavailable) engine.retryEngineStart()
             val result = engine.addDevice(id, submission.untrusted)

@@ -48,8 +48,7 @@
 
     <!-- Files: rows -->
     <string name="state_on_device">On device</string>
-    <string name="state_outdated">On device, outdated</string>
-    <string name="state_outdated_short">Outdated</string>
+    <string name="state_outdated">Update available</string>
     <string name="state_downloading">Downloading</string>
     <string name="state_some_selected">Some files selected</string>
     <string name="size_selected">%1$s of %2$s selected</string>
@@ -151,6 +150,8 @@
     <string name="device_connect_request">%1$s (%2$s) wants to connect</string>
     <string name="add">Add</string>
     <string name="my_device_id_intro">Another device can scan this code or use the text ID to add this phone.</string>
+    <!-- Match Syncthing's translation of the Add Remote Device button. %1$s is the device ID. -->
+    <string name="share_device_id">In Syncthing choose Add Remote Device and paste this ID\n%1$s</string>
     <string name="qr_code_description">QR code of this phone\'s device ID</string>
     <string name="share">Share</string>
     <string name="copy">Copy</string>
@@ -181,6 +182,7 @@
     <string name="folder_offer_unavailable">The folder offer is unavailable. Share the folder again from the computer.</string>
     <string name="pairing_save_failed">Could not save this device. Try again.</string>
     <string name="invalid_device_id">This is not a valid device ID</string>
+    <string name="paste_one_device_id">Paste one device ID</string>
     <string name="scan_camera_permission">Allow camera access to scan, or paste the device ID.</string>
     <string name="scan_camera_unavailable">Camera unavailable. Paste the device ID to continue.</string>
     <string name="scan_aim">Point the camera at the device ID QR code.</string>

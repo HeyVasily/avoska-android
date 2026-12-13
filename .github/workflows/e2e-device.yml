@@ -15,6 +15,9 @@ on:
       playback:
         type: boolean
         default: false
+      screenshots:
+        type: boolean
+        default: false
       lane:
         type: string
         default: normal
@@ -55,6 +58,13 @@ jobs:
       - name: Fetch the latest VLC from F-Droid
         if: inputs.playback
         run: bash dev/fetch-vlc.sh "$RUNNER_TEMP/vlc.apk"
+      - name: Install ImageMagick for screenshots
+        if: inputs.screenshots
+        run: |
+          if ! command -v convert >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y imagemagick
+          fi
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -89,7 +99,7 @@ jobs:
             adb shell wm size 1080x1920
             adb shell wm density 360
             bash dev/emulator-attempts.sh capture-adb-transport ".build/emulator-memory/attempt-1/adb-transport-boot.txt"
-            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-1/boot-logcat.txt" ".build/emulator-memory/attempt-1" bash dev/e2e-emulator.sh
+            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-1/boot-logcat.txt" ".build/emulator-memory/attempt-1" bash dev/e2e-emulator.sh ${{ inputs.screenshots && '--screenshots' || '' }}
             if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/page-size-compat.sh check; fi
       - name: Check that the emulator booted
         id: boot
@@ -120,7 +130,7 @@ jobs:
             adb shell wm size 1080x1920
             adb shell wm density 360
             bash dev/emulator-attempts.sh capture-adb-transport ".build/emulator-memory/attempt-2/adb-transport-boot.txt"
-            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-2/boot-logcat.txt" ".build/emulator-memory/attempt-2" bash dev/e2e-emulator.sh
+            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-2/boot-logcat.txt" ".build/emulator-memory/attempt-2" bash dev/e2e-emulator.sh ${{ inputs.screenshots && '--screenshots' || '' }}
             if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/page-size-compat.sh check; fi
       - name: Check that the emulator booted on the second attempt
         id: boot2

@@ -184,7 +184,7 @@ internal fun AddDeviceScreen(
                         value = state.input,
                         onValueChange = { viewModel.onInput(it) },
                         placeholder = { Text(stringResource(R.string.device_id_placeholder)) },
-                        isError = state.invalid || state.refusal == AddDeviceResult.OwnId,
+                        isError = state.inputError != null || state.refusal == AddDeviceResult.OwnId,
                         enabled = !state.adding,
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
@@ -200,8 +200,10 @@ internal fun AddDeviceScreen(
                         enabled = !state.adding,
                         onClick = {
                             scope.launch {
-                                val text = clipboard.getClipEntry()?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
-                                if (text != null) viewModel.onInput(text.toString())
+                                val text = clipboard.getClipEntry()?.clipData?.let { clip ->
+                                    (0 until clip.itemCount).joinToString("\n") { clip.getItemAt(it).text ?: "" }
+                                }.orEmpty()
+                                viewModel.onPaste(text)
                             }
                         },
                     ) { Text(stringResource(R.string.paste), fontSize = 16.sp) }
@@ -224,14 +226,18 @@ internal fun AddDeviceScreen(
                         }
                     }
                 }
-                val error = if (state.invalid) R.string.invalid_device_id else when (val refusal = state.refusal) {
-                    AddDeviceResult.OwnId -> R.string.pairing_own_id
-                    is AddDeviceResult.TrustConflict ->
-                        if (refusal.existingUntrusted) R.string.pairing_already_untrusted else R.string.pairing_already_trusted
-                    AddDeviceResult.Offline -> R.string.pairing_offline.takeIf { onTurnOffOffline == null && !firstLaunch }
-                    AddDeviceResult.EngineUnavailable -> R.string.pairing_engine_unavailable.takeIf { onRetryStart == null }
-                    AddDeviceResult.Failed -> R.string.pairing_save_failed
-                    else -> null
+                val error = when (state.inputError) {
+                    DeviceIdInputError.INVALID -> R.string.invalid_device_id
+                    DeviceIdInputError.PASTE_ONE_ID -> R.string.paste_one_device_id
+                    null -> when (val refusal = state.refusal) {
+                        AddDeviceResult.OwnId -> R.string.pairing_own_id
+                        is AddDeviceResult.TrustConflict ->
+                            if (refusal.existingUntrusted) R.string.pairing_already_untrusted else R.string.pairing_already_trusted
+                        AddDeviceResult.Offline -> R.string.pairing_offline.takeIf { onTurnOffOffline == null && !firstLaunch }
+                        AddDeviceResult.EngineUnavailable -> R.string.pairing_engine_unavailable.takeIf { onRetryStart == null }
+                        AddDeviceResult.Failed -> R.string.pairing_save_failed
+                        else -> null
+                    }
                 }
                 if (error != null) {
                     Text(
