@@ -12,6 +12,7 @@ A failure prints the seed, the round, the invariant and the replay command.
 import argparse
 import json
 import os
+from pathlib import Path
 import random
 import sys
 import time
@@ -22,10 +23,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import device  # noqa: E402
 import oracle  # noqa: E402
+import scale  # noqa: E402
 import scenario  # noqa: E402
 import waits  # noqa: E402
 from device import PKG, adb, shell  # noqa: E402
-from peer import Peer, PeerExited  # noqa: E402
+from peer import SEND_KBPS, Peer, PeerExited  # noqa: E402
 
 FOLDER = scenario.FOLDER_ID
 CONVERGE_SYNCS = 8
@@ -53,7 +55,8 @@ class Run:
         self.probe = device.Probe()
         self.logcat = device.Logcat(os.path.join(self.out, "logcat-stream.txt"))
         self.peer = Peer(args.peer, os.path.join(self.out, "peer-run"), args.bind_ip, args.host_ip,
-                         os.path.join(self.out, "peer.log"))
+                         os.path.join(self.out, "peer.log"),
+                         send_kbps=24 * 1024 if args.profile == "large" else SEND_KBPS)
         self.phone_id = None
         self.round = 0
         self.t0 = time.monotonic()
@@ -78,7 +81,7 @@ class Run:
         """The seed reproduces the plan and every file's bytes; which file a step aimed at "the
         file being downloaded" hits depends on the staging the phone shows, as the trace records."""
         api = f"E2E_API={self.api} " if self.api else ""
-        return f"{api}bash dev/resilience.sh --seed {self.seed} --rounds {self.args.rounds}"
+        return f"{api}bash dev/resilience.sh --profile {self.args.profile} --seed {self.seed} --rounds {self.args.rounds}"
 
     def wait(self, limit, what, observer, kind="STUCK"):
         try:
@@ -100,7 +103,7 @@ class Run:
     def expected_index(self):
         return {p: {"size": e["size"], "mtime": e["mtime"]} for p, e in self.model.files.items()}
 
-    def setup_peer(self):
+    def setup_peer(self, fixture=None, file_count=None):
         self.peer.start()
         try:
             self.wait(60, "the peer's REST API", self.peer.up, "HARNESS")
@@ -108,15 +111,29 @@ class Run:
             raise Failure("HARNESS", None, str(e)) from None
         self.peer.device_id = self.peer.rest("GET", "/rest/system/status")["myID"]
         self.peer.rest("PATCH", f"/rest/config/devices/{self.peer.device_id}", {"name": "Resilience computer"})
-        for f in self.scenario["initial"]:
-            path = self.model.new_path(f)
-            self.peer.write(path, *self.model.install(path, f["content"], f["size"]))
+        if fixture is None:
+            for f in self.scenario["initial"]:
+                path = self.model.new_path(f)
+                self.peer.write(path, *self.model.install(path, f["content"], f["size"]))
+            target = None
+        else:
+            target = fixture(Path(self.peer.folder))
         self.peer.rest("PUT", f"/rest/config/folders/{FOLDER}", {
             "id": FOLDER, "label": scenario.FOLDER_LABEL, "path": self.peer.folder, "type": "sendreceive",
             "fsWatcherEnabled": False, "rescanIntervalS": 0,
         })
-        self.wait(60, "the peer indexed the initial folder", lambda: self.equals(self.peer.index(FOLDER), self.expected_index()), "HARNESS")
-        self.log(f"peer: device {self.peer.device_id}, {self.peer.address}, {len(self.model.files)} files")
+        if fixture is None:
+            self.wait(60, "the peer indexed the initial folder",
+                      lambda: self.equals(self.peer.index(FOLDER), self.expected_index()), "HARNESS")
+        else:
+            def indexed():
+                status = self.peer.status(FOLDER)
+                if status is None:
+                    return None, "no folder status"
+                return status.get("state") == "idle" and status.get("localFiles") == file_count, str(status)
+            self.wait(300, f"the peer finished scanning all {file_count} files", indexed, "HARNESS")
+        self.log(f"peer: device {self.peer.device_id}, {self.peer.address}, {file_count or len(self.model.files)} files")
+        return target
 
     # ------------------------------------------------------------------ device
     def setting(self, namespace, key, value):
@@ -237,7 +254,7 @@ class Run:
         self.log("paired: folder accepted, receive-only, ignores *")
 
     # ------------------------------------------------------------------ waits on state
-    def phone_has_index(self):
+    def phone_has_index(self, file_count=None):
         """Waits until the phone has the peer's index up to the peer's current sequence."""
         seen = {}
 
@@ -255,8 +272,9 @@ class Run:
             if s is None:
                 return None, detail
             got = s.get("remoteSequence", {}).get(self.peer.device_id, -1)
-            return got >= sequence, f"phone has sequence {got} of {sequence}"
-        self.wait(180, f"the phone has the peer's index up to sequence {sequence}", known)
+            count = s.get("globalFiles")
+            return got >= sequence and file_count in (None, count), f"phone has sequence {got} of {sequence}, {count} files"
+        self.wait(300 if file_count else 180, f"the phone has the peer's index up to sequence {sequence}", known)
 
     def active_paths(self):
         seen = {}
@@ -933,7 +951,43 @@ class Run:
         self.wait(120, "the peer has a new connection to the phone",
                   lambda: self.peer.connected_since(self.phone_id, self.disrupted))
 
+    def play_scale(self):
+        def fail(message, evidence):
+            raise Failure("INVARIANT", None, f"{message}: {evidence}")
+
+        start = time.monotonic()
+        profile = self.args.profile
+        self.setup_device()
+        if profile == "large":
+            self.wait(30, "the guest has space for the large download and staging metadata",
+                      lambda: (n >= scale.GAP + 512 * 1024**2 if (n := device.free_bytes()) is not None else None, n),
+                      "HARNESS")
+            (target, offsets) = self.setup_peer(scale.large_fixture, 1)
+            count = 1
+        elif profile == "api37":
+            target = self.setup_peer(scale.api37_fixture, 1)
+            count = 1
+        else:
+            count = scale.INDEX_COUNT
+            target = self.setup_peer(scale.index_fixture, count)
+        self.pair()
+        self.phone_has_index(file_count=count)
+        self.select(target.name, True)
+        if profile == "api37":
+            scale.api37_permission(self, fail)
+        self.sync_accepted()
+        reused = scale.resume(self, FOLDER, target, fail) if profile == "large" else 0
+        scale.publication(self, FOLDER, target, reused, fail)
+        self.log(f"SCALE {profile} transfer and verification took {time.monotonic() - start:.0f} s")
+        if profile == "large":
+            start_vlc = time.monotonic()
+            scale.playback(self, target, offsets, fail)
+            self.log(f"SCALE VLC open and seek took {time.monotonic() - start_vlc:.0f} s")
+        return [round(time.monotonic() - start, 1)]
+
     def play(self):
+        if self.args.profile != "rounds":
+            return self.play_scale()
         self.log(f"resilience: seed {self.seed}, {self.args.rounds} rounds")
         with open(os.path.join(self.out, "scenario.json"), "w", encoding="utf-8") as f:
             json.dump(self.scenario, f, indent=1, ensure_ascii=False)
@@ -1003,6 +1057,8 @@ def save_diagnostics(out):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--profile", choices=("rounds", "index", "large", "api37"), default="rounds")
+    parser.add_argument("--vlc", default=os.environ.get("E2E_VLC_APK"))
     parser.add_argument("--seed", type=int)
     parser.add_argument("--rounds", type=int, default=3, help="rounds per run, at least 1")
     parser.add_argument("--apk")
@@ -1020,6 +1076,8 @@ def main():
             print(f"INVARIANT {invariant}: {message}")
         print("every invariant holds" if not violations else f"{len(violations)} violations")
         return 1 if violations else 0
+    if args.profile == "large" and not args.vlc:
+        parser.error("--vlc or E2E_VLC_APK is required for the large profile")
     if args.rounds < 1:
         parser.error("--rounds must be at least 1")
     if not (args.apk and args.viewer and args.peer):

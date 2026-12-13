@@ -157,7 +157,7 @@ ls -l && echo AVOSKA-LISTED || echo "AVOSKA-DENIED $PWD"
             return bool(self.font_cache)
         return False if "AVOSKA-ABSENT" in out else None
 
-    def run(self, apk):
+    def prepare(self, apk):
         ui, device = self.ui, self.device
         device.require("install", "-r", apk, timeout=300)
         device.adb("shell", "pm", "grant", VLC, "android.permission.POST_NOTIFICATIONS")
@@ -171,6 +171,10 @@ ls -l && echo AVOSKA-LISTED || echo "AVOSKA-DENIED $PWD"
         self.wait(120, "VLC builds its font cache on its first start", self.font_cache_built)
         self.log(f"VLC: font cache {self.font_cache}")
         device.shell("am", "force-stop", VLC)
+
+    def run(self, apk):
+        ui, device = self.ui, self.device
+        self.prepare(apk)
 
         self.wait(30, "Clips folder", ui.has, "Clips")
         ui.tap("Clips")

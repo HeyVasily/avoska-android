@@ -82,7 +82,7 @@ def http_request(address, method, path, headers, body, timeout):
 
 
 class Peer:
-    def __init__(self, binary, run_dir, bind_ip, host_ip, log_path):
+    def __init__(self, binary, run_dir, bind_ip, host_ip, log_path, send_kbps=SEND_KBPS):
         self.binary = binary
         self.home = os.path.join(run_dir, "home")
         self.folder = os.path.join(run_dir, "folder")
@@ -93,6 +93,7 @@ class Peer:
         self.address = f"tcp://{host_ip}:{port}"
         self.key = secrets.token_hex(16)
         self.log_path = log_path
+        self.send_kbps = send_kbps
         self.process = None
         self.log = None
         self.device_id = None
@@ -112,7 +113,7 @@ class Peer:
         <localAnnounceEnabled>false</localAnnounceEnabled>
         <relaysEnabled>false</relaysEnabled>
         <natEnabled>false</natEnabled>
-        <maxSendKbps>{SEND_KBPS}</maxSendKbps>
+        <maxSendKbps>{self.send_kbps}</maxSendKbps>
         <limitBandwidthInLan>true</limitBandwidthInLan>
         <urAccepted>-1</urAccepted>
         <crashReportingEnabled>false</crashReportingEnabled>

@@ -253,7 +253,7 @@ def phone_id():
     return value, ""
 
 
-def inventory(folder_id):
+def inventory(folder_id, timeout=ADB_TIMEOUT):
     """Files under files/library: the folder's copies {path: {size, sha256}}, the staging files by
     name, anything that is not a file or directory, and the names directly in files/. None when the
     phone could not be read in full."""
@@ -264,7 +264,7 @@ def inventory(folder_id):
         "echo '== list'; if [ -d library ]; then find library ! -type d -exec stat -c '%F|%s|%n' {} +; fi; echo \"== rc $?\"; "
         f"echo '== sha'; if [ -d library/{lib} ]; then find library/{lib} -type f -exec sha256sum {{}} +; fi; echo \"== rc $?\"; "
         "echo '== files'; ls -a; echo \"== rc $?\"; echo '== end'")
-    return parse_inventory(shell(command), lib, command)
+    return parse_inventory(shell(command, timeout=timeout), lib, command)
 
 
 def parse_inventory(out, lib, command=None):

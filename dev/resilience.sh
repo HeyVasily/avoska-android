@@ -2,7 +2,7 @@
 # Resilience suite on an Android emulator: seeded rounds of peer changes, app actions and faults
 # during sync, each round checked against the invariants. See docs/verification.md.
 #
-# Usage: bash dev/resilience.sh [--seed N] [--rounds R]
+# Usage: bash dev/resilience.sh [--profile rounds|index|large|api37] [--seed N] [--rounds R]
 #   --seed N    the scenario's seed (default: a random one, printed first); a failure prints it
 #               with the replay command, which names the API (E2E_API) of the failed run
 #   --rounds R  rounds per run (default 3)
@@ -19,6 +19,10 @@ OUT="$ROOT/.build/resilience"
 args=()
 while [ $# -gt 0 ]; do
   case $1 in
+    --profile)
+      args+=("$1" "${2:?--profile needs a value}")
+      shift 2
+      ;;
     --seed|--rounds)
       if [ $# -lt 2 ] || ! [[ "$2" =~ ^[0-9]+$ ]]; then printf '%s needs a number\n' "$1" >&2; exit 2; fi
       args+=("$1" "$2")
