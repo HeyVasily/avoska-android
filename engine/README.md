@@ -101,10 +101,14 @@ phone accepts could move to another address after admission), and sets
 `allowedNetworks` on every configured device and on the device defaults to
 the subnets of the running interfaces, loopback, link-local and
 `alwaysLocalNets`. Syncthing then neither dials nor accepts a configured
-device's connection from another address. Open connections are not checked
-again: after a switch of the phone's network, which ends the run in the app,
-or a device removed and added again, a connection admitted before can still
-carry data.
+device's connection from another address, except for a device removed and
+added again: Syncthing admits its connection without the address check while
+the device is away. Best effort: open connections are not checked again, so
+after a switch of the phone's network, which ends the run in the app, or a
+device removed and added again, a connection admitted before can still carry
+data; and a QUIC connection the phone dials is checked by the address it
+dials only, so on an asymmetric path the computer's data can arrive from a
+non-local source address.
 `Start` fails when it cannot read the interfaces or the enumeration finds
 none. A start without `localOnly` clears `allowedNetworks` again. Syncthing does not re-check open connections when its
 configuration changes, so the app switches modes by restarting the session. The app's Discovery and relays screen

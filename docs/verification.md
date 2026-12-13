@@ -130,8 +130,9 @@ only devices configured when the session started. JVM tests cover which runs
 hold a local-only session, the transfer gate per held session and network,
 the policy read at the moment of the hold and of dispatch, a hold that never
 counted releasing nothing, a refusal classified by the constraint it
-attempted, cancelling only a refused stricter Sync job, ending a retry Android
-dispatched before the refusal without a transfer, and keeping the paused Sync
+attempted, cancelling only a refused stricter Sync job, ending a Sync start
+Android dispatched before the refusal without a transfer, a retry or a
+notification of its own, also after another request is stopped, and keeping the paused Sync
 through Download now runs, before or after the refusal, and refused resumes, and
 releasing the multicast lock once, at the stop of a job or an update.
 The stock public addresses are checked as configuration. The 20 GB index
