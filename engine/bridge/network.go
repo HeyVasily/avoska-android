@@ -21,8 +21,8 @@ type networkOptions struct {
 	RelayServers     []string `json:"relayServers"`
 	STUNServers      []string `json:"stunServers"`
 	// LocalOnly starts a session that connects only over local networks:
-	// no discovery, relay or STUN servers, no NAT, and every device limited
-	// to the local subnets (see localNetworks).
+	// no discovery, relay or STUN servers, no NAT, TCP listeners only, and
+	// every device limited to the local subnets (see localNetworks).
 	LocalOnly bool `json:"localOnly"`
 }
 
@@ -157,11 +157,10 @@ func (n networkOptions) apply(o *config.OptionsConfiguration) {
 	public := n.DiscoveryServers == nil && n.RelayServers == nil && n.STUNServers == nil
 	listeners := n.ListenAddresses
 	if listeners == nil {
-		for _, address := range config.DefaultListenAddresses {
-			if !strings.HasPrefix(address, "dynamic+") {
-				listeners = append(listeners, address)
-			}
-		}
+		listeners = directDefaults()
+	}
+	if n.LocalOnly {
+		listeners = tcpListeners(listeners)
 	}
 	if public {
 		n.DiscoveryServers = []string{"default"}
@@ -184,6 +183,33 @@ func (n networkOptions) apply(o *config.OptionsConfiguration) {
 		o.StunKeepaliveStartS = defaults.StunKeepaliveStartS
 		o.StunKeepaliveMinS = defaults.StunKeepaliveMinS
 	}
+}
+
+// directDefaults is Syncthing's default listen list without the relay pool.
+func directDefaults() []string {
+	var direct []string
+	for _, address := range config.DefaultListenAddresses {
+		if !strings.HasPrefix(address, "dynamic+") {
+			direct = append(direct, address)
+		}
+	}
+	return direct
+}
+
+// tcpListeners keeps the TCP listen addresses, with "default" expanded. A
+// QUIC connection can move to another address after admission, so a
+// local-only session accepts only TCP; the phone still dials QUIC, which
+// ends with the run when the phone's own network changes.
+func tcpListeners(addresses []string) []string {
+	tcp := []string{}
+	for _, address := range addresses {
+		if address == "default" {
+			tcp = append(tcp, tcpListeners(directDefaults())...)
+		} else if u, err := url.Parse(address); err == nil && slices.Contains([]string{"tcp", "tcp4", "tcp6"}, u.Scheme) {
+			tcp = append(tcp, address)
+		}
+	}
+	return tcp
 }
 
 func xmlAddresses(addresses []string) []string {

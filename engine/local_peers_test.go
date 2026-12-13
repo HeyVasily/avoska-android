@@ -523,6 +523,32 @@ func listenOptions(listen string, localOnly bool) string {
 	return fmt.Sprintf(`{"listenAddresses":[%q],"discoveryServers":[],"relayServers":[],"localOnly":%v}`, listen, localOnly)
 }
 
+// TestLocalOnlyPhoneAcceptsOnlyTCP: the phone is configured to listen on TCP
+// and QUIC, and the computer knows only its QUIC address. A local-only
+// session, whose local networks include the computer, listens on TCP only, so
+// the computer's QUIC dial never connects; a normal session then accepts it
+// over QUIC (the control). A QUIC connection can move to another address
+// after admission.
+func TestLocalOnlyPhoneAcceptsOnlyTCP(t *testing.T) {
+	setLocalNetworks(t, `["127.0.0.0/8"]`)
+	quic := fmt.Sprintf("quic://127.0.0.1:%d", freeUDPPort(t))
+	p := listenerPair(t, func(n *node) string { return "tcp://" + n.bepAddr }, func(*node) string { return quic })
+	network := func(localOnly bool) string {
+		return fmt.Sprintf(`{"listenAddresses":[%q,%q],"discoveryServers":[],"relayServers":[],"localOnly":%v}`,
+			"tcp://"+p.phone.bepAddr, quic, localOnly)
+	}
+	startBridgeNetwork(t, p, network(true))
+	holdDisconnected(t, p, "", 0, nil, relayCounters{})
+	p.phone.stop()
+	startBridgeNetwork(t, p, network(false))
+	lag := waitFor(t, waitTimeout, "the normal session accepts the QUIC dial", func() bool {
+		c := p.phone.connectionsTo(p.peer)
+		return c.Connected && c.Primary.Type == "quic-server"
+	})
+	result(t, "QUIC dial not accepted by the local-only session for %v; accepted by the normal session after %v",
+		redialHold, lag.Round(time.Millisecond))
+}
+
 // TestLocalOnlyAcceptsOnlyInsideTheLocalNetworks: the phone is the listener
 // and only the computer knows an address. A local-only session whose local
 // networks exclude the computer's source address refuses its dial; one that

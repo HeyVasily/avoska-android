@@ -36,6 +36,35 @@ func TestLocalOnlyTurnsServersAndNATOff(t *testing.T) {
 	}
 }
 
+// TestLocalOnlyListensOnTCPOnly: a local-only start keeps only the TCP
+// entries of the listen list, "default" and the default list included, and a
+// normal start puts the configured list back.
+func TestLocalOnlyListensOnTCPOnly(t *testing.T) {
+	for _, c := range []struct{ listen, want []string }{
+		{[]string{"tcp://127.0.0.1:1", "quic://127.0.0.1:2", "tcp6://[::1]:3", "relay://r.example:4"}, []string{"tcp://127.0.0.1:1", "tcp6://[::1]:3"}},
+		{[]string{"default"}, []string{"tcp://0.0.0.0:22000"}},
+		{nil, []string{"tcp://0.0.0.0:22000"}},
+		// Nothing to listen on, written as an empty entry: the phone only dials.
+		{[]string{"quic://127.0.0.1:2"}, []string{""}},
+	} {
+		n := networkOptions{ListenAddresses: c.listen, DiscoveryServers: []string{}, RelayServers: []string{}, STUNServers: []string{}, LocalOnly: true}
+		o := config.New(protocol.EmptyDeviceID).Options
+		n.apply(&o)
+		if got := o.ListenAddresses(); !slices.Equal(got, c.want) {
+			t.Errorf("local-only listen %v: got %v, want %v", c.listen, got, c.want)
+		}
+		n.LocalOnly = false
+		n.apply(&o)
+		want := c.listen
+		if want == nil {
+			want = directDefaults()
+		}
+		if got := o.RawListenAddresses; !slices.Equal(got, want) {
+			t.Errorf("normal listen %v after local-only: got %v", c.listen, got)
+		}
+	}
+}
+
 // localOnlyHome writes a config with two remote devices.
 func localOnlyHome(t *testing.T) (home string, myID protocol.DeviceID, remotes []protocol.DeviceID) {
 	t.Helper()
