@@ -1080,6 +1080,7 @@ class Scenario:
 
         boot = self.cursor()["boot"]
         device.shell("am", "force-stop", PKG)
+        self.wait(20, "the launcher has focus after force-stop", negate(ui.avoska_on_top))
         ui.open_app()
         self.wait(20, "Files screen after a cold start", ui.has, "Offline mode")
         self.wait_probe(20, "the new process evaluates visible and offline without starting Syncthing",

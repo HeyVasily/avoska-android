@@ -18,6 +18,8 @@ The end-to-end run pairs the app with a real Syncthing peer through interrupted 
 
 ## Done
 - Emulator reproduced the Back and Settings defects before the navigation fix. The harness now follows Your computers and uses two real peers for the cold-start and offline cases.
+- On the rebased app, Back, Home, process death, and both two-computer cases passed on 4 KB and 16 KB pages. Settings opened from four screens. Folder password has no Settings action, and four instrumented PairingRecoveryTest cases still expect the previous navigation. [Emulator evidence](https://github.com/HeyVasily/avoska-android/actions/runs/49158553874)
+- The 4 KB saved-share run exposed a focus race after force-stop in the existing Offline mode check. The harness now waits for launcher focus before relaunching. [Emulator evidence](https://github.com/HeyVasily/avoska-android/actions/runs/49158907981)
 
 ## Next
-Run the host checks and dispatch Emulator on the rebased branch. Verify each scenario on 4 KB and 16 KB pages and record the time.
+Verify both page sizes with the launcher-focus wait and the second computer's saved share. The app changes for Folder password Settings and the instrumented recovery tests remain with the app owner.
