@@ -42,6 +42,8 @@ class SyncJobService : JobService() {
             JOB_END_NOTIFICATION_POLICY_REMOVE,
         )
         Log.i(TRANSFER_LOG_TAG, "UIDT notification attached")
+        val discovery = applicationContext.localDiscoveryLock()
+        discovery?.acquire()
         scope.launch {
             val reporter = launch {
                 var running = false
@@ -75,6 +77,7 @@ class SyncJobService : JobService() {
                 }
             } finally {
                 reporter.cancel()
+                discovery?.release()
                 if (active[params.jobId] === job) {
                     active.remove(params.jobId)
                     if (!job.stopped) {

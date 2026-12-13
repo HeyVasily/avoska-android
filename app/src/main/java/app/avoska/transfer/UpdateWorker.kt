@@ -34,6 +34,8 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
                 }
             }
         }
+        val discovery = applicationContext.localDiscoveryLock()
+        discovery?.acquire()
         val result = try {
             transfers.run(request, ::stoppedForConnectivity)
         } catch (e: CancellationException) {
@@ -47,6 +49,7 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
             }
             throw e
         } finally {
+            discovery?.release()
             reporter.cancel()
             notifications.clear(TransferNotifications.WORKER_RUNNING_ID)
         }

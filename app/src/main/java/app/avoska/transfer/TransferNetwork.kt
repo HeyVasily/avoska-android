@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED
 import android.net.NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING
 import android.net.NetworkRequest
+import android.net.wifi.WifiManager
 import app.avoska.SyncNetwork
 import app.avoska.engine.SyncNetworkBlock
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,3 +79,10 @@ class TransferNetwork(context: Context) {
         roaming = !hasCapability(NET_CAPABILITY_NOT_ROAMING),
     )
 }
+
+/**
+ * Lets Syncthing hear local discovery from computers on the Wi-Fi network while a transfer runs.
+ * Android filters multicast, and on some devices broadcast, to apps without it.
+ */
+internal fun Context.localDiscoveryLock(): WifiManager.MulticastLock? =
+    getSystemService(WifiManager::class.java)?.createMulticastLock("Avoska local discovery")

@@ -20,6 +20,12 @@ SERIES_FILES = ("Series/Episode 01.mkv", "Series/Episode 02.mkv")
 STOP_REASON_TIMEOUT = 3
 
 
+def direct_local(connection):
+    """A connection whose every link is direct and marked local by Syncthing."""
+    links = [connection["primary"], *connection.get("secondary", [])] if connection["connected"] else []
+    return bool(links) and all(link["isLocal"] and not link["type"].startswith("relay-") for link in links)
+
+
 def counter_since(snapshot, before, group, counter):
     baseline = before[group][counter] if snapshot["boot"] == before["boot"] else 0
     return snapshot[group][counter] - baseline
@@ -613,6 +619,9 @@ class Scenario:
         self.check(f"static peer address {address} set on the phone")
         self.wait(90, "phone connected to the peer", self.peer_connected)
         self.check("phone and peer connected")
+        self.wait(30, "the phone reports a direct local connection", device.phone_holds,
+                  "/rest/system/connections", lambda d: direct_local(d["connections"][self.peer_id]))
+        self.check("the phone reaches the peer on the local network directly, never through a relay")
 
         self.wait(60, "Files screen opens automatically and lists the peer's files", ui.has,
                   "Clips" if playback else "Big video.mkv")
