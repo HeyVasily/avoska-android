@@ -16,8 +16,8 @@ When the computer that holds the files is on the same local network as the phone
 
 ## Done
 - Findings: the Local peers entry in `docs/decisions.md`; host tests in `engine/local_peers_test.go`.
-- On a metered network allowed by a local device, Sync runs in a local-only Syncthing session (`localOnly` network option, `engine/bridge/localnet.go`): relays, global discovery, STUN and NAT off, `allowedNetworks` on every device. Downloads use only devices configured when the session started. The app holds the mode for the whole run (`heldSession`, `transferGate` in `NetworkSettings.kt`).
-- Host tests with a real relay: a local-only session never uses it, a download waits until the direct link returns, an excluded subnet stays unconnected. Session restart under a second on the host.
+- On a metered network allowed by a local device, Sync runs in a local-only Syncthing session (`localOnly` network option, `engine/bridge/localnet.go`, `quic.go`): relays, global discovery, STUN, NAT and QUIC off, `allowedNetworks` on every device. Downloads use only devices configured when the session started. The run keeps its session, bound to the default network and its links, and device changes wait for it to end (`SessionHolds.kt`, `transferGate` in `NetworkSettings.kt`).
+- Host tests with a real relay: a local-only session never uses it, a download waits until the direct link returns, an excluded subnet stays unconnected when the phone dials or listens, a QUIC-only computer never connects. Session restart under a second on the host.
 - A refused stricter Sync job is cancelled and the Sync stays paused; Sync, Download now and update jobs hold a multicast lock released at stop.
 - The emulator run finds the peer by one local announcement, checks the direct local connection, the multicast lock and that no connection since pairing used the relay.
 

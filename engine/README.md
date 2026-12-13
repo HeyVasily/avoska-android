@@ -99,9 +99,13 @@ it turns relays, global discovery, STUN and NAT off whatever the server lists
 say, and sets `allowedNetworks` on every configured device and on the device
 defaults to the subnets of the running interfaces, loopback, link-local and
 `alwaysLocalNets`. Syncthing then neither dials nor accepts a configured
-device's connection from another address. `Start` fails when it cannot read
-the interfaces or finds none. A start without `localOnly` clears
-`allowedNetworks` again. Syncthing does not re-check open connections when its
+device's connection from another address. The session also turns QUIC off,
+dialing and listening, since a QUIC connection can change its address after
+admission: Syncthing has no option for that, so the bridge gives the QUIC
+schemes the "unsupported protocol" entries Syncthing uses for KCP, while no
+instance runs, and restores them for the next normal session (`quic.go`).
+`Start` fails when it cannot read the interfaces or the enumeration finds
+none. A start without `localOnly` clears `allowedNetworks` again. Syncthing does not re-check open connections when its
 configuration changes, so the app switches modes by restarting the session. The app's Discovery and relays screen
 chooses the options; `ValidateNetwork(networkJSON)` checks them as `Start`
 would, without starting Syncthing.
@@ -158,8 +162,10 @@ Run the index scale test with
   on loopback, read its `/status` counters, and, for the upgrade, local
   discovery. The local-only tests check that a local-only session never uses
   the relay, that a running download waits while only the relay is left and
-  resumes over the local address, and that `allowedNetworks` refuses an
-  address outside the allowed subnets. They log each session restart's time.
+  resumes over the local address, that `allowedNetworks` refuses an address
+  outside the allowed subnets, both when the phone dials and when it listens,
+  and that a computer reachable only over QUIC is neither dialed nor accepted.
+  They log each session restart's time.
 - The test binary with `ENGINE_ANNOUNCE_TO=<file>` and
   `ENGINE_ANNOUNCE="<device ID> <address>..."` writes that device's local
   discovery packet; the emulator harness sends it to the phone. The phone folder is receive-only and is

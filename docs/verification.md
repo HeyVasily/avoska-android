@@ -118,12 +118,20 @@ relay proxies nothing for it. A download that started over the direct link
 waits while only the relay is left and finishes once the direct address
 returns, with no relay session. An `allowedNetworks` subnet that excludes the
 peer's address keeps it unconnected, and a configuration change keeps the
-list. Each test logs its session restart times as `RESULT` lines. Bridge tests
-check that a local-only start turns the servers and NAT off, restricts every
-device and the defaults until a normal start, fails without local networks,
-and that downloads use only devices configured when the session started. JVM
-tests cover which runs hold a local-only session, the transfer gate per held
-mode, cancelling a refused Sync job and releasing the multicast lock once.
+list. With the phone as the only listener, a local-only session refuses the
+computer's dial from outside its local networks and accepts the same dial once
+they include the address. A computer that speaks only QUIC is neither dialed
+nor accepted by a local-only session, in either direction, while a normal
+session connects to it over QUIC. Each test logs its session restart times as `RESULT` lines. Bridge tests
+check that a local-only start turns the servers, NAT and QUIC off, restricts
+every device and the defaults until a normal start, fails without local
+networks or when the interface enumeration finds none, and that downloads use
+only devices configured when the session started. JVM tests cover which runs
+hold a local-only session, the transfer gate per held session and network,
+the policy read at the moment of the hold and of dispatch, a device removed
+and paired again only after the local-only run ended, cancelling only a
+refused stricter Sync job while a running Download now stays shown, and
+releasing the multicast lock once, at the stop of a job or an update.
 The stock public addresses are checked as configuration. The 20 GB index
 scale case is opt-in. Run it with
 `ENGINE_INDEX_SCALE=1 bash dev/test-engine.sh -test.run '^TestBridgeIndexScale$'`.
@@ -164,7 +172,7 @@ The script checks, in order:
 
 1. The installed app starts Syncthing in its own process (the state probe shows it running; a `base.apk` mapping in `/proc/<pid>/maps` whose offset lies inside `libgojni.so`'s bytes in the APK, since the library is mapped from the APK without extraction).
 2. The peer adds the phone's device ID (from the debug state probe) and shares the folder with it. The phone adds the peer through the app's Add a device screen: the ID is typed in chunks of 8 characters and each chunk checked in the field (the emulator's `input text` drops characters under load), and Enter, the field's Done action, adds it. The runner checks that Syncthing's Auto Accept flag is off.
-3. The phone finds the peer by local discovery. The peer has joined its relay (the relay's `/status` counts its connection). The emulator's network does not pass the host's broadcasts, so the harness sends the peer's announcement, with its direct address and its relay address, to Syncthing's discovery port on the device three times; the harness test binary writes the packet. The phone's discovery cache holds both addresses, the phone connects directly, and Syncthing marks the connection local. The later scenarios restart Syncthing, which empties the discovery cache, so the harness then sets the peer's direct address on the phone. In broker mode the peer relay listens on the host's IP address because the broker's adb server runs in another network namespace.
+3. The phone finds the peer by local discovery. The peer has joined its relay (the relay's `/status` counts its connection). The emulator's network does not pass the host's broadcasts, so the harness sends the peer's announcement, with its direct address and its relay address, to Syncthing's discovery port on the device three times; the harness test binary writes the packet. The phone's discovery cache holds both addresses, the phone connects directly, and Syncthing marks the connection local. The emulator's host alias 10.0.2.2 is on the guest's own network; a routed host address (broker mode, or another `E2E_HOST_IP`) is listed in the phone's `alwaysLocalNets` first. The later scenarios restart Syncthing, which empties the discovery cache, so the harness then sets the peer's direct address on the phone. In broker mode the peer relay listens on the host's IP address because the broker's adb server runs in another network namespace.
 4. The first-run wait screen accepts the connected, trusted peer's single password-free offer automatically. The runner waits for Files to open and show the peer's list.
 5. Files lists the peer names and subdirectory content, including names with special characters.
 6. Nothing is downloaded: the folder is receive-only and ignores `*`. The phone's database has 0 local bytes and needs nothing. Only `.stignore` is on disk, and the peer sees the phone at 100%. Selecting a file stores the intent in `files/selection.json`.
