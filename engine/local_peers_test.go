@@ -582,8 +582,11 @@ func freeUDPPort(t *testing.T) int {
 }
 
 // localAnnouncement is the packet a device's local discovery beacon sends.
-func localAnnouncement(id protocol.DeviceID, address string) []byte {
+func localAnnouncement(id protocol.DeviceID, addresses ...string) []byte {
 	packet := binary.BigEndian.AppendUint32(nil, discover.Magic)
 	packet = protowire.AppendBytes(protowire.AppendTag(packet, 1, protowire.BytesType), id[:])
-	return protowire.AppendString(protowire.AppendTag(packet, 2, protowire.BytesType), address)
+	for _, address := range addresses {
+		packet = protowire.AppendString(protowire.AppendTag(packet, 2, protowire.BytesType), address)
+	}
+	return packet
 }

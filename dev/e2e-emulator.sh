@@ -217,10 +217,10 @@ PEER_LISTEN="127.0.0.1:$bep_port"
 PEER_KEY="$(python3 -I -c 'import secrets; print(secrets.token_hex(16))')"
 # A relay the peer joins and the phone could use: the phone must still connect directly.
 # Each side joins sessions at the address it reached the relay on.
-read -r relay_listen _ <<<"$(free_ports)"
+read -r relay_listen relay_status <<<"$(free_ports)"
 mkdir -p "$PEER_RUN/relay"
 "$OUT/strelaysrv" -listen "$BIND_IP:$relay_listen" -ext-address "0.0.0.0:$relay_listen" -keys "$PEER_RUN/relay" \
-  -pools= -status-srv= -protocol tcp4 >"$OUT/relay.log" 2>&1 &
+  -pools= -status-srv="127.0.0.1:$relay_status" -protocol tcp4 >"$OUT/relay.log" 2>&1 &
 relay_pid=$!
 relay_ready() { (exec 3<>"/dev/tcp/$BIND_IP/$relay_listen") 2>/dev/null || return 2; } #@observer
 wait_for 30 "relay listens" relay_ready
@@ -269,6 +269,12 @@ PEER_ID="$(peer GET /rest/system/status | json "d['myID']")"
 peer PATCH "/rest/config/devices/$PEER_ID" '{"name":"Test computer"}' >/dev/null
 peer PUT "/rest/config/folders/$FOLDER_ID" "{\"id\":\"$FOLDER_ID\",\"label\":\"$FOLDER_LABEL\",\"path\":\"$PEER_DIR\",\"type\":\"sendreceive\",\"fsWatcherEnabled\":false}" >/dev/null
 wait_for 60 "peer scanned its folder" peer_scanned
+relay_joined() { #@observer
+  local out
+  out="$(curl -fsS --max-time 5 "http://127.0.0.1:$relay_status/status")" || return 2
+  json_holds "d['numConnections'] >= 1" "$out"
+}
+wait_for 60 "the peer joined the relay" relay_joined
 gate_ready() { #@observer
   [ -s "$PEER_RUN/gate" ] || return 2
   read -r relay_port GATE_PORT <"$PEER_RUN/gate" || return 2
@@ -277,10 +283,14 @@ python3 -I "$ROOT/dev/e2e/peer_gate.py" serve "$BIND_IP" "${PEER_LISTEN##*:}" "$
 gate_pid=$!
 wait_for 15 "peer gate listens" gate_ready
 PEER_BEP="$HOST_IP:$relay_port"
+# The peer's local discovery packet, written by the test binary from the pinned Syncthing's format.
+PEER_ANNOUNCED="tcp://$PEER_BEP $PHONE_RELAY"
+PEER_ANNOUNCEMENT="$OUT/announcement.bin"
+ENGINE_ANNOUNCE_TO="$PEER_ANNOUNCEMENT" ENGINE_ANNOUNCE="$PEER_ID $PEER_ANNOUNCED" "$OUT/peer.test" -test.run='^$'
 log "peer: device $PEER_ID, listening on tcp://$PEER_BEP, folder '$FOLDER_LABEL' with ${#PEER_FILES[@]} files"
 
 export E2E_TIMEOUT_SCALE="${E2E_TIMEOUT_SCALE:-1}"
-export APK GOJNI_RANGE GATE_PORT PEER_ID PEER_KEY PEER_GUI PEER_BEP PHONE_RELAY PEER_DIR OUT SCREENSHOTS PEER_FILE_COUNT
+export APK GOJNI_RANGE GATE_PORT PEER_ID PEER_KEY PEER_GUI PEER_BEP PEER_ANNOUNCED PEER_ANNOUNCEMENT PEER_DIR OUT SCREENSHOTS PEER_FILE_COUNT
 E2E_PEER_NAMES="$(printf '%s\n' "${PEER_FILES[@]%:*}")"
 E2E_SIZES="${SIZES[*]}"
 export E2E_PEER_NAMES E2E_SIZES

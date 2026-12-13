@@ -1,6 +1,5 @@
 """Device phase of the emulator end-to-end harness."""
 
-import base64
 import http.client
 import json
 import os
@@ -9,7 +8,6 @@ import random
 import re
 import secrets
 import shlex
-import struct
 
 from dev.e2e.device import DEV, PKG, Device, Failure, evaluate, negate, waits
 from dev.e2e.ui import UI
@@ -21,6 +19,7 @@ TIMEOUT_FILE = "a [b] {c} #d !e.txt"
 SERIES_FILES = ("Series/Episode 01.mkv", "Series/Episode 02.mkv")
 STOP_REASON_TIMEOUT = 3
 ANNOUNCEMENT = "/data/local/tmp/avoska-announcement.bin"
+ANNOUNCEMENTS = 3
 MULTICAST_LOCK = "Avoska local discovery"
 
 
@@ -28,28 +27,6 @@ def direct_local(connection):
     """A connection whose every link is direct and marked local by Syncthing."""
     links = [connection["primary"], *connection.get("secondary", [])] if connection["connected"] else []
     return bool(links) and all(link["isLocal"] and not link["type"].startswith("relay-") for link in links)
-
-
-def device_id_bytes(device_id):
-    """The 32 bytes of a Syncthing device ID: its base32 text without the check characters."""
-    chars = device_id.replace("-", "")
-    return base64.b32decode("".join(chars[i:i + 13] for i in range(0, 56, 14)) + "====")
-
-
-def local_announcement(device_id, addresses, instance):
-    """A Syncthing local discovery packet: the magic, then the Announce message (lib/discover/local.go)."""
-    def field(number, payload):
-        assert len(payload) < 128
-        return bytes([number << 3 | 2, len(payload)]) + payload
-
-    varint = bytearray()
-    while True:
-        varint.append(instance & 0x7F | (0x80 if instance > 0x7F else 0))
-        instance >>= 7
-        if not instance:
-            break
-    body = field(1, device_id_bytes(device_id)) + b"".join(field(2, a.encode()) for a in addresses)
-    return struct.pack(">I", 0x2EA7D90B) + body + bytes([3 << 3]) + bytes(varint)
 
 
 def counter_since(snapshot, before, group, counter):
@@ -147,19 +124,18 @@ class Scenario:
 
     def announce_peer(self):
         """
-        Local discovery announces the peer to the phone every 2 seconds, with its direct and relay
-        addresses. The emulator's network does not pass the host's broadcasts, so the announcement
-        is sent inside the device; the phone takes the addresses as announced.
+        The peer's local discovery announcement, with its direct and relay addresses, reaches the
+        phone's discovery port a few times. The emulator's network does not pass the host's
+        broadcasts, so the packet the peer test binary wrote is sent inside the device.
         """
-        packet = self.out / "announcement.bin"
-        addresses = [f"tcp://{os.environ['PEER_BEP']}", os.environ["PHONE_RELAY"]]
-        packet.write_bytes(local_announcement(self.peer_id, addresses, secrets.randbelow(1 << 62) + 1))
-        self.device.require("push", str(packet), ANNOUNCEMENT)
-        # A device process, so no adb shell stays open; it ends with the run or after two hours.
-        loop = (f"i=0; while [ $i -lt 3600 ]; do timeout 1 nc -u 127.0.0.1 21027 < {ANNOUNCEMENT}; "
-                "sleep 1; i=$((i + 1)); done")
-        self.device.require("shell", f"nohup sh -c {shlex.quote(loop)} >/dev/null 2>&1 &")
-        self.check(f"the phone hears the peer's local announcements: {', '.join(addresses)}")
+        addresses = os.environ["PEER_ANNOUNCED"].split()
+        self.device.require("push", os.environ["PEER_ANNOUNCEMENT"], ANNOUNCEMENT)
+        send = (f"for i in $(seq {ANNOUNCEMENTS}); do timeout 1 nc -u 127.0.0.1 21027 < {ANNOUNCEMENT}; "
+                f"sleep 1; done; rm {ANNOUNCEMENT}")
+        self.device.require("shell", send)
+        self.wait(20, "the peer's announced addresses in the phone's discovery cache", self.device.phone_holds,
+                  "/rest/system/discovery", lambda d: d.get(self.peer_id, {}).get("addresses") == addresses)
+        self.check(f"the phone's local discovery holds the peer's announcement: {', '.join(addresses)}")
 
     def verify_direct_history(self):
         events = self.peer_connections()
@@ -404,8 +380,6 @@ class Scenario:
         waits.stop(self.log_process)
         if self.log_output is not None:
             self.log_output.close()
-        # The bracket keeps pkill from matching its own shell.
-        self.device.adb("shell", "pkill -f '[a]voska-announcement'", timeout=10)
         return success
 
     def wait_probe(self, seconds, description, predicate):
@@ -689,6 +663,12 @@ class Scenario:
         self.wait(30, "the phone reports a direct local connection", device.phone_holds,
                   "/rest/system/connections", lambda d: direct_local(d["connections"][self.peer_id]))
         self.check("the phone reaches the peer on the local network directly, never through a relay")
+        # The discovery cache ends with each Syncthing restart: later scenarios dial a static address.
+        address = f"tcp://{os.environ['PEER_BEP']}"
+        ok, _ = device.phone("PATCH", f"/rest/config/devices/{self.peer_id}", {"addresses": [address]})
+        if ok is not True:
+            raise Failure("could not set the peer address")
+        self.check(f"static peer address {address} set on the phone for the later scenarios")
 
         self.wait(60, "Files screen opens automatically and lists the peer's files", ui.has,
                   "Clips" if playback else "Big video.mkv")
@@ -751,13 +731,13 @@ class Scenario:
         self.wait(30, "Syncthing applies the saved network options", self.device.phone_holds, "/rest/config/options",
                   lambda d: not d["globalAnnounceEnabled"] and not d["relaysEnabled"] and d["stunServers"] in ([], [""]))
         self.open_peer_gate()
-        self.wait(60, "the peer reconnects after saving Off", self.peer_connected)
+        self.wait(60, "the static peer reconnects after saving Off", self.peer_connected)
         self.cursor()
         self.expect("saving Off causes exactly one restart", lambda d: d["engine"]["starts"] == before["starts"] + 1
                     and d["engine"]["stops"] == before["stops"] + 1)
         ui.key("BACK")
         self.wait(20, "Settings after saving Off", ui.has, "Offline mode")
-        self.check("Discovery and relays Off restarts Syncthing once and reconnects the peer")
+        self.check("Discovery and relays Off restarts Syncthing once and reconnects the static peer")
 
     def verify_idle_sessions(self):
         ui, device = self.ui, self.device
@@ -810,8 +790,8 @@ class Scenario:
         self.wait_probe(30, "the cold-start session starts Syncthing after Offline mode clears",
                         lambda d: d["session"]["visible"] and not d["session"]["offline"]
                         and d["engine"]["starts"] == 1 and d["engine"]["running"])
-        self.wait(60, "the peer reconnects after Offline mode clears", self.peer_connected)
-        self.check("turning off Offline mode after a cold start reconnects the peer")
+        self.wait(60, "the static peer reconnects after Offline mode clears", self.peer_connected)
+        self.check("turning off Offline mode after a cold start reconnects the static peer")
 
     def run(self):
         device = self.device

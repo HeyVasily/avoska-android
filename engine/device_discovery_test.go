@@ -4,6 +4,10 @@ package engine
 
 import (
 	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -19,8 +23,16 @@ func TestLocalAnnouncementAppearsInDiscoveryCache(t *testing.T) {
 	phone.writeConfig(cfg)
 	phone.startInProcess()
 
-	address := "tcp://" + computer.bepAddr
-	packet := localAnnouncement(computer.id, address)
+	// The packet the e2e harness sends: the test binary in announcement mode writes it.
+	addresses := []string{"tcp://" + computer.bepAddr, "relay://127.0.0.1:22067/?id=" + phone.id.String()}
+	file := filepath.Join(t.TempDir(), "announcement.bin")
+	if rc := writeAnnouncement(file, computer.id.String()+" "+strings.Join(addresses, " ")); rc != 0 {
+		t.Fatalf("announcement mode exited %d", rc)
+	}
+	packet, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
 	sender, err := net.ListenUDP("udp4", addr)
 	if err != nil {
 		t.Fatal(err)
@@ -32,8 +44,7 @@ func TestLocalAnnouncementAppearsInDiscoveryCache(t *testing.T) {
 		}
 		var cache map[string]struct{ Addresses []string }
 		phone.get("/rest/system/discovery", &cache)
-		addresses := cache[computer.id.String()].Addresses
-		return len(addresses) == 1 && addresses[0] == address
+		return slices.Equal(cache[computer.id.String()].Addresses, addresses)
 	})
 	waitFor(t, waitTimeout, "local discovery event", func() bool {
 		for _, event := range phone.events(0, 0) {
