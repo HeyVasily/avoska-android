@@ -83,12 +83,13 @@ internal interface TransferBackend {
     fun alive(): Boolean = true
 
     /** Acquire a hold that [release] balances even if waiting for startup is cancelled. */
-    suspend fun acquire()
+    /** Holds Syncthing for [request]; the session mode is the one this hold starts with. */
+    suspend fun acquire(request: TransferRequest)
     suspend fun release()
     suspend fun plan(request: TransferRequest): TransferPlan
     suspend fun stagedBytes(folderId: String): Long
-    /** Check [canStart] after acquiring the backend's lock, just before starting the batch. A [sync] batch follows the Sync network rule. */
-    suspend fun start(folderId: String, names: List<String>, sync: Boolean, canStart: () -> Boolean): String?
+    /** Check [canStart] after acquiring the backend's lock, just before starting the batch. */
+    suspend fun start(folderId: String, names: List<String>, canStart: () -> Boolean): String?
     suspend fun progress(id: String): TransferProgress
     suspend fun cancel(id: String)
     /** Records a published file; false when it was deselected meanwhile and has been removed. */
@@ -371,11 +372,25 @@ internal class Transfers(
         running?.request != SYNC && (waitingSync.value != null || scheduled == SYNC)
     }
 
-    /** Android refused the job that would resume the waiting Sync: it stays paused for the user to resume. */
+    /**
+     * Android refused the job the scheduled or waiting Sync needs: its job is cancelled, and the
+     * Sync stays paused for the user to resume.
+     */
     fun syncNotRescheduled() = synchronized(lock) {
-        val waiting = waitingSync.value ?: return@synchronized
+        if (running?.request == SYNC) return@synchronized
+        val pending = scheduled == SYNC
+        val waiting = waitingSync.value
+        if (!pending && waiting == null) return@synchronized
+        host.cancelScheduledSync()
+        val current = mutable.value
+        val status = pausedStatus(SYNC, NETWORK_PAUSE, waiting ?: current.status?.takeIf { current.request == SYNC })
+        if (pending) {
+            scheduled = null
+            cancelledStart = SYNC to NETWORK_PAUSE
+        }
         waitingSync.value = null
-        host.showSyncPause(waiting)
+        mutable.value = TransferState(TransferPhase.PAUSED, SYNC, status, current.failure)
+        host.showSyncPause(status)
     }
 
     fun waitingSyncConnectivityStopped(): Boolean = synchronized(lock) {
@@ -584,7 +599,7 @@ internal class Transfers(
     private suspend fun awaitStartup(run: Run): TransferResult? = coroutineScope {
         val startup = async(start = CoroutineStart.UNDISPATCHED) {
             run.holdTaken = true
-            backend.acquire()
+            backend.acquire(run.request)
         }
         try {
             do {
@@ -640,8 +655,7 @@ internal class Transfers(
             val batch = try {
                 // Capture the ID before a concurrent host cancellation can unwind the run.
                 withContext(NonCancellable) {
-                    val sync = run.request.kind != SyncKind.SINGLE_DOWNLOAD
-                    val id = backend.start(folder, files.map { it.ref.path }, sync) {
+                    val id = backend.start(folder, files.map { it.ref.path }) {
                         blocked = instruction(run) ?: backend.gate(run.request)?.let { TransferResult.Paused(it) }
                         blocked == null
                     }

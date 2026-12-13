@@ -1,8 +1,10 @@
 package app.avoska.engine
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 
 /** Flow 9, Discovery and relays: which global discovery, relay and STUN servers Syncthing uses. */
 enum class NetworkMode { PUBLIC, OFF, CUSTOM }
@@ -81,6 +83,41 @@ object NetworkValidation {
  */
 internal fun sessionOptions(visible: Boolean, offline: Boolean, holds: Int, applied: String): String? =
     applied.takeIf { !offline && (visible || holds > 0) }
+
+/**
+ * [options] for a local-only session: the bridge turns servers and NAT off and limits every
+ * device to the local networks.
+ */
+internal fun localOnlyOptions(options: String): String {
+    val saved = if (options.isEmpty()) JsonObject(emptyMap()) else Json.parseToJsonElement(options).jsonObject
+    return JsonObject(saved + ("localOnly" to JsonPrimitive(true))).toString()
+}
+
+/** The options of a session: local-only ones while the [held] session needs them. */
+internal fun sessionNetworkOptions(applied: String, held: HeldSession?): String =
+    if (held?.localOnly == true) localOnlyOptions(applied) else applied
+
+/** The run that took the first hold, and the session mode it chose then. */
+internal data class HeldSession(val kind: SyncKind, val localOnly: Boolean)
+
+/** The hold a run of [kind] takes: a Sync or update on a network that needs it is local-only. */
+internal fun heldSession(kind: SyncKind, localOnly: Boolean) =
+    HeldSession(kind, localOnly = kind != SyncKind.SINGLE_DOWNLOAD && localOnly)
+
+/**
+ * Whether a run of [kind] may transfer. Download now ignores the network setting. The run that
+ * holds the session keeps it only while the session's mode is the one the network needs, and a
+ * normal session also while the setting allows the network; a mode change ends it with a network
+ * pause, and the next run starts in the right mode. Other runs follow the setting ([blocked]).
+ */
+internal fun transferGate(kind: SyncKind, offline: Boolean, held: HeldSession?, localOnly: Boolean, blocked: Boolean): TransferPause? =
+    when {
+        offline -> TransferPause.OFFLINE
+        kind == SyncKind.SINGLE_DOWNLOAD -> null
+        held?.kind == kind -> TransferPause.NETWORK.takeIf { held.localOnly != localOnly || (!held.localOnly && blocked) }
+        blocked -> TransferPause.NETWORK
+        else -> null
+    }
 
 /** Saved options replace the applied ones only while no transfer holds the session (C21). */
 internal fun appliedOptions(wanted: String, holds: Int, applied: String): String = if (holds == 0) wanted else applied

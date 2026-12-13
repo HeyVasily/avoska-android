@@ -22,8 +22,7 @@ class RestSyncEngineRequestTest {
         probe.openRequestHistory(journal)
         val requested = listOf("Series/Café 001.mkv", "Series/Clip 002.mkv")
         val process = object : SyncthingProcess by BridgeProcess {
-            override fun setLocalOnly(on: Boolean) = Unit
-            override fun startDownload(folderId: String, names: List<String>, target: File, sync: Boolean): String {
+            override fun startDownload(folderId: String, names: List<String>, target: File): String {
                 val reopened = EngineProbe(log = {})
                 reopened.openRequestHistory(journal)
                 val downloads = reopened.snapshot().getValue("downloads").jsonObject

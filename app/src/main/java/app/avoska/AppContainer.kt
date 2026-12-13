@@ -100,10 +100,15 @@ class AppContainer(context: Context, demo: Boolean) {
                 if (it == SyncNetwork.OFF) transfers?.stopSync()
             }
         }
-        // A refused replacement is tried again on the next change; the job's own constraint tells what Android holds.
+        // A refused loosening keeps the stricter job and is tried again on the next change. A refused
+        // tightening leaves no job that could run on a network the setting does not allow.
         val waiting = transfers?.syncWaitingForNetwork
         if (network != null && waiting != null) appScope.launch(Dispatchers.Main.immediate) {
-            combine(network, settings.preferences, peerLinks, waiting) { _, _, _, _ -> }.collect { refreshSyncJob() }
+            combine(network, settings.preferences, peerLinks, waiting) { _, _, _, _ -> }.collect {
+                if (refreshSyncJob() == SyncJobRefresh.REFUSED && syncConstraint() != SyncNetwork.ANY) {
+                    transfers?.syncNotRescheduled()
+                }
+            }
         }
         if (transfers != null) appScope.launch(Dispatchers.Main.immediate) {
             val notifications = TransferNotifications(context)

@@ -29,7 +29,7 @@ class SyncJobService : JobService() {
         if (request.kind == SyncKind.UPDATE) return false
         val container = (application as AvoskaApp).container()
         val transfers = container.transfers ?: return false
-        val job = RunningJob(request, transfers, params.extras.getString(SYNC_CONSTRAINT))
+        val job = RunningJob(request, transfers, params.extras.getString(SYNC_CONSTRAINT), applicationContext.localDiscoveryLock())
         if (params.jobId == JOB_ID) finishingSync = null
         active[params.jobId] = job
         val notificationId = if (request.kind == SyncKind.SYNC) TransferNotifications.JOB_RUNNING_ID
@@ -42,8 +42,6 @@ class SyncJobService : JobService() {
             JOB_END_NOTIFICATION_POLICY_REMOVE,
         )
         Log.i(TRANSFER_LOG_TAG, "UIDT notification attached")
-        val discovery = applicationContext.localDiscoveryLock()
-        discovery?.acquire()
         scope.launch {
             val reporter = launch {
                 var running = false
@@ -77,7 +75,7 @@ class SyncJobService : JobService() {
                 }
             } finally {
                 reporter.cancel()
-                discovery?.release()
+                job.discovery?.release()
                 if (active[params.jobId] === job) {
                     active.remove(params.jobId)
                     if (!job.stopped) {
@@ -109,6 +107,8 @@ class SyncJobService : JobService() {
             finishingSync?.connectivityStoppedAfterFinish(request, constraint) == true
         if (!job.matches(request, constraint)) return false
         job.stopped = true
+        // The coroutine may still flush parts; the job no longer runs.
+        job.discovery?.release()
         Log.i(TRANSFER_LOG_TAG, "$STOPPED_LINE ${params.stopReason}")
         val cancelled = params.stopReason == JobParameters.STOP_REASON_CANCELLED_BY_APP
         val pendingConstraint = if (cancelled && job.request.kind == SyncKind.SYNC) {
@@ -124,7 +124,12 @@ class SyncJobService : JobService() {
         )
     }
 
-    internal class RunningJob(val request: TransferRequest, val transfers: Transfers, val constraint: String?) {
+    internal class RunningJob(
+        val request: TransferRequest,
+        val transfers: Transfers,
+        val constraint: String?,
+        val discovery: HeldLock?,
+    ) {
         var stopped = false
 
         fun matches(request: TransferRequest?, constraint: String?): Boolean =

@@ -14,6 +14,7 @@ import app.avoska.engine.SyncNetworkBlock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class NetworkState(val metered: Boolean, val roaming: Boolean)
 
@@ -24,9 +25,10 @@ private fun SyncNetwork.requiredCapability(): Int? = when (this) {
 }
 
 /**
- * Whether [setting] allows a sync on this default network. Wi-Fi also allows a metered default
- * network while every connected device has a local link ([links]); the bridge then requests
- * blocks only over local links ([localLinksOnly]), so the transfer uses no mobile data.
+ * Whether [setting] allows a sync to start on this default network. Wi-Fi also allows a metered
+ * default network while a connected device has a local link ([links]): the Sync then runs in a
+ * local-only session ([localLinksOnly]), which connects only over local networks and so uses no
+ * mobile data.
  */
 fun NetworkState?.block(setting: SyncNetwork, links: PeerLinks = PeerLinks.UNKNOWN): SyncNetworkBlock? = when {
     setting == SyncNetwork.OFF -> SyncNetworkBlock.OFF
@@ -37,14 +39,13 @@ fun NetworkState?.block(setting: SyncNetwork, links: PeerLinks = PeerLinks.UNKNO
     else -> null
 }
 
-/** Whether a Sync on this network may download only over local links. */
+/** Whether a Sync on this network runs in a local-only session. */
 fun NetworkState?.localLinksOnly(setting: SyncNetwork): Boolean =
     setting == SyncNetwork.WIFI && block(setting) != null
 
 /**
- * The network a Sync job requires. When only local connections let the Wi-Fi setting allow the
- * current metered network, the job takes any network, so it runs on it; the transfer itself
- * pauses once a connection is no longer local.
+ * The network a Sync job requires. When a local device lets the Wi-Fi setting allow the current
+ * metered network, the job takes any network, so it runs on it in a local-only session.
  */
 fun NetworkState?.syncConstraint(setting: SyncNetwork, links: PeerLinks): SyncNetwork =
     if (setting == SyncNetwork.WIFI && block(setting) != null && block(setting, links) == null) SyncNetwork.ANY
@@ -104,5 +105,18 @@ class TransferNetwork(context: Context) {
  * Lets Syncthing hear local discovery from computers on the Wi-Fi network while a transfer runs.
  * Android filters multicast, and on some devices broadcast, to apps without it.
  */
-internal fun Context.localDiscoveryLock(): WifiManager.MulticastLock? =
-    getSystemService(WifiManager::class.java)?.createMulticastLock("Avoska local discovery")
+internal fun Context.localDiscoveryLock(): HeldLock? =
+    getSystemService(WifiManager::class.java)?.createMulticastLock("Avoska local discovery")?.let { lock ->
+        lock.setReferenceCounted(false)
+        lock.acquire()
+        HeldLock(lock::release)
+    }
+
+/** A lock released once, by whichever of the job's stop and its end comes first. */
+internal class HeldLock(private val unlock: () -> Unit) {
+    private val released = AtomicBoolean(false)
+
+    fun release() {
+        if (released.compareAndSet(false, true)) unlock()
+    }
+}

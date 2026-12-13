@@ -98,8 +98,7 @@ class RemoveLocalTest {
         override fun failure() = ""
         override fun globalTree(folderId: String): List<RemoteEntry> = emptyList()
         override fun globalFiles(folderId: String, names: List<String>): List<IndexedFile> = emptyList()
-        override fun startDownload(folderId: String, names: List<String>, target: File, sync: Boolean): String = throw IOException("not here")
-        override fun setLocalOnly(on: Boolean) = Unit
+        override fun startDownload(folderId: String, names: List<String>, target: File): String = throw IOException("not here")
         override fun downloadProgress(id: String): TransferProgress = throw IOException("not here")
         override fun cancelDownload(id: String) = Unit
         override fun stagedBytes(target: File) = 0L

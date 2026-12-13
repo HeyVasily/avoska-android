@@ -178,7 +178,7 @@ class TransfersTest {
             val f = fixture(ONE)
             f.backend.allowCompletion = false
             assertTrue(f.transfers.request(SYNC))
-            val job = SyncJobService.RunningJob(SYNC, f.transfers, "WIFI")
+            val job = SyncJobService.RunningJob(SYNC, f.transfers, "WIFI", discovery = null)
             val sync = async { f.transfers.run(SYNC) }
             runCurrent()
 
@@ -252,6 +252,7 @@ class TransfersTest {
 
         f.transfers.syncNotRescheduled()
         assertFalse(f.transfers.syncWaiting())
+        assertFalse(f.host.hasScheduledSync())
         assertEquals(null, f.transfers.syncWaitingForNetwork.value)
         assertEquals(listOf(TransferPause.NETWORK), f.host.syncPauses)
         assertEquals(TransferPhase.PAUSED, f.transfers.state.value.phase)
@@ -263,13 +264,42 @@ class TransfersTest {
     }
 
     @Test
-    fun onlySyncBatchesFollowTheSyncNetworkRule() = runTest {
+    fun refusedJobForAScheduledSyncCancelsItBeforeItStarts() = runTest {
+        val f = fixture(ONE)
+        f.transfers.submit(SYNC)
+        assertTrue(f.host.hasScheduledSync())
+
+        f.transfers.syncNotRescheduled()
+        assertFalse(f.transfers.syncWaiting())
+        assertFalse(f.host.hasScheduledSync())
+        assertEquals(listOf(TransferPause.NETWORK), f.host.syncPauses)
+        assertEquals(TransferPhase.PAUSED, f.transfers.state.value.phase)
+        // A job Android started before the cancel ends without a transfer.
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), f.transfers.run(SYNC))
+        assertTrue(f.backend.acquired.isEmpty())
+
+        assertTrue(f.transfers.resume())
+        assertTrue(f.host.hasScheduledSync())
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+    }
+
+    @Test
+    fun refusalWithoutAWaitingSyncChangesNothing() = runTest {
+        val f = fixture(ONE)
+        f.transfers.syncNotRescheduled()
+        assertEquals(0, f.host.cancelledSyncs)
+        assertTrue(f.host.syncPauses.isEmpty())
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+    }
+
+    @Test
+    fun eachRunHoldsSyncthingForItsOwnRequest() = runTest {
         val f = fixture(ONE, TWO)
         val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ONE))
         assertTrue(f.transfers.request(download))
         assertEquals(TransferResult.Finished(1), f.transfers.run(download))
         assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
-        assertEquals(listOf(false, true), f.backend.syncStarts)
+        assertEquals(listOf(SyncKind.SINGLE_DOWNLOAD, SyncKind.SYNC), f.backend.acquired)
     }
 
     @Test
@@ -1399,7 +1429,7 @@ class TransfersTest {
         val automatic = mutableSetOf<FileRef>()
         val kept = refs.toMutableSet()
         val starts = mutableListOf<List<FileRef>>()
-        val syncStarts = mutableListOf<Boolean>()
+        val acquired = mutableListOf<SyncKind>()
         val fetched = mutableListOf<FileRef>()
         val stage = mutableMapOf<String, Long>()
         val terminal = ArrayDeque<TransferProgress>()
@@ -1437,7 +1467,8 @@ class TransfersTest {
         override fun select(ref: FileRef) { kept += ref }
         override fun isKept(ref: FileRef) = ref in kept
 
-        override suspend fun acquire() {
+        override suspend fun acquire(request: TransferRequest) {
+            acquired += request.kind
             holds++
             maxHolds = maxOf(holds, maxHolds)
             ready?.await()
@@ -1477,13 +1508,12 @@ class TransfersTest {
             return stage[folderId] ?: 0L
         }
 
-        override suspend fun start(folderId: String, names: List<String>, sync: Boolean, canStart: () -> Boolean): String? {
+        override suspend fun start(folderId: String, names: List<String>, canStart: () -> Boolean): String? {
             startAttempts++
             startGate?.await()
             if (!canStart()) return null
             current = names.map { FileRef(folderId, it) }
             starts += current
-            syncStarts += sync
             cancelled = false
             if (startFailures > 0) {
                 startFailures--

@@ -70,7 +70,7 @@ internal class RestSyncEngine(
     private val dataUsed: (DataUsed) -> Unit = {},
     /** The engine publishes here how Syncthing reaches its connected devices. */
     private val peerLinks: MutableStateFlow<PeerLinks> = MutableStateFlow(PeerLinks.UNKNOWN),
-    /** Sync downloads on this network may use only local links; the bridge enforces it per block request. */
+    /** Sync on this network may use only local networks: a run holds a local-only session. */
     private val localOnly: StateFlow<Boolean> = MutableStateFlow(false),
 ) : SyncEngine {
     private data class Live(
@@ -142,6 +142,9 @@ internal class RestSyncEngine(
 
     /** The options of the session that is running, if any. */
     private val sessionNetwork = MutableStateFlow<String?>(null)
+
+    /** The session mode chosen by the run that took the first hold; null without a hold. */
+    private val held = MutableStateFlow<HeldSession?>(null)
 
     /** Holds and the applied options change together, so a new hold never meets a pending restart. */
     private val holdLock = Any()
@@ -217,7 +220,9 @@ internal class RestSyncEngine(
             folders.value = buildFolders(live.value).associate { folder -> folder.id to catalogueData(folder.id) }
             cataloguePublished.value = true
             // A change of network servers or an explicit retry starts a new session.
-            combine(visible, offline, holds, appliedNetwork) { v, o, h, a -> trace.decideSession(v, o, h, a) }
+            combine(visible, offline, holds, appliedNetwork, held) { v, o, h, a, mode ->
+                trace.decideSession(v, o, h, sessionNetworkOptions(a, mode))
+            }
                 .combine(restart) { options, attempt -> options to attempt }
                 .distinctUntilChanged().collectLatest { (options, _) ->
                     if (options != null) runSession(options)
@@ -226,8 +231,7 @@ internal class RestSyncEngine(
         scope.launch { network.collect { applyNetwork() } }
         if (trace !== EngineTrace.NONE) scope.launch { transfers.state.collect(trace::transfer) }
         scope.launch { networkBlock.collect { transfers.wake(); offerUpdates() } }
-        // A stopped Syncthing refuses; every download start applies the current value again.
-        scope.launch(Dispatchers.IO) { localOnly.collect { runCatching { process.setLocalOnly(it) } } }
+        scope.launch { localOnly.collect { transfers.wake() } }
     }
 
     override fun setAppVisible(visible: Boolean) {
@@ -1127,25 +1131,20 @@ internal class RestSyncEngine(
     internal suspend fun startDownload(
         folderId: String,
         names: List<String>,
-        sync: Boolean = true,
         canStart: () -> Boolean = { true },
     ): String? = withContext(Dispatchers.IO) {
         catalogueLock.withLock {
             check(folderId !in selection.folderRemovals()) { "Folder is being removed" }
             val target = catalogue.targetDirectory(folderId)
             trace.requested(names)
-            if (!canStart()) return@withLock null
-            if (sync) process.setLocalOnly(localOnly.value)
-            process.startDownload(folderId, names, target, sync)
+            if (canStart()) process.startDownload(folderId, names, target) else null
         }
     }
 
     private fun transferBackend() = object : TransferBackend {
-        override fun gate(request: TransferRequest): TransferPause? = when {
-            offline.value -> TransferPause.OFFLINE
-            request.kind != SyncKind.SINGLE_DOWNLOAD && networkBlock.value != null -> TransferPause.NETWORK
-            else -> null
-        }
+        // Connections are not read for the held run: they reset when its session starts.
+        override fun gate(request: TransferRequest): TransferPause? =
+            transferGate(request.kind, offline.value, held.value, localOnly.value, networkBlock.value != null)
 
         override fun freeBytes() = freeSpace()
         override fun select(ref: FileRef) { setKeep(ref, true) }
@@ -1158,12 +1157,15 @@ internal class RestSyncEngine(
             return if (ready.value) neededBytes(plannedFiles(request, data), data) else 0L
         }
 
-        override suspend fun acquire() {
-            synchronized(holdLock) { holds.update { it + 1 } }
-            // Ready only counts for a session with the applied options: one about to restart for
-            // new options is not used.
+        override suspend fun acquire(request: TransferRequest) {
+            synchronized(holdLock) {
+                if (holds.value == 0) held.value = heldSession(request.kind, localOnly.value)
+                holds.update { it + 1 }
+            }
+            // Ready only counts for a session with the applied options and mode: one about to
+            // restart for new options is not used.
             combine(ready, live, offline, sessionNetwork, appliedNetwork) { loaded, session, disabled, running, applied ->
-                (loaded && running == applied) || session.failure != null || disabled
+                (loaded && running == sessionNetworkOptions(applied, held.value)) || session.failure != null || disabled
             }.first { it }
             check(ready.value) { "Syncthing could not start" }
         }
@@ -1172,6 +1174,7 @@ internal class RestSyncEngine(
             api.value?.let { countDataUsed(it) }
             synchronized(holdLock) {
                 holds.update { it - 1 }
+                if (holds.value == 0) held.value = null
                 applyNetwork()
                 reconnectIfIdle()
             }
@@ -1193,8 +1196,8 @@ internal class RestSyncEngine(
             process.stagedBytes(catalogue.targetDirectory(folderId))
         }
 
-        override suspend fun start(folderId: String, names: List<String>, sync: Boolean, canStart: () -> Boolean): String? =
-            startDownload(folderId, names, sync, canStart)
+        override suspend fun start(folderId: String, names: List<String>, canStart: () -> Boolean): String? =
+            startDownload(folderId, names, canStart)
 
         override suspend fun progress(id: String): TransferProgress = withContext(Dispatchers.IO) { process.downloadProgress(id) }
         override suspend fun cancel(id: String) = withContext(Dispatchers.IO) { process.cancelDownload(id) }

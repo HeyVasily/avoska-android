@@ -116,4 +116,49 @@ class NetworkSettingsTest {
         assertNull(sessionOptions(visible = true, offline = true, holds = 0, applied = off))
         assertEquals(off, sessionOptions(visible = false, offline = false, holds = 2, applied = off))
     }
+
+    @Test
+    fun localOnlyOptionsKeepTheSavedServers() {
+        assertEquals("""{"localOnly":true}""", localOnlyOptions(""))
+        val off = NetworkServers(NetworkMode.OFF).toJson()
+        val json = Json.parseToJsonElement(localOnlyOptions(off)).jsonObject
+        assertEquals("true", json.getValue("localOnly").jsonPrimitive.content)
+        assertEquals(0, json.getValue("relayServers").jsonArray.size)
+        assertEquals(off, sessionNetworkOptions(off, null))
+        assertEquals(off, sessionNetworkOptions(off, HeldSession(SyncKind.SYNC, localOnly = false)))
+        assertEquals(localOnlyOptions(off), sessionNetworkOptions(off, HeldSession(SyncKind.SYNC, localOnly = true)))
+    }
+
+    @Test
+    fun onlySyncAndUpdateRunsHoldALocalOnlySession() {
+        assertEquals(HeldSession(SyncKind.SYNC, true), heldSession(SyncKind.SYNC, localOnly = true))
+        assertEquals(HeldSession(SyncKind.UPDATE, true), heldSession(SyncKind.UPDATE, localOnly = true))
+        assertEquals(HeldSession(SyncKind.SYNC, false), heldSession(SyncKind.SYNC, localOnly = false))
+        // Download now runs on any network, so it always takes a normal session.
+        assertEquals(HeldSession(SyncKind.SINGLE_DOWNLOAD, false), heldSession(SyncKind.SINGLE_DOWNLOAD, localOnly = true))
+    }
+
+    @Test
+    fun theGateFollowsTheModeOfTheHeldSession() {
+        val sync = SyncKind.SYNC
+        val local = HeldSession(sync, localOnly = true)
+        val normal = HeldSession(sync, localOnly = false)
+        // Offline wins; Download now passes otherwise.
+        assertEquals(TransferPause.OFFLINE, transferGate(SyncKind.SINGLE_DOWNLOAD, true, null, false, false))
+        assertNull(transferGate(SyncKind.SINGLE_DOWNLOAD, false, local, false, true))
+        // Before a hold, the network policy decides.
+        assertNull(transferGate(sync, false, null, localOnly = true, blocked = false))
+        assertEquals(TransferPause.NETWORK, transferGate(sync, false, null, localOnly = false, blocked = true))
+        // A local-only session runs while the policy still needs it, whatever the link hint says.
+        assertNull(transferGate(sync, false, local, localOnly = true, blocked = true))
+        assertNull(transferGate(sync, false, normal, localOnly = false, blocked = false))
+        // A policy change after acquire never changes the running mode: the run pauses for the network.
+        assertEquals(TransferPause.NETWORK, transferGate(sync, false, local, localOnly = false, blocked = false))
+        assertEquals(TransferPause.NETWORK, transferGate(sync, false, normal, localOnly = true, blocked = false))
+        assertEquals(TransferPause.NETWORK, transferGate(sync, false, normal, localOnly = false, blocked = true))
+        // A Sync queued behind a Download now hold follows the policy, not that hold.
+        val download = HeldSession(SyncKind.SINGLE_DOWNLOAD, localOnly = false)
+        assertNull(transferGate(sync, false, download, localOnly = true, blocked = false))
+        assertEquals(TransferPause.NETWORK, transferGate(sync, false, download, localOnly = false, blocked = true))
+    }
 }
