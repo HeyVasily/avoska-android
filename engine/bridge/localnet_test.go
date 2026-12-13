@@ -135,32 +135,3 @@ func TestLocalOnlyStartNeedsLocalNetworks(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-
-func TestLocalOnlySessionTurnsQUICOff(t *testing.T) {
-	home, _, _ := localOnlyHome(t)
-	t.Cleanup(func() { _ = Stop(); _ = SetLocalNetworksForTest("") })
-	if err := SetLocalNetworksForTest(`["127.0.0.0/8"]`); err != nil {
-		t.Fatal(err)
-	}
-	for _, step := range []struct {
-		network string
-		quic    bool
-	}{
-		{`{"listenAddresses":["tcp://127.0.0.1:0","quic://127.0.0.1:0"],"localOnly":true}`, false},
-		{`{"listenAddresses":["tcp://127.0.0.1:0","quic://127.0.0.1:0"]}`, true},
-		{`{"listenAddresses":["tcp://127.0.0.1:0","quic://127.0.0.1:0"],"localOnly":true}`, false},
-	} {
-		if err := Start(home, step.network, ""); err != nil {
-			t.Fatal(err)
-		}
-		if quicEnabled() != step.quic {
-			t.Fatalf("%s: QUIC enabled %v", step.network, quicEnabled())
-		}
-		if err := Stop(); err != nil {
-			t.Fatal(err)
-		}
-		if !quicEnabled() {
-			t.Fatalf("QUIC stays off after the session of %s", step.network)
-		}
-	}
-}

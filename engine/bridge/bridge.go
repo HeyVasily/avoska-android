@@ -236,8 +236,6 @@ func start(home string, network networkOptions, deviceName string) (*running, er
 		r.shutdown()
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	// No instance runs here: the previous one stopped before this start.
-	useQUIC(!network.LocalOnly)
 	if network.LocalOnly {
 		// Devices paired later in this session serve no blocks.
 		r.downloads.devices = make(map[protocol.DeviceID]bool)
@@ -331,7 +329,6 @@ func (r *running) shutdown() {
 	r.cancel()
 	r.downloads.reads.Wait()
 	r.wg.Wait()
-	useQUIC(true)
 }
 
 // stop stops the app; lib/syncthing closes the database itself.
