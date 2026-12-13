@@ -39,6 +39,7 @@ import app.avoska.ui.files.FilesScreen
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.pairing.AddDeviceScreen
 import app.avoska.ui.pairing.AddDeviceViewModel
+import app.avoska.ui.pairing.ComputersScreen
 import app.avoska.ui.pairing.ConnectFolderScreen
 import app.avoska.ui.pairing.ConnectFolderViewModel
 import app.avoska.ui.pairing.DeviceRequests
@@ -91,6 +92,9 @@ sealed interface Screen {
 
     data object AddDevice : Screen { override val route = "add-device" }
 
+    /** Pairing with computers configured and no offer: the computers and what to do next. */
+    data object Computers : Screen { override val route = "computers" }
+
     data class ConnectFolder(val deviceId: String) : Screen {
         override val route get() = listOf("connect-folder", deviceId).joinToString(SEPARATOR)
     }
@@ -108,6 +112,7 @@ sealed interface Screen {
             return when (parts[0]) {
                 "files", "on-device" -> Files(parts[1], parts[2], fromStorage = parts[0] == "on-device")
                 AddDevice.route -> AddDevice
+                Computers.route -> Computers
                 "connect-folder" -> ConnectFolder(parts[1])
                 OpenSourceLicenses.route -> OpenSourceLicenses
                 "license-detail" -> LicenseDetail(parts[1])
@@ -137,11 +142,12 @@ internal suspend fun Flow<EngineStatus>.filesWhenConfigured(folderId: String, de
 
 private fun backStackSaver(
     reconcile: (List<Screen>) -> List<Screen>,
+    describeState: () -> String,
 ): Saver<SnapshotStateList<Screen>, Any> = listSaver(
     save = { stack -> stack.map { it.route } },
     restore = { routes ->
         val restored = reconcile(routes.map(Screen::fromRoute))
-        UiLog.info("restored stack ${UiLog.stack(restored)}")
+        UiLog.info("restored stack ${UiLog.stack(restored)} for state ${describeState()}")
         mutableStateListOf<Screen>().apply { addAll(restored) }
     },
 )
@@ -171,9 +177,9 @@ internal fun AppNavigation(
     fun reconcile(stack: List<Screen>) = reconcileStack(stack, engine.status.value) { screen ->
         passwordSelection?.takeIf { it[0] == screen.route }?.get(1)
     }
-    val backStack = rememberSaveable(saver = backStackSaver(::reconcile)) {
+    val backStack = rememberSaveable(saver = backStackSaver(::reconcile) { UiLog.state(engine.status.value) }) {
         val start = reconcile(startStack)
-        UiLog.info("start stack ${UiLog.stack(start)}")
+        UiLog.info("start stack ${UiLog.stack(start)} for state ${UiLog.state(engine.status.value)}")
         mutableStateListOf<Screen>().apply { addAll(start) }
     }
     val requests = viewModel { DeviceRequestsViewModel(engine) }
@@ -229,7 +235,9 @@ internal fun AppNavigation(
 
     // Navigation follows the state: the reducer runs on every change of what it reads.
     LaunchedEffect(status.navState()) {
-        replaceStack(reconcile(backStack))
+        val next = reconcile(backStack)
+        if (next != backStack.toList()) UiLog.info("state ${UiLog.state(engine.status.value)} calls for ${UiLog.stack(next)}")
+        replaceStack(next)
     }
 
     LaunchedEffect(backStack) {
@@ -275,6 +283,8 @@ internal fun AppNavigation(
                 // Pairing screens of the first run; the same screens opened from Settings are not.
                 val firstLaunch = key in pairingScreens(backStack)
                 val pairingSettings = (::openSettings).takeIf { firstLaunch }
+                // The bottom screen has no back arrow; Back from it leaves the app.
+                val home = backStack.firstOrNull() == key
                 val retryStart = (engine::retryEngineStart).takeIf { firstLaunch && status.connection is Connection.Failed }
                 val openDiscovery: (() -> Unit)? = if (retryStart != null && preferences.networkUnreadable) {
                     { push(Screen.NetworkServers) }
@@ -361,10 +371,20 @@ internal fun AppNavigation(
                         deviceRequests = deviceRequests,
                         onOpenSettings = pairingSettings,
                     )
+                    Screen.Computers -> ComputersScreen(
+                        status = status,
+                        active = active,
+                        onAddComputer = { push(Screen.AddDevice) },
+                        onOpenSettings = ::openSettings,
+                        deviceRequests = deviceRequests,
+                        onTurnOffOffline = turnOffOffline.takeIf { preferences.offlineMode },
+                        onRetryStart = retryStart,
+                        onOpenDiscovery = openDiscovery,
+                    )
                     Screen.AddDevice -> AddDeviceScreen(
                         viewModel = viewModel { AddDeviceViewModel(engine) },
                         firstLaunch = firstLaunch,
-                        onBack = { pop() },
+                        onBack = { pop() }.takeUnless { home },
                         onAdded = {
                             requests.clearFailure(it)
                             backStack.lastOrNull() == key && openWait(it)
@@ -380,8 +400,8 @@ internal fun AppNavigation(
                     is Screen.ConnectFolder -> ConnectFolderScreen(
                         viewModel = viewModel { ConnectFolderViewModel(engine, key.deviceId, firstLaunch) },
                         firstLaunch = firstLaunch,
-                        // The first-run wait screen is the home screen while its computer is configured.
-                        onBack = { pop() }.takeUnless { firstLaunch },
+                        // The first-run wait screen is the home screen while its computer offers a folder.
+                        onBack = { pop() }.takeUnless { home },
                         onUseAnotherId = { replaceStack(reconcile(backStack)) },
                         onOpenSettings = pairingSettings,
                         active = active,

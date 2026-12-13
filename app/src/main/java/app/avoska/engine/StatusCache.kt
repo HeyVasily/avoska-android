@@ -52,6 +52,7 @@ internal fun encodeStatus(s: CachedStatus): String = buildJsonObject {
             put("name", d.name)
             put("introducer", d.introducer)
             put("introducedBy", d.introducedBy)
+            put("lastSeen", d.lastSeen?.toString())
         }
     }))
     put(
@@ -75,6 +76,7 @@ internal fun decodeStatus(text: String): CachedStatus {
                 o.s("id").orEmpty(), o.s("name"), connected = false,
                 introducer = (o["introducer"] as? JsonPrimitive)?.booleanOrNull == true,
                 introducedBy = o.s("introducedBy"),
+                lastSeen = o.s("lastSeen")?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() },
             )
         },
         folders = (root["folders"] as? JsonArray).orEmpty().map {

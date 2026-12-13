@@ -8,6 +8,7 @@ import app.avoska.engine.SharedFolder
 import kotlinx.coroutines.CoroutineScope
 import kotlin.coroutines.EmptyCoroutineContext
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StartStackTest {
@@ -25,7 +26,7 @@ class StartStackTest {
     @Test
     fun startsAtPairingFilesOrTheFolderList() {
         assertEquals(listOf(firstRun), startStack(noFolders))
-        assertEquals(listOf(waiting), startStack(noFolders.copy(devices = listOf(Device("peer", null, false)))))
+        assertEquals(listOf(Screen.Computers), startStack(noFolders.copy(devices = listOf(Device("peer", null, false)))))
         assertEquals(listOf(files), startStack(single))
         assertEquals(listOf(Screen.Folders), startStack(several))
     }
@@ -54,7 +55,7 @@ class StartStackTest {
         val other = Screen.Files(two.id)
         assertEquals(listOf(other, Screen.Settings), reconcileStack(stack + password, single.copy(folders = listOf(two))))
         // The last folder removed from Settings leaves Settings open above pairing.
-        assertEquals(listOf(waiting, Screen.Settings), reconcileStack(stack, noFolders.copy(devices = listOf(Device("peer", null, false)))))
+        assertEquals(listOf(Screen.Computers, Screen.Settings), reconcileStack(stack, noFolders.copy(devices = listOf(Device("peer", null, false)))))
     }
 
     @Test
@@ -106,40 +107,43 @@ class StartStackTest {
     /** The reducer over a table of states: every row also holds when applied again to its result. */
     @Test
     fun firstRunNavigationFollowsTheState() {
+        val pcOnline = pc.copy(connected = true)
         val rows = listOf(
             Row("nothing configured", emptyList(), nothing, listOf(firstRun)),
             Row("nothing configured, My device ID open", listOf(firstRun, Screen.DeviceId), nothing, listOf(firstRun, Screen.DeviceId)),
             Row("nothing configured, Settings open", listOf(firstRun, Screen.Settings), nothing, listOf(firstRun, Screen.Settings)),
-            Row("computer configured", emptyList(), onePc, listOf(pcWait)),
-            Row("computer added on the form", listOf(firstRun, pcWait), onePc, listOf(pcWait)),
-            Row("left the wait screen, restored on the form", listOf(firstRun), onePc, listOf(pcWait)),
-            Row("left the wait screen, restored on My device ID", listOf(firstRun, Screen.DeviceId), onePc, listOf(pcWait)),
-            Row(
-                "left the wait screen, then an offer arrives",
-                listOf(firstRun),
-                onePc.copy(devices = listOf(pc.copy(connected = true)), offers = listOf(media)),
-                listOf(pcWait),
-            ),
-            Row("offer arrives while Settings is open", listOf(pcWait, Screen.Settings), onePc.copy(offers = listOf(media)), listOf(pcWait, Screen.Settings)),
+            Row("computer configured", emptyList(), onePc, listOf(Screen.Computers)),
+            Row("computer configured, cold start before Syncthing runs", emptyList(), onePc.copy(offersKnown = false), listOf(Screen.Computers)),
+            Row("computer added on the form", listOf(firstRun, pcWait), onePc, listOf(Screen.Computers)),
+            Row("restored on the form of an older version", listOf(firstRun), twoPcs, listOf(Screen.Computers)),
+            Row("restored on My device ID above the form", listOf(firstRun, Screen.DeviceId), onePc, listOf(Screen.Computers)),
+            Row("Add another computer open", listOf(Screen.Computers, firstRun, Screen.DeviceId), onePc, listOf(Screen.Computers, firstRun, Screen.DeviceId)),
+            Row("Add another computer open, an offer arrives", listOf(Screen.Computers, firstRun), onePc.copy(offers = listOf(media)), listOf(pcWait)),
+            Row("left the wait screen, then an offer arrives", listOf(firstRun), onePc.copy(devices = listOf(pcOnline), offers = listOf(media)), listOf(pcWait)),
+            Row("offer arrives while Settings is open", listOf(Screen.Computers, Screen.Settings), onePc.copy(offers = listOf(media)), listOf(pcWait, Screen.Settings)),
+            Row("offer gone without a folder", listOf(pcWait), onePc, listOf(Screen.Computers)),
             Row("restart with an offer pending", emptyList(), twoPcs.copy(offers = listOf(media)), listOf(pcWait)),
-            Row("restart with one computer connected", emptyList(), twoPcs.copy(devices = listOf(laptop, pc.copy(connected = true))), listOf(pcWait)),
-            Row("restart with no computer connected", emptyList(), twoPcs, listOf(laptopWait)),
-            Row("two computers, the other one connects", listOf(laptopWait), twoPcs.copy(devices = listOf(laptop, pc.copy(connected = true))), listOf(laptopWait)),
-            Row("two computers, the other one offers", listOf(laptopWait), twoPcs.copy(offers = listOf(media)), listOf(pcWait)),
-            Row("two computers, both offer", listOf(laptopWait), twoPcs.copy(offers = listOf(media, notes)), listOf(laptopWait)),
+            Row("restart with one computer connected", emptyList(), twoPcs.copy(devices = listOf(laptop, pcOnline)), listOf(Screen.Computers)),
+            Row("all computers offline, no offers", emptyList(), twoPcs, listOf(Screen.Computers)),
+            Row("first computer offline, second online with an offer", emptyList(), twoPcs.copy(devices = listOf(laptop, pcOnline), offers = listOf(media)), listOf(pcWait)),
+            Row("second computer offers while the list shows both", listOf(Screen.Computers), twoPcs.copy(offers = listOf(media)), listOf(pcWait)),
+            Row("second computer offers while the first one's offer is shown", listOf(laptopWait), twoPcs.copy(offers = listOf(notes, media)), listOf(laptopWait)),
+            Row("first computer's offer gone, the second one offers", listOf(laptopWait), twoPcs.copy(offers = listOf(media)), listOf(pcWait)),
+            Row("two offers, the connected computer first", emptyList(), twoPcs.copy(devices = listOf(laptop, pcOnline), offers = listOf(notes, media)), listOf(pcWait)),
             Row("removed computer", listOf(pcWait), nothing, listOf(firstRun)),
-            Row("removed computer from Settings", listOf(pcWait, Screen.Settings), nothing, listOf(firstRun, Screen.Settings)),
-            Row("removed computer, another one stays", listOf(pcWait), nothing.copy(devices = listOf(laptop)), listOf(laptopWait)),
+            Row("removed computer from Settings", listOf(Screen.Computers, Screen.Settings), nothing, listOf(firstRun, Screen.Settings)),
+            Row("removed computer, another one stays", listOf(pcWait), nothing.copy(devices = listOf(laptop)), listOf(Screen.Computers)),
             Row("removed computer with its offer password open", listOf(pcWait, secretPassword), nothing, listOf(firstRun)),
             Row("offer needing a password", listOf(pcWait, secretPassword), onePc.copy(offers = listOf(secret)), listOf(pcWait, secretPassword)),
-            Row("offer needing a password, offers not read yet", listOf(pcWait, secretPassword), onePc.copy(offersKnown = false), listOf(pcWait, secretPassword)),
-            Row("offer needing a password, offer gone", listOf(pcWait, secretPassword), onePc, listOf(pcWait)),
+            Row("offer needing a password, Syncthing restarting", listOf(pcWait, secretPassword), onePc.copy(offersKnown = false), listOf(pcWait, secretPassword)),
+            Row("offer needing a password, offer gone", listOf(pcWait, secretPassword), onePc, listOf(Screen.Computers)),
             Row("offer needing a password, folder configured", listOf(pcWait, secretPassword), onePc.copy(folders = listOf(one)), listOf(files)),
-            Row("folder shared by the computer directly", listOf(pcWait), onePc.copy(folders = listOf(one)), listOf(files)),
-            Row("folders shared directly", listOf(pcWait), onePc.copy(folders = listOf(one, two)), listOf(Screen.Folders)),
-            Row("folder shared directly while Settings is open", listOf(pcWait, Screen.Settings), onePc.copy(folders = listOf(one)), listOf(files, Screen.Settings)),
+            Row("folder shared by the computer directly", listOf(Screen.Computers), onePc.copy(folders = listOf(one)), listOf(files)),
+            Row("folder shared directly while waiting on an offer", listOf(pcWait), onePc.copy(folders = listOf(one), offers = listOf(media)), listOf(files)),
+            Row("folders shared directly", listOf(Screen.Computers), onePc.copy(folders = listOf(one, two)), listOf(Screen.Folders)),
+            Row("folder shared directly while Settings is open", listOf(Screen.Computers, Screen.Settings), onePc.copy(folders = listOf(one)), listOf(files, Screen.Settings)),
             Row("folder shared directly while My device ID is open", listOf(firstRun, Screen.DeviceId), nothing.copy(folders = listOf(one)), listOf(files)),
-            Row("discovery repair stays open", listOf(pcWait, Screen.NetworkServers), onePc, listOf(pcWait, Screen.NetworkServers)),
+            Row("discovery repair stays open", listOf(Screen.Computers, Screen.NetworkServers), onePc, listOf(Screen.Computers, Screen.NetworkServers)),
         )
         for (row in rows) {
             assertEquals(row.name, row.expected, reduceStack(row.stack, row.state))
@@ -150,8 +154,28 @@ class StartStackTest {
     @Test
     fun pairingScreensEndWhereSettingsOpens() {
         assertEquals(listOf(pcWait, secretPassword), pairingScreens(listOf(pcWait, secretPassword, Screen.Settings, Screen.AddDevice)))
+        assertEquals(listOf(Screen.Computers, firstRun), pairingScreens(listOf(Screen.Computers, firstRun, Screen.Settings)))
         assertEquals(listOf(firstRun, Screen.DeviceId), pairingScreens(listOf(firstRun, Screen.DeviceId)))
         assertEquals(emptyList<Screen>(), pairingScreens(listOf(files, Screen.Settings, firstRun, waiting)))
+    }
+
+    @Test
+    fun theStateSummaryNamesEachComputersConnection() {
+        val seen = java.time.Instant.parse("2026-12-13T08:30:00Z")
+        val status = noFolders.copy(
+            devices = listOf(pc.copy(connected = true), laptop.copy(lastSeen = seen)),
+            pendingOffers = listOf(media),
+            connection = app.avoska.engine.Connection.Online(1, 2),
+            listSource = ListSource.LIVE,
+        )
+        assertEquals(
+            "computers=2 [PCPCPCP connected, LAPTOPX offline last seen 2026-12-13T08:30:00Z], offers=1 [media from PCPCPCP], " +
+                "folders=0, config=live, offers read, connection=online",
+            UiLog.state(status),
+        )
+        val starting = status.copy(devices = listOf(pc), pendingOffers = emptyList(), connection = app.avoska.engine.Connection.Connecting)
+        assertEquals(app.avoska.ui.pairing.PeerState.CONNECTING, app.avoska.ui.pairing.peerState(pc, starting.connection))
+        assertTrue(UiLog.state(starting).startsWith("computers=1 [PCPCPCP connecting], offers=0 []"))
     }
 
     @Test

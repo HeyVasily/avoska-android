@@ -71,12 +71,13 @@ import app.avoska.ui.common.SettingsAction
 import app.avoska.ui.files.OfflineBanner
 import kotlinx.coroutines.launch
 
-/** Flow 1, step 1. On first launch there is no back arrow; Settings opens from the top bar. */
+/** Flow 1, step 1. As the home screen of pairing it has no back arrow; Settings opens from the top bar. */
 @Composable
 internal fun AddDeviceScreen(
     viewModel: AddDeviceViewModel,
     firstLaunch: Boolean,
-    onBack: () -> Unit,
+    /** Null where Add a device is the home screen of pairing. */
+    onBack: (() -> Unit)?,
     onAdded: (deviceId: String) -> Boolean,
     onShowDeviceId: () -> Unit,
     active: Boolean = true,
@@ -140,7 +141,7 @@ internal fun AddDeviceScreen(
         topBar = {
             AppTopBar(
                 stringResource(R.string.add_a_device),
-                onBack = onBack.takeUnless { firstLaunch },
+                onBack = onBack,
                 actions = { onOpenSettings?.let { SettingsAction(it) } },
             )
         },

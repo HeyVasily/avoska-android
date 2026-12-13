@@ -175,7 +175,7 @@ internal fun KeepScreenOnWhileWaiting(waiting: Boolean, elapsedRealtime: () -> L
 }
 
 @Composable
-private fun PairingInstructions(phoneName: String, phoneId: String) {
+internal fun PairingInstructions(phoneName: String, phoneId: String) {
     Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(stringResource(R.string.pairing_confirm_step, phoneName))
         Text(phoneId, style = MaterialTheme.typography.bodyMedium)
@@ -186,7 +186,7 @@ private fun PairingInstructions(phoneName: String, phoneId: String) {
 }
 
 @Composable
-private fun DeviceLine(name: String, status: String, connected: Boolean) {
+internal fun DeviceLine(name: String, status: String, connected: Boolean, progress: Boolean = !connected) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 12.dp)) {
         AppIcon(R.drawable.ic_pc)
         Spacer(Modifier.width(16.dp))
@@ -199,7 +199,7 @@ private fun DeviceLine(name: String, status: String, connected: Boolean) {
                 color = if (connected) LocalStatusColors.current.ok else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (!connected) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
+        if (progress) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
     }
 }
 
@@ -252,7 +252,7 @@ private fun OfferCard(folder: String, deviceName: String, onAccept: (() -> Unit)
 }
 
 @Composable
-private fun Hint(text: String) {
+internal fun Hint(text: String) {
     Text(
         text,
         fontSize = 13.sp,

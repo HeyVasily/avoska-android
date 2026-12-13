@@ -2,6 +2,7 @@ package app.avoska.ui
 
 import android.util.Log
 import app.avoska.engine.EngineStatus
+import app.avoska.ui.pairing.peerState
 
 /** Navigation and pairing events under the `AvoskaUi` tag. Device IDs appear as their first 7 characters. */
 internal object UiLog {
@@ -24,6 +25,20 @@ internal object UiLog {
             else -> screen.route
         }
     }
+}
+
+/** The state navigation reads, for the log: why a screen was chosen. */
+internal fun UiLog.state(status: EngineStatus): String {
+    val computers = status.devices.joinToString(", ") { device ->
+        val state = peerState(device, status.connection).name.lowercase()
+        val seen = device.lastSeen?.let { " last seen $it" }.orEmpty()
+        "${shortId(device.id)} $state$seen"
+    }
+    val offers = status.pendingOffers.joinToString(", ") { "${it.folderId} from ${shortId(it.deviceId)}" }
+    val nav = status.navState()
+    return "computers=${status.devices.size} [$computers], offers=${status.pendingOffers.size} [$offers], " +
+        "folders=${status.folders.size}, config=${if (nav.live) "live" else status.listSource.name.lowercase()}, " +
+        "offers ${if (nav.offersKnown) "read" else "not read"}, connection=${status.connection::class.simpleName?.lowercase()}"
 }
 
 /** What changed for configured computers and their folder offers between [before] and [after]. */

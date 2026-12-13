@@ -70,8 +70,11 @@ from the awaited computer opens Files automatically. Use another ID removes the 
 no other computer configured, Add a device follows. Both screens offer Turn off when Offline mode is on.
 
 When opened from Settings, the wait screen shows the new computer's offers above Done.
-During pairing, Add a device, the wait screen and My device ID have the Settings gear at the
-end of the top bar. The first-run wait screen has no back arrow.
+During pairing, every screen has the Settings gear at the end of the top bar, and the screen
+that pairing opens on has no back arrow. Your computers shows a row per computer like the wait
+screen's device line, with Connected in the status colour, Connecting… with a spinner, or
+Offline with the relative last seen time; then the phone's name, ID and pairing steps, and an
+outlined Add another computer button at the bottom.
 Requests to connect show the computer's name and short ID with Add and Ignore on Add a device,
 My device ID and in the Devices section in Settings. Nearby IDs have identicons and fill
 the Add a device field on tap. Files shows the one-time introducer offer as a banner.

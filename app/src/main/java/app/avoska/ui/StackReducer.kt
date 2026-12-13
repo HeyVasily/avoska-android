@@ -37,26 +37,30 @@ internal fun reconcileStack(
 ): List<Screen> = reduceStack(stack, status.navState(), selectedPasswordFolder)
 
 /**
- * The first-run pairing screens of [stack]: from Add a device or a wait screen at the bottom up to
- * Settings, which can open above them. Empty when the stack does not start with pairing.
+ * The first-run pairing screens of [stack]: from its home screen at the bottom up to Settings,
+ * which can open above them. Empty when the stack does not start with pairing.
  */
 internal fun pairingScreens(stack: List<Screen>): List<Screen> {
     val bottom = stack.firstOrNull()
-    return if (bottom == Screen.AddDevice || bottom is Screen.ConnectFolder) stack.takeWhile { it != Screen.Settings } else emptyList()
+    val pairing = bottom == Screen.AddDevice || bottom == Screen.Computers || bottom is Screen.ConnectFolder
+    return if (pairing) stack.takeWhile { it != Screen.Settings } else emptyList()
 }
 
 /**
- * First run: the computer whose wait screen [state] calls for. A computer with a pending offer
- * comes first, so its offer can be accepted there; otherwise the [current] one while it is
- * configured, then a connected one, then the first configured one. Null with no computer.
+ * First run: the computer whose offer pairing shows, or null without a pending offer. The
+ * [current] one while it offers, then a connected one, then the first. While offers are not
+ * known (Syncthing not running), the [current] one stays while it is configured.
  */
-internal fun awaitedDevice(state: NavState, current: String?): String? {
+internal fun offeringDevice(state: NavState, current: String?): String? {
+    if (!state.offersKnown) return current?.takeIf { id -> state.devices.any { it.id == id } }
     val offering = state.devices.filter { device -> state.offers.any { it.deviceId == device.id } }
-    if (offering.isNotEmpty()) {
-        return (offering.firstOrNull { it.id == current } ?: offering.firstOrNull { it.connected } ?: offering.first()).id
-    }
-    return current?.takeIf { id -> state.devices.any { it.id == id } }
-        ?: (state.devices.firstOrNull { it.connected } ?: state.devices.firstOrNull())?.id
+    return (offering.firstOrNull { it.id == current } ?: offering.firstOrNull { it.connected } ?: offering.firstOrNull())?.id
+}
+
+/** The screen pairing shows for [state]. */
+internal fun pairingHome(state: NavState, current: String?): Screen = when {
+    state.devices.isEmpty() -> Screen.AddDevice
+    else -> offeringDevice(state, current)?.let(Screen::ConnectFolder) ?: Screen.Computers
 }
 
 /**
@@ -64,11 +68,15 @@ internal fun awaitedDevice(state: NavState, current: String?): String? {
  * after every navigation and on every change of [state], so no screen outlives its reason.
  *
  * - A configured folder: Files, or the folder list for several; first-run pairing screens give way.
- * - No folder and a configured computer: the wait screen of [awaitedDevice], with the Folder
- *   password screen of one of its pending offers above it.
+ * - No folder and a computer with a pending offer: that computer's wait screen, where its offer
+ *   is accepted automatically when eligible, with the Folder password screen of one of its
+ *   offers above it.
+ * - No folder, computers configured, no offer: the computers with their connection state, with
+ *   Add a device and My device ID above it.
  * - No folder and no computer: Add a device, with My device ID above it.
- * - Settings and what opens from it stay above the home screen; a removed computer takes its wait
- *   and offer password screens with it.
+ * - Screens above the home screen stay only if they were opened above that same screen.
+ *   Discovery and relays, Settings and what opens from Settings stay above any home screen; a
+ *   removed computer takes its wait and offer password screens with it.
  */
 internal fun reduceStack(
     stack: List<Screen>,
@@ -87,15 +95,17 @@ internal fun reduceStack(
         // A restored password form outside pairing keeps its place until the configuration is read.
         if (pairing.isEmpty() && above.any { it is Screen.FolderPassword && (it.forOffer || !state.live) }) return above
         val current = pairing.firstNotNullOfOrNull { (it as? Screen.ConnectFolder)?.deviceId }
-        val device = awaitedDevice(state, current)
-        val home = device?.let(Screen::ConnectFolder) ?: Screen.AddDevice
-        val overlays = pairing.filter { screen ->
+        val home = pairingHome(state, current)
+        val opened = pairing.indexOf(home).let { if (it < 0) emptyList() else pairing.drop(it + 1) }
+        val overlays = opened.filter { screen ->
             when (screen) {
-                Screen.DeviceId -> device == null
                 Screen.NetworkServers -> true
-                is Screen.FolderPassword -> screen.forOffer && screen.deviceId == device && (
-                    !state.offersKnown || state.offers.any { it.folderId == screen.folderId && it.deviceId == screen.deviceId }
-                    )
+                Screen.AddDevice -> home == Screen.Computers
+                Screen.DeviceId -> home == Screen.AddDevice || home == Screen.Computers
+                is Screen.FolderPassword -> home is Screen.ConnectFolder && screen.forOffer &&
+                    screen.deviceId == home.deviceId && (
+                        !state.offersKnown || state.offers.any { it.folderId == screen.folderId && it.deviceId == screen.deviceId }
+                        )
                 else -> false
             }
         }

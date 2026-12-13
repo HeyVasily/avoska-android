@@ -52,18 +52,23 @@ folder offers and configured folders, one rule sets the screen:
 
 - A configured folder: Files, or the folder list if there are several. The pairing screens
   give way, including a Folder password screen of an offer.
-- No folder and a configured computer: Confirm on your computer for one of them. A computer
-  with a pending offer comes first, so its sole eligible offer is accepted there
-  automatically; otherwise the computer already shown while it is configured, then a
-  connected one, then the first configured one. This screen is the home screen of pairing:
-  it has no back arrow, and Back leaves the app. Above it, only the Folder password screen of
-  one of its pending offers and Discovery and relays can stay open.
-- No folder and no computer: Add a device, with My device ID and Discovery and relays above it.
+- No folder and a computer with a pending offer: Confirm on your computer for that computer,
+  where its sole eligible offer is accepted automatically. The computer already shown keeps
+  the screen while it offers; otherwise a connected one comes first. Syncthing keeps pending
+  offers across restarts, so a restart returns here once Syncthing runs. Above it, only the
+  Folder password screen of one of its offers can stay open.
+- No folder, computers configured, no offer: Your computers. It lists every configured
+  computer as Connected, Connecting… while Syncthing starts, or Offline with when Syncthing
+  last saw it, says what to do next, and shows the phone's name and ID with the pairing steps.
+  Add another computer opens Add a device above it.
+- No folder and no computer: Add a device, with My device ID above it.
 
-A computer added from the form or from a request opens its wait screen. Add a device, Confirm
-on your computer and My device ID have a Settings action during pairing, so the configured
-devices can be seen and removed. Settings and what opens from it stay open above the home
-screen that the rule sets; a removed computer takes its wait and offer password screens with it.
+The screen the rule sets is the home screen of pairing: it has no back arrow, and Back leaves
+the app. Screens opened above it stay only while the rule keeps that home screen; Discovery
+and relays stays above any of them. A computer added from the form or from a request shows up
+in the rule's next screen. Every pairing screen has a Settings action, so the configured
+devices can be seen and removed; Settings and what opens from it stay open above the home
+screen, and a removed computer takes its wait and offer password screens with it.
 
 Add a device lists up to five nearby devices with their identicons. Tap an ID to fill the
 field, then tap Add device. The app holds a multicast lock for local discovery while this screen is open.

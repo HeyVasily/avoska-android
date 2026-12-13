@@ -40,6 +40,15 @@ class RestJsonTest {
     }
 
     @Test
+    fun lastSeenSkipsDevicesSyncthingNeverSaw() {
+        val stats = json("""
+            {"$peer":{"lastSeen":"2026-12-13T09:30:00+01:00","lastConnectionDurationS":12.5},
+             "$phone":{"lastSeen":"1970-01-01T01:00:00+01:00","lastConnectionDurationS":0},"bad":{"lastSeen":"soon"}}
+        """)
+        assertEquals(mapOf(peer to java.time.Instant.parse("2026-12-13T08:30:00Z")), parseLastSeen(stats))
+    }
+
+    @Test
     fun parsesIncomingRequestsAndKeepsTheOriginalRequestWhenIgnoring() {
         val pending = json("""{"$peer":{"name":"Desktop","address":"192.168.0.1:22000","time":"2026-12-11T12:00:00Z"}}""").jsonObject
         assertEquals(listOf(PendingDevice(peer, "Desktop")), parsePendingDevices(pending))

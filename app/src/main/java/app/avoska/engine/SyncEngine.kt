@@ -185,6 +185,8 @@ data class Device(
     val password: PasswordCheck? = null,
     val introducer: Boolean = false,
     val introducedBy: String? = null,
+    /** When Syncthing last saw the device connected; null if never. */
+    val lastSeen: java.time.Instant? = null,
 )
 
 data class SharedFolder(

@@ -81,8 +81,11 @@ All decided on 2026-11-02.
   user's back stack to the back stack the state requires. It runs on start, on restore, after
   every navigation and on every change of that state. A configured folder gives Files; a
   configured computer with a pending offer gives its wait screen, where the offer is accepted
-  automatically when eligible; a configured computer without offers gives its wait screen;
-  nothing configured gives Add a device. The UI does not wait for particular events, so no
+  automatically when eligible; configured computers without offers give Your computers, which
+  lists each with its connection state and last seen time from Syncthing's device statistics;
+  nothing configured gives Add a device. The app logs the state summary (counts, short device
+  IDs, connection states, offers) with the stack it chose on start, on restore and on each
+  change the state causes. The UI does not wait for particular events, so no
   screen stays open once the state no longer calls for it. Settings stays reachable from every
   first-run screen and stays open above the screen the state sets. Pairing screens are
   described in [flows.md](design/flows.md) flow 1.

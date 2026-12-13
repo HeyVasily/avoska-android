@@ -90,6 +90,7 @@ internal class RestSyncEngine(
         val indexedFolders: Set<String> = emptySet(),
         val folderConnections: Map<String, TimeMark> = emptyMap(),
         val connected: Set<String> = emptySet(),
+        val lastSeen: Map<String, Instant> = emptyMap(),
         val pendingDevices: List<PendingDevice> = emptyList(),
         val locallyDiscovered: Set<String> = emptySet(),
         val offers: List<FolderOffer> = emptyList(),
@@ -992,12 +993,17 @@ internal class RestSyncEngine(
                 peerLinks.value = peerLinksOf(connections)
                 val offers = parsePendingFolders(rest.get("rest", "cluster", "pending", "folders"))
                 val pendingDevices = parsePendingDevices(rest.get("rest", "cluster", "pending", "devices"))
+                // Last seen only informs pairing, so a failed read keeps the previous values.
+                val lastSeen = runCatching { parseLastSeen(rest.get("rest", "stats", "device")) }
+                    .onFailure { if (it is CancellationException) throw it else Log.w(TAG, "read device stats", it) }
+                    .getOrNull()
                 val now = TimeSource.Monotonic.markNow()
                 val folderPeers = config.folders.associate { it.id to it.deviceIds }
                 live.update { current ->
                     current.copy(
                         config = config,
                         connected = connected,
+                        lastSeen = lastSeen ?: current.lastSeen,
                         offers = offers,
                         pendingDevices = pendingDevices,
                         folderConnections = connectedFolderTimes(folderPeers, current.encryption.connected, current.folderConnections, now),
@@ -1275,6 +1281,7 @@ internal class RestSyncEngine(
                 password = l.encryption.problems[it.id],
                 introducer = it.introducer,
                 introducedBy = it.introducedBy,
+                lastSeen = l.lastSeen[it.id] ?: cached?.devices?.firstOrNull { cached -> cached.id == it.id }?.lastSeen,
             )
         }
     } ?: cached?.devices.orEmpty()
