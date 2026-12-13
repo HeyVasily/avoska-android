@@ -16,8 +16,8 @@ When the computer that holds the files is on the same local network as the phone
 
 ## Done
 - Findings: the Local peers entry in `docs/decisions.md`; host tests in `engine/local_peers_test.go`.
-- On a metered network allowed by a local device, Sync runs in a local-only Syncthing session (`localOnly` network option, `engine/bridge/localnet.go`): relays, global discovery, STUN and NAT off, `allowedNetworks` on every device. Downloads use only devices configured when the session started. The run keeps its session, bound to the default network and its links (`SessionHolds.kt`, `transferGate` in `NetworkSettings.kt`). The steady state is strict; network switches, peers changing network and device changes are best effort.
-- Host tests with a real relay: a local-only session never uses it, a download waits until the direct link returns, an excluded subnet stays unconnected when the phone dials or listens. Session restart under a second on the host.
+- On a metered network allowed by a local device, Sync runs in a local-only Syncthing session (`localOnly` network option, `engine/bridge/localnet.go`): relays, global discovery, STUN and NAT off, TCP listeners only, `allowedNetworks` on every device. Downloads use only devices configured when the session started. The run keeps its session, bound to the default network and its links (`SessionHolds.kt`, `transferGate` in `NetworkSettings.kt`). Network switches and device changes are best effort.
+- Host tests with a real relay: a local-only session never uses it, a download waits until the direct link returns, an excluded subnet stays unconnected when the phone dials or listens, a computer that reaches the phone only over QUIC connects only in a normal session. Session restart under a second on the host.
 - A refused stricter Sync job is cancelled and the Sync stays paused; Sync, Download now and update jobs hold a multicast lock released at stop.
 - The emulator run finds the peer by one local announcement, checks the direct local connection, the multicast lock and that no connection since pairing used the relay.
 

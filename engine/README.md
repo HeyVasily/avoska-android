@@ -96,14 +96,15 @@ Syncthing's local discovery setting.
 
 `"localOnly": true` starts a session that connects only over local networks:
 it turns relays, global discovery, STUN and NAT off whatever the server lists
-say, and sets `allowedNetworks` on every configured device and on the device
-defaults to the subnets of the running interfaces, loopback, link-local and
+say, keeps only the `tcp` entries of the listen list (a QUIC connection the
+phone accepts could move to another address after admission), and sets
+`allowedNetworks` on every configured device and on the device defaults to
+the subnets of the running interfaces, loopback, link-local and
 `alwaysLocalNets`. Syncthing then neither dials nor accepts a configured
-device's connection from another address. This holds in the steady state;
-transitions are best effort: an open connection is not checked again when an
-address changes, for example a QUIC connection that migrates after admission,
-so a network switch or a peer that moves can carry a little data over a
-non-local path until the app ends the session.
+device's connection from another address. Open connections are not checked
+again: after a switch of the phone's network, which ends the run in the app,
+or a device removed and added again, a connection admitted before can still
+carry data.
 `Start` fails when it cannot read the interfaces or the enumeration finds
 none. A start without `localOnly` clears `allowedNetworks` again. Syncthing does not re-check open connections when its
 configuration changes, so the app switches modes by restarting the session. The app's Discovery and relays screen
@@ -163,7 +164,9 @@ Run the index scale test with
   discovery. The local-only tests check that a local-only session never uses
   the relay, that a running download waits while only the relay is left and
   resumes over the local address, that `allowedNetworks` refuses an address
-  outside the allowed subnets, both when the phone dials and when it listens.
+  outside the allowed subnets, both when the phone dials and when it listens,
+  and that a computer that can reach the phone only over QUIC connects only
+  in a normal session.
   They log each session restart's time.
 - The test binary with `ENGINE_ANNOUNCE_TO=<file>` and
   `ENGINE_ANNOUNCE="<device ID> <address>..."` writes that device's local

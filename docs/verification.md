@@ -120,16 +120,19 @@ returns, with no relay session. An `allowedNetworks` subnet that excludes the
 peer's address keeps it unconnected, and a configuration change keeps the
 list. With the phone as the only listener, a local-only session refuses the
 computer's dial from outside its local networks and accepts the same dial once
-they include the address. Each test logs its session restart times as `RESULT` lines. Bridge tests
-check that a local-only start turns the servers and NAT off, restricts
+they include the address. A computer that can dial the phone only over QUIC
+never connects to a local-only session, which listens on TCP only, and a
+normal session accepts it over QUIC. Each test logs its session restart times as `RESULT` lines. Bridge tests
+check that a local-only start turns the servers and NAT off, keeps only TCP listeners, restricts
 every device and the defaults until a normal start, fails without local
 networks or when the interface enumeration finds none, and that downloads use
 only devices configured when the session started. JVM tests cover which runs
 hold a local-only session, the transfer gate per held session and network,
 the policy read at the moment of the hold and of dispatch, a hold that never
 counted releasing nothing, a refusal classified by the constraint it
-attempted, cancelling only a refused stricter Sync job, and keeping the paused
-Sync through Download now runs and refused resumes, and
+attempted, cancelling only a refused stricter Sync job, ending a retry Android
+dispatched before the refusal without a transfer, and keeping the paused Sync
+through Download now runs, before or after the refusal, and refused resumes, and
 releasing the multicast lock once, at the stop of a job or an update.
 The stock public addresses are checked as configuration. The 20 GB index
 scale case is opt-in. Run it with
