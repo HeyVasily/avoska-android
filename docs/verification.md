@@ -110,6 +110,20 @@ replace the public defaults and can redirect requests. `ValidateNetwork`
 applies Syncthing's run-time rules for discovery and relay addresses before a
 start, and the three JSON strings the app's Discovery and relays screen writes
 are checked as golden samples.
+The local peer host tests run a private relay (`strelaysrv` from the pinned
+module) and read its `/status` counters. A normal session pulls a file through
+the relay only, and the relay's proxied bytes grow by at least the file size.
+A local-only session reachable only through that relay never connects, and the
+relay proxies nothing for it. A download that started over the direct link
+waits while only the relay is left and finishes once the direct address
+returns, with no relay session. An `allowedNetworks` subnet that excludes the
+peer's address keeps it unconnected, and a configuration change keeps the
+list. Each test logs its session restart times as `RESULT` lines. Bridge tests
+check that a local-only start turns the servers and NAT off, restricts every
+device and the defaults until a normal start, fails without local networks,
+and that downloads use only devices configured when the session started. JVM
+tests cover which runs hold a local-only session, the transfer gate per held
+mode, cancelling a refused Sync job and releasing the multicast lock once.
 The stock public addresses are checked as configuration. The 20 GB index
 scale case is opt-in. Run it with
 `ENGINE_INDEX_SCALE=1 bash dev/test-engine.sh -test.run '^TestBridgeIndexScale$'`.
@@ -150,7 +164,7 @@ The script checks, in order:
 
 1. The installed app starts Syncthing in its own process (the state probe shows it running; a `base.apk` mapping in `/proc/<pid>/maps` whose offset lies inside `libgojni.so`'s bytes in the APK, since the library is mapped from the APK without extraction).
 2. The peer adds the phone's device ID (from the debug state probe) and shares the folder with it. The phone adds the peer through the app's Add a device screen: the ID is typed in chunks of 8 characters and each chunk checked in the field (the emulator's `input text` drops characters under load), and Enter, the field's Done action, adds it. The runner checks that Syncthing's Auto Accept flag is off.
-3. The phone finds the peer by local discovery. The emulator's network does not pass the host's broadcasts, so a process on the device sends the peer's announcement, with its direct address and its relay address, to Syncthing's discovery port every 2 seconds. The phone connects directly, and Syncthing marks the connection local. In broker mode the peer relay listens on the host's IP address because the broker's adb server runs in another network namespace.
+3. The phone finds the peer by local discovery. The peer has joined its relay (the relay's `/status` counts its connection). The emulator's network does not pass the host's broadcasts, so the harness sends the peer's announcement, with its direct address and its relay address, to Syncthing's discovery port on the device three times; the harness test binary writes the packet. The phone's discovery cache holds both addresses, the phone connects directly, and Syncthing marks the connection local. The later scenarios restart Syncthing, which empties the discovery cache, so the harness then sets the peer's direct address on the phone. In broker mode the peer relay listens on the host's IP address because the broker's adb server runs in another network namespace.
 4. The first-run wait screen accepts the connected, trusted peer's single password-free offer automatically. The runner waits for Files to open and show the peer's list.
 5. Files lists the peer names and subdirectory content, including names with special characters.
 6. Nothing is downloaded: the folder is receive-only and ignores `*`. The phone's database has 0 local bytes and needs nothing. Only `.stignore` is on disk, and the peer sees the phone at 100%. Selecting a file stores the intent in `files/selection.json`.
@@ -163,8 +177,8 @@ The script checks, in order:
 13. Deselecting a folder after its active Sync stages a fresh part removes the part and finishes the job with zero files while the peer stays paused. On-device files ask first; afterwards no regular file is left under `files/library`, the catalogue is empty and `selection.json` has no pending removal. Screenshots `deselect-confirm` and `deselect-done`.
 14. Files of 4095, 4096, 4097, 16383, 16384, 16385 and 131073 bytes in `Sizes/` (around 4 KiB pages, 16 KiB pages and the 128 KiB block) arrive in one Sync with the peer's SHA-256; the state probe shows that Sync job start, end and finish with every file. Deselecting `Sizes/` removes them.
 15. Home without a transfer: Syncthing stops within 5 s (device clock, read just before Home, to the probe's stop time; the open `/rest/events` long-poll is cancelled, not waited out), its REST API closes, the peer sees the phone disconnect. Opening the app starts it again and reconnects.
-16. Saving Discovery and relays Off stops and restarts the running session exactly once. The new session applies the saved options and reconnects the peer.
-17. Offline mode stops Syncthing within 5 s. A cold start preserves the stopped session and the Offline mode label. Turning Offline mode off starts Syncthing and reconnects the peer.
+16. Saving Discovery and relays Off stops and restarts the running session exactly once. The new session applies the saved options and reconnects the static peer.
+17. Offline mode stops Syncthing within 5 s. A cold start preserves the stopped session and the Offline mode label. Turning Offline mode off starts Syncthing and reconnects the static peer.
 18. Every connection of the phone that the peer recorded since pairing (`DeviceConnected` events) was direct; none went through the relay.
 19. No crash in the crash buffer: the crash buffer, read whole after the checks, has no entry of the app after the marker the script wrote into it when the device phase began. A buffer without the marker was cleared or rotated, and the check fails (`dev/crash-coverage.py`).
 `SizesTest` verifies size formatting. `FilesScreenTest` verifies the rendered row size and the idle free-space hint. `NetworkServersScreenTest`, the network settings tests, and `TestCustomNetworkAndDisabledServers` cover the Discovery and relays controls and configuration. `ReconcilerTest` and the Resilience rename invariant cover moving a local copy with its selection and reusing its bytes.

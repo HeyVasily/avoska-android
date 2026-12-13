@@ -63,7 +63,7 @@ class AppContainer(context: Context, demo: Boolean) {
         combine(network, settings.preferences, peerLinks) { state, prefs, links -> state.block(prefs.syncNetwork, links) }
             .stateIn(appScope, SharingStarted.Eagerly, network.value.block(settings.preferences.value.syncNetwork))
     }
-    /** Sync downloads on the current network use only local links; the bridge enforces it. */
+    /** A Sync on the current network runs in a local-only Syncthing session. */
     private val localOnly: StateFlow<Boolean> = if (network == null) MutableStateFlow(false) else {
         combine(network, settings.preferences) { state, prefs -> state.localLinksOnly(prefs.syncNetwork) }
             .stateIn(appScope, SharingStarted.Eagerly, network.value.localLinksOnly(settings.preferences.value.syncNetwork))

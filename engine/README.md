@@ -24,13 +24,13 @@ and errors. Calls that return data encode it as JSON or a single string.
 | `StagedFiles(targetDir)` | JSON array of staged files whose bitmap names them, with `folder`, `name`, `bytes` (allocated by the part and its bitmap) and `busy` (written by the running job). Works while Syncthing is stopped. |
 | `ValidateNetwork(networkJSON)` | Nil when `Start` would accept the network options, otherwise the reason. Needs no running instance. |
 | `DiscardStaged(targetDir, folder, namesJSON, orphans)` | Removes the part, bitmap and bitmap temp file of each named file. Names of the running job are skipped. With `orphans`, also removes staged files that no bitmap names. Returns JSON with `freedBytes` and `busy`, the skipped names. Works while Syncthing is stopped. |
-| `StartDownload(folder, namesJSON, targetDir, sync)` | A job ID. Pass a nonempty JSON array of folder-relative file names and an absolute output path inside the app-private directory that contains the engine home (`filesDir` on Android). The output must be disjoint from the shared folders and the engine home. All names must already resolve to regular files in the local index. Duplicate names are downloaded once. A `sync` job follows `SetLocalOnly`; other jobs use any connection. |
-| `SetLocalOnly(on)` | While on, sync jobs send block requests only to devices whose every connection Syncthing marks local (`isLocal` in `/rest/system/connections`). The bridge checks before each block request, reads the connections again after each connection event and at least every second, and waits while no provider qualifies. A new instance starts with it off. |
+| `StartDownload(folder, namesJSON, targetDir)` | A job ID. Pass a nonempty JSON array of folder-relative file names and an absolute output path inside the app-private directory that contains the engine home (`filesDir` on Android). The output must be disjoint from the shared folders and the engine home. All names must already resolve to regular files in the local index. Duplicate names are downloaded once. In a local-only session, jobs download only from devices configured when the session started. |
 | `DownloadProgress(jobID)` | JSON with `state` (`running`, `completed`, `cancelled` or `failed`), an optional `error`, `bytesDone`, `bytesTotal` and `files`. Each file gives its name, byte counts, block reuse and fetch counts, and whether it is complete, along with its pinned `blocksHash`, `modTime` and `version`. The job’s `reason` is empty, `index-changed` or `no-space`. |
 | `CancelDownload(jobID)` | Waits for the job to stop and its parts to close. Repeating cancellation for the latest job is safe. |
 | `PageSize()` | The memory page size the Go runtime uses. |
 | `SetCrashOutput(path)` | The Go runtime also writes the trace of a fatal error to this file, replacing its content, for the life of the process. |
 | `PanicForTest(message)` | Panics on a new goroutine, which ends the process. Only the instrumented crash test calls it. |
+| `SetLocalNetworksForTest(networksJSON)` | Replaces the interface subnets a local-only session allows with a JSON array of CIDRs; an empty string restores the phone's interfaces. Only tests call it. |
 | `CheckDatabase(home)` | With Syncthing stopped, SQLite's integrity check of every database file in the home, one `name: result` line each; an error unless every result is `ok`. |
 
 A session retains the latest job's snapshot and accepts one active job. Each
@@ -92,7 +92,17 @@ defaults and are supplied as arrays of discovery URLs, relay URLs and STUN
 `host:port` addresses. The user selects the server, which controls its
 redirects and any relay addresses its dynamic pool returns. Unknown keys and
 null values are rejected. Local discovery uses
-Syncthing's local discovery setting. The app's Discovery and relays screen
+Syncthing's local discovery setting.
+
+`"localOnly": true` starts a session that connects only over local networks:
+it turns relays, global discovery, STUN and NAT off whatever the server lists
+say, and sets `allowedNetworks` on every configured device and on the device
+defaults to the subnets of the running interfaces, loopback, link-local and
+`alwaysLocalNets`. Syncthing then neither dials nor accepts a configured
+device's connection from another address. `Start` fails when it cannot read
+the interfaces or finds none. A start without `localOnly` clears
+`allowedNetworks` again. Syncthing does not re-check open connections when its
+configuration changes, so the app switches modes by restarting the session. The app's Discovery and relays screen
 chooses the options; `ValidateNetwork(networkJSON)` checks them as `Start`
 would, without starting Syncthing.
 
@@ -145,7 +155,14 @@ Run the index scale test with
 - Both use temporary homes, static `tcp://127.0.0.1:<port>` addresses, and
   have global and local discovery, relays, NAT, usage and crash reporting,
   upgrades and the browser turned off. The local peer tests add a private relay
-  on loopback and, for the upgrade, local discovery. The phone folder is receive-only and is
+  on loopback, read its `/status` counters, and, for the upgrade, local
+  discovery. The local-only tests check that a local-only session never uses
+  the relay, that a running download waits while only the relay is left and
+  resumes over the local address, and that `allowedNetworks` refuses an
+  address outside the allowed subnets. They log each session restart's time.
+- The test binary with `ENGINE_ANNOUNCE_TO=<file>` and
+  `ENGINE_ANNOUNCE="<device ID> <address>..."` writes that device's local
+  discovery packet; the emulator harness sends it to the phone. The phone folder is receive-only and is
   created paused, set to `*`, then unpaused.
 
 ## Pinned versions
