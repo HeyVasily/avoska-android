@@ -70,8 +70,13 @@ internal class RestSyncEngine(
     private val dataUsed: (DataUsed) -> Unit = {},
     /** The engine publishes here how Syncthing reaches its connected devices. */
     private val peerLinks: MutableStateFlow<PeerLinks> = MutableStateFlow(PeerLinks.UNKNOWN),
-    /** Sync on this network may use only local networks: a run holds a local-only session. */
-    private val localOnly: StateFlow<Boolean> = MutableStateFlow(false),
+    /**
+     * The network setting's demand on a Sync now, read from the current inputs at each decision:
+     * whether it is blocked, and the network a local-only session is bound to.
+     */
+    private val syncPolicy: () -> SyncPolicy = { SyncPolicy(blocked = networkBlock.value != null) },
+    /** Emits when an input of [syncPolicy] changes, so waiting and running transfers check it again. */
+    private val policyChanges: Flow<Any?> = networkBlock,
 ) : SyncEngine {
     private data class Live(
         val running: Boolean = false,
@@ -120,7 +125,8 @@ internal class RestSyncEngine(
         indexedFolders = cached?.indexedFolders.orEmpty(),
     ))
     private val folders = MutableStateFlow<Map<String, FolderData>>(emptyMap())
-    private val holds = MutableStateFlow(0)
+    private val sessionHolds: SessionHolds = SessionHolds(syncPolicy) { transfers.wake() }
+    private val holds = sessionHolds.holds
     private val ready = MutableStateFlow(false)
     private val catalogueLock = Mutex()
     private val localRemovalRevision = MutableStateFlow(0L)
@@ -143,11 +149,20 @@ internal class RestSyncEngine(
     /** The options of the session that is running, if any. */
     private val sessionNetwork = MutableStateFlow<String?>(null)
 
-    /** The session mode chosen by the run that took the first hold; null without a hold. */
-    private val held = MutableStateFlow<HeldSession?>(null)
+    /** The session chosen by the run that took the first hold; null without a hold. */
+    private val held = sessionHolds.held
 
     /** Holds and the applied options change together, so a new hold never meets a pending restart. */
-    private val holdLock = Any()
+    private val holdLock = sessionHolds.lock
+
+    /**
+     * A session without local-only mode runs with its REST API, or none will run: the moment a
+     * change of the paired devices may be written.
+     */
+    private val normalSession get() = combine(sessionNetwork, api, visible, offline, live) { options, rest, shown, disabled, state ->
+        if (options != null) !isLocalOnlyOptions(options) && (rest != null || state.failure != null)
+        else rest == null && (!shown || disabled || state.failure != null)
+    }
     private var reconnectPending = false
 
     private fun reconnectAfterRemoval() = synchronized(holdLock) {
@@ -178,7 +193,7 @@ internal class RestSyncEngine(
     private val api = MutableStateFlow<RestApi?>(null)
     @Volatile private var refreshRequests: Channel<Set<String>?>? = null
 
-    val transfers = Transfers(transferBackend(), transferHost, trace = trace)
+    val transfers: Transfers = Transfers(transferBackend(), transferHost, trace = trace)
 
     private val availability = combine(offline, networkBlock, removalFailed, network, appliedNetwork) { o, b, r, wanted, applied ->
         Availability(o, b, r, wanted != applied)
@@ -231,7 +246,7 @@ internal class RestSyncEngine(
         scope.launch { network.collect { applyNetwork() } }
         if (trace !== EngineTrace.NONE) scope.launch { transfers.state.collect(trace::transfer) }
         scope.launch { networkBlock.collect { transfers.wake(); offerUpdates() } }
-        scope.launch { localOnly.collect { transfers.wake() } }
+        scope.launch { policyChanges.collect { transfers.wake() } }
     }
 
     override fun setAppVisible(visible: Boolean) {
@@ -464,7 +479,11 @@ internal class RestSyncEngine(
     private suspend fun recoverFolderRemovals(rest: RestApi): Boolean =
         selection.folderRemovals().fold(false) { changed, id -> removeJournalledFolder(id, rest) || changed }
 
-    override suspend fun removeDevice(deviceId: String): Boolean {
+    override suspend fun removeDevice(deviceId: String): Boolean = sessionHolds.changeDevices(normalSession) {
+        removeDeviceNow(deviceId)
+    }
+
+    private suspend fun removeDeviceNow(deviceId: String): Boolean {
         val rest = api.value?.takeUnless { offline.value } ?: return false
         return withContext(Dispatchers.IO) {
             configLock.withLock {
@@ -573,9 +592,10 @@ internal class RestSyncEngine(
         Triple(rest.takeIf { state.listed != null }, disabled, state.failure != null)
     }.first { (rest, disabled, failed) -> rest != null || disabled || failed }
 
-    override suspend fun addDevice(deviceId: String, untrusted: Boolean): AddDeviceResult = withContext(Dispatchers.IO) {
-        addWhenReady(deviceId, untrusted)
-    }
+    override suspend fun addDevice(deviceId: String, untrusted: Boolean): AddDeviceResult =
+        sessionHolds.changeDevices(normalSession) {
+            withContext(Dispatchers.IO) { addWhenReady(deviceId, untrusted) }
+        }
 
     override fun retryEngineStart() {
         if (live.value.failure != null) {
@@ -1144,7 +1164,7 @@ internal class RestSyncEngine(
     private fun transferBackend() = object : TransferBackend {
         // Connections are not read for the held run: they reset when its session starts.
         override fun gate(request: TransferRequest): TransferPause? =
-            transferGate(request.kind, offline.value, held.value, localOnly.value, networkBlock.value != null)
+            sessionHolds.gate(request.kind, offline.value)
 
         override fun freeBytes() = freeSpace()
         override fun select(ref: FileRef) { setKeep(ref, true) }
@@ -1158,10 +1178,7 @@ internal class RestSyncEngine(
         }
 
         override suspend fun acquire(request: TransferRequest) {
-            synchronized(holdLock) {
-                if (holds.value == 0) held.value = heldSession(request.kind, localOnly.value)
-                holds.update { it + 1 }
-            }
+            sessionHolds.take(request.kind)
             // Ready only counts for a session with the applied options and mode: one about to
             // restart for new options is not used.
             combine(ready, live, offline, sessionNetwork, appliedNetwork) { loaded, session, disabled, running, applied ->
@@ -1172,9 +1189,7 @@ internal class RestSyncEngine(
 
         override suspend fun release() {
             api.value?.let { countDataUsed(it) }
-            synchronized(holdLock) {
-                holds.update { it - 1 }
-                if (holds.value == 0) held.value = null
+            sessionHolds.drop {
                 applyNetwork()
                 reconnectIfIdle()
             }

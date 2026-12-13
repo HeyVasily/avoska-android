@@ -128,6 +128,9 @@ internal class Transfers(
     private val waitingSync = MutableStateFlow<SyncStatus?>(null)
     val syncWaitingForNetwork = waitingSync.asStateFlow()
 
+    /** A Sync paused for the user to resume while another transfer is shown; shown when that one ends. */
+    private var pausedSync: SyncStatus? = null
+
     private var running: Run? = null
     private var scheduled: TransferRequest? = null
     private var scheduledId = 0L
@@ -220,6 +223,7 @@ internal class Transfers(
         }
         if (accepted) {
             if (cancelledStart?.first == request) cancelledStart = null
+            if (request == SYNC) pausedSync = null
             suppressUpdates = false
             if (select && request.kind == SyncKind.SINGLE_DOWNLOAD) request.refs.forEach(backend::select)
             if (queueAfterSync) {
@@ -331,6 +335,7 @@ internal class Transfers(
         val active = running?.takeIf { it.request.kind == target }
         val waiting = waitingSync.value?.takeIf { target == SyncKind.SYNC }
         val shown = current.request?.takeIf { it.kind == target }
+        if (target == SyncKind.SYNC && result == TransferResult.Stopped) pausedSync = null
         if (pending == null && active == null && waiting == null && shown == null) {
             if (result == TransferResult.Stopped) cancelScheduled(target)
             return@synchronized
@@ -389,7 +394,13 @@ internal class Transfers(
             cancelledStart = SYNC to NETWORK_PAUSE
         }
         waitingSync.value = null
-        mutable.value = TransferState(TransferPhase.PAUSED, SYNC, status, current.failure)
+        if (current.request != null && current.request != SYNC && current.phase != TransferPhase.IDLE) {
+            // Another transfer is shown: it keeps the screen, and the Sync shows once it ends.
+            pausedSync = status
+            mutable.value = current.copy(next = if (pending) null else current.next)
+        } else {
+            mutable.value = TransferState(TransferPhase.PAUSED, SYNC, status, current.failure)
+        }
         host.showSyncPause(status)
     }
 
@@ -847,7 +858,7 @@ internal class Transfers(
                 TransferState(TransferPhase.PAUSED, request, status)
             }
             else -> {
-                val waiting = waitingSync.value
+                val waiting = waitingSync.value ?: pausedSync.also { pausedSync = null }
                 val failure = (result as? TransferResult.Failed)?.reason
                     ?: mutable.value.failure.takeIf { request?.kind == SyncKind.SINGLE_DOWNLOAD }
                 if (waiting == null) TransferState(failure = failure)

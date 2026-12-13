@@ -125,40 +125,53 @@ class NetworkSettingsTest {
         assertEquals("true", json.getValue("localOnly").jsonPrimitive.content)
         assertEquals(0, json.getValue("relayServers").jsonArray.size)
         assertEquals(off, sessionNetworkOptions(off, null))
-        assertEquals(off, sessionNetworkOptions(off, HeldSession(SyncKind.SYNC, localOnly = false)))
-        assertEquals(localOnlyOptions(off), sessionNetworkOptions(off, HeldSession(SyncKind.SYNC, localOnly = true)))
+        assertEquals(off, sessionNetworkOptions(off, HeldSession(SyncKind.SYNC)))
+        assertEquals(localOnlyOptions(off), sessionNetworkOptions(off, HeldSession(SyncKind.SYNC, "wifi")))
+        assertTrue(isLocalOnlyOptions(localOnlyOptions(off)))
+        assertFalse(isLocalOnlyOptions(off))
+        assertFalse(isLocalOnlyOptions(""))
     }
 
     @Test
     fun onlySyncAndUpdateRunsHoldALocalOnlySession() {
-        assertEquals(HeldSession(SyncKind.SYNC, true), heldSession(SyncKind.SYNC, localOnly = true))
-        assertEquals(HeldSession(SyncKind.UPDATE, true), heldSession(SyncKind.UPDATE, localOnly = true))
-        assertEquals(HeldSession(SyncKind.SYNC, false), heldSession(SyncKind.SYNC, localOnly = false))
+        val local = SyncPolicy(blocked = false, localNetwork = "wifi")
+        assertEquals(HeldSession(SyncKind.SYNC, "wifi"), heldSession(SyncKind.SYNC, local))
+        assertEquals(HeldSession(SyncKind.UPDATE, "wifi"), heldSession(SyncKind.UPDATE, local))
+        assertEquals(HeldSession(SyncKind.SYNC), heldSession(SyncKind.SYNC, SyncPolicy(blocked = false)))
         // Download now runs on any network, so it always takes a normal session.
-        assertEquals(HeldSession(SyncKind.SINGLE_DOWNLOAD, false), heldSession(SyncKind.SINGLE_DOWNLOAD, localOnly = true))
+        assertEquals(HeldSession(SyncKind.SINGLE_DOWNLOAD), heldSession(SyncKind.SINGLE_DOWNLOAD, local))
     }
 
     @Test
-    fun theGateFollowsTheModeOfTheHeldSession() {
+    fun theGateFollowsTheSessionOfTheHold() {
         val sync = SyncKind.SYNC
-        val local = HeldSession(sync, localOnly = true)
-        val normal = HeldSession(sync, localOnly = false)
+        val onWifi = HeldSession(sync, "wifi")
+        val normal = HeldSession(sync)
+        val wifi = SyncPolicy(blocked = false, localNetwork = "wifi")
+        val open = SyncPolicy(blocked = false)
+        val blocked = SyncPolicy(blocked = true)
         // Offline wins; Download now passes otherwise.
-        assertEquals(TransferPause.OFFLINE, transferGate(SyncKind.SINGLE_DOWNLOAD, true, null, false, false))
-        assertNull(transferGate(SyncKind.SINGLE_DOWNLOAD, false, local, false, true))
-        // Before a hold, the network policy decides.
-        assertNull(transferGate(sync, false, null, localOnly = true, blocked = false))
-        assertEquals(TransferPause.NETWORK, transferGate(sync, false, null, localOnly = false, blocked = true))
-        // A local-only session runs while the policy still needs it, whatever the link hint says.
-        assertNull(transferGate(sync, false, local, localOnly = true, blocked = true))
-        assertNull(transferGate(sync, false, normal, localOnly = false, blocked = false))
-        // A policy change after acquire never changes the running mode: the run pauses for the network.
-        assertEquals(TransferPause.NETWORK, transferGate(sync, false, local, localOnly = false, blocked = false))
-        assertEquals(TransferPause.NETWORK, transferGate(sync, false, normal, localOnly = true, blocked = false))
-        assertEquals(TransferPause.NETWORK, transferGate(sync, false, normal, localOnly = false, blocked = true))
+        assertEquals(TransferPause.OFFLINE, transferGate(SyncKind.SINGLE_DOWNLOAD, true, null, open, false))
+        assertNull(transferGate(SyncKind.SINGLE_DOWNLOAD, false, onWifi, blocked, true))
+        // Before a hold, the policy decides.
+        assertNull(transferGate(sync, false, null, wifi, false))
+        assertEquals(TransferPause.NETWORK, transferGate(sync, false, null, blocked, false))
+        // A local-only session runs while the policy still asks for it on the same network,
+        // whatever the link hint says.
+        assertNull(transferGate(sync, false, onWifi, wifi.copy(blocked = true), false))
+        assertNull(transferGate(sync, false, normal, open, false))
+        // Another default network, or new addresses or routes on it, end the run.
+        assertEquals(TransferPause.NETWORK, transferGate(sync, false, onWifi, wifi.copy(localNetwork = "cellular"), false))
+        // A policy change after acquire never changes the running session: the run pauses.
+        assertEquals(TransferPause.NETWORK, transferGate(sync, false, onWifi, open, false))
+        assertEquals(TransferPause.NETWORK, transferGate(sync, false, normal, wifi, false))
+        assertEquals(TransferPause.NETWORK, transferGate(sync, false, normal, blocked, false))
+        // A pending change of the paired devices ends a local-only run, not a normal one.
+        assertEquals(TransferPause.NETWORK, transferGate(sync, false, onWifi, wifi, true))
+        assertNull(transferGate(sync, false, normal, open, true))
         // A Sync queued behind a Download now hold follows the policy, not that hold.
-        val download = HeldSession(SyncKind.SINGLE_DOWNLOAD, localOnly = false)
-        assertNull(transferGate(sync, false, download, localOnly = true, blocked = false))
-        assertEquals(TransferPause.NETWORK, transferGate(sync, false, download, localOnly = false, blocked = true))
+        val download = HeldSession(SyncKind.SINGLE_DOWNLOAD)
+        assertNull(transferGate(sync, false, download, wifi, false))
+        assertEquals(TransferPause.NETWORK, transferGate(sync, false, download, blocked, false))
     }
 }

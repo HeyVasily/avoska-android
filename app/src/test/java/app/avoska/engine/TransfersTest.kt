@@ -284,6 +284,40 @@ class TransfersTest {
     }
 
     @Test
+    fun refusedJobDuringDownloadNowKeepsTheDownloadAndThenShowsTheSyncPaused() = runTest {
+        val f = fixture(ONE, TWO)
+        f.backend.allowCompletion = false
+        f.transfers.submit(SYNC)
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertTrue(f.transfers.systemStopped(SYNC, connectivity = true))
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
+        val syncId = checkNotNull(f.transfers.syncWaitingForNetwork.value).id
+
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO))
+        assertTrue(f.transfers.request(download))
+        val downloader = async { f.transfers.run(download) }
+        runCurrent()
+        f.transfers.syncNotRescheduled()
+        assertFalse(f.host.hasScheduledSync())
+        assertEquals(listOf(TransferPause.NETWORK), f.host.syncPauses)
+        // The running Download now keeps the screen and its progress.
+        assertEquals(download, f.transfers.state.value.request)
+        assertEquals(TransferPhase.RUNNING, f.transfers.state.value.phase)
+
+        f.backend.allowCompletion = true
+        f.transfers.wake()
+        assertEquals(TransferResult.Finished(1), downloader.await())
+        // Then the Sync shows paused under its ID, for the user to resume.
+        assertEquals(TransferPhase.PAUSED, f.transfers.state.value.phase)
+        assertEquals(SYNC, f.transfers.state.value.request)
+        assertEquals(syncId, f.transfers.state.value.status?.id)
+        assertTrue(f.transfers.resume())
+        assertTrue(f.host.hasScheduledSync())
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+    }
+
+    @Test
     fun refusalWithoutAWaitingSyncChangesNothing() = runTest {
         val f = fixture(ONE)
         f.transfers.syncNotRescheduled()

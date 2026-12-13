@@ -164,6 +164,14 @@ internal const val SYNC_CONSTRAINT = "syncConstraint"
 internal enum class SyncJobRefresh { KEPT, REPLACED, REFUSED }
 
 /**
+ * Whether Android's refusal of the Sync job the [needed] network asks for cancels the Sync's
+ * job. A refused tightening leaves no job that could run on a network the setting does not allow;
+ * a refused loosening (to any network) keeps the stricter job, which still runs on its network.
+ */
+internal fun refusalCancelsSyncJob(refresh: SyncJobRefresh, needed: SyncNetwork): Boolean =
+    refresh == SyncJobRefresh.REFUSED && needed != SyncNetwork.ANY
+
+/**
  * The constraint to install on the Sync job, or null to keep the [installed] one: only a Sync
  * that waits for its network gets another, so a finished Sync is never scheduled again.
  */

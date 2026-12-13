@@ -97,25 +97,44 @@ internal fun localOnlyOptions(options: String): String {
 internal fun sessionNetworkOptions(applied: String, held: HeldSession?): String =
     if (held?.localOnly == true) localOnlyOptions(applied) else applied
 
-/** The run that took the first hold, and the session mode it chose then. */
-internal data class HeldSession(val kind: SyncKind, val localOnly: Boolean)
+/** Whether [options] start a local-only session. */
+internal fun isLocalOnlyOptions(options: String): Boolean =
+    options.isNotEmpty() && Json.parseToJsonElement(options).jsonObject["localOnly"] == JsonPrimitive(true)
+
+/**
+ * What the Sync network setting asks of a Sync now, read from the current network and setting.
+ * [localNetwork] is set when the Sync must run in a local-only session: it names the network
+ * (Android's network and its addresses and routes) that session is bound to.
+ */
+internal data class SyncPolicy(val blocked: Boolean, val localNetwork: String? = null)
+
+/**
+ * The run that took the first hold, and the session it chose then: local-only and bound to
+ * [localNetwork], or normal when that is null.
+ */
+internal data class HeldSession(val kind: SyncKind, val localNetwork: String? = null) {
+    val localOnly get() = localNetwork != null
+}
 
 /** The hold a run of [kind] takes: a Sync or update on a network that needs it is local-only. */
-internal fun heldSession(kind: SyncKind, localOnly: Boolean) =
-    HeldSession(kind, localOnly = kind != SyncKind.SINGLE_DOWNLOAD && localOnly)
+internal fun heldSession(kind: SyncKind, policy: SyncPolicy) =
+    HeldSession(kind, policy.localNetwork.takeIf { kind != SyncKind.SINGLE_DOWNLOAD })
 
 /**
  * Whether a run of [kind] may transfer. Download now ignores the network setting. The run that
- * holds the session keeps it only while the session's mode is the one the network needs, and a
- * normal session also while the setting allows the network; a mode change ends it with a network
- * pause, and the next run starts in the right mode. Other runs follow the setting ([blocked]).
+ * holds the session keeps it only while the policy asks for the same session: a local-only one
+ * on the same network, or a normal one while the setting allows the network. A local-only run
+ * also ends while a change of the paired devices waits ([deviceChange]). Each end is a network
+ * pause, and the next run picks its session afresh. Other runs follow the setting.
  */
-internal fun transferGate(kind: SyncKind, offline: Boolean, held: HeldSession?, localOnly: Boolean, blocked: Boolean): TransferPause? =
+internal fun transferGate(kind: SyncKind, offline: Boolean, held: HeldSession?, policy: SyncPolicy, deviceChange: Boolean): TransferPause? =
     when {
         offline -> TransferPause.OFFLINE
         kind == SyncKind.SINGLE_DOWNLOAD -> null
-        held?.kind == kind -> TransferPause.NETWORK.takeIf { held.localOnly != localOnly || (!held.localOnly && blocked) }
-        blocked -> TransferPause.NETWORK
+        held?.kind == kind -> TransferPause.NETWORK.takeIf {
+            held.localNetwork != policy.localNetwork || (held.localOnly && deviceChange) || (!held.localOnly && policy.blocked)
+        }
+        policy.blocked -> TransferPause.NETWORK
         else -> null
     }
 

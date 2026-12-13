@@ -3,6 +3,7 @@ package app.avoska.transfer
 import app.avoska.SyncNetwork
 import app.avoska.engine.PeerLinks
 import app.avoska.engine.SyncNetworkBlock
+import app.avoska.engine.SyncPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -101,5 +102,25 @@ class TransferNetworkTest {
         for (setting in SyncNetwork.entries - SyncNetwork.WIFI) {
             assertEquals(setting.name, false, metered.localLinksOnly(setting))
         }
+    }
+
+    @Test
+    fun aLocalOnlyPolicyNamesTheNetworkItIsBoundTo() {
+        val metered = NetworkState(metered = true, roaming = false, key = "100 wlan0 192.168.1.5/24")
+        assertEquals(SyncPolicy(blocked = false, localNetwork = metered.key), metered.syncPolicy(SyncNetwork.WIFI, PeerLinks.LOCAL))
+        assertEquals(SyncPolicy(blocked = true, localNetwork = metered.key), metered.syncPolicy(SyncNetwork.WIFI, PeerLinks.INTERNET))
+        assertEquals(SyncPolicy(blocked = false), metered.syncPolicy(SyncNetwork.ANY, PeerLinks.INTERNET))
+        val unmetered = metered.copy(metered = false)
+        assertEquals(SyncPolicy(blocked = false), unmetered.syncPolicy(SyncNetwork.WIFI, PeerLinks.INTERNET))
+    }
+
+    @Test
+    fun onlyARefusedTighteningCancelsTheSyncJob() {
+        assertEquals(true, refusalCancelsSyncJob(SyncJobRefresh.REFUSED, SyncNetwork.WIFI))
+        assertEquals(true, refusalCancelsSyncJob(SyncJobRefresh.REFUSED, SyncNetwork.WIFI_AND_MOBILE))
+        // A refused loosening keeps the stricter job, which retries on its own network.
+        assertEquals(false, refusalCancelsSyncJob(SyncJobRefresh.REFUSED, SyncNetwork.ANY))
+        assertEquals(false, refusalCancelsSyncJob(SyncJobRefresh.KEPT, SyncNetwork.WIFI))
+        assertEquals(false, refusalCancelsSyncJob(SyncJobRefresh.REPLACED, SyncNetwork.WIFI))
     }
 }

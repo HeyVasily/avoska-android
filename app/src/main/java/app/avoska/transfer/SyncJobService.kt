@@ -80,13 +80,15 @@ class SyncJobService : JobService() {
                     active.remove(params.jobId)
                     if (!job.stopped) {
                         // Wait for the network the setting needs now: Android stops this job for its replacement.
-                        val refresh = if (retry && job.constraint != container.syncConstraint().name) {
+                        val needed = container.syncConstraint()
+                        val refresh = if (retry && job.constraint != needed.name) {
                             container.refreshSyncJob()
                         } else SyncJobRefresh.KEPT
-                        if (refresh == SyncJobRefresh.REFUSED) {
+                        if (refusalCancelsSyncJob(refresh, needed)) {
                             transfers.syncNotRescheduled()
                             jobFinished(params, false)
-                        } else if (refresh == SyncJobRefresh.KEPT) {
+                        } else if (refresh != SyncJobRefresh.REPLACED) {
+                            // Kept, or a refused loosening: this job retries on its own network.
                             // Android can deliver a stop that was queued before this finish reply.
                             if (retry) finishingSync = job
                             jobFinished(params, retry)
