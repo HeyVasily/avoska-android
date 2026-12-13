@@ -3,6 +3,7 @@ helper mode, as dev/e2e-emulator.sh runs it), with discovery, relays and NAT off
 send rate. The harness is the folder's only writer: the watcher and periodic rescans are off, every
 content is written outside the folder and renamed in, and each change is followed by a scan."""
 
+from contextlib import nullcontext
 import datetime
 import http.client
 import io
@@ -49,7 +50,7 @@ class _Received:
         return io.BytesIO(self.data)
 
 
-def http_request(address, method, path, headers, body, timeout):
+def http_request(address, method, path, headers, body, timeout, context=None):
     """One HTTP/1.1 request within `timeout` seconds of wall-clock time for the connect, the
     request, the headers and the body together. Returns (status, body bytes); raises
     OSError, TimeoutError, or HTTPException."""
@@ -65,15 +66,18 @@ def http_request(address, method, path, headers, body, timeout):
     lines += [f"{k}: {v}" for k, v in headers.items()]
     request = ("\r\n".join(lines) + "\r\n\r\n").encode() + (body or b"")
     received = []
-    with socket.create_connection((host, int(port)), timeout=left()) as sock:
-        sock.settimeout(left())
-        sock.sendall(request)
-        while True:
+    with socket.create_connection((host, int(port)), timeout=left()) as connected:
+        connected.settimeout(left())
+        wrapped = context.wrap_socket(connected, server_hostname=host) if context else nullcontext(connected)
+        with wrapped as sock:
             sock.settimeout(left())
-            data = sock.recv(65536)
-            if not data:
-                break
-            received.append(data)
+            sock.sendall(request)
+            while True:
+                sock.settimeout(left())
+                data = sock.recv(65536)
+                if not data:
+                    break
+                received.append(data)
     answer = http.client.HTTPResponse(_Received(b"".join(received)), method=method)
     answer.begin()
     status, data = answer.status, answer.read()
@@ -111,7 +115,7 @@ class Peer:
         <listenAddress>{self.listen}</listenAddress>
         <globalAnnounceEnabled>false</globalAnnounceEnabled>
         <localAnnounceEnabled>false</localAnnounceEnabled>
-        <relaysEnabled>false</relaysEnabled>
+        <relaysEnabled>{str(self.listen.startswith("relay://")).lower()}</relaysEnabled>
         <natEnabled>false</natEnabled>
         <maxSendKbps>{self.send_kbps}</maxSendKbps>
         <limitBandwidthInLan>true</limitBandwidthInLan>

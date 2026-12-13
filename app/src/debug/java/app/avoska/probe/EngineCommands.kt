@@ -5,6 +5,8 @@ import app.avoska.SyncNetwork
 import app.avoska.engine.AddDeviceResult
 import app.avoska.engine.DeviceIds
 import app.avoska.engine.FileRef
+import app.avoska.engine.NetworkMode
+import app.avoska.engine.NetworkServers
 import app.avoska.engine.SyncEngine
 
 /**
@@ -35,6 +37,9 @@ internal class EngineCommands(private val engine: SyncEngine, private val settin
             "syncNetwork" -> when (val network = SyncNetwork.entries.firstOrNull { it.name == arg("network") }) {
                 null -> Result(false, "not one of ${SyncNetwork.entries.joinToString()}")
                 else -> Result(true).also { settings.setSyncNetwork(network) }
+            }
+            "privateNetworkServers" -> Result(true).also {
+                settings.setNetworkServers(NetworkServers(NetworkMode.CUSTOM, listOf(arg("discovery")), listOf(arg("relay"))))
             }
             // AddDeviceViewModel and ConnectFolderViewModel (PairingViewModels.kt).
             "addDevice" -> when (val id = DeviceIds.normalize(arg("device"))) {

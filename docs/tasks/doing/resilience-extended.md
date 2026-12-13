@@ -6,13 +6,13 @@ depends_on: []
 touches:
   - dev/resilience/
   - dev/e2e/vlc.py
-  - .gitleaksignore
   - dev/resilience.sh
   - dev/resilience-standby.sh
   - dev/emulator-memory.py
   - dev/test-emulator-memory.py
   - .github/workflows/resilience.yml
   - app/src/debug/java/app/avoska/DebugHooks.kt
+  - app/src/debug/java/app/avoska/probe/EngineCommands.kt
   - app/src/androidTest/AndroidManifest.xml
   - app/src/androidTest/java/app/avoska/open/ResilienceViewerActivity.java
   - docs/ci.md
@@ -51,6 +51,8 @@ The default-branch nightly reporter groups failing jobs by signature. It opens a
 Successful eight-round samples on both APIs took 16:33 to 22:54 in the emulator run step. Nightly now uses eight rounds per seed and keeps the 30-minute emulator step cap.
 
 ## Next
-Verify the large-file VLC seek in CI. Put a cue at 15 seconds beyond the gap so VLC’s second ten-second skip lands after a high-offset cue. Require color zero before seeking and keep the wall-clock comparison and physical frame offsets. The recorded trace replay and the API 37 permission recovery passed. Relay and discovery wait for the local-peers fixture from PR #109.
+Verify the large-file VLC seek in CI. Put a cue at 15 seconds beyond the gap so VLC’s second ten-second skip lands after a high-offset cue. Require color zero before seeking and keep the wall-clock comparison and physical frame offsets. The recorded trace replay and the API 37 permission recovery passed. Exercise the private relay and discovery lane on the merged local-peers fixture from PR #109.
 
 - Generate the large transfer on disk in bounded chunks. Interrupt after an incomplete range is durably staged. Reopen a new process and require observed reuse, less than a full file fetched after interruption, the final size and a full digest. Prove a VLC seek crosses a physical 4 GiB offset with identifiable video frames on opposite sides and a media session from the real content URI. Keep scale outside the nightly run step and measure each case's CI cost.
+
+Start pinned Syncthing discovery and relay executables on the runner. Use the same relay on runner loopback and through the emulator alias. On the computer, disable direct BEP listeners and automatic discovery. Submit the alias-form relay URL to the private discovery server with the computer's own TLS certificate and read the record back. The phone must use a dynamic address and read exactly that discovered endpoint. Require that both sides report only relay links and the relay reports proxied bytes during staging. Stop the relay before publication, read both sides as disconnected and confirm the selected copy is still absent while the discovery record survives. Restart the relay with the same identity and require a new relay connection, the final exact bytes and a full checkpoint.

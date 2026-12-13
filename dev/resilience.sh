@@ -2,7 +2,7 @@
 # Resilience suite on an Android emulator: seeded rounds of peer changes, app actions and faults
 # during sync, each round checked against the invariants. See docs/verification.md.
 #
-# Usage: bash dev/resilience.sh [--profile rounds|index|large|api37] [--seed N] [--rounds R]
+# Usage: bash dev/resilience.sh [--profile rounds|index|large|api37|relay] [--seed N] [--rounds R]
 #   --seed N    the scenario's seed (default: a random one, printed first); a failure prints it
 #               with the replay command, which names the API (E2E_API) of the failed run
 #   --rounds R  rounds per run (default 3)
@@ -17,6 +17,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/.build/resilience"
 args=()
+profile=rounds
 shrink=0
 while [ $# -gt 0 ]; do
   case $1 in
@@ -24,7 +25,12 @@ while [ $# -gt 0 ]; do
       shrink=1
       shift
       ;;
-    --profile|--trace)
+    --profile)
+      profile="${2:?--profile needs a value}"
+      args+=("$1" "$profile")
+      shift 2
+      ;;
+    --trace)
       args+=("$1" "${2:?option needs a value}")
       shift 2
       ;;
@@ -72,6 +78,14 @@ PY
   ./gradlew --console=plain "${AVOSKA_GRADLE_INFO:--q}" --dependency-verification strict \
     ${AVOSKA_GRADLE_OFFLINE:+"--offline"} assembleDebug assembleDebugAndroidTest
   (cd engine && go test -c -tags noassets -o "$OUT/peer.test" .)
+  if [ "$profile" = relay ]; then
+    (
+      cd engine
+      go mod download github.com/syncthing/syncthing
+      syncthing_src="$(go list -m -f '{{.Dir}}' github.com/syncthing/syncthing)"
+      go -C "$syncthing_src" build -mod=readonly -o "$OUT/" ./cmd/stdiscosrv ./cmd/strelaysrv
+    )
+  fi
 fi
 
 if [ "${RESILIENCE_REPLAY:-0}" = 1 ]; then args+=(--trace "$ROOT/.build/resilience-replay.json"); fi

@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import device  # noqa: E402
 import oracle  # noqa: E402
+import relay  # noqa: E402
 import replay  # noqa: E402
 import scale  # noqa: E402
 import scenario  # noqa: E402
@@ -61,6 +62,7 @@ class Run:
                          os.path.join(self.out, "peer.log"),
                          send_kbps=24 * 1024 if args.profile == "large" else SEND_KBPS)
         self.phone_id = None
+        self.servers = None
         self.round = 0
         self.t0 = time.monotonic()
         self.disrupted = 0
@@ -171,6 +173,11 @@ class Run:
         shell(f"pm grant {PKG} android.permission.POST_NOTIFICATIONS")
         self.prepare_logs()
         self.logcat.start()
+        if self.servers:
+            ok, detail = self.command("privateNetworkServers", discovery=self.servers.phone_discovery,
+                                      relay=self.servers.phone_relay)
+            if not ok:
+                raise Failure("HARNESS", None, f"custom network servers: {detail}")
         self.open_app()
         self.wait(90, "the state probe shows Syncthing running",
                   self.probe.holds(lambda d: d["engine"]["running"] and d["engine"]["starts"] > 0))
@@ -229,8 +236,10 @@ class Run:
             raise Failure("HARNESS", None, f"addDevice: {detail}")
         self.wait(30, "the phone's config has the peer",
                   lambda: device.phone_rest("GET", f"/rest/config/devices/{p.device_id}")[0])
-        if device.phone_rest("PATCH", f"/rest/config/devices/{p.device_id}", json.dumps({"addresses": [p.address]}))[0] is not True:
-            raise Failure("HARNESS", None, "could not set the peer's address on the phone")
+        if self.servers is None:
+            ok, _ = device.phone_rest("PATCH", f"/rest/config/devices/{p.device_id}", json.dumps({"addresses": [p.address]}))
+            if ok is not True:
+                raise Failure("HARNESS", None, "could not set the peer's address on the phone")
         def connected():
             ok, detail = p.connected_since(self.phone_id, 0)
             if ok:
@@ -971,6 +980,95 @@ class Run:
         self.wait(120, "the peer has a new connection to the phone",
                   lambda: self.peer.connected_since(self.phone_id, self.disrupted))
 
+    def relay_pair_state(self, connected):
+        phone, detail = device.phone_json("/rest/system/connections")
+        computer = self.peer.rest("GET", "/rest/system/connections", expected=dict)
+        if phone is None or computer is None:
+            return None, detail
+        pair = [source.get("connections", {}).get(remote, {}) for source, remote in
+                ((phone, self.peer.device_id), (computer, self.phone_id))]
+        for link in pair:
+            if link.get("connected") and not relay.all_relay(link):
+                raise Failure("INVARIANT", None, "the private-network pair used a transport other than the relay")
+        return all(bool(link.get("connected")) == connected for link in pair), str(pair)[:500]
+
+    def play_relay(self):
+        started = time.monotonic()
+        servers = self.servers = relay.Servers(self.out, self.args.host_ip, self.wait)
+        servers.start_relay()
+        servers.start_discovery()
+        self.peer.listen, self.peer.address = servers.host_relay, servers.phone_relay
+        self.setup_peer()
+
+        def registered():
+            status = servers.relay_status()
+            if status is None:
+                return None, "no relay status"
+            return status["numConnections"] > 0, str(status["numConnections"])
+
+        self.wait(90, "the computer registers on the private relay", registered)
+        if not servers.announce(self.peer):
+            raise Failure("HARNESS", None, "the computer's TLS announcement to private discovery was refused")
+        self.wait(30, "private discovery returns only the guest-reachable relay for the computer",
+                  lambda: self.equals(servers.addresses(self.peer.device_id), [servers.phone_relay]), "HARNESS")
+        options = self.peer.rest("GET", "/rest/config/options", expected=dict)
+        if (not options or options.get("listenAddresses") != [servers.host_relay] or
+                options.get("globalAnnounceEnabled") or options.get("localAnnounceEnabled")):
+            raise Failure("HARNESS", None, "the computer did not start in the relay-only configuration")
+
+        self.setup_device()
+        self.pair()
+
+        def discovered():
+            cache, detail = device.phone_json("/rest/system/discovery")
+            config, _ = device.phone_json(f"/rest/config/devices/{self.peer.device_id}")
+            options, _ = device.phone_json("/rest/config/options")
+            if None in (config, cache, options):
+                return None, detail
+            addresses = cache.get(self.peer.device_id, {}).get("addresses")
+            return (config.get("addresses") == ["dynamic"] and addresses == [servers.phone_relay] and
+                    options.get("globalAnnounceServers") == [servers.phone_discovery] and
+                    servers.phone_relay in options.get("listenAddresses", [])), str(addresses)
+        self.wait(60, "the phone discovers its dynamic peer through the configured private discovery service", discovered)
+        self.wait(120, "both Syncthing endpoints use only relay connections", lambda: self.relay_pair_state(True))
+        self.trace(op="private_discovery", addresses=[servers.phone_relay])
+        path = self.model.new_path(self.scenario["initial"][0])
+        self.phone_has_index()
+        self.select(path, True)
+        self.sync_accepted()
+        self.wait(90, "Sync stages the file through the relay", lambda: self.part_in_flight(path, "SYNC"))
+
+        def proxied():
+            status = servers.relay_status()
+            if status is None:
+                return None, "no relay status"
+            return status["numProxies"] > 0 and status["bytesProxied"] > 0, str(status["bytesProxied"])
+        self.wait(20, "the private relay records proxied data", proxied)
+
+        servers.stop_relay()
+        self.wait(60, "both peers lose their connection when the relay stops", lambda: self.relay_pair_state(False))
+        if self.copy_sha(path):
+            raise Failure("INVARIANT", "copies", "the file was published before the relay interruption was verified")
+        if servers.addresses(self.peer.device_id) != [servers.phone_relay]:
+            raise Failure("HARNESS", None, "the private discovery record did not survive the relay outage")
+        self.trace(op="relay_off", published=False)
+        self.disrupted = int(time.time()) + 1
+        self.wait(3, "the clock reaches the next second", lambda: time.time() >= self.disrupted, "HARNESS")
+        servers.start_relay()
+        self.heal()
+        self.wait(90, "the restored connection is relayed on both sides", lambda: self.relay_pair_state(True))
+        self.converge()
+        self.wait_for_copy(path)
+        self.checkpoint(label="relay")
+        events = self.peer.rest("GET", "/rest/events?events=DeviceConnected&since=0&timeout=0", expected=list)
+        links = [event["data"].get("type", "") for event in events or [] if event["data"].get("id") == self.phone_id]
+        if len(links) < 2 or any(not link.startswith("relay-") for link in links):
+            raise Failure("INVARIANT", None, f"the computer did not report two exclusively relayed connections: {links}")
+        self.trace(op="relay_recovered", connection_types=links, path=path)
+        total = time.monotonic() - started
+        self.log(f"SCALE relay outage and recovery took {total:.0f} s")
+        return [round(total, 1)]
+
     def play_scale(self):
         def fail(message, evidence):
             raise Failure("INVARIANT", None, f"{message}: {evidence}")
@@ -1006,6 +1104,8 @@ class Run:
         return [round(time.monotonic() - start, 1)]
 
     def play(self):
+        if self.args.profile == "relay":
+            return self.play_relay()
         if self.args.profile != "rounds":
             return self.play_scale()
         self.log(f"resilience: seed {self.seed}, {len(self.scenario['plan'])} rounds")
@@ -1078,7 +1178,7 @@ def save_diagnostics(out):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--profile", choices=("rounds", "index", "large", "api37"), default="rounds")
+    parser.add_argument("--profile", choices=("rounds", "index", "large", "api37", "relay"), default="rounds")
     parser.add_argument("--trace", type=Path, help="replay a minimized trace JSON file")
     parser.add_argument("--vlc", default=os.environ.get("E2E_VLC_APK"))
     parser.add_argument("--seed", type=int)
@@ -1150,6 +1250,8 @@ def main():
         save_diagnostics(args.out)
         run.logcat.stop()
         run.peer.stop()
+        if run.servers:
+            run.servers.stop()
         verdict["replay"] = run.replay()  # with the API the run observed
         verdict["api"] = int(run.api) if run.api and run.api.isdecimal() else None
         if verdict.get("trace") and verdict["api"] in (34, 36, 37):

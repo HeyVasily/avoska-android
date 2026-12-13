@@ -3,7 +3,7 @@ name: Resilience
 # Seeded rounds of peer changes, app actions and faults during sync on emulators, each round
 # checked against the invariants (docs/verification.md, "Resilience suite"). Nightly: replay the
 # corpus, and on a changed default branch run 3 seeds of 8 rounds on API 34 and 36 and one API 37
-# permission and sync workload. On demand: choose the rounds, profile, seed or a replay trace.
+# permission and sync workload, plus a private relay. On demand: choose a workload or replay.
 # An emulator that does not boot gets its diagnostics kept and one more attempt (docs/ci.md).
 on:
   schedule:
@@ -18,6 +18,7 @@ on:
           - index
           - large
           - api37
+          - relay
           - report-dry-run
         default: rounds
       seeds:
@@ -122,7 +123,7 @@ jobs:
                     "37": ("37.0", "default", "4096M", "")}
           profile = sys.argv[5]
           levels = ["34", "36"] if api == "both" else [api]
-          if profile in ("index", "large"):
+          if profile in ("index", "large", "relay"):
               levels = ["36"] if api == "both" else [api]
           elif profile == "api37":
               levels = ["37"]
@@ -153,6 +154,7 @@ jobs:
           if os.environ["GITHUB_EVENT_NAME"] == "schedule":
               if seeds:
                   add("37", run_id * 100 + len(runs) + 1, "api37", "api37")
+                  add("36", run_id * 100 + len(runs) + 1, "relay", "relay")
               if corpus.is_file():
                   for n, entry in enumerate(json.loads(corpus.read_text(encoding="utf-8")), 1):
                       trace = entry["trace"]
@@ -389,6 +391,8 @@ jobs:
             .build/emulator-boot/
             !.build/resilience/peer-run/
             !.build/resilience/peer.test
+            !.build/resilience/stdiscosrv
+            !.build/resilience/strelaysrv
           include-hidden-files: true
           retention-days: 14
           if-no-files-found: ignore
