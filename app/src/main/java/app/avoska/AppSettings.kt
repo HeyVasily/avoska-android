@@ -1,13 +1,15 @@
 package app.avoska
 
 import android.util.Log
+import app.avoska.engine.DataUsed
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.NetworkServers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.flow.update
 import java.io.File
+import java.time.YearMonth
 import java.util.Properties
 
 enum class SyncNetwork { OFF, WIFI, WIFI_AND_MOBILE, ANY }
@@ -27,6 +29,8 @@ data class Preferences(
     val networkUnreadable: Boolean = false,
     val introducerOfferAnswered: Boolean = false,
     val sortOrder: SortOrder = SortOrder.NAME,
+    /** Approximate data used by syncing, per month. */
+    val dataUsed: Map<YearMonth, DataUsed> = emptyMap(),
 ) {
     /** The bridge's network options; unreadable settings give options the bridge refuses. */
     fun networkJson(): String = if (networkUnreadable) UNREADABLE_NETWORK else networkServers.toJson()
@@ -47,18 +51,31 @@ class AppSettings(private val file: File? = null) {
     private val mutable = MutableStateFlow(file?.let(::load) ?: Preferences())
     val preferences: StateFlow<Preferences> = mutable.asStateFlow()
 
-    fun setSyncNetwork(network: SyncNetwork) = save(mutable.updateAndGet { it.copy(syncNetwork = network) })
-    fun setOfflineMode(enabled: Boolean) = save(mutable.updateAndGet { it.copy(offlineMode = enabled) })
+    fun setSyncNetwork(network: SyncNetwork) = update { it.copy(syncNetwork = network) }
+    fun setOfflineMode(enabled: Boolean) = update { it.copy(offlineMode = enabled) }
     fun setNetworkServers(servers: NetworkServers) =
-        save(mutable.updateAndGet { it.copy(networkServers = servers, networkUnreadable = false) })
-    fun markNotificationPermissionAsked() = save(mutable.updateAndGet { it.copy(notificationPermissionAsked = true) })
+        update { it.copy(networkServers = servers, networkUnreadable = false) }
+    fun markNotificationPermissionAsked() = update { it.copy(notificationPermissionAsked = true) }
 
-    fun setSortOrder(order: SortOrder) = save(mutable.updateAndGet { it.copy(sortOrder = order) })
+    fun setSortOrder(order: SortOrder) = update { it.copy(sortOrder = order) }
 
-    fun answerIntroducerOffer() = save(mutable.updateAndGet { it.copy(introducerOfferAnswered = true) })
+    fun answerIntroducerOffer() = update { it.copy(introducerOfferAnswered = true) }
+
+    fun addDataUsed(month: YearMonth, used: DataUsed) = update {
+        it.copy(dataUsed = it.dataUsed + (month to (it.dataUsed[month] ?: DataUsed()) + used))
+    }
+
+    /**
+     * Changes and writes under one lock, so each write has every change made before it and an
+     * older snapshot never overwrites a newer one on disk.
+     */
+    @Synchronized
+    private fun update(change: (Preferences) -> Preferences) {
+        mutable.update(change)
+        save(mutable.value)
+    }
 
     /** Written synchronously: a few bytes, and a setting must not be lost if the process dies next. */
-    @Synchronized
     private fun save(p: Preferences) {
         val target = file ?: return
         try {
@@ -76,6 +93,10 @@ class AppSettings(private val file: File? = null) {
                     setProperty(KEY_DISCOVERY, p.networkServers.discovery.joinToString("\n"))
                     setProperty(KEY_RELAYS, p.networkServers.relays.joinToString("\n"))
                     setProperty(KEY_STUN, p.networkServers.stun.joinToString("\n"))
+                    setProperty(
+                        KEY_DATA_USED,
+                        p.dataUsed.entries.joinToString("\n") { (month, used) -> "$month ${used.local} ${used.internet}" },
+                    )
                 }.store(out, null)
                 // On disk before the rename, so a power loss cannot leave an empty or partial file.
                 out.fd.sync()
@@ -97,8 +118,19 @@ class AppSettings(private val file: File? = null) {
         const val KEY_DISCOVERY = "discoveryServers"
         const val KEY_RELAYS = "relayServers"
         const val KEY_STUN = "stunServers"
+        const val KEY_DATA_USED = "dataUsed"
 
         const val UNREADABLE = "UNREADABLE"
+
+        /** Lines of "2026-12 <local bytes> <internet bytes>"; a line that does not read is skipped. */
+        fun dataUsed(text: String): Map<YearMonth, DataUsed> = text.lines().mapNotNull { line ->
+            val parts = line.trim().split(' ')
+            if (parts.size != 3) return@mapNotNull null
+            val month = runCatching { YearMonth.parse(parts[0]) }.getOrNull() ?: return@mapNotNull null
+            val local = parts[1].toLongOrNull() ?: return@mapNotNull null
+            val internet = parts[2].toLongOrNull() ?: return@mapNotNull null
+            month to DataUsed(local, internet)
+        }.toMap()
 
         fun load(file: File): Preferences? = runCatching {
             if (!file.exists()) return null
@@ -117,6 +149,7 @@ class AppSettings(private val file: File? = null) {
                 introducerOfferAnswered = props.getProperty(KEY_INTRODUCER_OFFER).toBoolean(),
                 sortOrder = props.getProperty(KEY_SORT)
                     ?.let { name -> SortOrder.entries.firstOrNull { it.name == name } } ?: defaults.sortOrder,
+                dataUsed = dataUsed(props.getProperty(KEY_DATA_USED).orEmpty()),
                 networkServers = NetworkServers(
                     mode = knownMode ?: NetworkMode.OFF,
                     discovery = NetworkServers.lines(props.getProperty(KEY_DISCOVERY).orEmpty()),

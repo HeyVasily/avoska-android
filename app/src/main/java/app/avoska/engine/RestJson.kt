@@ -83,6 +83,43 @@ fun parseConnectedDevices(json: JsonElement): Set<String> =
         .filterValues { (it as? JsonObject)?.get("connected")?.let { c -> (c as? JsonPrimitive)?.booleanOrNull } == true }
         .keys
 
+/** Where a connection to a peer goes. */
+enum class ConnectionNetwork { LOCAL, INTERNET }
+
+/** A relayed connection crosses the internet; others are local when Syncthing marks them as LAN. */
+fun connectionNetwork(type: String, isLocal: Boolean): ConnectionNetwork =
+    if (!type.startsWith("relay") && isLocal) ConnectionNetwork.LOCAL else ConnectionNetwork.INTERNET
+
+/** One open connection to a peer, with the bytes it received and sent since [startedAt]. */
+data class PeerConnection(
+    val deviceId: String,
+    val type: String,
+    val address: String,
+    val startedAt: String,
+    val network: ConnectionNetwork,
+    val bytes: Long,
+) {
+    /** The same key on two readings means the same connection, so its counter only grew. */
+    val key: String get() = "$deviceId $type $address $startedAt"
+}
+
+/** GET /rest/system/connections: every connection of each connected device, primary and secondary. */
+fun parsePeerConnections(json: JsonElement): List<PeerConnection> =
+    json.jsonObject.obj("connections").orEmpty().flatMap { (deviceId, value) ->
+        val device = value as? JsonObject
+        if (device == null || !device.bool("connected")) return@flatMap emptyList()
+        (listOfNotNull(device.obj("primary")) + device.arr("secondary").mapNotNull { it as? JsonObject }).map { c ->
+            PeerConnection(
+                deviceId = deviceId,
+                type = c.str("type"),
+                address = c.str("address"),
+                startedAt = c.str("startedAt"),
+                network = connectionNetwork(c.str("type"), c.bool("isLocal")),
+                bytes = c.long("inBytesTotal") + c.long("outBytesTotal"),
+            )
+        }
+    }
+
 /** GET /rest/system/discovery. Empty cache records have no announced address. */
 internal fun parseDiscoveryDeviceIds(json: JsonElement): List<String> =
     json.jsonObject.mapNotNull { (id, value) ->

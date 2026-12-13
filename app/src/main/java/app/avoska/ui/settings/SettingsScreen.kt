@@ -48,6 +48,7 @@ fun SettingsScreen(
     onAddDevice: () -> Unit,
     onSyncNetwork: () -> Unit,
     onStorage: () -> Unit,
+    onDataUsed: () -> Unit,
     onNetworkServers: () -> Unit,
     onShowDeviceId: () -> Unit,
     onOpenSourceLicenses: () -> Unit,
@@ -126,6 +127,7 @@ fun SettingsScreen(
                 chevron = true,
                 onClick = onStorage,
             )
+            SettingsRow(title = stringResource(R.string.data_used), chevron = true, onClick = onDataUsed)
             SectionHeader(stringResource(R.string.pairing_advanced))
             SettingsRow(
                 title = stringResource(R.string.network_servers),

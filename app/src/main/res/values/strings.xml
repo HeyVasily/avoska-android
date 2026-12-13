@@ -120,6 +120,13 @@
     <string name="show_my_device_id">Show my device ID</string>
     <string name="storage">Storage</string>
     <string name="storage_value">%1$s used · %2$s free</string>
+    <!-- Settings row and screen title: how much data syncing received and sent each month. -->
+    <string name="data_used">Data used</string>
+    <string name="data_used_intro">Approximate data Avoska received and sent while syncing, by month.</string>
+    <!-- Data used over Wi-Fi or a hotspot to a computer on the same local network. -->
+    <string name="data_used_local">Local network</string>
+    <!-- Data used over the internet, including relays; on mobile data this counts toward the plan. -->
+    <string name="data_used_internet">Internet</string>
     <string name="about">About and licences</string>
     <string name="about_text">Avoska %1$s, prototype build. A Syncthing client that runs Syncthing (MPL-2.0) inside the app. Open-source licences of Syncthing, OkHttp, kotlinx.serialization, AndroidX and QR Code generator will be listed here.</string>
 

@@ -20,6 +20,7 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | No player for a video | `files-no-player-light.png` | `files-no-player-dark.png` | none |
 | Settings | `settings-light.png` | `settings-dark.png` | `settings.html` |
 | Sync network | `sync-network-light.png` | `sync-network-dark.png` | `settings.html` |
+| Data used | `data-used-light.png` | `data-used-dark.png` | none |
 | Discovery and relays | `network-servers-light.png` | `network-servers-dark.png` | none |
 | Discovery and relays, expanded addresses | `network-servers-addresses-light.png` | `network-servers-addresses-dark.png` | none |
 | Discovery and relays, your servers with a problem | `network-servers-custom-light.png` | `network-servers-custom-dark.png` | none |

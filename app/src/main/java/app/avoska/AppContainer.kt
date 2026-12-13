@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
+import java.time.YearMonth
 
 /**
  * Manual dependency injection: the app's single object graph. [demo] swaps the real engine for
@@ -115,6 +116,7 @@ class AppContainer(context: Context, demo: Boolean) {
             network = settings.preferences.map { it.networkJson() }
                 .stateIn(appScope, SharingStarted.Eagerly, settings.preferences.value.networkJson()),
             trace = DebugHooks.engineTrace,
+            dataUsed = { settings.addDataUsed(YearMonth.now(), it) },
             deviceName = preferredDeviceName(
                 Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME),
                 Build.MODEL,

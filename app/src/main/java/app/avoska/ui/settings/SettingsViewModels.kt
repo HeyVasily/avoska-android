@@ -6,6 +6,7 @@ import app.avoska.AppSettings
 import app.avoska.R
 import app.avoska.Preferences
 import app.avoska.SyncNetwork
+import app.avoska.engine.DataUsed
 import app.avoska.engine.Device
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.ListSource
@@ -25,6 +26,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.delay
+import java.time.YearMonth
 
 private const val STOP_TIMEOUT_MILLIS = 5_000L
 
@@ -187,6 +192,39 @@ class SyncNetworkViewModel(private val settings: AppSettings) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), settings.preferences.value.syncNetwork)
 
     fun select(network: SyncNetwork) = settings.setSyncNetwork(network)
+}
+
+/** One month of data used, newest first on the Data used screen. */
+data class MonthDataUsed(val month: YearMonth, val used: DataUsed)
+
+/**
+ * The current month, even before anything was counted, then earlier months with data, newest
+ * first. A stored later month (the clock moved back) stays saved and shows again once current.
+ */
+fun dataUsedMonths(dataUsed: Map<YearMonth, DataUsed>, current: YearMonth): List<MonthDataUsed> =
+    listOf(MonthDataUsed(current, dataUsed[current] ?: DataUsed())) +
+        dataUsed.entries.filter { it.key < current }.sortedByDescending { it.key }
+            .map { (month, used) -> MonthDataUsed(month, used) }
+
+/** How often a visible Data used screen checks whether a new month began. */
+internal const val MONTH_CHECK_MILLIS = 60_000L
+
+class DataUsedViewModel(settings: AppSettings, currentMonth: () -> YearMonth = YearMonth::now) : ViewModel() {
+    // Read while the screen is visible, and at once each time it subscribes again.
+    private val month = flow {
+        while (true) {
+            emit(currentMonth())
+            delay(MONTH_CHECK_MILLIS)
+        }
+    }.distinctUntilChanged()
+
+    val months: StateFlow<List<MonthDataUsed>> = combine(settings.preferences, month) { prefs, current ->
+        dataUsedMonths(prefs.dataUsed, current)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(),
+        dataUsedMonths(settings.preferences.value.dataUsed, currentMonth()),
+    )
 }
 
 class DeviceIdViewModel(engine: SyncEngine) : ViewModel() {
