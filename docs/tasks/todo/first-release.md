@@ -23,7 +23,7 @@ Avoska's first release is published on GitHub Releases. The release flow also fi
 - [x] Confirm the dry run and its unsigned APK reproducibility check in GitHub Actions.
 - [x] Publish `v0.0.1` from master to check the release flow end to end.
 - [x] Publish `v0.0.2` (version code 2) once the network resume and Files polish are merged.
-- [ ] Publish `v0.1.0` once `pairing-and-ux`, `data-usage` and `local-peers` are merged.
+- [ ] Publish `v0.1.0` (version code 3). Release notes are in `docs/releases/v0.1.0.md`.
 
 ## Done
 - [v0.0.1](https://github.com/HeyVasily/avoska-android/releases/tag/v0.0.1) is published, signed with the release key and verified against `RELEASE_CERT_SHA256`.
@@ -32,4 +32,4 @@ Avoska's first release is published on GitHub Releases. The release flow also fi
 - The `release` environment holds the signing key, accepts tags matching `v*` and checks the certificate SHA-256. Setup is documented in [CI](../../ci.md#one-time-operator-setup).
 
 ## Next
-Publish `v0.1.0` once `pairing-and-ux`, `data-usage` and `local-peers` are merged.
+Publish `v0.1.0` (version code 3) from master. Release notes are in `docs/releases/v0.1.0.md`.
