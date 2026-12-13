@@ -19,6 +19,6 @@
 
 ## After the first release
 
-- Periodic automatic background sync without opening the app, only while charging and on Wi-Fi, aiming for once every 6 hours. It must run as a short job and must not stay in the background between runs. Details depend on the `background-sync-design` task.
+- Periodic automatic background sync without opening the app, preferably while charging and on Wi-Fi, aiming for once every 6 hours, and on the sync network setting when that has not been possible for 12 hours. It runs as short jobs and does not stay in the background between runs (`docs/decisions.md`, "Background sync").
 - Built-in video player.
 - F-Droid and Google Play distribution.
