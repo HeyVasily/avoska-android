@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -335,13 +336,10 @@ func localOnlyPair(t *testing.T, relay string, files map[string][]byte, addresse
 const redialHold = 12 * time.Second
 
 // holdDisconnected checks for redialHold that the phone stays disconnected,
-// the job (if any) does not move and the relay carries nothing.
-func holdDisconnected(t *testing.T, p *pair, id string, relay *testRelay, before relayCounters) {
+// the job (if any) keeps running with at most ceiling bytes, what its local
+// link delivered, and the relay carries nothing.
+func holdDisconnected(t *testing.T, p *pair, id string, ceiling int64, relay *testRelay, before relayCounters) {
 	t.Helper()
-	var done int64
-	if id != "" {
-		done = readProgress(t, id).BytesDone
-	}
 	for end := time.Now().Add(redialHold); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
 		if c := p.phone.connectionsTo(p.peer); c.Connected {
 			t.Fatalf("local-only session connected through %+v", c.all())
@@ -352,8 +350,8 @@ func holdDisconnected(t *testing.T, p *pair, id string, relay *testRelay, before
 		if id == "" {
 			continue
 		}
-		if progress := readProgress(t, id); progress.State != "running" || progress.BytesDone != done {
-			t.Fatalf("job moved without a local link: %+v, was at %d bytes", progress, done)
+		if progress := readProgress(t, id); progress.State != "running" || progress.BytesDone > ceiling {
+			t.Fatalf("job has more than the %d bytes its local link delivered: %+v", ceiling, progress)
 		}
 	}
 	if relay == nil {
@@ -396,7 +394,7 @@ func TestLocalOnlySessionNeverUsesTheRelay(t *testing.T) {
 	startBridgePhone(t, p, relay.uri, true)
 	before := relay.counters(t)
 	id := startDownload(t, root, "second.bin")
-	holdDisconnected(t, p, id, relay, before)
+	holdDisconnected(t, p, id, 0, relay, before)
 	if progress := readProgress(t, id); progress.BytesDone != 0 {
 		t.Fatalf("local-only job through the relay: %+v", progress)
 	}
@@ -436,8 +434,10 @@ func TestLocalOnlyHandoffWaitsForTheLocalLink(t *testing.T) {
 	id := startDownload(t, root, "movie.bin")
 	waitFor(t, waitTimeout, "first bytes over the direct link", func() bool { return readProgress(t, id).BytesDone > 0 })
 	proxy.stop()
+	// Blocks received before the close may still be written; the proxy's count bounds them.
+	delivered := proxy.delivered.Load()
 	waitFor(t, waitTimeout, "the direct link closes", func() bool { return !p.phone.connectionsTo(p.peer).Connected })
-	holdDisconnected(t, p, id, relay, before)
+	holdDisconnected(t, p, id, delivered, relay, before)
 	frozen := readProgress(t, id).BytesDone
 	proxy.restart(t)
 	finishedDownload(t, id)
@@ -445,7 +445,7 @@ func TestLocalOnlyHandoffWaitsForTheLocalLink(t *testing.T) {
 	if now := relay.counters(t); now.BytesProxied != before.BytesProxied || now.NumProxies != 0 {
 		t.Fatalf("relay counters moved: %+v, before %+v", now, before)
 	}
-	result(t, "handoff: job held at %d of %d bytes for %v without a direct link; relay %+v", frozen, len(movie), redialHold, relay.counters(t))
+	result(t, "handoff: job held at %d of %d bytes (local link delivered %d) for %v without a direct link; relay %+v", frozen, len(movie), delivered, redialHold, relay.counters(t))
 	restart(false)
 }
 
@@ -465,7 +465,7 @@ func TestLocalOnlyConnectsOnlyInsideTheLocalNetworks(t *testing.T) {
 		return []string{"tcp://" + c.bepAddr}
 	}, true)
 	p.peer.scan()
-	holdDisconnected(t, p, "", relay, relay.counters(t))
+	holdDisconnected(t, p, "", 0, relay, relay.counters(t))
 
 	if err := p.phone.do("PATCH", "/rest/config/devices/"+p.peer.id.String(),
 		map[string]any{"addresses": []string{"tcp://" + proxy.addr}}, nil); err != nil {
@@ -538,7 +538,7 @@ func TestLocalOnlySessionNeverUsesQUIC(t *testing.T) {
 			computer, phone := fmt.Sprintf("quic://127.0.0.1:%d", freeUDPPort(t)), fmt.Sprintf("quic://127.0.0.1:%d", freeUDPPort(t))
 			p := listenerPair(t, func(*node) string { return computer }, func(*node) string { return phone }, phoneDials)
 			startBridgeNetwork(t, p, listenOptions(phone, true))
-			holdDisconnected(t, p, "", nil, relayCounters{})
+			holdDisconnected(t, p, "", 0, nil, relayCounters{})
 			p.phone.stop()
 			startBridgeNetwork(t, p, listenOptions(phone, false))
 			lag := waitFor(t, waitTimeout, "the normal session connects over QUIC", func() bool {
@@ -560,7 +560,7 @@ func TestLocalOnlyAcceptsOnlyInsideTheLocalNetworks(t *testing.T) {
 	p := listenerPair(t, tcp, tcp, false)
 	setLocalNetworks(t, `["127.0.0.2/32"]`)
 	startBridgeNetwork(t, p, listenOptions(tcp(p.phone), true))
-	holdDisconnected(t, p, "", nil, relayCounters{})
+	holdDisconnected(t, p, "", 0, nil, relayCounters{})
 	p.phone.stop()
 	setLocalNetworks(t, `["127.0.0.1/32"]`)
 	startBridgeNetwork(t, p, listenOptions(tcp(p.phone), true))
@@ -578,6 +578,10 @@ func TestLocalOnlyAcceptsOnlyInsideTheLocalNetworks(t *testing.T) {
 type proxy struct {
 	addr  string
 	pause time.Duration
+
+	// delivered counts the bytes sent towards clients, each counted before
+	// its write; after stop it bounds what any client received.
+	delivered atomic.Int64
 
 	mu     sync.Mutex
 	target string
@@ -630,6 +634,7 @@ func (p *proxy) serve(ln net.Listener) {
 				for {
 					n, err := server.Read(buf)
 					if n > 0 {
+						p.delivered.Add(int64(n))
 						if _, werr := client.Write(buf[:n]); werr != nil {
 							break
 						}
