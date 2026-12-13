@@ -49,8 +49,10 @@ def element(tag, value):
 
 
 def matroska(path, frames, gap=GAP):
-    """Write a seekable Motion JPEG track with an EBML Void ahead of its 20-second cluster."""
+    """Write a seekable Motion JPEG track with a cue immediately after the gap at 15 seconds."""
     tags = (0x1549A966, 0x1654AE6B, 0x1C53BB6B, 0x1F43B675)
+    groups = [(i * 10_000, 10, jpeg) for i, jpeg in enumerate(frames)]
+    groups[1:2] = [(10_000, 5, frames[1]), (15_000, 5, frames[1])]
 
     def seek_head(offsets):
         return element(0x114D9B74, b"".join(
@@ -60,9 +62,9 @@ def matroska(path, frames, gap=GAP):
 
     def cues(offsets):
         return element(tags[2], b"".join(
-            element(0xBB, element(0xB3, i * 10_000) +
+            element(0xBB, element(0xB3, start) +
                     element(0xB7, element(0xF7, 1) + element(0xF1, uint(position, 8))))
-            for i, position in enumerate(offsets)
+            for (start, _, _), position in zip(groups, offsets)
         ))
 
     info = element(tags[0], element(0x2AD7B1, 1_000_000) + element(0x4489, struct.pack(">d", len(frames) * 10_000)) +
@@ -71,10 +73,10 @@ def matroska(path, frames, gap=GAP):
     tracks = element(tags[1], element(0xAE, element(0xD7, 1) + element(0x73C5, 1) +
                      element(0x83, 1) + element(0x86, "V_MJPEG") + element(0x23E383, 1_000_000_000) + video))
     clusters = [
-        element(tags[3], element(0xE7, i * 10_000) + b"".join(
-            element(0xA3, struct.pack(">BhB", 0x81, second * 1000, 0x80) + jpeg) for second in range(10)
+        element(tags[3], element(0xE7, start) + b"".join(
+            element(0xA3, struct.pack(">BhB", 0x81, second * 1000, 0x80) + jpeg) for second in range(seconds)
         ))
-        for i, jpeg in enumerate(frames)
+        for start, seconds, jpeg in groups
     ]
     metadata = [len(seek_head([0] * 4))]
     for content in (info, tracks, cues([0] * len(clusters))):
@@ -83,7 +85,7 @@ def matroska(path, frames, gap=GAP):
     void = uint(0xEC) + vint(gap)
     offsets = []
     for i, cluster in enumerate(clusters):
-        if i == 2:
+        if groups[i][0] == 15_000:
             position += len(void) + gap
         offsets.append(position)
         position += len(cluster)
@@ -94,12 +96,12 @@ def matroska(path, frames, gap=GAP):
         segment_start = stream.tell()
         stream.write(seek_head(metadata) + info + tracks + cues(offsets))
         for i, cluster in enumerate(clusters):
-            if i == 2:
+            if groups[i][0] == 15_000:
                 stream.write(void)
                 stream.seek(gap, 1)
             assert stream.tell() == segment_start + offsets[i]
             stream.write(cluster)
-    return [segment_start + offset for offset in offsets]
+    return [segment_start + offset for (start, _, _), offset in zip(groups, offsets) if start % 10_000 == 0]
 
 
 def large_fixture(folder):
@@ -195,9 +197,10 @@ def playback(run, target, offsets, fail):
     sys.path.insert(0, str(ROOT))
     from dev.e2e.device import Device, Failure
     from dev.e2e.ui import UI
-    from dev.e2e.vlc import Playback, VLC
+    from dev.e2e.vlc import Playback
 
-    out = Path(run.out)
+    out = Path(run.out) / "vlc"
+    out.mkdir(exist_ok=True)
     android = Device(out)
 
     def wait(seconds, description, observer, *args):
@@ -223,24 +226,11 @@ def playback(run, target, offsets, fail):
         ui.key("BACK")
         run.wait(30, "Back returns from VLC to Avoska", device.app_on_top)
         open_video()
-        run.wait(15, "VLC shows a pre-gap frame", lambda: player.frame_index() and player.frame < 2)
+        run.wait(10, "VLC shows the first pre-gap color", lambda: player.frame_index() and player.frame == 0)
         initial, start = player.frame, player.frame_from
-        timeline = {}
-
-        def find_timeline():
-            if ui.dump() is None:
-                return None
-            for node in ui.nodes:
-                if node.get("resource-id") == f"{VLC}:id/player_overlay_seekbar" and node.get("enabled") == "true":
-                    timeline["node"] = node
-                    return True
-            ui.tap_node(ui.nodes[0])
-            return False
-
-        # A series of relative skips can land just before the first cue past the gap.
-        # A single tap at the middle of the visible timeline requests a later cue directly.
-        run.wait(15, "VLC displays an enabled seek bar", find_timeline)
-        ui.tap_node(timeline["node"])
+        # The second skip lands after the first cue past the gap, even if it requests 19.999 s.
+        for _ in range(3):
+            ui.key("MEDIA_FAST_FORWARD")
 
         def after_seek():
             beyond_playback = player.seeked_past(initial, start)
