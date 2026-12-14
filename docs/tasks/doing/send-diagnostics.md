@@ -33,9 +33,13 @@ A user can send what is needed to diagnose a problem in two taps, and sees exact
 - Use Android's `logcat -d` for the app UID and the last six hours. Export app-authored
   diagnostic events with explicitly chosen fields. Discard arbitrary native and exception
   messages, REST response bodies, config dumps, server URLs, passwords and keys. Include
-  network policies and server mode and counts. Strip endpoints from shared-folder and
-  computer labels, shorten checksum-valid IDs embedded in them to seven characters,
-  and keep the remaining label text. Describe transfer files by type and byte size. Record
+  network policies and server mode and counts. Normalize control characters and whitespace
+  in labels first. Mark known device ID spellings and any run of at least 52 base32
+  characters across spaces and dashes, including legacy IDs without checksums. Keep at
+  most the first seven characters of a masked ID and add an ellipsis. Mask any token
+  containing `://`, `@`, or a host and numeric port, plus literal configured server
+  values. Combine overlapping masks before replacing text so the rules cannot hide a
+  match from one another. Keep the remaining label text. Describe transfer files by type and byte size. Record
   recent sync failures by operation and error class or HTTP status.
 - Keep the newest complete log lines within 128 KiB and bound the whole report to 256 KiB,
   with a visible truncation marker. Preserve a bounded, sanitized prefix of the last Go
@@ -46,9 +50,10 @@ A user can send what is needed to diagnose a problem in two taps, and sees exact
   unavailable, the rest of the report is still available.
 - Use a private files directory and non-exported `${applicationId}.diagnostics` FileProvider
   with a per-URI read grant in both ClipData and the chooser. Never write an unsanitized
-  export. A draft can defer opening its URI until send time, so keep each launched
-  attachment immutable until the app's data is cleared. Discard exports that never
-  reach the chooser. About can show the same report before sharing. The chooser
+  export. Keep the ten most recent exports, including those that never reach a mail
+  client. Make room for a new report by deleting older exports. Each retained report
+  has its own immutable URI. A draft can lose its attachment after ten newer exports.
+  About can show the same report before sharing. The chooser
   offers packages that handle both email and this text attachment. If there are
   none, keep the preview available and show a readable message.
 
@@ -63,6 +68,9 @@ A user can send what is needed to diagnose a problem in two taps, and sees exact
 - The review fixtures cover embedded IDs, endpoints and Unicode labels, eligible mail
   targets and delayed attachment reads, archive-write failure and both publication
   snapshots. The focused JVM checks and sampler fixture pass.
+- The label fixtures cover whitespace-split IDs, legacy IDs, apostrophes in URL userinfo,
+  single-label hosts, and overlap between known values. The no-email fixture checks
+  pruning across the private and legacy export directories.
 - The original candidate's Android panic produced a file with only the panic message.
   The bridge now requests at least the crashing goroutine, and the host regression test
   starts Go with tracebacks disabled to exercise that behavior. The focused host and

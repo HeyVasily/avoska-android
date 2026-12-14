@@ -18,8 +18,6 @@ object DeviceIds {
     private val idToken = Regex("$COMPACT_PATTERN|$DASHED_PATTERN")
     private val spacedId = Regex("$GROUP_PATTERN(?: $GROUP_PATTERN){7}")
     private val groupToken = Regex(GROUP_PATTERN)
-    // A lookahead visits overlapping candidates, so an invalid prefix cannot mask a valid span.
-    private val embeddedId = Regex("(?=($DASHED_PATTERN|$GROUP_PATTERN(?:$HORIZONTAL_SPACE$GROUP_PATTERN){7}|$COMPACT_PATTERN))")
 
     /** Returns the ID in canonical form, or null if [input] is not a valid device ID. */
     fun normalize(input: String): String? {
@@ -38,19 +36,21 @@ object DeviceIds {
 
     fun isValid(input: String): Boolean = normalize(input) != null
 
-    /** Replace checksum-valid IDs in diagnostic text, including IDs joined to a label. */
-    internal fun shortenIn(text: String): String = buildString {
-        var end = 0
-        for (match in embeddedId.findAll(text)) {
-            val span = checkNotNull(match.groups[1])
-            val start = span.range.first
-            if (start < end) continue
-            val id = normalize(horizontalWhitespace.replace(span.value, " ")) ?: continue
-            append(text, end, start)
-            append(id, 0, 7)
-            end = span.range.last + 1
+    /** Literal variants of an ID already known to the app, for diagnostics redaction. */
+    internal fun spellings(id: String): Set<String> = buildSet {
+        val compact = horizontalWhitespace.replace(id.replace("-", ""), "")
+        val spaced = horizontalWhitespace.replace(id.replace('-', ' '), " ")
+        add(id)
+        add(compact)
+        add(spaced)
+        add(spaced.replace(' ', '-'))
+        val canonical = normalize(compact)
+        if (canonical != null) {
+            val legacy = canonical.replace("-", "").chunked(CHUNK + 1).joinToString("") { it.take(CHUNK) }
+            add(canonical)
+            add(canonical.replace('-', ' '))
+            add(legacy)
         }
-        append(text, end, text.length)
     }
 
     /** Finds distinct valid IDs in clipboard text, each entirely on one line. */

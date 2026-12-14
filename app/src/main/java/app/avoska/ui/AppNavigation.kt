@@ -228,9 +228,10 @@ internal fun AppNavigation(
         val submitted = submittedForms.mapNotNull { Screen.fromRoute(it) as? Screen.FolderPassword }.toSet()
         return reconcileStack(stack, snapshot, FormInputs(selection, submitted))
     }
-    val backStack = rememberSaveable(saver = backStackSaver({ reconcile(it) }) { UiLog.state(engine.status.value) }) {
+    fun describeState() = UiLog.state(engine.status.value, settings.preferences.value.networkServers)
+    val backStack = rememberSaveable(saver = backStackSaver({ reconcile(it) }, ::describeState)) {
         val start = reconcile(startStack)
-        UiLog.info("start stack ${UiLog.stack(start)} for state ${UiLog.state(engine.status.value)}")
+        UiLog.info("start stack ${UiLog.stack(start)} for state ${describeState()}")
         mutableStateListOf<Screen>().apply { addAll(start) }
     }
     val requests = viewModel { DeviceRequestsViewModel(engine) }
@@ -295,7 +296,7 @@ internal fun AppNavigation(
     // Navigation follows the state: the reducer runs on every change of what it reads.
     LaunchedEffect(status.navState()) {
         val next = reconcile(backStack)
-        if (next != backStack.toList()) UiLog.info("state ${UiLog.state(engine.status.value)} calls for ${UiLog.stack(next)}")
+        if (next != backStack.toList()) UiLog.info("state ${describeState()} calls for ${UiLog.stack(next)}")
         replaceStack(next)
     }
 
@@ -306,7 +307,7 @@ internal fun AppNavigation(
     LaunchedEffect(engine) {
         var previous = engine.status.value
         engine.status.collect { current ->
-            peerChanges(previous, current).forEach(UiLog::info)
+            peerChanges(previous, current, settings.preferences.value.networkServers).forEach(UiLog::info)
             previous = current
         }
     }

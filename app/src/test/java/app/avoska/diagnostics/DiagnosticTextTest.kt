@@ -7,6 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DiagnosticTextTest {
+    private val redact = DiagnosticRedactor.generic::label
     private val deviceId = "MFZWI3D-BONSGYC-YLTMRWG-C43ENR5-QXGZDMM-FZWI3DP-BONSGYY-LTMRWAD"
     private val password = "Rain on the Weser / 57!"
     private val apiKey = "f1b3d5f7c9a1e3c5" + "b7d9f1a3e5b7d9f1"
@@ -17,52 +18,67 @@ class DiagnosticTextTest {
     fun onlyAppDiagnosticEventsKeepShortIdsAndFileMetadata() {
         val raw = """
             1799999999.431 1045 1050 I AvoskaUi: expired navigation event
-            1800000001.140 1045 1050 I AvoskaUi: computer $deviceId connected
+            1800000001.140 1045 1050 I AvoskaUi: computer [$deviceId] connected
             1800000002.140 1045 1050 I AvoskaDiag: Download started: ${DiagnosticText.file(filename, 482_019_274)}
             1800000003.140 1045 1050 W GoLog: filename="$filename" api_key="$apiKey"
             1800000004.140 1045 1050 I AvoskaDiag: PUT /rest/config/devices: {"encryptionPassword": "$password"}
             1800000005.140 1045 1050 I AvoskaDiag: X-API-Key: $apiKey
-            1800000006.140 1045 1050 I AvoskaDiag: compact ID ${deviceId.replace("-", "")}
+            1800000006.140 1045 1050 I AvoskaDiag: compact ID: ${deviceId.replace("-", "")}
             1800000007.140 1045 1050 W AvoskaEngine: POST returned password $password
-            1800000008.140 1045 1050 I AvoskaUi: offer of Archive${deviceId.replace('-', ' ')} from https://discovery.example.test/
+            1800000008.140 1045 1050 I AvoskaUi: offer of Archive (${deviceId.replace('-', ' ')}) from https://discovery.example.test/
+            1800000009.140 1045 1050 I AvoskaUi: offer from intranet cluster
             continuation from a previous log entry $password
         """.trimIndent()
-        val exported = DiagnosticText.logs(raw.reader().buffered(), cutoff)
+        val redactor = DiagnosticRedactor(serverValues = listOf("intranet cluster"))
+        val exported = DiagnosticText.logs(raw.reader().buffered(), cutoff, redactor = redactor)
 
         listOf(deviceId, deviceId.replace("-", ""), filename, password, apiKey, "expired", "continuation").forEach {
             assertFalse(exported.contains(it))
         }
-        assertTrue(exported.contains("computer MFZWI3D connected"))
+        assertTrue(exported.contains("computer [MFZWI3D…] connected"))
         assertTrue(exported.contains("Download started: video, 482019274 bytes"))
-        assertTrue(exported.contains("compact ID MFZWI3D"))
-        assertTrue(exported.contains("offer of ArchiveMFZWI3D from [endpoint omitted]"))
+        assertTrue(exported.contains("compact ID: MFZWI3D…"))
+        assertTrue(exported.contains("offer of Archive (MFZWI3D…) from [endpoint omitted]"))
+        assertTrue(exported.contains("offer from [endpoint omitted]"))
         assertFalse(exported.contains("discovery.example.test"))
-        assertEquals(4, exported.trimEnd().lines().size)
+        assertEquals(5, exported.trimEnd().lines().size)
     }
 
     @Test
     fun retainsFolderLabelsAndRedactsSensitiveLabelText() {
-        assertEquals("Family videos", DiagnosticText.field("Family videos"))
-        assertEquals("Laptop MFZWI3D", DiagnosticText.field("Laptop $deviceId"))
-        assertEquals("LaptopMFZWI3Dbackup", DiagnosticText.field("Laptop${deviceId}backup"))
-        assertEquals("FolderMFZWI3Dbackup", DiagnosticText.field("Folder${deviceId.replace("-", "")}backup"))
-        assertEquals("LaptopMFZWI3D backup", DiagnosticText.field("Laptop${deviceId.replace('-', ' ')} backup"))
+        assertEquals("Family videos", redact("Family videos"))
+        assertEquals("Laptop: MFZWI3D…", redact("Laptop: $deviceId"))
+        assertEquals("LaptopM…", redact("Laptop${deviceId}backup"))
+        val compactId = deviceId.replace("-", "")
+        assertEquals("FolderM…", redact("Folder${compactId}backup"))
         val spacedId = deviceId.replace('-', ' ')
-        assertEquals("Laptop MFZWI3D", DiagnosticText.field("Laptop ${spacedId.replaceFirst(" ", "\u00a0\t")}"))
+        assertEquals("Laptop: MFZWI3D…", redact("Laptop: ${spacedId.replaceFirst(" ", "\n\u00a0\t")}"))
+        val legacy = compactId.chunked(14).joinToString("") { it.take(13) }
+        assertEquals("Legacy: MFZWI3D…", redact("Legacy: $legacy"))
         val invalidId = deviceId.replaceRange(0, 1, "N")
         val longWord = "z".repeat(60)
-        assertEquals("$longWord $invalidId", DiagnosticText.field("$longWord $invalidId"))
+        assertEquals("zzzzzzz… / NFZWI3D…", redact("$longWord / $invalidId"))
         assertEquals(
-            "Archive ([endpoint omitted]), [endpoint omitted] ([endpoint omitted]) backup",
-            DiagnosticText.field(
-                "Archive (https://discovery.example.test/?token=sample), relay.example.test:22067 ([::1]:3478) backup",
+            "Archive [endpoint omitted] [endpoint omitted] [endpoint omitted] [endpoint omitted] backup",
+            redact(
+                "Archive (https://o'neil@discovery.example.test/?token=sample), intranet:3478 [::1]:3478 contact@internal backup",
             ),
         )
-        assertEquals("[redacted]", DiagnosticText.field("folder password: $password"))
-        assertEquals("[redacted]", DiagnosticText.field("-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIOpW"))
-        assertEquals("Family videos", DiagnosticText.field("Family\nvideos"))
+
+        val known = DiagnosticRedactor(
+            deviceIds = listOf("known-peer01"),
+            serverValues = listOf("peer01 gateway", "hidden discovery"),
+        )
+        for (spelling in listOf("KNOWN-PEER01", "known peer01", "knownpeer01")) {
+            assertEquals("Before: knownpe… / after", known.label("Before: ${spelling.lowercase()} / after"))
+        }
+        assertEquals("Before: [endpoint omitted] / after", known.label("Before: known-peer01 gateway / after"))
+        assertEquals("Before [endpoint omitted] after", known.label("Before hidden\tdiscovery after"))
+        assertEquals("[redacted]", redact("folder password: $password"))
+        assertEquals("[redacted]", redact("-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIOpW"))
+        assertEquals("Family videos", redact("  Family\u200B\n\u00a0\u202f\t videos  "))
         val unicodeLabel = "0".repeat(255) + "📁"
-        assertEquals(unicodeLabel, DiagnosticText.field(unicodeLabel + "suffix"))
+        assertEquals(unicodeLabel, redact(unicodeLabel + "suffix"))
         assertEquals("document, 48 bytes", DiagnosticText.file("work/private.txt", 48))
     }
 

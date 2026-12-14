@@ -1,6 +1,5 @@
 package app.avoska.diagnostics
 
-import app.avoska.engine.DeviceIds
 import app.avoska.open.MimeTypes
 import java.io.BufferedReader
 import java.time.Instant
@@ -13,37 +12,27 @@ internal const val TRUNCATED = "[truncated]"
 
 /** Free text is only accepted for labels and platform version metadata. */
 internal object DiagnosticText {
-    private val endpoint = Regex(
-        """(?i)(?:[a-z][a-z0-9+.-]*://|stuns?:)[^\s\p{Z}\p{C}<>"']+|(?:[a-z0-9-]+(?:\.[a-z0-9-]+)+|\[[0-9a-f:.]+]):\d{1,5}\b""",
-    )
-    private val credential = Regex(
-        """(?i)(?:api[ _-]?key|x-api-key|(?:private|access|secret)[ _-]?key|(?:folder[ _-]?|encryption[ _-]?)?password|authorization|token)["']?\s*[:=]""",
-    )
-    private val privateKey = Regex("""(?i)-----BEGIN [^-]*PRIVATE KEY-----""")
-    private val controls = Regex("""[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]""")
-
-    fun field(value: String): String {
-        val text = stripEndpoints(value)
-        if (credential.containsMatchIn(text) || privateKey.containsMatchIn(text)) return "[redacted]"
-        val label = DeviceIds.shortenIn(text).replace(controls, " ")
-        val length = label.codePointCount(0, label.length).coerceAtMost(256)
-        return label.substring(0, label.offsetByCodePoints(0, length))
+    fun shortId(id: String): String = when {
+        id.isEmpty() -> "unknown"
+        id.length <= 7 -> "[device ID omitted]"
+        else -> id.take(7)
     }
-
-    private fun stripEndpoints(text: String): String = endpoint.replace(text) { match ->
-        val suffix = match.value.takeLastWhile { it in ".,;!?)]}" }
-        "[endpoint omitted]$suffix"
-    }
-
-    fun shortId(id: String): String = id.take(7).ifEmpty { "unknown" }
 
     fun file(path: String, size: Long): String =
         "${if (MimeTypes.isVideo(path)) "video" else "document"}, $size bytes"
 
     // logcat threadtime with the epoch modifier. Wrapped messages lack a new entry header.
-    private val logLine = Regex("""\s*(\d{1,12})\.\d+\s+\d+\s+\d+\s+[VDIWEF]\s+(AvoskaUi|AvoskaDiag)\s*:\s+(.*)""")
+    private val logLine = Regex(
+        """\s*(\d{1,12})\.\d+\s+\d+\s+\d+\s+[VDIWEF]\s+(AvoskaUi|AvoskaDiag)\s*:\s+(.*)""",
+        RegexOption.DOT_MATCHES_ALL,
+    )
 
-    fun logs(reader: BufferedReader, since: Instant, limit: Int = LOG_LIMIT): String {
+    fun logs(
+        reader: BufferedReader,
+        since: Instant,
+        limit: Int = LOG_LIMIT,
+        redactor: DiagnosticRedactor = DiagnosticRedactor.generic,
+    ): String {
         val lines = ArrayDeque<Pair<String, Int>>()
         val capacity = limit - TRUNCATED.length - 1
         var bytes = 0
@@ -52,9 +41,8 @@ internal object DiagnosticText {
             val entry = logLine.matchEntire(raw) ?: return@forEach
             val second = entry.groupValues[1].toLong()
             if (second < since.epochSecond) return@forEach
-            val message = stripEndpoints(entry.groupValues[3])
-            if (credential.containsMatchIn(message) || privateKey.containsMatchIn(message)) return@forEach
-            val line = "${Instant.ofEpochSecond(second)} ${entry.groupValues[2]}: ${DeviceIds.shortenIn(message)}\n"
+            val message = redactor.line(entry.groupValues[3]) ?: return@forEach
+            val line = "${Instant.ofEpochSecond(second)} ${entry.groupValues[2]}: $message\n"
             val size = line.toByteArray().size
             if (size > capacity) {
                 truncated = true
@@ -104,8 +92,10 @@ internal object DiagnosticText {
                     appendLine("goroutine ${thread.groupValues[1]} [${thread.groupValues[2]}]:")
                 }
                 inStack && location != null && pendingSymbol != null -> {
-                    appendLine(DeviceIds.shortenIn(checkNotNull(pendingSymbol)))
-                    appendLine("  ${DeviceIds.shortenIn(location.groupValues[1])}:${location.groupValues[2]}")
+                    val symbol = DiagnosticRedactor.generic.line(checkNotNull(pendingSymbol))
+                    val file = DiagnosticRedactor.generic.line(location.groupValues[1])
+                    appendLine(symbol ?: "[redacted]")
+                    appendLine("  ${file ?: "[redacted]"}:${location.groupValues[2]}")
                     pendingSymbol = null
                 }
                 inStack -> pendingSymbol = frame.matchEntire(line)?.groupValues?.get(1)

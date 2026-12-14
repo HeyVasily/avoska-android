@@ -83,7 +83,7 @@ class SendDiagnosticsTest {
         assertTrue(report.contains("$event before preview"))
         assertFalse(report.contains("$event after preview"))
 
-        // A valid grant can outlive the age cutoff of the previous implementation.
+        // Age alone cannot remove an attachment while it is still among the ten newest.
         val directory = File(compose.activity.filesDir, "diagnostics")
         val original = File(directory, checkNotNull(uri.lastPathSegment))
         assertTrue(original.setLastModified(System.currentTimeMillis() - Duration.ofDays(2).toMillis()))
@@ -99,15 +99,37 @@ class SendDiagnosticsTest {
 
     @Test
     fun missingEmailAppLeavesAboutOpenAndExplainsHowToSend() {
-        openAbout(mailPackages = listOf("fixture.mailtoonly"), sendPackages = listOf("fixture.messaging")) {
-            error("A package that handles only one of the intents must not receive the report")
+        val directory = File(compose.activity.filesDir, "diagnostics").apply { mkdirs() }
+        val legacy = File(compose.activity.cacheDir, "diagnostics").apply { mkdirs() }
+        fun reports() = listOf(directory, legacy).flatMap { it.listFiles().orEmpty().asList() }
+            .filter { it.name.startsWith("avoska-diagnostics-") && it.extension == "txt" }.toSet()
+        val existing = reports()
+        val old = System.currentTimeMillis() - Duration.ofDays(30).toMillis()
+        val fixtures = (0 until 10).map { index ->
+            val location = if (index == 0) legacy else directory
+            File.createTempFile("avoska-diagnostics-fixture-", ".txt", location).apply {
+                writeText("fixture")
+                assertTrue(setLastModified(old + index * 1_000))
+            }
         }
-        compose.onNodeWithText(text(R.string.send_diagnostics)).performClick()
-        compose.waitUntil(15_000) {
-            compose.onAllNodes(hasText(text(R.string.diagnostics_no_email))).fetchSemanticsNodes().isNotEmpty()
+        try {
+            openAbout(mailPackages = listOf("fixture.mailtoonly"), sendPackages = listOf("fixture.messaging")) {
+                error("A package that handles only one of the intents must not receive the report")
+            }
+            compose.onNodeWithText(text(R.string.send_diagnostics)).performClick()
+            compose.waitUntil(15_000) {
+                compose.onAllNodes(hasText(text(R.string.diagnostics_no_email))).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText(text(R.string.diagnostics_no_email)).assertIsDisplayed()
+            compose.onNodeWithText(text(R.string.view_diagnostics)).assertIsDisplayed()
+
+            val newest = reports()
+            assertEquals(10, newest.size)
+            assertFalse(fixtures.first().exists())
+            assertEquals(1, (newest - existing - fixtures.toSet()).size)
+        } finally {
+            (reports() - existing).forEach { it.delete() }
         }
-        compose.onNodeWithText(text(R.string.diagnostics_no_email)).assertIsDisplayed()
-        compose.onNodeWithText(text(R.string.view_diagnostics)).assertIsDisplayed()
     }
 
     private fun openAbout(mailPackages: List<String>, sendPackages: List<String>, launch: (Intent) -> Unit) {
