@@ -287,7 +287,8 @@ else
   # in the new process, the log buffer, read whole, has it.
   if pid="$(app_pid)" && probe_until 60 "d['pid'] == $pid and d['engine']['running']" >/dev/null &&
     panic_log="$(read_panic_log "$pid")" &&
-    line="$(grep -F AvoskaGoCrash <<<"$panic_log" | grep -F 'panic: PanicForTest: instrumented crash marker')"; then
+    line="$(grep -F AvoskaGoCrash <<<"$panic_log" | grep -F 'panic: [message omitted]')" &&
+    grep -F AvoskaGoCrash <<<"$panic_log" | grep -F 'PanicForTest.func1' >/dev/null; then
     printf '%s\n' "$line"
     printf 'the next start wrote the Go panic to logcat\n'
   else

@@ -1009,6 +1009,7 @@ class TransfersTest {
         assertTrue(Transfers.CONNECT_WINDOW_MILLIS + Transfers.CONNECTION_TIMEOUT_MILLIS < UPDATE_BUDGET_MILLIS)
         val first = f.transfers.run(UPDATE, budgetMillis = UPDATE_BUDGET_MILLIS)
         assertEquals(TransferResult.Continued(setOf(ONE.folderId)), first)
+        assertEquals("folder IDs stay out of the diagnostics export", "Continued(setAside=1)", first.toString())
 
         // The chain carries what it left through WorkManager, with far more folders than input data could name.
         val stalled = List(302) { FileRef("%036d".format(it), "file") }

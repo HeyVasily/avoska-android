@@ -122,19 +122,25 @@ class EmulatorMemoryTest(unittest.TestCase):
             recorded.append((phase, marker))
             if phase == "syncthing-start":
                 # The harness writes this while the preceding snapshot is still running.
-                chunks.append(b"AvoskaEngine: Download published, fixture\n")
+                chunks.append(
+                    b"I AvoskaDiag: Download published: video, 4096 bytes, blocks reused=0, fetched=1\n"
+                    b"I AvoskaDiag: Download published: document, 32 bytes, blocks reused=1, fetched=0\n"
+                    b"I AvoskaDiag: Download published: video, 8192 bytes, blocks reused=0, fetched=2\n"
+                )
                 workload.poll.return_value = 0
 
         with patch.dict(observe.__globals__, {"snapshot": snapshot, "installed_package": Mock(return_value=None)}), patch("time.sleep"):
             observe(events, self.out, workload)
-        self.assertEqual([phase for phase, _ in recorded], ["syncthing-start", "download-1"])
+        self.assertEqual([phase for phase, _ in recorded], ["syncthing-start", "download-1", "download-2"])
+        self.assertIn("video, 4096 bytes", recorded[1][1])
+        self.assertIn("document, 32 bytes", recorded[2][1])
 
     def test_records_split_across_reads_are_joined(self):
         observe = runpy.run_path(str(SCRIPT))["observe"]
         events = Mock()
         events.read.side_effect = [
             b"AvoskaEngine: Syncthing sta",
-            b"rted: device\r\nAvoskaEngine: Download published, trailing fragment",
+            b"rted: device\r\nAvoskaDiag: Download published: trailing fragment",
         ]
         workload = Mock()
         workload.poll.side_effect = [None, 0]
