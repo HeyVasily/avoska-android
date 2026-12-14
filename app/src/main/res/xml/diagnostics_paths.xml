@@ -1,6 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <files-path name="reports" path="diagnostics/" />
-    <!-- Preserve the URI of reports shared by an earlier build. -->
-    <cache-path name="diagnostics" path="diagnostics/" />
 </paths>

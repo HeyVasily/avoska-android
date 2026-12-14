@@ -18,7 +18,11 @@ class GoCrashTest {
     @Test
     fun goPanicEndsTheProcess() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as AvoskaApp
-        val previous = File(app.filesDir, "go-crash.txt")
+        val numberedCapture = Regex("""go-crash-(\d+)\.txt""")
+        val latest = app.filesDir.list().orEmpty().mapNotNull { name ->
+            numberedCapture.matchEntire(name)?.groupValues?.get(1)?.toLongOrNull()
+        }.maxOrNull() ?: 0L
+        val previous = File(app.filesDir, "go-crash-${latest + 1}.txt")
         previous.writeText("panic: older fixture crash\n")
         val blockedArchive = File(app.filesDir, "last-go-crash.txt.tmp")
         assertTrue(blockedArchive.mkdir())

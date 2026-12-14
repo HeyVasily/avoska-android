@@ -4,7 +4,7 @@ import app.avoska.engine.DeviceIds
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.NetworkServers
 
-/** Every rule selects spans in the same normalized text. Overlapping spans are replaced together. */
+/** Check for credentials before replacing overlapping spans in normalized diagnostic text. */
 internal class DiagnosticRedactor(
     deviceIds: Iterable<String> = emptyList(),
     serverValues: Iterable<String> = emptyList(),
@@ -17,6 +17,7 @@ internal class DiagnosticRedactor(
     /** A null result means the whole field or log message contains credentials. */
     fun line(value: String, endpointTokens: Boolean = true): String? {
         val text = normalize(value)
+        if (credential.containsMatchIn(text) || privateKey.containsMatchIn(text)) return null
 
         val spans = mutableListOf<Span>()
         if (endpointTokens) {
@@ -27,11 +28,6 @@ internal class DiagnosticRedactor(
             }
         }
         for (server in servers) spans.addMatches(text, server, endpoint = true)
-        if (privateKey.containsMatchIn(text) || credential.findAll(text).any { match ->
-                spans.none { it.start <= match.range.first && it.end > match.range.last }
-            }
-        ) return null
-
         for (run in base32Runs.findAll(text)) {
             val valueWithoutTrailingSeparators = run.value.trimEnd(' ', '-')
             if (valueWithoutTrailingSeparators.count { it != ' ' && it != '-' } >= 52) {

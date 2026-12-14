@@ -37,8 +37,8 @@ internal object Diagnostics {
     const val EMAIL = "avoska@heyvasily.com"
     private const val MIME = "text/plain"
     private const val MAX_EXPORTS = 10
-    private const val EXPORT_PREFIX = "avoska-diagnostics-"
-    private const val ORDERED_EXPORT_PREFIX = "${EXPORT_PREFIX}v2-"
+    private const val EXPORT_PREFIX = "avoska-diagnostics-v2-"
+    private val exportName = Regex("""${EXPORT_PREFIX}(\d+)-[^/]+\.txt""")
     private val logWindow = Duration.ofHours(6)
     private val exports = Any()
 
@@ -166,20 +166,16 @@ internal object Diagnostics {
 
     private fun writeExport(context: Context, report: DiagnosticsReport): File = synchronized(exports) {
         val directory = File(context.filesDir, "diagnostics")
-        val legacy = File(context.cacheDir, "diagnostics")
-        val previous = listOf(directory, legacy).flatMap { it.listFiles().orEmpty().asList() }
-            .filter { it.isFile && it.name.startsWith(EXPORT_PREFIX) && it.extension == "txt" }
-            .sortedWith(compareByDescending<File> { exportOrder(it) }.thenByDescending { it.lastModified() })
-        val nextOrder = (previous.firstOrNull()?.let(::exportOrder) ?: 0) + 1
+        val previous = directory.listFiles().orEmpty().mapNotNull { file ->
+            val order = exportName.matchEntire(file.name)?.groupValues?.get(1)?.toLongOrNull()
+            if (order != null && file.isFile) order to file else null
+        }.sortedByDescending { it.first }
+        val nextOrder = (previous.firstOrNull()?.first ?: 0L) + 1
         // Make room for this export even if the user will dismiss the chooser.
-        previous.drop(MAX_EXPORTS - 1).forEach { Files.deleteIfExists(it.absoluteFile.toPath()) }
+        previous.drop(MAX_EXPORTS - 1).forEach { (_, file) -> Files.deleteIfExists(file.absoluteFile.toPath()) }
         directory.mkdirs()
-        File.createTempFile("$ORDERED_EXPORT_PREFIX$nextOrder-", ".txt", directory).apply { writeText(report.text) }
+        File.createTempFile("$EXPORT_PREFIX$nextOrder-", ".txt", directory).apply { writeText(report.text) }
     }
-
-    // Numbered exports are newer than legacy files and stay ordered after a wall-clock change.
-    private fun exportOrder(file: File): Long =
-        file.name.removePrefix(ORDERED_EXPORT_PREFIX).substringBefore('-').toLongOrNull() ?: 0
 
     private fun eligiblePackages(context: Context, activities: List<ResolveInfo>): Set<String> =
         activities.mapNotNullTo(linkedSetOf()) { result ->

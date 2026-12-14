@@ -60,8 +60,7 @@ internal object GoCrashLog {
     // Generations order crashes even if the device's wall clock moved between starts.
     private fun captures(directory: File): List<Pair<Long, File>> = directory.listFiles().orEmpty()
         .mapNotNull { file ->
-            val generation = if (file.name == "go-crash.txt") 0L
-            else captureName.matchEntire(file.name)?.groupValues?.get(1)?.toLongOrNull()
+            val generation = captureName.matchEntire(file.name)?.groupValues?.get(1)?.toLongOrNull()
             generation?.let { it to file }
         }.sortedByDescending { it.first }
 

@@ -10,6 +10,7 @@ class DiagnosticTextTest {
     private val redact = DiagnosticRedactor.generic::label
     private val deviceId = "MFZWI3D-BONSGYC-YLTMRWG-C43ENR5-QXGZDMM-FZWI3DP-BONSGYY-LTMRWAD"
     private val password = "Rain on the Weser / 57!"
+    private val jsonLabel = """{"user":"a@example.test","password": "fixture-value"}"""
     private val apiKey = "f1b3d5f7c9a1e3c5" + "b7d9f1a3e5b7d9f1"
     private val filename = "course/Private holiday video 2026.mov"
     private val cutoff = Instant.ofEpochSecond(1_800_000_000)
@@ -27,6 +28,7 @@ class DiagnosticTextTest {
             1800000007.140 1045 1050 W AvoskaEngine: POST returned password $password
             1800000008.140 1045 1050 I AvoskaUi: offer of Archive (${deviceId.replace('-', ' ')}) from https://discovery.example.test/
             1800000009.140 1045 1050 I AvoskaUi: offer from intranet cluster
+            1800000010.140 1045 1050 I AvoskaUi: offer of $jsonLabel
             continuation from a previous log entry $password
         """.trimIndent()
         val redactor = DiagnosticRedactor(serverValues = listOf("intranet cluster"))
@@ -41,6 +43,7 @@ class DiagnosticTextTest {
         assertTrue(exported.contains("offer of Archive (MFZWI3D…) from [endpoint omitted]"))
         assertTrue(exported.contains("offer from [endpoint omitted]"))
         assertFalse(exported.contains("discovery.example.test"))
+        assertFalse(exported.contains("fixture-value"))
         assertEquals(5, exported.trimEnd().lines().size)
     }
 
@@ -61,7 +64,7 @@ class DiagnosticTextTest {
         assertEquals(
             "Archive [endpoint omitted] [endpoint omitted] [endpoint omitted] [endpoint omitted] backup",
             redact(
-                "Archive (https://o'neil@discovery.example.test/?token=sample), intranet:3478 [::1]:3478 contact@internal backup",
+                "Archive (https://o'neil@discovery.example.test/?region=sample), intranet:3478 [::1]:3478 contact@internal backup",
             ),
         )
 
@@ -75,6 +78,8 @@ class DiagnosticTextTest {
         assertEquals("Before: [endpoint omitted] / after", known.label("Before: known-peer01 gateway / after"))
         assertEquals("Before [endpoint omitted] after", known.label("Before hidden\tdiscovery after"))
         assertEquals("[redacted]", redact("folder password: $password"))
+        assertEquals("[redacted]", redact(jsonLabel))
+        assertEquals("[redacted]", redact("Archive https://discovery.example.test/?token=sample"))
         assertEquals("[redacted]", redact("-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIOpW"))
         assertEquals("Family videos", redact("  Family\u200B\n\u00a0\u202f\t videos  "))
         val unicodeLabel = "0".repeat(255) + "📁"

@@ -100,19 +100,18 @@ class SendDiagnosticsTest {
     @Test
     fun missingEmailAppLeavesAboutOpenAndExplainsHowToSend() {
         val directory = File(compose.activity.filesDir, "diagnostics").apply { mkdirs() }
-        val legacy = File(compose.activity.cacheDir, "diagnostics").apply { mkdirs() }
-        fun reports() = listOf(directory, legacy).flatMap { it.listFiles().orEmpty().asList() }
-            .filter { it.name.startsWith("avoska-diagnostics-") && it.extension == "txt" }.toSet()
+        val prefix = "avoska-diagnostics-v2-"
+        fun reports() = directory.listFiles().orEmpty()
+            .filter { it.name.startsWith(prefix) && it.extension == "txt" }.toSet()
         val existing = reports()
-        val old = System.currentTimeMillis() - Duration.ofDays(30).toMillis()
-        val fixtures = (0 until 10).map { index ->
-            val location = if (index == 0) legacy else directory
-            File.createTempFile("avoska-diagnostics-fixture-", ".txt", location).apply {
+        val latest = existing.maxOfOrNull { it.name.removePrefix(prefix).substringBefore('-').toLong() } ?: 0L
+        val fixtures = (1..10).map { index ->
+            File(directory, "$prefix${latest + index}-fixture.txt").apply {
                 writeText("fixture")
-                assertTrue(setLastModified(old + index * 1_000))
             }
         }
         try {
+            assertTrue(fixtures.first().setLastModified(System.currentTimeMillis() + Duration.ofDays(1).toMillis()))
             openAbout(mailPackages = listOf("fixture.mailtoonly"), sendPackages = listOf("fixture.messaging")) {
                 error("A package that handles only one of the intents must not receive the report")
             }
@@ -126,6 +125,7 @@ class SendDiagnosticsTest {
             val newest = reports()
             assertEquals(10, newest.size)
             assertFalse(fixtures.first().exists())
+            assertTrue(newest.containsAll(fixtures.drop(1)))
             assertEquals(1, (newest - existing - fixtures.toSet()).size)
         } finally {
             (reports() - existing).forEach { it.delete() }
