@@ -14,8 +14,8 @@ from pathlib import Path
 GUEST_MEMORY = "date '+%m-%d %H:%M:%S.%N'; cat /proc/meminfo"
 PHASES = {
     "syncthing-start": b"AvoskaEngine: Syncthing started:",
-    "download-1": b"AvoskaEngine: Download published,",
-    "download-2": b"AvoskaEngine: Download published,",
+    "download-1": b"AvoskaDiag: Download published:",
+    "download-2": b"AvoskaDiag: Download published:",
 }
 BACKGROUND_MARK = b"AvoskaE2E: before the background completion"
 KILL = re.compile(r" (lowmemorykiller|lmkd)[^:]*:[ \t]+Kill ")

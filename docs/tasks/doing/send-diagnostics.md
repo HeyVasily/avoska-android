@@ -11,6 +11,8 @@ touches:
   - app/src/androidTest/
   - engine/bridge/diagnostics*.go
   - dev/instrumented-tests.sh
+  - dev/emulator-memory.py
+  - dev/test-emulator-memory.py
   - docs/
 ---
 
@@ -31,20 +33,24 @@ A user can send what is needed to diagnose a problem in two taps, and sees exact
 - Use Android's `logcat -d` for the app UID and the last six hours. Export app-authored
   diagnostic events with explicitly chosen fields. Discard arbitrary native and exception
   messages, REST response bodies, config dumps, server URLs, passwords and keys. Include
-  network policies and server mode and counts. Keep shared-folder labels, shorten device
-  IDs to seven characters, including when a label embeds an ID, and describe transfer
-  files by type and byte size. Record
+  network policies and server mode and counts. Strip endpoints from shared-folder and
+  computer labels, shorten checksum-valid IDs embedded in them to seven characters,
+  and keep the remaining label text. Describe transfer files by type and byte size. Record
   recent sync failures by operation and error class or HTTP status.
 - Keep the newest complete log lines within 128 KiB and bound the whole report to 256 KiB,
   with a visible truncation marker. Preserve a bounded, sanitized prefix of the last Go
   stack trace across restarts in app-private storage. Keep fatal classification and
   stack frames while dropping raw panic arguments, file paths and arbitrary messages.
-  If a source is unavailable, the rest of the report is still available.
-- Use a dedicated cache directory and non-exported `${applicationId}.diagnostics` FileProvider
+  A new Go capture file opens independently of archiving, and the previous raw trace
+  stays private and can be sanitized on demand if archiving fails. If a source is
+  unavailable, the rest of the report is still available.
+- Use a private files directory and non-exported `${applicationId}.diagnostics` FileProvider
   with a per-URI read grant in both ClipData and the chooser. Never write an unsanitized
-  export. Give each draft its own attachment and remove cache files older than one day
-  on a later request. About can show the same report before sharing. If Android
-  cannot find an email app, keep the preview available and show a readable message.
+  export. A draft can defer opening its URI until send time, so keep each launched
+  attachment immutable until the app's data is cleared. Discard exports that never
+  reach the chooser. About can show the same report before sharing. The chooser
+  offers packages that handle both email and this text attachment. If there are
+  none, keep the preview available and show a readable message.
 
 ## Done
 
@@ -54,6 +60,9 @@ A user can send what is needed to diagnose a problem in two taps, and sees exact
 - The focused JVM checks and `ANDROID_NDK_HOME`-configured `bash dev/check.sh` passed,
   including Android lint, debug and release builds and the instrumented APK build.
 - The API 34 Compose checks passed and the About dialog was captured in both themes.
+- The review fixtures cover embedded IDs, endpoints and Unicode labels, eligible mail
+  targets and delayed attachment reads, archive-write failure and both publication
+  snapshots. The focused JVM checks and sampler fixture pass.
 - The original candidate's Android panic produced a file with only the panic message.
   The bridge now requests at least the crashing goroutine, and the host regression test
   starts Go with tracebacks disabled to exercise that behavior. The focused host and
@@ -62,5 +71,5 @@ A user can send what is needed to diagnose a problem in two taps, and sees exact
   hold the full instrumentation and end-to-end receipts.
 
 ## Next
-Check the updated head in the Emulator workflow and review the diagnostics change.
+Verify the review fixes with the focused fixtures, repository checks and Emulator workflow.
 Rebase onto `origin/master` when PR #114 merges.

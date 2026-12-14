@@ -1,6 +1,8 @@
 package app.avoska.ui
 
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.ResolveInfo
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
@@ -14,7 +16,10 @@ import app.avoska.AppContainer
 import app.avoska.BuildConfig
 import app.avoska.R
 import app.avoska.diagnostics.DiagnosticLog
+import app.avoska.diagnostics.Diagnostics
 import app.avoska.ui.theme.AvoskaTheme
+import java.io.File
+import java.time.Duration
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -33,10 +38,11 @@ class SendDiagnosticsTest {
     @Test
     fun aboutSharesThePreviewedTextWithEmailExtrasAndReadableAttachment() {
         val chooser = AtomicReference<Intent>()
-        openAbout { intent ->
-            chooser.set(intent)
-            true
-        }
+        openAbout(
+            mailPackages = listOf("fixture.firstmail", "fixture.othermail", "fixture.mailtoonly", "fixture.restricted"),
+            sendPackages = listOf("fixture.messaging", "fixture.firstmail", "fixture.othermail", "fixture.restricted"),
+            launch = chooser::set,
+        )
         val event = "Test diagnostic event ${System.nanoTime()}"
         DiagnosticLog.info("$event before preview")
         compose.onNodeWithText(text(R.string.view_diagnostics)).performClick()
@@ -51,13 +57,17 @@ class SendDiagnosticsTest {
         assertEquals(Intent.ACTION_CHOOSER, launched.action)
         val send = checkNotNull(launched.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java))
         assertEquals(Intent.ACTION_SEND, send.action)
+        assertEquals("fixture.firstmail", send.`package`)
         assertEquals("text/plain", send.type)
         assertArrayEquals(arrayOf("avoska@heyvasily.com"), send.getStringArrayExtra(Intent.EXTRA_EMAIL))
         assertEquals("Avoska diagnostics ${BuildConfig.VERSION_NAME}", send.getStringExtra(Intent.EXTRA_SUBJECT))
         val uri = checkNotNull(send.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java))
         assertEquals("content", uri.scheme)
         assertEquals("${compose.activity.packageName}.diagnostics", uri.authority)
-        for (intent in listOf(launched, send)) {
+        val alternate = checkNotNull(launched.getParcelableArrayExtra(Intent.EXTRA_ALTERNATE_INTENTS, Intent::class.java)).single()
+        assertEquals("fixture.othermail", alternate.`package`)
+        assertEquals(uri, alternate.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java))
+        for (intent in listOf(launched, send, alternate)) {
             assertTrue(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
             assertFalse(intent.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0)
             assertEquals(uri, intent.clipData?.getItemAt(0)?.uri)
@@ -71,11 +81,24 @@ class SendDiagnosticsTest {
         assertTrue(report.contains("App log (last 6 hours):"))
         assertTrue(report.contains("$event before preview"))
         assertFalse(report.contains("$event after preview"))
+
+        // A valid grant can outlive the age cutoff of the previous implementation.
+        val directory = File(compose.activity.filesDir, "diagnostics")
+        val original = File(directory, checkNotNull(uri.lastPathSegment))
+        assertTrue(original.setLastModified(System.currentTimeMillis() - Duration.ofDays(2).toMillis()))
+        chooser.set(null)
+        compose.onNodeWithText(text(R.string.send_diagnostics)).performClick()
+        compose.waitUntil(15_000) { chooser.get() != null }
+        val nextSend = checkNotNull(chooser.get().getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java))
+        assertTrue(uri != nextSend.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java))
+        assertEquals(report, compose.activity.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() })
     }
 
     @Test
     fun missingEmailAppLeavesAboutOpenAndExplainsHowToSend() {
-        openAbout { false }
+        openAbout(mailPackages = listOf("fixture.mailtoonly"), sendPackages = listOf("fixture.messaging")) {
+            error("A package that handles only one of the intents must not receive the report")
+        }
         compose.onNodeWithText(text(R.string.send_diagnostics)).performClick()
         compose.waitUntil(15_000) {
             compose.onAllNodes(hasText(text(R.string.diagnostics_no_email))).fetchSemanticsNodes().isNotEmpty()
@@ -84,13 +107,45 @@ class SendDiagnosticsTest {
         compose.onNodeWithText(text(R.string.view_diagnostics)).assertIsDisplayed()
     }
 
-    private fun openAbout(launch: (Intent) -> Boolean) {
+    private fun openAbout(mailPackages: List<String>, sendPackages: List<String>, launch: (Intent) -> Unit) {
         val container = AppContainer(compose.activity.applicationContext, demo = true)
         compose.setContent {
             AvoskaTheme {
                 AppNavigation(
                     container.engine, container.settings, listOf(Screen.Settings), onExit = {},
-                    launchDiagnostics = { _, intent -> launch(intent) },
+                    shareDiagnostics = { context, report ->
+                        Diagnostics.share(
+                            context,
+                            report,
+                            queryActivities = { intent ->
+                                val packages = when (intent.action) {
+                                    Intent.ACTION_SENDTO -> {
+                                        assertEquals("mailto", intent.data?.scheme)
+                                        mailPackages
+                                    }
+                                    Intent.ACTION_SEND -> {
+                                        assertEquals("text/plain", intent.type)
+                                        val uri = checkNotNull(intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java))
+                                        assertEquals(uri, intent.clipData?.getItemAt(0)?.uri)
+                                        sendPackages
+                                    }
+                                    else -> error("Unexpected resolver intent")
+                                }
+                                packages.map { name ->
+                                    ResolveInfo().apply {
+                                        activityInfo = ActivityInfo().apply {
+                                            packageName = name
+                                            exported = true
+                                            if (name == "fixture.restricted" && intent.action == Intent.ACTION_SEND) {
+                                                permission = "fixture.permission.RESTRICTED"
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            startActivity = launch,
+                        )
+                    },
                 )
             }
         }

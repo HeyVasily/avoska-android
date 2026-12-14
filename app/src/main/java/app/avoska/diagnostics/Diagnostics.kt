@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.os.Build
 import android.os.Process
 import androidx.core.content.FileProvider
@@ -35,7 +36,6 @@ internal object Diagnostics {
     const val EMAIL = "avoska@heyvasily.com"
     private const val MIME = "text/plain"
     private val logWindow = Duration.ofHours(6)
-    private val exportLifetime = Duration.ofDays(1)
 
     suspend fun collect(
         context: Context,
@@ -117,14 +117,19 @@ internal object Diagnostics {
         }
     }
 
-    suspend fun chooser(context: Context, report: DiagnosticsReport): Intent = withContext(Dispatchers.IO) {
-        val directory = File(context.cacheDir, "diagnostics")
-        val cutoff = Instant.now().minus(exportLifetime).toEpochMilli()
-        directory.listFiles()?.forEach { old ->
-            if (old.lastModified() < cutoff) old.delete()
-        }
+    /** The chooser offers packages Android resolved for both email and this attachment. */
+    suspend fun share(
+        context: Context,
+        report: DiagnosticsReport,
+        queryActivities: (Intent) -> List<ResolveInfo> = { intent ->
+            context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        },
+        startActivity: (Intent) -> Unit = context::startActivity,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val directory = File(context.filesDir, "diagnostics")
         directory.mkdirs()
         val file = File.createTempFile("avoska-diagnostics-", ".txt", directory)
+        var launched = false
         try {
             file.writeText(report.text)
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.diagnostics", file)
@@ -136,21 +141,33 @@ internal object Diagnostics {
                 clipData = ClipData.newRawUri("Avoska diagnostics", uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            Intent.createChooser(send, context.getString(R.string.send_diagnostics))
-        } catch (e: Exception) {
-            file.delete()
-            throw e
+            val mailPackages = eligiblePackages(context, queryActivities(Intent(Intent.ACTION_SENDTO, "mailto:$EMAIL".toUri())))
+            val targets = eligiblePackages(context, queryActivities(send)).filter { it in mailPackages }
+                .map { Intent(send).setPackage(it) }
+            if (targets.isEmpty()) return@withContext false
+            val chooser = Intent.createChooser(targets.first(), context.getString(R.string.send_diagnostics))
+            if (targets.size > 1) chooser.putExtra(Intent.EXTRA_ALTERNATE_INTENTS, targets.drop(1).toTypedArray())
+            withContext(Dispatchers.Main.immediate) {
+                startActivity(chooser)
+                launched = true
+            }
+            launched
+        } catch (_: ActivityNotFoundException) {
+            false
+        } finally {
+            // A mail client can defer reading until it sends. Android owns the grant lifetime,
+            // so keep each launched attachment immutable until the app's data is cleared.
+            if (!launched) file.delete()
         }
     }
 
-    fun launchEmailChooser(context: Context, chooser: Intent): Boolean {
-        val mail = Intent(Intent.ACTION_SENDTO, "mailto:".toUri())
-        if (context.packageManager.queryIntentActivities(mail, PackageManager.MATCH_DEFAULT_ONLY).isEmpty()) return false
-        return try {
-            context.startActivity(chooser)
-            true
-        } catch (_: ActivityNotFoundException) {
-            false
+    private fun eligiblePackages(context: Context, activities: List<ResolveInfo>): Set<String> =
+        activities.mapNotNullTo(linkedSetOf()) { result ->
+            val activity = result.activityInfo ?: return@mapNotNullTo null
+            val permission = activity.permission
+            activity.packageName.takeIf {
+                activity.exported && !result.isCrossProfileIntentForwarderActivity &&
+                    (permission == null || context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED)
+            }
         }
-    }
 }

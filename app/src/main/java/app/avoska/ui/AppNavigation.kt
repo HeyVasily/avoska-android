@@ -1,7 +1,6 @@
 package app.avoska.ui
 
 import android.content.Context
-import android.content.Intent
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
@@ -24,6 +23,7 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import app.avoska.AppContainer
 import app.avoska.diagnostics.Diagnostics
+import app.avoska.diagnostics.DiagnosticsReport
 import app.avoska.AppSettings
 import app.avoska.DebugHooks
 import app.avoska.R
@@ -209,7 +209,9 @@ internal fun AppNavigation(
     onExit: () -> Unit,
     notificationDenials: Flow<Unit> = emptyFlow(),
     isNetworkMetered: () -> Boolean? = { false },
-    launchDiagnostics: (Context, Intent) -> Boolean = Diagnostics::launchEmailChooser,
+    shareDiagnostics: suspend (Context, DiagnosticsReport) -> Boolean = { context, report ->
+        Diagnostics.share(context, report)
+    },
 ) {
     val status by engine.status.collectAsStateWithLifecycle()
     // Keep the entry key stable for the form's SavedStateHandle. Store its target separately
@@ -405,7 +407,7 @@ internal fun AppNavigation(
                                 UiLog.stack(reconcile(backStack, snapshot)), isNetworkMetered(),
                             )
                         },
-                        shareDiagnostics = { report -> launchDiagnostics(context, Diagnostics.chooser(context, report)) },
+                        shareDiagnostics = { report -> shareDiagnostics(context, report) },
                         onFolderPassword = { deviceId -> push(Screen.FolderPassword("", deviceId, forOffer = false)) },
                     )
                     Screen.OpenSourceLicenses -> OpenSourceLicensesScreen(

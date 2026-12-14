@@ -24,6 +24,7 @@ class DiagnosticTextTest {
             1800000005.140 1045 1050 I AvoskaDiag: X-API-Key: $apiKey
             1800000006.140 1045 1050 I AvoskaDiag: compact ID ${deviceId.replace("-", "")}
             1800000007.140 1045 1050 W AvoskaEngine: POST returned password $password
+            1800000008.140 1045 1050 I AvoskaUi: offer of Archive${deviceId.replace('-', ' ')} from https://discovery.example.test/
             continuation from a previous log entry $password
         """.trimIndent()
         val exported = DiagnosticText.logs(raw.reader().buffered(), cutoff)
@@ -34,7 +35,9 @@ class DiagnosticTextTest {
         assertTrue(exported.contains("computer MFZWI3D connected"))
         assertTrue(exported.contains("Download started: video, 482019274 bytes"))
         assertTrue(exported.contains("compact ID MFZWI3D"))
-        assertEquals(3, exported.trimEnd().lines().size)
+        assertTrue(exported.contains("offer of ArchiveMFZWI3D from [endpoint omitted]"))
+        assertFalse(exported.contains("discovery.example.test"))
+        assertEquals(4, exported.trimEnd().lines().size)
     }
 
     @Test
@@ -42,10 +45,24 @@ class DiagnosticTextTest {
         assertEquals("Family videos", DiagnosticText.field("Family videos"))
         assertEquals("Laptop MFZWI3D", DiagnosticText.field("Laptop $deviceId"))
         assertEquals("LaptopMFZWI3Dbackup", DiagnosticText.field("Laptop${deviceId}backup"))
-        assertEquals("FolderM", DiagnosticText.field("Folder${deviceId.replace("-", "")}"))
+        assertEquals("FolderMFZWI3Dbackup", DiagnosticText.field("Folder${deviceId.replace("-", "")}backup"))
+        assertEquals("LaptopMFZWI3D backup", DiagnosticText.field("Laptop${deviceId.replace('-', ' ')} backup"))
+        val spacedId = deviceId.replace('-', ' ')
+        assertEquals("Laptop MFZWI3D", DiagnosticText.field("Laptop ${spacedId.replaceFirst(" ", "\u00a0\t")}"))
+        val invalidId = deviceId.replaceRange(0, 1, "N")
+        val longWord = "z".repeat(60)
+        assertEquals("$longWord $invalidId", DiagnosticText.field("$longWord $invalidId"))
+        assertEquals(
+            "Archive ([endpoint omitted]), [endpoint omitted] ([endpoint omitted]) backup",
+            DiagnosticText.field(
+                "Archive (https://discovery.example.test/?token=sample), relay.example.test:22067 ([::1]:3478) backup",
+            ),
+        )
         assertEquals("[redacted]", DiagnosticText.field("folder password: $password"))
         assertEquals("[redacted]", DiagnosticText.field("-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIOpW"))
         assertEquals("Family videos", DiagnosticText.field("Family\nvideos"))
+        val unicodeLabel = "0".repeat(255) + "📁"
+        assertEquals(unicodeLabel, DiagnosticText.field(unicodeLabel + "suffix"))
         assertEquals("document, 48 bytes", DiagnosticText.file("work/private.txt", 48))
     }
 

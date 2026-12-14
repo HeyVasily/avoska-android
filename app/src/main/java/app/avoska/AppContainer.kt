@@ -129,7 +129,7 @@ class AppContainer(context: Context, demo: Boolean) {
 
     private fun realEngine(context: Context): RestSyncEngine {
         val files = context.filesDir
-        GoCrashLog.install(File(files, "go-crash.txt"))
+        GoCrashLog.install(files)
         return RestSyncEngine(
             scope = appScope,
             process = BridgeProcess,

@@ -1,5 +1,6 @@
 package app.avoska.diagnostics
 
+import app.avoska.engine.DeviceIds
 import app.avoska.open.MimeTypes
 import java.io.BufferedReader
 import java.time.Instant
@@ -12,8 +13,8 @@ internal const val TRUNCATED = "[truncated]"
 
 /** Free text is only accepted for labels and platform version metadata. */
 internal object DiagnosticText {
-    private val deviceId = Regex(
-        """(?i)[A-Z2-7]{7}(?:-[A-Z2-7]{7}){7}|[A-Z2-7]{52,}""",
+    private val endpoint = Regex(
+        """(?i)(?:[a-z][a-z0-9+.-]*://|stuns?:)[^\s\p{Z}\p{C}<>"']+|(?:[a-z0-9-]+(?:\.[a-z0-9-]+)+|\[[0-9a-f:.]+]):\d{1,5}\b""",
     )
     private val credential = Regex(
         """(?i)(?:api[ _-]?key|x-api-key|(?:private|access|secret)[ _-]?key|(?:folder[ _-]?|encryption[ _-]?)?password|authorization|token)["']?\s*[:=]""",
@@ -22,11 +23,17 @@ internal object DiagnosticText {
     private val controls = Regex("""[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]""")
 
     fun field(value: String): String {
-        if (credential.containsMatchIn(value) || privateKey.containsMatchIn(value)) return "[redacted]"
-        return shortenIds(value).replace(controls, " ").take(256)
+        val text = stripEndpoints(value)
+        if (credential.containsMatchIn(text) || privateKey.containsMatchIn(text)) return "[redacted]"
+        val label = DeviceIds.shortenIn(text).replace(controls, " ")
+        val length = label.codePointCount(0, label.length).coerceAtMost(256)
+        return label.substring(0, label.offsetByCodePoints(0, length))
     }
 
-    private fun shortenIds(text: String): String = deviceId.replace(text) { it.value.take(7) }
+    private fun stripEndpoints(text: String): String = endpoint.replace(text) { match ->
+        val suffix = match.value.takeLastWhile { it in ".,;!?)]}" }
+        "[endpoint omitted]$suffix"
+    }
 
     fun shortId(id: String): String = id.take(7).ifEmpty { "unknown" }
 
@@ -45,9 +52,9 @@ internal object DiagnosticText {
             val entry = logLine.matchEntire(raw) ?: return@forEach
             val second = entry.groupValues[1].toLong()
             if (second < since.epochSecond) return@forEach
-            val message = entry.groupValues[3]
+            val message = stripEndpoints(entry.groupValues[3])
             if (credential.containsMatchIn(message) || privateKey.containsMatchIn(message)) return@forEach
-            val line = "${Instant.ofEpochSecond(second)} ${entry.groupValues[2]}: ${shortenIds(message)}\n"
+            val line = "${Instant.ofEpochSecond(second)} ${entry.groupValues[2]}: ${DeviceIds.shortenIn(message)}\n"
             val size = line.toByteArray().size
             if (size > capacity) {
                 truncated = true
@@ -97,8 +104,8 @@ internal object DiagnosticText {
                     appendLine("goroutine ${thread.groupValues[1]} [${thread.groupValues[2]}]:")
                 }
                 inStack && location != null && pendingSymbol != null -> {
-                    appendLine(shortenIds(checkNotNull(pendingSymbol)))
-                    appendLine("  ${shortenIds(location.groupValues[1])}:${location.groupValues[2]}")
+                    appendLine(DeviceIds.shortenIn(checkNotNull(pendingSymbol)))
+                    appendLine("  ${DeviceIds.shortenIn(location.groupValues[1])}:${location.groupValues[2]}")
                     pendingSymbol = null
                 }
                 inStack -> pendingSymbol = frame.matchEntire(line)?.groupValues?.get(1)

@@ -260,7 +260,7 @@ The snapshot:
 - `engine`: `running`, `starts`, `stops` of Syncthing, `deviceId`, its device ID since the first start, `stoppedAt`, the device's wall clock in ms at the last stop, and `apiAddress`, the current loopback REST listener. The harness reads the API key through `run-as` between two snapshots that agree on the running session's boot, start count and address. The probe retains the last address after stop for the public health check of socket closure;
 - `transfer`: `phase`, `kind`, `pause` and `failure` of the current transfer, and `checks`, how many times a running transfer checked its device connection (about once a second);
 - `job`: `starts` and `stops` (`stopReason`) of the UIDT job, its `ends` and the last `result`;
-- `downloads`: `published` and `removedAfterDeselect` counts, and the `last` published file with its `reused` and `fetched` blocks. The debug probe also reports its persisted download request journal's ID and names across app process restarts. Each publication goes to the diagnostic log as `Download published: <name>`;
+- `downloads`: `published` and `removedAfterDeselect` counts, and the `last` published file with its `reused` and `fetched` blocks. The debug probe also reports its persisted download request journal's ID and names across app process restarts. The `AvoskaDiag` publication marker is `Download published:` followed by file type, byte size and block counts;
 - `reconcile`: folder `reads`, local copies `moves`, and per folder the `auto` files the next update fetches.
 
 The provider adds `pid`, the answering process. Reading the probe starts the app's process when it is not running.
