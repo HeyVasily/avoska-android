@@ -13,7 +13,7 @@ import (
 )
 
 // TestCrashOutput: a panic from PanicForTest ends the process, and its trace
-// is in the file SetCrashOutput named.
+// is in the file SetCrashOutput named even when tracebacks start disabled.
 func TestCrashOutput(t *testing.T) {
 	const childPath = "ENGINE_TEST_CRASH_OUTPUT"
 	if path := os.Getenv(childPath); path != "" {
@@ -32,7 +32,7 @@ func TestCrashOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(self, "-test.run=^TestCrashOutput$")
-	cmd.Env = append(os.Environ(), childPath+"="+path)
+	cmd.Env = append(os.Environ(), childPath+"="+path, "GOTRACEBACK=none")
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 2 {
@@ -42,7 +42,7 @@ func TestCrashOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"panic: PanicForTest: crash output marker", "goroutine "} {
+	for _, want := range []string{"panic: PanicForTest: crash output marker", "goroutine ", "PanicForTest.func1"} {
 		if !bytes.Contains(trace, []byte(want)) {
 			t.Fatalf("crash output lacks %q:\n%s", want, trace)
 		}

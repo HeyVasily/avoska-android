@@ -1,6 +1,8 @@
 package app.avoska.engine
 
 import android.util.Log
+import app.avoska.diagnostics.DiagnosticLog
+import app.avoska.diagnostics.DiagnosticText
 import app.avoska.open.MimeTypes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -240,6 +242,15 @@ internal class RestSyncEngine(
         }
         scope.launch { network.collect { applyNetwork() } }
         if (trace !== EngineTrace.NONE) scope.launch { transfers.state.collect(trace::transfer) }
+        scope.launch {
+            var previous = emptySet<String>()
+            live.map { if (it.running) it.connected else emptySet() }.distinctUntilChanged().collect { connected ->
+                (connected - previous).forEach { DiagnosticLog.info("Computer ${DiagnosticText.shortId(it)} connected") }
+                (previous - connected).forEach { DiagnosticLog.info("Computer ${DiagnosticText.shortId(it)} disconnected") }
+                previous = connected
+            }
+        }
+        scope.launch { peerLinks.collect { DiagnosticLog.info("Peer links: $it") } }
         scope.launch { networkBlock.collect { transfers.wake(); offerUpdates() } }
         scope.launch { policyChanges.collect { transfers.wake() } }
     }
@@ -258,6 +269,8 @@ internal class RestSyncEngine(
         transfers.wake()
         if (!offline) offerUpdates()
     }
+
+    override fun folderListing(folderId: String): Listing? = folders.value[folderId]?.listing
 
     override fun fileList(folderId: String, dir: String): Flow<FileList> = flow {
         cataloguePublished.first { it }
@@ -866,6 +879,7 @@ internal class RestSyncEngine(
             process.start(home, networkJson, deviceName)
         } catch (e: Exception) {
             Log.e(TAG, "Syncthing did not start", e)
+            DiagnosticLog.error("engine start", e)
             live.update { it.copy(running = false, failure = e.message ?: e.toString()) }
             return
         }
@@ -982,11 +996,13 @@ internal class RestSyncEngine(
                 if (!process.isRunning()) {
                     val reason = process.failure().ifEmpty { "Syncthing stopped" }
                     Log.e(TAG, "Syncthing stopped by itself: $reason")
+                    DiagnosticLog.info("Sync error: Syncthing stopped unexpectedly")
                     live.update { it.copy(failure = reason) }
                     requests.close()
                     return
                 }
                 Log.w(TAG, "events: ${e.message}")
+                DiagnosticLog.error("engine events", e)
                 delay(RETRY_MILLIS)
             }
         }
@@ -1055,6 +1071,7 @@ internal class RestSyncEngine(
             // IO, or a response the parsers did not expect: never crash the app over a refresh.
             live.update { current -> if (current.listed == null) current.copy(listed = false) else current }
             Log.w(TAG, "refresh: $e")
+            DiagnosticLog.error("refresh", e)
             false
         } finally {
             if (reconnect) reconnectAfterRemoval()
@@ -1123,6 +1140,7 @@ internal class RestSyncEngine(
         throw e
     } catch (e: Exception) {
         Log.w(TAG, "folder ${folder.id}: $e")
+        DiagnosticLog.error("folder index read", e)
         null
     }
 
@@ -1178,7 +1196,10 @@ internal class RestSyncEngine(
         override fun isKept(ref: FileRef) = SelectionStore.isKept(selection.rules.value[ref.folderId].orEmpty(), ref.path)
         override fun connected() = live.value.connected.isNotEmpty()
         override fun alive() = process.isRunning()
-        override fun report(error: Exception) { Log.w(TAG, "transfer operation", error) }
+        override fun report(error: Exception) {
+            Log.w(TAG, "transfer operation", error)
+            DiagnosticLog.error("transfer", error)
+        }
         override fun estimate(request: TransferRequest): Long {
             val data = folders.value
             return if (ready.value) neededBytes(plannedFiles(request, data), data) else 0L
@@ -1241,7 +1262,10 @@ internal class RestSyncEngine(
                     val data = current[folderId] ?: return@update current
                     current + (folderId to data.copy(local = data.local + (file.name to LocalCopy.CURRENT), held = data.held + (file.name to identity)))
                 }
-                Log.i(TAG, "Download published, blocks reused=${file.blocksReused}, fetched=${file.blocksFetched}")
+                DiagnosticLog.info(
+                    "Download published: ${DiagnosticText.file(file.name, file.bytesTotal)}, " +
+                        "blocks reused=${file.blocksReused}, fetched=${file.blocksFetched}",
+                )
                 trace.published(file.name, file.blocksReused, file.blocksFetched)
                 true
             }

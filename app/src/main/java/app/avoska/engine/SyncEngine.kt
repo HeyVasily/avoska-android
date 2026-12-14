@@ -19,6 +19,9 @@ interface SyncEngine {
     /** The browse, direct entries in [dir], and local copies across this folder. */
     fun fileList(folderId: String, dir: String): Flow<FileList>
 
+    /** The last known index state without reading or enumerating any files. */
+    fun folderListing(folderId: String): Listing? = null
+
     /**
      * Selects or deselects a file, or everything under a folder. Deselecting also removes everything
      * local at or under [ref]: published copies, catalogue entries and partial downloads. Returns

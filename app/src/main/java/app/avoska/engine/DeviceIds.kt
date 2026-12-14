@@ -9,10 +9,13 @@ object DeviceIds {
     private const val CHUNK = 13
     private const val BASE32_CHAR = "[A-Za-z2-7]"
     private const val GROUP_PATTERN = "$BASE32_CHAR{7}"
+    private const val COMPACT_PATTERN = "$BASE32_CHAR{56}"
+    private const val DASHED_PATTERN = "$GROUP_PATTERN(?:-$GROUP_PATTERN){7}"
+    private const val HORIZONTAL_SPACE = """[\t\p{Zs}]+"""
     private val lineBreak = Regex("""[\r\n\u000B\u000C\u0085\u2028\u2029]""")
-    private val horizontalWhitespace = Regex("""[\t\p{Zs}]+""")
+    private val horizontalWhitespace = Regex(HORIZONTAL_SPACE)
     private val edgePunctuation = Regex("""^\p{P}+|\p{P}+$""")
-    private val idToken = Regex("$BASE32_CHAR{56}|$GROUP_PATTERN(?:-$GROUP_PATTERN){7}")
+    private val idToken = Regex("$COMPACT_PATTERN|$DASHED_PATTERN")
     private val spacedId = Regex("$GROUP_PATTERN(?: $GROUP_PATTERN){7}")
     private val groupToken = Regex(GROUP_PATTERN)
 
@@ -32,6 +35,23 @@ object DeviceIds {
     }
 
     fun isValid(input: String): Boolean = normalize(input) != null
+
+    /** Literal variants of an ID already known to the app, for diagnostics redaction. */
+    internal fun spellings(id: String): Set<String> = buildSet {
+        val compact = horizontalWhitespace.replace(id.replace("-", ""), "")
+        val spaced = horizontalWhitespace.replace(id.replace('-', ' '), " ")
+        add(id)
+        add(compact)
+        add(spaced)
+        add(spaced.replace(' ', '-'))
+        val canonical = normalize(compact)
+        if (canonical != null) {
+            val legacy = canonical.replace("-", "").chunked(CHUNK + 1).joinToString("") { it.take(CHUNK) }
+            add(canonical)
+            add(canonical.replace('-', ' '))
+            add(legacy)
+        }
+    }
 
     /** Finds distinct valid IDs in clipboard text, each entirely on one line. */
     fun extract(input: String): Set<String> = buildSet {

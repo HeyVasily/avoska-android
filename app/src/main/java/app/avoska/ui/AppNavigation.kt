@@ -1,5 +1,6 @@
 package app.avoska.ui
 
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
@@ -21,6 +22,8 @@ import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import app.avoska.AppContainer
+import app.avoska.diagnostics.Diagnostics
+import app.avoska.diagnostics.DiagnosticsReport
 import app.avoska.AppSettings
 import app.avoska.DebugHooks
 import app.avoska.R
@@ -206,6 +209,9 @@ internal fun AppNavigation(
     onExit: () -> Unit,
     notificationDenials: Flow<Unit> = emptyFlow(),
     isNetworkMetered: () -> Boolean? = { false },
+    shareDiagnostics: suspend (Context, DiagnosticsReport) -> Boolean = { context, report ->
+        Diagnostics.share(context, report)
+    },
 ) {
     val status by engine.status.collectAsStateWithLifecycle()
     // Keep the entry key stable for the form's SavedStateHandle. Store its target separately
@@ -215,16 +221,17 @@ internal fun AppNavigation(
     var submittedForms by rememberSaveable { mutableStateOf(emptyList<String>()) }
     // Computers just added, each with the route of the screen it was added on: (device ID, route).
     var pendingWaits by rememberSaveable { mutableStateOf(emptyList<List<String>>()) }
-    fun reconcile(stack: List<Screen>): List<Screen> {
+    fun reconcile(stack: List<Screen>, snapshot: EngineStatus = engine.status.value): List<Screen> {
         val selection = passwordSelection?.let { (route, folderId) ->
             (Screen.fromRoute(route) as? Screen.FolderPassword)?.let { PasswordSelection(it, folderId) }
         }
         val submitted = submittedForms.mapNotNull { Screen.fromRoute(it) as? Screen.FolderPassword }.toSet()
-        return reconcileStack(stack, engine.status.value, FormInputs(selection, submitted))
+        return reconcileStack(stack, snapshot, FormInputs(selection, submitted))
     }
-    val backStack = rememberSaveable(saver = backStackSaver(::reconcile) { UiLog.state(engine.status.value) }) {
+    fun describeState() = UiLog.state(engine.status.value, settings.preferences.value.networkServers)
+    val backStack = rememberSaveable(saver = backStackSaver({ reconcile(it) }, ::describeState)) {
         val start = reconcile(startStack)
-        UiLog.info("start stack ${UiLog.stack(start)} for state ${UiLog.state(engine.status.value)}")
+        UiLog.info("start stack ${UiLog.stack(start)} for state ${describeState()}")
         mutableStateListOf<Screen>().apply { addAll(start) }
     }
     val requests = viewModel { DeviceRequestsViewModel(engine) }
@@ -289,7 +296,7 @@ internal fun AppNavigation(
     // Navigation follows the state: the reducer runs on every change of what it reads.
     LaunchedEffect(status.navState()) {
         val next = reconcile(backStack)
-        if (next != backStack.toList()) UiLog.info("state ${UiLog.state(engine.status.value)} calls for ${UiLog.stack(next)}")
+        if (next != backStack.toList()) UiLog.info("state ${describeState()} calls for ${UiLog.stack(next)}")
         replaceStack(next)
     }
 
@@ -300,7 +307,7 @@ internal fun AppNavigation(
     LaunchedEffect(engine) {
         var previous = engine.status.value
         engine.status.collect { current ->
-            peerChanges(previous, current).forEach(UiLog::info)
+            peerChanges(previous, current, settings.preferences.value.networkServers).forEach(UiLog::info)
             previous = current
         }
     }
@@ -394,6 +401,14 @@ internal fun AppNavigation(
                         onNetworkServers = { push(Screen.NetworkServers()) },
                         onShowDeviceId = { push(Screen.DeviceId()) },
                         onOpenSourceLicenses = { push(Screen.OpenSourceLicenses) },
+                        collectDiagnostics = {
+                            val snapshot = engine.status.value
+                            Diagnostics.collect(
+                                context, engine, snapshot, settings.preferences.value,
+                                UiLog.stack(reconcile(backStack, snapshot)), isNetworkMetered(),
+                            )
+                        },
+                        shareDiagnostics = { report -> shareDiagnostics(context, report) },
                         onFolderPassword = { deviceId -> push(Screen.FolderPassword("", deviceId, forOffer = false)) },
                     )
                     Screen.OpenSourceLicenses -> OpenSourceLicensesScreen(

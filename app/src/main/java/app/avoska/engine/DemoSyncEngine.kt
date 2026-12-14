@@ -93,18 +93,21 @@ class DemoSyncEngine(
         if (initial.connecting) scheduleConnect(CONNECT_DELAY_MILLIS)
     }
 
+    private fun DemoState.listing(folderId: String): Listing? = when {
+        folders.none { it.id == folderId } -> null
+        folderId in indexedFolders || files.keys.any { it.folderId == folderId } -> Listing.INDEXED
+        else -> Listing.UNCONFIRMED
+    }
+
+    override fun folderListing(folderId: String): Listing? = state.value.listing(folderId)
+
     override fun fileList(folderId: String, dir: String): Flow<FileList> =
         state.map { s ->
             val entries = s.entriesAt(folderId, dir)
-            val listing = when {
-                s.folders.none { it.id == folderId } -> null
-                folderId in s.indexedFolders || s.files.keys.any { it.folderId == folderId } -> Listing.INDEXED
-                else -> Listing.UNCONFIRMED
-            }
             val local = s.files.values
                 .filter { it.ref.folderId == folderId && it.local != LocalCopy.NONE }
                 .map { s.fileEntry(it) }
-            FileList(listing, entries, local)
+            FileList(s.listing(folderId), entries, local)
         }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     override fun setKeep(ref: FileRef, keep: Boolean): Boolean {

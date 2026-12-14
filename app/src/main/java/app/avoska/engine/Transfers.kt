@@ -1,5 +1,7 @@
 package app.avoska.engine
 
+import app.avoska.diagnostics.DiagnosticLog
+import app.avoska.diagnostics.DiagnosticText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -184,8 +186,15 @@ internal class Transfers(
     private fun submit(request: TransferRequest, select: Boolean): Long? = synchronized(lock) {
         refreshWaitingSync()
         val pending = scheduled
-        if (backend.gate(request) != null || (pending != null && pending.kind != SyncKind.UPDATE) ||
-            (request == SYNC && waitingSync.value != null)) return null
+        val gate = backend.gate(request)
+        if (gate != null) {
+            DiagnosticLog.info("${request.kind} request blocked: $gate")
+            return null
+        }
+        if ((pending != null && pending.kind != SyncKind.UPDATE) || (request == SYNC && waitingSync.value != null)) {
+            DiagnosticLog.info("${request.kind} request blocked: another transfer is queued")
+            return null
+        }
         val active = running
         var queueAfterSync = false
         if (active != null && active.request.kind != SyncKind.UPDATE) {
@@ -197,6 +206,7 @@ internal class Transfers(
                 request.refs.forEach(backend::select)
                 active.priorities = (request.refs + active.priorities).distinct()
                 active.wake.trySend(Unit)
+                DiagnosticLog.info("Download now joined running Sync ${active.id}")
                 return active.id
             }
         }
@@ -205,6 +215,7 @@ internal class Transfers(
         val estimate = backend.estimate(request)
         if (estimate > backend.freeBytes()) {
             if (active == null) mutable.value = mutable.value.copy(failure = SyncFailure.OUT_OF_SPACE)
+            DiagnosticLog.info("Sync error: ${request.kind} needs $estimate bytes, insufficient space")
             return null
         }
         val previous = mutable.value
@@ -253,6 +264,7 @@ internal class Transfers(
                 TransferState(failure = SyncFailure.OTHER)
             } else previous.copy(failure = SyncFailure.OTHER)
         }
+        DiagnosticLog.info("${request.kind} scheduling: accepted=$accepted, estimated bytes=$estimate")
         if (accepted) id else null
     }
 
@@ -704,6 +716,8 @@ internal class Transfers(
             }
             if (batch == null) return checkNotNull(blocked)
             startFailures = 0
+            val sample = files.take(8).joinToString("; ") { DiagnosticText.file(it.ref.path, it.size) }
+            DiagnosticLog.info("${run.request.kind} batch: ${files.size} files, ${files.sumOf { it.size }} bytes; $sample")
 
             val result = watch(run, batch, plan, priorities)
             if (result != null) return result
@@ -742,6 +756,11 @@ internal class Transfers(
                 }
                 "failed" -> {
                     run.batch = null
+                    val reason = when (progress.reason) {
+                        "index-changed", "no-space" -> progress.reason
+                        else -> "other"
+                    }
+                    DiagnosticLog.info("${run.request.kind} batch failed: $reason")
                     return when (progress.reason) {
                         "index-changed" -> null
                         "no-space" -> TransferResult.Failed(SyncFailure.OUT_OF_SPACE)
@@ -871,6 +890,7 @@ internal class Transfers(
     }
 
     private fun setOutcome(request: TransferRequest?, result: TransferResult) {
+        DiagnosticLog.info("${request?.kind ?: "Transfer"} outcome: $result")
         mutable.value = when (result) {
             is TransferResult.Paused -> {
                 if (request == null) return

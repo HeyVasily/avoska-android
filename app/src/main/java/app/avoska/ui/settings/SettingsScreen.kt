@@ -14,12 +14,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,16 +33,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.avoska.BuildConfig
 import app.avoska.R
 import app.avoska.SyncNetwork
+import app.avoska.diagnostics.DiagnosticsReport
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AppTopBar
 import app.avoska.ui.common.formatSize
 import app.avoska.ui.theme.LocalStatusColors
 
 @Composable
-fun SettingsScreen(
+internal fun SettingsScreen(
     viewModel: SettingsViewModel,
     onBack: () -> Unit,
     onAddDevice: () -> Unit,
@@ -54,6 +52,8 @@ fun SettingsScreen(
     onNetworkServers: () -> Unit,
     onShowDeviceId: () -> Unit,
     onOpenSourceLicenses: () -> Unit,
+    collectDiagnostics: suspend () -> DiagnosticsReport,
+    shareDiagnostics: suspend (DiagnosticsReport) -> Boolean,
     /** Opens the Folder password screen for a device, which lets the user pick the folder. */
     onFolderPassword: (deviceId: String) -> Unit = {},
     onOpenFolder: (folderId: String) -> Unit = {},
@@ -156,11 +156,10 @@ fun SettingsScreen(
         )
     }
     if (showAbout) {
-        AlertDialog(
-            onDismissRequest = { showAbout = false },
-            title = { Text(stringResource(R.string.about)) },
-            text = { Text(stringResource(R.string.about_text, BuildConfig.VERSION_NAME)) },
-            confirmButton = { TextButton(onClick = { showAbout = false }) { Text(stringResource(R.string.close)) } },
+        AboutDialog(
+            onDismiss = { showAbout = false },
+            collectDiagnostics = collectDiagnostics,
+            shareDiagnostics = shareDiagnostics,
         )
     }
 }
