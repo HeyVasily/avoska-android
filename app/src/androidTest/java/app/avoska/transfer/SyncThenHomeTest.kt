@@ -2,8 +2,6 @@ package app.avoska.transfer
 
 import android.Manifest
 import android.app.job.JobScheduler
-import android.os.ParcelFileDescriptor
-import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -14,6 +12,7 @@ import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferPhase
 import app.avoska.engine.TransferRequest
 import app.avoska.engine.deliverPendingBroadcasts
+import app.avoska.engine.goHome
 import app.avoska.engine.waitUntil
 import app.avoska.probe.EngineProbe
 import kotlinx.serialization.json.jsonObject
@@ -46,10 +45,7 @@ class SyncThenHomeTest {
                         check(scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS)
                     }
                     // Home at once, then the app is in the background.
-                    ParcelFileDescriptor.AutoCloseInputStream(
-                        instrumentation.uiAutomation.executeShellCommand("input keyevent KEYCODE_HOME"),
-                    ).use { it.readBytes() }
-                    waitUntil("the activity stops", 30_000) { scenario.state == Lifecycle.State.CREATED }
+                    scenario.goHome()
                     val checks = probe("transfer", "checks")
                     // In the background, the Sync transfer checks for devices three more times, or the system stops the job.
                     waitUntil("three checks of the Sync transfer or a stop", 30_000) {

@@ -2,10 +2,8 @@ package app.avoska.transfer
 
 import android.Manifest
 import android.app.job.JobScheduler
-import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
-import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.avoska.AvoskaApp
@@ -15,6 +13,7 @@ import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferPhase
 import app.avoska.engine.TransferRequest
 import app.avoska.engine.deliverPendingBroadcasts
+import app.avoska.engine.goHome
 import app.avoska.engine.waitUntil
 import org.junit.Rule
 import org.junit.Test
@@ -47,9 +46,8 @@ class BackgroundSyncTest {
             check(scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS)
         }
         compose.waitUntil(30_000) { transfers.state.value.phase == TransferPhase.RUNNING }
-        ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand("input keyevent KEYCODE_HOME")).close()
         // In the background: the activity has stopped, and the transfer still runs.
-        waitUntil("the activity stops", 30_000) { compose.activityRule.scenario.state == Lifecycle.State.CREATED }
+        compose.activityRule.scenario.goHome()
         check(transfers.state.value.phase == TransferPhase.RUNNING) { "the transfer ended: ${transfers.state.value}" }
         check(scheduler.getPendingJob(SyncJobService.JOB_ID)?.isUserInitiated == true) { "the Sync job is gone" }
         Log.i(TAG, "$RUNNING_LINE ${android.os.Process.myPid()}")

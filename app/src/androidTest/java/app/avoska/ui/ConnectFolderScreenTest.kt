@@ -10,12 +10,13 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.avoska.R
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
+import app.avoska.engine.goHome
+import app.avoska.engine.returnToApp
 import app.avoska.ui.pairing.ConnectFolderScreen
 import app.avoska.ui.pairing.ConnectFolderViewModel
 import app.avoska.ui.pairing.KeepScreenOnWhileWaiting
@@ -86,12 +87,12 @@ class ConnectFolderScreenTest {
         }
         compose.runOnIdle { assertTrue(content.keepScreenOn) }
         val scenario = compose.activityRule.scenario
-        scenario.moveToState(Lifecycle.State.CREATED)
+        scenario.goHome()
         scenario.onActivity {
             assertFalse(content.keepScreenOn)
             elapsed += 600_001L
         }
-        scenario.moveToState(Lifecycle.State.RESUMED)
+        scenario.returnToApp()
         compose.runOnIdle { assertFalse(content.keepScreenOn) }
     }
 
