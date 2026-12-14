@@ -48,8 +48,7 @@ internal class TransferNotifications(private val context: Context) {
 
     /** Notices meant for a user away from Avoska: background completions and a waiting update. */
     fun clearBackgroundCompletions() {
-        clear(backgroundCompletionId(SyncKind.SYNC))
-        clear(backgroundCompletionId(SyncKind.SINGLE_DOWNLOAD))
+        SyncKind.entries.forEach { clear(backgroundCompletionId(it)) }
         clear(UPDATE_WAITING_ID)
     }
 
@@ -118,8 +117,7 @@ internal class TransferNotifications(private val context: Context) {
 
             is TransferResult.Finished -> {
                 if (result.files == 0) return
-                val background = request.kind != SyncKind.UPDATE &&
-                    (context.applicationContext as AvoskaApp).container().visibleActivities == 0
+                val background = (context.applicationContext as AvoskaApp).container().visibleActivities == 0
                 if (background) id = backgroundCompletionId(request.kind)
                 builder(R.string.sync_finished).apply {
                     setContentText(context.resources.getQuantityString(R.plurals.files_downloaded, result.files, result.files))
@@ -231,6 +229,7 @@ internal class TransferNotifications(private val context: Context) {
         private const val DOWNLOAD_RESULT_ID = 717
         private const val DOWNLOAD_BACKGROUND_FINISHED_ID = 718
         const val UPDATE_WAITING_ID = 719
+        private const val UPDATE_BACKGROUND_FINISHED_ID = 720
 
         fun resultId(kind: SyncKind): Int = when (kind) {
             SyncKind.SYNC -> SYNC_RESULT_ID
@@ -238,8 +237,11 @@ internal class TransferNotifications(private val context: Context) {
             SyncKind.UPDATE -> RESULT_ID
         }
 
-        fun backgroundCompletionId(kind: SyncKind): Int =
-            if (kind == SyncKind.SYNC) SYNC_BACKGROUND_FINISHED_ID else DOWNLOAD_BACKGROUND_FINISHED_ID
+        fun backgroundCompletionId(kind: SyncKind): Int = when (kind) {
+            SyncKind.SYNC -> SYNC_BACKGROUND_FINISHED_ID
+            SyncKind.SINGLE_DOWNLOAD -> DOWNLOAD_BACKGROUND_FINISHED_ID
+            SyncKind.UPDATE -> UPDATE_BACKGROUND_FINISHED_ID
+        }
     }
 }
 

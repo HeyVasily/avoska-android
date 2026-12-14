@@ -59,9 +59,9 @@ class TransferCompletionTest {
     }
 
     @Test
-    fun backgroundSyncAndDownloadNowHaveAThirtySecondTimeoutAndClearOnOpen() {
+    fun backgroundCompletionsHaveAThirtySecondTimeoutAndClearOnOpen() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            for (request in requests) {
+            for (request in requests + TransferRequest(SyncKind.UPDATE)) {
                 scenario.moveToState(Lifecycle.State.CREATED)
                 finish(request)
                 val id = TransferNotifications.backgroundCompletionId(request.kind)

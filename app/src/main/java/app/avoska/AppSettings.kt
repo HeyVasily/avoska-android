@@ -4,6 +4,7 @@ import android.util.Log
 import app.avoska.engine.DataUsed
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.NetworkServers
+import app.avoska.engine.SyncKind
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,6 +32,8 @@ data class Preferences(
     val networkUnreadable: Boolean = false,
     val introducerOfferAnswered: Boolean = false,
     val sortOrder: SortOrder = SortOrder.NAME,
+    /** The sync the user paused: only Resume or Stop ends the pause, also after the process ended. */
+    val pausedSync: SyncKind? = null,
     /** Approximate data used by syncing, per month. */
     val dataUsed: Map<YearMonth, DataUsed> = emptyMap(),
 ) {
@@ -62,6 +65,10 @@ class AppSettings(private val file: File? = null) {
 
     fun setSortOrder(order: SortOrder) = update { it.copy(sortOrder = order) }
 
+    fun setPausedSync(kind: SyncKind?) {
+        if (kind != preferences.value.pausedSync) update { it.copy(pausedSync = kind) }
+    }
+
     fun answerIntroducerOffer() = update { it.copy(introducerOfferAnswered = true) }
 
     fun addDataUsed(month: YearMonth, used: DataUsed) = update {
@@ -92,6 +99,7 @@ class AppSettings(private val file: File? = null) {
                     setProperty(KEY_NOTIFICATION, p.notificationPermissionAsked.toString())
                     setProperty(KEY_INTRODUCER_OFFER, p.introducerOfferAnswered.toString())
                     setProperty(KEY_SORT, p.sortOrder.name)
+                    setProperty(KEY_PAUSED, p.pausedSync?.name.orEmpty())
                     // Unreadable settings stay unreadable until the user chooses again.
                     setProperty(KEY_NETWORK_MODE, if (p.networkUnreadable) UNREADABLE else p.networkServers.mode.name)
                     setProperty(KEY_DISCOVERY, p.networkServers.discovery.joinToString("\n"))
@@ -119,6 +127,7 @@ class AppSettings(private val file: File? = null) {
         const val KEY_INTRODUCER_OFFER = "introducerOfferAnswered"
         const val KEY_NOTIFICATION = "notificationPermissionAsked"
         const val KEY_SORT = "sortOrder"
+        const val KEY_PAUSED = "pausedSync"
         const val KEY_NETWORK_MODE = "networkServers"
         const val KEY_DISCOVERY = "discoveryServers"
         const val KEY_RELAYS = "relayServers"
@@ -155,6 +164,7 @@ class AppSettings(private val file: File? = null) {
                 introducerOfferAnswered = props.getProperty(KEY_INTRODUCER_OFFER).toBoolean(),
                 sortOrder = props.getProperty(KEY_SORT)
                     ?.let { name -> SortOrder.entries.firstOrNull { it.name == name } } ?: defaults.sortOrder,
+                pausedSync = props.getProperty(KEY_PAUSED)?.let { name -> SyncKind.entries.firstOrNull { it.name == name } },
                 dataUsed = dataUsed(props.getProperty(KEY_DATA_USED).orEmpty()),
                 networkServers = NetworkServers(
                     mode = knownMode ?: NetworkMode.OFF,

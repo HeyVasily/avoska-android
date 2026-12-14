@@ -26,12 +26,21 @@ class FolderConnectionsTest {
     }
 
     @Test
-    fun theIndexIsCurrentOnceAConnectedComputersExchangeIsQuiet() {
+    fun anIndexIsCurrentOnceOneComputersExchangeOnItsPresentConnectionIsQuiet() {
         val quiet = INDEX_QUIET_MILLIS
-        assertEquals(true, indexesQuiet(setOf("A", "B"), setOf("B"), 1_000, 1_000 + quiet))
-        assertEquals(false, indexesQuiet(setOf("A", "B"), setOf("B"), 1_000, 999 + quiet))
-        // A cluster configuration from a computer that is no longer connected does not count.
-        assertEquals(false, indexesQuiet(setOf("A"), setOf("B"), 1_000, 1_000 + quiet))
-        assertEquals(false, indexesQuiet(emptySet(), emptySet(), null, quiet))
+        fun configured(device: String) = SyncthingEvent("ClusterConfigReceived", device)
+        fun index(device: String) = SyncthingEvent("RemoteIndexUpdated", device)
+        val both = indexActivityAfterEvents(emptyMap(), listOf(configured("A"), configured("B")), 1_000)
+        assertEquals(false, indexesQuiet(both, 999 + quiet))
+        // B keeps sending; A is quiet, which is enough.
+        val busy = indexActivityAfterEvents(both, listOf(index("B")), 999 + quiet)
+        assertEquals(true, indexesQuiet(busy, 1_000 + quiet))
+
+        // A reconnects: its earlier exchange does not count, nor does an index before the new configuration.
+        val again = indexActivityAfterEvents(
+            mapOf("A" to 1_000L), listOf(SyncthingEvent("DeviceDisconnected", "A"), SyncthingEvent("DeviceConnected", "A"), index("A")), 9_000,
+        )
+        assertEquals(false, indexesQuiet(again, 9_000 + quiet))
+        assertEquals(true, indexesQuiet(indexActivityAfterEvents(again, listOf(configured("A")), 10_000), 10_000 + quiet))
     }
 }

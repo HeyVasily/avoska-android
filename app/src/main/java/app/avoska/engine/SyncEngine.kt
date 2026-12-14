@@ -287,6 +287,8 @@ data class EngineStatus(
     /** Advances on a fresh offer observation even if the observed list is identical. */
     val offerRefresh: Long = 0,
     val pendingDevices: List<PendingDevice> = emptyList(),
+    /** Wall-clock time of the last finished sync; a change means another one finished. */
+    val lastSyncMillis: Long? = null,
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
 }

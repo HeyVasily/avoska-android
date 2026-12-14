@@ -3,6 +3,7 @@ package app.avoska
 import app.avoska.engine.DataUsed
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.NetworkServers
+import app.avoska.engine.SyncKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -81,9 +82,10 @@ class AppSettingsTest {
             setOfflineMode(true)
             setSyncNetwork(SyncNetwork.ANY)
             setBackgroundSync(false)
+            setPausedSync(SyncKind.UPDATE)
         }
         assertEquals(
-            Preferences(SyncNetwork.ANY, backgroundSync = false, offlineMode = true),
+            Preferences(SyncNetwork.ANY, backgroundSync = false, offlineMode = true, pausedSync = SyncKind.UPDATE),
             AppSettings(file).preferences.value,
         )
         val custom = NetworkServers(

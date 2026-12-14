@@ -1,0 +1,144 @@
+package app.avoska.engine
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.IOException
+
+/** Transfer runs through the real engine with the app closed, on a fake Syncthing with one connected computer. */
+class EngineRunTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    @After
+    fun tearDown() = scope.cancel()
+
+    @Test
+    fun aRunThatStopsSyncthingStillHandsItsRestOverAndOnlyAReadFolderCountsAsSynced() = runBlocking {
+        withTimeout(60_000) { runs() }
+    }
+
+    private suspend fun runs() {
+        val syncthing = FakeSyncthing()
+        val host = Host()
+        val selection = SelectionStore(File(tmp.root, "selection.json"))
+        listOf(A, B).forEach { selection.set(FOLDER, it, true) }
+        var clock = 1_000L
+        val engine = RestSyncEngine(
+            scope, syncthing, File(tmp.root, "home"), File(tmp.root, "folders"), selection,
+            StatusCache(File(tmp.root, "status.json")),
+            Catalogue(File(tmp.root, "catalogue.json"), File(tmp.root, "library")), MutableStateFlow(null),
+            transferHost = host,
+            deviceName = "Test phone",
+            restApi = { RestApi(it, syncthing.rest) },
+            wallClock = { ++clock },
+        )
+
+        // Download now of one file ends with the app closed, so Syncthing stops with it: the other
+        // selected file is offered to an automatic run all the same.
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(FileRef(FOLDER, A)))
+        assertEquals(TransferResult.Finished(1), engine.transfers.run(download))
+        assertFalse(syncthing.isRunning())
+        assertEquals(1, host.updates)
+        assertEquals(null, StatusCache(File(tmp.root, "status.json")).load()?.lastSyncMillis)
+
+        val sync = TransferRequest(SyncKind.SYNC)
+        assertEquals(TransferResult.Finished(1), engine.transfers.run(sync))
+        val synced = checkNotNull(StatusCache(File(tmp.root, "status.json")).load()?.lastSyncMillis)
+        assertEquals(1, host.updates)
+
+        // The list cannot be read: the copies known from before do not count as a finished sync.
+        syncthing.readable = false
+        assertEquals(TransferResult.Finished(0), engine.transfers.run(sync))
+        assertEquals(synced, StatusCache(File(tmp.root, "status.json")).load()?.lastSyncMillis)
+        syncthing.readable = true
+        assertEquals(TransferResult.Finished(0), engine.transfers.run(sync))
+        assertEquals(true, checkNotNull(StatusCache(File(tmp.root, "status.json")).load()?.lastSyncMillis) > synced)
+    }
+
+    private class Host : TransferHost {
+        @Volatile var updates = 0
+        override fun schedule(request: TransferRequest, estimatedBytes: Long) = true
+        override fun enqueueUpdate(expediteRetry: Boolean) { updates++ }
+        override fun resumeUpdate() = true
+    }
+
+    private class FakeSyncthing : SyncthingProcess {
+        @Volatile var readable = true
+        @Volatile private var running = false
+        @Volatile private var batch = emptyList<String>()
+
+        private fun identity(name: String) = FileIdentity(name, 4, "2026-01-01T00:00:00Z", "v1", "hash-$name")
+
+        val rest: OkHttpClient = OkHttpClient.Builder().addInterceptor { chain ->
+            val url = chain.request().url
+            val body = when (url.encodedPath) {
+                "/rest/config" -> """{"devices":[{"deviceID":"$PEER"}],
+                    "folders":[{"id":"$FOLDER","path":"/elsewhere","devices":[{"deviceID":"$PEER"}]}]}"""
+                "/rest/system/connections" -> """{"connections":{"$PEER":{"connected":true,"isLocal":true}}}"""
+                "/rest/events" -> if (url.queryParameter("since") == "0") {
+                    """[{"id":1,"type":"DeviceConnected","data":{"id":"$PEER"}},
+                        {"id":2,"type":"ClusterConfigReceived","data":{"device":"$PEER"}}]"""
+                } else "[]".also { Thread.sleep(100) }
+                else -> "{}"
+            }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(body.toResponseBody()).build()
+        }.build()
+
+        override fun start(home: File, networkJson: String, deviceName: String): SyncthingSession {
+            running = true
+            return SyncthingSession("127.0.0.1:1", "key", "PHONE")
+        }
+
+        override fun stop() { running = false }
+        override fun isRunning() = running
+        override fun failure() = ""
+        override fun validateNetwork(networkJson: String): String? = null
+        override fun globalTree(folderId: String): List<RemoteEntry> {
+            if (!readable) throw IOException("index not readable")
+            return listOf(A, B).map { RemoteEntry(it, false, 4, 0) }
+        }
+
+        override fun globalFiles(folderId: String, names: List<String>) =
+            names.map { IndexedFile(it, IndexState.FILE, identity(it)) }
+
+        override fun startDownload(folderId: String, names: List<String>, target: File): String {
+            batch = names
+            names.forEach { name -> File(target, name).apply { parentFile?.mkdirs() }.writeText("copy") }
+            return "batch"
+        }
+
+        override fun downloadProgress(id: String) = TransferProgress("completed", files = batch.map { name ->
+            with(identity(name)) { TransferFileProgress(name, size, size, true, blocksHash, modTime, version) }
+        })
+
+        override fun cancelDownload(id: String) = Unit
+        override fun stagedBytes(target: File) = 0L
+        override fun stagedFiles(target: File): List<StagedFile> = emptyList()
+        override fun discardStaged(target: File, folderId: String, names: List<String>, orphans: Boolean) = emptyList<String>()
+    }
+
+    private companion object {
+        const val FOLDER = "films"
+        const val A = "a.mkv"
+        const val B = "b.mkv"
+        const val PEER = "L3WA3RA-ZVKBTPX-P3SL4BG-7WU4PDT-A4WHDEF-3VP7HLR-OCEJPG5-4D5FBAC"
+    }
+}

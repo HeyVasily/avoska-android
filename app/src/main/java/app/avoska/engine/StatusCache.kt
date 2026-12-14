@@ -25,6 +25,8 @@ data class CachedStatus(
     val folders: List<SharedFolder>,
     val thisDeviceName: String = "",
     val indexedFolders: Set<String> = emptySet(),
+    /** When a run last finished a sync, whichever folders it covered; the fallback period counts from it. */
+    val lastSyncMillis: Long? = null,
 )
 
 class StatusCache(private val file: File) {
@@ -47,6 +49,7 @@ internal fun encodeStatus(s: CachedStatus): String = buildJsonObject {
     put("thisDeviceId", s.thisDeviceId)
     put("thisDeviceName", s.thisDeviceName)
     put("indexedFolders", JsonArray(s.indexedFolders.map(::JsonPrimitive)))
+    s.lastSyncMillis?.let { put("lastSync", it) }
     put("devices", JsonArray(s.devices.map { d ->
         buildJsonObject {
             put("id", d.id)
@@ -75,6 +78,7 @@ internal fun decodeStatus(text: String): CachedStatus {
         indexedFolders = (root["indexedFolders"] as? JsonArray).orEmpty().mapNotNull {
             (it as? JsonPrimitive)?.contentOrNull
         }.toSet(),
+        lastSyncMillis = (root["lastSync"] as? JsonPrimitive)?.longOrNull,
         devices = (root["devices"] as? JsonArray).orEmpty().map {
             val o = it.jsonObject
             Device(

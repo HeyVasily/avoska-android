@@ -8,6 +8,7 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
 import app.avoska.AvoskaApp
+import app.avoska.transfer.PeriodStart
 import app.avoska.transfer.UpdateTier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -44,7 +45,7 @@ class EngineCommandProvider : ContentProvider() {
                         automaticSync = { enabled -> container.transfers?.setUpdatesEnabled(enabled) },
                         backgroundPeriod = { name ->
                             val tier = UpdateTier.entries.firstOrNull { it.name == name && it != UpdateTier.AUTOMATIC }
-                            tier != null && withContext(Dispatchers.Default) { container.backgroundRunDue(tier) }
+                            tier != null && withContext(Dispatchers.Default) { container.backgroundRunDue(tier) == PeriodStart.STARTED }
                         },
                     ).run(method, args)
                 }

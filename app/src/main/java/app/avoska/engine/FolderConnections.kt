@@ -32,14 +32,34 @@ internal fun folderTimesAfterEvents(
     return times
 }
 
-/** How long the index exchange stays quiet before a background run plans from it. */
+/** How long a computer's index exchange stays quiet before an automatic run plans from it. */
 internal const val INDEX_QUIET_MILLIS = 5_000L
 
 /**
- * Whether a connected computer's cluster configuration arrived ([configured]) and no cluster
- * configuration or remote index arrived for [INDEX_QUIET_MILLIS] since [lastActivity]. Syncthing
- * sends a computer's changes right after its cluster configuration and sends nothing when there
- * are none, so a quiet exchange means the index is current.
+ * When each connected computer last sent its cluster configuration or an index on its current
+ * connection. A disconnect forgets the computer, and an index counts only after the new
+ * connection's cluster configuration, so an earlier connection never makes it ready.
  */
-internal fun indexesQuiet(connected: Set<String>, configured: Set<String>, lastActivity: Long?, now: Long): Boolean =
-    connected.any(configured::contains) && lastActivity != null && now - lastActivity >= INDEX_QUIET_MILLIS
+internal fun indexActivityAfterEvents(
+    previous: Map<String, Long>,
+    events: List<SyncthingEvent>,
+    now: Long,
+): Map<String, Long> = events.fold(previous) { activity, event ->
+    val device = event.device
+    when {
+        device == null -> activity
+        event.type == "DeviceDisconnected" -> activity - device
+        event.type == "ClusterConfigReceived" || (event.type == "RemoteIndexUpdated" && device in activity) ->
+            activity + (device to now)
+        else -> activity
+    }
+}
+
+/**
+ * Whether some computer's index exchange ([activity]) has been quiet for [INDEX_QUIET_MILLIS].
+ * Syncthing sends a computer's changes right after its cluster configuration and sends nothing
+ * when there are none, so a quiet exchange means that computer's index is current; another
+ * computer that keeps sending does not hold it up.
+ */
+internal fun indexesQuiet(activity: Map<String, Long>, now: Long): Boolean =
+    activity.values.any { now - it >= INDEX_QUIET_MILLIS }

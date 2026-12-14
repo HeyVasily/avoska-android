@@ -25,6 +25,7 @@ class StatusCacheTest {
                 SharedFolder("e2e-media", "Test media", deviceCount = 1, syncedAtMillis = 1_765_000_000_000),
                 SharedFolder("books", "Books", deviceCount = 1),
             ),
+            lastSyncMillis = 1_764_000_000_000,
         )
         cache.save(status)
         assertEquals(status, StatusCache(file).load())

@@ -59,10 +59,10 @@ class TransfersTest {
         f.transfers.stop()
         assertEquals(TransferResult.Stopped, resumed.await())
         assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
-        f.transfers.offerUpdates(true)
+        f.offer()
         assertEquals(0, f.host.updates)
         f.transfers.appOpened()
-        f.transfers.offerUpdates(true)
+        f.offer()
         assertEquals(1, f.host.updates)
     }
 
@@ -853,10 +853,14 @@ class TransfersTest {
         assertEquals(TransferResult.Stopped, update.await())
         assertEquals(0, f.host.updates)
         f.backend.allowCompletion = true
+        f.backend.stopsOnRelease = true
         f.transfers.wake()
         assertEquals(TransferResult.Finished(1), userJob.await())
+        f.backend.stopsOnRelease = false
+        f.backend.online = true
         assertEquals(1, f.backend.maxHolds)
-        // ONE is still selected and missing: the automatic run is offered again at once.
+        // ONE is still selected and missing: the automatic run is offered again at once, also when
+        // the release stopped Syncthing because the app is closed.
         assertEquals(1, f.host.updates)
         assertEquals(TransferResult.Finished(1), f.transfers.run(UPDATE))
         assertEquals(setOf(ONE, TWO), f.backend.catalogue)
@@ -878,7 +882,7 @@ class TransfersTest {
         assertEquals(TransferResult.Stopped, sync.await())
         assertEquals(0, g.host.updates)
         g.transfers.appOpened()
-        g.transfers.offerUpdates(hasWork = true)
+        g.offer()
         assertEquals(1, g.host.updates)
     }
 
@@ -890,7 +894,7 @@ class TransfersTest {
         val sync = async { f.transfers.run(SYNC) }
         runCurrent()
         assertEquals(TransferResult.Busy, f.transfers.run(UPDATE))
-        f.transfers.offerUpdates(hasWork = true)
+        f.offer()
         assertEquals(0, f.host.updates)
         f.backend.allowCompletion = true
         f.transfers.wake()
@@ -912,6 +916,14 @@ class TransfersTest {
         assertEquals(0, f.backend.holds)
         assertTrue(f.backend.finished.isEmpty())
         assertEquals(null, f.transfers.state.value.failure)
+
+        // The window covers a slow start of Syncthing.
+        f.backend.ready = CompletableDeferred()
+        val slow = async { f.transfers.run(UPDATE) }
+        advanceTimeBy(121_000)
+        assertEquals(TransferResult.Unreachable, slow.await())
+        assertEquals(0, f.backend.holds)
+        f.backend.ready = null
 
         // A computer connects after 30 seconds; the run plans once its index exchange is quiet.
         f.backend.indexes = false
@@ -949,13 +961,109 @@ class TransfersTest {
         assertEquals(listOf("cancel", "flush", "release"), f.backend.cleanup.takeLast(3))
         assertTrue(f.backend.discarded.isEmpty())
         // A hand-over is not a Stop: automatic runs are still offered.
-        f.transfers.offerUpdates(hasWork = true)
+        f.offer()
         assertEquals(1, f.host.updates)
 
         f.backend.onPlan = null
         f.backend.allowCompletion = true
         assertEquals(TransferResult.Finished(1), f.transfers.run(UPDATE, budgetMillis = 60_000))
         assertEquals(setOf(ONE, TWO), f.backend.catalogue)
+    }
+
+    @Test
+    fun automaticRunFetchesReachableFoldersAndLeavesTheOthers() = runTest {
+        // The computer of the first folder is away, the one of the second is connected.
+        val f = fixture(ONE, TWO)
+        f.backend.away += ONE.folderId
+        val run = async { f.transfers.run(UPDATE, budgetMillis = 540_000) }
+        advanceTimeBy(121_000)
+        assertEquals(TransferResult.Finished(1), run.await())
+        assertEquals(listOf(TWO), f.backend.fetched)
+        // Nothing reachable is left: no new run is offered, and one that starts anyway fetches nothing.
+        f.offerPending()
+        assertEquals(0, f.host.updates)
+        val idle = async { f.transfers.run(UPDATE) }
+        advanceTimeBy(121_000)
+        assertEquals(TransferResult.Unreachable, idle.await())
+
+        // A computer is connected but has not got the file: the run leaves that folder after five minutes.
+        val g = fixture(ONE, TWO)
+        g.backend.withoutSource += ONE.folderId
+        g.offer()
+        val stalled = async { g.transfers.run(UPDATE, budgetMillis = 540_000) }
+        advanceTimeBy(302_000)
+        assertEquals(TransferResult.Finished(1), stalled.await())
+        assertEquals(listOf(TWO), g.backend.fetched)
+        g.offerPending()
+        assertEquals(2, g.host.updates)
+        val fruitless = async { g.transfers.run(UPDATE, budgetMillis = 540_000) }
+        advanceTimeBy(302_000)
+        assertEquals(TransferResult.Unreachable, fruitless.await())
+        // The same folder is not tried again at once, unless more is selected.
+        g.offerPending()
+        assertEquals(2, g.host.updates)
+        g.transfers.selected()
+        g.offerPending()
+        assertEquals(3, g.host.updates)
+    }
+
+    @Test
+    fun aBatchWhoseComputerLeavesGivesWayToAReachableFolder() = runTest {
+        val f = fixture(ONE, TWO)
+        f.backend.allowCompletion = false
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertEquals(listOf(listOf(ONE)), f.backend.starts)
+        f.backend.away += ONE.folderId
+        f.backend.allowCompletion = true
+        advanceTimeBy(2_000)
+        assertEquals(listOf(TWO), f.backend.fetched)
+        assertEquals(true, f.transfers.state.value.status?.waitingForDevice)
+        f.backend.away -= ONE.folderId
+        assertEquals(TransferResult.Finished(2), sync.await())
+    }
+
+    @Test
+    fun stopBetweenARunAndItsContinuationHoldsTheContinuationBack() = runTest {
+        val f = fixture(ONE)
+        f.backend.allowCompletion = false
+        assertEquals(TransferResult.Continued, f.transfers.run(UPDATE, budgetMillis = 60_000))
+        f.transfers.stop(SyncKind.UPDATE)
+        assertEquals(TransferResult.Stopped, f.transfers.run(UPDATE))
+        f.offer()
+        assertEquals(0, f.host.updates)
+    }
+
+    @Test
+    fun turningBackgroundSyncOffDropsAWaitingRunAndOffersWhatTheOpenAppMayFetch() = runTest {
+        val f = fixture(ONE)
+        f.backend.networkAllowed = false
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), f.transfers.run(UPDATE))
+        f.transfers.backgroundCancelled()
+        assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
+        assertEquals(1, f.host.updates)
+
+        // A running one is cancelled by WorkManager, and its files are offered the same way.
+        val g = fixture(ONE)
+        g.backend.allowCompletion = false
+        val run = async { g.transfers.run(UPDATE) }
+        runCurrent()
+        run.cancelAndJoin()
+        assertEquals(1, g.host.updates)
+    }
+
+    @Test
+    fun anEmptyPlanFromAFailedReadIsReadAgainBeforeTheRunEnds() = runTest {
+        val f = fixture(ONE)
+        f.backend.kept.clear()
+        f.backend.indexRead = false
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertFalse(sync.isCompleted)
+        // The next read works and finds an edited file.
+        f.backend.indexRead = true
+        f.backend.kept += ONE
+        assertEquals(TransferResult.Finished(1), sync.await())
     }
 
     @Test
@@ -1078,8 +1186,8 @@ class TransfersTest {
         f.backend.online = false
         f.transfers.systemStopped(SYNC, connectivity = false)
         assertEquals(TransferResult.Failed(SyncFailure.CONNECTION_LOST), restarted.await())
-        // The file the Sync could not fetch is offered to an automatic run.
-        assertEquals(1, f.host.updates)
+        // Without a computer nothing is offered; the next connection offers the file.
+        assertEquals(0, f.host.updates)
 
         f.backend.online = true
         val worker = launch { f.transfers.run(UPDATE, stoppedForConnectivity = { true }) }
@@ -1087,8 +1195,8 @@ class TransfersTest {
         worker.cancelAndJoin()
         assertEquals(TransferPause.NETWORK, f.transfers.state.value.status?.pauseReason)
         assertEquals(0, f.backend.holds)
-        f.transfers.offerUpdates(true)
-        assertEquals(2, f.host.updates)
+        // The stopped run leaves its file to the offer of the open app.
+        assertEquals(1, f.host.updates)
         f.backend.allowCompletion = true
         assertEquals(TransferResult.Finished(1), f.transfers.run(UPDATE))
     }
@@ -1109,18 +1217,26 @@ class TransfersTest {
     }
 
     @Test
-    fun explicitlyResumingPausedUpdateUsesWorkerResumeScheduling() = runTest {
+    fun onlyResumeContinuesAnAutomaticRunTheUserPaused() = runTest {
         val f = fixture(ONE)
         f.backend.allowCompletion = false
         val update = async { f.transfers.run(UPDATE) }
         runCurrent()
         f.transfers.pause()
         assertEquals(TransferResult.Paused(TransferPause.USER), update.await())
-        f.transfers.offerUpdates(true)
-        assertEquals(0, f.host.updates)
         f.transfers.appOpened()
-        f.transfers.offerUpdates(true)
-        assertEquals(1, f.host.updates)
+        f.offer()
+        assertEquals(0, f.host.updates)
+        // A due period and one in a later process leave the pause alone too.
+        f.transfers.backgroundRunDue()
+        assertEquals(TransferResult.Stopped, f.transfers.run(UPDATE))
+        val later = fixture(ONE)
+        later.transfers.restoreUserPause(SyncKind.UPDATE)
+        later.transfers.backgroundRunDue()
+        assertEquals(TransferResult.Stopped, later.transfers.run(UPDATE))
+        assertTrue(later.backend.fetched.isEmpty())
+        assertEquals(TransferPause.USER, later.transfers.state.value.status?.pauseReason)
+
         assertTrue(f.transfers.resume())
         assertEquals(1, f.host.resumedUpdates)
         assertTrue(f.host.scheduled.isEmpty())
@@ -1133,7 +1249,7 @@ class TransfersTest {
         val f = fixture(ONE)
         f.backend.networkAllowed = false
         assertEquals(TransferResult.Paused(TransferPause.NETWORK), f.transfers.run(UPDATE))
-        f.transfers.offerUpdates(true)
+        f.offer()
         assertTrue(f.host.pendingUpdate)
         f.transfers.stop(SyncKind.UPDATE)
         assertFalse(f.host.pendingUpdate)
@@ -1164,13 +1280,13 @@ class TransfersTest {
         assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
         assertEquals(TransferResult.Stopped, f.transfers.run(UPDATE))
         assertTrue(f.backend.fetched.isEmpty())
-        f.transfers.offerUpdates(true, expediteRetry = true)
+        f.offer(expedite = true)
         assertEquals(emptyList<Boolean>(), f.host.expediteRequests)
 
         // Allowed again: what waits is offered at once.
         f.transfers.setUpdatesEnabled(true)
         assertEquals(listOf(false), f.host.expediteRequests)
-        f.transfers.offerUpdates(true, expediteRetry = true)
+        f.offer(expedite = true)
         assertEquals(listOf(false, true), f.host.expediteRequests)
         assertEquals(TransferResult.Finished(1), f.transfers.run(UPDATE))
     }
@@ -1703,13 +1819,21 @@ class TransfersTest {
         val host = FakeHost()
         lateinit var transfers: Transfers
         // As the engine does: after a Sync or Download now, offer what is still selected to an automatic run.
-        transfers = Transfers(backend, host, nowMillis = { testScheduler.currentTime }, offerPending = {
-            transfers.offerUpdates(hasWork = refs.any { it in backend.kept && it !in backend.catalogue })
+        transfers = Transfers(backend, host, nowMillis = { testScheduler.currentTime }, offerPending = { before ->
+            transfers.offerUpdates(refs.filter { it in backend.kept && it !in backend.catalogue }
+                .map { it.folderId }.filter { it in backend.reachable() + before }.toSet())
         })
         return Fixture(backend, host, transfers)
     }
 
     private data class Fixture(val backend: FakeBackend, val host: FakeHost, val transfers: Transfers) {
+        /** What the engine offers after a list refresh: reachable folders with files left. */
+        fun offerPending() = transfers.offerUpdates(
+            backend.reachable().filter { id -> backend.kept.any { it.folderId == id && it !in backend.catalogue } }.toSet(),
+        )
+
+        fun offer(expedite: Boolean = false) = transfers.offerUpdates(backend.reachable(), expedite)
+
         suspend fun resumeUpdateWithoutStartingWorker() {
             backend.networkAllowed = false
             assertEquals(TransferResult.Paused(TransferPause.NETWORK), transfers.run(UPDATE))
@@ -1805,6 +1929,13 @@ class TransfersTest {
         override fun freeBytes() = available
         override fun estimate(request: TransferRequest) = preview
         override fun connected() = online
+        /** Folders whose computers are not connected while others are. */
+        val away = mutableSetOf<String>()
+        /** Folders with a file that no connected computer has. */
+        val withoutSource = mutableSetOf<String>()
+        /** Releasing Syncthing with the app closed stops it, which ends its connections. */
+        var stopsOnRelease = false
+        override fun reachable() = if (online) refs.map { it.folderId }.toSet() - away else emptySet()
         /** Whether the connected computer's index exchange went quiet. */
         var indexes = true
         override fun indexesCurrent() = online && indexes
@@ -1825,6 +1956,7 @@ class TransfersTest {
             releaseGate?.await()
             cleanup += "release"
             holds--
+            if (stopsOnRelease) online = false
         }
 
         var plans = 0
@@ -1870,7 +2002,7 @@ class TransfersTest {
 
         override suspend fun progress(id: String): TransferProgress {
             if (terminal.isNotEmpty()) return terminal.removeFirst()
-            if (allowCompletion && !cancelled) {
+            if (allowCompletion && !cancelled && current.none { it.folderId in withoutSource || it.folderId in away }) {
                 fetched += current.filterNot { it in disk }
                 disk += current
             }

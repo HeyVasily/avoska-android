@@ -25,6 +25,7 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
         val container = withContext(Dispatchers.Main.immediate) { (applicationContext as AvoskaApp).container() }
         val transfers = container.transfers ?: return@coroutineScope Result.success()
         val tier = UpdateTier.of(inputData)
+        if (!container.updateAllowed(tier)) return@coroutineScope Result.success()
         val trace = DebugHooks.engineTrace
         trace.workerStarted(tier.name)
         val request = TransferRequest(SyncKind.UPDATE)
@@ -69,15 +70,16 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
         trace.workerEnded(result)
         val status = transfers.state.value.takeIf { it.request == request }?.status
         notifications.result(request, result, status, container.networkBlock.value)
+        // Appended before this work succeeds, so the continuation runs right after it.
+        if (container.continueUpdate(tier, tags, result)) return@coroutineScope Result.success()
         when (result) {
             TransferResult.Busy -> Result.retry()
             is TransferResult.Paused ->
                 if (result.reason == TransferPause.USER) Result.success() else Result.retry()
             is TransferResult.Failed ->
                 if (result.reason == SyncFailure.CONNECTION_LOST) Result.retry() else Result.failure()
-            // Appended before this work succeeds, so the continuation runs right after it.
-            TransferResult.Continued -> Result.success().also { container.continueUpdate(tier) }
-            is TransferResult.Finished, TransferResult.Stopped, TransferResult.Unreachable -> Result.success()
+            is TransferResult.Finished, TransferResult.Continued, TransferResult.Stopped, TransferResult.Unreachable ->
+                Result.success()
         }
     }
 
