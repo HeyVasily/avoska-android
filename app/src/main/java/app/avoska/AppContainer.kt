@@ -120,6 +120,7 @@ class AppContainer(context: Context, demo: Boolean) {
                 if (!backgroundScheduled(enabled, network)) transfers?.backgroundCancelled()
             }
         }
+        if (host != null) appScope.launch(Dispatchers.IO) { host.forgetEndedRuns() }
         // Installed automatic runs follow the sync network setting alone.
         if (host != null) appScope.launch(Dispatchers.IO) {
             settings.preferences.map { it.syncNetwork }.distinctUntilChanged().collect { host.refreshUpdateNetwork() }

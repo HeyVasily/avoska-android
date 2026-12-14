@@ -1,15 +1,24 @@
 package app.avoska.transfer
 
+import android.content.Context
 import android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED
 import android.net.NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.Worker
+import androidx.work.WorkerParameters
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
 import app.avoska.SyncNetwork
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -130,5 +139,22 @@ class BackgroundScheduleTest {
         assertTrue(UpdateTier.AUTOMATIC.tag in own.tags)
         host.scheduleBackground(enabled = false, setting, lastSync = null)
         assertEquals(own.id, waiting(UPDATES).single().id)
+    }
+
+    @Test
+    fun anEndedRunLeavesNoRecordAndAWaitingOneStays() = runBlocking {
+        host.startBackgroundUpdate(UpdateTier.PERIODIC)
+        val run = OneTimeWorkRequestBuilder<EndingWorker>().build()
+        work.enqueueUniqueWork(UPDATES, ExistingWorkPolicy.KEEP, run)
+        withTimeout(10_000) { work.getWorkInfoByIdFlow(run.id).first { it?.state == WorkInfo.State.SUCCEEDED } }
+
+        val forgetting = launch { host.forgetEndedRuns() }
+        withTimeout(10_000) { work.getWorkInfoByIdFlow(run.id).first { it == null } }
+        forgetting.cancel()
+        assertEquals(1, waiting(UPDATES_CHARGING).size)
+    }
+
+    class EndingWorker(context: Context, parameters: WorkerParameters) : Worker(context, parameters) {
+        override fun doWork(): Result = Result.success()
     }
 }

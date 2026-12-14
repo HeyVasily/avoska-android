@@ -14,6 +14,7 @@ import androidx.work.PeriodicWorkRequest
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.WorkQuery
 import app.avoska.SyncNetwork
 import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncStatus
@@ -21,6 +22,7 @@ import app.avoska.engine.TransferHost
 import app.avoska.engine.TransferPause
 import app.avoska.engine.TransferRequest
 import app.avoska.engine.TransferResult
+import kotlinx.coroutines.flow.filter
 import java.util.concurrent.TimeUnit
 
 internal const val BACKGROUND_PERIODIC = "background-periodic"
@@ -181,6 +183,17 @@ internal class AndroidTransferHost(
             else fallback.setNextScheduleTimeOverride(lastSync + TimeUnit.HOURS.toMillis(FALLBACK_HOURS))
         }
         work.enqueueUniquePeriodicWork(BACKGROUND_FALLBACK, ExistingPeriodicWorkPolicy.UPDATE, fallback.build())
+    }
+
+    /**
+     * Removes each run from WorkManager once it ended. WorkManager can keep the job record of an
+     * ended run; at the next process start it misses that job and installs all work again. The run
+     * that started the process then works on without a job: Android neither stops it when its
+     * constraints end nor keeps the process from being frozen.
+     */
+    suspend fun forgetEndedRuns() {
+        work.getWorkInfosFlow(WorkQuery.fromStates(WorkInfo.State.SUCCEEDED, WorkInfo.State.FAILED))
+            .filter { it.isNotEmpty() }.collect { work.pruneWork() }
     }
 
     override fun clearResult(kind: SyncKind) {
