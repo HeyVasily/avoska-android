@@ -188,6 +188,8 @@ data class Device(
     val password: PasswordCheck? = null,
     val introducer: Boolean = false,
     val introducedBy: String? = null,
+    /** When Syncthing last saw the device connected; null if never. */
+    val lastSeen: java.time.Instant? = null,
 )
 
 data class SharedFolder(
@@ -286,12 +288,17 @@ data class EngineStatus(
     /** Start of the current uninterrupted connection to at least one peer of each folder. */
     val folderConnections: Map<String, TimeMark> = emptyMap(),
     val hasSelectionOrCopies: Boolean = hasPendingFiles || onDeviceBytes > 0,
+    /** Every folder the user ever removed: a new offer of one needs an explicit accept. */
     val removedFolders: Set<String> = emptySet(),
+    /** Folders being removed now, until Syncthing's configuration no longer has them. */
+    val removingFolders: Set<String> = emptySet(),
     /** Advances on a fresh offer observation even if the observed list is identical. */
     val offerRefresh: Long = 0,
     val pendingDevices: List<PendingDevice> = emptyList(),
     /** Wall-clock time of the last finished sync; a change means another one finished. */
     val lastSyncMillis: Long? = null,
+    /** [pendingOffers] is this session's read of Syncthing's pending folders, not an empty start. */
+    val offersRead: Boolean = listSource == ListSource.LIVE,
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
 }

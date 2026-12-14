@@ -117,6 +117,18 @@ fun AppTopBar(
     )
 }
 
+/** The gear that opens Settings, at the end of a top bar. */
+@Composable
+fun SettingsAction(onClick: () -> Unit) {
+    IconButton(onClick = onClick) {
+        Icon(
+            painterResource(R.drawable.ic_gear),
+            contentDescription = stringResource(R.string.settings),
+            tint = MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
 @Composable
 fun AppIcon(@DrawableRes id: Int, modifier: Modifier = Modifier, tint: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
     Icon(painterResource(id), contentDescription = null, modifier = modifier, tint = tint)

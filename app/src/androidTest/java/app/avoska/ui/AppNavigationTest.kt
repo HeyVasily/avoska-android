@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
@@ -28,6 +29,7 @@ import app.avoska.R
 import app.avoska.engine.Connection
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
+import app.avoska.engine.EngineStatus
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.LocalCopy
 import app.avoska.engine.NetworkMode
@@ -39,7 +41,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertTrue
@@ -93,8 +98,8 @@ class AppNavigationTest {
         compose.runOnIdle { container.settings.setOfflineMode(true) }
         compose.waitUntil(5_000) { engine.status.value.connection == Connection.Disabled }
         compose.runOnIdle { engine.removeFolder(offer.folderId) }
-        val confirm = compose.onNodeWithText(label(R.string.confirm_on_computer))
-        compose.waitUntil(5_000) { confirm.isDisplayed() }
+        val computers = compose.onNodeWithText(label(R.string.computers_title))
+        compose.waitUntil(5_000) { computers.isDisplayed() }
         compose.onNodeWithText(label(R.string.turn_off)).performSemanticsAction(SemanticsActions.OnClick)
         compose.waitUntil(5_000) { engine.status.value.connection != Connection.Disabled }
         compose.runOnIdle { engine.connectPendingDevices() }
@@ -141,7 +146,7 @@ class AppNavigationTest {
                 var retries = 0
                 override fun retryEngineStart() { retries++ }
             }
-            val pairingTitle = label(if (withDevice) R.string.confirm_on_computer else R.string.add_a_device)
+            val pairingTitle = label(if (withDevice) R.string.computers_title else R.string.add_a_device)
             val stack = startStack(engine.status.value)
             compose.setContent {
                 AvoskaTheme { AppNavigation(engine, settings, stack, onExit = {}) }
@@ -152,6 +157,11 @@ class AppNavigationTest {
             compose.runOnIdle { assertEquals(1, engine.retries) }
             val discovery = label(R.string.network_servers)
             compose.onNodeWithText(discovery).performClick()
+            compose.onNodeWithText(label(R.string.network_servers_unreadable)).assertIsDisplayed()
+            // Settings opens from the first-run editor too, and Back returns to it.
+            compose.onNodeWithContentDescription(label(R.string.settings)).performClick()
+            compose.onNodeWithText(label(R.string.section_devices)).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithContentDescription(label(R.string.back)).performClick()
             compose.onNodeWithText(label(R.string.network_servers_unreadable)).assertIsDisplayed()
             compose.onNodeWithText(label(R.string.network_servers_public)).performClick()
             compose.onNodeWithText(label(R.string.save)).performScrollTo().performClick()
@@ -213,26 +223,29 @@ class AppNavigationTest {
         val request = PendingDevice(DemoData.SCANNED_DEVICE_ID, "Incoming computer")
         val engine = demoWithRequest(request, firstRun = true)
         compose.setContent {
-            AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.AddDevice), onExit = {}) }
+            AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.AddDevice(firstRun = true)), onExit = {}) }
         }
 
         compose.onNodeWithText(label(R.string.pairing_advanced)).performScrollTo().performClick()
         compose.onNodeWithText(label(R.string.untrusted_device)).performScrollTo().performClick()
         compose.onNodeWithText(label(R.string.add)).performScrollTo().performClick()
 
-        compose.onNodeWithText(label(R.string.confirm_on_computer)).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.computers_title)).assertIsDisplayed()
+        compose.onNodeWithText(request.name).assertIsDisplayed()
         assertTrue(engine.status.value.devices.single { it.id == request.id }.untrusted)
     }
 
     @Test
     fun usingAnotherIdAfterAcceptingOnMyDeviceIdReturnsToTheForm() {
         val request = PendingDevice(DemoData.SCANNED_DEVICE_ID, "Incoming computer")
-        val engine = demoWithRequest(request, firstRun = true)
+        val engine = demoWithRequest(request, firstRun = true, offerRemovedBefore = true)
         compose.setContent {
-            AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.AddDevice), onExit = {}) }
+            AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.AddDevice(firstRun = true)), onExit = {}) }
         }
         compose.onNodeWithText(label(R.string.show_my_device_id)).performClick()
         compose.onNodeWithText(label(R.string.add)).performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.computers_title)).assertIsDisplayed()
+        compose.runOnIdle { engine.connectPendingDevices() }
         compose.onNodeWithText(label(R.string.confirm_on_computer)).assertIsDisplayed()
         compose.onNodeWithText(label(R.string.use_another_id)).assertIsEnabled().performClick()
 
@@ -325,13 +338,15 @@ class AppNavigationTest {
         compose.onNodeWithText(label(R.string.section_devices)).assertIsDisplayed()
     }
 
-    private fun demoWithRequest(request: PendingDevice, firstRun: Boolean): DemoSyncEngine {
+    /** [offerRemovedBefore]: the folder the computer offers once connected stays on a card. */
+    private fun demoWithRequest(request: PendingDevice, firstRun: Boolean, offerRemovedBefore: Boolean = false): DemoSyncEngine {
         val initial = DemoData.initialState()
         return DemoSyncEngine(CoroutineScope(Dispatchers.Main), initial = initial.copy(
             devices = if (firstRun) emptyList() else initial.devices,
             folders = if (firstRun) emptyList() else initial.folders,
             pendingDevices = listOf(request),
             connecting = false,
+            removedFolders = if (offerRemovedBefore) setOf(DemoData.OFFERED_FOLDER_ID) else emptySet(),
         ), autoAdvance = false)
     }
 
@@ -345,7 +360,7 @@ class AppNavigationTest {
     }
 
     @Test
-    fun backDuringFirstAcceptKeepsTheFormAboveFiles() {
+    fun settingsOpenedDuringFirstAcceptStaysOpenAboveFiles() {
         val demo = firstRunOffer()
         val accepting = CompletableDeferred<Unit>()
         val publish = CompletableDeferred<Unit>()
@@ -358,16 +373,16 @@ class AppNavigationTest {
         }
         try {
             openPairing(engine)
+            val back = compose.onNodeWithContentDescription(label(R.string.back))
+            back.assertDoesNotExist()
             compose.onNodeWithText(label(R.string.accept)).performClick()
             compose.waitUntil(5_000) { accepting.isCompleted }
-            val back = compose.onNodeWithContentDescription(label(R.string.back))
-            back.performClick()
-            val form = compose.onNodeWithText(label(R.string.add_a_device))
-            form.assertIsDisplayed()
-            back.assertDoesNotExist()
+            compose.onNodeWithContentDescription(label(R.string.settings)).performClick()
+            val devices = compose.onNodeWithText(label(R.string.section_devices))
+            devices.performScrollTo().assertIsDisplayed()
             compose.runOnIdle { publish.complete(Unit) }
-            compose.waitUntil(5_000) { back.isDisplayed() }
-            form.assertIsDisplayed()
+            compose.waitForIdle()
+            devices.performScrollTo().assertIsDisplayed()
             back.performClick()
             compose.onNodeWithText(label(R.string.tab_all_files)).assertIsDisplayed()
         } finally {
@@ -384,7 +399,7 @@ class AppNavigationTest {
         val engine = object : SyncEngine by demo {
             override suspend fun removeDevice(deviceId: String): Boolean {
                 check(deviceId == DemoData.SCANNED_DEVICE_ID)
-                return (if (attempts++ == 0) firstResult else secondResult).await()
+                return (if (attempts++ == 0) firstResult else secondResult).await() && demo.removeDevice(deviceId)
             }
         }
         openPairing(engine)
@@ -407,7 +422,10 @@ class AppNavigationTest {
     private fun firstRunOffer(previouslyRemoved: Boolean = true): DemoSyncEngine {
         val engine = DemoSyncEngine(
             CoroutineScope(Dispatchers.Main),
-            initial = DemoData.initialState().copy(removedFolders = setOf(DemoData.OFFERED_FOLDER_ID).takeIf { previouslyRemoved }.orEmpty()),
+            initial = DemoData.initialState().copy(
+                devices = emptyList(),
+                removedFolders = setOf(DemoData.OFFERED_FOLDER_ID).takeIf { previouslyRemoved }.orEmpty(),
+            ),
             autoAdvance = false,
         )
         engine.status.value.folders.forEach { engine.removeFolder(it.id) }
@@ -418,11 +436,148 @@ class AppNavigationTest {
 
     private fun openPairing(engine: SyncEngine) {
         val settings = AppSettings()
-        val stack = listOf(Screen.AddDevice, Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID))
+        val stack = listOf(Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID, firstRun = true))
         compose.setContent { AvoskaTheme { AppNavigation(engine, settings, stack, onExit = {}) } }
     }
 
     private fun label(id: Int) = compose.activity.getString(id)
+
+    @Test
+    fun settingsOpensFromEveryFirstRunScreenAndBackReturnsThere() {
+        val request = PendingDevice(DemoData.SCANNED_DEVICE_ID, "Incoming computer")
+        val engine = demoWithRequest(request, firstRun = true, offerRemovedBefore = true)
+        compose.setContent {
+            AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.AddDevice(firstRun = true)), onExit = {}) }
+        }
+        val gear = compose.onNodeWithContentDescription(label(R.string.settings))
+        val devices = compose.onNodeWithText(label(R.string.section_devices))
+        val back = compose.onNodeWithContentDescription(label(R.string.back))
+        fun openSettingsAndReturn(screen: SemanticsMatcher) {
+            compose.onNode(screen).assertIsDisplayed()
+            gear.performClick()
+            devices.performScrollTo().assertIsDisplayed()
+            back.performClick()
+            compose.onNode(screen).assertIsDisplayed()
+        }
+        openSettingsAndReturn(hasText(label(R.string.add_a_device)))
+        compose.onNodeWithText(label(R.string.show_my_device_id)).performClick()
+        openSettingsAndReturn(hasText(label(R.string.my_device_id)))
+        back.performClick()
+        // An untrusted computer offers its folder encrypted, so Accept asks for the folder password.
+        compose.onNodeWithText(label(R.string.pairing_advanced)).performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.untrusted_device)).performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.add)).performScrollTo().performClick()
+        openSettingsAndReturn(hasText(label(R.string.computers_title)))
+        compose.runOnIdle { engine.connectPendingDevices() }
+        openSettingsAndReturn(hasText(label(R.string.confirm_on_computer)))
+        compose.onNodeWithText(label(R.string.accept)).performScrollTo().performClick()
+        openSettingsAndReturn(hasSetTextAction())
+    }
+
+    @Test
+    fun computersAddedFromSettingsOpenTheirWaitScreensOnceTheConfigIsPublished() {
+        val first = PendingDevice(DemoData.SCANNED_DEVICE_ID, "First incoming computer")
+        val second = PendingDevice(DemoData.NAS_ID, "Second incoming computer")
+        val added = setOf(first.id, second.id)
+        val initial = DemoData.initialState()
+        val demo = DemoSyncEngine(CoroutineScope(Dispatchers.Main), initial = initial.copy(
+            devices = initial.devices.filterNot { it.id in added }, pendingDevices = listOf(first, second), connecting = false,
+        ), autoAdvance = false)
+        // The adds' own config reads failed: the computers appear with a later refresh.
+        val published = MutableStateFlow(false)
+        val requests = MutableStateFlow(listOf(first))
+        fun shown(status: EngineStatus, publish: Boolean, pending: List<PendingDevice>) = status.copy(
+            devices = status.devices.filter { publish || it.id !in added },
+            pendingDevices = pending.filter { request -> status.devices.none { it.id == request.id } },
+        )
+        val shown = MutableStateFlow(shown(demo.status.value, false, requests.value))
+        val scope = CoroutineScope(Dispatchers.Main)
+        scope.launch { combine(demo.status, published, requests, ::shown).collect { shown.value = it } }
+        val engine = object : SyncEngine by demo { override val status = shown }
+        fun add(request: PendingDevice) {
+            compose.onNodeWithText(label(R.string.add)).performScrollTo().performClick()
+            compose.waitUntil(5_000) { demo.status.value.devices.any { it.id == request.id } }
+            compose.waitForIdle()
+            compose.onNodeWithText(label(R.string.confirm_on_computer)).assertDoesNotExist()
+        }
+        try {
+            compose.setContent { AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.Settings), onExit = {}) } }
+            // The first computer's request is accepted in Settings, the second one's on Add a device.
+            add(first)
+            compose.onNodeWithText(label(R.string.add_device)).performScrollTo().performClick()
+            compose.runOnIdle { requests.value = listOf(first, second) }
+            add(second)
+            compose.onNodeWithText(label(R.string.add_a_device)).assertIsDisplayed()
+            compose.runOnIdle {
+                added.forEach { demo.setDeviceConnected(it, true) }
+                published.value = true
+            }
+            // Each gets its confirmation; Done on the second returns to Settings, where the first one opens.
+            for (computer in listOf(second, first)) {
+                compose.onNodeWithText(label(R.string.confirm_on_computer)).assertIsDisplayed()
+                compose.onAllNodesWithText(checkNotNull(computer.name), substring = true)[0].assertIsDisplayed()
+                compose.onNodeWithText(label(R.string.done)).assertIsEnabled().performClick()
+            }
+            compose.onNodeWithText(label(R.string.confirm_on_computer)).assertDoesNotExist()
+            compose.onNodeWithText(label(R.string.section_devices)).performScrollTo().assertIsDisplayed()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun settingsKeepsItsHistoryDuringFirstRun() {
+        val request = PendingDevice(DemoData.SCANNED_DEVICE_ID, "Incoming computer")
+        val engine = demoWithRequest(request, firstRun = true, offerRemovedBefore = true)
+        var exits = 0
+        compose.setContent {
+            AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.AddDevice(firstRun = true)), onExit = { exits++ }) }
+        }
+        val gear = compose.onNodeWithContentDescription(label(R.string.settings))
+        val devices = compose.onNodeWithText(label(R.string.section_devices))
+        val back = compose.onNodeWithContentDescription(label(R.string.back))
+        // Add device from Settings above the first-run form returns to Settings, then to the form.
+        gear.performClick()
+        compose.onNodeWithText(label(R.string.add_device)).performScrollTo().performClick()
+        back.assertIsDisplayed().performClick()
+        devices.performScrollTo().assertIsDisplayed()
+        back.performClick()
+        compose.onNodeWithText(label(R.string.add_a_device)).assertIsDisplayed()
+        back.assertDoesNotExist()
+        // A computer added from Settings opens its wait screen there; Done returns to Settings.
+        gear.performClick()
+        compose.onNodeWithText(label(R.string.add_device)).performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.add)).performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.confirm_on_computer)).assertIsDisplayed()
+        compose.runOnIdle { engine.connectPendingDevices() }
+        compose.onNodeWithText(label(R.string.done)).performClick()
+        devices.performScrollTo().assertIsDisplayed()
+        // Below Settings, pairing now shows the computer's offer.
+        back.performClick()
+        compose.onNodeWithText(label(R.string.confirm_on_computer)).assertIsDisplayed()
+        compose.onNodeWithText(DemoData.OFFERED_FOLDER_LABEL).assertIsDisplayed()
+        compose.runOnIdle { assertEquals(0, exits) }
+    }
+
+    @Test
+    fun aStaleFormGivesWayToTheWaitScreenWhichAcceptsAnOfferThatArrivedDuringSettings() {
+        val engine = DemoSyncEngine(CoroutineScope(Dispatchers.Main), initial = DemoData.initialState().copy(
+            devices = emptyList(),
+            folders = emptyList(),
+            connecting = false,
+        ), autoAdvance = false)
+        runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID) }
+        compose.setContent { AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.AddDevice(firstRun = true)), onExit = {}) } }
+        compose.onNodeWithText(label(R.string.computers_title)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(label(R.string.settings)).performClick()
+        compose.runOnIdle { engine.connectPendingDevices() }
+        compose.onNodeWithText(label(R.string.section_devices)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription(label(R.string.back)).performClick()
+        val files = hasText(label(R.string.tab_all_files))
+        compose.waitUntil(5_000) { compose.onAllNodes(files).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(files).assertIsDisplayed()
+        assertTrue(engine.status.value.folders.any { it.id == DemoData.OFFERED_FOLDER_ID })
+    }
 
     @Test
     fun aPendingBooksPasswordStaysOpenAfterMoviesIsRemovedAndTheStackIsRestored() {
@@ -494,6 +649,6 @@ class AppNavigationTest {
             engine.removeFolder(DemoData.FOLDER_ID)
             engine.removeFolder(DemoData.OFFERED_FOLDER_ID)
         }
-        compose.onNodeWithText(label(R.string.confirm_on_computer)).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.computers_title)).assertIsDisplayed()
     }
 }

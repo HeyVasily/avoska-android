@@ -117,9 +117,9 @@ object DebugHooks {
                 container.settings.addDataUsed(month.minusMonths(1), DataUsed(local = 12_800 * MB, internet = 1_250 * MB))
                 container.settings.addDataUsed(month.minusMonths(2), DataUsed(local = 0, internet = 640 * MB))
             }
-            "network-servers" -> settings + Screen.NetworkServers
-            "network-servers-addresses" -> (settings + Screen.NetworkServers).also { networkAction = { it.toggleAddresses() } }
-            "network-servers-custom" -> (settings + Screen.NetworkServers).also {
+            "network-servers" -> settings + Screen.NetworkServers()
+            "network-servers-addresses" -> (settings + Screen.NetworkServers()).also { networkAction = { it.toggleAddresses() } }
+            "network-servers-custom" -> (settings + Screen.NetworkServers()).also {
                 container.settings.setNetworkServers(
                     NetworkServers(
                         NetworkMode.CUSTOM,
@@ -133,17 +133,18 @@ object DebugHooks {
                     it.save()
                 }
             }
-            "device-id" -> settings + Screen.DeviceId
-            "add-device" -> listOf(Screen.AddDevice).also {
+            "device-id" -> settings + Screen.DeviceId()
+            "add-device" -> listOf(Screen.AddDevice(firstRun = true)).also {
+                // With a computer configured, pairing opens its wait screen.
+                runBlocking { engine.status.value.devices.forEach { engine.removeDevice(it.id) } }
                 engine.showNearbyDevices(listOf(DemoData.SCANNED_DEVICE_ID))
             }
             "folder-password" -> {
                 runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID, untrusted = true) }
                 engine.connectPendingDevices()
                 listOf(
-                    Screen.AddDevice,
-                    Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID),
-                    Screen.FolderPassword(DemoData.OFFERED_FOLDER_ID, DemoData.SCANNED_DEVICE_ID, forOffer = true),
+                    Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID, firstRun = true),
+                    Screen.FolderPassword(DemoData.OFFERED_FOLDER_ID, DemoData.SCANNED_DEVICE_ID, forOffer = true, firstRun = true),
                 )
             }
             "folder-password-wrong" -> {
@@ -153,12 +154,12 @@ object DebugHooks {
             "settings-folder-offer" -> {
                 runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID) }
                 engine.connectPendingDevices()
-                settings + listOf(Screen.AddDevice, Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID))
+                settings + listOf(Screen.AddDevice(), Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID))
             }
             "pairing-waiting", "folder-offer" -> {
                 runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID, untrusted = name == "folder-offer") }
                 if (name == "folder-offer") engine.connectPendingDevices()
-                listOf(Screen.AddDevice, Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID))
+                listOf(Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID, firstRun = true))
             }
             else -> files
         }

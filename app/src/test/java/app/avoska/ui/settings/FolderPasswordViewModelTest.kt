@@ -93,6 +93,46 @@ class FolderPasswordViewModelTest {
         assertEquals(PasswordCheck.WRONG, engine.status.value.devices.single { it.id == peer }.password)
     }
 
+    /** An engine whose [status] the test publishes, recording manual accepts. */
+    private inner class Published(initial: app.avoska.engine.EngineStatus) : SyncEngine by engine {
+        override val status = MutableStateFlow(initial)
+        val accepted = mutableListOf<Pair<FolderOffer, String?>>()
+        override suspend fun acceptFolder(offer: FolderOffer, password: String?): Boolean {
+            accepted += offer to password
+            return true
+        }
+    }
+
+    private val protectedOffer = FolderOffer("secret", "Secret", peer, remoteEncrypted = true)
+
+    @Test
+    fun aRestoredOfferFormWaitsForItsOfferInsteadOfBecomingUnavailable() = runBlocking {
+        val published = Published(engine.status.value.copy(pendingOffers = emptyList(), offersRead = false))
+        val model = model(published, protectedOffer.folderId, peer, offer = true)
+        model.onPassword(protectedOffer.folderId, passwordInput)
+        val waiting = withTimeout(TIMEOUT) { model.uiState.first { it.password == passwordInput } }
+        assertFalse(waiting.canSave)
+        assertFalse(model.save())
+        assertEquals(PasswordFormOperation.EDITING, model.uiState.first().operation)
+        // Syncthing's offers are read and include it: Accept works without reopening the form.
+        published.status.value = published.status.value.copy(pendingOffers = listOf(protectedOffer), offersRead = true)
+        withTimeout(TIMEOUT) { model.uiState.first { it.canSave } }
+        assertTrue(model.save())
+        assertEquals(listOf(protectedOffer to passwordInput), published.accepted)
+    }
+
+    @Test
+    fun anUntouchedOfferFormCannotRewriteAShareConfiguredMeanwhile() = runBlocking {
+        val share = app.avoska.engine.SharedFolder(protectedOffer.folderId, "Secret", 1, listOf(peer))
+        val published = Published(engine.status.value.copy(pendingOffers = emptyList(), folders = listOf(share), offersRead = true))
+        val model = model(published, protectedOffer.folderId, peer, offer = true)
+        model.onPassword(protectedOffer.folderId, passwordInput)
+        val form = withTimeout(TIMEOUT) { model.uiState.first { it.password == passwordInput } }
+        assertFalse(form.canSave)
+        assertFalse(model.save())
+        assertTrue(published.accepted.isEmpty())
+    }
+
     @Test
     fun aPartialOfferRetriesTheFullAcceptAndNavigatesOnItsLocalSuccess() = runBlocking {
         val offer = offer()
@@ -117,6 +157,32 @@ class FolderPasswordViewModelTest {
         assertEquals(offer, model.consumeAccepted())
         assertNull(model.consumeAccepted())
         assertEquals(2, wrapped.attempts)
+    }
+
+    @Test
+    fun aFormRestoredAfterAFailedAcceptFollowsTheShareThatAcceptWrote() = runBlocking {
+        val offer = offer()
+        for (applied in listOf(false, true)) {
+            val wrapped = object : SyncEngine by engine {
+                override suspend fun acceptFolder(offer: FolderOffer, password: String?): Boolean {
+                    if (applied) engine.acceptFolder(offer, password)
+                    return false
+                }
+            }
+            val original = SavedStateHandle()
+            val failed = model(wrapped, offer.folderId, offer.deviceId, offer = true, saved = original)
+            failed.onPassword(offer.folderId, passwordInput)
+            assertTrue(failed.save())
+            withTimeout(TIMEOUT) { failed.uiState.first { it.operation == PasswordFormOperation.RETRY } }
+            val snapshot = snapshot(original, offer.folderId, offer.deviceId)
+            failed.viewModelScope.cancel()
+
+            val restored = model(engine, offer.folderId, offer.deviceId, offer = true, saved = SavedStateHandle(snapshot))
+            val state = withTimeout(TIMEOUT) { restored.uiState.first { it.operation != PasswordFormOperation.RESTORING } }
+            // The share is there: the form completes. Without it, Retry takes the password again.
+            assertEquals(if (applied) PasswordFormOperation.SAVED else PasswordFormOperation.RETRY, state.operation)
+            assertEquals(offer.folderId.takeIf { applied }, restored.consumeAccepted()?.folderId)
+        }
     }
 
     @Test

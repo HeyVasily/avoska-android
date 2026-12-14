@@ -20,6 +20,7 @@ from dev.resilience.device import PROBE_STATE, phone_api_address, phone_api_sess
 PKG = "app.avoska"
 ADB_TIMEOUT = int(os.environ.get("ADB_TIMEOUT", "60"))
 WINDOWS = "dumpsys window displays && dumpsys window windows"
+PACKAGES = "pm list packages"
 WINDOW_HEADER = r"^  Window #\d+ Window\{(\S+) u\d+ ([^\n]+)\}:[ \t]*$"
 SYSTEM_DIALOG_TYPES = {"SYSTEM_DIALOG", "SYSTEM_ALERT", "SYSTEM_ERROR", "KEYGUARD_DIALOG"}
 PERMISSION_CONTROLLERS = {"com.android.permissioncontroller", "com.google.android.permissioncontroller"}
@@ -224,8 +225,17 @@ class Device:
             (self.out / Path(path).name).write_text(raw + "\n")
         return evaluate(raw, predicate)
 
-    def clear_focus(self, *, starting=False):
-        """Return the focused window when System UI is ready and the screen is clear."""
+    def has_system_ui(self):
+        """Whether the image has System UI; Automated Test Device images do not."""
+        packages = (self.read(PACKAGES) or "").splitlines()
+        # Every complete list names the framework package.
+        return "package:com.android.systemui" in packages if "package:android" in packages else None
+
+    def clear_focus(self, *, starting=False, system_ui=True):
+        """Return the focused window when System UI is ready and the screen is clear.
+
+        An image without `system_ui` has no status bar: a focused activity shows it is ready.
+        """
         dump = self.dump(WINDOWS)
         if not dump or not dump.startswith("WINDOW MANAGER DISPLAY CONTENTS"):
             return None
@@ -234,7 +244,7 @@ class Device:
             return None
         focus = re.search(r"^[ \t]*mCurrentFocus=Window\{(\S+) u\d+ [^\n]+\}$", displays, re.MULTILINE)
         matches = list(re.finditer(WINDOW_HEADER, windows, re.MULTILINE))
-        status_bar = focus_found = False
+        status_bar = focus_found = activity_focused = False
         for index, window in enumerate(matches):
             window_id, title = window.groups()
             end = matches[index + 1].start() if index + 1 < len(matches) else len(windows)
@@ -243,31 +253,38 @@ class Device:
             visible = has_surface and "isReadyForDisplay()=true" in details
             focused = focus is not None and focus[1] == window_id
             focus_found |= focused
-            system_ui = re.search(r"\bpackage=com\.android\.systemui\b", details) or title.startswith(
+            from_system_ui = re.search(r"\bpackage=com\.android\.systemui\b", details) or title.startswith(
                 "com.android.systemui/"
             )
             match = re.search(r"\bty=(\w+)", details)
             kind = match[1] if match else ""
+            activity_focused |= focused and kind == "BASE_APPLICATION"
             if title == "StatusBar" and kind == "STATUS_BAR":
                 status_bar = not starting or (visible and bool(re.search(r"\bmDrawState=HAS_DRAWN\b", details)))
             if visible or focused:
                 owner, _, component = title.partition("/")
                 permission_dialog = owner in PERMISSION_CONTROLLERS and component.rsplit(".", 1)[-1] in PERMISSION_DIALOGS
-                volume_overlay = system_ui and kind == "VOLUME_OVERLAY"
+                volume_overlay = from_system_ui and kind == "VOLUME_OVERLAY"
                 named_dialog = re.match(r"Application (?:Not Responding|Error):", title)
                 wifi_dialog = re.search(r"(?i)wifi[^ /]*dialog|wifi\.dialog", title)
-                unexpected_system_ui = focused and system_ui and title not in {"NotificationShade", "StatusBar"}
+                unexpected_system_ui = focused and from_system_ui and title not in {"NotificationShade", "StatusBar"}
                 if (kind in SYSTEM_DIALOG_TYPES or named_dialog or wifi_dialog
                         or permission_dialog or volume_overlay or unexpected_system_ui):
                     raise Failure(f"system dialog is showing: {title}")
-        return focus[0].strip() if status_bar and focus_found else None
+        ready = status_bar if system_ui else activity_focused
+        return focus[0].strip() if ready and focus_found else None
 
     def system_ui_ready(self):
         boot = self.read("getprop sys.boot_completed")
         if boot != "1":
             return (False if boot is not None else None), "Android boot has not completed"
-        ready = self.clear_focus(starting=True) is not None
-        return ready, "waiting for the System UI status bar to draw and a window to have focus" if not ready else ""
+        system_ui = self.has_system_ui()
+        if system_ui is None:
+            return None, "could not list the installed packages"
+        if self.clear_focus(starting=True, system_ui=system_ui) is not None:
+            return True, ""
+        return False, ("waiting for the System UI status bar to draw and a window to have focus" if system_ui
+                       else "no System UI on this image; waiting for an activity to have focus")
 
     def require_clear_screen(self):
         if self.clear_focus() is None:

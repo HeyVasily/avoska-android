@@ -194,7 +194,20 @@ The script checks, in order:
 19. Offline mode stops Syncthing within 5 s. A cold start preserves the stopped session and the Offline mode banner. Turning Offline mode off starts Syncthing and reconnects the static peer.
 20. Every connection of the phone that the peer recorded since pairing (`DeviceConnected` events) was direct; none went through the relay.
 21. No crash in the crash buffer: the crash buffer, read whole after the checks, has no entry of the app after the marker the script wrote into it when the device phase began. A buffer without the marker was cleared or rotated, and the check fails (`dev/crash-coverage.py`).
+
 `SizesTest` verifies size formatting. `FilesScreenTest` verifies the rendered row size and the idle free-space hint. `NetworkServersScreenTest`, the network settings tests, and `TestCustomNetworkAndDisabledServers` cover the Discovery and relays controls and configuration. `ReconcilerTest` and the Resilience rename invariant cover moving a local copy with its selection and reusing its bytes.
+
+### Interrupted pairing
+
+The Syncthing job runs these cases after the existing transfer and lifecycle checks. Each starts with fresh app data and unshared host folders. The app adds each computer through the UI, and the host peers see the phone as a pending device before the runner accepts it.
+
+- **Leave and confirm later.** Leave Your computers with Back or Home in separate runs. Reopen the app once the peer accepts the phone and shares the folder.
+- **Restart while pending.** Leave Your computers in the background and kill the app process. Confirm it stays gone while the peer saves the share, then open the app.
+- **Settings during first run.** Open Settings from Your computers, Add a device, My device ID, Confirm on your computer and Folder password. Verify the computer's row under Devices and return to the originating screen. An untrusted computer keeps its offer visible for the confirmation and password checks. Replace it with the same computer added as trusted to finish pairing.
+- **Two computers, cold start.** Add both computers and connect them without a share. Stop the first computer listed, verify both rows show their respective connection states, kill the app, and have the second computer offer the folder. Cold-start the app while only the second computer is available.
+- **Two computers, both offline.** Save the second computer's share while the app is in the background and disconnected, then stop both computers. Reopen the app and verify Your computers lists both with offline states. Start only the second computer with its saved share while the app stays open.
+
+Each case requires the Test media file list to open automatically once the trusted computer shares. The runner selects `Café menu.txt`, waits for it to download by itself and compares the published file's SHA-256 with the host's. The result log records each case's outcome and elapsed time and the total added time. Failures save the available screen capture and UI dump alongside the logcat stream.
 
 ### VLC playback
 
@@ -208,7 +221,7 @@ The relay then closes the phone-side stream with its allowance still held.
 After the action reaches its state barrier, the relay and peer open again.
 Outside those stages the peer transfers at full speed.
 
-Before device setup, the E2E runner waits for Android boot, a visible System UI status bar that has drawn and an unobstructed focused window. Device setup sets each setting and reads it back: animations off, the screen awake on any power source, the "Viewing full screen" note confirmed, the demo status bar allowed and night mode off. If a system dialog appears, such as an ANR, a permission prompt, a volume overlay or a Wi-Fi alert, the guard fails with its window title before UI input, assertions or screenshot publication. The screenshot script uses the same guard. When the device phase ends, the script collects `logcat.txt` and attempts to save `final.png` or `failure.png` if startup readiness passed and the screen is clear.
+Before device setup, the E2E runner waits for Android boot, a visible System UI status bar that has drawn and an unobstructed focused window. Device setup sets each setting and reads it back: animations off, the screen awake on any power source, the "Viewing full screen" note confirmed, the demo status bar allowed and night mode off. If a system dialog appears, such as an ANR, a permission prompt, a volume overlay or a Wi-Fi alert, the guard fails with its window title before UI input, assertions or screenshot publication. The screenshot script uses the same guard. The instrumented tests wait for the same readiness before they start; on an image without System UI (API 34 ATD) a focused activity takes the place of the status bar. When the device phase ends, the script collects `logcat.txt` and attempts to save `final.png` or `failure.png` if startup readiness passed and the screen is clear.
 
 ### Rules for the script
 

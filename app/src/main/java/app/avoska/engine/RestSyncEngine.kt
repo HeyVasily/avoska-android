@@ -93,9 +93,13 @@ internal class RestSyncEngine(
         val indexedFolders: Set<String> = emptySet(),
         val folderConnections: Map<String, TimeMark> = emptyMap(),
         val connected: Set<String> = emptySet(),
+        /** Null until Syncthing's device statistics are first read; then only they count. */
+        val lastSeen: Map<String, Instant>? = null,
         val pendingDevices: List<PendingDevice> = emptyList(),
         val locallyDiscovered: Set<String> = emptySet(),
         val offers: List<FolderOffer> = emptyList(),
+        /** [offers] holds this session's read of Syncthing's pending folders. */
+        val offersRead: Boolean = false,
         val offerRefresh: Long = 0,
         /** Folder password results of this session. */
         val removing: Set<String> = emptySet(),
@@ -678,15 +682,26 @@ internal class RestSyncEngine(
                 if (offer.folderId in selection.folderRemovals()) return@withLock unavailable
                 val before = readConfig(current)
                 if (automatic && !stillEligible(current, before, offer)) return@withLock changed
+                val share = before.folders.firstOrNull { it.id == offer.folderId && offer.deviceId in it.deviceIds }
+                if (!automatic && share == null) {
+                    val pending = parsePendingFolders(current.get("rest", "cluster", "pending", "folders"))
+                    if (!newShareAllowed(before, pending, offer, password)) {
+                        Log.w(TAG, "folder ${offer.folderId}: the offer changed before the accept")
+                        return@withLock AutomaticFolderAcceptResult.Failed
+                    }
+                }
                 if (live.value.removedThisSession[offer.folderId] == Long.MAX_VALUE) {
                     // The watcher may still be delivering an old batch. Take the boundary from
                     // Syncthing's buffer before creating the new folder.
                     val boundary = current.latestEventId()
                     live.update { it.copy(removedThisSession = it.removedThisSession + (offer.folderId to boundary)) }
                 }
-                acceptFolder(current, before, offer, password)
+                if (share == null) addShare(current, before, offer, password)
+                else acceptExistingShare(current, before, share, acceptInterrupted(share, offer.deviceId))
                 val config = readConfig(current)
-                val accepted = config.folders.any { it.id == offer.folderId && offer.deviceId in it.deviceIds && !it.paused }
+                val accepted = config.folders.any {
+                    it.id == offer.folderId && offer.deviceId in it.deviceIds && (share != null || !it.paused)
+                }
                 if (accepted) {
                     live.update { it.copy(config = config) }
                     saveCache()
@@ -713,7 +728,8 @@ internal class RestSyncEngine(
         return !offer.remoteEncrypted && !offer.receiveEncrypted && offers.singleOrNull { it.deviceId == offer.deviceId } == offer
     }
 
-    private fun acceptFolder(api: RestApi, configBefore: ConfigSnapshot, offer: FolderOffer, password: String?) {
+    /** Creates the folder, or adds the offering computer to a folder that others share. */
+    private fun addShare(api: RestApi, configBefore: ConfigSnapshot, offer: FolderOffer, password: String?) {
         var before = configBefore
         before.folders.firstOrNull { it.id == offer.folderId && needsAcceptRecovery(it) }?.let {
             finishFolderAccept(api, before, it)
@@ -732,12 +748,7 @@ internal class RestSyncEngine(
             isManagedFolder(existing) &&
             canMarkUntrusted(before.copy(folders = before.folders - existing), offer.deviceId)
         if (pauseForTrust) savePendingFolderAccept(File(existing.path), offer.deviceId)
-        val saved = (offer.deviceId !in existing.deviceIds || password != null) &&
-            writeFolderDevice(api, offer.folderId, offer.deviceId, password, pauseForTrust)
-        if (!saved) {
-            // A previous attempt can have changed the running config before its save failed.
-            api.patch("rest", "config", "folders", offer.folderId, body = JsonObject(emptyMap()))
-        }
+        writeFolderDevice(api, offer.folderId, offer.deviceId, password, pauseForTrust)
         val config = readConfig(api)
         val folder = config.folders.firstOrNull { it.id == offer.folderId && offer.deviceId in it.deviceIds }
             ?: throw IOException("the accepted folder is missing from the config")
@@ -783,13 +794,12 @@ internal class RestSyncEngine(
                     val share = config.folders.firstOrNull {
                         it.id == folderId && deviceId in it.deviceIds && it.id !in selection.folderRemovals()
                     }
-                    val hasPassword = deviceId in share?.passwordDevices.orEmpty()
                     if (!forOffer) {
                         return@withLock share?.let { FolderPasswordRestore.Edit }
                             ?: FolderPasswordRestore.Unavailable
                     }
-                    val complete = share != null && hasPassword && !share.paused && !hasPendingFolderAccept(share) &&
-                        config.devices.any { it.id == deviceId } && !canMarkUntrusted(config, deviceId)
+                    // The same rule as an accept: a configured share is done unless its own accept was interrupted.
+                    val complete = share != null && !acceptInterrupted(share, deviceId)
                     val offer = share?.let { FolderOffer(it.id, it.label, deviceId) }
                         ?: parsePendingFolders(rest.get("rest", "cluster", "pending", "folders"))
                             .firstOrNull { it.folderId == folderId && it.deviceId == deviceId }
@@ -877,13 +887,14 @@ internal class RestSyncEngine(
             live.update { it.copy(running = false, failure = e.message ?: e.toString()) }
             return
         }
-        Log.i(TAG, "Syncthing started: device ${session.deviceId}, REST ${session.apiAddress}, ${millisSince(t0)} ms")
+        Log.i(TAG, "Syncthing started: device ${session.deviceId.take(7)}, REST ${session.apiAddress}, ${millisSince(t0)} ms")
         trace.started(session.deviceId, session::apiAddress)
         val rest = restApi(session)
         val requests = Channel<Set<String>?>(Channel.UNLIMITED)
         live.update {
             it.copy(running = true, settled = false, failure = null, deviceId = session.deviceId,
-                pendingDevices = emptyList(), locallyDiscovered = emptySet(), indexActivity = emptyMap())
+                pendingDevices = emptyList(), locallyDiscovered = emptySet(), offers = emptyList(), offersRead = false,
+                indexActivity = emptyMap())
         }
         verified = emptySet()
         refreshRequests = requests
@@ -950,7 +961,7 @@ internal class RestSyncEngine(
                 Log.i(TAG, "Syncthing stopped in ${millisSince(t1)} ms")
                 trace.stopped(apiAddress)
                 live.update {
-                    it.copy(running = false, listed = null, connected = emptySet(), offers = emptyList(),
+                    it.copy(running = false, listed = null, connected = emptySet(), offers = emptyList(), offersRead = false,
                         folderConnections = emptyMap(), indexActivity = emptyMap(),
                         encryption = it.encryption.copy(connected = emptySet()))
                 }
@@ -1018,13 +1029,19 @@ internal class RestSyncEngine(
                 peerLinks.value = peerLinksOf(connections)
                 val offers = parsePendingFolders(rest.get("rest", "cluster", "pending", "folders"))
                 val pendingDevices = parsePendingDevices(rest.get("rest", "cluster", "pending", "devices"))
+                // Last seen only informs pairing, so a failed read keeps the previous values.
+                val lastSeen = runCatching { parseLastSeen(rest.get("rest", "stats", "device")) }
+                    .onFailure { if (it is CancellationException) throw it else Log.w(TAG, "read device stats", it) }
+                    .getOrNull()
                 val now = TimeSource.Monotonic.markNow()
                 val folderPeers = config.folders.associate { it.id to it.deviceIds }
                 live.update { current ->
                     current.copy(
                         config = config,
                         connected = connected,
+                        lastSeen = lastSeen ?: current.lastSeen,
                         offers = offers,
+                        offersRead = true,
                         pendingDevices = pendingDevices,
                         folderConnections = connectedFolderTimes(folderPeers, current.encryption.connected, current.folderConnections, now),
                         indexedFolders = current.indexedFolders intersect (folderPeers.keys + current.removing),
@@ -1097,6 +1114,9 @@ internal class RestSyncEngine(
 
     private fun needsAcceptRecovery(folder: ConfigFolder): Boolean =
         isManagedFolder(folder) && (folder.paused || hasPendingFolderAccept(folder))
+
+    private fun acceptInterrupted(folder: ConfigFolder, deviceId: String): Boolean =
+        isManagedFolder(folder) && isAcceptInterrupted(folder, deviceId)
 
     private fun isManagedFolder(folder: ConfigFolder): Boolean =
         File(folder.path).absoluteFile.parentFile == dataRoot.absoluteFile
@@ -1335,6 +1355,7 @@ internal class RestSyncEngine(
                 password = l.encryption.problems[it.id],
                 introducer = it.introducer,
                 introducedBy = it.introducedBy,
+                lastSeen = lastSeenOf(l.lastSeen, it.id, cached?.devices?.firstOrNull { cached -> cached.id == it.id }?.lastSeen),
             )
         }
     } ?: cached?.devices.orEmpty()
@@ -1381,8 +1402,10 @@ internal class RestSyncEngine(
             folders = buildFolders(l),
             pendingDevices = if (l.running && !offline) l.pendingDevices.filterNot { pending -> devices.any { it.id == pending.id } } else emptyList(),
             pendingOffers = if (l.running) l.offers.filterNot { it.folderId in l.removing } else emptyList(),
+            offersRead = l.running && l.offersRead,
             offerRefresh = l.offerRefresh,
             removedFolders = selection.removedFolders(),
+            removingFolders = l.removing,
             sync = state.status,
             failure = state.failure,
             pendingBytes = views.sumOf { it.pendingBytes },

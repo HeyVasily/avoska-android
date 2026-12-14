@@ -193,6 +193,12 @@
     <string name="connect_a_folder">Connect a folder</string>
     <string name="waiting_for_device">Waiting for the device</string>
     <string name="confirm_on_computer">Confirm on your computer</string>
+    <string name="computers_title">Your computers</string>
+    <string name="computers_none_connected">None of these computers is connected yet. Open Syncthing on one of them; the phone reaches it over the local network or the internet.</string>
+    <string name="computers_share_folder">In Syncthing on a connected computer, share a folder with this phone. Its offer opens here.</string>
+    <string name="computer_offline_seen">Offline, last seen %1$s</string>
+    <string name="computer_never_connected">Not connected yet</string>
+    <string name="add_another_computer">Add another computer</string>
     <!-- Match the New Device notice and Add Device button in Syncthing: https://github.com/syncthing/syncthing/tree/d6d0181f7d46/gui/default/assets/lang -->
     <string name="pairing_confirm_step">1. In Syncthing, find the New Device notice for \"%1$s\". Match the device ID below, starting with its first seven characters, and click Add Device.</string>
     <!-- Use Syncthing’s translation of Sharing from the same language files. -->
@@ -201,7 +207,7 @@
     <string name="pairing_save_step">3. Click Save.</string>
     <string name="pairing_keep_open">Keep this screen open. Connecting can take half a minute.</string>
     <string name="folder_offer">%1$s wants to share this folder</string>
-    <string name="folder_offer_hint">Nothing is downloaded until you select files and press Sync.</string>
+    <string name="folder_offer_hint">Nothing is downloaded until you turn on files or folders.</string>
     <string name="ignore">Ignore</string>
     <string name="accept">Accept</string>
     <string name="no_offer_hint">No offer yet? Check that both devices are online and that you shared the folder with this phone.</string>

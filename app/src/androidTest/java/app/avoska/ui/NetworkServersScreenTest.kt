@@ -1,7 +1,9 @@
 package app.avoska.ui
 
 import android.view.KeyEvent
+import android.os.ParcelFileDescriptor
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -43,11 +45,27 @@ class NetworkServersScreenTest {
     private fun waitForText(id: Int, shown: Boolean = true) =
         compose.waitUntil(UI_TIMEOUT_MILLIS) { compose.onAllNodesWithText(text(id)).fetchSemanticsNodes().isNotEmpty() == shown }
 
+    /**
+     * An injected key goes to the focused window, and Android grants a resumed activity its window
+     * focus only afterwards. Names the window holding focus if this one never gets it.
+     */
+    private fun awaitWindowFocus() {
+        try {
+            compose.waitUntil(UI_TIMEOUT_MILLIS) { compose.runOnUiThread<Boolean> { compose.activity.hasWindowFocus() } }
+        } catch (e: ComposeTimeoutException) {
+            val dump = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("dumpsys window")
+            val focus = ParcelFileDescriptor.AutoCloseInputStream(dump).bufferedReader().useLines { lines ->
+                lines.filter { "mCurrentFocus" in it || "mFocusedApp" in it }.joinToString("; ") { it.trim() }
+            }
+            throw AssertionError("the test window never got input focus: $focus", e)
+        }
+    }
+
     @Before
     fun openScreen() {
         container = AppContainer(compose.activity.applicationContext, demo = true)
         compose.setContent {
-            AvoskaTheme { AppNavigation(container, listOf(Screen.Settings, Screen.NetworkServers), onExit = {}) }
+            AvoskaTheme { AppNavigation(container, listOf(Screen.Settings, Screen.NetworkServers()), onExit = {}) }
         }
     }
 
@@ -71,6 +89,7 @@ class NetworkServersScreenTest {
 
         // System Back: the dialog asks, and the screen stays open under it.
         compose.waitForIdle()
+        awaitWindowFocus()
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         waitForText(R.string.network_servers_discard_title)
         compose.onNodeWithText(text(R.string.network_servers_intro)).assertExists()

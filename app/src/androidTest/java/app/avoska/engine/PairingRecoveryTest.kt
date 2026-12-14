@@ -10,7 +10,6 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
-import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -32,6 +31,7 @@ import app.avoska.ui.theme.AvoskaTheme
 import app.avoska.ui.common.formatSize
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.files.FilesList
+import app.avoska.ui.reconcileStack
 import app.avoska.ui.startStack
 import app.avoska.ui.settings.FolderPasswordViewModel
 import app.avoska.ui.settings.PasswordFormOperation
@@ -117,6 +117,7 @@ class PairingRecoveryTest {
         }
     }
 
+    /** A wait screen restored before Syncthing's offers are read stays until they are. */
     @Test
     fun restoredWaitOpensFilesWhenTheFirstAcceptedFolderWasMissingFromCache() =
         checkRestoredWait(offline = false)
@@ -131,8 +132,9 @@ class PairingRecoveryTest {
         val allowStart = CountDownLatch(1)
         withEngine(process = delayStartUntil(allowStart)) { engine ->
             try {
-                val initial = startStack(engine.status.value)
-                assertEquals(Screen.ConnectFolder(peer), initial.last())
+                val wait = listOf(Screen.ConnectFolder(peer, firstRun = true))
+                val initial = reconcileStack(wait, engine.status.value)
+                assertEquals(wait, initial)
                 val settings = AppSettings()
                 settings.setOfflineMode(offline)
                 engine.setOffline(offline)
@@ -165,13 +167,13 @@ class PairingRecoveryTest {
     }
 
     @Test
-    fun coldRecoveryKeepsTheEmptyDeviceIdFieldFocusedAndAddsABackArrow() {
+    fun coldRecoveryKeepsTheDeviceIdFieldFocusedUntilTheLoadedFolderOpensFiles() {
         seedFolderMissingFromCache(cachedPeer = false)
         val allowStart = CountDownLatch(1)
         withEngine(process = delayStartUntil(allowStart)) { engine ->
             try {
                 val initial = startStack(engine.status.value)
-                assertEquals(listOf(Screen.AddDevice), initial)
+                assertEquals(listOf(Screen.AddDevice(firstRun = true)), initial)
                 val settings = AppSettings()
                 engine.setAppVisible(true)
                 runAndroidComposeUiTest<ComponentActivity> {
@@ -180,13 +182,14 @@ class PairingRecoveryTest {
                     val input = onNode(hasSetTextAction())
                     input.performClick().assertIsFocused()
                     assertFalse(Bridge.running())
-                    allowStart.countDown()
-                    val back = onNodeWithContentDescription(resources.getString(R.string.back))
-                    waitUntil(timeoutMillis = 60_000) { back.isDisplayed() }
-                    input.assertIsFocused().performTextInput(DemoData.HOME_PC_ID)
+                    input.performTextInput(DemoData.HOME_PC_ID)
                     onNodeWithText(DemoData.HOME_PC_ID).assertIsDisplayed()
-                    back.performClick()
-                    onNodeWithText(resources.getString(R.string.tab_all_files)).assertIsDisplayed()
+                    input.assertIsFocused()
+                    allowStart.countDown()
+                    // The folder Syncthing loads is configured, so Files replaces the form.
+                    val files = onNodeWithText(resources.getString(R.string.tab_all_files))
+                    waitUntil(timeoutMillis = 60_000) { files.isDisplayed() }
+                    onNodeWithContentDescription(resources.getString(R.string.back)).assertDoesNotExist()
                 }
             } finally {
                 allowStart.countDown()
@@ -195,7 +198,7 @@ class PairingRecoveryTest {
     }
 
     @Test
-    fun useAnotherIdIsDisabledDuringStartupThenRemovesTheDevice() {
+    fun restoredWaitGivesWayToTheComputersThenToTheFormWhenTheComputerIsRemoved() {
         val peer = DemoData.SCANNED_DEVICE_ID
         val phone = prepareSyncthing { configurePeer(it, peer) }
         cache.save(CachedStatus(phone, listOf(Device(peer, "Computer", connected = false)), emptyList()))
@@ -203,18 +206,20 @@ class PairingRecoveryTest {
         withEngine(process = delayStartUntil(allowStart)) { engine ->
             try {
                 val settings = AppSettings()
-                val initial = startStack(engine.status.value)
-                assertEquals(Screen.ConnectFolder(peer), initial.last())
+                assertEquals(listOf(Screen.Computers), startStack(engine.status.value))
+                val wait = listOf(Screen.ConnectFolder(peer, firstRun = true))
+                val initial = reconcileStack(wait, engine.status.value)
+                assertEquals(wait, initial)
                 engine.setAppVisible(true)
                 runAndroidComposeUiTest<ComponentActivity> {
                     setContent { AvoskaTheme { AppNavigation(engine, settings, initial, onExit = {}) } }
                     val resources = checkNotNull(activity).resources
-                    val remove = hasText(resources.getString(R.string.use_another_id))
-                    onNode(remove).assertIsNotEnabled()
+                    onNodeWithText(resources.getString(R.string.use_another_id)).assertIsNotEnabled()
                     allowStart.countDown()
-                    val enabled = remove and isEnabled()
-                    waitUntil(timeoutMillis = 60_000) { onAllNodes(enabled).fetchSemanticsNodes().size == 1 }
-                    onNode(enabled).performClick()
+                    // Syncthing runs and offers nothing, so the computers list replaces the wait screen.
+                    val computers = hasText(resources.getString(R.string.computers_title))
+                    waitUntil(timeoutMillis = 60_000) { onAllNodes(computers).fetchSemanticsNodes().isNotEmpty() }
+                    assertTrue(runBlocking { engine.removeDevice(peer) })
                     val form = hasText(resources.getString(R.string.add_a_device))
                     waitUntil(timeoutMillis = 60_000) { onAllNodes(form).fetchSemanticsNodes().isNotEmpty() }
                     onNode(form).assertIsDisplayed()
@@ -875,7 +880,7 @@ class PairingRecoveryTest {
         val polledSince = AtomicLong()
         val boundaryReads = AtomicInteger()
         fun indexEvent(id: Long) = """[{"id":$id,"type":"RemoteIndexUpdated","data":{"folder":"$FOLDER"}}]"""
-        val api = restWithInterceptor { call ->
+        val api = restWithInterceptor(listOf(offer)) { call ->
             val request = call.request()
             val body = when (request.url.encodedPath) {
                 "/rest/system/connections" -> """{"connections":{"$peer":{"connected":true}}}"""
@@ -1005,7 +1010,7 @@ class PairingRecoveryTest {
         val sessions = AtomicInteger()
         val failConnections = AtomicBoolean()
         val failedConnections = AtomicBoolean()
-        val intercept = restWithInterceptor { call ->
+        val intercept = restWithInterceptor(listOf(offer)) { call ->
             val request = call.request()
             when {
                 request.method == "DELETE" && request.url.encodedPath == "/rest/config/folders/$FOLDER" -> {
@@ -1114,7 +1119,7 @@ class PairingRecoveryTest {
         val blockedIgnore = File(File(dataRoot, folderDirName(FOLDER)), ".stignore")
         assertTrue(blockedIgnore.mkdirs())
         val failingShare = AtomicInteger()
-        val factory = restWithInterceptor { call ->
+        val factory = restWithInterceptor(listOf(FolderOffer(FOLDER, "Media", first), FolderOffer(FOLDER, "Media", second))) { call ->
             val request = call.request()
             if (request.method == "PATCH" && request.url.encodedPath == "/rest/config/folders/$FOLDER") {
                 val body = Buffer()
@@ -1152,7 +1157,8 @@ class PairingRecoveryTest {
             configurePeer(api, first)
             configurePeer(api, second)
         }
-        withEngine { engine ->
+        val offers = listOf(FolderOffer(FOLDER, "Media", first), FolderOffer(FOLDER, "Media", second, remoteEncrypted = true))
+        withEngine(restApi = restWithInterceptor(offers)) { engine ->
             engine.setAppVisible(true)
             withTimeout(60_000) { engine.status.first { it.listSource == ListSource.LIVE } }
             assertTrue(engine.acceptFolder(FolderOffer(FOLDER, "Media", first)))
@@ -1172,6 +1178,13 @@ class PairingRecoveryTest {
             assertEquals(setOf(first, second), folder.passwordDeviceIds)
             assertTrue(after.devices.single { it.id == second }.untrusted)
             assertFalse(after.devices.single { it.id == first }.untrusted)
+
+            // A stale form accepts the configured shares again: nothing about them changes.
+            assertTrue(engine.acceptFolder(encrypted, "stale form password"))
+            assertTrue(engine.acceptFolder(FolderOffer(FOLDER, "Media", first), "stale form password"))
+            assertTrue(runningPasswordMatches(second, "fixture password"))
+            assertTrue(runningPasswordMatches(first, "existing peer password"))
+            assertFalse(runningConfig().devices.single { it.id == first }.untrusted)
         }
     }
 
@@ -1186,7 +1199,8 @@ class PairingRecoveryTest {
             configurePeer(api, first)
             configurePeer(api, second)
         }
-        val interrupted = restWithInterceptor { call ->
+        val offers = listOf(FolderOffer(FOLDER, "Media", first), FolderOffer(FOLDER, "Media", second, remoteEncrypted = true))
+        val interrupted = restWithInterceptor(offers) { call ->
             val request = call.request()
             when {
                 request.method == "PATCH" && request.url.encodedPath == folderPath &&
@@ -1383,10 +1397,31 @@ class PairingRecoveryTest {
         }
     }
 
-    private fun restWithInterceptor(interceptor: Interceptor): (SyncthingSession) -> RestApi {
-        val client = OkHttpClient.Builder().addInterceptor(interceptor).build()
+    /**
+     * A REST client through [interceptor]. Syncthing lists [offers] as pending, as computers
+     * offering them would; a manual accept of a new share needs its current offer.
+     */
+    private fun restWithInterceptor(
+        offers: List<FolderOffer> = emptyList(),
+        interceptor: Interceptor = Interceptor { it.proceed(it.request()) },
+    ): (SyncthingSession) -> RestApi {
+        val listing = Interceptor { chain ->
+            val request = chain.request()
+            if (offers.isNotEmpty() && request.method == "GET" && request.url.encodedPath == "/rest/cluster/pending/folders") {
+                eventResponse(request, pendingFolders(offers))
+            } else interceptor.intercept(chain)
+        }
+        val client = OkHttpClient.Builder().addInterceptor(listing).build()
         return { RestApi(it, client) }
     }
+
+    private fun pendingFolders(offers: List<FolderOffer>): String = offers.groupBy { it.folderId }.entries
+        .joinToString(",", "{", "}") { (folder, offered) ->
+            offered.joinToString(",", "\"$folder\":{\"offeredBy\":{", "}}") {
+                "\"${it.deviceId}\":{\"label\":\"${it.label}\",\"remoteEncrypted\":${it.remoteEncrypted}," +
+                    "\"receiveEncrypted\":${it.receiveEncrypted}}"
+            }
+        }
 
     private fun eventResponse(request: Request, body: String) = Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
         .code(200).message("OK").body(body.toResponseBody()).build()
