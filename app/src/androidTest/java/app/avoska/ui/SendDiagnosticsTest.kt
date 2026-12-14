@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -87,7 +88,9 @@ class SendDiagnosticsTest {
         val original = File(directory, checkNotNull(uri.lastPathSegment))
         assertTrue(original.setLastModified(System.currentTimeMillis() - Duration.ofDays(2).toMillis()))
         chooser.set(null)
-        compose.onNodeWithText(text(R.string.send_diagnostics)).performClick()
+        val sendAgain = hasText(text(R.string.send_diagnostics)) and isEnabled()
+        compose.waitUntil(15_000) { compose.onAllNodes(sendAgain).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(sendAgain).performClick()
         compose.waitUntil(15_000) { chooser.get() != null }
         val nextSend = checkNotNull(chooser.get().getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java))
         assertTrue(uri != nextSend.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java))
