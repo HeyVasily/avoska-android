@@ -30,8 +30,8 @@ The app follows the Syncthing model. It can be connected to any number of device
 
 ### 1. Pairing (first launch)
 
-1. To add a device, scan its QR code or enter its ID and tap Add. Paste fills the field in dashed form when the clipboard contains exactly one distinct valid ID after excluding the phone's own ID when known. The ID can be in a message. Otherwise, Paste keeps the field as it is and shows “Paste one device ID”. Add accepts the ID alone as 56 characters or as eight groups of seven joined by single dashes throughout or single spaces throughout. Syncthing on a computer shows its QR code under Actions > Show ID. Tapping Scan requests camera permission, and Paste remains available if permission is refused. A valid scan adds the device and opens the confirmation screen.
-2. After Syncthing saves the device, the app shows "Confirm on your computer". In Syncthing's New Device notice, find the phone's name, match the full device ID starting with its first seven characters, then click Add Device. Open Sharing, tick the folder and click Save. Keep the screen open while the devices connect. The app keeps the screen awake for up to 10 minutes while waiting. The phone's ID is also available as QR code and text under "Show my device ID".
+1. To add a device, scan its QR code or enter its ID and tap Add. Paste fills the field in dashed form when the clipboard contains exactly one distinct valid ID after excluding the phone's own ID when known. The ID can be in a message. Otherwise, Paste keeps the field as it is and shows “Paste one device ID”. Add accepts the ID alone as 56 characters or as eight groups of seven joined by single dashes throughout or single spaces throughout. Syncthing on a computer shows its QR code under Actions > Show ID. Tapping Scan requests camera permission, and Paste remains available if permission is refused. A valid scan adds the device.
+2. After Syncthing saves the device, the app shows Your computers until the computer offers a folder, then "Confirm on your computer" for it. In Syncthing's New Device notice, find the phone's name, match the full device ID starting with its first seven characters, then click Add Device. Open Sharing, tick the folder and click Save. Keep the screen open while the devices connect. The app keeps the screen awake for up to 10 minutes while waiting. The phone's ID is also available as QR code and text under "Show my device ID".
 3. When the awaited trusted computer connects and its only offer stays eligible for one second, Avoska accepts it automatically. The share must be password-free on both sides. The app adds it as receive-only with ignore `*` and an empty selection. Syncthing's Auto Accept flag stays off. Offers for previously removed folders and other offers that need a decision remain as cards with the folder name and offering device.
    - The device was added with the Untrusted device switch on, or it holds the folder encrypted: Accept opens Folder password first. The password is saved with the folder in one step.
    - The device would store the phone's copy encrypted, so it treats the phone as untrusted: the offer explains that the app cannot show such a folder and offers only Ignore.
@@ -43,19 +43,49 @@ Add a device stays open with an explanation if the ID is invalid, belongs to thi
 
 The wait screen lists offers from every configured computer and names the source on each card.
 Use another ID is available while Syncthing runs. It removes the computer shown on the wait
-screen and returns to the form after Syncthing saves the removal. The back arrow keeps the device.
-In Offline mode, both pairing screens offer to turn it off. When the live configuration first
-shows a folder, the wait screen and its Folder password screen give way to Files, or to the
-folder list if there are several. If Add a device or My device ID is open, it stays open and
-Back leads to Files or the folder list.
+screen; the screen then follows from the remaining state. In Offline mode, both pairing screens
+offer to turn it off.
+
+Pairing screens follow the state, not particular events. On start, on restore, after every
+navigation and on every change of the configured computers, their connections, pending
+folder offers and configured folders, one rule sets the screen:
+
+- A configured folder: Files, or the folder list if there are several. The pairing screens
+  give way, including a Folder password screen of an offer.
+- No folder and a computer with a pending offer: Confirm on your computer for that computer,
+  where its sole eligible offer is accepted automatically. The computer already shown keeps
+  the screen while it offers; otherwise a connected one comes first. Syncthing keeps pending
+  offers across restarts, so a restart returns here once Syncthing runs and the app has read
+  them. Until then a restored wait screen stays. The Folder password screen of a pending offer
+  of any configured computer can stay open above it while the offer still takes a password.
+- No folder, computers configured, no offer: Your computers. It lists every configured
+  computer as Connected, Connecting… while Syncthing starts, or Offline with when Syncthing
+  last saw it, says what to do next, and shows the phone's name and ID with the pairing steps.
+  Add another computer opens Add a device above it.
+- No folder and no computer: Add a device, with My device ID above it.
+
+The screen the rule sets is the home screen of pairing: it has no back arrow, and Back leaves
+the app. Every screen above it stays, in order, while the state still supports it: Add a
+device above Your computers, My device ID above Your computers or Add a device, a Folder
+password form while its offer is pending and takes a password or, once its Accept was sent,
+while that accept decides, and Discovery and relays above
+any home screen. A computer added from a pairing screen or from its requests shows up in the
+rule's next screen. Every pairing screen, including Folder password and Discovery and relays
+opened from pairing, has a Settings action. Settings stays open above the home screen. What
+opens from it stays while its folder or computer is configured; until Syncthing's configuration
+is read, a folder missing from the startup cache counts as configured unless the phone is
+removing it. A computer added there opens its wait screen above Settings once Syncthing's
+configuration lists it and the screen it was added on is on top, and Done returns to Settings.
+Each of several computers added this way gets its wait screen in turn.
 
 Add a device lists up to five nearby devices with their identicons. Tap an ID to fill the
 field, then tap Add device. The app holds a multicast lock for local discovery while this screen is open.
 
 Requests to connect appear in Add a device, My device ID and under Devices in Settings. Add
-opens Confirm on your computer. Ignore tells Syncthing to ignore future attempts from that
-computer. On first run, My device ID asks the user to add the phone in Syncthing and keep
-the screen open.
+on a pairing screen adds the computer to pairing, which shows Your computers until it offers a
+folder; Add in Settings opens Confirm on your computer above Settings. Ignore tells Syncthing
+to ignore future attempts from that computer. On first run, My device ID asks the user to add
+the phone in Syncthing and keep the screen open.
 
 When adding a computer from Settings, Confirm on your computer shows that computer's offers
 above Done. Accept or ignore each offer on that screen. Done becomes available when the device
@@ -85,7 +115,7 @@ If Syncthing could not start, the sheet offers Retry. It also offers Discovery a
 - With several shared folders the app opens on the folder list. Each row shows the folder name
   and device count. Tap a row to open its Files screen. Back at the folder root returns to the list.
 - With one folder the app opens straight into Files and the folder root has no back arrow.
-  With no folders the app opens pairing, or the wait screen if a computer is configured.
+  With no folders the app opens pairing as flow 1 sets it.
 - The folder list and Files show the same global Sync bar.
 - Two tabs: "All files" and "On device". Files opens on On device when Offline mode is on or the phone has no network. The tab label shows the total size of files on the device.
 - On device groups files by their parent folder. Each heading shows the path in the share, or the share name for files at its root. The group's Remove action shows its size and confirms the removal of the listed files together. A single journal write deselects the group so startup can finish an interrupted removal.

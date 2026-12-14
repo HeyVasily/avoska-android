@@ -2,7 +2,7 @@
 # End-to-end check on an Android emulator: the debug app runs Syncthing in-process,
 # pairs with a computer-side peer (Syncthing from the same pin, run on this host), automatically accepts the
 # peer's folder through the app's UI and lists the peer's files, and nothing is downloaded.
-# It also verifies Sync, background completion, Stop and resume, a network pause and deselect,
+# It also verifies Sync, background completion, Stop and resume, a network pause, deselect and interrupted pairing,
 # or, with E2E_VLC_APK, opening and seeking a video in VLC. See docs/verification.md.
 #
 # Usage: bash dev/e2e-emulator.sh [--screenshots]
@@ -297,6 +297,7 @@ log "peer: device $PEER_ID, listening on tcp://$PEER_BEP, folder '$FOLDER_LABEL'
 
 export E2E_TIMEOUT_SCALE="${E2E_TIMEOUT_SCALE:-1}"
 export APK GOJNI_RANGE GATE_PORT PEER_ID PEER_KEY PEER_GUI PEER_BEP PEER_ON_LINK PEER_ANNOUNCED PEER_ANNOUNCEMENT PEER_DIR OUT SCREENSHOTS PEER_FILE_COUNT
+export BIND_IP HOST_IP PEER_RUN
 E2E_PEER_NAMES="$(printf '%s\n' "${PEER_FILES[@]%:*}")"
 E2E_SIZES="${SIZES[*]}"
 export E2E_PEER_NAMES E2E_SIZES

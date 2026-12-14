@@ -161,6 +161,21 @@ internal fun ignoreDeviceConfig(config: JsonObject, pending: JsonObject, id: Str
     return JsonObject(config + ("remoteIgnoredDevices" to JsonArray(ignored + entry)))
 }
 
+/** GET /rest/stats/device: when each device was last seen. Syncthing reports never as the Unix epoch. */
+internal fun parseLastSeen(json: JsonElement): Map<String, Instant> =
+    json.jsonObject.mapNotNull { (id, value) ->
+        val text = (value as? JsonObject)?.str("lastSeen").orEmpty()
+        val seen = runCatching { java.time.OffsetDateTime.parse(text).toInstant() }.getOrNull()
+        seen?.takeIf { it.epochSecond > 0 }?.let { id to it }
+    }.toMap()
+
+/**
+ * When [id] was last seen: from Syncthing's statistics once they were [read], where a missing
+ * entry means never; before that from the startup [cached] value.
+ */
+internal fun lastSeenOf(read: Map<String, Instant>?, id: String, cached: Instant?): Instant? =
+    if (read != null) read[id] else cached
+
 /** GET /rest/cluster/pending/folders: one offer per folder and offering device. */
 fun parsePendingFolders(json: JsonElement): List<FolderOffer> =
     json.jsonObject.flatMap { (folderId, value) ->

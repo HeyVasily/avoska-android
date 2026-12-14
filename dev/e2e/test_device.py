@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import tempfile
@@ -12,7 +13,7 @@ import unittest
 import zlib
 from unittest.mock import Mock, call, patch
 
-from dev.e2e.device import Device, Failure, PROBE_STATE, REFUSED, WINDOWS, negate, waits
+from dev.e2e.device import Device, Failure, PACKAGES, PROBE_STATE, REFUSED, WINDOWS, negate, waits
 from dev.e2e.run import (
     FOLDER, SERIES_FILES, Scenario, background_sync_restarted, background_transfer_finished, sync_published_with_reuse,
 )
@@ -80,6 +81,16 @@ WINDOW MANAGER WINDOWS (dumpsys window windows)
   Window #1 Window{abc123 u0 app.avoska/.MainActivity}:
     mHasSurface=true isReadyForDisplay()=true
 """
+PHONE_PACKAGES = "package:android\npackage:com.android.systemui\n"
+# An Automated Test Device image has System UI overlays but no System UI.
+ATD_PACKAGES = "package:android\npackage:com.android.systemui.emulation.pixel_7\npackage:com.android.fakesystemapp\n"
+ATD_WINDOWS = """WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)
+  mCurrentFocus=Window{abc123 u0 com.android.fakesystemapp/.launcher.EmptyHomeActivity}
+WINDOW MANAGER WINDOWS (dumpsys window windows)
+  Window #0 Window{abc123 u0 com.android.fakesystemapp/.launcher.EmptyHomeActivity}:
+    mAttrs={(0,0)(fillxfill) ty=BASE_APPLICATION}
+    mHasSurface=true isReadyForDisplay()=true
+"""
 ACTIVITY = "dumpsys activity activities"
 EMPTY_ACTIVITIES = "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\n"
 LIBRARY = "run-as app.avoska find files -path 'files/library/*' -type f"
@@ -97,11 +108,13 @@ def sample_png():
     return signature + header + data + chunk(b"IEND", b"")
 
 
-def add_window(title, package, kind, *, focused=False):
-    dump = CLEAR_WINDOWS
+def set_focus(dump, line):
+    return re.sub(r"mCurrentFocus=.*", line, dump)
+
+
+def add_window(title, package, kind, *, focused=False, dump=CLEAR_WINDOWS):
     if focused:
-        dump = dump.replace("mCurrentFocus=Window{abc123 u0 app.avoska/.MainActivity}",
-                            f"mCurrentFocus=Window{{efab12 u0 {title}}}")
+        dump = set_focus(dump, f"mCurrentFocus=Window{{efab12 u0 {title}}}")
     return dump + (f"  Window #2 Window{{efab12 u0 {title}}}:\n"
                    f"    mOwnerUid=1000 package={package} appop=NONE\n"
                    f"    mAttrs={{ty={kind}}}\n"
@@ -122,6 +135,7 @@ class FakeDeviceTest(unittest.TestCase):
         self.addCleanup(path.stop)
 
     def fake(self, answers, mode=""):
+        answers = {PACKAGES: [PHONE_PACKAGES, 0, ""], **answers}
         return patch.dict(os.environ, {"FAKE_ADB_ANSWERS": json.dumps(answers), "FAKE_ADB_MODE": mode})
 
     def test_incomplete_activity_observations_cannot_prove_absence(self):
@@ -160,6 +174,44 @@ class FakeDeviceTest(unittest.TestCase):
             self.assertIs(self.device.system_ui_ready()[0], False)
         with self.fake({**boot, WINDOWS: [CLEAR_WINDOWS, 0, ""]}):
             self.assertIs(self.device.system_ui_ready()[0], True)
+
+    def test_readiness_waits_for_focus_and_fails_on_a_dialog_with_and_without_system_ui(self):
+        launcher = "com.android.launcher3/.uioverrides.QuickstepLauncher"
+        grant = "com.android.permissioncontroller/.permission.ui.GrantPermissionsActivity"
+        wifi = "com.android.wifi.dialog/.WifiDialogActivity"
+        anr = "Application Not Responding: com.android.systemui"
+        for packages, clear in ((PHONE_PACKAGES, CLEAR_WINDOWS), (ATD_PACKAGES, ATD_WINDOWS)):
+            def shown(title, kind):
+                return add_window(title, title.partition("/")[0], kind, focused=True, dump=clear)
+
+            for name, dump, expected in (
+                ("app", clear, True),
+                ("launcher", shown(launcher, "BASE_APPLICATION"), True),
+                ("null focus", set_focus(clear, "mCurrentFocus=null"), False),
+                ("missing focus", set_focus(clear, ""), False),
+                ("permission prompt", shown(grant, "BASE_APPLICATION"), grant),
+                ("Wi-Fi dialog", shown(wifi, "BASE_APPLICATION"), wifi),
+                ("ANR", shown(anr, "SYSTEM_ERROR"), anr),
+            ):
+                with self.subTest(name=name, system_ui=packages == PHONE_PACKAGES), self.fake({
+                    "getprop sys.boot_completed": ["1", 0, ""], PACKAGES: [packages, 0, ""], WINDOWS: [dump, 0, ""],
+                }):
+                    if isinstance(expected, bool):
+                        self.assertIs(self.device.system_ui_ready()[0], expected)
+                    else:
+                        with self.assertRaisesRegex(Failure, re.escape(f"system dialog is showing: {expected}")):
+                            self.device.system_ui_ready()
+
+    def test_a_phone_without_its_status_bar_or_package_list_is_not_ready(self):
+        boot = {"getprop sys.boot_completed": ["1", 0, ""]}
+        # System UI has not started: the image is not taken for one without it.
+        with self.fake({**boot, WINDOWS: [ATD_WINDOWS, 0, ""]}):
+            self.assertIs(self.device.system_ui_ready()[0], False)
+        for packages in (["", 0, ""], [ATD_PACKAGES, 0, "cut"]):
+            with self.subTest(packages=packages), self.fake({
+                **boot, PACKAGES: packages, WINDOWS: [ATD_WINDOWS, 0, ""],
+            }):
+                self.assertIsNone(self.device.system_ui_ready()[0])
 
     def test_wifi_dialog_blocks_even_when_the_app_still_has_focus(self):
         wifi = """  Window #2 Window{efab12 u0 com.android.wifi.dialog/.WifiDialogActivity}:
@@ -433,6 +485,17 @@ class FakeDeviceTest(unittest.TestCase):
         self.assertEqual(typed, ["ABCDEFGH", "IJKLMN"])
         self.assertIn("typed the peer's device ID into the Add a device field (attempt 1)",
                       (self.out / "result.txt").read_text())
+
+    def test_pairing_process_absence_requires_completed_pidof(self):
+        scenario = self.scenario()
+        for answer, mode, expected in (
+            (["", 1, ""], "", True),
+            (["123 456\n", 0, ""], "", False),
+            (["", 0, ""], "", None),
+            (["", 1, ""], "offline", None),
+        ):
+            with self.subTest(answer=answer, mode=mode), self.fake({"pidof app.avoska": answer}, mode):
+                self.assertIs(scenario.process_stopped(), expected)
 
     def test_series_staging_ignores_the_part_for_a_different_fixture(self):
         scenario = self.scenario()

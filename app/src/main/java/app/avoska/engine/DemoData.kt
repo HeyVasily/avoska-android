@@ -61,7 +61,7 @@ object DemoData {
         devices = listOf(
             Device(HOME_PC_ID, "Home PC", connected = true),
             Device(LAPTOP_ID, "Laptop", connected = true),
-            Device(NAS_ID, "NAS", connected = false),
+            Device(NAS_ID, "NAS", connected = false, lastSeen = java.time.Instant.now().minus(java.time.Duration.ofHours(3))),
         ),
         folders = listOf(
             SharedFolder(FOLDER_ID, FOLDER_LABEL, deviceCount = 3, deviceIds = listOf(HOME_PC_ID, LAPTOP_ID, NAS_ID)),
