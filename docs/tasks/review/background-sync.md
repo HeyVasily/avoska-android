@@ -44,7 +44,7 @@ Stage 2: background runs.
 - [x] Settings switch "Background sync", on by default; with Sync network Off nothing downloads by itself.
 - [x] "Synced … ago" per folder in the folder list and the folder header, updated when any run finishes.
 - [x] When the user restricted the app's background use, one notification says an update is waiting and offers Sync now.
-- [ ] Checks: JVM tests with virtual time (connect window, continuation, constraint tiers, Stop, a run meeting a manual Sync or Download now); WorkManager tests on the emulator; an end-to-end run in CI where an edited file on the peer arrives with the app process killed, a run interrupted mid-file resumes from its parts, and unplugging or leaving the allowed network stops the run.
+- [x] Checks: JVM tests with virtual time (connect window, continuation, constraint tiers, Stop, a run meeting a manual Sync or Download now); WorkManager tests on the emulator; an end-to-end run in CI where an edited file on the peer arrives with the app process killed, a run interrupted mid-file resumes from its parts, and unplugging or leaving the allowed network stops the run.
 
 ## Done
 - Stage 1 (one plan for Sync and automatic runs, re-offer after Sync and Download now, automatic runs shown as Sync, "Synced … ago" per folder): JVM tests in `TransfersTest`, `ReconcilerTest`, `SelectionStoreTest`, `StatusCacheTest`, `SyncedAgoTest`; flows 3, 5, 5a, 7, 9 and `ui.md` updated. The end-to-end runner holds automatic runs with the debug `automaticSync` command for the Sync button cases and checks that a selected file downloads by itself and the header says "Synced just now".
@@ -52,6 +52,9 @@ Stage 2: background runs.
 - Automatic runs are offered only while a computer is connected. A Sync refused for space while an automatic run ends shows "out of space" once it ends (`TransfersTest`).
 - Stage 1 at `cd3b24b`: Emulator workflow green (https://github.com/HeyVasily/avoska-android/actions/runs/49164391172), Resilience rounds green on API 34 and 36 (https://github.com/HeyVasily/avoska-android/actions/runs/49164394975).
 - Stage 2 (periods, connect window, continuation, notification, switch, restricted background): JVM tests in `TransfersTest` (connect window, budget hand-over, a Sync during the window, the next period after a Stop), `FolderConnectionsTest`, `BackgroundWorkTest`, `AppSettingsTest`; `BackgroundScheduleTest` on WorkManager's test implementation; end-to-end items 13 and 14 in `verification.md`; flows 5a, 7 and 9, `ui.md` and the Settings screenshots updated.
+- The end-to-end case kills the app process with a signal: `am kill` counts as the user's request, which WorkManager takes for a force stop, and its rescheduling cancels the job of a worker that has just started. A plugged emulator battery counts as charging only from 90 %, so the case plugs it in at 95 %.
+- WorkManager's boot receiver now starts the app after every reboot, because the periods are always scheduled. The Resilience reboot snapshot accepts that process while it has not built the object graph (the probe's `container`).
+- Stage 2 at `d2bd4cc`: Emulator workflow green (https://github.com/HeyVasily/avoska-android/actions/runs/49190610713), Resilience rounds green on API 34 and 36 (https://github.com/HeyVasily/avoska-android/actions/runs/49190614348).
 
 ## Next
-Checks in CI: the Emulator workflow and Resilience on the final head.
+Review of the pull request.
