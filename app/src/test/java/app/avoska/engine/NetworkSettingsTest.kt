@@ -130,12 +130,12 @@ class NetworkSettingsTest {
     }
 
     @Test
-    fun onlySyncAndUpdateRunsHoldALocalOnlySession() {
+    fun onlyASyncHoldsALocalOnlySession() {
         val local = SyncPolicy(blocked = false, localNetwork = "wifi")
         assertEquals(HeldSession(SyncKind.SYNC, "wifi"), heldSession(SyncKind.SYNC, local))
-        assertEquals(HeldSession(SyncKind.UPDATE, "wifi"), heldSession(SyncKind.UPDATE, local))
         assertEquals(HeldSession(SyncKind.SYNC), heldSession(SyncKind.SYNC, SyncPolicy(blocked = false)))
-        // Download now runs on any network, so it always takes a normal session.
+        // Download now runs on any network and an automatic run only where the setting allows it.
+        assertEquals(HeldSession(SyncKind.UPDATE), heldSession(SyncKind.UPDATE, local))
         assertEquals(HeldSession(SyncKind.SINGLE_DOWNLOAD), heldSession(SyncKind.SINGLE_DOWNLOAD, local))
     }
 
@@ -150,6 +150,9 @@ class NetworkSettingsTest {
         // Offline wins; Download now passes otherwise.
         assertEquals(TransferPause.OFFLINE, transferGate(SyncKind.SINGLE_DOWNLOAD, true, null, open))
         assertNull(transferGate(SyncKind.SINGLE_DOWNLOAD, false, onWifi, blocked))
+        // An automatic run needs a network the setting itself allows.
+        assertNull(transferGate(SyncKind.UPDATE, false, HeldSession(SyncKind.UPDATE), open))
+        assertEquals(TransferPause.NETWORK, transferGate(SyncKind.UPDATE, false, HeldSession(SyncKind.UPDATE), wifi))
         // Before a hold, the policy decides.
         assertNull(transferGate(sync, false, null, wifi))
         assertEquals(TransferPause.NETWORK, transferGate(sync, false, null, blocked))

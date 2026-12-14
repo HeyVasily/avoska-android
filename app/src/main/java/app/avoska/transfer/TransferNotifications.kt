@@ -127,7 +127,8 @@ internal class TransferNotifications(private val context: Context) {
             }
 
             is TransferResult.Failed -> {
-                if (request.kind == SyncKind.UPDATE && result.reason == SyncFailure.CONNECTION_LOST) return
+                // WorkManager tries an automatic run again; only a lack of space needs the user.
+                if (request.kind == SyncKind.UPDATE && result.reason != SyncFailure.OUT_OF_SPACE) return
                 val (title, body) = when (result.reason) {
                     SyncFailure.CONNECTION_LOST -> R.string.sync_stopped to R.string.notification_connection_lost_text
                     SyncFailure.OUT_OF_SPACE -> R.string.sync_stopped to R.string.notification_out_of_space_text
@@ -139,7 +140,7 @@ internal class TransferNotifications(private val context: Context) {
                 }
             }
 
-            TransferResult.Busy, TransferResult.Stopped, TransferResult.Continued, TransferResult.Unreachable -> return
+            TransferResult.Busy, TransferResult.Stopped, is TransferResult.Continued, TransferResult.Unreachable -> return
         }
         show(id, notification.build())
     }

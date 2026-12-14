@@ -19,23 +19,19 @@ import app.avoska.engine.SyncEngine
 import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.SyncPolicy
-import app.avoska.engine.TransferPause
-import app.avoska.engine.TransferPhase
-import app.avoska.engine.TransferResult
-import app.avoska.engine.TransferState
+import app.avoska.engine.UserHolds
 import app.avoska.transfer.AndroidTransferHost
-import app.avoska.transfer.PeriodStart
 import app.avoska.transfer.SyncJobRefresh
 import app.avoska.transfer.TransferNetwork
 import app.avoska.transfer.TransferNotifications
 import app.avoska.transfer.UpdateTier
 import app.avoska.transfer.backgroundScheduled
 import app.avoska.transfer.block
-import app.avoska.transfer.localLinksOnly
+import app.avoska.transfer.fallbackDue
 import app.avoska.transfer.refusalCancelsSyncJob
 import app.avoska.transfer.syncConstraint
 import app.avoska.transfer.syncPolicy
-import app.avoska.transfer.tag
+import app.avoska.transfer.updateAllowed
 import app.avoska.transfer.updateWaitingNotice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -78,26 +74,20 @@ class AppContainer(context: Context, demo: Boolean) {
         combine(network, settings.preferences, peerLinks) { state, prefs, links -> state.block(prefs.syncNetwork, links) }
             .stateIn(appScope, SharingStarted.Eagerly, network.value.block(settings.preferences.value.syncNetwork))
     }
-    /**
-     * The network on which an automatic run in a local-only session used its time with work left.
-     * Syncthing stops between that run and its continuation, so its links are unknown then; they
-     * count as local on the same network, where the continuation is local-only again.
-     */
-    @Volatile private var continuesLocallyOn: String? = null
-    private fun links(): PeerLinks =
-        if (continuesLocallyOn != null && network?.value?.key == continuesLocallyOn) PeerLinks.LOCAL else peerLinks.value
     /** The network setting's demand on a Sync, read from the current network, setting and links. */
     private fun syncPolicy(): SyncPolicy =
         if (network == null) SyncPolicy(blocked = false)
-        else network.value.syncPolicy(settings.preferences.value.syncNetwork, links())
-    /** The network the Sync job and automatic runs require now. */
+        else network.value.syncPolicy(settings.preferences.value.syncNetwork, peerLinks.value)
+    /** The network the Sync job requires now. */
     internal fun syncConstraint(): SyncNetwork =
-        network?.value.syncConstraint(settings.preferences.value.syncNetwork, links())
+        network?.value.syncConstraint(settings.preferences.value.syncNetwork, peerLinks.value)
 
     /** Gives a waiting Sync job the network it requires now. */
     internal fun refreshSyncJob(): SyncJobRefresh =
         host?.refreshSyncConstraint(syncConstraint(), transfers?.syncWaiting() == true) ?: SyncJobRefresh.KEPT
-    private val host = if (demo) null else AndroidTransferHost(context, ::syncConstraint) {
+    private val host = if (demo) null else AndroidTransferHost(
+        context, ::syncConstraint, setting = { settings.preferences.value.syncNetwork },
+    ) {
         context.mainExecutor.execute { requestNotificationPermission() }
     }
     private val real = if (demo) null else realEngine(context)
@@ -111,10 +101,6 @@ class AppContainer(context: Context, demo: Boolean) {
         transfers?.setUpdatesEnabled(settings.preferences.value.syncNetwork != SyncNetwork.OFF)
         if (host?.hasScheduledSync() == true && settings.preferences.value.syncNetwork != SyncNetwork.OFF) {
             transfers?.restoreWaitingSync()
-        }
-        settings.preferences.value.pausedSync?.let { transfers?.restoreUserPause(it) }
-        transfers?.let { transfers ->
-            appScope.launch { transfers.state.map(::pausedSync).distinctUntilChanged().collect(settings::setPausedSync) }
         }
         appScope.launch {
             settings.preferences.map { it.offlineMode }.distinctUntilChanged().collect(engine::setOffline)
@@ -134,15 +120,9 @@ class AppContainer(context: Context, demo: Boolean) {
                 if (!backgroundScheduled(enabled, network)) transfers?.backgroundCancelled()
             }
         }
-        val atStart = settings.preferences.value.syncNetwork
-        // A waiting automatic run follows the network a Sync requires, like the Sync job below.
-        if (host != null && network != null) appScope.launch(Dispatchers.Main.immediate) {
-            var applied = atStart
-            combine(network, settings.preferences, peerLinks) { _, prefs, _ -> prefs.syncNetwork to syncConstraint() }
-                .distinctUntilChanged().collect { (setting, _) ->
-                    host.refreshUpdateConstraint(restart = setting != applied)
-                    applied = setting
-                }
+        // Installed automatic runs follow the sync network setting alone.
+        if (host != null) appScope.launch(Dispatchers.IO) {
+            settings.preferences.map { it.syncNetwork }.distinctUntilChanged().collect { host.refreshUpdateNetwork() }
         }
         // A refused loosening keeps the stricter job and is tried again on the next change. A refused
         // tightening leaves no job that could run on a network the setting does not allow.
@@ -173,41 +153,27 @@ class AppContainer(context: Context, demo: Boolean) {
         }
     }
 
-    /**
-     * Whether an automatic run of [tier] may start, work or continue: every one needs a sync
-     * network, and one that a background period started also the background sync switch.
-     */
-    internal fun updateAllowed(tier: UpdateTier): Boolean {
-        val prefs = settings.preferences.value
-        return !prefs.offlineMode && backgroundScheduled(prefs.backgroundSync || tier == UpdateTier.AUTOMATIC, prefs.syncNetwork)
-    }
-
-    internal fun lastSync(): Long? = engine.status.value.lastSyncMillis
+    /** Whether an automatic run of [tier] may start, work or continue now. */
+    internal fun updateAllowed(tier: UpdateTier): Boolean = updateAllowed(settings.preferences.value, tier)
 
     /**
-     * A background period is due. It starts an automatic run of [tier] unless that is not allowed
-     * or nothing is selected, so it never starts Syncthing for nothing.
+     * Whether the background period of [tier] has work, so it never starts Syncthing for nothing.
+     * The period lifts a Stop, but not a pause by the user.
      */
-    internal fun backgroundRunDue(tier: UpdateTier): PeriodStart {
-        if (host == null || !updateAllowed(tier) || real?.hasSelection() != true) return PeriodStart.NOT_DUE
+    private fun periodDue(tier: UpdateTier): Boolean =
+        updateAllowed(settings.preferences.value.copy(automaticStopped = false), tier) && real?.hasSelection() == true &&
+            (tier != UpdateTier.FALLBACK || fallbackDue(engine.status.value.lastSyncMillis, System.currentTimeMillis()))
+
+    /** The background period of [tier] came: it starts an automatic run if one is due. */
+    internal fun startPeriod(tier: UpdateTier): Boolean {
+        if (host == null || !periodDue(tier)) return false
         transfers?.backgroundRunDue()
         return host.startBackgroundUpdate(tier)
     }
 
-    /**
-     * Appends the continuation that follows an automatic run of [tier], installed with [tags],
-     * after [result]: one that used its time goes on, and one paused by the network waits for the
-     * network a Sync requires now when that is another one. False when none follows.
-     */
-    internal fun continueUpdate(tier: UpdateTier, tags: Set<String>, result: TransferResult): Boolean {
-        val current = network?.value
-        val continued = result == TransferResult.Continued
-        continuesLocallyOn = current?.key.takeIf {
-            continued && current.localLinksOnly(settings.preferences.value.syncNetwork)
-        }
-        val moved = result == TransferResult.Paused(TransferPause.NETWORK) &&
-            tier.network(syncConstraint())?.let { it.tag !in tags } == true
-        return (continued || moved) && updateAllowed(tier) && host?.continueUpdate(tier) == true
+    /** Appends the continuation of an automatic run of [tier] that used its time; it leaves the [setAside] folders. */
+    internal fun continueUpdate(tier: UpdateTier, setAside: Set<String>) {
+        if (updateAllowed(tier)) host?.continueUpdate(tier, setAside)
     }
 
     /** With background use restricted by the user, leaving the app says that an update waits. */
@@ -238,6 +204,7 @@ class AppContainer(context: Context, demo: Boolean) {
             }),
             networkBlock = networkBlock,
             transferHost = checkNotNull(host),
+            userHolds = settings.userHolds(),
             network = settings.preferences.map { it.networkJson() }
                 .stateIn(appScope, SharingStarted.Eagerly, settings.preferences.value.networkJson()),
             trace = DebugHooks.engineTrace,
@@ -253,9 +220,14 @@ class AppContainer(context: Context, demo: Boolean) {
     }
 }
 
-/** The kind of sync the user paused; a paused Download now does not outlive the process. */
-private fun pausedSync(state: TransferState): SyncKind? = state.request?.kind?.takeIf {
-    it != SyncKind.SINGLE_DOWNLOAD && state.phase == TransferPhase.PAUSED && state.status?.pauseReason == TransferPause.USER
+/** The user's Stop and Pause in the saved settings. */
+private fun AppSettings.userHolds() = object : UserHolds() {
+    override var stopped: Boolean
+        get() = preferences.value.automaticStopped
+        set(value) = setAutomaticStopped(value)
+    override var paused: SyncKind?
+        get() = preferences.value.pausedSync
+        set(value) = setPausedSync(value)
 }
 
 internal fun preferredDeviceName(name: String?, model: String): String = name?.takeIf { it.isNotBlank() } ?: model

@@ -4,73 +4,81 @@ import android.content.Context
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.Data
+import androidx.work.ListenableWorker
 import androidx.work.NetworkType
 import androidx.work.WorkerParameters
 import app.avoska.AvoskaApp
+import app.avoska.Preferences
 import app.avoska.SyncNetwork
+import app.avoska.engine.SyncFailure
+import app.avoska.engine.TransferPause
+import app.avoska.engine.TransferResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
+internal const val UPDATES = "updates"
+internal const val UPDATES_CHARGING = "updates-charging"
+
 /**
- * Who asked for an automatic run, which decides its constraints. [AUTOMATIC] is offered by the app
- * while a computer is connected; [PERIODIC] and [FALLBACK] are the background periods. A waiting
- * run yields to a tier declared after its own ([tierInsteadOf]).
+ * Who asked for an automatic run. [AUTOMATIC] is offered by the app while a computer is connected;
+ * [PERIODIC] and [FALLBACK] are the background periods. Every run in the unique work [chain] has
+ * the same constraints, so a request that finds one there has nothing to add.
  */
-internal enum class UpdateTier {
+internal enum class UpdateTier(val chain: String, val charging: Boolean) {
     /** Every 6 hours while charging on an unmetered network. */
-    PERIODIC,
-    /** After 12 hours without a finished sync, on the network a Sync may use, without charging. */
-    FALLBACK,
+    PERIODIC(UPDATES_CHARGING, charging = true),
+    /** After 12 hours without a finished sync, on the sync network setting, without charging. */
+    FALLBACK(UPDATES, charging = false),
     /** As [FALLBACK], but it outlives the background sync switch. */
-    AUTOMATIC;
+    AUTOMATIC(UPDATES, charging = false);
 
-    val charging: Boolean get() = this == PERIODIC
-
-    /** The network the run requires while a Sync requires [sync]; null when no download is allowed. */
-    fun network(sync: SyncNetwork): SyncNetwork? = when {
-        sync == SyncNetwork.OFF -> null
-        this == PERIODIC -> SyncNetwork.WIFI
-        else -> sync
-    }
+    fun network(setting: SyncNetwork): SyncNetwork = if (charging) SyncNetwork.WIFI else setting
 
     val tag: String get() = "tier:$name"
 
-    fun data(): Data = Data.Builder().putString(KEY, name).build()
+    /** [setAside] names the folders that earlier runs of the same chain left for lack of a source. */
+    fun data(setAside: Set<String> = emptySet()): Data =
+        Data.Builder().putString(TIER, name).putStringArray(SET_ASIDE, setAside.cappedForData()).build()
 
     companion object {
-        private const val KEY = "tier"
+        private const val TIER = "tier"
+        private const val SET_ASIDE = "setAside"
 
-        fun of(data: Data): UpdateTier = entries.firstOrNull { it.name == data.getString(KEY) } ?: AUTOMATIC
+        /** WorkManager refuses input data over 10 KB. A folder left out costs its wait once more. */
+        private const val MAX_SET_ASIDE_BYTES = 8_000
+
+        fun of(data: Data): UpdateTier = entries.firstOrNull { it.name == data.getString(TIER) } ?: AUTOMATIC
 
         fun ofTags(tags: Set<String>): UpdateTier = entries.firstOrNull { it.tag in tags } ?: AUTOMATIC
+
+        fun setAside(data: Data): Set<String> = data.getStringArray(SET_ASIDE).orEmpty().toSet()
+
+        private fun Set<String>.cappedForData(): Array<String?> {
+            var bytes = 0
+            return takeWhile { id ->
+                bytes += id.toByteArray().size + 4
+                bytes <= MAX_SET_ASIDE_BYTES
+            }.toTypedArray<String?>()
+        }
     }
 }
 
-/** Work is tagged with the network it requires, so a changed requirement shows. */
+/** Runs in [UPDATES] are tagged with the sync network setting they were installed with. */
 internal val SyncNetwork.tag: String get() = "network:$name"
 
 /**
- * The one rule for an automatic run that waits (its [tags]) when [asked] wants a run and a Sync
- * requires [sync]: the tier to install in its place, or null to keep it. The run with fewer
- * demands wins, so one waiting for a charger never holds back one that needs none; a run whose
- * network requirement changed is installed again; and one that waits for a [retrying] delay
- * gives way to a run that could start now.
+ * Whether an automatic run of [tier] may start, work or continue. This is the only rule, read from
+ * the saved preferences in any process: the settings allow it and the user neither stopped
+ * automatic runs nor paused a sync.
  */
-internal fun tierInsteadOf(tags: Set<String>, retrying: Boolean, asked: UpdateTier?, sync: SyncNetwork): UpdateTier? {
-    val waiting = UpdateTier.ofTags(tags)
-    val tier = maxOf(waiting, asked ?: waiting)
-    return tier.takeIf { retrying || it != waiting || it.network(sync)?.tag !in tags }
-}
+internal fun updateAllowed(prefs: Preferences, tier: UpdateTier): Boolean =
+    !prefs.offlineMode && backgroundScheduled(prefs.backgroundSync || tier == UpdateTier.AUTOMATIC, prefs.syncNetwork) &&
+        !prefs.automaticStopped && prefs.pausedSync == null
 
-/** What became of a due background period. */
-internal enum class PeriodStart {
-    STARTED,
-    /** Nothing to do: not allowed, nothing selected, or a sync finished since it was scheduled. */
-    NOT_DUE,
-    /** A run that needs a charger works now; the period looks again, as unplugging would stop it. */
-    LATER,
-}
+/** Whether a fallback period has work: no sync finished for [FALLBACK_HOURS]. A time ahead of the clock does not count. */
+internal fun fallbackDue(lastSync: Long?, now: Long): Boolean =
+    lastSync == null || now - lastSync !in 0 until FALLBACK_MILLIS
 
 /** Whether background periods are scheduled: the switch is on and the setting allows downloads. */
 internal fun backgroundScheduled(enabled: Boolean, setting: SyncNetwork): Boolean = enabled && setting != SyncNetwork.OFF
@@ -88,17 +96,9 @@ internal fun updateWaitingNotice(
     transferShown: Boolean,
 ): Boolean = restricted && enabled && syncAllowed && pendingFiles && !transferShown
 
-/** When the fallback period is due: [FALLBACK_HOURS] after the last finished sync, or from now without one. */
-internal fun fallbackDelayMillis(lastSync: Long?, now: Long): Long {
-    val period = TimeUnit.HOURS.toMillis(FALLBACK_HOURS)
-    return if (lastSync == null) period else (lastSync + period - now).coerceIn(0, period)
-}
-
-/** Names the sync the fallback period counts from. */
-internal fun syncedTag(lastSync: Long?): String = "synced:$lastSync"
-
 internal const val PERIOD_HOURS = 6L
 internal const val FALLBACK_HOURS = 12L
+private val FALLBACK_MILLIS = TimeUnit.HOURS.toMillis(FALLBACK_HOURS)
 
 /**
  * Time an automatic run may work before it hands over to a continuation: Android stops plain
@@ -118,15 +118,24 @@ internal fun updateConstraints(network: SyncNetwork, charging: Boolean): Constra
         .build()
 
 /**
- * A background period: it starts an automatic run of its tier in the unique `updates` work, so a
- * period never runs next to another automatic run or its continuation.
+ * What WorkManager does after [result]. Every failure is tried again, except a lack of space:
+ * that needs the user, and the next period or offer looks again.
  */
+internal fun workResult(result: TransferResult): ListenableWorker.Result = when (result) {
+    TransferResult.Busy -> ListenableWorker.Result.retry()
+    is TransferResult.Paused ->
+        if (result.reason == TransferPause.USER) ListenableWorker.Result.success() else ListenableWorker.Result.retry()
+    is TransferResult.Failed ->
+        if (result.reason == SyncFailure.OUT_OF_SPACE) ListenableWorker.Result.failure() else ListenableWorker.Result.retry()
+    is TransferResult.Finished, is TransferResult.Continued, TransferResult.Stopped, TransferResult.Unreachable ->
+        ListenableWorker.Result.success()
+}
+
+/** A background period: it asks for an automatic run of its tier when one is due. */
 class BackgroundWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
         val container = withContext(Dispatchers.Main.immediate) { (applicationContext as AvoskaApp).container() }
-        val tier = UpdateTier.of(inputData)
-        // A sync finished since this period was scheduled, and the process ended before it was moved.
-        if (tier == UpdateTier.FALLBACK && syncedTag(container.lastSync()) !in tags) return Result.success()
-        return if (container.backgroundRunDue(tier) == PeriodStart.LATER) Result.retry() else Result.success()
+        container.startPeriod(UpdateTier.of(inputData))
+        return Result.success()
     }
 }

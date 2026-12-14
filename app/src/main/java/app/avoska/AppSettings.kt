@@ -34,6 +34,8 @@ data class Preferences(
     val sortOrder: SortOrder = SortOrder.NAME,
     /** The sync the user paused: only Resume or Stop ends the pause, also after the process ended. */
     val pausedSync: SyncKind? = null,
+    /** The user stopped a transfer: no automatic run starts until Avoska opens, a background period is due or the user starts one. */
+    val automaticStopped: Boolean = false,
     /** Approximate data used by syncing, per month. */
     val dataUsed: Map<YearMonth, DataUsed> = emptyMap(),
 ) {
@@ -69,6 +71,10 @@ class AppSettings(private val file: File? = null) {
         if (kind != preferences.value.pausedSync) update { it.copy(pausedSync = kind) }
     }
 
+    fun setAutomaticStopped(stopped: Boolean) {
+        if (stopped != preferences.value.automaticStopped) update { it.copy(automaticStopped = stopped) }
+    }
+
     fun answerIntroducerOffer() = update { it.copy(introducerOfferAnswered = true) }
 
     fun addDataUsed(month: YearMonth, used: DataUsed) = update {
@@ -100,6 +106,7 @@ class AppSettings(private val file: File? = null) {
                     setProperty(KEY_INTRODUCER_OFFER, p.introducerOfferAnswered.toString())
                     setProperty(KEY_SORT, p.sortOrder.name)
                     setProperty(KEY_PAUSED, p.pausedSync?.name.orEmpty())
+                    setProperty(KEY_STOPPED, p.automaticStopped.toString())
                     // Unreadable settings stay unreadable until the user chooses again.
                     setProperty(KEY_NETWORK_MODE, if (p.networkUnreadable) UNREADABLE else p.networkServers.mode.name)
                     setProperty(KEY_DISCOVERY, p.networkServers.discovery.joinToString("\n"))
@@ -128,6 +135,7 @@ class AppSettings(private val file: File? = null) {
         const val KEY_NOTIFICATION = "notificationPermissionAsked"
         const val KEY_SORT = "sortOrder"
         const val KEY_PAUSED = "pausedSync"
+        const val KEY_STOPPED = "automaticStopped"
         const val KEY_NETWORK_MODE = "networkServers"
         const val KEY_DISCOVERY = "discoveryServers"
         const val KEY_RELAYS = "relayServers"
@@ -165,6 +173,7 @@ class AppSettings(private val file: File? = null) {
                 sortOrder = props.getProperty(KEY_SORT)
                     ?.let { name -> SortOrder.entries.firstOrNull { it.name == name } } ?: defaults.sortOrder,
                 pausedSync = props.getProperty(KEY_PAUSED)?.let { name -> SyncKind.entries.firstOrNull { it.name == name } },
+                automaticStopped = props.getProperty(KEY_STOPPED).toBoolean(),
                 dataUsed = dataUsed(props.getProperty(KEY_DATA_USED).orEmpty()),
                 networkServers = NetworkServers(
                     mode = knownMode ?: NetworkMode.OFF,

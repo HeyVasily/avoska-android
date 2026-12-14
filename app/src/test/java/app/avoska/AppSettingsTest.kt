@@ -83,9 +83,13 @@ class AppSettingsTest {
             setSyncNetwork(SyncNetwork.ANY)
             setBackgroundSync(false)
             setPausedSync(SyncKind.UPDATE)
+            setAutomaticStopped(true)
         }
         assertEquals(
-            Preferences(SyncNetwork.ANY, backgroundSync = false, offlineMode = true, pausedSync = SyncKind.UPDATE),
+            Preferences(
+                SyncNetwork.ANY, backgroundSync = false, offlineMode = true,
+                pausedSync = SyncKind.UPDATE, automaticStopped = true,
+            ),
             AppSettings(file).preferences.value,
         )
         val custom = NetworkServers(

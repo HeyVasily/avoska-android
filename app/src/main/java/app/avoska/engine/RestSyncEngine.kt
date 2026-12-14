@@ -61,6 +61,7 @@ internal class RestSyncEngine(
     private val catalogue: Catalogue,
     private val networkBlock: StateFlow<SyncNetworkBlock?>,
     transferHost: TransferHost,
+    userHolds: UserHolds = UserHolds(),
     /** The bridge's network options as saved; a session starts with them once no transfer holds it. */
     private val network: StateFlow<String> = MutableStateFlow(""),
     private val trace: EngineTrace = EngineTrace.NONE,
@@ -196,7 +197,10 @@ internal class RestSyncEngine(
     private val api = MutableStateFlow<RestApi?>(null)
     @Volatile private var refreshRequests: Channel<Set<String>?>? = null
 
-    val transfers: Transfers = Transfers(transferBackend(), transferHost, trace = trace, offerPending = ::offerUpdates)
+    val transfers: Transfers = Transfers(
+        transferBackend(), transferHost, userHolds, trace = trace, offerPending = ::offerUpdates,
+        offerLater = { millis -> scope.launch { delay(millis); offerUpdates() } },
+    )
 
     private val availability = combine(offline, networkBlock, removalFailed, network, appliedNetwork) { o, b, r, wanted, applied ->
         Availability(o, b, r, wanted != applied)
@@ -1140,7 +1144,7 @@ internal class RestSyncEngine(
         if (!offline.value && reachable.isNotEmpty()) {
             transfers.offerUpdates(
                 folders = folders.value.filter { (id, data) -> id in reachable && data.pending.isNotEmpty() }.keys,
-                expediteRetry = visible.value && networkBlock.value == null,
+                expediteRetry = visible.value && sessionHolds.gate(SyncKind.UPDATE, offline.value) == null,
             )
         }
     }

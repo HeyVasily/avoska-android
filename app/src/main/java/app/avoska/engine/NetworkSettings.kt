@@ -112,12 +112,13 @@ internal data class HeldSession(val kind: SyncKind, val localNetwork: String? = 
     val localOnly get() = localNetwork != null
 }
 
-/** The hold a run of [kind] takes: a Sync or update on a network that needs it is local-only. */
+/** The hold a run of [kind] takes: only a Sync runs local-only, on a network that needs it. */
 internal fun heldSession(kind: SyncKind, policy: SyncPolicy) =
-    HeldSession(kind, policy.localNetwork.takeIf { kind != SyncKind.SINGLE_DOWNLOAD })
+    HeldSession(kind, policy.localNetwork.takeIf { kind == SyncKind.SYNC })
 
 /**
- * Whether a run of [kind] may transfer. Download now ignores the network setting. The run that
+ * Whether a run of [kind] may transfer. Download now ignores the network setting. An automatic run
+ * works only where the setting itself allows the network, never local-only. The Sync that
  * holds the session keeps it only while the policy asks for the same session: a local-only one
  * on the same network, or a normal one while the setting allows the network. Otherwise it ends
  * with a network pause, and the next run picks its session afresh. Other runs follow the setting.
@@ -126,6 +127,7 @@ internal fun transferGate(kind: SyncKind, offline: Boolean, held: HeldSession?, 
     when {
         offline -> TransferPause.OFFLINE
         kind == SyncKind.SINGLE_DOWNLOAD -> null
+        kind == SyncKind.UPDATE -> TransferPause.NETWORK.takeIf { policy.blocked || policy.localNetwork != null }
         held?.kind == kind -> TransferPause.NETWORK.takeIf {
             held.localNetwork != policy.localNetwork || (!held.localOnly && policy.blocked)
         }

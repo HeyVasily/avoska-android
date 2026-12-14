@@ -1,10 +1,12 @@
 package app.avoska.engine
 
 import app.avoska.transfer.SyncJobService
+import app.avoska.transfer.UPDATE_BUDGET_MILLIS
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -956,7 +958,7 @@ class TransfersTest {
         advanceTimeBy(30_000)
         val status = checkNotNull(f.transfers.state.value.status)
         assertEquals(1 to 2, status.filesDone to status.fileCount)
-        assertEquals(TransferResult.Continued, run.await())
+        assertEquals(TransferResult.Continued(), run.await())
         assertTrue(currentTime in 60_000..62_000)
         assertEquals(listOf("cancel", "flush", "release"), f.backend.cleanup.takeLast(3))
         assertTrue(f.backend.discarded.isEmpty())
@@ -985,26 +987,40 @@ class TransfersTest {
         val idle = async { f.transfers.run(UPDATE) }
         advanceTimeBy(121_000)
         assertEquals(TransferResult.Unreachable, idle.await())
+    }
 
-        // A computer is connected but has not got the file: the run leaves that folder after five minutes.
-        val g = fixture(ONE, TWO)
-        g.backend.withoutSource += ONE.folderId
-        g.offer()
-        val stalled = async { g.transfers.run(UPDATE, budgetMillis = 540_000) }
-        advanceTimeBy(302_000)
-        assertEquals(TransferResult.Finished(1), stalled.await())
-        assertEquals(listOf(TWO), g.backend.fetched)
-        g.offerPending()
-        assertEquals(2, g.host.updates)
-        val fruitless = async { g.transfers.run(UPDATE, budgetMillis = 540_000) }
-        advanceTimeBy(302_000)
-        assertEquals(TransferResult.Unreachable, fruitless.await())
-        // The same folder is not tried again at once, unless more is selected.
-        g.offerPending()
-        assertEquals(2, g.host.updates)
-        g.transfers.selected()
-        g.offerPending()
-        assertEquals(3, g.host.updates)
+    @Test
+    fun foldersWithoutASourceDoNotKeepAnotherOneWaitingAndTheChainEnds() = runTest {
+        val three = FileRef("third", "three")
+        val f = fixture(ONE, TWO, three)
+        f.backend.withoutSource += setOf(ONE.folderId, TWO.folderId)
+        // Each folder can use its whole wait within one run.
+        assertTrue(Transfers.CONNECT_WINDOW_MILLIS + Transfers.CONNECTION_TIMEOUT_MILLIS < UPDATE_BUDGET_MILLIS)
+        val first = f.transfers.run(UPDATE, budgetMillis = UPDATE_BUDGET_MILLIS)
+        assertEquals(TransferResult.Continued(setOf(ONE.folderId)), first)
+
+        val setAside = (first as TransferResult.Continued).setAside
+        assertEquals(TransferResult.Finished(1), f.transfers.run(UPDATE, budgetMillis = UPDATE_BUDGET_MILLIS, setAside = setAside))
+        assertEquals(listOf(three), f.backend.fetched)
+    }
+
+    @Test
+    fun filesThatARunLeftAreOfferedAgainByThemselvesAfterFifteenMinutes() = runTest {
+        val f = fixture(ONE)
+        f.backend.withoutSource += ONE.folderId
+        assertEquals(TransferResult.Unreachable, f.transfers.run(UPDATE, budgetMillis = UPDATE_BUDGET_MILLIS))
+        // A list refresh does not try the same folder again at once.
+        f.offerPending()
+        advanceTimeBy(Transfers.FRUITLESS_MILLIS)
+        assertEquals(0, f.host.updates)
+        runCurrent()
+        assertEquals(1, f.host.updates)
+
+        // More is selected meanwhile: that is offered at once.
+        assertEquals(TransferResult.Unreachable, f.transfers.run(UPDATE, budgetMillis = UPDATE_BUDGET_MILLIS))
+        f.transfers.selected()
+        f.offerPending()
+        assertEquals(2, f.host.updates)
     }
 
     @Test
@@ -1021,17 +1037,6 @@ class TransfersTest {
         assertEquals(true, f.transfers.state.value.status?.waitingForDevice)
         f.backend.away -= ONE.folderId
         assertEquals(TransferResult.Finished(2), sync.await())
-    }
-
-    @Test
-    fun stopBetweenARunAndItsContinuationHoldsTheContinuationBack() = runTest {
-        val f = fixture(ONE)
-        f.backend.allowCompletion = false
-        assertEquals(TransferResult.Continued, f.transfers.run(UPDATE, budgetMillis = 60_000))
-        f.transfers.stop(SyncKind.UPDATE)
-        assertEquals(TransferResult.Stopped, f.transfers.run(UPDATE))
-        f.offer()
-        assertEquals(0, f.host.updates)
     }
 
     @Test
@@ -1067,7 +1072,7 @@ class TransfersTest {
     }
 
     @Test
-    fun syncEndsAnAutomaticRunInItsWindowAndAfterAStopTheNextPeriodRunsAgain() = runTest {
+    fun syncEndsAnAutomaticRunInItsConnectWindow() = runTest {
         val f = fixture(ONE)
         f.backend.online = false
         val waiting = async { f.transfers.run(UPDATE) }
@@ -1078,18 +1083,6 @@ class TransfersTest {
         assertEquals(TransferResult.Stopped, waiting.await())
         f.backend.online = true
         assertEquals(TransferResult.Finished(1), sync.await())
-
-        val g = fixture(TWO)
-        g.backend.allowCompletion = false
-        val update = async { g.transfers.run(UPDATE) }
-        runCurrent()
-        g.transfers.stop(SyncKind.UPDATE)
-        assertEquals(TransferResult.Stopped, update.await())
-        assertEquals(TransferResult.Stopped, g.transfers.run(UPDATE))
-        // The next background period lifts the Stop.
-        g.transfers.backgroundRunDue()
-        g.backend.allowCompletion = true
-        assertEquals(TransferResult.Finished(1), g.transfers.run(UPDATE))
     }
 
     @Test
@@ -1217,31 +1210,39 @@ class TransfersTest {
     }
 
     @Test
-    fun onlyResumeContinuesAnAutomaticRunTheUserPaused() = runTest {
+    fun stopAndPauseHoldAutomaticRunsBackInALaterProcessToo() = runTest {
+        for (pause in listOf(false, true)) {
+            val holds = UserHolds()
+            val f = fixture(ONE, holds = holds)
+            f.backend.allowCompletion = false
+            val update = async { f.transfers.run(UPDATE) }
+            runCurrent()
+            if (pause) f.transfers.pause() else f.transfers.stop()
+
+            // The process ends before the run cleaned up, and WorkManager starts it again in a new one.
+            val later = fixture(ONE, holds = holds)
+            assertEquals(TransferResult.Stopped, later.transfers.run(UPDATE))
+            later.offer()
+            assertEquals(0, later.host.updates)
+            // A due period lifts a Stop. Only Resume continues what the user paused.
+            later.transfers.backgroundRunDue()
+            if (pause) {
+                assertEquals(TransferResult.Stopped, later.transfers.run(UPDATE))
+                assertEquals(TransferPause.USER, later.transfers.state.value.status?.pauseReason)
+                assertTrue(later.transfers.resume())
+                assertEquals(1, later.host.resumedUpdates)
+            }
+            assertTrue(later.backend.acquired.isEmpty())
+            assertEquals(TransferResult.Finished(1), later.transfers.run(UPDATE))
+            update.await()
+        }
+
+        // Between a run and its continuation nothing is shown, and Stop holds the continuation back.
         val f = fixture(ONE)
         f.backend.allowCompletion = false
-        val update = async { f.transfers.run(UPDATE) }
-        runCurrent()
-        f.transfers.pause()
-        assertEquals(TransferResult.Paused(TransferPause.USER), update.await())
-        f.transfers.appOpened()
-        f.offer()
-        assertEquals(0, f.host.updates)
-        // A due period and one in a later process leave the pause alone too.
-        f.transfers.backgroundRunDue()
+        assertEquals(TransferResult.Continued(), f.transfers.run(UPDATE, budgetMillis = 60_000))
+        f.transfers.stop(SyncKind.UPDATE)
         assertEquals(TransferResult.Stopped, f.transfers.run(UPDATE))
-        val later = fixture(ONE)
-        later.transfers.restoreUserPause(SyncKind.UPDATE)
-        later.transfers.backgroundRunDue()
-        assertEquals(TransferResult.Stopped, later.transfers.run(UPDATE))
-        assertTrue(later.backend.fetched.isEmpty())
-        assertEquals(TransferPause.USER, later.transfers.state.value.status?.pauseReason)
-
-        assertTrue(f.transfers.resume())
-        assertEquals(1, f.host.resumedUpdates)
-        assertTrue(f.host.scheduled.isEmpty())
-        f.backend.allowCompletion = true
-        assertEquals(TransferResult.Finished(1), f.transfers.run(UPDATE))
     }
 
     @Test
@@ -1814,22 +1815,25 @@ class TransfersTest {
         }
     }
 
-    private fun TestScope.fixture(vararg refs: FileRef): Fixture {
+    private fun TestScope.fixture(vararg refs: FileRef, holds: UserHolds = UserHolds()): Fixture {
         val backend = FakeBackend(refs.toList())
         val host = FakeHost()
-        lateinit var transfers: Transfers
-        // As the engine does: after a Sync or Download now, offer what is still selected to an automatic run.
-        transfers = Transfers(backend, host, nowMillis = { testScheduler.currentTime }, offerPending = { before ->
-            transfers.offerUpdates(refs.filter { it in backend.kept && it !in backend.catalogue }
-                .map { it.folderId }.filter { it in backend.reachable() + before }.toSet())
-        })
-        return Fixture(backend, host, transfers)
+        lateinit var fixture: Fixture
+        // As the engine does: after a Sync or Download now ends, and some time after a run left folders,
+        // what is still selected is offered to an automatic run.
+        val transfers = Transfers(
+            backend, host, holds, nowMillis = { testScheduler.currentTime },
+            offerPending = { before -> fixture.offerPending(before) },
+            offerLater = { millis -> backgroundScope.launch { delay(millis); fixture.offerPending() } },
+        )
+        fixture = Fixture(backend, host, transfers)
+        return fixture
     }
 
     private data class Fixture(val backend: FakeBackend, val host: FakeHost, val transfers: Transfers) {
         /** What the engine offers after a list refresh: reachable folders with files left. */
-        fun offerPending() = transfers.offerUpdates(
-            backend.reachable().filter { id -> backend.kept.any { it.folderId == id && it !in backend.catalogue } }.toSet(),
+        fun offerPending(reachableBefore: Set<String> = emptySet()) = transfers.offerUpdates(
+            (backend.reachable() + reachableBefore).filter { id -> backend.kept.any { it.folderId == id && it !in backend.catalogue } }.toSet(),
         )
 
         fun offer(expedite: Boolean = false) = transfers.offerUpdates(backend.reachable(), expedite)

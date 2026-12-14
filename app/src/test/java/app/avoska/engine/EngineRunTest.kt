@@ -1,5 +1,7 @@
 package app.avoska.engine
 
+import androidx.work.ListenableWorker
+import app.avoska.transfer.workResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -63,9 +65,11 @@ class EngineRunTest {
         val synced = checkNotNull(StatusCache(File(tmp.root, "status.json")).load()?.lastSyncMillis)
         assertEquals(1, host.updates)
 
-        // The list cannot be read: the copies known from before do not count as a finished sync.
+        // The list cannot be read: that is no finished sync, and WorkManager tries an automatic run again.
         syncthing.readable = false
-        assertEquals(TransferResult.Finished(0), engine.transfers.run(sync))
+        val unread = engine.transfers.run(sync)
+        assertEquals(TransferResult.Failed(SyncFailure.OTHER), unread)
+        assertEquals(ListenableWorker.Result.retry(), workResult(unread))
         assertEquals(synced, StatusCache(File(tmp.root, "status.json")).load()?.lastSyncMillis)
         syncthing.readable = true
         assertEquals(TransferResult.Finished(0), engine.transfers.run(sync))
