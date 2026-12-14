@@ -132,26 +132,6 @@ class UI:
         if button is not None:
             self.tap_node(button)
 
-    def clear_notifications(self):
-        """
-        Dismisses every notification, so the next one of the app is not grouped with older ones.
-        The shade draws Clear all after it opens, so Android's own list says when it is done.
-        """
-        self.open_shade()
-
-        def cleared():
-            keys = self.device.read("cmd notification list")
-            if keys is None:
-                return None
-            if not any(key.split("|")[1:2] == [PKG] for key in keys.splitlines()):
-                return True
-            if self.has("Clear all"):
-                self.tap_node(self.named("Clear all"))
-            return False
-
-        self.wait(20, "Avoska has no notification left", cleared)
-        self.close_shade()
-
     def close_shade(self):
         self.act("cmd", "statusbar", "collapse")
         self.wait(15, "the notification shade is closed", negate(self.shade_open))

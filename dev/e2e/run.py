@@ -247,6 +247,19 @@ class Scenario:
         (self.out / f"notification-{note_id}.txt").write_text(note)
         return bool(re.search(pattern, note))
 
+    def notifications_snoozed(self):
+        """
+        Snoozes the app's notifications through the shell until none is left, so that the next one is not
+        grouped with them. The shade's own Clear all button is not always drawn. A snoozed ID stays hidden.
+        """
+        keys = self.device.read("cmd notification list")
+        if keys is None:
+            return None
+        own = [key for key in keys.splitlines() if key.split("|")[1:2] == [PKG]]
+        for key in own:
+            self.device.read(f"cmd notification snooze --for 3600000 {shlex.quote(key)}")
+        return not own
+
     def battery(self, charging):
         """
         Plugs in a charging battery, or unplugs it, and waits until JobScheduler sees it. Android
@@ -726,7 +739,7 @@ class Scenario:
         self.wait_probe(60, f"the phone lists the new {name} as waiting",
                         lambda d: d["reconcile"]["auto"].get(FOLDER, 0) >= 1)
         # Older results of Avoska would group the notice with them and hide Sync now.
-        ui.clear_notifications()
+        self.wait(20, "Avoska has no notification left", self.notifications_snoozed)
         device.shell("cmd", "appops", "set", PKG, "RUN_ANY_IN_BACKGROUND", "ignore")
         try:
             ui.go_home()
