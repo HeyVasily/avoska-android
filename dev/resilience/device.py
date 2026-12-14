@@ -41,19 +41,14 @@ def unread(command, reason):
     return None
 
 
-def storage_untouched(pid):
+def storage_opened():
     """
-    Whether the app process `pid` has not built its object graph, through which every read and
-    repair of stored files goes; None when unknown or answered by another process.
+    Whether any app process of the current boot built the object graph, through which every read
+    and repair of stored files goes: the debug build first records the boot count. None when unknown.
     """
-    snapshot = probe_snapshot(PROBE_STATE)
-    if snapshot is None:
-        return None
-    if str(snapshot.get("pid")) != pid:
-        return unread(PROBE_STATE, f"expected the answer of PID {pid}")
-    if type(snapshot.get("container")) is not bool:
-        return unread(PROBE_STATE, "expected a boolean container in probe snapshot")
-    return not snapshot["container"]
+    boot = field("settings get global boot_count", r"^(\d+)$")
+    recorded = field(app_shell("cat no_backup/debug-storage-boot"), r"^(\d+)$")
+    return None if boot is None or recorded is None else recorded == boot
 
 
 def probe_snapshot(command):

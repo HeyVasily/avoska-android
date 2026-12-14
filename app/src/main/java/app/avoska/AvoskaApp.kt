@@ -17,7 +17,7 @@ class AvoskaApp : Application(), Configuration.Provider {
      */
     @Synchronized
     fun container(demo: Boolean = false): AppContainer = created ?: run {
-        DebugHooks.engineTrace.containerCreated()
+        DebugHooks.containerCreated(this)
         AppContainer(this, demo).also { created = it }
     }
 }

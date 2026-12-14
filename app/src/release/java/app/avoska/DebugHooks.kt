@@ -12,6 +12,9 @@ object DebugHooks {
     internal val engineTrace: EngineTrace = EngineTrace.NONE
 
     @Suppress("UNUSED_PARAMETER")
+    fun containerCreated(context: Context) = Unit
+
+    @Suppress("UNUSED_PARAMETER")
     fun wantsDemo(intent: Intent): Boolean = false
 
     @Suppress("UNUSED_PARAMETER")

@@ -2,6 +2,7 @@ package app.avoska
 
 import android.content.Context
 import android.content.Intent
+import android.provider.Settings
 import app.avoska.engine.DataUsed
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
@@ -20,6 +21,7 @@ import app.avoska.ui.files.FilesTab
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.settings.NetworkServersViewModel
 import java.io.File
+import java.io.FileOutputStream
 import java.time.YearMonth
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -35,6 +37,19 @@ object DebugHooks {
 
     /** Engine events for the end-to-end test's state probe (app.avoska.probe.EngineProbeProvider). */
     internal val engineTrace: EngineTrace get() = EngineProbe.process
+
+    /**
+     * Records the device's boot count before the object graph is built, through which every read
+     * and repair of stored files goes. The resilience suite's reboot snapshot reads it, so it
+     * also learns of a process that has ended since (docs/verification.md).
+     */
+    fun containerCreated(context: Context) {
+        val boot = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT)
+        FileOutputStream(File(context.noBackupFilesDir, "debug-storage-boot")).use { out ->
+            out.write("$boot\n".toByteArray())
+            out.fd.sync()
+        }
+    }
 
     /** Applied to the next Files screen, then cleared. */
     private var filesAction: ((FilesViewModel) -> Unit)? = null

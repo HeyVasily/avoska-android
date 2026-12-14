@@ -52,20 +52,12 @@ class InventoryTest(unittest.TestCase):
         self.assertIsNone(device.parse_inventory(GOOD.replace(f"{'1' * 64}  library/{LIB}/a.mkv\n", ""), LIB))
 
 
-class StorageUntouchedTest(unittest.TestCase):
-    def test_only_the_same_process_without_an_object_graph_counts(self):
-        cases = [
-            ({"boot": "b", "seq": 1, "pid": 42, "container": False}, True),
-            ({"boot": "b", "seq": 1, "pid": 42, "container": True}, False),
-            ({"boot": "b", "seq": 1, "pid": 43, "container": False}, None),
-            ({"boot": "b", "seq": 1, "pid": 42}, None),
-            (None, None),
-        ]
-        for snapshot, expected in cases:
-            with self.subTest(snapshot=snapshot), \
-                    mock.patch.object(device, "probe_snapshot", return_value=snapshot), \
-                    mock.patch.object(waits, "failure"):
-                self.assertIs(expected, device.storage_untouched("42"))
+class StorageOpenedTest(unittest.TestCase):
+    def test_a_boot_counts_when_any_of_its_processes_opened_the_storage(self):
+        for current, recorded, expected in (("7", "6", False), ("7", "7", True), (None, "7", None), ("7", None, None)):
+            with self.subTest(current=current, recorded=recorded), \
+                    mock.patch.object(device, "field", side_effect=lambda command, _: current if "boot_count" in command else recorded):
+                self.assertIs(expected, device.storage_opened())
 
 
 class EvidenceTest(unittest.TestCase):
