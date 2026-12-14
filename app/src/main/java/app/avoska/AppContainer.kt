@@ -16,14 +16,16 @@ import app.avoska.engine.RestSyncEngine
 import app.avoska.engine.SelectionStore
 import app.avoska.engine.StatusCache
 import app.avoska.engine.SyncEngine
-import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.SyncPolicy
+import app.avoska.engine.TransferPause
+import app.avoska.engine.UserHold
 import app.avoska.engine.UserHolds
 import app.avoska.transfer.AndroidTransferHost
 import app.avoska.transfer.SyncJobRefresh
 import app.avoska.transfer.TransferNetwork
 import app.avoska.transfer.TransferNotifications
+import app.avoska.transfer.UpdateRun
 import app.avoska.transfer.UpdateTier
 import app.avoska.transfer.backgroundScheduled
 import app.avoska.transfer.block
@@ -48,6 +50,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
 import java.time.YearMonth
+import java.util.UUID
 
 /**
  * Manual dependency injection: the app's single object graph. [demo] swaps the real engine for
@@ -120,7 +123,6 @@ class AppContainer(context: Context, demo: Boolean) {
                 if (!backgroundScheduled(enabled, network)) transfers?.backgroundCancelled()
             }
         }
-        if (host != null) appScope.launch(Dispatchers.IO) { host.forgetEndedRuns() }
         // Installed automatic runs follow the sync network setting alone.
         if (host != null) appScope.launch(Dispatchers.IO) {
             settings.preferences.map { it.syncNetwork }.distinctUntilChanged().collect { host.refreshUpdateNetwork() }
@@ -162,20 +164,41 @@ class AppContainer(context: Context, demo: Boolean) {
      * The period lifts a Stop, but not a pause by the user.
      */
     private fun periodDue(tier: UpdateTier): Boolean =
-        updateAllowed(settings.preferences.value.copy(automaticStopped = false), tier) && real?.hasSelection() == true &&
+        updateAllowed(settings.preferences.value.let { it.copy(userHold = it.userHold?.takeIf(UserHold::paused)) }, tier) &&
+            real?.hasSelection() == true &&
             (tier != UpdateTier.FALLBACK || fallbackDue(engine.status.value.lastSyncMillis, System.currentTimeMillis()))
 
-    /** The background period of [tier] came: it starts an automatic run if one is due. */
-    internal fun startPeriod(tier: UpdateTier): Boolean {
-        if (host == null || !periodDue(tier)) return false
+    /** The background period of [run] came, or its second try: it starts an automatic run if one is due. */
+    internal fun startPeriod(run: UpdateRun): Boolean {
+        if (host == null) return false
+        if (run.again) {
+            return updateAllowed(run.tier) && real?.hasSelection() == true && host.startBackgroundUpdate(run)
+        }
+        if (!periodDue(run.tier)) return false
         transfers?.backgroundRunDue()
-        return host.startBackgroundUpdate(tier)
+        return host.startBackgroundUpdate(run)
     }
 
-    /** Appends the continuation of an automatic run of [tier] that used its time; it leaves the [setAside] folders. */
-    internal fun continueUpdate(tier: UpdateTier, setAside: Set<String>) {
-        if (updateAllowed(tier)) host?.continueUpdate(tier, setAside)
+    /** Whether the run that works as [id] may go on; otherwise it is installed again, or gone. */
+    internal fun adoptUpdate(id: UUID, tags: Set<String>): Boolean = host?.adopt(id, tags) == true
+
+    /** What an automatic run of [tier] needs beyond the settings, read from the current network. */
+    internal fun updatePause(tier: UpdateTier): TransferPause? = tier.pause(network?.value)
+
+    /** Whether the sync network setting allows the current network. */
+    internal fun networkAllowed(): Boolean = network?.value.block(settings.preferences.value.syncNetwork) == null
+
+    /** Puts the continuation [next] in the place of the automatic run [id], which used its time. */
+    internal fun continueUpdate(id: UUID, next: UpdateRun) {
+        if (updateAllowed(next.tier)) host?.replace(id, next)
     }
+
+    /** Tries [run] once more in a while: for files it left with their computer connected, or if its process dies. */
+    internal fun runAgain(run: UpdateRun) {
+        if (updateAllowed(run.tier)) host?.runAgain(run)
+    }
+
+    internal fun forgetAgain(tier: UpdateTier) { host?.forgetAgain(tier) }
 
     /** With background use restricted by the user, leaving the app says that an update waits. */
     private fun noticeWaitingUpdate() {
@@ -222,13 +245,9 @@ class AppContainer(context: Context, demo: Boolean) {
 }
 
 /** The user's Stop and Pause in the saved settings. */
-private fun AppSettings.userHolds() = object : UserHolds() {
-    override var stopped: Boolean
-        get() = preferences.value.automaticStopped
-        set(value) = setAutomaticStopped(value)
-    override var paused: SyncKind?
-        get() = preferences.value.pausedSync
-        set(value) = setPausedSync(value)
+private fun AppSettings.userHolds() = object : UserHolds {
+    override val current: UserHold? get() = preferences.value.userHold
+    override fun save(hold: UserHold?): Boolean = setUserHold(hold)
 }
 
 internal fun preferredDeviceName(name: String?, model: String): String = name?.takeIf { it.isNotBlank() } ?: model

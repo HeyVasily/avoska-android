@@ -6,21 +6,15 @@ import android.net.NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
-import androidx.work.ExistingWorkPolicy
-import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
-import androidx.work.Worker
-import androidx.work.WorkerParameters
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
 import app.avoska.SyncNetwork
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -95,14 +89,14 @@ class BackgroundScheduleTest {
     fun bothPeriodsDueAtOnceLeaveOneRunEachWithItsOwnConstraints() {
         for (order in listOf(listOf(UpdateTier.PERIODIC, UpdateTier.FALLBACK), listOf(UpdateTier.FALLBACK, UpdateTier.PERIODIC))) {
             setting = SyncNetwork.WIFI_AND_MOBILE
-            order.forEach { assertTrue(host.startBackgroundUpdate(it)) }
+            order.forEach { assertTrue(host.startBackgroundUpdate(UpdateRun(it))) }
             val charging = waiting(UPDATES_CHARGING).single()
             val fallback = waiting(UPDATES).single()
             assertTrue(charging.constraints.requiresCharging() && charging.needs(NET_CAPABILITY_NOT_METERED))
             assertFalse(fallback.constraints.requiresCharging() || fallback.needs(NET_CAPABILITY_NOT_METERED))
             // Asked again, also by the app, both stay.
-            order.forEach { host.startBackgroundUpdate(it) }
-            host.enqueueUpdate(expediteRetry = false)
+            order.forEach { host.startBackgroundUpdate(UpdateRun(it)) }
+            host.enqueueUpdate()
             assertEquals(charging.id to fallback.id, waiting(UPDATES_CHARGING).single().id to waiting(UPDATES).single().id)
 
             // Only the run on the sync network setting follows a change of it.
@@ -119,42 +113,50 @@ class BackgroundScheduleTest {
     }
 
     @Test
-    fun turningBackgroundSyncOffCancelsItsQueuedDownloadWithTheContinuationButNotTheAppsOwn() {
+    fun aContinuationReplacesItsRunAndTurningBackgroundSyncOffCancelsBothButNotTheAppsOwn() {
         host.scheduleBackground(enabled = true, setting, lastSync = null)
-        host.startBackgroundUpdate(UpdateTier.PERIODIC)
-        assertTrue(host.continueUpdate(UpdateTier.PERIODIC, setOf("films")))
-        assertEquals(2, waiting(UPDATES_CHARGING).size)
+        host.startBackgroundUpdate(UpdateRun(UpdateTier.PERIODIC))
+        val first = infos(UPDATES_CHARGING).single()
+        assertTrue(host.adopt(first.id, first.tags))
+        val left = List(300) { "%036d".format(it) }.toSet()
+        assertTrue(host.replace(first.id, UpdateRun(UpdateTier.PERIODIC, left)))
+        // No record of the first run stays, whose missing job would make WorkManager install all work again.
+        assertNull(work.getWorkInfoById(first.id).get(10, TimeUnit.SECONDS))
+        val second = infos(UPDATES_CHARGING).single()
+        assertEquals(left, UpdateRun.of(second.tags).setAside)
+        assertEquals(first.constraints, second.constraints)
+
+        // The process ends and the run starts the next one, which first installs it again, once.
+        val next = AndroidTransferHost(context, syncNetwork = { setting }, setting = { setting })
+        assertFalse(next.adopt(second.id, second.tags))
+        assertFalse(next.adopt(second.id, second.tags))
+        val third = infos(UPDATES_CHARGING).single()
+        assertNotEquals(second.id, third.id)
+        assertEquals(UpdateRun.of(second.tags), UpdateRun.of(third.tags))
+        assertEquals(second.constraints, third.constraints)
+        assertTrue(next.adopt(third.id, third.tags))
+
+        // Its second try waits outside the chain.
+        host.runAgain(UpdateRun(UpdateTier.PERIODIC, left))
+        val again = waiting(UpdateTier.PERIODIC.again).single()
+        assertEquals(TimeUnit.MINUTES.toMillis(15), again.initialDelayMillis)
+        assertEquals(UpdateRun(UpdateTier.PERIODIC, again = true), UpdateRun.of(again.tags))
 
         host.scheduleBackground(enabled = false, setting, lastSync = null)
-        for (name in listOf(BACKGROUND_PERIODIC, BACKGROUND_FALLBACK, UPDATES_CHARGING)) assertTrue(name, waiting(name).isEmpty())
-        // A continuation that the cancelled run still appends is cancelled with it.
-        host.continueUpdate(UpdateTier.PERIODIC, emptySet())
+        for (name in listOf(BACKGROUND_PERIODIC, BACKGROUND_FALLBACK, UPDATES_CHARGING, UpdateTier.PERIODIC.again)) {
+            assertTrue(name, waiting(name).isEmpty())
+        }
+        // A run that was cancelled meanwhile starts no continuation.
+        assertFalse(host.replace(third.id, UpdateRun(UpdateTier.PERIODIC)))
         assertTrue(waiting(UPDATES_CHARGING).isEmpty())
 
         // The app's first own download is when its progress and Stop in the notification start to matter.
         assertEquals(0, permissionRequests)
-        host.enqueueUpdate(expediteRetry = false)
+        host.enqueueUpdate()
         assertEquals(1, permissionRequests)
         val own = waiting(UPDATES).single()
         assertTrue(UpdateTier.AUTOMATIC.tag in own.tags)
         host.scheduleBackground(enabled = false, setting, lastSync = null)
         assertEquals(own.id, waiting(UPDATES).single().id)
-    }
-
-    @Test
-    fun anEndedRunLeavesNoRecordAndAWaitingOneStays() = runBlocking {
-        host.startBackgroundUpdate(UpdateTier.PERIODIC)
-        val run = OneTimeWorkRequestBuilder<EndingWorker>().build()
-        work.enqueueUniqueWork(UPDATES, ExistingWorkPolicy.KEEP, run)
-        withTimeout(10_000) { work.getWorkInfoByIdFlow(run.id).first { it?.state == WorkInfo.State.SUCCEEDED } }
-
-        val forgetting = launch { host.forgetEndedRuns() }
-        withTimeout(10_000) { work.getWorkInfoByIdFlow(run.id).first { it == null } }
-        forgetting.cancel()
-        assertEquals(1, waiting(UPDATES_CHARGING).size)
-    }
-
-    class EndingWorker(context: Context, parameters: WorkerParameters) : Worker(context, parameters) {
-        override fun doWork(): Result = Result.success()
     }
 }

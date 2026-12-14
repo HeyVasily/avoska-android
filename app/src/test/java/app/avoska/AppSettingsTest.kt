@@ -1,9 +1,11 @@
 package app.avoska
 
 import app.avoska.engine.DataUsed
+import app.avoska.engine.FileRef
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.NetworkServers
 import app.avoska.engine.SyncKind
+import app.avoska.engine.UserHold
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -78,17 +80,16 @@ class AppSettingsTest {
     fun settingsSurviveARestartAndBadFilesFallBackToDefaults() {
         val file = File(tmp.root, "settings.properties")
         assertEquals(Preferences(), AppSettings(file).preferences.value)
+        val hold = UserHold(SyncKind.SINGLE_DOWNLOAD, paused = true, listOf(FileRef("films", "Été/\"a\" = b\\n.mkv")))
         AppSettings(file).apply {
             setOfflineMode(true)
             setSyncNetwork(SyncNetwork.ANY)
             setBackgroundSync(false)
-            setPausedSync(SyncKind.UPDATE)
-            setAutomaticStopped(true)
+            assertTrue(setUserHold(hold))
         }
         assertEquals(
             Preferences(
-                SyncNetwork.ANY, backgroundSync = false, offlineMode = true,
-                pausedSync = SyncKind.UPDATE, automaticStopped = true,
+                SyncNetwork.ANY, backgroundSync = false, offlineMode = true, userHold = hold,
             ),
             AppSettings(file).preferences.value,
         )

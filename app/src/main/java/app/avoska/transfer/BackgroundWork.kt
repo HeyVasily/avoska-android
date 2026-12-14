@@ -3,7 +3,6 @@ package app.avoska.transfer
 import android.content.Context
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
-import androidx.work.Data
 import androidx.work.ListenableWorker
 import androidx.work.NetworkType
 import androidx.work.WorkerParameters
@@ -37,30 +36,35 @@ internal enum class UpdateTier(val chain: String, val charging: Boolean) {
 
     val tag: String get() = "tier:$name"
 
-    /** [setAside] names the folders that earlier runs of the same chain left for lack of a source. */
-    fun data(setAside: Set<String> = emptySet()): Data =
-        Data.Builder().putString(TIER, name).putStringArray(SET_ASIDE, setAside.cappedForData()).build()
+    /** The unique work that starts a run in [chain] once more. */
+    val again: String get() = "$chain-again"
+
+    /**
+     * What this tier needs of the default [network], which carries the engine's sockets: Android can
+     * give the job another network that meets its constraint.
+     */
+    fun pause(network: NetworkState?): TransferPause? =
+        TransferPause.NETWORK.takeIf { charging && network.block(SyncNetwork.WIFI) != null }
+}
+
+/**
+ * An automatic run of [tier] as WorkManager keeps it, in tags: unlike input data, they hold any
+ * number of folders. [setAside] names the folders that earlier runs of the same chain left for lack
+ * of a source. A run that comes [again] for the folders another one left is the last to do so.
+ */
+internal data class UpdateRun(val tier: UpdateTier, val setAside: Set<String> = emptySet(), val again: Boolean = false) {
+    val tags: Set<String>
+        get() = setAside.mapTo(mutableSetOf(tier.tag)) { ASIDE + it }.apply { if (again) add(AGAIN) }
 
     companion object {
-        private const val TIER = "tier"
-        private const val SET_ASIDE = "setAside"
+        private const val ASIDE = "aside:"
+        private const val AGAIN = "again"
 
-        /** WorkManager refuses input data over 10 KB. A folder left out costs its wait once more. */
-        private const val MAX_SET_ASIDE_BYTES = 8_000
-
-        fun of(data: Data): UpdateTier = entries.firstOrNull { it.name == data.getString(TIER) } ?: AUTOMATIC
-
-        fun ofTags(tags: Set<String>): UpdateTier = entries.firstOrNull { it.tag in tags } ?: AUTOMATIC
-
-        fun setAside(data: Data): Set<String> = data.getStringArray(SET_ASIDE).orEmpty().toSet()
-
-        private fun Set<String>.cappedForData(): Array<String?> {
-            var bytes = 0
-            return takeWhile { id ->
-                bytes += id.toByteArray().size + 4
-                bytes <= MAX_SET_ASIDE_BYTES
-            }.toTypedArray<String?>()
-        }
+        fun of(tags: Set<String>) = UpdateRun(
+            tier = UpdateTier.entries.firstOrNull { it.tag in tags } ?: UpdateTier.AUTOMATIC,
+            setAside = tags.filter { it.startsWith(ASIDE) }.mapTo(mutableSetOf()) { it.removePrefix(ASIDE) },
+            again = AGAIN in tags,
+        )
     }
 }
 
@@ -74,7 +78,7 @@ internal val SyncNetwork.tag: String get() = "network:$name"
  */
 internal fun updateAllowed(prefs: Preferences, tier: UpdateTier): Boolean =
     !prefs.offlineMode && backgroundScheduled(prefs.backgroundSync || tier == UpdateTier.AUTOMATIC, prefs.syncNetwork) &&
-        !prefs.automaticStopped && prefs.pausedSync == null
+        prefs.userHold == null
 
 /** Whether a fallback period has work: no sync finished for [FALLBACK_HOURS]. A time ahead of the clock does not count. */
 internal fun fallbackDue(lastSync: Long?, now: Long): Boolean =
@@ -131,11 +135,11 @@ internal fun workResult(result: TransferResult): ListenableWorker.Result = when 
         ListenableWorker.Result.success()
 }
 
-/** A background period: it asks for an automatic run of its tier when one is due. */
+/** A background period, or the second try for folders a run left: it asks for an automatic run when one is due. */
 class BackgroundWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
         val container = withContext(Dispatchers.Main.immediate) { (applicationContext as AvoskaApp).container() }
-        container.startPeriod(UpdateTier.of(inputData))
+        container.startPeriod(UpdateRun.of(tags))
         return Result.success()
     }
 }

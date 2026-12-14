@@ -3,6 +3,7 @@ package app.avoska.transfer
 import app.avoska.Preferences
 import app.avoska.SyncNetwork
 import app.avoska.engine.SyncKind
+import app.avoska.engine.UserHold
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -18,7 +19,8 @@ class BackgroundWorkTest {
             assertEquals(tier.name, tier == UpdateTier.AUTOMATIC, updateAllowed(off, tier))
             for (held in listOf(
                 on.copy(syncNetwork = SyncNetwork.OFF), on.copy(offlineMode = true),
-                on.copy(automaticStopped = true), on.copy(pausedSync = SyncKind.SYNC),
+                on.copy(userHold = UserHold(SyncKind.UPDATE, paused = false)),
+                on.copy(userHold = UserHold(SyncKind.SINGLE_DOWNLOAD, paused = true)),
             )) assertFalse("$tier $held", updateAllowed(held, tier))
         }
     }

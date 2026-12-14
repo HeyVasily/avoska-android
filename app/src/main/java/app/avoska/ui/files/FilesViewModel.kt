@@ -85,6 +85,7 @@ sealed interface FilesMessage {
     data object NoApp : FilesMessage
     data object DownloadUnavailable : FilesMessage
     data object SyncNotStarted : FilesMessage
+    data object SyncNotChanged : FilesMessage
     data class DownloadNeedsSpace(val bytes: Long) : FilesMessage
     data object SelectionNotSaved : FilesMessage
     class FolderAcceptFailed(val offer: FolderOffer) : FilesMessage
@@ -461,14 +462,18 @@ class FilesViewModel(
         }
     }
 
-    fun pause() = engine.pauseSync()
+    fun pause() = reportChange(engine.pauseSync())
     fun resume() {
         if (uiState.value.bar.let { it is SyncBar.Running && it.resumeBlock == null } && !engine.resumeSync()) {
             local.update { it.copy(message = FilesMessage.SyncNotStarted) }
         }
     }
 
-    fun stop() = engine.stopSync()
+    fun stop() = reportChange(engine.stopSync())
+
+    private fun reportChange(saved: Boolean) {
+        if (!saved) local.update { it.copy(message = FilesMessage.SyncNotChanged) }
+    }
     fun turnOffOfflineMode() = settings.setOfflineMode(false)
 
     fun acceptOffer(offer: FolderOffer) {

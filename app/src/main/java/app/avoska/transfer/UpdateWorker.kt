@@ -18,12 +18,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** One automatic run in its tier's chain; a run that uses its time appends a continuation. */
+/** One automatic run in its tier's chain; a run that uses its time installs a continuation in its place. */
 class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result = coroutineScope {
         val container = withContext(Dispatchers.Main.immediate) { (applicationContext as AvoskaApp).container() }
         val transfers = container.transfers ?: return@coroutineScope Result.success()
-        val tier = UpdateTier.of(inputData)
+        if (!container.adoptUpdate(id, tags)) return@coroutineScope Result.success()
+        val run = UpdateRun.of(tags)
+        val tier = run.tier
         val trace = DebugHooks.engineTrace
         trace.workerStarted(tier.name)
         val request = TransferRequest(SyncKind.UPDATE)
@@ -43,14 +45,19 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
                 delay(NOTIFICATION_MILLIS)
             }
         }
+        // Android puts the job of a killed process back, but may look at it only hours later. This
+        // starts the process, and WorkManager then the run.
+        container.runAgain(run)
         val discovery = applicationContext.localDiscoveryLock()
         var result: TransferResult? = null
+        var leftReachable = false
         try {
             // A stop releases the lock at once, while the run still flushes and releases Syncthing.
             result = holdingUntilStopped(discovery) {
                 transfers.run(
                     request, ::stoppedForConnectivity, budgetMillis = UPDATE_BUDGET_MILLIS,
-                    setAside = UpdateTier.setAside(inputData), admitted = { container.updateAllowed(tier) },
+                    setAside = run.setAside, admitted = { container.updateAllowed(tier) },
+                    pause = { container.updatePause(tier) }, leftReachable = { leftReachable = true },
                 )
             }
         } catch (e: CancellationException) {
@@ -72,9 +79,16 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
         }
         trace.workerEnded(result)
         val status = transfers.state.value.takeIf { it.request == request }?.status
-        notifications.result(request, result, status, container.networkBlock.value)
-        // Appended before this work succeeds, so the continuation runs right after it.
-        if (result is TransferResult.Continued) container.continueUpdate(tier, result.setAside)
+        // A charging run can need more than the setting asks: the user then has nothing to change.
+        if (result != TransferResult.Paused(TransferPause.NETWORK) || !container.networkAllowed()) {
+            notifications.result(request, result, status, container.networkBlock.value)
+        }
+        when {
+            // Cancels this work, whose result then no longer matters.
+            result is TransferResult.Continued -> container.continueUpdate(id, run.copy(setAside = result.setAside))
+            leftReachable && !run.again -> container.runAgain(run)
+            else -> container.forgetAgain(tier)
+        }
         workResult(result)
     }
 

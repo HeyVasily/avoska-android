@@ -12,9 +12,7 @@ import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequest
 import androidx.work.PeriodicWorkRequestBuilder
-import androidx.work.WorkInfo
 import androidx.work.WorkManager
-import androidx.work.WorkQuery
 import app.avoska.SyncNetwork
 import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncStatus
@@ -22,7 +20,8 @@ import app.avoska.engine.TransferHost
 import app.avoska.engine.TransferPause
 import app.avoska.engine.TransferRequest
 import app.avoska.engine.TransferResult
-import kotlinx.coroutines.flow.filter
+import app.avoska.engine.Transfers
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 internal const val BACKGROUND_PERIODIC = "background-periodic"
@@ -40,6 +39,9 @@ internal class AndroidTransferHost(
     private val context = context.applicationContext
     private val jobs = context.getSystemService(JobScheduler::class.java)
     private val work by lazy { WorkManager.getInstance(this.context) }
+
+    /** Tags the runs this process installs. */
+    private val process = "process:${UUID.randomUUID()}"
 
     override fun schedule(request: TransferRequest, estimatedBytes: Long): Boolean {
         require(request.kind != SyncKind.UPDATE)
@@ -69,8 +71,7 @@ internal class AndroidTransferHost(
     }
 
     override fun cancelScheduledUpdate() {
-        work.cancelUniqueWork(UPDATES)
-        work.cancelUniqueWork(UPDATES_CHARGING)
+        cancelUpdates()
         val notifications = TransferNotifications(context)
         notifications.clear(TransferNotifications.WORKER_RUNNING_ID)
         notifications.clear(TransferNotifications.RESULT_ID)
@@ -100,65 +101,79 @@ internal class AndroidTransferHost(
         return syncJobRefusal(replacement)
     }
 
-    /**
-     * The app's offer comes after each list refresh. A run that waits out a retry delay is started
-     * again when [expediteRetry]; any other one stays.
-     */
-    override fun enqueueUpdate(expediteRetry: Boolean) {
+    /** The app's offer comes after each list refresh: a run that is there stays, also one that waits to retry. */
+    override fun enqueueUpdate() {
         requestNotificationPermission()
-        if (!expediteRetry) {
-            enqueue(UpdateTier.AUTOMATIC, ExistingWorkPolicy.KEEP)
-            return
-        }
-        val runs = work.getWorkInfosForUniqueWork(UPDATES)
-        runs.addListener({
-            runCatching { runs.get() }.onSuccess { infos ->
-                val retrying = infos.firstOrNull { it.state == WorkInfo.State.ENQUEUED && it.runAttemptCount > 0 }
-                if (retrying == null) enqueue(UpdateTier.AUTOMATIC, ExistingWorkPolicy.KEEP)
-                else enqueue(UpdateTier.ofTags(retrying.tags), ExistingWorkPolicy.REPLACE)
-            }
-        }, context.mainExecutor)
+        enqueue(UpdateRun(UpdateTier.AUTOMATIC), ExistingWorkPolicy.KEEP)
     }
 
-    /** Starts an automatic run of [tier] for a background period, unless its chain already has one. */
-    fun startBackgroundUpdate(tier: UpdateTier): Boolean = enqueue(tier, ExistingWorkPolicy.KEEP)
+    /** Starts [run] for a background period, unless its chain already has one. */
+    fun startBackgroundUpdate(run: UpdateRun): Boolean = enqueue(run, ExistingWorkPolicy.KEEP)
+
+    override fun resumeUpdate(): Boolean = enqueue(UpdateRun(UpdateTier.AUTOMATIC), ExistingWorkPolicy.REPLACE)
 
     /**
-     * Appends a continuation of [tier] after the running automatic run: it starts once that run
-     * succeeds. It belongs to that run: when Stop or the switch cancelled the run, WorkManager
-     * cancels the continuation with it.
+     * Whether this process installed the working run [id]. Otherwise it installs the run again, and
+     * the caller ends without a transfer. At its start, WorkManager 2.12.0 can install all work of
+     * an earlier process again, because it misses the job of an ended run or finds one that was at
+     * work when the process died. The run that started the process then works on without a job:
+     * Android neither stops it when its constraints end nor keeps the process from being frozen.
+     * WorkManager does that before anything this process asks for, so a run installed here keeps its job.
      */
-    fun continueUpdate(tier: UpdateTier, setAside: Set<String>): Boolean =
-        enqueue(tier, ExistingWorkPolicy.APPEND, setAside)
-
-    override fun resumeUpdate(): Boolean = enqueue(UpdateTier.AUTOMATIC, ExistingWorkPolicy.REPLACE)
+    fun adopt(id: UUID, tags: Set<String>): Boolean {
+        if (process in tags) return true
+        replace(id, UpdateRun.of(tags))
+        return false
+    }
 
     /**
-     * WorkManager works in call order, so a request that read the setting before it changed is
-     * already there when [refreshUpdateNetwork] looks.
+     * Puts [next] in the place of the working run [id], which WorkManager cancels and forgets in the
+     * same step. A run that Stop, the switch, a changed setting or Resume replaced meanwhile starts
+     * nothing. Call it off the main thread.
      */
-    private fun enqueue(tier: UpdateTier, policy: ExistingWorkPolicy, setAside: Set<String> = emptySet()): Boolean =
-        synchronized(this) {
-            val setting = setting()
-            if (setting == SyncNetwork.OFF) return false
-            work.enqueueUniqueWork(tier.chain, policy, updateRequest(tier, setting, setAside))
-            true
-        }
+    fun replace(id: UUID, next: UpdateRun): Boolean = synchronized(this) {
+        val current = work.getWorkInfosForUniqueWork(next.tier.chain).get()
+        current.any { it.id == id && !it.state.isFinished } && enqueue(next, ExistingWorkPolicy.REPLACE)
+    }
+
+    /**
+     * Starts [run] once more after [Transfers.FRUITLESS_MILLIS], unless [forgetAgain] comes first. It
+     * waits outside the chain, where it would keep the app's own offers out.
+     */
+    fun runAgain(run: UpdateRun): Unit = synchronized(this) {
+        val again = OneTimeWorkRequestBuilder<BackgroundWorker>()
+            .setInitialDelay(Transfers.FRUITLESS_MILLIS, TimeUnit.MILLISECONDS)
+            .apply { UpdateRun(run.tier, again = true).tags.forEach(::addTag) }
+        work.enqueueUniqueWork(run.tier.again, ExistingWorkPolicy.REPLACE, again.build())
+    }
+
+    fun forgetAgain(tier: UpdateTier): Unit = synchronized(this) { work.cancelUniqueWork(tier.again) }
+
+    /** WorkManager works in call order, so under one lock nothing comes between a look and the change it decides. */
+    private fun enqueue(run: UpdateRun, policy: ExistingWorkPolicy): Boolean = synchronized(this) {
+        val setting = setting()
+        if (setting == SyncNetwork.OFF) return false
+        work.enqueueUniqueWork(run.tier.chain, policy, updateRequest(run, setting, process))
+        true
+    }
+
+    private fun cancelUpdates() = synchronized(this) {
+        UpdateTier.entries.flatMap { listOf(it.chain, it.again) }.distinct().forEach(work::cancelUniqueWork)
+    }
 
     /**
      * The sync network setting changed: a run in [UPDATES] that was installed with another one
      * starts again with it, also when it works, and Off cancels every run. Call it off the main thread.
      */
-    fun refreshUpdateNetwork() {
+    fun refreshUpdateNetwork(): Unit = synchronized(this) {
         val setting = setting()
         if (setting == SyncNetwork.OFF) {
-            work.cancelUniqueWork(UPDATES)
-            work.cancelUniqueWork(UPDATES_CHARGING)
+            cancelUpdates()
             return
         }
-        val runs = synchronized(this) { work.getWorkInfosForUniqueWork(UPDATES) }.get()
+        val runs = work.getWorkInfosForUniqueWork(UPDATES).get()
         val outdated = runs.firstOrNull { !it.state.isFinished && setting.tag !in it.tags } ?: return
-        enqueue(UpdateTier.ofTags(outdated.tags), ExistingWorkPolicy.REPLACE)
+        enqueue(UpdateRun.of(outdated.tags), ExistingWorkPolicy.REPLACE)
     }
 
     /**
@@ -170,8 +185,10 @@ internal class AndroidTransferHost(
      */
     fun scheduleBackground(enabled: Boolean, setting: SyncNetwork, lastSync: Long?, now: Long = System.currentTimeMillis()) {
         if (!backgroundScheduled(enabled, setting)) {
-            work.cancelAllWorkByTag(UpdateTier.PERIODIC.tag)
-            work.cancelAllWorkByTag(UpdateTier.FALLBACK.tag)
+            synchronized(this) {
+                work.cancelAllWorkByTag(UpdateTier.PERIODIC.tag)
+                work.cancelAllWorkByTag(UpdateTier.FALLBACK.tag)
+            }
             return
         }
         val periodic = backgroundRequest(UpdateTier.PERIODIC, setting, PERIOD_HOURS)
@@ -185,33 +202,24 @@ internal class AndroidTransferHost(
         work.enqueueUniquePeriodicWork(BACKGROUND_FALLBACK, ExistingPeriodicWorkPolicy.UPDATE, fallback.build())
     }
 
-    /**
-     * Removes each run from WorkManager once it ended. WorkManager can keep the job record of an
-     * ended run; at the next process start it misses that job and installs all work again. The run
-     * that started the process then works on without a job: Android neither stops it when its
-     * constraints end nor keeps the process from being frozen.
-     */
-    suspend fun forgetEndedRuns() {
-        work.getWorkInfosFlow(WorkQuery.fromStates(WorkInfo.State.SUCCEEDED, WorkInfo.State.FAILED))
-            .filter { it.isNotEmpty() }.collect { work.pruneWork() }
-    }
-
     override fun clearResult(kind: SyncKind) {
         TransferNotifications(context).clear(TransferNotifications.resultId(kind))
     }
 }
 
 /**
- * An automatic run of [tier] under [setting]. A run that finds the other chain at work retries after
- * a short, slowly growing delay, so it takes over within minutes once that one ends.
+ * The work of [run] under [setting], installed by [process]. A run that finds the other chain at
+ * work retries after a short, slowly growing delay, so it takes over within minutes once that one ends.
  */
-internal fun updateRequest(tier: UpdateTier, setting: SyncNetwork, setAside: Set<String> = emptySet()): OneTimeWorkRequest =
+private fun updateRequest(run: UpdateRun, setting: SyncNetwork, process: String): OneTimeWorkRequest =
     OneTimeWorkRequestBuilder<UpdateWorker>()
-        .setConstraints(updateConstraints(tier.network(setting), tier.charging))
+        .setConstraints(updateConstraints(run.tier.network(setting), run.tier.charging))
         .setBackoffCriteria(BackoffPolicy.LINEAR, RETRY_SECONDS, TimeUnit.SECONDS)
-        .setInputData(tier.data(setAside))
-        .addTag(tier.tag)
-        .apply { if (tier.chain == UPDATES) addTag(setting.tag) }
+        .apply {
+            run.tags.forEach(::addTag)
+            addTag(process)
+            if (run.tier.chain == UPDATES) addTag(setting.tag)
+        }
         .build()
 
 private const val RETRY_SECONDS = 30L
@@ -221,7 +229,6 @@ private fun backgroundRequest(tier: UpdateTier, setting: SyncNetwork, hours: Lon
     PeriodicWorkRequestBuilder<BackgroundWorker>(hours, TimeUnit.HOURS)
         .setInitialDelay(hours, TimeUnit.HOURS)
         .setConstraints(updateConstraints(tier.network(setting), tier.charging))
-        .setInputData(tier.data())
         .addTag(tier.tag)
 
 internal const val SYNC_CONSTRAINT = "syncConstraint"

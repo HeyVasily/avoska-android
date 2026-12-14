@@ -118,6 +118,7 @@ fun FilesScreen(
             FilesMessage.NoApp -> stringResource(R.string.message_no_app)
             FilesMessage.DownloadUnavailable -> stringResource(R.string.message_download_unavailable)
             FilesMessage.SyncNotStarted -> stringResource(R.string.message_sync_not_started)
+            FilesMessage.SyncNotChanged -> stringResource(R.string.message_sync_not_changed)
             is FilesMessage.DownloadNeedsSpace -> stringResource(R.string.block_not_enough_space, formatSize(it.bytes))
             FilesMessage.SelectionNotSaved -> stringResource(R.string.message_selection_not_saved)
             is FilesMessage.FolderAcceptFailed -> stringResource(R.string.folder_accept_failed, it.offer.label)

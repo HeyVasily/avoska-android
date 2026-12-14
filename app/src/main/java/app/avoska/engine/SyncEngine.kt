@@ -56,11 +56,14 @@ interface SyncEngine {
 
     // User-initiated transfer lifecycle.
     fun startSync(): Boolean
-    fun pauseSync()
+    /** False when the pause could not be saved: the sync or download then goes on. */
+    fun pauseSync(): Boolean
 
     /** Resumes a paused sync or download; does nothing while it cannot download. */
     fun resumeSync(): Boolean
-    fun stopSync()
+
+    /** False when the Stop could not be saved: the sync or download then goes on. */
+    fun stopSync(): Boolean
 
     /** Offline mode: when true the engine does not connect and uses no network. */
     fun setOffline(offline: Boolean)

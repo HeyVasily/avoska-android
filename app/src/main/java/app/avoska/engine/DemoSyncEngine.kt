@@ -189,7 +189,10 @@ class DemoSyncEngine(
         return started
     }
 
-    override fun pauseSync() = mutate { s -> s.copy(active = s.active?.copy(paused = true)) }
+    override fun pauseSync(): Boolean {
+        mutate { s -> s.copy(active = s.active?.copy(paused = true)) }
+        return true
+    }
 
     override fun resumeSync(): Boolean {
         var resumed = false
@@ -203,8 +206,9 @@ class DemoSyncEngine(
         return resumed
     }
 
-    override fun stopSync() = mutate { s ->
-        if (s.active != null) s.copy(active = null) else s.copy(suspended = null)
+    override fun stopSync(): Boolean {
+        mutate { s -> if (s.active != null) s.copy(active = null) else s.copy(suspended = null) }
+        return true
     }
 
     override fun setOffline(offline: Boolean) {

@@ -54,7 +54,7 @@ class PairingTest {
             Catalogue(File(dir.root, "catalogue.json"), File(dir.root, "library")), MutableStateFlow(null),
             transferHost = object : TransferHost {
                 override fun schedule(request: TransferRequest, estimatedBytes: Long) = false
-                override fun enqueueUpdate(expediteRetry: Boolean) = Unit
+                override fun enqueueUpdate() = Unit
                 override fun resumeUpdate() = false
             },
             deviceName = "Test phone",

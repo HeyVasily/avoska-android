@@ -61,7 +61,7 @@ internal class RestSyncEngine(
     private val catalogue: Catalogue,
     private val networkBlock: StateFlow<SyncNetworkBlock?>,
     transferHost: TransferHost,
-    userHolds: UserHolds = UserHolds(),
+    userHolds: UserHolds = UserHoldInMemory(),
     /** The bridge's network options as saved; a session starts with them once no transfer holds it. */
     private val network: StateFlow<String> = MutableStateFlow(""),
     private val trace: EngineTrace = EngineTrace.NONE,
@@ -199,7 +199,6 @@ internal class RestSyncEngine(
 
     val transfers: Transfers = Transfers(
         transferBackend(), transferHost, userHolds, trace = trace, offerPending = ::offerUpdates,
-        offerLater = { millis -> scope.launch { delay(millis); offerUpdates() } },
     )
 
     private val availability = combine(offline, networkBlock, removalFailed, network, appliedNetwork) { o, b, r, wanted, applied ->
@@ -391,9 +390,9 @@ internal class RestSyncEngine(
     }
 
     override fun startSync(): Boolean = transfers.request(TransferRequest(SyncKind.SYNC))
-    override fun pauseSync() { transfers.pause() }
+    override fun pauseSync(): Boolean = transfers.pause()
     override fun resumeSync(): Boolean = transfers.resume()
-    override fun stopSync() { transfers.stop() }
+    override fun stopSync(): Boolean = transfers.stop()
 
     override fun folderRemovalBytes(folderId: String): Flow<Long?> = flow {
         cataloguePublished.first { it }
@@ -1143,8 +1142,7 @@ internal class RestSyncEngine(
         val reachable = reachableFolders() + reachableBefore
         if (!offline.value && reachable.isNotEmpty()) {
             transfers.offerUpdates(
-                folders = folders.value.filter { (id, data) -> id in reachable && data.pending.isNotEmpty() }.keys,
-                expediteRetry = visible.value && sessionHolds.gate(SyncKind.UPDATE, offline.value) == null,
+                folders.value.filter { (id, data) -> id in reachable && data.pending.isNotEmpty() }.keys,
             )
         }
     }
@@ -1276,7 +1274,7 @@ internal class RestSyncEngine(
 
         override suspend fun flush() = withContext(Dispatchers.IO) { catalogueLock.withLock { catalogue.flush() } }
 
-        override suspend fun finish(request: TransferRequest) = withContext(Dispatchers.IO) {
+        override suspend fun finish(request: TransferRequest): Boolean = withContext(Dispatchers.IO) {
             // A folder is synced when a peer of it is connected, its list was read for this run and
             // nothing selected is left to fetch.
             val now = wallClock()
@@ -1287,10 +1285,19 @@ internal class RestSyncEngine(
             if (synced.isNotEmpty()) {
                 // The refresh writes the cache under the same lock.
                 configLock.withLock {
-                    live.update { it.copy(syncedAt = it.syncedAt + synced.associateWith { now }, lastSync = now) }
+                    live.update { it.copy(syncedAt = it.syncedAt + synced.associateWith { now }) }
                     saveCache()
                 }
             }
+            synced.isNotEmpty()
+        }
+
+        override suspend fun synced() = withContext(Dispatchers.IO) {
+            configLock.withLock {
+                live.update { it.copy(lastSync = wallClock()) }
+                saveCache()
+            }
+            Unit
         }
     }
 

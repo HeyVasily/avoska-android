@@ -310,6 +310,8 @@
     <!-- Snackbar after a deselect: a local copy could not be deleted. -->
     <string name="message_remove_failed">Some files could not be removed from the device. Avoska tries again the next time it starts.</string>
     <string name="message_sync_not_started">Sync could not start. Try again.</string>
+    <!-- Snackbar after Pause or Stop: the choice could not be saved, so the download goes on. -->
+    <string name="message_sync_not_changed">The download goes on: Avoska could not save your choice. Try again.</string>
 
     <!-- Short message at the bottom of the Files screen after the user declined the system notification permission on the first Sync or Download now. The sync runs anyway. -->
     <string name="message_notifications_off">Notifications are off, so progress is shown only in the app</string>
