@@ -1136,13 +1136,21 @@ internal class RestSyncEngine(
      * waiting for one. [reachableBefore] counts for a run whose end stopped Syncthing.
      */
     private fun offerUpdates(reachableBefore: Set<String> = emptySet()) {
-        val reachable = live.value.folderConnections.keys + reachableBefore
+        val reachable = reachableFolders() + reachableBefore
         if (!offline.value && reachable.isNotEmpty()) {
             transfers.offerUpdates(
                 folders = folders.value.filter { (id, data) -> id in reachable && data.pending.isNotEmpty() }.keys,
                 expediteRetry = visible.value && networkBlock.value == null,
             )
         }
+    }
+
+    /** Connected devices: as last listed, and as events report them while a list is being read. */
+    private fun connectedDevices(): Set<String> = live.value.let { it.connected + it.encryption.connected }
+
+    private fun reachableFolders(): Set<String> {
+        val connected = connectedDevices()
+        return live.value.config?.folders.orEmpty().filter { it.deviceIds.any(connected::contains) }.map { it.id }.toSet()
     }
 
     private fun plannedFiles(request: TransferRequest, data: Map<String, FolderData>): List<TransferFile> =
@@ -1185,9 +1193,8 @@ internal class RestSyncEngine(
         override fun freeBytes() = freeSpace()
         override fun select(ref: FileRef) { setKeep(ref, true) }
         override fun isKept(ref: FileRef) = SelectionStore.isKept(selection.rules.value[ref.folderId].orEmpty(), ref.path)
-        // Events report a connection while the first list is still being read.
-        override fun connected() = live.value.let { it.connected.isNotEmpty() || it.encryption.connected.isNotEmpty() }
-        override fun reachable(): Set<String> = live.value.folderConnections.keys
+        override fun connected() = connectedDevices().isNotEmpty()
+        override fun reachable(): Set<String> = reachableFolders()
         override fun indexesCurrent(): Boolean = indexesQuiet(live.value.indexActivity, monotonicMillis())
         override fun alive() = process.isRunning()
         override fun report(error: Exception) { Log.w(TAG, "transfer operation", error) }
@@ -1269,7 +1276,7 @@ internal class RestSyncEngine(
             // A folder is synced when a peer of it is connected, its list was read for this run and
             // nothing selected is left to fetch.
             val now = wallClock()
-            val connected = live.value.folderConnections.keys
+            val connected = reachableFolders()
             val synced = folders.value.filter { (id, data) ->
                 id in connected && id in verified && data.listing != null && data.pending.isEmpty()
             }.keys
