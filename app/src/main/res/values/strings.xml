@@ -128,6 +128,12 @@
     <string name="data_used_internet">Internet</string>
     <string name="about">About and licences</string>
     <string name="about_text">Avoska %1$s, prototype build. A Syncthing client that runs Syncthing (MPL-2.0) inside the app. Open-source licences of Syncthing, OkHttp, kotlinx.serialization, AndroidX and QR Code generator will be listed here.</string>
+    <string name="send_diagnostics">Send diagnostics</string>
+    <string name="view_diagnostics">View report</string>
+    <string name="diagnostics_details">Review a report of app activity, connection and sync state, and shared folder names. Sending opens an email draft.</string>
+    <string name="diagnostics_preparing">Preparing diagnostics…</string>
+    <string name="diagnostics_no_email">Install an email app to send this report.</string>
+    <string name="diagnostics_failed">Could not prepare diagnostics. Try again.</string>
 
     <!-- Sync network -->
     <string name="network_off">Off</string>

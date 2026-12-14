@@ -30,7 +30,13 @@ func SetCrashOutput(path string) (err error) {
 		return err
 	}
 	defer f.Close() // the runtime keeps its own descriptor
-	return debug.SetCrashOutput(f, debug.CrashOptions{})
+	if err := debug.SetCrashOutput(f, debug.CrashOptions{}); err != nil {
+		return err
+	}
+	// With the Android library, the default can emit only the panic message.
+	// Keep the crashing goroutine's frames in the saved trace as well.
+	debug.SetTraceback("single")
+	return nil
 }
 
 // PanicForTest panics on a new goroutine, which ends the process. Only the

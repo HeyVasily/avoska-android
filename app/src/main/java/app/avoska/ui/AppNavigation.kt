@@ -1,5 +1,7 @@
 package app.avoska.ui
 
+import android.content.Context
+import android.content.Intent
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
@@ -21,6 +23,7 @@ import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import app.avoska.AppContainer
+import app.avoska.diagnostics.Diagnostics
 import app.avoska.AppSettings
 import app.avoska.DebugHooks
 import app.avoska.R
@@ -206,6 +209,7 @@ internal fun AppNavigation(
     onExit: () -> Unit,
     notificationDenials: Flow<Unit> = emptyFlow(),
     isNetworkMetered: () -> Boolean? = { false },
+    launchDiagnostics: (Context, Intent) -> Boolean = Diagnostics::launchEmailChooser,
 ) {
     val status by engine.status.collectAsStateWithLifecycle()
     // Keep the entry key stable for the form's SavedStateHandle. Store its target separately
@@ -215,14 +219,14 @@ internal fun AppNavigation(
     var submittedForms by rememberSaveable { mutableStateOf(emptyList<String>()) }
     // Computers just added, each with the route of the screen it was added on: (device ID, route).
     var pendingWaits by rememberSaveable { mutableStateOf(emptyList<List<String>>()) }
-    fun reconcile(stack: List<Screen>): List<Screen> {
+    fun reconcile(stack: List<Screen>, snapshot: EngineStatus = engine.status.value): List<Screen> {
         val selection = passwordSelection?.let { (route, folderId) ->
             (Screen.fromRoute(route) as? Screen.FolderPassword)?.let { PasswordSelection(it, folderId) }
         }
         val submitted = submittedForms.mapNotNull { Screen.fromRoute(it) as? Screen.FolderPassword }.toSet()
-        return reconcileStack(stack, engine.status.value, FormInputs(selection, submitted))
+        return reconcileStack(stack, snapshot, FormInputs(selection, submitted))
     }
-    val backStack = rememberSaveable(saver = backStackSaver(::reconcile) { UiLog.state(engine.status.value) }) {
+    val backStack = rememberSaveable(saver = backStackSaver({ reconcile(it) }) { UiLog.state(engine.status.value) }) {
         val start = reconcile(startStack)
         UiLog.info("start stack ${UiLog.stack(start)} for state ${UiLog.state(engine.status.value)}")
         mutableStateListOf<Screen>().apply { addAll(start) }
@@ -394,6 +398,14 @@ internal fun AppNavigation(
                         onNetworkServers = { push(Screen.NetworkServers()) },
                         onShowDeviceId = { push(Screen.DeviceId()) },
                         onOpenSourceLicenses = { push(Screen.OpenSourceLicenses) },
+                        collectDiagnostics = {
+                            val snapshot = engine.status.value
+                            Diagnostics.collect(
+                                context, engine, snapshot, settings.preferences.value,
+                                UiLog.stack(reconcile(backStack, snapshot)), isNetworkMetered(),
+                            )
+                        },
+                        shareDiagnostics = { report -> launchDiagnostics(context, Diagnostics.chooser(context, report)) },
                         onFolderPassword = { deviceId -> push(Screen.FolderPassword("", deviceId, forOffer = false)) },
                     )
                     Screen.OpenSourceLicenses -> OpenSourceLicensesScreen(

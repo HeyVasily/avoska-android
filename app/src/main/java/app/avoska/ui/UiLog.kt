@@ -1,6 +1,7 @@
 package app.avoska.ui
 
 import android.util.Log
+import app.avoska.diagnostics.DiagnosticText
 import app.avoska.engine.EngineStatus
 import app.avoska.ui.pairing.peerState
 
@@ -38,7 +39,7 @@ internal fun UiLog.state(status: EngineStatus): String {
         val seen = device.lastSeen?.let { " last seen $it" }.orEmpty()
         "${shortId(device.id)} $state$seen"
     }
-    val offers = status.pendingOffers.joinToString(", ") { "${it.folderId} from ${shortId(it.deviceId)}" }
+    val offers = status.pendingOffers.joinToString(", ") { "${DiagnosticText.field(it.folderId)} from ${shortId(it.deviceId)}" }
     val nav = status.navState()
     return "computers=${status.devices.size} [$computers], offers=${status.pendingOffers.size} [$offers], " +
         "folders=${status.folders.size}, config=${if (nav.live) "live" else status.listSource.name.lowercase()}, " +
@@ -58,7 +59,11 @@ internal fun peerChanges(before: EngineStatus, after: EngineStatus): List<String
     (wasConnected - isConnected).forEach { changes += "computer ${UiLog.shortId(it)} disconnected" }
     val offersBefore = before.pendingOffers.map { it.folderId to it.deviceId }.toSet()
     val offersAfter = after.pendingOffers.map { it.folderId to it.deviceId }.toSet()
-    (offersAfter - offersBefore).forEach { (folder, device) -> changes += "offer of $folder from ${UiLog.shortId(device)} appeared" }
-    (offersBefore - offersAfter).forEach { (folder, device) -> changes += "offer of $folder from ${UiLog.shortId(device)} disappeared" }
+    (offersAfter - offersBefore).forEach { (folder, device) ->
+        changes += "offer of ${DiagnosticText.field(folder)} from ${UiLog.shortId(device)} appeared"
+    }
+    (offersBefore - offersAfter).forEach { (folder, device) ->
+        changes += "offer of ${DiagnosticText.field(folder)} from ${UiLog.shortId(device)} disappeared"
+    }
     return changes
 }
