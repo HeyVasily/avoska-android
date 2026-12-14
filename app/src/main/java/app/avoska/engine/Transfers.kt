@@ -572,8 +572,8 @@ internal class Transfers(
 
     /**
      * Runs [request] in the caller's job. An automatic run waits up to [CONNECT_WINDOW_MILLIS] for
-     * a computer's index first, startup included, and with [budgetMillis] it ends [TransferResult.Continued] once that
-     * time is used, keeping its parts for a continuation.
+     * a computer's index first, startup included. With [budgetMillis] it ends
+     * [TransferResult.Continued] once that time is used, keeping its parts for a continuation.
      */
     suspend fun run(
         request: TransferRequest,
@@ -987,7 +987,8 @@ internal class Transfers(
     private suspend fun awaitDevice(run: Run, plan: List<TransferFile>): TransferResult? {
         while (true) {
             interruption(run)?.let { return it }
-            if (if (plan.isEmpty()) backend.connected() else eligible(run, plan).isNotEmpty()) return null
+            val canDownload = if (plan.isEmpty()) backend.connected() else eligible(run, plan).isNotEmpty()
+            if (canDownload) return null
             if (run.request.kind == SyncKind.UPDATE && windowEnded(run) && backend.connected()) {
                 if (!close(run)) return null
                 backend.finish(run.request)
