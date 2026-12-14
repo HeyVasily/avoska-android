@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -44,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -202,7 +205,7 @@ fun FilesScreen(
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         when (val list = state.list) {
-            is FilesList.Rows -> LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
+            is FilesList.Rows -> LazyColumn(Modifier.fillMaxSize(), rememberListStateHeldAtTop(), contentPadding = padding) {
                 fun rows(entries: List<FileRow>) {
                     items(entries, key = { it.entry.ref.path }) { row ->
                         FileRowItem(
@@ -276,6 +279,20 @@ fun FilesScreen(
             onDismiss = viewModel::dismissNoPlayer,
         )
     }
+}
+
+/**
+ * A list at its top stays there when rows arrive above the first one, as they do after a start: the files
+ * on the device come first, the others once the index is read. By default the list follows its first row.
+ */
+@Composable
+private fun rememberListStateHeldAtTop(): LazyListState {
+    val state = rememberLazyListState()
+    SideEffect {
+        val atTop = state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0
+        if (atTop && !state.isScrollInProgress) state.requestScrollToItem(0)
+    }
+    return state
 }
 
 @Composable
