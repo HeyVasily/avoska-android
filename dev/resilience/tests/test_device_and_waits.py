@@ -52,6 +52,22 @@ class InventoryTest(unittest.TestCase):
         self.assertIsNone(device.parse_inventory(GOOD.replace(f"{'1' * 64}  library/{LIB}/a.mkv\n", ""), LIB))
 
 
+class StorageUntouchedTest(unittest.TestCase):
+    def test_only_the_same_process_without_an_object_graph_counts(self):
+        cases = [
+            ({"boot": "b", "seq": 1, "pid": 42, "container": False}, True),
+            ({"boot": "b", "seq": 1, "pid": 42, "container": True}, False),
+            ({"boot": "b", "seq": 1, "pid": 43, "container": False}, None),
+            ({"boot": "b", "seq": 1, "pid": 42}, None),
+            (None, None),
+        ]
+        for snapshot, expected in cases:
+            with self.subTest(snapshot=snapshot), \
+                    mock.patch.object(device, "probe_snapshot", return_value=snapshot), \
+                    mock.patch.object(waits, "failure"):
+                self.assertIs(expected, device.storage_untouched("42"))
+
+
 class EvidenceTest(unittest.TestCase):
     def test_dump_marker_cannot_validate_an_old_file_if_the_writer_fails(self):
         guest_path = "/data/local/tmp/avoska-resilience-ui.xml"

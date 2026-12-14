@@ -41,6 +41,21 @@ def unread(command, reason):
     return None
 
 
+def storage_untouched(pid):
+    """
+    Whether the app process `pid` has not built its object graph, through which every read and
+    repair of stored files goes; None when unknown or answered by another process.
+    """
+    snapshot = probe_snapshot(PROBE_STATE)
+    if snapshot is None:
+        return None
+    if str(snapshot.get("pid")) != pid:
+        return unread(PROBE_STATE, f"expected the answer of PID {pid}")
+    if type(snapshot.get("container")) is not bool:
+        return unread(PROBE_STATE, "expected a boolean container in probe snapshot")
+    return not snapshot["container"]
+
+
 def probe_snapshot(command):
     out = shell(command)
     if out is None:

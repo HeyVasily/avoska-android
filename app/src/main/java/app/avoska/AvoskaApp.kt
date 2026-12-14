@@ -16,5 +16,8 @@ class AvoskaApp : Application(), Configuration.Provider {
      * graphs (two engines would each start Syncthing).
      */
     @Synchronized
-    fun container(demo: Boolean = false): AppContainer = created ?: AppContainer(this, demo).also { created = it }
+    fun container(demo: Boolean = false): AppContainer = created ?: run {
+        DebugHooks.engineTrace.containerCreated()
+        AppContainer(this, demo).also { created = it }
+    }
 }

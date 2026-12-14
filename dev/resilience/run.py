@@ -522,19 +522,26 @@ class Run:
         disk = {}
 
         def read_dead():
+            # WorkManager's boot receiver may start the app. Its process is accepted while it
+            # has not built the object graph; a process only gains one, so one check after the
+            # reads covers them.
             before = device.pid()
             if before is None:
                 return None, "could not read the app PID"
-            if before:
-                raise Failure("STUCK", None, f"the app already runs after reboot: PID {before}")
             snap = self.disk_snapshot()
             after = device.pid()
             if after is None or snap is None:
                 return None, "could not complete the dead-process snapshot"
+            if after != before:
+                return None, f"the app process changed during the disk reads: {before!r} to {after!r}"
             if after:
-                raise Failure("STUCK", None, f"the app started during the reboot snapshot: PID {after}")
+                untouched = device.storage_untouched(after)
+                if untouched is None:
+                    return None, f"could not read the state probe of PID {after}"
+                if not untouched:
+                    raise Failure("STUCK", None, f"the app opened its storage before the reboot snapshot ended: PID {after}")
             disk.update(snap)
-            return True, "app absent before and after the disk reads"
+            return True, "no app code opened storage before or during the disk reads"
 
         self.wait(60, "the dead-process library and metadata after reboot", read_dead, "HARNESS")
         disk.update(interrupted_required=[self.model.anchor], requested_renames=[], crashes=self.wait_for_crashes("after reboot"))

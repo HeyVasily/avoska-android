@@ -5,6 +5,8 @@ package app.avoska.engine
  * end-to-end test's state probe (`DebugHooks.engineTrace`); the release build passes [NONE].
  */
 internal interface EngineTrace {
+    /** The app's object graph is being built; everything that reads or repairs stored files goes through it. */
+    fun containerCreated() = Unit
     /**
      * The engine evaluated its session inputs; [start] when they ask for a running session. Reported
      * before the engine acts on it, so a session's start always follows a report with [start].

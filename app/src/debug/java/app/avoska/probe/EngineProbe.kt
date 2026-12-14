@@ -62,6 +62,7 @@ internal class EngineProbe(
     private var workerStopReason: Int? = null
     private var workerEnds = 0
     private var workerResult: String? = null
+    private var container = false
 
     private var published = 0
     private var removed = 0
@@ -151,6 +152,7 @@ internal class EngineProbe(
     override fun jobStarted() = record { jobStarts++ }
     override fun jobStopped(reason: Int) = record { jobStops++; jobStopReason = reason }
     override fun jobEnded(result: TransferResult) = record { jobEnds++; jobResult = result.toString() }
+    override fun containerCreated() = record { container = true }
     override fun workerStarted(tier: String) = record { workerStarts++; workerTier = tier }
     override fun workerStopped(reason: Int) = record { workerStops++; workerStopReason = reason }
     override fun workerEnded(result: TransferResult) = record { workerEnds++; workerResult = result.toString() }
@@ -184,6 +186,7 @@ internal class EngineProbe(
     private fun snapshotLocked() = buildJsonObject {
         put("boot", boot)
         put("seq", seq)
+        put("container", container)
         putJsonObject("session") {
             put("visible", visible)
             put("offline", offline)
