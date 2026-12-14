@@ -247,19 +247,6 @@ class Scenario:
         (self.out / f"notification-{note_id}.txt").write_text(note)
         return bool(re.search(pattern, note))
 
-    def notifications_snoozed(self):
-        """
-        Snoozes the app's notifications through the shell until none is left, so that the next one is not
-        grouped with them. The shade's own Clear all button is not always drawn. A snoozed ID stays hidden.
-        """
-        keys = self.device.read("cmd notification list")
-        if keys is None:
-            return None
-        own = [key for key in keys.splitlines() if key.split("|")[1:2] == [PKG]]
-        for key in own:
-            self.device.read(f"cmd notification snooze --for 3600000 {shlex.quote(key)}")
-        return not own
-
     def battery(self, charging):
         """
         Plugs in a charging battery, or unplugs it, and waits until JobScheduler sees it. Android
@@ -297,6 +284,37 @@ class Scenario:
             return None
         status, raw = answer
         return status != 0 and not raw.strip()
+
+    def app_jobs(self):
+        """The system's state of the app's jobs, kept for a failed wait."""
+        dump = self.device.dump(f"dumpsys jobscheduler {PKG}")
+        if dump is not None:
+            (self.out / "jobscheduler.txt").write_text(dump)
+        return dump
+
+    def second_try_started(self):
+        """
+        Ends the 15-minute delay of the work that starts an interrupted run once more. Android puts
+        the job of a killed process back, but can look at it only hours later, with its next event.
+        """
+        dump = self.app_jobs()
+        if dump is None:
+            return None
+        for job in re.split(r"^  JOB ", dump, flags=re.MULTILINE)[1:]:
+            name = re.match(r"(\S+):u0a\d+/(\d+):", job)
+            if name and re.search(r"^\s*Minimum latency: \+1[45]m", job, re.MULTILINE):
+                namespace, number = name.groups()
+                out = self.device.read(f"cmd jobscheduler run -f -u 0 -n {namespace} {PKG} {number}")
+                return None if out is None else "Running job" in out
+        return False
+
+    def app_process_replaced(self, killed):
+        """Reads only the process list: a question to the app itself would start its process."""
+        answer = self.device.completed(f"pidof {PKG}")
+        if answer is None or self.app_jobs() is None:
+            return None
+        status, raw = answer
+        return status == 0 and raw.decode().strip() not in ("", killed)
 
     def peer_sequence(self, name):
         info = self.peer("GET", f"/rest/db/file?folder={FOLDER}&file={urllib.parse.quote(name)}")
@@ -685,6 +703,21 @@ class Scenario:
                   self.notification_matches, "711", r"android\.text=.*0 of 1 file · ")
         self.check("a background period fetches an edited file in a process it started, with files and sizes shown")
 
+        before_kill = self.cursor()
+        killed = (device.read(f"pidof {PKG}") or "").strip()
+        self.wait(20, "the app process is killed in the middle of the file", self.kill_app_process)
+        self.wait_disconnected()
+        self.hold_transfer()
+        self.wait(30, "the second try of the interrupted run is due", self.second_try_started)
+        self.wait(60, "the app process is back with nobody asking for it", self.app_process_replaced, killed)
+        self.wait(10, "the part remains after the kill", device.has_part, (FOLDER, name))
+        self.wait_probe(120, "the interrupted run works again in the new process",
+                        lambda d: d["boot"] != before_kill["boot"] and d["worker"]["starts"] == 1
+                        and d["worker"]["tier"] == "PERIODIC" and d["transfer"]["phase"] == "RUNNING"
+                        and not d["session"]["visible"])
+        self.wait(60, "the run has a connection after the kill", self.peer_connected)
+        self.check("a run whose process is killed mid-file starts again by itself and keeps its part")
+
         self.battery(charging=False)
         self.wait_probe(60, "unplugging stops the run and its session",
                         lambda d: d["worker"]["stops"] == 1 and d["worker"]["stopReason"] == STOP_REASON_CONSTRAINT_CHARGING
@@ -738,8 +771,6 @@ class Scenario:
         self.edit_on_peer(name, 1048576)
         self.wait_probe(60, f"the phone lists the new {name} as waiting",
                         lambda d: d["reconcile"]["auto"].get(FOLDER, 0) >= 1)
-        # Older results of Avoska would group the notice with them and hide Sync now.
-        self.wait(20, "Avoska has no notification left", self.notifications_snoozed)
         device.shell("cmd", "appops", "set", PKG, "RUN_ANY_IN_BACKGROUND", "ignore")
         try:
             ui.go_home()
