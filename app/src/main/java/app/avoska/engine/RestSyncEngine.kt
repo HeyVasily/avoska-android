@@ -77,7 +77,7 @@ internal class RestSyncEngine(
      * The network setting's demand on a Sync now, read from the current inputs at each decision:
      * whether it is blocked, and the network a local-only session is bound to.
      */
-    private val syncPolicy: () -> SyncPolicy = { SyncPolicy(blocked = networkBlock.value != null) },
+    private val syncPolicy: (SyncKind) -> SyncPolicy = { SyncPolicy(blocked = networkBlock.value != null) },
     /** Emits when an input of [syncPolicy] changes, so waiting and running transfers check it again. */
     private val policyChanges: Flow<Any?> = networkBlock,
     private val wallClock: () -> Long = System::currentTimeMillis,
@@ -247,8 +247,11 @@ internal class RestSyncEngine(
             folders.value = buildFolders(live.value).associate { folder -> folder.id to catalogueData(folder.id) }
             cataloguePublished.value = true
             // A change of network servers or an explicit retry starts a new session.
-            combine(visible, offline, holds, appliedNetwork, held) { v, o, h, a, mode ->
-                trace.decideSession(v, o, h, sessionNetworkOptions(a, mode))
+            combine(visible, offline, holds, appliedNetwork, held) { v, o, _, a, _ ->
+                // Read together: a new hold with the mode from before it would start a normal
+                // session, which reaches out over mobile data, and then restart it local-only.
+                val (count, mode) = sessionHolds.current()
+                trace.decideSession(v, o, count, sessionNetworkOptions(a, mode))
             }
                 .combine(restart) { options, attempt -> options to attempt }
                 .distinctUntilChanged().collectLatest { (options, _) ->

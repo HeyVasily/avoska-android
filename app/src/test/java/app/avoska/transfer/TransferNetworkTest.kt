@@ -117,6 +117,47 @@ class TransferNetworkTest {
         assertEquals(SyncPolicy(blocked = false), unmetered.syncPolicy(SyncNetwork.WIFI, PeerLinks.INTERNET))
     }
 
+    /** What an automatic run outside the charging tier does, decided before Syncthing starts. */
+    @Test
+    fun anAutomaticRunOnTheWifiSettingWorksLocallyWhileThePhoneSharesItsConnection() {
+        val mobile = NetworkState(metered = true, roaming = true, key = "101 rmnet0")
+        val wifi = NetworkState(metered = false, roaming = false, key = "100 wlan0")
+        val normal = SyncPolicy(blocked = false)
+        val local = SyncPolicy(blocked = false, localNetwork = mobile.key)
+        fun decide(network: NetworkState?, setting: SyncNetwork, links: PeerLinks, tethering: Boolean) =
+            network.updateLinks(setting, links) { tethering }.let { network.syncConstraint(setting, it) to network.syncPolicy(setting, it) }
+
+        for (links in PeerLinks.entries) {
+            // Without tethering it waits for an unmetered network, also on a computer's metered hotspot.
+            assertEquals(SyncNetwork.WIFI to local.copy(blocked = true), decide(mobile, SyncNetwork.WIFI, links, tethering = false))
+            // Computers reached over the internet alone are no reason for a local-only session.
+            val shared = if (links == PeerLinks.INTERNET) SyncNetwork.WIFI to local.copy(blocked = true) else SyncNetwork.ANY to local
+            assertEquals(links.name, shared, decide(mobile, SyncNetwork.WIFI, links, tethering = true))
+            for (tethering in listOf(false, true)) {
+                assertEquals(SyncNetwork.WIFI to normal, decide(wifi, SyncNetwork.WIFI, links, tethering))
+                assertEquals(SyncNetwork.WIFI to SyncPolicy(blocked = true, localNetwork = ""), decide(null, SyncNetwork.WIFI, links, tethering))
+                // The other settings do not look at tethering.
+                assertEquals(SyncNetwork.ANY to normal, decide(mobile, SyncNetwork.ANY, links, tethering))
+                assertEquals(
+                    SyncNetwork.WIFI_AND_MOBILE to SyncPolicy(blocked = true), decide(mobile, SyncNetwork.WIFI_AND_MOBILE, links, tethering),
+                )
+                assertEquals(SyncNetwork.OFF to SyncPolicy(blocked = true), decide(mobile, SyncNetwork.OFF, links, tethering))
+            }
+        }
+        // The charging tier needs an unmetered network, tethering or not.
+        assertEquals(TransferPause.NETWORK, UpdateTier.PERIODIC.pause(mobile))
+    }
+
+    @Test
+    fun onlyAnInterfaceThatCarriesNoNetworkOfThePhoneSharesItsConnection() {
+        assertEquals(true, sharesConnection(listOf("wlan1"), own = listOf("rmnet0")))
+        assertEquals(true, sharesConnection(listOf("wlan0", "rndis0"), own = listOf("wlan0", null)))
+        assertEquals(false, sharesConnection(emptyList(), own = listOf("rmnet0")))
+        // A client of a computer's hotspot, with mobile data connected or a VPN as the default network.
+        assertEquals(false, sharesConnection(listOf("wlan0", "eth0"), own = listOf("wlan0", "eth0")))
+        assertEquals(false, sharesConnection(listOf("wlan0"), own = listOf("tun0", "wlan0")))
+    }
+
     @Test
     fun onlyARefusedRestrictionCancelsTheSyncJob() {
         assertEquals(true, refusalCancelsSyncJob(syncJobRefusal(SyncNetwork.WIFI)))

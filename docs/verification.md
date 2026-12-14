@@ -127,7 +127,9 @@ check that a local-only start turns the servers and NAT off, keeps only TCP list
 every device and the defaults until a normal start, fails without local
 networks or when the interface enumeration finds none, and that downloads use
 only devices configured when the session started. JVM tests cover which runs
-hold a local-only session, the transfer gate per held session and network,
+hold a local-only session, where an automatic run works with and without
+tethering, the transfer gate per held session and network, that a local-only
+run never starts Syncthing in normal mode first,
 the policy read at the moment of the hold and of dispatch, a hold that never
 counted releasing nothing, a refusal classified by the constraint it
 attempted, cancelling only a refused stricter Sync job, ending a Sync start

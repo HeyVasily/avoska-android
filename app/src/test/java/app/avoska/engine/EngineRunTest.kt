@@ -21,6 +21,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** Transfer runs through the real engine with the app closed, on a fake Syncthing with one connected computer. */
 class EngineRunTest {
@@ -42,6 +43,7 @@ class EngineRunTest {
         val selection = SelectionStore(File(tmp.root, "selection.json"))
         listOf(A, B).forEach { selection.set(FOLDER, it, true) }
         var clock = 1_000L
+        var policy = SyncPolicy(blocked = false)
         val engine = RestSyncEngine(
             scope, syncthing, File(tmp.root, "home"), File(tmp.root, "folders"), selection,
             StatusCache(File(tmp.root, "status.json")),
@@ -50,6 +52,7 @@ class EngineRunTest {
             deviceName = "Test phone",
             restApi = { RestApi(it, syncthing.rest) },
             wallClock = { ++clock },
+            syncPolicy = { policy },
         )
 
         // Download now of one file ends with the app closed, so Syncthing stops with it: the other
@@ -74,6 +77,12 @@ class EngineRunTest {
         syncthing.readable = true
         assertEquals(TransferResult.Finished(0), engine.transfers.run(sync))
         assertEquals(true, checkNotNull(StatusCache(File(tmp.root, "status.json")).load()?.lastSyncMillis) > synced)
+
+        // On the phone's hotspot not one start of Syncthing may reach out over mobile data.
+        policy = SyncPolicy(blocked = false, localNetwork = "mobile data")
+        syncthing.starts.clear()
+        repeat(3) { assertEquals(TransferResult.Finished(0), engine.transfers.run(sync)) }
+        assertEquals(List(3) { localOnlyOptions("") }, syncthing.starts.toList())
     }
 
     private class Host : TransferHost {
@@ -85,6 +94,7 @@ class EngineRunTest {
 
     private class FakeSyncthing : SyncthingProcess {
         @Volatile var readable = true
+        val starts = CopyOnWriteArrayList<String>()
         @Volatile private var running = false
         @Volatile private var batch = emptyList<String>()
 
@@ -108,6 +118,7 @@ class EngineRunTest {
 
         override fun start(home: File, networkJson: String, deviceName: String): SyncthingSession {
             running = true
+            starts += networkJson
             return SyncthingSession("127.0.0.1:1", "key", "PHONE")
         }
 

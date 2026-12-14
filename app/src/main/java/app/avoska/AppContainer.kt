@@ -16,6 +16,7 @@ import app.avoska.engine.RestSyncEngine
 import app.avoska.engine.SelectionStore
 import app.avoska.engine.StatusCache
 import app.avoska.engine.SyncEngine
+import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.SyncPolicy
 import app.avoska.engine.TransferPause
@@ -34,6 +35,7 @@ import app.avoska.transfer.refusalCancelsSyncJob
 import app.avoska.transfer.syncConstraint
 import app.avoska.transfer.syncPolicy
 import app.avoska.transfer.updateAllowed
+import app.avoska.transfer.updateLinks
 import app.avoska.transfer.updateWaitingNotice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -77,19 +79,27 @@ class AppContainer(context: Context, demo: Boolean) {
         combine(network, settings.preferences, peerLinks) { state, prefs, links -> state.block(prefs.syncNetwork, links) }
             .stateIn(appScope, SharingStarted.Eagerly, network.value.block(settings.preferences.value.syncNetwork))
     }
-    /** The network setting's demand on a Sync, read from the current network, setting and links. */
-    private fun syncPolicy(): SyncPolicy =
+    /** The network setting's demand on a run of [kind], read from the current network, setting and links. */
+    private fun syncPolicy(kind: SyncKind): SyncPolicy =
         if (network == null) SyncPolicy(blocked = false)
-        else network.value.syncPolicy(settings.preferences.value.syncNetwork, peerLinks.value)
+        else network.value.syncPolicy(
+            settings.preferences.value.syncNetwork, if (kind == SyncKind.UPDATE) updateLinks() else peerLinks.value,
+        )
+    private fun updateLinks(): PeerLinks =
+        network?.value.updateLinks(settings.preferences.value.syncNetwork, peerLinks.value) { transferNetwork?.tethering() == true }
     /** The network the Sync job requires now. */
     internal fun syncConstraint(): SyncNetwork =
         network?.value.syncConstraint(settings.preferences.value.syncNetwork, peerLinks.value)
+
+    /** The network an automatic run requires now, except the charging tier's. */
+    private fun updateNetwork(): SyncNetwork =
+        network?.value.syncConstraint(settings.preferences.value.syncNetwork, updateLinks())
 
     /** Gives a waiting Sync job the network it requires now. */
     internal fun refreshSyncJob(): SyncJobRefresh =
         host?.refreshSyncConstraint(syncConstraint(), transfers?.syncWaiting() == true) ?: SyncJobRefresh.KEPT
     private val host = if (demo) null else AndroidTransferHost(
-        context, ::syncConstraint, setting = { settings.preferences.value.syncNetwork },
+        context, ::syncConstraint, ::updateNetwork,
     ) {
         context.mainExecutor.execute { requestNotificationPermission() }
     }
@@ -123,9 +133,11 @@ class AppContainer(context: Context, demo: Boolean) {
                 if (!backgroundScheduled(enabled, network)) transfers?.backgroundCancelled()
             }
         }
-        // Installed automatic runs follow the sync network setting alone.
-        if (host != null) appScope.launch(Dispatchers.IO) {
-            settings.preferences.map { it.syncNetwork }.distinctUntilChanged().collect { host.refreshUpdateNetwork() }
+        // Installed automatic runs follow the sync network setting and tethering, which shows here
+        // once a computer connects over it.
+        if (host != null && network != null) appScope.launch(Dispatchers.IO) {
+            combine(network, settings.preferences.map { it.syncNetwork }.distinctUntilChanged(), peerLinks) { _, _, _ -> }
+                .collect { host.refreshUpdateNetwork() }
         }
         // A refused loosening keeps the stricter job and is tried again on the next change. A refused
         // tightening leaves no job that could run on a network the setting does not allow.

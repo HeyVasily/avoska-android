@@ -98,8 +98,8 @@ internal fun sessionNetworkOptions(applied: String, held: HeldSession?): String 
     if (held?.localOnly == true) localOnlyOptions(applied) else applied
 
 /**
- * What the Sync network setting asks of a Sync now, read from the current network and setting.
- * [localNetwork] is set when the Sync must run in a local-only session: it names the network
+ * What the Sync network setting asks of a run now, read from the current network and setting.
+ * [localNetwork] is set when the run must work in a local-only session: it names the network
  * (Android's network and its addresses and routes) that session is bound to.
  */
 internal data class SyncPolicy(val blocked: Boolean, val localNetwork: String? = null)
@@ -112,22 +112,22 @@ internal data class HeldSession(val kind: SyncKind, val localNetwork: String? = 
     val localOnly get() = localNetwork != null
 }
 
-/** The hold a run of [kind] takes: only a Sync runs local-only, on a network that needs it. */
+/** The hold a run of [kind] takes: all but Download now work local-only on a network that needs it. */
 internal fun heldSession(kind: SyncKind, policy: SyncPolicy) =
-    HeldSession(kind, policy.localNetwork.takeIf { kind == SyncKind.SYNC })
+    HeldSession(kind, policy.localNetwork.takeIf { kind != SyncKind.SINGLE_DOWNLOAD })
 
 /**
- * Whether a run of [kind] may transfer. Download now ignores the network setting. An automatic run
- * works only where the setting itself allows the network, never local-only. The Sync that
+ * Whether a run of [kind] may transfer. Download now ignores the network setting. The run that
  * holds the session keeps it only while the policy asks for the same session: a local-only one
  * on the same network, or a normal one while the setting allows the network. Otherwise it ends
- * with a network pause, and the next run picks its session afresh. Other runs follow the setting.
+ * with a network pause, and the next run picks its session afresh. A local-only Sync outlasts its
+ * local link, an automatic run ends with the tethering that allowed it. Other runs follow the setting.
  */
 internal fun transferGate(kind: SyncKind, offline: Boolean, held: HeldSession?, policy: SyncPolicy): TransferPause? =
     when {
         offline -> TransferPause.OFFLINE
         kind == SyncKind.SINGLE_DOWNLOAD -> null
-        kind == SyncKind.UPDATE -> TransferPause.NETWORK.takeIf { policy.blocked || policy.localNetwork != null }
+        kind == SyncKind.UPDATE && policy.blocked -> TransferPause.NETWORK
         held?.kind == kind -> TransferPause.NETWORK.takeIf {
             held.localNetwork != policy.localNetwork || (!held.localOnly && policy.blocked)
         }

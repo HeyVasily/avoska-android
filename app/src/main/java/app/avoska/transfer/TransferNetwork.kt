@@ -9,6 +9,7 @@ import android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED
 import android.net.NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING
 import android.net.NetworkRequest
 import android.net.wifi.WifiManager
+import android.os.Build
 import app.avoska.SyncNetwork
 import app.avoska.engine.PeerLinks
 import app.avoska.engine.SyncNetworkBlock
@@ -18,6 +19,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.net.NetworkInterface
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -50,6 +52,21 @@ fun NetworkState?.block(setting: SyncNetwork, links: PeerLinks = PeerLinks.UNKNO
 /** Whether a Sync on this network runs in a local-only session. */
 fun NetworkState?.localLinksOnly(setting: SyncNetwork): Boolean =
     setting == SyncNetwork.WIFI && block(setting) != null
+
+/**
+ * The local links an automatic run counts on with [setting], known before Syncthing runs: while the
+ * phone shares its connection ([tethering], asked only on a metered network), a computer can be on
+ * its hotspot or cable. Not when the [links] show that every connected one is reached over the internet.
+ */
+internal fun NetworkState?.updateLinks(setting: SyncNetwork, links: PeerLinks, tethering: () -> Boolean): PeerLinks =
+    if (setting == SyncNetwork.WIFI && this?.metered == true && links != PeerLinks.INTERNET && tethering()) PeerLinks.LOCAL
+    else PeerLinks.NONE
+
+/**
+ * Whether the phone shares its connection over one of its interfaces with a [broadcast] address.
+ * The [own] ones carry networks the phone uses itself: mobile data, or a computer's hotspot.
+ */
+internal fun sharesConnection(broadcast: Collection<String>, own: Collection<String?>): Boolean = (broadcast - own.toSet()).isNotEmpty()
 
 /**
  * The policy for a Sync now. A local-only session is bound to this network: a switch of the
@@ -125,6 +142,23 @@ class TransferNetwork(context: Context) {
         val capabilities = connectivity.getNetworkCapabilities(active) ?: return null
         return capabilities.snapshot(active, connectivity.getLinkProperties(active)).takeIf { connectivity.activeNetwork == active }
     }
+
+    /**
+     * Whether the phone shares its connection now. Android tells apps neither this nor when it
+     * changes, so it is read from the interfaces, as Syncthing finds its local networks.
+     */
+    fun tethering(): Boolean = runCatching {
+        val broadcast = NetworkInterface.getNetworkInterfaces().asSequence()
+            .filter { it.isUp && !it.isPointToPoint && it.interfaceAddresses.any { address -> address.broadcast != null } }
+            .map { it.name }.toList()
+        @Suppress("DEPRECATION") // The networks of this moment; a callback would report them later.
+        val own = connectivity.allNetworks.filterNot(::isLocalNetwork).map { connectivity.getLinkProperties(it)?.interfaceName }
+        sharesConnection(broadcast, own)
+    }.getOrDefault(false)
+
+    /** From Android 15 on, the hotspot itself can be a network too. */
+    private fun isLocalNetwork(network: Network): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&
+        connectivity.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_LOCAL_NETWORK) == true
 
     private fun NetworkCapabilities.snapshot(network: Network, link: LinkProperties?) = NetworkState(
         metered = !hasCapability(NET_CAPABILITY_NOT_METERED),

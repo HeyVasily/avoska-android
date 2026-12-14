@@ -32,8 +32,8 @@ internal class AndroidTransferHost(
     context: Context,
     /** The network a Sync requires now. */
     private val syncNetwork: () -> SyncNetwork,
-    /** The sync network setting, which alone decides where automatic runs work. */
-    private val setting: () -> SyncNetwork,
+    /** The network an automatic run in [UPDATES] requires now. */
+    private val updateNetwork: () -> SyncNetwork,
     private val requestNotificationPermission: () -> Unit = {},
 ) : TransferHost {
     private val context = context.applicationContext
@@ -107,22 +107,30 @@ internal class AndroidTransferHost(
         enqueue(UpdateRun(UpdateTier.AUTOMATIC), ExistingWorkPolicy.KEEP)
     }
 
-    /** Starts [run] for a background period, unless its chain already has one. */
-    fun startBackgroundUpdate(run: UpdateRun): Boolean = enqueue(run, ExistingWorkPolicy.KEEP)
+    /**
+     * Starts [run] for a background period, unless its chain already has one. That one may wait for
+     * an unmetered network while the phone now shares its connection. Call it off the main thread.
+     */
+    fun startBackgroundUpdate(run: UpdateRun): Boolean = synchronized(this) {
+        refreshUpdateNetwork()
+        enqueue(run, ExistingWorkPolicy.KEEP)
+    }
 
     override fun resumeUpdate(): Boolean = enqueue(UpdateRun(UpdateTier.AUTOMATIC), ExistingWorkPolicy.REPLACE)
 
     /**
-     * Whether this process installed the working run [id]. Otherwise it installs the run again, and
-     * the caller ends without a transfer. At its start, WorkManager 2.12.0 can install all work of
+     * Whether this process installed the working run [id] for the network it needs now. Otherwise it
+     * installs the run again, and the caller ends without a transfer. So a run meant for the phone's
+     * hotspot waits for an unmetered network once the hotspot is off. At its start, WorkManager 2.12.0 can install all work of
      * an earlier process again, because it misses the job of an ended run or finds one that was at
      * work when the process died. The run that started the process then works on without a job:
      * Android neither stops it when its constraints end nor keeps the process from being frozen.
      * WorkManager does that before anything this process asks for, so a run installed here keeps its job.
      */
     fun adopt(id: UUID, tags: Set<String>): Boolean {
-        if (process in tags) return true
-        replace(id, UpdateRun.of(tags))
+        val run = UpdateRun.of(tags)
+        if (process in tags && (run.tier.chain != UPDATES || updateNetwork().tag in tags)) return true
+        replace(id, run)
         return false
     }
 
@@ -151,9 +159,9 @@ internal class AndroidTransferHost(
 
     /** WorkManager works in call order, so under one lock nothing comes between a look and the change it decides. */
     private fun enqueue(run: UpdateRun, policy: ExistingWorkPolicy): Boolean = synchronized(this) {
-        val setting = setting()
-        if (setting == SyncNetwork.OFF) return false
-        work.enqueueUniqueWork(run.tier.chain, policy, updateRequest(run, setting, process))
+        val network = updateNetwork()
+        if (network == SyncNetwork.OFF) return false
+        work.enqueueUniqueWork(run.tier.chain, policy, updateRequest(run, network, process))
         true
     }
 
@@ -162,17 +170,18 @@ internal class AndroidTransferHost(
     }
 
     /**
-     * The sync network setting changed: a run in [UPDATES] that was installed with another one
-     * starts again with it, also when it works, and Off cancels every run. Call it off the main thread.
+     * The network that automatic runs require can have changed, with the setting or tethering: a run
+     * in [UPDATES] that was installed with another one starts again with it, also when it works, and
+     * Off cancels every run. Call it off the main thread.
      */
     fun refreshUpdateNetwork(): Unit = synchronized(this) {
-        val setting = setting()
-        if (setting == SyncNetwork.OFF) {
+        val network = updateNetwork()
+        if (network == SyncNetwork.OFF) {
             cancelUpdates()
             return
         }
         val runs = work.getWorkInfosForUniqueWork(UPDATES).get()
-        val outdated = runs.firstOrNull { !it.state.isFinished && setting.tag !in it.tags } ?: return
+        val outdated = runs.firstOrNull { !it.state.isFinished && network.tag !in it.tags } ?: return
         enqueue(UpdateRun.of(outdated.tags), ExistingWorkPolicy.REPLACE)
     }
 
@@ -193,7 +202,9 @@ internal class AndroidTransferHost(
         }
         val periodic = backgroundRequest(UpdateTier.PERIODIC, setting, PERIOD_HOURS)
         work.enqueueUniquePeriodicWork(BACKGROUND_PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, periodic.build())
-        val fallback = backgroundRequest(UpdateTier.FALLBACK, setting, FALLBACK_HOURS)
+        // With Wi-Fi selected it looks on any network whether the phone shares its connection.
+        val anywhere = if (setting == SyncNetwork.WIFI) SyncNetwork.ANY else setting
+        val fallback = backgroundRequest(UpdateTier.FALLBACK, anywhere, FALLBACK_HOURS)
         if (lastSync != null) {
             // Without a delay only a fallback that never ran starts at once.
             if (fallbackDue(lastSync, now)) fallback.setInitialDelay(0, TimeUnit.HOURS)
@@ -208,17 +219,17 @@ internal class AndroidTransferHost(
 }
 
 /**
- * The work of [run] under [setting], installed by [process]. A run that finds the other chain at
+ * The work of [run] on [network], installed by [process]. A run that finds the other chain at
  * work retries after a short, slowly growing delay, so it takes over within minutes once that one ends.
  */
-private fun updateRequest(run: UpdateRun, setting: SyncNetwork, process: String): OneTimeWorkRequest =
+private fun updateRequest(run: UpdateRun, network: SyncNetwork, process: String): OneTimeWorkRequest =
     OneTimeWorkRequestBuilder<UpdateWorker>()
-        .setConstraints(updateConstraints(run.tier.network(setting), run.tier.charging))
+        .setConstraints(updateConstraints(run.tier.network(network), run.tier.charging))
         .setBackoffCriteria(BackoffPolicy.LINEAR, RETRY_SECONDS, TimeUnit.SECONDS)
         .apply {
             run.tags.forEach(::addTag)
             addTag(process)
-            if (run.tier.chain == UPDATES) addTag(setting.tag)
+            if (run.tier.chain == UPDATES) addTag(network.tag)
         }
         .build()
 

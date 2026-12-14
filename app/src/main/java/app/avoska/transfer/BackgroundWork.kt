@@ -68,7 +68,7 @@ internal data class UpdateRun(val tier: UpdateTier, val setAside: Set<String> = 
     }
 }
 
-/** Runs in [UPDATES] are tagged with the sync network setting they were installed with. */
+/** Runs in [UPDATES] are tagged with the network they were installed with. */
 internal val SyncNetwork.tag: String get() = "network:$name"
 
 /**

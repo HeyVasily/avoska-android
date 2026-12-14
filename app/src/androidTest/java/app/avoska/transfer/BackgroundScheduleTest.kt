@@ -42,7 +42,7 @@ class BackgroundScheduleTest {
     private fun waiting(name: String): List<WorkInfo> = infos(name).filterNot { it.state.isFinished }
 
     private var setting = SyncNetwork.WIFI
-    private val host = AndroidTransferHost(context, syncNetwork = { setting }, setting = { setting }) { permissionRequests++ }
+    private val host = AndroidTransferHost(context, syncNetwork = { setting }, updateNetwork = { setting }) { permissionRequests++ }
     private var permissionRequests = 0
 
     private fun WorkInfo.needs(capability: Int) = checkNotNull(constraints.requiredNetworkRequest).hasCapability(capability)
@@ -127,7 +127,7 @@ class BackgroundScheduleTest {
         assertEquals(first.constraints, second.constraints)
 
         // The process ends and the run starts the next one, which first installs it again, once.
-        val next = AndroidTransferHost(context, syncNetwork = { setting }, setting = { setting })
+        val next = AndroidTransferHost(context, syncNetwork = { setting }, updateNetwork = { setting })
         assertFalse(next.adopt(second.id, second.tags))
         assertFalse(next.adopt(second.id, second.tags))
         val third = infos(UPDATES_CHARGING).single()
