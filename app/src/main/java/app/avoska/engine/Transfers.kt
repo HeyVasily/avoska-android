@@ -627,7 +627,10 @@ internal class Transfers(
         connectivity: Boolean = false,
         cancelledByApp: Boolean = false,
         replaced: Boolean = false,
+        attempt: String? = null,
     ): Boolean = synchronized(lock) {
+        // The stop of a replaced job: the transfer queued for the same file belongs to the next one.
+        if (attempt != null && downloadStartStale(attempt)) return false
         val active = running
         val result = if (cancelledByApp) TransferResult.Stopped else systemResult(request, connectivity || replaced)
         if (active?.request == request) {

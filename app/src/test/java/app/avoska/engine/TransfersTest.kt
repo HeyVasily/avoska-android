@@ -1324,6 +1324,28 @@ class TransfersTest {
             run.await()
         }
 
+        // The stop of an earlier process's job can come after a request for the same file, while
+        // both wait for an automatic run to end: it ends that job alone.
+        val busy = fixture(ONE)
+        busy.backend.allowCompletion = false
+        val release = CompletableDeferred<Unit>()
+        busy.backend.releaseGate = release
+        val update = async { busy.transfers.run(UPDATE) }
+        runCurrent()
+        var stopped = false
+        val old = async { busy.transfers.run(download, attempt = "earlier process", isStopped = { stopped }) }
+        runCurrent()
+        assertTrue(busy.transfers.request(download))
+        stopped = true
+        assertFalse(busy.transfers.systemStopped(download, cancelledByApp = true, attempt = "earlier process"))
+        val next = async { busy.transfers.run(download, attempt = checkNotNull(busy.host.attempt)) }
+        runCurrent()
+        busy.backend.allowCompletion = true
+        release.complete(Unit)
+        assertEquals(TransferResult.Stopped, old.await())
+        assertEquals(TransferResult.Finished(1), next.await())
+        update.await()
+
         // Between a run and its continuation nothing is shown, and Stop holds the continuation back.
         val f = fixture(ONE)
         f.backend.allowCompletion = false

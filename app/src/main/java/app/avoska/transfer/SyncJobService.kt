@@ -131,6 +131,7 @@ class SyncJobService : JobService() {
             connectivity = connectivity,
             cancelledByApp = cancelled && !replaced,
             replaced = replaced,
+            attempt = job.attempt,
         )
     }
 
