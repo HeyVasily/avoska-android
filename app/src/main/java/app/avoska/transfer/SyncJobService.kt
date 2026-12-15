@@ -31,9 +31,12 @@ class SyncJobService : JobService() {
         val transfers = container.transfers ?: return false
         // Dispatched before Android refused the Sync's job: the refusal's Resume notification stays.
         if (request.kind == SyncKind.SYNC && transfers.syncStartRefused()) return false
-        // Dispatched before this process cancelled the job of a Download now stopped or paused earlier.
-        if (request.kind == SyncKind.SINGLE_DOWNLOAD && transfers.downloadStartRetired()) return false
-        val job = RunningJob(request, transfers, params.extras.getString(SYNC_CONSTRAINT), applicationContext.localDiscoveryLock())
+        // Dispatched before the job of an earlier Download now was cancelled or replaced.
+        val attempt = if (request.kind == SyncKind.SINGLE_DOWNLOAD) params.downloadAttempt() else null
+        if (attempt != null && transfers.downloadStartStale(attempt)) return false
+        val job = RunningJob(
+            request, transfers, params.extras.getString(SYNC_CONSTRAINT), applicationContext.localDiscoveryLock(), attempt,
+        )
         if (params.jobId == JOB_ID) finishingSync = null
         active[params.jobId] = job
         val notificationId = if (request.kind == SyncKind.SYNC) TransferNotifications.JOB_RUNNING_ID
@@ -67,7 +70,7 @@ class SyncJobService : JobService() {
             }
             var end = SyncJobEnd.QUIET
             try {
-                val result = transfers.run(request, isStopped = { job.stopped })
+                val result = transfers.run(request, isStopped = { job.stopped }, attempt = attempt)
                 DebugHooks.engineTrace.jobEnded(result)
                 if (active[params.jobId] === job) {
                     val status = transfers.state.value.takeIf { it.request == request }?.status
@@ -112,7 +115,7 @@ class SyncJobService : JobService() {
         val constraint = params.extras.getString(SYNC_CONSTRAINT)
         val job = active[params.jobId] ?: return connectivity && params.jobId == JOB_ID &&
             finishingSync?.connectivityStoppedAfterFinish(request, constraint) == true
-        if (!job.matches(request, constraint)) return false
+        if (!job.matches(request, constraint) || (job.attempt != null && job.attempt != params.downloadAttempt())) return false
         job.stopped = true
         // The coroutine may still flush parts; the job no longer runs.
         job.discovery?.release()
@@ -131,11 +134,15 @@ class SyncJobService : JobService() {
         )
     }
 
+    /** Empty for a job that a version without attempts installed. */
+    private fun JobParameters.downloadAttempt(): String = extras.getString(DOWNLOAD_ATTEMPT).orEmpty()
+
     internal class RunningJob(
         val request: TransferRequest,
         val transfers: Transfers,
         val constraint: String?,
         val discovery: HeldLock?,
+        val attempt: String? = null,
     ) {
         var stopped = false
 

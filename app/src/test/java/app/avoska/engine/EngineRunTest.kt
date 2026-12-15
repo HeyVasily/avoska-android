@@ -92,7 +92,7 @@ class EngineRunTest {
 
     private class Host : TransferHost {
         @Volatile var updates = 0
-        override fun schedule(request: TransferRequest, estimatedBytes: Long) = true
+        override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?) = true
         override fun enqueueUpdate() { updates++ }
         override fun resumeUpdate() = true
     }

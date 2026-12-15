@@ -18,6 +18,7 @@ import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
 
 internal data class TransferRequest(
     val kind: SyncKind,
@@ -155,7 +156,8 @@ internal class UserHoldInMemory : UserHolds {
 }
 
 internal interface TransferHost {
-    fun schedule(request: TransferRequest, estimatedBytes: Long): Boolean
+    /** The job of a Download now carries its [attempt] back to [Transfers.run]; a Sync has none. */
+    fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?): Boolean
     fun cancelScheduledDownload() = Unit
     fun cancelScheduledSync() = Unit
     fun cancelScheduledUpdate() = Unit
@@ -201,10 +203,11 @@ internal class Transfers(
     private var syncRefused = false
 
     /**
-     * The process started with a stopped or paused Download now: a start Android dispatched for its
-     * job ends without a transfer, also once the hold is lifted, until a Download now is accepted.
+     * The only Download now job whose start is accepted: the one of the last accepted request. A
+     * start that Android sent for an earlier job ends without a transfer, also for the same file.
+     * Null until this process knows one: Android may then be restarting a job of an earlier process.
      */
-    private var downloadRetired = false
+    private var downloadAttempt: String? = null
 
     private var running: Run? = null
     private var scheduled: TransferRequest? = null
@@ -221,7 +224,8 @@ internal class Transfers(
         holds.current?.let {
             // The process ended before it cancelled the Download now job. Done before anything can lift the hold.
             if (it.kind == SyncKind.SINGLE_DOWNLOAD) {
-                downloadRetired = true
+                // No job carries this one: a start already sent stays refused once the hold is lifted.
+                downloadAttempt = newAttempt()
                 if (host.hasScheduledDownload()) host.cancelScheduledDownload()
             }
             // Only Resume or Stop ends a pause, also one from before the process ended.
@@ -328,11 +332,12 @@ internal class Transfers(
         } else {
             previous.copy(next = id)
         }
+        val attempt = if (request.kind == SyncKind.SINGLE_DOWNLOAD) newAttempt() else null
         val scheduledNow = try {
             if (request.kind == SyncKind.UPDATE) {
                 host.resumeUpdate()
             } else {
-                host.schedule(request, estimate)
+                host.schedule(request, estimate, attempt)
             }
         } catch (e: Exception) {
             backend.report(e)
@@ -347,7 +352,7 @@ internal class Transfers(
                 pausedSync = null
                 syncRefused = false
             }
-            if (request.kind == SyncKind.SINGLE_DOWNLOAD) downloadRetired = false
+            if (attempt != null) downloadAttempt = attempt
             if (select && request.kind == SyncKind.SINGLE_DOWNLOAD) request.refs.forEach(backend::select)
             if (queueAfterSync) {
                 checkNotNull(active).instruction = NETWORK_PAUSE
@@ -606,8 +611,12 @@ internal class Transfers(
     /** Android refused the Sync's job, and no Sync was requested since: a Sync start is stale. */
     fun syncStartRefused(): Boolean = synchronized(lock) { syncRefused }
 
-    /** The Download now was stopped or paused in an earlier process, and none was requested since: its start is stale. */
-    fun downloadStartRetired(): Boolean = synchronized(lock) { downloadRetired }
+    /** The job of [attempt] was cancelled or replaced: its start is stale. */
+    fun downloadStartStale(attempt: String): Boolean = synchronized(lock) {
+        downloadAttempt?.let { it != attempt } == true
+    }
+
+    private fun newAttempt(): String = UUID.randomUUID().toString()
 
     fun waitingSyncConnectivityStopped(): Boolean = synchronized(lock) {
         waitingSync.value != null && systemStopped(SYNC, connectivity = true)
@@ -670,7 +679,8 @@ internal class Transfers(
      * one gets the folders it must leave as [setAside]. [admitted] decides whether an automatic run
      * may start; it is asked under the same lock that saves Stop and Pause. [pause] adds what this
      * run needs beyond the settings, all the time it works. [leftReachable] tells that an automatic
-     * run left files in a folder whose computer is connected.
+     * run left files in a folder whose computer is connected. [attempt] is what the job of a
+     * Download now carries, empty for a job of a version without it; null when no job calls.
      */
     suspend fun run(
         request: TransferRequest,
@@ -681,6 +691,7 @@ internal class Transfers(
         admitted: () -> Boolean = { holds.current == null },
         pause: () -> TransferPause? = { null },
         leftReachable: () -> Unit = {},
+        attempt: String? = null,
     ): TransferResult {
         var started: Run? = null
         while (true) {
@@ -698,7 +709,7 @@ internal class Transfers(
                 holds.current?.takeIf { it.kind == request.kind && request.kind != SyncKind.UPDATE }?.let {
                     return if (it.paused) USER_PAUSE else TransferResult.Stopped
                 }
-                if (request.kind == SyncKind.SINGLE_DOWNLOAD && downloadRetired) return TransferResult.Stopped
+                if (attempt != null && downloadStartStale(attempt)) return TransferResult.Stopped
                 val active = running
                 // A Sync retry and Download now have separate jobs, and share one engine hold.
                 if (request == SYNC && active != null && active.request.kind != SyncKind.UPDATE) {

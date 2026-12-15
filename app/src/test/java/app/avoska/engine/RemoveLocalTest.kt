@@ -48,7 +48,7 @@ class RemoveLocalTest {
             scope, NoProcess, File(tmp.root, "home"), File(tmp.root, "folders"), selection,
             StatusCache(File(tmp.root, "status.json")), catalogue, MutableStateFlow(null),
             transferHost = object : TransferHost {
-                override fun schedule(request: TransferRequest, estimatedBytes: Long) = false
+                override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?) = false
                 override fun enqueueUpdate() = Unit
                 override fun resumeUpdate() = false
             },

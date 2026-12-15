@@ -1295,12 +1295,13 @@ class TransfersTest {
                     assertEquals(TransferResult.Finished(1), late.transfers.run(SYNC))
                 } else late.transfers.appOpened()
                 val runs = late.backend.acquired.size
-                assertEquals(TransferResult.Stopped, late.transfers.run(download))
-                assertEquals(runs, late.backend.acquired.size)
-                // The user's next Download now runs.
+                assertEquals(TransferResult.Stopped, late.transfers.run(download, attempt = "earlier process"))
+                // Resume of the same file does not let it in either: only the job of that request runs.
+                late.backend.catalogue.clear()
                 assertTrue(late.transfers.request(download))
-                late.transfers.run(download)
-                assertEquals(runs + 1, late.backend.acquired.size)
+                assertEquals(TransferResult.Stopped, late.transfers.run(download, attempt = "earlier process"))
+                assertEquals(runs, late.backend.acquired.size)
+                assertEquals(TransferResult.Finished(1), late.transfers.run(download, attempt = checkNotNull(late.host.attempt)))
             }
             val refused = if (pause && request != UPDATE) TransferResult.Paused(TransferPause.USER) else TransferResult.Stopped
             assertEquals(refused, later.transfers.run(request))
@@ -1955,8 +1956,10 @@ class TransfersTest {
         var pendingUpdate = false
         val syncPauses = mutableListOf<TransferPause>()
         val scheduled = mutableListOf<TransferRequest>()
-        override fun schedule(request: TransferRequest, estimatedBytes: Long): Boolean {
+        var attempt: String? = null
+        override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?): Boolean {
             scheduled += request
+            this.attempt = attempt
             if (accept && request == SYNC) pendingSync = true
             return accept
         }

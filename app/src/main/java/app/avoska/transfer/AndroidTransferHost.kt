@@ -43,18 +43,18 @@ internal class AndroidTransferHost(
     /** Tags the runs this process installs. */
     private val process = "process:${UUID.randomUUID()}"
 
-    override fun schedule(request: TransferRequest, estimatedBytes: Long): Boolean {
+    override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?): Boolean {
         require(request.kind != SyncKind.UPDATE)
         val network = if (request.kind == SyncKind.SYNC) syncNetwork() else SyncNetwork.ANY
         if (network == SyncNetwork.OFF) return false
-        val scheduled = scheduleJob(request, estimatedBytes, network)
+        val scheduled = scheduleJob(request, estimatedBytes, network, attempt)
         if (scheduled) requestNotificationPermission()
         return scheduled
     }
 
-    private fun scheduleJob(request: TransferRequest, bytes: Long, network: SyncNetwork): Boolean =
+    private fun scheduleJob(request: TransferRequest, bytes: Long, network: SyncNetwork, attempt: String? = null): Boolean =
         try {
-            jobs.schedule(buildTransferJob(context, request, bytes, network)) == JobScheduler.RESULT_SUCCESS
+            jobs.schedule(buildTransferJob(context, request, bytes, network, attempt)) == JobScheduler.RESULT_SUCCESS
         } catch (e: RuntimeException) {
             Log.w(TRANSFER_LOG_TAG, "Could not schedule the transfer (${e.javaClass.simpleName})")
             false
@@ -253,6 +253,7 @@ private fun backgroundRequest(tier: UpdateTier, setting: SyncNetwork, hours: Lon
         .addTag(tier.tag)
 
 internal const val SYNC_CONSTRAINT = "syncConstraint"
+internal const val DOWNLOAD_ATTEMPT = "downloadAttempt"
 
 /** What became of the installed Sync job; a refusal names the constraint Android refused. */
 internal enum class SyncJobRefresh { KEPT, REPLACED, REFUSED_ANY, REFUSED_RESTRICTED }
@@ -282,6 +283,7 @@ internal fun buildTransferJob(
     request: TransferRequest,
     estimatedBytes: Long,
     network: SyncNetwork,
+    attempt: String? = null,
 ): JobInfo =
     JobInfo.Builder(
         if (request.kind == SyncKind.SYNC) SyncJobService.JOB_ID else SyncJobService.DOWNLOAD_JOB_ID,
@@ -290,5 +292,8 @@ internal fun buildTransferJob(
         .setUserInitiated(true)
         .setEstimatedNetworkBytes(estimatedBytes.coerceAtLeast(0), 0)
         .setRequiredNetwork(transferNetworkRequest(network))
-        .setExtras(TransferIntents.encode(request).apply { putString(SYNC_CONSTRAINT, network.name) })
+        .setExtras(TransferIntents.encode(request).apply {
+            putString(SYNC_CONSTRAINT, network.name)
+            if (attempt != null) putString(DOWNLOAD_ATTEMPT, attempt)
+        })
         .build()
