@@ -96,6 +96,7 @@ class FileProviderTest {
         val handlers = context.packageManager.queryIntentActivities(FileOpener.viewIntent(context, unknown, NO_APP_TYPE), 0)
         assertEquals("apps that open $NO_APP_TYPE", emptyList<String>(), handlers.map { it.activityInfo.packageName + "/" + it.activityInfo.name })
         assertEquals(OpenResult.NO_APP, FileOpener.open(context, unknown, NO_APP_TYPE))
+        assertEquals(OpenResult.NO_APP, FileOpener.open(context, unknown, NO_APP_TYPE, chooseApp = true))
     }
 
     private companion object {

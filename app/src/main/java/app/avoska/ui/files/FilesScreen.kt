@@ -150,7 +150,7 @@ fun FilesScreen(
         // Nothing suspends from here on, so the consumed state cannot cancel the open. Started from
         // the current activity, so Back in the other app returns here.
         viewModel.openConsumed()
-        viewModel.opened(request.ref, FileOpener.open(activity ?: context, request.target))
+        viewModel.opened(request.ref, FileOpener.open(activity ?: context, request.target, request.chooseApp))
     }
     fun leftScreen() {
         if (activity?.isChangingConfigurations != true) viewModel.cancelPendingOpen()

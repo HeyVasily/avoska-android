@@ -6,7 +6,7 @@ import app.avoska.engine.EntryState
 
 enum class FilesTab { ALL, ON_DEVICE }
 
-enum class MenuAction { DOWNLOAD_NOW, OPEN, REMOVE, DETAILS }
+enum class MenuAction { DOWNLOAD_NOW, OPEN, OPEN_WITH, REMOVE, DETAILS }
 
 /** An engine entry as a row. [onDeviceTab] rows sit under an [OnDeviceGroup] that names their folder. */
 data class FileRow(val entry: Entry, val onDeviceTab: Boolean = false) {
@@ -14,7 +14,10 @@ data class FileRow(val entry: Entry, val onDeviceTab: Boolean = false) {
     val menuActions: List<MenuAction>
         get() = buildList {
             val onDevice = entry.hasLocalCopy
-            if (onDevice && !entry.isFolder) add(MenuAction.OPEN)
+            if (onDevice && !entry.isFolder) {
+                add(MenuAction.OPEN)
+                add(MenuAction.OPEN_WITH)
+            }
             if (entry.state != EntryState.OnDevice && entry.state !is EntryState.Downloading) add(MenuAction.DOWNLOAD_NOW)
             if (onDevice) add(MenuAction.REMOVE)
             add(MenuAction.DETAILS)

@@ -163,7 +163,7 @@ class TapDownload(val ref: FileRef)
 class RemoveGroupRequest(val path: String, val refs: Set<FileRef>)
 
 /** A file to open and what the engine found for it: null when no copy is on the device. */
-data class OpenRequest(val ref: FileRef, val target: OpenTarget?)
+data class OpenRequest(val ref: FileRef, val target: OpenTarget?, val chooseApp: Boolean = false)
 
 /** [showAddress] once neither a store app nor a browser could open VLC's page. */
 data class NoPlayer(val ref: FileRef, val showAddress: Boolean = false)
@@ -346,7 +346,7 @@ class FilesViewModel(
         if (local.value.tapDownload === download) setKeep(download.ref, false)
     }
 
-    private fun openFile(entry: Entry) {
+    private fun openFile(entry: Entry, chooseApp: Boolean = false) {
         // An outdated copy opens as it is.
         val onDevice = entry.hasLocalCopy
         val transfer = if (onDevice) null else engine.downloadNow(entry.ref) ?: run {
@@ -371,7 +371,7 @@ class FilesViewModel(
                     if (final != EntryState.OnDevice && state.first() != EntryState.OnDevice) return@launch
                 }
                 val target = withContext(Dispatchers.IO) { engine.openTarget(entry.ref) }
-                local.update { it.copy(open = OpenRequest(entry.ref, target)) }
+                local.update { it.copy(open = OpenRequest(entry.ref, target, chooseApp)) }
             } finally {
                 if (download != null) local.update { if (it.tapDownload === download) it.copy(tapDownload = null) else it }
             }
@@ -420,6 +420,7 @@ class FilesViewModel(
             MenuAction.DOWNLOAD_NOW ->
                 if (engine.downloadNow(row.entry.ref) == null) downloadFailed(row.entry.ref)
             MenuAction.OPEN -> openFile(row)
+            MenuAction.OPEN_WITH -> openFile(row.entry, chooseApp = true)
             MenuAction.REMOVE -> requestRemove(row.entry.ref)
             MenuAction.DETAILS -> local.update { it.copy(details = row.entry.ref) }
         }

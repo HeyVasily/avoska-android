@@ -90,6 +90,31 @@ class FilesScreenTest {
     }
 
     @Test
+    fun openWithFromTheFileMenuReportsAMissingCopy() {
+        val file = DemoData.files().first { it.ref.path == "Series/Episode 01.mkv" }
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            val engine = remember {
+                val state = DemoData.initialState().copy(connecting = false, files = mapOf(file.ref to file))
+                DemoSyncEngine(scope, state, autoAdvance = false)
+            }
+            val model = viewModel { FilesViewModel(engine, AppSettings(), DemoData.FOLDER_ID, dir = "Series") }
+            AvoskaTheme { FilesScreen(model, onBack = {}, onOpenFolder = {}, onOpenSettings = {}) }
+        }
+
+        val menu = compose.activity.getString(R.string.more_actions, file.ref.name)
+        val action = text(R.string.action_open_with)
+        val missing = text(R.string.message_file_missing)
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText(file.ref.name).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription(menu).performClick()
+        compose.onNodeWithText(action).performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(missing).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(missing).assertIsDisplayed()
+    }
+
+    @Test
     fun rendersAMinoritySelectionInItsOwnUnit() {
         val files = DemoData.files().filter { it.ref.path.startsWith("Courses/") }.map {
             when (it.ref.name) {
