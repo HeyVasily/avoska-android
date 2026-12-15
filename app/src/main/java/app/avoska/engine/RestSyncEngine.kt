@@ -247,11 +247,14 @@ internal class RestSyncEngine(
             folders.value = buildFolders(live.value).associate { folder -> folder.id to catalogueData(folder.id) }
             cataloguePublished.value = true
             // A change of network servers or an explicit retry starts a new session.
-            combine(visible, offline, holds, appliedNetwork, held) { v, o, _, a, _ ->
+            combine(visible, offline, holds, appliedNetwork, held) { _, _, _, a, _ ->
                 // Read together: a new hold with the mode from before it would start a normal
                 // session, which reaches out over mobile data, and then restart it local-only.
                 val (count, mode) = sessionHolds.current()
-                trace.decideSession(v, o, count, sessionNetworkOptions(a, mode))
+                // The present values, in this order: combine can pair the app's opening with the
+                // value that offline had before it, which would start a session while offline.
+                val open = visible.value
+                trace.decideSession(open, offline.value, count, sessionNetworkOptions(a, mode))
             }
                 .combine(restart) { options, attempt -> options to attempt }
                 .distinctUntilChanged().collectLatest { (options, _) ->
