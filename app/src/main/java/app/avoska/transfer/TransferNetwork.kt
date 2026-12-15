@@ -11,6 +11,7 @@ import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Build
 import app.avoska.SyncNetwork
+import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.engine.PeerLinks
 import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.SyncPolicy
@@ -110,6 +111,9 @@ class TransferNetwork(context: Context) {
     private val mutable = MutableStateFlow(currentState())
     val state: StateFlow<NetworkState?> = mutable.asStateFlow()
 
+    /** The last read of [tethering] failed, and the log says so. */
+    @Volatile private var tetheringUnread = false
+
     init {
         connectivity.registerDefaultNetworkCallback(
             object : ConnectivityManager.NetworkCallback() {
@@ -169,7 +173,12 @@ class TransferNetwork(context: Context) {
         @Suppress("DEPRECATION") // The networks of this moment; a callback would report them later.
         val own = connectivity.allNetworks.filterNot(::isLocalNetwork).map { connectivity.getLinkProperties(it)?.interfaceName }
         sharedSubnets(broadcast, own)
-    }.getOrDefault(emptyList())
+    }.onSuccess { tetheringUnread = false }.getOrElse {
+        // Read again and again while a run works: one entry until it can be read.
+        if (!tetheringUnread && it is Exception) DiagnosticLog.error("reading the phone's hotspot", it)
+        tetheringUnread = true
+        emptyList()
+    }
 
     /** From Android 15 on, the hotspot itself can be a network too. */
     private fun isLocalNetwork(network: Network): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&

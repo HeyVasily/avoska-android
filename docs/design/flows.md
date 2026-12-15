@@ -223,7 +223,7 @@ If every device that shares a folder with files left stays disconnected for five
 - Offline mode: a toggle. When on, the app uses no network.
 - Storage shows space used by downloaded files and free space. It opens On device sorted by size, via the folder list when several folders are configured.
 - Data used: approximate data received and sent while syncing, for this month and earlier months, over the local network and over the internet. Every 10 minutes during a transfer and when it ends, the app adds the growth of Syncthing's per-connection byte counters; relayed connections count as internet, connections Syncthing marks as LAN as local network.
-- About: version, open-source licences, View report and Send diagnostics, and View log: recent sync, automatic sync, connection and pairing events with their time and the reason of each error, newest first.
+- About: version, open-source licences, View report and Send diagnostics, and View log: recent sync, automatic sync, connection and pairing events with their time and the reason of each error, newest first. For automatic sync this includes runs that did not start, left files for later or were stopped by Android.
 
 Permissions are requested at the moment they are needed, following Android guidance: camera on Scan, notifications on the first download of selected content, automatic or with Sync, or the first Download now.
 

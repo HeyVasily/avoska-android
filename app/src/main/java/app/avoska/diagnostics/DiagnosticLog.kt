@@ -4,6 +4,7 @@ import android.util.Log
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.Executors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -52,6 +53,19 @@ internal object DiagnosticLog {
 
     /** Waits until every event recorded before this call is on disk, also in a cancelled coroutine. */
     suspend fun flush() = withContext(NonCancellable + writer) {}
+
+    /** Runs a worker's [work]: an error that ends it is logged, and its events are on disk when this returns. */
+    suspend fun <T> worker(operation: String, work: suspend () -> T): T = try {
+        work()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        error(operation, e)
+        throw e
+    } finally {
+        // Android may end the process as soon as a worker returns.
+        flush()
+    }
 
     /** Every event recorded before this call that is still kept, oldest first. */
     @Throws(IOException::class)

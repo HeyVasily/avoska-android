@@ -20,18 +20,7 @@ import kotlinx.coroutines.withContext
 
 /** One automatic run in its tier's chain; a run that uses its time installs a continuation in its place. */
 class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
-    override suspend fun doWork(): Result = try {
-        update()
-    } catch (e: CancellationException) {
-        DiagnosticLog.info("Automatic sync interrupted: ${stopText(stopReason)}")
-        throw e
-    } catch (e: Exception) {
-        DiagnosticLog.error("automatic sync", e)
-        throw e
-    } finally {
-        // Android may end the process as soon as this returns.
-        DiagnosticLog.flush()
-    }
+    override suspend fun doWork(): Result = DiagnosticLog.worker("automatic sync") { update() }
 
     private suspend fun update(): Result = coroutineScope {
         val container = withContext(Dispatchers.Main.immediate) { (applicationContext as AvoskaApp).container() }
@@ -75,6 +64,8 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
             }
         } catch (e: CancellationException) {
             trace.workerStopped(stopReason)
+            // Only here: a run also replaces itself, before and after its transfer, which cancels it.
+            DiagnosticLog.info("Automatic sync interrupted: ${stopText(stopReason)}")
             throw e
         } finally {
             discovery?.release()
@@ -87,7 +78,10 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
         when {
             // Cancels this work, whose result then no longer matters.
             result is TransferResult.Continued -> container.continueUpdate(id, run.copy(setAside = result.setAside))
-            leftReachable && !run.again -> container.runAgain(id, run)
+            leftReachable && !run.again -> {
+                DiagnosticLog.info("Automatic sync looks for the files it left again in 15 minutes")
+                container.runAgain(id, run)
+            }
             else -> container.forgetAgain(id, tier)
         }
         workResult(result)
@@ -96,8 +90,10 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
     private fun stopText(reason: Int): String = when (reason) {
         WorkInfo.STOP_REASON_TIMEOUT -> "time limit"
         WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY -> "no allowed network"
+        WorkInfo.STOP_REASON_CONSTRAINT_CHARGING -> "the phone no longer charges"
         WorkInfo.STOP_REASON_CONSTRAINT_BATTERY_NOT_LOW -> "low battery"
         WorkInfo.STOP_REASON_CONSTRAINT_STORAGE_NOT_LOW -> "low storage"
+        WorkInfo.STOP_REASON_QUOTA -> "Android's background time is used up"
         WorkInfo.STOP_REASON_CANCELLED_BY_APP -> "cancelled by Avoska"
         WorkInfo.STOP_REASON_BACKGROUND_RESTRICTION -> "background use restricted"
         else -> "Android stop reason $reason"

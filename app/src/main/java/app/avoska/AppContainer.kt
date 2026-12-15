@@ -194,7 +194,10 @@ class AppContainer(context: Context, demo: Boolean) {
     internal fun startPeriod(run: UpdateRun): Boolean {
         if (host == null) return false
         if (run.again) {
-            return updateAllowed(run.tier) && real?.hasSelection() == true && host.startBackgroundUpdate(run)
+            if (!updateAllowed(run.tier) || real?.hasSelection() != true) return false
+            // A run that Android ended with its process could not log that itself.
+            DiagnosticLog.info("Automatic sync tries again: the last run left files or ended with its process")
+            return host.startBackgroundUpdate(run)
         }
         if (!periodDue(run.tier)) return false
         transfers?.backgroundRunDue()

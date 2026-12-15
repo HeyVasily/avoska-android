@@ -1943,8 +1943,12 @@ class TransfersTest {
             f.backend.terminal += TransferProgress("failed", reason, emptyList())
             assertEquals(TransferResult.Failed(SyncFailure.OTHER), f.transfers.run(UPDATE))
         }
+        f.backend.indexRead = false
+        f.backend.catalogue += ONE
+        assertEquals(TransferResult.Failed(SyncFailure.OTHER), f.transfers.run(UPDATE))
         assertTrue(f.transfers.request(SYNC))
-        assertEquals(TransferResult.Busy, f.transfers.run(UPDATE))
+        // WorkManager tries a deferred run again and again: one entry.
+        repeat(2) { assertEquals(TransferResult.Busy, f.transfers.run(UPDATE)) }
         assertEquals(
             listOf(
                 "Automatic sync failed: IllegalStateException",
@@ -1952,9 +1956,62 @@ class TransfersTest {
                 "Automatic sync failed: not enough free space",
                 "Automatic sync failed: no computer could send a file",
                 "Automatic sync failed: the phone could not read or write a file",
+                "Automatic sync failed: a folder could not be read",
                 "Automatic sync not started: another transfer is running or waiting",
             ),
             DiagnosticLog.events().map { it.message }.filter { "failed" in it || "ended" in it || "not started" in it },
+        )
+    }
+
+    @Test
+    fun whatAnAutomaticRunLeavesIsLogged() = runTest {
+        DiagnosticLog.open(folder.root)
+        val f = fixture(ONE, TWO)
+        f.backend.away += ONE.folderId
+        assertEquals(TransferResult.Finished(1), f.transfers.run(UPDATE))
+        f.backend.away.clear()
+        f.backend.withoutSource += ONE.folderId
+        assertEquals(TransferResult.Continued(), f.transfers.run(UPDATE, budgetMillis = 60_000))
+        assertEquals(TransferResult.Unreachable, f.transfers.run(UPDATE))
+        assertEquals(
+            listOf(
+                "Automatic sync left files for later, folders: 1",
+                "Automatic sync finished, files downloaded: 1",
+                "Automatic sync used its time, the rest continues in a new run",
+                "Automatic sync set a folder aside: no computer sent its files for 5 minutes",
+                "Automatic sync left files for later, folders: 1",
+                "Automatic sync ended: no computer with files to download connected in time",
+            ),
+            DiagnosticLog.events().map { it.message }.filter { "downloading" !in it },
+        )
+    }
+
+    @Test
+    fun refusedStartsAndUnsavedHoldsAreLoggedButARestoredPauseIsNot() = runTest {
+        DiagnosticLog.open(folder.root)
+        // The process ended between saving the pause and cancelling the job.
+        val holds = FakeHolds().apply { current = UserHold(SyncKind.SINGLE_DOWNLOAD, paused = true, listOf(ONE)) }
+        val f = fixture(ONE, holds = holds, host = FakeHost().apply { pendingDownload = true })
+        assertEquals(TransferResult.Stopped, f.transfers.run(UPDATE))
+        holds.writable = false
+        assertFalse(f.transfers.resume())
+        assertFalse(f.transfers.stop())
+        holds.writable = true
+        assertTrue(f.transfers.stop())
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ONE))
+        assertTrue(f.transfers.request(download))
+        assertEquals(TransferResult.Stopped, f.transfers.run(download, attempt = "earlier"))
+        assertEquals(
+            listOf(
+                "Download now not started: its job outlived the user's stop or pause",
+                "Automatic sync not started: the settings, or the user's stop or pause, do not allow it",
+                "Download now failed: the end of the user's stop or pause could not be saved, estimated bytes: 0",
+                "Download now goes on: the user's stop could not be saved",
+                "Download now stopped",
+                "Download now scheduled, estimated bytes: 0",
+                "Download now not started: its job was cancelled or replaced",
+            ),
+            DiagnosticLog.events().map { it.message },
         )
     }
 

@@ -14,6 +14,7 @@ import androidx.work.PeriodicWorkRequest
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import app.avoska.SyncNetwork
+import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncStatus
 import app.avoska.engine.TransferHost
@@ -56,7 +57,7 @@ internal class AndroidTransferHost(
         try {
             jobs.schedule(buildTransferJob(context, request, bytes, network, attempt)) == JobScheduler.RESULT_SUCCESS
         } catch (e: RuntimeException) {
-            Log.w(TRANSFER_LOG_TAG, "Could not schedule the transfer (${e.javaClass.simpleName})")
+            DiagnosticLog.error("scheduling a transfer", e)
             false
         }
 

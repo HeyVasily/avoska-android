@@ -906,7 +906,7 @@ internal class RestSyncEngine(
             process.start(home, networkJson, deviceName)
         } catch (e: Exception) {
             Log.e(TAG, "Syncthing did not start", e)
-            DiagnosticLog.error("engine start", e)
+            DiagnosticLog.error(if (held.value?.subnets == null) "engine start" else "engine start on the phone's hotspot", e)
             live.update { it.copy(running = false, failure = e.message ?: e.toString()) }
             return
         }

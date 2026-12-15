@@ -33,7 +33,7 @@ class SyncJobService : JobService() {
         if (request.kind == SyncKind.SYNC && transfers.syncStartRefused()) return false
         // Dispatched before the job of an earlier Download now was cancelled or replaced.
         val attempt = if (request.kind == SyncKind.SINGLE_DOWNLOAD) params.downloadAttempt() else null
-        if (attempt != null && transfers.downloadStartStale(attempt)) return false
+        if (attempt != null && transfers.refusesStaleStart(attempt)) return false
         val job = RunningJob(
             request, transfers, params.extras.getString(SYNC_CONSTRAINT), applicationContext.localDiscoveryLock(), attempt,
         )

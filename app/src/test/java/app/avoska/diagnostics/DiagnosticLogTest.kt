@@ -8,6 +8,7 @@ import app.avoska.engine.FolderOffer
 import app.avoska.ui.UiLog
 import app.avoska.ui.peerChanges
 import java.io.File
+import java.io.IOException
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.CountDownLatch
@@ -75,6 +76,12 @@ class DiagnosticLogTest {
         assertEquals(expected, report.trimEnd().lines().map { it.substringAfter(": ") })
         val stored = File(folder.root, "events.log").readText()
         listOf("stun.example", "old-peer", "fixture-value", "STALE").forEach { assertTrue(it, it !in stored) }
+    }
+
+    @Test
+    fun anErrorThatEndsAWorkerIsOnDiskWhenItReturns() = runTest {
+        runCatching { DiagnosticLog.worker("a background sync check") { throw IOException("/private/path") } }
+        assertTrue(File(folder.root, "events.log").readText().endsWith("Error during a background sync check: IOException\n"))
     }
 
     @Test
