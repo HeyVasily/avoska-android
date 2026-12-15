@@ -1290,6 +1290,8 @@ class Scenario:
 
     def network_servers_off(self):
         ui = self.ui
+        # The row can start under the navigation bar, where a tap goes Back instead.
+        ui.scroll("down", "About and licences")
         ui.tap("Discovery and relays")
         self.wait(20, "Discovery and relays screen", ui.has, "Public servers")
         ui.tap("Off")
@@ -1307,7 +1309,8 @@ class Scenario:
         self.expect("saving Off causes exactly one restart", lambda d: d["engine"]["starts"] == before["starts"] + 1
                     and d["engine"]["stops"] == before["stops"] + 1)
         ui.key("BACK")
-        self.wait(20, "Settings after saving Off", ui.has, "Offline mode")
+        self.wait(20, "Settings after saving Off", ui.has, "Show my device ID")
+        ui.scroll("up", "Sync network")
         self.check("Discovery and relays Off restarts Syncthing once and reconnects the static peer")
 
     def verify_idle_sessions(self):
