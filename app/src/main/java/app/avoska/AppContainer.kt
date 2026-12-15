@@ -72,8 +72,11 @@ class AppContainer(context: Context, demo: Boolean) {
     // Demo scenes start from defaults every time; the real app keeps the user's settings.
     val settings = if (demo) AppSettings() else AppSettings(File(context.filesDir, "settings.properties"))
     internal val playbackPositions = PlaybackPositions(if (demo) null else File(context.filesDir, "playback-positions.json"))
-    /** Puts a video in the playback service; false when it has no file. Only while the service runs. Main thread. */
-    internal var openVideo: suspend (OpenTarget, Locale) -> Boolean = { _, _ -> false }
+    /**
+     * Puts a video in the playback service; without one, or without its file, empties the service and
+     * returns false. Only while the service runs. Main thread.
+     */
+    internal var openVideo: suspend (OpenTarget?, Locale) -> Boolean = { _, _ -> false }
     /** Pauses the video and ends the playback service; nothing while it does not run. Main thread. */
     internal var stopPlayback: () -> Unit = {}
     // Activity starts, stops and user transfer results are handled on the main thread.

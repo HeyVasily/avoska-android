@@ -24,6 +24,7 @@ import androidx.media3.ui.PlayerView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.avoska.AvoskaApp
+import app.avoska.engine.FileRef
 import app.avoska.engine.OpenTarget
 import app.avoska.engine.waitUntil
 import app.avoska.open.FileOpener
@@ -118,7 +119,7 @@ class PlaybackTest {
     }
 
     @Test
-    fun theNotificationReturnsToTheVideoAndSwitchesToAnUpdateFromTheBeginning() {
+    fun returningToTheVideoSwitchesToAnUpdateFromTheBeginningAndEndsOneThatWasWithdrawn() {
         open(clip)
         player { it.seekTo(60_000) }
         waitUntil("the video is at one minute", 30_000) { savedPosition() >= 60_000 }
@@ -129,6 +130,18 @@ class PlaybackTest {
         leaveAndReturn { rename(update, clip.file) }
         waitUntil("the update waits at its beginning", 30_000) { sessionState() == "PAUSED" && player { it.currentPosition } == 0L }
         assertTrue("the old file keeps its position", savedPosition() >= 60_000)
+
+        key = PinnedVideo.open(clip.file)!!.use { it.key }.also(keys::add)
+        player { it.seekTo(30_000); it.play() }
+        waitUntil("the update plays", 30_000) { sessionState() == "PLAYING" && savedPosition() >= 30_000 }
+        // Its file is still there, but the app's engine does not have it any more.
+        val withdrawn = Intent().putTarget(clip.copy(ref = FileRef("withdrawn", clip.name)))
+        leaveAndReturn({ context.startActivity(PlayerActivity.returnIntent(context, withdrawn.extras!!)) }) {}
+        waitUntil("the session is empty", 30_000) { sessionState() == "NONE" }
+        assertTrue("the withdrawn video keeps its position", savedPosition() >= 30_000)
+        shell("cmd media_session dispatch play")
+        // Play has arrived, and there is nothing to play.
+        waitUntil("Play ends at once", 30_000) { sessionState() == "STOPPED" }
     }
 
     @Test
@@ -199,14 +212,14 @@ class PlaybackTest {
         waitUntil("Back ends playback", 30_000) { sessionState() == null }
     }
 
-    /** Covers the player, like the browser that Get VLC opens in its task, and comes back through the notification. */
-    private fun leaveAndReturn(meanwhile: () -> Unit) {
+    /** Covers the player, like the browser that Get VLC opens in its task, and comes back, as a rule through the notification. */
+    private fun leaveAndReturn(back: () -> Unit = { playbackNotification().contentIntent.send() }, meanwhile: () -> Unit) {
         val player = activity!!
         instrumentation.runOnMainSync { player.startActivity(Intent(player, ComponentActivity::class.java)) }
         waitUntil("the player is covered", 30_000) { player.lifecycle.currentState == Lifecycle.State.CREATED }
         meanwhile()
-        playbackNotification().contentIntent.send()
-        waitUntil("the notification returns to the player", 30_000) { player.lifecycle.currentState == Lifecycle.State.RESUMED }
+        back()
+        waitUntil("the player is back", 30_000) { player.lifecycle.currentState == Lifecycle.State.RESUMED }
     }
 
     /** As a download publishes a file: what was at [to] is replaced at once. */

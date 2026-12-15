@@ -98,11 +98,8 @@ class PlayerActivity : ComponentActivity() {
             val video = target ?: return@launch
             // The file can be gone, or be another one, since this screen was opened.
             val published = withContext(Dispatchers.IO) { video.published(container.engine::openTarget) }
-            missing = published == null || !container.openVideo(published, resources.configuration.locales[0])
-            if (published == null || missing) {
-                player.pause()
-                return@launch
-            }
+            missing = !container.openVideo(published, resources.configuration.locales[0])
+            if (published == null || missing) return@launch
             target = published
             if (playNow) player.play()
             playNow = false

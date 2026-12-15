@@ -99,13 +99,18 @@ class UI:
         self.tap_node(self.switch(text))
 
     def scroll(self, direction, text):
-        """Drags the page half a screen "down" or "up", until its last or first row [text] shows."""
-        x, middle = center(self.nodes[0])
-        start, end = middle * 3 // 2, middle // 2
-        if direction == "up":
-            start, end = end, start
-        self.act("input", "swipe", *map(str, (x, start, x, end, 300)))
-        self.wait(15, f"{text!r} after scrolling {direction}", self.has, text)
+        """Drags the page "down" or "up" by half a screen at a time, until its last or first row [text] shows."""
+        def shown():
+            seen = self.has(text)
+            if seen is False:
+                x, middle = center(self.nodes[0])
+                start, end = middle * 3 // 2, middle // 2
+                if direction == "up":
+                    start, end = end, start
+                self.act("input", "swipe", *map(str, (x, start, x, end, 300)))
+            return seen
+
+        self.wait(30, f"{text!r} after scrolling {direction}", shown)
 
     def key(self, key):
         self.act("input", "keyevent", f"KEYCODE_{key}")

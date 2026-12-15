@@ -102,13 +102,18 @@ class PlaybackService : MediaSessionService() {
 
     /**
      * Opens the file that is at the video's path now. The session stays as it is when it has this very
-     * file; another file takes its place, paused where it stopped last time. False without a file.
+     * file; another file takes its place, paused where it stopped last time. False without a file, or
+     * without a [video]: then the session has nothing to play either.
      */
-    private suspend fun open(video: OpenTarget, locale: Locale): Boolean {
+    private suspend fun open(video: OpenTarget?, locale: Locale): Boolean {
         var spare: PinnedVideo? = null
         try {
-            withContext(Dispatchers.IO) { spare = PinnedVideo.open(video.file) }
-            val opened = spare ?: return false
+            if (video != null) withContext(Dispatchers.IO) { spare = PinnedVideo.open(video.file) }
+            val opened = spare
+            if (video == null || opened == null) {
+                clear()
+                return false
+            }
             if (player.playbackState != Player.STATE_IDLE && player.currentMediaItem?.mediaId == opened.key) return true
             player.pause()
             savePosition()
@@ -122,6 +127,16 @@ class PlaybackService : MediaSessionService() {
             // The file that was replaced, or the new one when it is not needed or the caller has gone.
             spare?.close()
         }
+    }
+
+    /** Only pausing would let a headset or the system's controls play on a video that is gone. */
+    private fun clear() {
+        player.pause()
+        savePosition()
+        player.stop()
+        player.clearMediaItems()
+        pinned?.close()
+        pinned = null
     }
 
     private val callback = object : MediaSession.Callback {

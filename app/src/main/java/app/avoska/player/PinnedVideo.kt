@@ -31,10 +31,20 @@ internal class PinnedVideo private constructor(
      */
     val key: String,
 ) : Closeable {
-    /** The same open file for one reader, which closes it: it can still be reading when this closes. */
-    fun reader(): ParcelFileDescriptor = descriptor.dup()
+    private var closed = false
 
-    override fun close() = descriptor.close()
+    /**
+     * The same open file for one reader, which closes it: it can still be reading when this closes.
+     * A loader of a replaced video can ask too late, and then fails.
+     */
+    @Synchronized
+    fun reader(): ParcelFileDescriptor = if (closed) throw IOException("The video was closed") else descriptor.dup()
+
+    @Synchronized
+    override fun close() {
+        closed = true
+        descriptor.close()
+    }
 
     companion object {
         /** Null when there is no regular file to read. */
@@ -66,6 +76,7 @@ internal class PinnedDataSource(private val video: PinnedVideo) : BaseDataSource
     private var reader: ParcelFileDescriptor? = null
     private var uri: Uri? = null
     private var position = 0L
+    /** Can be more than the file has left: the answer to a request with a length is that length. */
     private var remaining = 0L
 
     override fun open(dataSpec: DataSpec): Long {
@@ -77,7 +88,7 @@ internal class PinnedDataSource(private val video: PinnedVideo) : BaseDataSource
         if (available < 0) throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
         reader = video.reader()
         position = dataSpec.position
-        remaining = if (dataSpec.length == C.LENGTH_UNSET.toLong()) available else minOf(dataSpec.length, available)
+        remaining = if (dataSpec.length == C.LENGTH_UNSET.toLong()) available else dataSpec.length
         transferStarted(dataSpec)
         return remaining
     }
