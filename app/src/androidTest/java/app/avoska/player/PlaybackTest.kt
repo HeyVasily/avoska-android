@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.system.Os
 import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.View
@@ -23,7 +24,6 @@ import androidx.media3.ui.PlayerView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.avoska.AvoskaApp
-import app.avoska.engine.FileStamp
 import app.avoska.engine.OpenTarget
 import app.avoska.engine.waitUntil
 import app.avoska.open.FileOpener
@@ -55,8 +55,10 @@ class PlaybackTest {
     private val foreign = File(dir, if (language.language == "de") "Clip.fr.srt" else "Clip.de.srt")
     /** Named with the three-letter code of the phone's language, as "eng". */
     private val subtitles = File(dir, "Clip.${language.isO3Language}.srt")
-    private var clip = OpenTarget(File(dir, "Clip.mp4"), "Clip.mp4", listOf(foreign, subtitles), contentId = "playback-test")
-    private val updated = clip.copy(contentId = "playback-test-updated")
+    private val clip = OpenTarget(File(dir, "Clip.mp4"), "Clip.mp4", listOf(foreign, subtitles))
+    /** The file that [open] opened last, and all of them. */
+    private var key = ""
+    private val keys = mutableSetOf<String>()
     private var hadNetwork = false
     private var turnedAirplaneModeOn = false
 
@@ -64,13 +66,10 @@ class PlaybackTest {
     fun setUp() {
         dir.mkdirs()
         instrumentation.context.assets.open("clip.mp4").use { input -> clip.file.outputStream().use(input::copyTo) }
-        // As a download does: positions are saved only while the file is still the one that was opened.
-        assertTrue(clip.file.setLastModified(MODIFIED))
-        clip = clip.copy(stamp = FileStamp(clip.file.length(), MODIFIED))
         foreign.writeText("1\n00:00:00,000 --> 00:02:00,000\nNot the phone's language\n")
         subtitles.writeText("1\n00:00:00,000 --> 00:02:00,000\nHello from the file\n")
         hadNetwork = connectivity.activeNetwork != null
-        if (shell("cmd connectivity airplane-mode").trim() != "enabled") {
+        if (shell("cmd connectivity airplane-mode").trim() == "disabled") {
             turnedAirplaneModeOn = true
             shell("cmd connectivity airplane-mode enable")
         }
@@ -85,7 +84,7 @@ class PlaybackTest {
             waitUntil("playback ends with the player", 30_000) { sessionState() == null }
         } finally {
             container.settings.setPlayWithScreenOff(true)
-            listOf(clip, updated).forEach { container.playbackPositions.set(it.contentId!!, 0, null) }
+            keys.forEach { container.playbackPositions.set(it, 0, null) }
             dir.deleteRecursively()
             if (turnedAirplaneModeOn) shell("cmd connectivity airplane-mode disable")
         }
@@ -99,9 +98,7 @@ class PlaybackTest {
         player { it.seekTo(60_000) }
         waitUntil("the video is at one minute", 30_000) { savedPosition() >= 60_000 }
         val stopped = player { it.currentPosition }
-        // Not a key: Android's note about its first full-screen window would take it.
-        instrumentation.runOnMainSync { activity!!.onBackPressedDispatcher.onBackPressed() }
-        waitUntil("Back ends playback", 30_000) { sessionState() == null }
+        close()
 
         open(clip)
         val resumed = player { it.currentPosition }
@@ -121,22 +118,47 @@ class PlaybackTest {
     }
 
     @Test
-    fun theNotificationReturnsToTheVideoAndAnUpdatedFileStartsOver() {
+    fun theNotificationReturnsToTheVideoAndSwitchesToAnUpdateFromTheBeginning() {
         open(clip)
         player { it.seekTo(60_000) }
         waitUntil("the video is at one minute", 30_000) { savedPosition() >= 60_000 }
-        val player = activity!!
-        // Like the browser that Get VLC opens: above the player, in its task.
-        instrumentation.runOnMainSync { player.startActivity(Intent(player, ComponentActivity::class.java)) }
-        waitUntil("the player is covered", 30_000) { player.lifecycle.currentState == Lifecycle.State.CREATED }
-        playbackNotification().contentIntent.send()
-        waitUntil("the notification returns to the player", 30_000) { player.lifecycle.currentState == Lifecycle.State.RESUMED }
+        val update = clip.file.copyTo(File(dir, "update"))
+        leaveAndReturn {}
         assertEquals("PLAYING", sessionState())
 
-        assertEquals(OpenResult.OPENED, FileOpener.open(context, updated))
-        waitUntil("the update plays from the beginning", 30_000) {
-            container.playbackPositions.get(updated.contentId!!) in 1L..30_000L
-        }
+        leaveAndReturn { rename(update, clip.file) }
+        waitUntil("the update waits at its beginning", 30_000) { sessionState() == "PAUSED" && player { it.currentPosition } == 0L }
+        assertTrue("the old file keeps its position", savedPosition() >= 60_000)
+    }
+
+    @Test
+    fun aReplacedFileChangesNeitherTheOpenVideoNorItsPositionAndARenamedOneResumes() {
+        // Both exist while the clip does, as a download does, so neither can get its inode.
+        val damaged = File(dir, "damaged").apply { writeBytes(ByteArray(clip.file.length().toInt())) }
+        val twin = clip.file.copyTo(File(dir, "twin"))
+        listOf(clip.file, twin).forEach { assertTrue(it.setLastModified(MODIFIED)) }
+        open(clip)
+        player { it.seekTo(60_000) }
+        waitUntil("the video is at one minute", 30_000) { savedPosition() >= 60_000 }
+        rename(damaged, clip.file)
+        // The player keeps nothing behind its position, so this reads the file again.
+        player { it.seekTo(10_000) }
+        waitUntil("the open video plays on", 30_000) { savedPosition() in 15_000L..50_000L }
+        assertEquals("PLAYING", sessionState())
+        close()
+
+        rename(twin, clip.file)
+        open(clip)
+        val started = player { it.currentPosition }
+        assertTrue("another file of the same size and time started at $started", started < 10_000)
+        player { it.seekTo(60_000) }
+        waitUntil("the video is at one minute", 30_000) { savedPosition() >= 60_000 }
+        close()
+
+        val renamed = File(dir, "Renamed.mp4").also { rename(clip.file, it) }
+        open(OpenTarget(renamed, renamed.name))
+        val resumed = player { it.currentPosition }
+        assertTrue("the renamed video resumed at $resumed", resumed in 60_000L..80_000L)
     }
 
     @Test
@@ -159,6 +181,7 @@ class PlaybackTest {
 
     /** Opens the video as a tap on its row does, and waits until it plays. */
     private fun open(target: OpenTarget) {
+        key = PinnedVideo.open(target.file)!!.use { it.key }.also(keys::add)
         val monitor = ActivityMonitor(PlayerActivity::class.java.name, null, false)
         instrumentation.addMonitor(monitor)
         try {
@@ -170,6 +193,25 @@ class PlaybackTest {
         waitUntil("the video plays", 30_000) { sessionState() == "PLAYING" }
     }
 
+    private fun close() {
+        // Not a key: Android's note about its first full-screen window would take it.
+        instrumentation.runOnMainSync { activity!!.onBackPressedDispatcher.onBackPressed() }
+        waitUntil("Back ends playback", 30_000) { sessionState() == null }
+    }
+
+    /** Covers the player, like the browser that Get VLC opens in its task, and comes back through the notification. */
+    private fun leaveAndReturn(meanwhile: () -> Unit) {
+        val player = activity!!
+        instrumentation.runOnMainSync { player.startActivity(Intent(player, ComponentActivity::class.java)) }
+        waitUntil("the player is covered", 30_000) { player.lifecycle.currentState == Lifecycle.State.CREATED }
+        meanwhile()
+        playbackNotification().contentIntent.send()
+        waitUntil("the notification returns to the player", 30_000) { player.lifecycle.currentState == Lifecycle.State.RESUMED }
+    }
+
+    /** As a download publishes a file: what was at [to] is replaced at once. */
+    private fun rename(from: File, to: File) = Os.rename(from.path, to.path)
+
     /**
      * The playback state of the app's media session as the system sees it; null without a session.
      * Read by the shell: while the test holds the shell's identity itself, Android 16 refuses the app
@@ -179,7 +221,7 @@ class PlaybackTest {
         .substringAfter("package=${context.packageName}\n", "").substringBefore("package=")
         .let { Regex("""state=PlaybackState \{state=(\w+)""").find(it)?.groupValues?.get(1) }
 
-    private fun savedPosition() = container.playbackPositions.get(clip.contentId!!)
+    private fun savedPosition() = container.playbackPositions.get(key)
 
     /** Reads or controls the player as its screen does. */
     private fun <T> player(action: (Player) -> T): T {
@@ -232,7 +274,6 @@ class PlaybackTest {
             .use { it.readBytes().decodeToString() }
 
     private companion object {
-        /** Not a whole second, like the times of most files. */
         const val MODIFIED = 1_790_000_000_123L
     }
 }

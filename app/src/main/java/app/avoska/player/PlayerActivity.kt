@@ -39,7 +39,7 @@ import kotlinx.coroutines.withContext
 class PlayerActivity : ComponentActivity() {
     private lateinit var container: AppContainer
     private var target by mutableStateOf<OpenTarget?>(null)
-    /** The engine no longer has the file. */
+    /** There is no file to play any more. */
     private var missing by mutableStateOf(false)
     private var player by mutableStateOf<MediaController?>(null)
     private var connection: ListenableFuture<MediaController>? = null
@@ -95,32 +95,19 @@ class PlayerActivity : ComponentActivity() {
         showPicture(player, true)
         loading?.cancel()
         loading = lifecycleScope.launch {
-            var video = target ?: return@launch
-            if (!player.has(video)) {
-                // Android may have kept this screen while an update replaced the file.
-                val published = withContext(Dispatchers.IO) { video.published(container.engine::openTarget) }
-                missing = published == null
-                if (published == null) {
-                    player.pause()
-                    return@launch
-                }
-                video = published
-                target = video
+            val video = target ?: return@launch
+            // The file can be gone, or be another one, since this screen was opened.
+            val published = withContext(Dispatchers.IO) { video.published(container.engine::openTarget) }
+            missing = published == null || !container.openVideo(published, resources.configuration.locales[0])
+            if (published == null || missing) {
+                player.pause()
+                return@launch
             }
-            missing = false
-            if (!player.has(video)) {
-                val position = video.contentId?.let(container.playbackPositions::get) ?: 0
-                player.setMediaItem(video.mediaItem(resources.configuration.locales[0]), position)
-                player.prepare()
-            }
+            target = published
             if (playNow) player.play()
             playNow = false
         }
     }
-
-    /** The session has this content of this file open, and not only its name. */
-    private fun Player.has(video: OpenTarget): Boolean = playbackState != Player.STATE_IDLE &&
-        currentMediaItem?.let { it.requestMetadata.mediaUri == video.uri && it.mediaId == video.contentId.orEmpty() } == true
 
     private fun showPicture(player: Player, show: Boolean) {
         player.trackSelectionParameters =

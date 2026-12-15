@@ -10,17 +10,11 @@ data class FileIdentity(
     val version: String,
     val blocksHash: String,
 ) {
-    val modifiedMillis: Long get() = modifiedMillis(modTime)
-
-    /** The same for every copy with these bytes, whatever its name; null when the index gave no hash. */
-    internal val contentId: String? get() = if (blocksHash.isEmpty()) null else "$size:$blocksHash"
+    val modifiedMillis: Long get() = runCatching { Instant.parse(modTime).toEpochMilli() }.getOrDefault(0L)
 
     internal fun sameContent(other: FileIdentity) =
         blocksHash.isNotEmpty() && blocksHash == other.blocksHash && size == other.size
 }
-
-/** Syncthing's modification time in milliseconds; 0 when it cannot be read. */
-internal fun modifiedMillis(modTime: String): Long = runCatching { Instant.parse(modTime).toEpochMilli() }.getOrDefault(0L)
 
 enum class IndexState { FILE, DELETED, ABSENT, OTHER }
 

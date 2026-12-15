@@ -247,6 +247,7 @@ echo "second=$rc"
         body = '{"status":"OK"}\n'
         device = "-".join(["ABCDEF7"] * 8)
         named = f"HTTP/1.0 200 OK\r\nX-Syncthing-Id: {device}\r\n"
+        unnamed = "HTTP/1.0 200 OK\r\nX-Syncthing-Id: not-for-logs\r\n\r\n"
         headers = f"{named}Content-Length: {len(body)}\r\n\r\n"
         table = ("sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n"
                  "0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 10123 0 1\n")
@@ -256,7 +257,9 @@ echo "second=$rc"
             (headers + body[:-2], 0, None, 0, 2),
             (headers + body[:-1], 0, None, 0, 2),
             (named + "\r\n" + body[:-2], 0, None, 0, 2),
-            ("HTTP/1.0 200 OK\r\nX-Syncthing-Id: not-for-logs\r\n\r\n" + body, 0, None, 0, 2),
+            (unnamed + body, 0, None, 0, 2),
+            (unnamed + body, 124, None, 0, 2),
+            (unnamed + body, 0, None, 124, 2),
             (headers + body, 0, "read failed", 0, 2),
             ("HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n", 0, None, 0, 1),
             (headers + body, 0, None, 0, 0),

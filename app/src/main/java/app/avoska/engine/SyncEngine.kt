@@ -134,28 +134,15 @@ sealed interface AutomaticFolderAcceptResult {
 }
 
 /**
- * A file to open; [name] is its indexed name, for the MIME type. [contentId] stays the same when the
- * file is renamed and changes when its content does; null when the content is not known for sure.
- * [ref] finds the file again after an update; null for a file outside the catalogue. [stamp] tells
- * whether the file is still the one with [contentId].
+ * A file to open; [name] is its indexed name, for the MIME type. [ref] finds the file again after an
+ * update; null for a file outside the catalogue.
  */
 data class OpenTarget(
     val file: java.io.File,
     val name: String,
     val subtitles: List<java.io.File> = emptyList(),
-    val contentId: String? = null,
     val ref: FileRef? = null,
-    val stamp: FileStamp? = null,
 )
-
-/** The size and modification time that a download gives a file before it replaces the one at its path. */
-data class FileStamp(val size: Long, val modifiedMillis: Long) {
-    /** Not through java.nio: on Android it reads file times in whole seconds. */
-    fun matches(file: java.io.File): Boolean = file.length() == size && file.lastModified() == modifiedMillis
-
-    /** Another file is at the path now. An open one that is gone still has its content. */
-    fun isReplaced(file: java.io.File): Boolean = file.isFile && !matches(file)
-}
 
 data class FileRef(val folderId: String, val path: String) {
     val name: String get() = path.substringAfterLast('/')

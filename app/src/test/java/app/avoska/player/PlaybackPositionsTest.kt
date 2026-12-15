@@ -1,6 +1,5 @@
 package app.avoska.player
 
-import app.avoska.engine.FileIdentity
 import app.avoska.engine.FileRef
 import app.avoska.engine.OpenTarget
 import org.junit.Assert.assertEquals
@@ -15,25 +14,20 @@ class PlaybackPositionsTest {
     val tmp = TemporaryFolder()
 
     private val minute = 60_000L
-    private val episode = FileIdentity("Episode 1.mkv", 700, "2026-12-01T10:00:00Z", "v1", "hash-1")
-    private val id = episode.contentId!!
+    private val id = "12:700:1790000000.123456789"
 
     @Test
-    fun aRenamedVideoResumesAfterARestartAndAnUpdatedOneStartsOver() {
+    fun aVideoResumesAfterARestartAndAnotherFileStartsOver() {
         val file = File(tmp.root, "positions.json")
         PlaybackPositions(file).apply {
             set(id, 20 * minute, 45 * minute)
             write()
         }
         val reopened = PlaybackPositions(file)
-        assertEquals(20 * minute, reopened.get(episode.copy(name = "Series/Episode 1.mkv", version = "v2").contentId!!))
-        assertEquals(0L, reopened.get(episode.copy(blocksHash = "hash-2").contentId!!))
-        val ref = FileRef("media", episode.name)
-        val opened = OpenTarget(File(episode.name), episode.name, contentId = id, ref = ref)
-        val updated = opened.copy(contentId = episode.copy(blocksHash = "hash-2").contentId)
-        assertEquals("a restored player opens the update", updated, opened.published { updated.takeIf { _ -> it == ref } })
+        assertEquals(20 * minute, reopened.get(id))
+        assertEquals(0L, reopened.get("13:700:1790000000.123456789"))
+        val opened = OpenTarget(File("Episode 1.mkv"), "Episode 1.mkv", ref = FileRef("media", "Episode 1.mkv"))
         assertNull("a removed file does not open", opened.published { null })
-        assertNull("without a hash the content is unknown", episode.copy(blocksHash = "").contentId)
     }
 
     @Test

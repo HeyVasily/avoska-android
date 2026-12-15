@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -68,6 +69,10 @@ class RemoveLocalTest {
 
         // The user tries again once the journal fits.
         failJournal = false
+        assertTrue(selection.beginRemovals(FOLDER, group))
+        assertTrue("its copy waits for the cleanup", photos[0].exists())
+        assertNull("a removed file does not open", engine.openTarget(FileRef(FOLDER, group[0])))
+        assertEquals(other, engine.openTarget(FileRef(FOLDER, "Album/c.jpg"))?.file)
         assertTrue(engine.removeLocal(FOLDER, group))
         val deadline = System.nanoTime() + 10_000_000_000L
         while (photos.any { it.exists() } || selection.removals().isNotEmpty()) {

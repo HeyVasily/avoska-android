@@ -21,6 +21,7 @@ import androidx.media3.session.MediaSessionService
 import app.avoska.AppContainer
 import app.avoska.AvoskaApp
 import app.avoska.R
+import app.avoska.engine.OpenTarget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,6 +30,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 /**
  * Plays the video that [PlayerActivity] puts in its session and keeps playing when the screen turns
@@ -41,6 +44,8 @@ class PlaybackService : MediaSessionService() {
     private lateinit var container: AppContainer
     private lateinit var player: ExoPlayer
     private lateinit var session: MediaSession
+    /** The open file of the video in the player. */
+    private var pinned: PinnedVideo? = null
     private var saving: Job? = null
 
     private val screenOff = object : BroadcastReceiver() {
@@ -60,7 +65,7 @@ class PlaybackService : MediaSessionService() {
                 .build()
                 .apply { setSmallIcon(R.drawable.ic_video) },
         )
-        // Reads files only, so playback cannot use the network.
+        // Reads files only, so playback cannot use the network; [open] gives each video its own source.
         player = ExoPlayer.Builder(this, DefaultMediaSourceFactory(FileDataSource.Factory()))
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
@@ -73,6 +78,7 @@ class PlaybackService : MediaSessionService() {
             .build()
         player.addListener(listener)
         session = MediaSession.Builder(this, player).setCallback(callback).build()
+        container.openVideo = ::open
         container.stopPlayback = ::pauseAllPlayersAndStopSelf
         registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
     }
@@ -83,13 +89,39 @@ class PlaybackService : MediaSessionService() {
     override fun onTaskRemoved(rootIntent: Intent?) = pauseAllPlayersAndStopSelf()
 
     override fun onDestroy() {
+        container.openVideo = { _, _ -> false }
         container.stopPlayback = {}
         unregisterReceiver(screenOff)
         scope.cancel()
         savePosition()
         player.release()
+        pinned?.close()
         session.release()
         super.onDestroy()
+    }
+
+    /**
+     * Opens the file that is at the video's path now. The session stays as it is when it has this very
+     * file; another file takes its place, paused where it stopped last time. False without a file.
+     */
+    private suspend fun open(video: OpenTarget, locale: Locale): Boolean {
+        var spare: PinnedVideo? = null
+        try {
+            withContext(Dispatchers.IO) { spare = PinnedVideo.open(video.file) }
+            val opened = spare ?: return false
+            if (player.playbackState != Player.STATE_IDLE && player.currentMediaItem?.mediaId == opened.key) return true
+            player.pause()
+            savePosition()
+            val source = DefaultMediaSourceFactory(PinnedDataSource.Factory(opened)).createMediaSource(video.mediaItem(locale, opened.key))
+            player.setMediaSource(source, container.playbackPositions.get(opened.key))
+            spare = pinned
+            pinned = opened
+            player.prepare()
+            return true
+        } finally {
+            // The file that was replaced, or the new one when it is not needed or the caller has gone.
+            spare?.close()
+        }
     }
 
     private val callback = object : MediaSession.Callback {
@@ -132,15 +164,12 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun savePosition() {
-        val item = player.currentMediaItem ?: return
-        val id = item.mediaId
+        val key = player.currentMediaItem?.mediaId ?: return
         // Until the file is read, the position is the one it was opened with.
-        if (id.isEmpty() || player.playbackState == Player.STATE_IDLE) return
-        // A seek opens the path again, so after an update this may be a position in the new file.
-        if (item.target()?.let { it.stamp?.isReplaced(it.file) } == true) return
+        if (player.playbackState == Player.STATE_IDLE) return
         val ended = player.playbackState == Player.STATE_ENDED
         val duration = player.duration.takeIf { it != C.TIME_UNSET }
-        container.playbackPositions.set(id, if (ended) 0 else player.currentPosition, duration)
+        container.playbackPositions.set(key, if (ended) 0 else player.currentPosition, duration)
         // Not in the service's scope: the last position is written after the service ends.
         writes.launch { container.playbackPositions.write() }
     }

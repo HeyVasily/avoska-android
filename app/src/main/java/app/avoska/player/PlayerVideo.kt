@@ -12,7 +12,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import app.avoska.engine.FileRef
-import app.avoska.engine.FileStamp
 import app.avoska.engine.OpenTarget
 import app.avoska.open.FileOpener
 import java.io.File
@@ -21,31 +20,22 @@ import java.util.Locale
 private const val FILE = "file"
 private const val NAME = "name"
 private const val SUBTITLES = "subtitles"
-private const val CONTENT_ID = "contentId"
 private const val FOLDER = "folder"
 private const val PATH = "path"
-private const val SIZE = "size"
-private const val MODIFIED = "modified"
 
 internal fun Intent.putTarget(target: OpenTarget): Intent =
     putExtra(FILE, target.file.path)
         .putExtra(NAME, target.name)
         .putExtra(SUBTITLES, target.subtitles.map { it.path }.toTypedArray())
-        .putExtra(CONTENT_ID, target.contentId)
         .putExtra(FOLDER, target.ref?.folderId)
         .putExtra(PATH, target.ref?.path)
-        .apply { target.stamp?.let { putExtra(SIZE, it.size).putExtra(MODIFIED, it.modifiedMillis) } }
 
 internal fun Intent.target(): OpenTarget? {
     val file = getStringExtra(FILE) ?: return null
     val name = getStringExtra(NAME) ?: return null
     val ref = getStringExtra(FOLDER)?.let { folder -> getStringExtra(PATH)?.let { FileRef(folder, it) } }
-    val stamp = if (hasExtra(SIZE)) FileStamp(getLongExtra(SIZE, 0), getLongExtra(MODIFIED, 0)) else null
-    return OpenTarget(File(file), name, getStringArrayExtra(SUBTITLES).orEmpty().map(::File), getStringExtra(CONTENT_ID), ref, stamp)
+    return OpenTarget(File(file), name, getStringArrayExtra(SUBTITLES).orEmpty().map(::File), ref)
 }
-
-/** The video that [mediaItem] was made from. */
-internal fun MediaItem.target(): OpenTarget? = requestMetadata.extras?.let { Intent().putExtras(it).target() }
 
 /**
  * The same file as it is on the device now: an update may have replaced it since it was opened. Null
@@ -53,20 +43,17 @@ internal fun MediaItem.target(): OpenTarget? = requestMetadata.extras?.let { Int
  */
 internal fun OpenTarget.published(find: (FileRef) -> OpenTarget?): OpenTarget? = if (ref == null) this else find(ref)
 
-internal val OpenTarget.uri: Uri get() = Uri.fromFile(file)
-
-/** The video with the subtitles Media3 can read. The media ID is the content ID, empty without one. */
-internal fun OpenTarget.mediaItem(locale: Locale): MediaItem {
+/** The video with the subtitles Media3 can read. [key] names the open file ([PinnedVideo.key]). */
+internal fun OpenTarget.mediaItem(locale: Locale, key: String): MediaItem {
     val tracks = subtitleTracks()
     val shown = tracks.firstOrNull { it.locale?.language == normalized(locale.toLanguageTag()).language } ?: tracks.firstOrNull()
     return MediaItem.Builder()
-        .setUri(uri)
-        .setMediaId(contentId.orEmpty())
-        // The session hides the URI from its controllers; this one tells them which file is open. The
-        // extras open the same video from the notification.
-        .setRequestMetadata(
-            MediaItem.RequestMetadata.Builder().setMediaUri(uri).setExtras(Bundle(Intent().putTarget(this).extras)).build(),
-        )
+        .setUri(Uri.fromFile(file))
+        .setMediaId(key)
+        // Tells the video's own reads from those of its subtitles.
+        .setCustomCacheKey(key)
+        // They open the same video from the notification.
+        .setRequestMetadata(MediaItem.RequestMetadata.Builder().setExtras(Bundle(Intent().putTarget(this).extras)).build())
         .setMediaMetadata(MediaMetadata.Builder().setTitle(name).build())
         .setSubtitleConfigurations(
             tracks.map { track ->

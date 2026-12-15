@@ -73,7 +73,7 @@ loopback_listeners() {
 rest_health() {
   if ! device_sh "printf 'GET /rest/noauth/health HTTP/1.0\r\nHost: 127.0.0.1:$1\r\n\r\n' | timeout 5 nc -w 3 127.0.0.1 $1" ||
     [ "$DEVICE_RC" != 0 ]; then
-    printf 'port %s, status %s: %s\n' "$1" "${DEVICE_RC:-unknown}" "${DEVICE_OUT:0:300}"
+    printf 'port %s, status %s\n' "$1" "${DEVICE_RC:-unknown}"
     return 2
   fi
   printf '%s' "$DEVICE_RAW" | python3 -I -c '
