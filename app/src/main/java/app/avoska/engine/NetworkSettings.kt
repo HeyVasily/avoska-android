@@ -86,35 +86,40 @@ internal fun sessionOptions(visible: Boolean, offline: Boolean, holds: Int, appl
 
 /**
  * [options] for a local-only session: the bridge turns servers and NAT off and limits every
- * device to the local networks.
+ * device to [subnets], or to all local networks when that is null.
  */
-internal fun localOnlyOptions(options: String): String {
+internal fun localOnlyOptions(options: String, subnets: List<String>? = null): String {
     val saved = if (options.isEmpty()) JsonObject(emptyMap()) else Json.parseToJsonElement(options).jsonObject
-    return JsonObject(saved + ("localOnly" to JsonPrimitive(true))).toString()
+    val local = buildMap {
+        put("localOnly", JsonPrimitive(true))
+        if (subnets != null) put("localNetworks", JsonArray(subnets.map(::JsonPrimitive)))
+    }
+    return JsonObject(saved + local).toString()
 }
 
 /** The options of a session: local-only ones while the [held] session needs them. */
 internal fun sessionNetworkOptions(applied: String, held: HeldSession?): String =
-    if (held?.localOnly == true) localOnlyOptions(applied) else applied
+    if (held?.localOnly == true) localOnlyOptions(applied, held.subnets) else applied
 
 /**
  * What the Sync network setting asks of a run now, read from the current network and setting.
  * [localNetwork] is set when the run must work in a local-only session: it names the network
- * (Android's network and its addresses and routes) that session is bound to.
+ * (Android's network and its addresses and routes) that session is bound to. An automatic run's
+ * session admits only [subnets], those of the phone's own hotspot or cable.
  */
-internal data class SyncPolicy(val blocked: Boolean, val localNetwork: String? = null)
+internal data class SyncPolicy(val blocked: Boolean, val localNetwork: String? = null, val subnets: List<String>? = null)
 
 /**
  * The run that took the first hold, and the session it chose then: local-only and bound to
- * [localNetwork], or normal when that is null.
+ * [localNetwork], or normal when that is null. [subnets] as in [SyncPolicy].
  */
-internal data class HeldSession(val kind: SyncKind, val localNetwork: String? = null) {
+internal data class HeldSession(val kind: SyncKind, val localNetwork: String? = null, val subnets: List<String>? = null) {
     val localOnly get() = localNetwork != null
 }
 
 /** The hold a run of [kind] takes: all but Download now work local-only on a network that needs it. */
 internal fun heldSession(kind: SyncKind, policy: SyncPolicy) =
-    HeldSession(kind, policy.localNetwork.takeIf { kind != SyncKind.SINGLE_DOWNLOAD })
+    if (kind == SyncKind.SINGLE_DOWNLOAD) HeldSession(kind) else HeldSession(kind, policy.localNetwork, policy.subnets)
 
 /**
  * Whether a run of [kind] may transfer. Download now ignores the network setting. The run that
@@ -129,7 +134,7 @@ internal fun transferGate(kind: SyncKind, offline: Boolean, held: HeldSession?, 
         kind == SyncKind.SINGLE_DOWNLOAD -> null
         kind == SyncKind.UPDATE && policy.blocked -> TransferPause.NETWORK
         held?.kind == kind -> TransferPause.NETWORK.takeIf {
-            held.localNetwork != policy.localNetwork || (!held.localOnly && policy.blocked)
+            held.localNetwork != policy.localNetwork || held.subnets != policy.subnets || (!held.localOnly && policy.blocked)
         }
         policy.blocked -> TransferPause.NETWORK
         else -> null

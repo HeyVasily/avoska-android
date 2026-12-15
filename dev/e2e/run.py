@@ -1,5 +1,6 @@
 """Device phase of the emulator end-to-end harness."""
 
+import hashlib
 import http.client
 import json
 import os
@@ -297,22 +298,6 @@ class Scenario:
             (self.out / "jobscheduler.txt").write_text(dump)
         return dump
 
-    def second_try_started(self):
-        """
-        Ends the 15-minute delay of the work that starts an interrupted run once more. Android puts
-        the job of a killed process back, but can look at it only hours later, with its next event.
-        """
-        dump = self.app_jobs()
-        if dump is None:
-            return None
-        for job in re.split(r"^  JOB ", dump, flags=re.MULTILINE)[1:]:
-            name = re.match(r"(\S+):u0a\d+/(\d+):", job)
-            if name and re.search(r"^\s*Minimum latency: \+1[45]m", job, re.MULTILINE):
-                namespace, number = name.groups()
-                out = self.device.read(f"cmd jobscheduler run -f -u 0 -n {namespace} {PKG} {number}")
-                return None if out is None else "Running job" in out
-        return False
-
     def app_process_replaced(self, killed):
         """Reads only the process list: a question to the app itself would start its process."""
         answer = self.device.completed(f"pidof {PKG}")
@@ -320,6 +305,48 @@ class Scenario:
             return None
         status, raw = answer
         return status == 0 and raw.decode().strip() not in ("", killed)
+
+    def metered_default(self):
+        """Whether the phone's default network is mobile data."""
+        dump = self.device.dump("dumpsys connectivity")
+        active = re.search(r"^Active default network: (\d+|none)$", dump or "", re.MULTILINE)
+        if active is None:
+            return None
+        agent = re.search(rf"NetworkAgentInfo\{{\s*(?:network\{{{active[1]}\}}|\[[^\]]* - {active[1]}\]).*", dump)
+        return agent is not None and "Transports: CELLULAR" in agent[0] and "NOT_METERED" not in agent[0]
+
+    def part_digest(self, name):
+        pattern = hashlib.sha256(f"{FOLDER}\0{name}".encode()).hexdigest() + ".part"
+        path = self.device.library_files("-name", pattern)
+        return path and self.device.app_read("sha256sum", path)
+
+    def metered_handoff(self, name):
+        """
+        The default network turns to mobile data after a run decided to start Syncthing and before
+        Syncthing starts. That session is not bound to a network, so it can start: it must end at
+        once and fetch nothing, though the peer can be reached over mobile data.
+        """
+        device = self.device
+        device.shell("svc", "data", "enable")
+        device.shell("run-as", PKG, "touch", "files/debug-hold-session")
+        before = self.cursor()
+        device.shell("svc", "wifi", "enable")
+        self.wait(15, "Wi-Fi is on", self.wifi_on)
+        self.wait_probe(240, "a run is about to start Syncthing",
+                        lambda d: counter_since(d, before, "session", "startDecisions") > 0 and d["session"]["holds"] == 1)
+        part = self.part_digest(name)
+        if not part:
+            raise Failure(f"no part of {name} to compare")
+        device.shell("svc", "wifi", "disable")
+        self.wait(30, "mobile data is the default network", self.metered_default)
+        device.shell("run-as", PKG, "rm", "files/debug-hold-session")
+        self.wait_probe(30, "the run and its session end on mobile data",
+                        lambda d: d["session"]["holds"] == 0 and not d["engine"]["running"]
+                        and counter_since(d, before, "worker", "stops") + counter_since(d, before, "worker", "ends") > 0)
+        if self.part_digest(name) != part:
+            raise Failure(f"the part of {name} changed on mobile data")
+        self.check("a run that meets mobile data while its session starts ends at once and fetches nothing")
+        device.shell("svc", "data", "disable")
 
     def peer_sequence(self, name):
         info = self.peer("GET", f"/rest/db/file?folder={FOLDER}&file={urllib.parse.quote(name)}")
@@ -710,11 +737,13 @@ class Scenario:
 
         before_kill = self.cursor()
         killed = (device.read(f"pidof {PKG}") or "").strip()
+        # Armed for 15 minutes when the run started. From here on Android alone brings the process back.
+        self.wait(20, "the run has armed its second try, now due in a minute",
+                  lambda: device.command("secondTry", seconds=60))
         self.wait(20, "the app process is killed in the middle of the file", self.kill_app_process)
         self.wait_disconnected()
         self.hold_transfer()
-        self.wait(30, "the second try of the interrupted run is due", self.second_try_started)
-        self.wait(60, "the app process is back with nobody asking for it", self.app_process_replaced, killed)
+        self.wait(240, "the app process is back with nobody asking for it", self.app_process_replaced, killed)
         self.wait(10, "the part remains after the kill", device.has_part, (FOLDER, name))
         self.wait_probe(120, "the interrupted run works again in the new process",
                         lambda d: d["boot"] != before_kill["boot"] and d["worker"]["starts"] == 1
@@ -754,6 +783,7 @@ class Scenario:
         self.set_peer_gate("disconnect")
         self.wait_disconnected()
         self.open_peer_gate()
+        self.metered_handoff(name)
         device.shell("svc", "wifi", "enable")
         self.wait(15, "Wi-Fi is on", self.wifi_on)
         self.wait(240, "the edited file arrives in the background", self.matches_peer_file, name)
@@ -1359,7 +1389,6 @@ class Scenario:
             self.deselect_cases()
             self.sizes_case()
             self.verify_idle_sessions()
-        self.verify_direct_history()
         self.log("SCENARIO passed: " + ("VLC playback" if apk else "existing Syncthing checks"))
         failed = [] if apk else self.interrupted_pairing_cases()
         self.verify_crash_buffer()

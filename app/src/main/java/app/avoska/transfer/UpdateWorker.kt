@@ -7,7 +7,6 @@ import androidx.work.WorkerParameters
 import app.avoska.AvoskaApp
 import app.avoska.DebugHooks
 import app.avoska.engine.SyncKind
-import app.avoska.engine.TransferPause
 import app.avoska.engine.TransferPhase
 import app.avoska.engine.TransferRequest
 import app.avoska.engine.TransferResult
@@ -47,7 +46,7 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
         }
         // Android puts the job of a killed process back, but may look at it only hours later. This
         // starts the process, and WorkManager then the run.
-        container.runAgain(run)
+        container.runAgain(id, run)
         val discovery = applicationContext.localDiscoveryLock()
         var result: TransferResult? = null
         var leftReachable = false
@@ -62,14 +61,6 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
             }
         } catch (e: CancellationException) {
             trace.workerStopped(stopReason)
-            val state = transfers.state.value
-            if (stoppedForConnectivity() && state.request == request &&
-                state.status?.pauseReason == TransferPause.NETWORK
-            ) {
-                notifications.result(
-                    request, TransferResult.Paused(TransferPause.NETWORK), state.status, container.networkBlock.value,
-                )
-            }
             throw e
         } finally {
             discovery?.release()
@@ -78,16 +69,12 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
             if (result != TransferResult.Busy) notifications.clear(TransferNotifications.WORKER_RUNNING_ID)
         }
         trace.workerEnded(result)
-        val status = transfers.state.value.takeIf { it.request == request }?.status
-        // A charging run can need more than the setting asks: the user then has nothing to change.
-        if (result != TransferResult.Paused(TransferPause.NETWORK) || !container.networkAllowed()) {
-            notifications.result(request, result, status, container.networkBlock.value)
-        }
+        notifications.result(request, result, transfers.state.value.takeIf { it.request == request }?.status)
         when {
             // Cancels this work, whose result then no longer matters.
             result is TransferResult.Continued -> container.continueUpdate(id, run.copy(setAside = result.setAside))
-            leftReachable && !run.again -> container.runAgain(run)
-            else -> container.forgetAgain(tier)
+            leftReachable && !run.again -> container.runAgain(id, run)
+            else -> container.forgetAgain(id, tier)
         }
         workResult(result)
     }

@@ -123,26 +123,32 @@ class TransferNetworkTest {
         val mobile = NetworkState(metered = true, roaming = true, key = "101 rmnet0")
         val wifi = NetworkState(metered = false, roaming = false, key = "100 wlan0")
         val normal = SyncPolicy(blocked = false)
-        val local = SyncPolicy(blocked = false, localNetwork = mobile.key)
-        fun decide(network: NetworkState?, setting: SyncNetwork, links: PeerLinks, tethering: Boolean) =
-            network.updateLinks(setting, links) { tethering }.let { network.syncConstraint(setting, it) to network.syncPolicy(setting, it) }
+        val hotspot = listOf("192.168.43.1/24")
+        // The session admits the hotspot alone, not the network the phone itself uses.
+        val local = SyncPolicy(blocked = false, localNetwork = mobile.key, subnets = hotspot)
+        val waits = SyncNetwork.WIFI to SyncPolicy(blocked = true, localNetwork = mobile.key, subnets = emptyList())
+        fun decide(network: NetworkState?, setting: SyncNetwork, links: PeerLinks, tethering: List<String>) =
+            network.updateSubnets(setting, links) { tethering }
+                .let { network.updateConstraint(setting, it) to network.updatePolicy(setting, it) }
 
         for (links in PeerLinks.entries) {
             // Without tethering it waits for an unmetered network, also on a computer's metered hotspot.
-            assertEquals(SyncNetwork.WIFI to local.copy(blocked = true), decide(mobile, SyncNetwork.WIFI, links, tethering = false))
+            assertEquals(waits, decide(mobile, SyncNetwork.WIFI, links, emptyList()))
             // Computers reached over the internet alone are no reason for a local-only session.
-            val shared = if (links == PeerLinks.INTERNET) SyncNetwork.WIFI to local.copy(blocked = true) else SyncNetwork.ANY to local
-            assertEquals(links.name, shared, decide(mobile, SyncNetwork.WIFI, links, tethering = true))
-            for (tethering in listOf(false, true)) {
-                assertEquals(SyncNetwork.WIFI to normal, decide(wifi, SyncNetwork.WIFI, links, tethering))
-                assertEquals(SyncNetwork.WIFI to SyncPolicy(blocked = true, localNetwork = ""), decide(null, SyncNetwork.WIFI, links, tethering))
-                // The other settings do not look at tethering.
-                assertEquals(SyncNetwork.ANY to normal, decide(mobile, SyncNetwork.ANY, links, tethering))
-                assertEquals(
-                    SyncNetwork.WIFI_AND_MOBILE to SyncPolicy(blocked = true), decide(mobile, SyncNetwork.WIFI_AND_MOBILE, links, tethering),
-                )
-                assertEquals(SyncNetwork.OFF to SyncPolicy(blocked = true), decide(mobile, SyncNetwork.OFF, links, tethering))
-            }
+            val shared = if (links == PeerLinks.INTERNET) waits else SyncNetwork.ANY to local
+            assertEquals(links.name, shared, decide(mobile, SyncNetwork.WIFI, links, hotspot))
+        }
+        // Elsewhere tethering changes nothing.
+        for (tethering in listOf(emptyList(), hotspot)) {
+            val links = PeerLinks.LOCAL
+            assertEquals(SyncNetwork.WIFI to normal, decide(wifi, SyncNetwork.WIFI, links, tethering))
+            assertEquals(
+                SyncNetwork.WIFI to SyncPolicy(blocked = true, localNetwork = "", subnets = emptyList()),
+                decide(null, SyncNetwork.WIFI, links, tethering),
+            )
+            assertEquals(SyncNetwork.ANY to normal, decide(mobile, SyncNetwork.ANY, links, tethering))
+            assertEquals(SyncNetwork.WIFI_AND_MOBILE to SyncPolicy(blocked = true), decide(mobile, SyncNetwork.WIFI_AND_MOBILE, links, tethering))
+            assertEquals(SyncNetwork.OFF to SyncPolicy(blocked = true), decide(mobile, SyncNetwork.OFF, links, tethering))
         }
         // The charging tier needs an unmetered network, tethering or not.
         assertEquals(TransferPause.NETWORK, UpdateTier.PERIODIC.pause(mobile))
@@ -150,12 +156,17 @@ class TransferNetworkTest {
 
     @Test
     fun onlyAnInterfaceThatCarriesNoNetworkOfThePhoneSharesItsConnection() {
-        assertEquals(true, sharesConnection(listOf("wlan1"), own = listOf("rmnet0")))
-        assertEquals(true, sharesConnection(listOf("wlan0", "rndis0"), own = listOf("wlan0", null)))
-        assertEquals(false, sharesConnection(emptyList(), own = listOf("rmnet0")))
+        val wlan = "wlan0" to listOf("192.168.1.5/24")
+        val mobile = "eth0" to listOf("10.0.2.15/24")
+        val cable = "rndis0" to listOf("192.168.42.1/24")
+        val none = emptyList<String>()
+        assertEquals(wlan.second, sharedSubnets(mapOf(wlan), own = listOf("rmnet0")))
+        // The Wi-Fi network the phone uses stays out of the session beside a cable or a Wi-Fi Direct group.
+        assertEquals(cable.second, sharedSubnets(mapOf(wlan, cable), own = listOf("wlan0", null)))
+        assertEquals(none, sharedSubnets(emptyMap(), own = listOf("rmnet0")))
         // A client of a computer's hotspot, with mobile data connected or a VPN as the default network.
-        assertEquals(false, sharesConnection(listOf("wlan0", "eth0"), own = listOf("wlan0", "eth0")))
-        assertEquals(false, sharesConnection(listOf("wlan0"), own = listOf("tun0", "wlan0")))
+        assertEquals(none, sharedSubnets(mapOf(wlan, mobile), own = listOf("wlan0", "eth0")))
+        assertEquals(none, sharedSubnets(mapOf(wlan), own = listOf("tun0", "wlan0")))
     }
 
     @Test

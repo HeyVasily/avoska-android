@@ -79,6 +79,8 @@ internal class AndroidTransferHost(
 
     override fun hasScheduledSync(): Boolean = jobs.getPendingJob(SyncJobService.JOB_ID) != null
 
+    override fun hasScheduledDownload(): Boolean = jobs.getPendingJob(SyncJobService.DOWNLOAD_JOB_ID) != null
+
     override fun showSyncPause(status: SyncStatus) {
         val notifications = TransferNotifications(context)
         notifications.createChannel()
@@ -140,22 +142,30 @@ internal class AndroidTransferHost(
      * nothing. Call it off the main thread.
      */
     fun replace(id: UUID, next: UpdateRun): Boolean = synchronized(this) {
-        val current = work.getWorkInfosForUniqueWork(next.tier.chain).get()
-        current.any { it.id == id && !it.state.isFinished } && enqueue(next, ExistingWorkPolicy.REPLACE)
+        isCurrent(id, next.tier) && enqueue(next, ExistingWorkPolicy.REPLACE)
     }
 
+    /** Whether the run [id] still holds its chain. Once another run takes its place, the second try is that one's. */
+    private fun isCurrent(id: UUID, tier: UpdateTier): Boolean =
+        work.getWorkInfosForUniqueWork(tier.chain).get().any { it.id == id && !it.state.isFinished }
+
     /**
-     * Starts [run] once more after [Transfers.FRUITLESS_MILLIS], unless [forgetAgain] comes first. It
-     * waits outside the chain, where it would keep the app's own offers out.
+     * Starts [run], at work as [id], once more: [Transfers.FRUITLESS_MILLIS] from now at the earliest,
+     * unless [forgetAgain] comes first. It waits outside the chain, where it would keep the app's own
+     * offers out, and is saved when this returns. Call it off the main thread.
      */
-    fun runAgain(run: UpdateRun): Unit = synchronized(this) {
+    fun runAgain(id: UUID, run: UpdateRun): Unit = synchronized(this) {
+        if (!isCurrent(id, run.tier)) return
         val again = OneTimeWorkRequestBuilder<BackgroundWorker>()
             .setInitialDelay(Transfers.FRUITLESS_MILLIS, TimeUnit.MILLISECONDS)
             .apply { UpdateRun(run.tier, again = true).tags.forEach(::addTag) }
-        work.enqueueUniqueWork(run.tier.again, ExistingWorkPolicy.REPLACE, again.build())
+        work.enqueueUniqueWork(run.tier.again, ExistingWorkPolicy.REPLACE, again.build()).result.get()
     }
 
-    fun forgetAgain(tier: UpdateTier): Unit = synchronized(this) { work.cancelUniqueWork(tier.again) }
+    /** The run [id] ended and needs no second try. */
+    fun forgetAgain(id: UUID, tier: UpdateTier): Unit = synchronized(this) {
+        if (isCurrent(id, tier)) work.cancelUniqueWork(tier.again)
+    }
 
     /** WorkManager works in call order, so under one lock nothing comes between a look and the change it decides. */
     private fun enqueue(run: UpdateRun, policy: ExistingWorkPolicy): Boolean = synchronized(this) {

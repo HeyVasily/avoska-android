@@ -173,6 +173,8 @@ func TestRejectInvalidNetworkOptions(t *testing.T) {
 		`{"localOnly":null}`,
 		`{"localOnly":"true"}`,
 		`{"localOnly":true,"localOnly":false}`,
+		`{"localNetworks":["10.0.0.0/8"]}`,
+		`{"localOnly":true,"localNetworks":["10.0.0.1"]}`,
 	} {
 		if _, err := parseNetwork(raw); err == nil {
 			t.Fatalf("%s: accepted invalid network options", raw)

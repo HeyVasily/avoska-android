@@ -161,6 +161,7 @@ internal interface TransferHost {
     fun cancelScheduledUpdate() = Unit
     fun clearResult(kind: SyncKind) = Unit
     fun hasScheduledSync(): Boolean = false
+    fun hasScheduledDownload(): Boolean = false
     fun showSyncPause(status: SyncStatus) = Unit
     fun enqueueUpdate()
     fun resumeUpdate(): Boolean
@@ -211,8 +212,12 @@ internal class Transfers(
     private var fruitlessUntil: Long? = null
 
     init {
-        // Only Resume or Stop ends a pause, also one from before the process ended.
-        holds.current?.takeIf { it.paused }?.let { setOutcome(TransferRequest(it.kind, it.refs), USER_PAUSE) }
+        holds.current?.let {
+            // The process ended before it cancelled the Download now job. Done before anything can lift the hold.
+            if (it.kind == SyncKind.SINGLE_DOWNLOAD && host.hasScheduledDownload()) host.cancelScheduledDownload()
+            // Only Resume or Stop ends a pause, also one from before the process ended.
+            if (it.paused) setOutcome(TransferRequest(it.kind, it.refs), USER_PAUSE)
+        }
     }
 
     private class Run(

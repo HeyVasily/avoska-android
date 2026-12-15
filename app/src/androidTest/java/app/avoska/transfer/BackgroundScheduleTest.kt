@@ -136,11 +136,17 @@ class BackgroundScheduleTest {
         assertEquals(second.constraints, third.constraints)
         assertTrue(next.adopt(third.id, third.tags))
 
-        // Its second try waits outside the chain.
-        host.runAgain(UpdateRun(UpdateTier.PERIODIC, left))
+        // Its second try waits outside the chain, and the run it replaced cannot drop or move it.
+        next.runAgain(third.id, UpdateRun(UpdateTier.PERIODIC, left))
         val again = waiting(UpdateTier.PERIODIC.again).single()
         assertEquals(TimeUnit.MINUTES.toMillis(15), again.initialDelayMillis)
         assertEquals(UpdateRun(UpdateTier.PERIODIC, again = true), UpdateRun.of(again.tags))
+        next.forgetAgain(second.id, UpdateTier.PERIODIC)
+        next.runAgain(second.id, UpdateRun(UpdateTier.PERIODIC))
+        assertEquals(again.id, waiting(UpdateTier.PERIODIC.again).single().id)
+        next.forgetAgain(third.id, UpdateTier.PERIODIC)
+        assertTrue(waiting(UpdateTier.PERIODIC.again).isEmpty())
+        next.runAgain(third.id, UpdateRun(UpdateTier.PERIODIC))
 
         host.scheduleBackground(enabled = false, setting, lastSync = null)
         for (name in listOf(BACKGROUND_PERIODIC, BACKGROUND_FALLBACK, UPDATES_CHARGING, UpdateTier.PERIODIC.again)) {

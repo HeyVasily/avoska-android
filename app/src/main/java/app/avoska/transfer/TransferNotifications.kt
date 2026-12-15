@@ -8,11 +8,11 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.widget.Toast
 import app.avoska.AvoskaApp
 import app.avoska.R
 import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncKind
-import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.SyncStatus
 import app.avoska.engine.TransferPause
 import app.avoska.engine.TransferRequest
@@ -105,15 +105,14 @@ internal class TransferNotifications(private val context: Context) {
         }.build())
     }
 
-    fun result(
-        request: TransferRequest,
-        result: TransferResult,
-        status: SyncStatus?,
-        networkBlock: SyncNetworkBlock? = null,
-    ) {
+    fun result(request: TransferRequest, result: TransferResult, status: SyncStatus?) {
         var id = resultId(request.kind)
         val notification = when (result) {
-            is TransferResult.Paused -> paused(request, result.reason, status, networkBlock)
+            is TransferResult.Paused -> {
+                // An automatic run goes on by itself when an allowed network returns.
+                if (request.kind == SyncKind.UPDATE && result.reason == TransferPause.NETWORK) return
+                paused(request, result.reason, status)
+            }
 
             is TransferResult.Finished -> {
                 if (result.files == 0) return
@@ -145,36 +144,16 @@ internal class TransferNotifications(private val context: Context) {
         show(id, notification.build())
     }
 
-    private fun paused(
-        request: TransferRequest,
-        reason: TransferPause,
-        status: SyncStatus?,
-        networkBlock: SyncNetworkBlock?,
-    ): Notification.Builder {
-        val automatic = request.kind == SyncKind.UPDATE
-        val resumesAutomatically = automatic && reason == TransferPause.NETWORK
+    private fun paused(request: TransferRequest, reason: TransferPause, status: SyncStatus?): Notification.Builder {
         val body = when (reason) {
             TransferPause.USER -> status?.sizeText()
             TransferPause.OFFLINE -> context.getString(R.string.block_offline_mode)
-            TransferPause.NETWORK -> context.getString(
-                if (resumesAutomatically) R.string.update_waiting_network else when (networkBlock) {
-                    SyncNetworkBlock.OFF -> R.string.block_network_off
-                    SyncNetworkBlock.WIFI_ONLY -> R.string.block_network_wifi_only
-                    SyncNetworkBlock.ROAMING -> R.string.block_network_roaming
-                    SyncNetworkBlock.NO_NETWORK, null -> R.string.pause_reason_network_lost
-                },
-            )
+            TransferPause.NETWORK -> context.getString(R.string.pause_reason_network_lost)
         }
         return builder(R.string.sync_paused).apply {
             if (status != null && status.totalBytes > 0) setProgress(100, status.progressPercent(), false)
-            if (body != null) {
-                if (!resumesAutomatically && reason != TransferPause.USER) {
-                    text(body, context.getString(R.string.notification_resume_hint))
-                } else {
-                    setContentText(body)
-                }
-            }
-            if (!resumesAutomatically) addAction(action(R.string.resume, TransferIntents.open(context, request)))
+            if (body != null) text(body, context.getString(R.string.notification_resume_hint).takeIf { reason != TransferPause.USER })
+            addAction(action(R.string.resume, TransferIntents.open(context, request)))
             addAction(action(R.string.stop, broadcast(STOP, request.kind)))
         }
     }
@@ -251,11 +230,8 @@ class TransferActionReceiver : BroadcastReceiver() {
         val action = intent.action
         if (action != PAUSE && action != STOP && action != STOP_SYNC) return
         val transfers = (context.applicationContext as AvoskaApp).container().transfers ?: return
-        if (action == STOP_SYNC) {
-            transfers.stopSync()
-            return
-        }
         val kind = SyncKind.entries.firstOrNull { it.name == intent.getStringExtra(KIND) } ?: return
-        if (action == PAUSE) transfers.pause(kind) else transfers.stop(kind)
+        val saved = if (action == PAUSE) transfers.pause(kind) else transfers.stop(kind)
+        if (!saved) Toast.makeText(context, R.string.message_sync_not_changed, Toast.LENGTH_LONG).show()
     }
 }

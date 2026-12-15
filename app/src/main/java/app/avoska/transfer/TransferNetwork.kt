@@ -54,19 +54,31 @@ fun NetworkState?.localLinksOnly(setting: SyncNetwork): Boolean =
     setting == SyncNetwork.WIFI && block(setting) != null
 
 /**
- * The local links an automatic run counts on with [setting], known before Syncthing runs: while the
- * phone shares its connection ([tethering], asked only on a metered network), a computer can be on
- * its hotspot or cable. Not when the [links] show that every connected one is reached over the internet.
+ * The subnets an automatic run works in with [setting] on a metered network, known before Syncthing
+ * runs: while the phone shares its connection ([tethering]), a computer can be on its hotspot or
+ * cable. None when the [links] show that every connected one is reached over the internet.
  */
-internal fun NetworkState?.updateLinks(setting: SyncNetwork, links: PeerLinks, tethering: () -> Boolean): PeerLinks =
-    if (setting == SyncNetwork.WIFI && this?.metered == true && links != PeerLinks.INTERNET && tethering()) PeerLinks.LOCAL
-    else PeerLinks.NONE
+internal fun NetworkState?.updateSubnets(setting: SyncNetwork, links: PeerLinks, tethering: () -> List<String>): List<String> =
+    if (setting == SyncNetwork.WIFI && this?.metered == true && links != PeerLinks.INTERNET) tethering() else emptyList()
+
+private fun linksIn(subnets: List<String>) = if (subnets.isEmpty()) PeerLinks.NONE else PeerLinks.LOCAL
+
+/** The policy for an automatic run now: its local-only session admits [subnets] alone, not the network the phone uses. */
+internal fun NetworkState?.updatePolicy(setting: SyncNetwork, subnets: List<String>): SyncPolicy =
+    syncPolicy(setting, linksIn(subnets)).let { if (it.localNetwork == null) it else it.copy(subnets = subnets) }
+
+/** The network an automatic run requires, as [syncConstraint]. */
+internal fun NetworkState?.updateConstraint(setting: SyncNetwork, subnets: List<String>): SyncNetwork =
+    syncConstraint(setting, linksIn(subnets))
 
 /**
- * Whether the phone shares its connection over one of its interfaces with a [broadcast] address.
- * The [own] ones carry networks the phone uses itself: mobile data, or a computer's hotspot.
+ * The subnets over which the phone shares its connection, from those of its interfaces with a
+ * [broadcast] address. The [own] ones carry networks the phone uses itself: mobile data, or a
+ * computer's hotspot. A Wi-Fi Direct group or a cable without sharing is counted too: a run then
+ * connects to nothing outside it.
  */
-internal fun sharesConnection(broadcast: Collection<String>, own: Collection<String?>): Boolean = (broadcast - own.toSet()).isNotEmpty()
+internal fun sharedSubnets(broadcast: Map<String, List<String>>, own: Collection<String?>): List<String> =
+    (broadcast - own.filterNotNull().toSet()).values.flatten().sorted()
 
 /**
  * The policy for a Sync now. A local-only session is bound to this network: a switch of the
@@ -144,17 +156,20 @@ class TransferNetwork(context: Context) {
     }
 
     /**
-     * Whether the phone shares its connection now. Android tells apps neither this nor when it
-     * changes, so it is read from the interfaces, as Syncthing finds its local networks.
+     * The IPv4 subnets over which the phone shares its connection now, as CIDR. Android tells apps
+     * neither this nor when it changes, so it is read from the interfaces, as Syncthing finds its
+     * local networks.
      */
-    fun tethering(): Boolean = runCatching {
-        val broadcast = NetworkInterface.getNetworkInterfaces().asSequence()
-            .filter { it.isUp && !it.isPointToPoint && it.interfaceAddresses.any { address -> address.broadcast != null } }
-            .map { it.name }.toList()
+    fun tethering(): List<String> = runCatching {
+        val broadcast = NetworkInterface.getNetworkInterfaces().asSequence().filter { it.isUp && !it.isPointToPoint }
+            .associate { link ->
+                link.name to link.interfaceAddresses.filter { it.broadcast != null && !it.address.isLinkLocalAddress }
+                    .map { "${it.address.hostAddress}/${it.networkPrefixLength}" }
+            }
         @Suppress("DEPRECATION") // The networks of this moment; a callback would report them later.
         val own = connectivity.allNetworks.filterNot(::isLocalNetwork).map { connectivity.getLinkProperties(it)?.interfaceName }
-        sharesConnection(broadcast, own)
-    }.getOrDefault(false)
+        sharedSubnets(broadcast, own)
+    }.getOrDefault(emptyList())
 
     /** From Android 15 on, the hotspot itself can be a network too. */
     private fun isLocalNetwork(network: Network): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&

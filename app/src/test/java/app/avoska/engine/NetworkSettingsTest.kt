@@ -127,6 +127,10 @@ class NetworkSettingsTest {
         assertEquals(off, sessionNetworkOptions(off, null))
         assertEquals(off, sessionNetworkOptions(off, HeldSession(SyncKind.SYNC)))
         assertEquals(localOnlyOptions(off), sessionNetworkOptions(off, HeldSession(SyncKind.SYNC, "wifi")))
+        assertEquals(
+            """{"localOnly":true,"localNetworks":["192.168.43.1/24"]}""",
+            sessionNetworkOptions("", HeldSession(SyncKind.UPDATE, "wifi", listOf("192.168.43.1/24"))),
+        )
     }
 
     @Test
@@ -158,6 +162,8 @@ class NetworkSettingsTest {
         assertNull(transferGate(update, false, null, wifi))
         assertNull(transferGate(update, false, HeldSession(update, "wifi"), wifi))
         assertEquals(TransferPause.NETWORK, transferGate(update, false, HeldSession(update, "wifi"), wifi.copy(blocked = true)))
+        // Its session admits only the subnets it started with.
+        assertEquals(TransferPause.NETWORK, transferGate(update, false, HeldSession(update, "wifi", listOf("a")), wifi.copy(subnets = listOf("b"))))
         assertEquals(TransferPause.NETWORK, transferGate(update, false, HeldSession(update, "wifi"), open))
         // Before a hold, the policy decides.
         assertNull(transferGate(sync, false, null, wifi))

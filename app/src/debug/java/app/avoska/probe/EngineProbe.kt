@@ -32,6 +32,9 @@ internal class EngineProbe(
     private val lock = Object()
     private var seq = 0L
 
+    /** While true, a decision to start Syncthing waits before the engine acts on it: the phone's network can change there. */
+    @Volatile var startHeld: () -> Boolean = { false }
+
     private var visible = false
     private var offline = false
     private var holds = 0
@@ -80,12 +83,15 @@ internal class EngineProbe(
         lock.notifyAll()
     }
 
-    override fun session(visible: Boolean, offline: Boolean, holds: Int, start: Boolean) = record {
-        this.visible = visible
-        this.offline = offline
-        this.holds = holds
-        decisions++
-        if (start) startDecisions++
+    override fun session(visible: Boolean, offline: Boolean, holds: Int, start: Boolean) {
+        record {
+            this.visible = visible
+            this.offline = offline
+            this.holds = holds
+            decisions++
+            if (start) startDecisions++
+        }
+        while (start && startHeld()) Thread.sleep(50)
     }
 
     override fun started(deviceId: String, apiAddress: () -> String) = record {

@@ -4,7 +4,7 @@
 
 Avoska brings files from the [Syncthing](https://syncthing.net) folders on your computers to your phone. Browse everything they share, switch on what you want with you, and open it offline. An *avoska* is a string bag: light, always at hand, filled with exactly what you choose.
 
-| Choose what to keep | Sync when you say | On the networks you allow |
+| Choose what to keep | It syncs by itself | On the networks you allow |
 |:---:|:---:|:---:|
 | <img src="docs/design/screenshots/files-light.png" width="250" alt="File list with a switch on every file and folder"> | <img src="docs/design/screenshots/files-syncing-dark.png" width="250" alt="Sync in progress with Pause and Stop, dark theme"> | <img src="docs/design/screenshots/sync-network-light.png" width="250" alt="Sync network setting with Wi-Fi selected"> |
 

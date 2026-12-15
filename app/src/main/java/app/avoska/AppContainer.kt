@@ -35,7 +35,9 @@ import app.avoska.transfer.refusalCancelsSyncJob
 import app.avoska.transfer.syncConstraint
 import app.avoska.transfer.syncPolicy
 import app.avoska.transfer.updateAllowed
-import app.avoska.transfer.updateLinks
+import app.avoska.transfer.updateConstraint
+import app.avoska.transfer.updatePolicy
+import app.avoska.transfer.updateSubnets
 import app.avoska.transfer.updateWaitingNotice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,20 +82,23 @@ class AppContainer(context: Context, demo: Boolean) {
             .stateIn(appScope, SharingStarted.Eagerly, network.value.block(settings.preferences.value.syncNetwork))
     }
     /** The network setting's demand on a run of [kind], read from the current network, setting and links. */
-    private fun syncPolicy(kind: SyncKind): SyncPolicy =
-        if (network == null) SyncPolicy(blocked = false)
-        else network.value.syncPolicy(
-            settings.preferences.value.syncNetwork, if (kind == SyncKind.UPDATE) updateLinks() else peerLinks.value,
-        )
-    private fun updateLinks(): PeerLinks =
-        network?.value.updateLinks(settings.preferences.value.syncNetwork, peerLinks.value) { transferNetwork?.tethering() == true }
+    private fun syncPolicy(kind: SyncKind): SyncPolicy {
+        val setting = settings.preferences.value.syncNetwork
+        return when {
+            network == null -> SyncPolicy(blocked = false)
+            kind == SyncKind.UPDATE -> network.value.updatePolicy(setting, updateSubnets())
+            else -> network.value.syncPolicy(setting, peerLinks.value)
+        }
+    }
+    private fun updateSubnets(): List<String> =
+        network?.value.updateSubnets(settings.preferences.value.syncNetwork, peerLinks.value) { transferNetwork?.tethering().orEmpty() }
     /** The network the Sync job requires now. */
     internal fun syncConstraint(): SyncNetwork =
         network?.value.syncConstraint(settings.preferences.value.syncNetwork, peerLinks.value)
 
     /** The network an automatic run requires now, except the charging tier's. */
     private fun updateNetwork(): SyncNetwork =
-        network?.value.syncConstraint(settings.preferences.value.syncNetwork, updateLinks())
+        network?.value.updateConstraint(settings.preferences.value.syncNetwork, updateSubnets())
 
     /** Gives a waiting Sync job the network it requires now. */
     internal fun refreshSyncJob(): SyncJobRefresh =
@@ -197,20 +202,20 @@ class AppContainer(context: Context, demo: Boolean) {
     /** What an automatic run of [tier] needs beyond the settings, read from the current network. */
     internal fun updatePause(tier: UpdateTier): TransferPause? = tier.pause(network?.value)
 
-    /** Whether the sync network setting allows the current network. */
-    internal fun networkAllowed(): Boolean = network?.value.block(settings.preferences.value.syncNetwork) == null
-
     /** Puts the continuation [next] in the place of the automatic run [id], which used its time. */
     internal fun continueUpdate(id: UUID, next: UpdateRun) {
         if (updateAllowed(next.tier)) host?.replace(id, next)
     }
 
-    /** Tries [run] once more in a while: for files it left with their computer connected, or if its process dies. */
-    internal fun runAgain(run: UpdateRun) {
-        if (updateAllowed(run.tier)) host?.runAgain(run)
+    /**
+     * Tries [run], at work as [id], once more in a while: for files it left with their computer
+     * connected, or if its process dies.
+     */
+    internal fun runAgain(id: UUID, run: UpdateRun) {
+        if (updateAllowed(run.tier)) host?.runAgain(id, run)
     }
 
-    internal fun forgetAgain(tier: UpdateTier) { host?.forgetAgain(tier) }
+    internal fun forgetAgain(id: UUID, tier: UpdateTier) { host?.forgetAgain(id, tier) }
 
     /** With background use restricted by the user, leaving the app says that an update waits. */
     private fun noticeWaitingUpdate() {

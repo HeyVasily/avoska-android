@@ -1283,7 +1283,10 @@ class TransfersTest {
             assertEquals("one write", 1, holds.writes)
 
             // The process ends before the run cleaned up, and Android starts its work again in a new one.
-            val later = fixture(ONE, holds = holds)
+            val later = fixture(ONE, holds = holds, host = FakeHost().apply { pendingDownload = request == download })
+            // Cancelled at once: the app opening, a due period or another transfer can lift the hold
+            // before Android starts the job.
+            assertFalse(later.host.pendingDownload)
             val refused = if (pause && request != UPDATE) TransferResult.Paused(TransferPause.USER) else TransferResult.Stopped
             assertEquals(refused, later.transfers.run(request))
             assertEquals(TransferResult.Stopped, later.transfers.run(UPDATE))
@@ -1881,9 +1884,12 @@ class TransfersTest {
         }
     }
 
-    private fun TestScope.fixture(vararg refs: FileRef, holds: UserHolds = UserHoldInMemory()): Fixture {
+    private fun TestScope.fixture(
+        vararg refs: FileRef,
+        holds: UserHolds = UserHoldInMemory(),
+        host: FakeHost = FakeHost(),
+    ): Fixture {
         val backend = FakeBackend(refs.toList())
-        val host = FakeHost()
         lateinit var fixture: Fixture
         // As the engine does: after a Sync or Download now ends, what is still selected is offered to an automatic run.
         val transfers = Transfers(
@@ -1930,6 +1936,7 @@ class TransfersTest {
         var cancelledDownloads = 0
         var cancelledSyncs = 0
         var pendingSync = false
+        var pendingDownload = false
         var pendingUpdate = false
         val syncPauses = mutableListOf<TransferPause>()
         val scheduled = mutableListOf<TransferRequest>()
@@ -1939,7 +1946,12 @@ class TransfersTest {
             return accept
         }
 
-        override fun cancelScheduledDownload() { cancelledDownloads++ }
+        override fun cancelScheduledDownload() {
+            cancelledDownloads++
+            pendingDownload = false
+        }
+
+        override fun hasScheduledDownload() = pendingDownload
 
         override fun cancelScheduledSync() {
             cancelledSyncs++

@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -78,11 +79,15 @@ class EngineRunTest {
         assertEquals(TransferResult.Finished(0), engine.transfers.run(sync))
         assertEquals(true, checkNotNull(StatusCache(File(tmp.root, "status.json")).load()?.lastSyncMillis) > synced)
 
-        // On the phone's hotspot not one start of Syncthing may reach out over mobile data.
-        policy = SyncPolicy(blocked = false, localNetwork = "mobile data")
+        // Over the phone's hotspot an automatic run takes over from the open app's session with one
+        // restart, which admits only the hotspot: no start in between may reach out over mobile data.
         syncthing.starts.clear()
-        repeat(3) { assertEquals(TransferResult.Finished(0), engine.transfers.run(sync)) }
-        assertEquals(List(3) { localOnlyOptions("") }, syncthing.starts.toList())
+        engine.setAppVisible(true)
+        withTimeout(10_000) { while (syncthing.starts.isEmpty()) delay(10) }
+        val hotspot = listOf("192.168.43.1/24")
+        policy = SyncPolicy(blocked = false, localNetwork = "mobile data", subnets = hotspot)
+        assertEquals(TransferResult.Finished(0), engine.transfers.run(TransferRequest(SyncKind.UPDATE)))
+        assertEquals(listOf("", localOnlyOptions("", hotspot)), syncthing.starts.take(2))
     }
 
     private class Host : TransferHost {
