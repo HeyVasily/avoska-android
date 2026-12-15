@@ -1287,6 +1287,21 @@ class TransfersTest {
             // Cancelled at once: the app opening, a due period or another transfer can lift the hold
             // before Android starts the job.
             assertFalse(later.host.pendingDownload)
+            if (request == download) {
+                // A start that Android sent before the cancel can also arrive once the hold is lifted.
+                val late = fixture(ONE, holds = FakeHolds().apply { current = holds.current }, host = FakeHost().apply { pendingDownload = true })
+                if (pause) {
+                    assertTrue(late.transfers.request(SYNC))
+                    assertEquals(TransferResult.Finished(1), late.transfers.run(SYNC))
+                } else late.transfers.appOpened()
+                val runs = late.backend.acquired.size
+                assertEquals(TransferResult.Stopped, late.transfers.run(download))
+                assertEquals(runs, late.backend.acquired.size)
+                // The user's next Download now runs.
+                assertTrue(late.transfers.request(download))
+                late.transfers.run(download)
+                assertEquals(runs + 1, late.backend.acquired.size)
+            }
             val refused = if (pause && request != UPDATE) TransferResult.Paused(TransferPause.USER) else TransferResult.Stopped
             assertEquals(refused, later.transfers.run(request))
             assertEquals(TransferResult.Stopped, later.transfers.run(UPDATE))

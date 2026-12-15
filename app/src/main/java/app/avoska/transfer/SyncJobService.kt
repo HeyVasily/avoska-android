@@ -31,6 +31,8 @@ class SyncJobService : JobService() {
         val transfers = container.transfers ?: return false
         // Dispatched before Android refused the Sync's job: the refusal's Resume notification stays.
         if (request.kind == SyncKind.SYNC && transfers.syncStartRefused()) return false
+        // Dispatched before this process cancelled the job of a Download now stopped or paused earlier.
+        if (request.kind == SyncKind.SINGLE_DOWNLOAD && transfers.downloadStartRetired()) return false
         val job = RunningJob(request, transfers, params.extras.getString(SYNC_CONSTRAINT), applicationContext.localDiscoveryLock())
         if (params.jobId == JOB_ID) finishingSync = null
         active[params.jobId] = job

@@ -1389,6 +1389,7 @@ class Scenario:
             self.deselect_cases()
             self.sizes_case()
             self.verify_idle_sessions()
+        self.verify_direct_history()
         self.log("SCENARIO passed: " + ("VLC playback" if apk else "existing Syncthing checks"))
         failed = [] if apk else self.interrupted_pairing_cases()
         self.verify_crash_buffer()

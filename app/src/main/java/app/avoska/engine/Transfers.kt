@@ -200,6 +200,12 @@ internal class Transfers(
      */
     private var syncRefused = false
 
+    /**
+     * The process started with a stopped or paused Download now: a start Android dispatched for its
+     * job ends without a transfer, also once the hold is lifted, until a Download now is accepted.
+     */
+    private var downloadRetired = false
+
     private var running: Run? = null
     private var scheduled: TransferRequest? = null
     private var scheduledId = 0L
@@ -214,7 +220,10 @@ internal class Transfers(
     init {
         holds.current?.let {
             // The process ended before it cancelled the Download now job. Done before anything can lift the hold.
-            if (it.kind == SyncKind.SINGLE_DOWNLOAD && host.hasScheduledDownload()) host.cancelScheduledDownload()
+            if (it.kind == SyncKind.SINGLE_DOWNLOAD) {
+                downloadRetired = true
+                if (host.hasScheduledDownload()) host.cancelScheduledDownload()
+            }
             // Only Resume or Stop ends a pause, also one from before the process ended.
             if (it.paused) setOutcome(TransferRequest(it.kind, it.refs), USER_PAUSE)
         }
@@ -338,6 +347,7 @@ internal class Transfers(
                 pausedSync = null
                 syncRefused = false
             }
+            if (request.kind == SyncKind.SINGLE_DOWNLOAD) downloadRetired = false
             if (select && request.kind == SyncKind.SINGLE_DOWNLOAD) request.refs.forEach(backend::select)
             if (queueAfterSync) {
                 checkNotNull(active).instruction = NETWORK_PAUSE
@@ -596,6 +606,9 @@ internal class Transfers(
     /** Android refused the Sync's job, and no Sync was requested since: a Sync start is stale. */
     fun syncStartRefused(): Boolean = synchronized(lock) { syncRefused }
 
+    /** The Download now was stopped or paused in an earlier process, and none was requested since: its start is stale. */
+    fun downloadStartRetired(): Boolean = synchronized(lock) { downloadRetired }
+
     fun waitingSyncConnectivityStopped(): Boolean = synchronized(lock) {
         waitingSync.value != null && systemStopped(SYNC, connectivity = true)
     }
@@ -685,6 +698,7 @@ internal class Transfers(
                 holds.current?.takeIf { it.kind == request.kind && request.kind != SyncKind.UPDATE }?.let {
                     return if (it.paused) USER_PAUSE else TransferResult.Stopped
                 }
+                if (request.kind == SyncKind.SINGLE_DOWNLOAD && downloadRetired) return TransferResult.Stopped
                 val active = running
                 // A Sync retry and Download now have separate jobs, and share one engine hold.
                 if (request == SYNC && active != null && active.request.kind != SyncKind.UPDATE) {
