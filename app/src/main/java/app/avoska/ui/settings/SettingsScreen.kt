@@ -130,6 +130,13 @@ internal fun SettingsScreen(
                 onClick = onStorage,
             )
             SettingsRow(title = stringResource(R.string.data_used), chevron = true, onClick = onDataUsed)
+            SectionHeader(stringResource(R.string.section_video))
+            SettingsRow(
+                title = stringResource(R.string.play_screen_off),
+                hint = stringResource(R.string.play_screen_off_hint),
+                onClick = { viewModel.setPlayWithScreenOff(!state.playWithScreenOff) },
+                trailing = { Switch(checked = state.playWithScreenOff, onCheckedChange = viewModel::setPlayWithScreenOff) },
+            )
             SectionHeader(stringResource(R.string.pairing_advanced))
             SettingsRow(
                 title = stringResource(R.string.network_servers),

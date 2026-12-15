@@ -4,4 +4,8 @@
     <style name="Theme.Avoska" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/window_background</item>
     </style>
+    <!-- The video player is black in both themes. -->
+    <style name="Theme.Avoska.Player" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
 </resources>

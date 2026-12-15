@@ -8,7 +8,7 @@ from zipfile import ZipFile
 
 from generate_licenses import bridge_licenses
 from license_inventory import (
-    ALLOWED, DATA, GO_VERSION, NDK_ID, PSL_ID, SQLITE_MODULE, artifacts_by_coordinate,
+    ALLOWED, DATA, GO_VERSION, GUAVA_ID, NDK_ID, PSL_ID, SQLITE_MODULE, artifacts_by_coordinate,
     embedded_components, go, go_build, go_modules, maven_unicode_tables, packaged_components, sqlite_header,
 )
 
@@ -106,6 +106,8 @@ def main():
     required = {"go", NDK_ID, *unicode_go, *unicode_tables}
     if "androidx.camera:camera-core" in expected:
         required.add("androidx.camera:camera-core")
+    if GUAVA_ID in expected:
+        required.add(GUAVA_ID)
     if psl:
         required.add(PSL_ID)
     reviewed = json.loads((DATA / "reviewed-notices.json").read_text())

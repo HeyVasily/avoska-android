@@ -12,6 +12,9 @@ data class FileIdentity(
 ) {
     val modifiedMillis: Long get() = runCatching { Instant.parse(modTime).toEpochMilli() }.getOrDefault(0L)
 
+    /** The same for every copy with these bytes, whatever its name; null when the index gave no hash. */
+    internal val contentId: String? get() = if (blocksHash.isEmpty()) null else "$size:$blocksHash"
+
     internal fun sameContent(other: FileIdentity) =
         blocksHash.isNotEmpty() && blocksHash == other.blocksHash && size == other.size
 }

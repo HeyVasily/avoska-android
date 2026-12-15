@@ -207,10 +207,11 @@ def playback(run, target, offsets, fail):
         return run.wait(seconds, description, lambda: observer(*args))
 
     ui = UI(android, wait, run.log)
-    player = Playback(SimpleNamespace(out=out, device=android, ui=ui, wait=wait, waits=run.w, log=run.log, check=run.log))
+    player = Playback(SimpleNamespace(out=out, device=android, ui=ui, wait=wait, waits=run.w, log=run.log, check=run.log,
+                                      transfer_screenshot=lambda name: None))
 
     def open_video():
-        run.tap_text(target.name)
+        player.open_through_player(target.name)
         run.wait(120, "VLC opens the large video from Avoska's content URI", player.vlc_playing)
         activities = android.dump("dumpsys activity activities") or ""
         if f"content://{device.PKG}.files/" not in activities or target.name not in unquote(activities):

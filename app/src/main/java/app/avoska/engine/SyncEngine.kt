@@ -133,8 +133,16 @@ sealed interface AutomaticFolderAcceptResult {
     data class OfferChanged(val offerRefresh: Long) : AutomaticFolderAcceptResult
 }
 
-/** A file to open in another app; [name] is its indexed name, for the MIME type. */
-data class OpenTarget(val file: java.io.File, val name: String, val subtitles: List<java.io.File> = emptyList())
+/**
+ * A file to open; [name] is its indexed name, for the MIME type. [contentId] stays the same when the
+ * file is renamed and changes when its content does.
+ */
+data class OpenTarget(
+    val file: java.io.File,
+    val name: String,
+    val subtitles: List<java.io.File> = emptyList(),
+    val contentId: String? = null,
+)
 
 data class FileRef(val folderId: String, val path: String) {
     val name: String get() = path.substringAfterLast('/')

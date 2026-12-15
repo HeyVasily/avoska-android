@@ -26,6 +26,9 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption.READ
 
+/** A published copy for opening, with the copies next to it that were asked for. */
+internal class OpenedCopy(val file: File, val identity: FileIdentity, val siblings: List<File>)
+
 /** The copies published in the app's library, with a durable journal for local renames. */
 class Catalogue(
     private val file: File,
@@ -92,15 +95,15 @@ class Catalogue(
      * The local copy of [ref] and those of its catalogued siblings whose names [sibling] accepts,
      * for opening. Only the rows are read under the lock; the disk is checked after it.
      */
-    fun copyWithSiblings(ref: FileRef, sibling: (String) -> Boolean): Pair<File, List<File>>? {
-        val siblings = synchronized(lock) {
+    internal fun copyWithSiblings(ref: FileRef, sibling: (String) -> Boolean): OpenedCopy? {
+        val (identity, siblings) = synchronized(lock) {
             val copies = folders[ref.folderId] ?: return null
-            if (copies[ref.path]?.from != null || ref.path !in copies) return null
-            copies.values.filter { it.from == null && it.identity.name != ref.path && sibling(it.identity.name) }
+            val copy = copies[ref.path]?.takeIf { it.from == null } ?: return null
+            copy.identity to copies.values.filter { it.from == null && it.identity.name != ref.path && sibling(it.identity.name) }
                 .map { it.identity.name }.sorted()
         }
         val file = localPath(ref)?.takeIf { it.isFile } ?: return null
-        return file to siblings.mapNotNull { name -> localPath(FileRef(ref.folderId, name))?.takeIf { it.isFile } }
+        return OpenedCopy(file, identity, siblings.mapNotNull { name -> localPath(FileRef(ref.folderId, name))?.takeIf { it.isFile } })
     }
 
     /** Record a completed publication. Transfer progress controls when to flush. */

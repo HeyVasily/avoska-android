@@ -17,6 +17,7 @@ import app.avoska.engine.StatusCache
 import app.avoska.engine.SyncEngine
 import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.SyncPolicy
+import app.avoska.player.PlaybackPositions
 import app.avoska.transfer.AndroidTransferHost
 import app.avoska.transfer.SyncJobRefresh
 import app.avoska.transfer.TransferNetwork
@@ -50,6 +51,9 @@ class AppContainer(context: Context, demo: Boolean) {
 
     // Demo scenes start from defaults every time; the real app keeps the user's settings.
     val settings = if (demo) AppSettings() else AppSettings(File(context.filesDir, "settings.properties"))
+    internal val playbackPositions = PlaybackPositions(if (demo) null else File(context.filesDir, "playback-positions.json"))
+    /** Pauses the video and ends the playback service; nothing while it does not run. Main thread. */
+    internal var stopPlayback: () -> Unit = {}
     // Activity starts, stops and user transfer results are handled on the main thread.
     internal var visibleActivities = 0
     internal var requestNotificationPermission: () -> Unit = {}

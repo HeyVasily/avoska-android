@@ -78,8 +78,22 @@ class Playback:
             self.ui.tap("Open with")
             self.wait(20, "Open with displays the Android chooser", self.chooser_on_top)
         else:
-            self.ui.tap(CLIP)
+            self.open_through_player(CLIP)
         self.wait(120, "VLC opens the clip from a content URI", self.vlc_playing)
+
+    def open_through_player(self, name):
+        """Taps a video that Media3 cannot decode; the built-in player offers the other apps."""
+        self.ui.tap(name)
+        self.wait(120, "the built-in player offers Open with", self.player_offers_apps)
+        self.scenario.transfer_screenshot("player-open-with")
+        self.ui.tap("Open with")
+        self.wait(20, "Open with displays the Android chooser", self.chooser_on_top)
+
+    def player_offers_apps(self):
+        top = self.device.top_activity()
+        if top is None:
+            return None
+        return "PlayerActivity" in top and self.ui.has("Open with")
 
     def chooser_on_top(self):
         top = self.device.top_activity()
@@ -197,7 +211,7 @@ ls -l && echo AVOSKA-LISTED || echo "AVOSKA-DENIED $PWD"
         self.wait(30, "the subtitle Sync has ended", negate(self.scenario.uidt_running))
 
         self.download_clip()
-        self.check(f"tapping a video downloads it and opens it in VLC through content://{PKG}.files")
+        self.check(f"tapping a video downloads it, and the player opens it in VLC through content://{PKG}.files")
         self.dismiss_first_run()
         ui.key("BACK")
         self.wait(20, "Back returns to Avoska", ui.avoska_on_top)

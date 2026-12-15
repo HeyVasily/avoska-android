@@ -382,10 +382,10 @@ internal class RestSyncEngine(
     }
     override fun openTarget(ref: FileRef): OpenTarget? {
         if (!visibleFolder(ref.folderId)) return null
-        val (file, subtitles) = catalogue.copyWithSiblings(ref) { path ->
+        val copy = catalogue.copyWithSiblings(ref) { path ->
             path.parentPath() == ref.parent && MimeTypes.isSubtitleFor(ref.name, path.substringAfterLast('/'))
         } ?: return null
-        return OpenTarget(file, ref.name, subtitles)
+        return OpenTarget(copy.file, ref.name, copy.siblings, copy.identity.contentId)
     }
 
     override fun startSync(): Boolean = transfers.request(TransferRequest(SyncKind.SYNC))

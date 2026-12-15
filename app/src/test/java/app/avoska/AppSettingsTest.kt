@@ -58,6 +58,14 @@ class AppSettingsTest {
     }
 
     @Test
+    fun videosKeepPlayingWithTheScreenOffUntilTurnedOff() {
+        val file = File(tmp.root, "settings.properties")
+        assertTrue(AppSettings(file).preferences.value.playWithScreenOff)
+        AppSettings(file).setPlayWithScreenOff(false)
+        assertFalse(AppSettings(file).preferences.value.playWithScreenOff)
+    }
+
+    @Test
     fun introducerOfferDecisionSurvivesRestart() {
         val file = File(tmp.root, "settings.properties")
         AppSettings(file).answerIntroducerOffer()

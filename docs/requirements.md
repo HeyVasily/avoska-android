@@ -20,5 +20,5 @@
 ## After the first release
 
 - Periodic automatic background sync without opening the app, preferably while charging and on Wi-Fi, aiming for once every 6 hours, and on the sync network setting when that has not been possible for 12 hours. It runs as short jobs and does not stay in the background between runs (`docs/decisions.md`, "Background sync").
-- Built-in video player.
+- Built-in video player that opens downloaded videos by default and keeps playing with the screen off (`docs/decisions.md`, "Built-in player").
 - F-Droid and Google Play distribution.

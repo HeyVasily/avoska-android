@@ -71,7 +71,7 @@ class EvidenceTest(unittest.TestCase):
                 self.assertIsNone(device.ui_positions(("Download now",)))
 
     def test_opening_row_is_revealed_from_behind_the_toolbar_before_tapping(self):
-        path = "Action 019.mkv"
+        path = "Action 019.pdf"
         runner = run.Run.__new__(run.Run)
         runner.device_command = mock.Mock()
         bars = {"Sort by": (38, 138), "Pause": (187, 574)}

@@ -52,7 +52,7 @@ Files with an older local copy show “Update available” in the row and detail
 
 Tapping a remote file starts its download on an unmetered network. On a metered or unknown network, the confirmation dialog shows the file size. A change in size requires confirmation again. The download message offers Cancel until the file is ready to open.
 
-Tapping a row opens the file, or downloads and then opens it if it is not on the device.
+Tapping a row opens the file, a video in the built-in player, or downloads and then opens it if it is not on the device.
 
 “Sync finished” shows for about 3 seconds when Avoska is on screen. A background completion disappears after 30 seconds or when Avoska opens. Tapping the notification opens Avoska.
 
@@ -98,7 +98,8 @@ Screens without a mockup follow the Sync network screen:
   contains surrounding text or an invalid ID.
   An accepted folder opens in Files once configured.
 - Files shows a password problem as a banner like the offer banner, with a Fix action.
-- No player for a video: a dialog with Get VLC, and the address with Copy when no app opens it.
+- Video player: full screen on black in both themes, with Media3's standard controls. Back and the file name are at the top and show with the controls. A message about a video the phone cannot fully play is a card in the theme's colours under them, with Open with.
+- No player for a video opened with Open with: a dialog with Get VLC, and the address with Copy when no app opens it.
 
 ## Rejected layouts
 
