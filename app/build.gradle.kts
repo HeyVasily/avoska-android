@@ -97,6 +97,9 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.kotlinx.serialization.json)
     implementation(files(bridgeAar).builtBy(buildBridge))
+    constraints {
+        implementation(libs.guava) { because("Media3 1.11.1 brings Guava 33.3.1-android (GHSA-xxph-c9ww-hj94)") }
+    }
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
