@@ -3,15 +3,23 @@ package app.avoska.probe
 import android.Manifest
 import android.content.ContentProvider
 import android.content.ContentValues
+import android.content.Context
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
 import app.avoska.AvoskaApp
+import app.avoska.transfer.BackgroundWorker
+import app.avoska.transfer.UpdateRun
+import app.avoska.transfer.UpdateTier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.TimeUnit
 
 /**
  * Debug-only app actions ([EngineCommands]) for the resilience suite, for callers that hold
@@ -37,7 +45,16 @@ class EngineCommandProvider : ContentProvider() {
             withTimeout(TIMEOUT_SECONDS * 1_000) {
                 withContext(Dispatchers.Main) {
                     val container = app.container()
-                    EngineCommands(container.engine, container.settings).run(method, args)
+                    EngineCommands(
+                        container.engine,
+                        container.settings,
+                        automaticSync = { enabled -> container.transfers?.setUpdatesEnabled(enabled) },
+                        backgroundPeriod = { name ->
+                            val tier = UpdateTier.entries.firstOrNull { it.name == name && it != UpdateTier.AUTOMATIC }
+                            tier != null && withContext(Dispatchers.Default) { container.startPeriod(UpdateRun(tier)) }
+                        },
+                        secondTry = { seconds -> withContext(Dispatchers.Default) { hastenSecondTry(context, seconds) } },
+                    ).run(method, args)
                 }
             }
         }
@@ -45,6 +62,17 @@ class EngineCommandProvider : ContentProvider() {
             putBoolean("ok", result.ok)
             putString("detail", result.detail)
         }
+    }
+
+    /** The same work with a shorter delay: Android still decides on its own when to run it. */
+    private fun hastenSecondTry(context: Context, seconds: Long): Boolean {
+        val work = WorkManager.getInstance(context)
+        val name = UpdateTier.PERIODIC.again
+        val armed = work.getWorkInfosForUniqueWork(name).get().singleOrNull { !it.state.isFinished } ?: return false
+        val sooner = OneTimeWorkRequestBuilder<BackgroundWorker>().setInitialDelay(seconds, TimeUnit.SECONDS)
+            .apply { armed.tags.forEach(::addTag) }
+        work.enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, sooner.build()).result.get()
+        return true
     }
 
     override fun getType(uri: Uri): String? = null

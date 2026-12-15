@@ -63,21 +63,25 @@ func SetLocalNetworksForTest(networksJSON string) (err error) {
 	return nil
 }
 
-// allowedNetworks is the allow list of a session: the local networks, or nil
-// (no restriction) outside local-only mode.
+// allowedNetworks is the allow list of a session: the networks it names or
+// else the local ones, or nil (no restriction) outside local-only mode.
 func allowedNetworks(network networkOptions, o config.OptionsConfiguration) ([]string, error) {
 	if !network.LocalOnly {
 		return nil, nil
 	}
-	localNetworksMu.Lock()
-	list, err := localNetworks()
-	localNetworksMu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	for _, n := range o.AlwaysLocalNets {
-		if !slices.Contains(list, n) {
-			list = append(list, n)
+	list := slices.Clone(network.LocalNetworks)
+	if list == nil {
+		localNetworksMu.Lock()
+		var err error
+		list, err = localNetworks()
+		localNetworksMu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range o.AlwaysLocalNets {
+			if !slices.Contains(list, n) {
+				list = append(list, n)
+			}
 		}
 	}
 	// An empty list means no restriction to Syncthing.

@@ -59,11 +59,14 @@ interface SyncEngine {
 
     // User-initiated transfer lifecycle.
     fun startSync(): Boolean
-    fun pauseSync()
+    /** False when the pause could not be saved: the sync or download then goes on. */
+    fun pauseSync(): Boolean
 
     /** Resumes a paused sync or download; does nothing while it cannot download. */
     fun resumeSync(): Boolean
-    fun stopSync()
+
+    /** False when the Stop could not be saved: the sync or download then goes on. */
+    fun stopSync(): Boolean
 
     /** Offline mode: when true the engine does not connect and uses no network. */
     fun setOffline(offline: Boolean)
@@ -199,6 +202,8 @@ data class SharedFolder(
     val deviceIds: List<String> = emptyList(),
     /** Devices this folder is shared with under a folder password. */
     val passwordDeviceIds: Set<String> = emptySet(),
+    /** Wall-clock time a finished run last left nothing selected to fetch here, with a peer connected. */
+    val syncedAtMillis: Long? = null,
 )
 
 /** A folder a connected device wants to share with this phone. */
@@ -252,6 +257,8 @@ data class SyncStatus(
     val id: Long,
     /** Seconds left at the recent download rate, null while the rate is not known. */
     val secondsLeft: Long? = null,
+    /** Files this transfer has finished; [fileNumber] is the one in progress. */
+    val filesDone: Int = 0,
 )
 
 /** Flow 7: why the last sync ended without finishing. */
@@ -291,6 +298,8 @@ data class EngineStatus(
     /** Advances on a fresh offer observation even if the observed list is identical. */
     val offerRefresh: Long = 0,
     val pendingDevices: List<PendingDevice> = emptyList(),
+    /** Wall-clock time of the last finished sync; a change means another one finished. */
+    val lastSyncMillis: Long? = null,
     /** [pendingOffers] is this session's read of Syncthing's pending folders, not an empty start. */
     val offersRead: Boolean = listSource == ListSource.LIVE,
 ) {

@@ -120,15 +120,28 @@ class UI:
         self.act("cmd", "statusbar", "expand-notifications")
         self.wait(15, "the notification shade is open", self.shade_open)
 
+    def ancestor(self, node, resource_id):
+        while node is not None and node.get("resource-id") != resource_id:
+            node = self.parents.get(node)
+        return node
+
+    def notification_row(self, title):
+        return self.ancestor(self.named(title), "android:id/status_bar_latest_event_content")
+
     def expand_notification(self, title):
+        """Opens the actions of a notification, on its own or in the app's group of them."""
         self.wait(20, f"notification {title!r}", self.has, title)
-        row = self.named(title)
-        while row is not None and row.get("resource-id") != "android:id/status_bar_latest_event_content":
-            row = self.parents.get(row)
-        if row is not None:
-            button = next((node for node in row.iter("node") if node.get("content-desc") == "Expand"), None)
-            if button is not None:
-                self.tap_node(button)
+        if self.notification_row(title) is None:
+            group = self.ancestor(self.named(title), "com.android.systemui:id/notification_children_container")
+            if group is None:
+                raise Failure(f"{title!r} is not a notification")
+            self.tap_node(next(node for node in group.iter("node") if node.get("content-desc") == "Expand"))
+            self.wait(15, f"the group shows {title!r} in its own row", self.query,
+                      lambda: self.notification_row(title) is not None)
+        row = self.notification_row(title)
+        button = next((node for node in row.iter("node") if node.get("content-desc") == "Expand"), None)
+        if button is not None:
+            self.tap_node(button)
 
     def close_shade(self):
         self.act("cmd", "statusbar", "collapse")

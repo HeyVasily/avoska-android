@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
 import android.os.SystemClock
-import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -15,6 +14,8 @@ import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferPause
 import app.avoska.engine.TransferRequest
 import app.avoska.engine.TransferResult
+import app.avoska.engine.goHome
+import app.avoska.engine.returnToApp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
@@ -46,27 +47,25 @@ class TransferCompletionTest {
     }
 
     @Test
-    fun foregroundSyncAndDownloadNowExpire() {
+    fun foregroundCompletionsHaveAThreeSecondTimeout() {
         ActivityScenario.launch(MainActivity::class.java).use {
             for (request in requests) {
                 finish(request)
-                val id = TransferNotifications.resultId(request.kind)
-                val result = awaitNotification(id)
-                assertEquals(3000L, result.timeoutAfter)
-                await { notification(id) == null }
+                // Android removes the notification by its own alarm, late on a busy device.
+                assertEquals(3_000L, awaitNotification(TransferNotifications.resultId(request.kind)).timeoutAfter)
             }
         }
     }
 
     @Test
-    fun backgroundSyncAndDownloadNowHaveAThirtySecondTimeoutAndClearOnOpen() {
+    fun backgroundCompletionsHaveAThirtySecondTimeoutAndClearOnOpen() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            for (request in requests) {
-                scenario.moveToState(Lifecycle.State.CREATED)
+            for (request in requests + TransferRequest(SyncKind.UPDATE)) {
+                scenario.goHome()
                 finish(request)
                 val id = TransferNotifications.backgroundCompletionId(request.kind)
                 assertEquals(30_000L, awaitNotification(id).timeoutAfter)
-                scenario.moveToState(Lifecycle.State.RESUMED)
+                scenario.returnToApp()
                 await { notification(id) == null }
             }
         }

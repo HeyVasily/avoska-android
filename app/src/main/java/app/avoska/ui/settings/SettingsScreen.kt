@@ -86,6 +86,12 @@ internal fun SettingsScreen(
                 onClick = onSyncNetwork,
             )
             SettingsRow(
+                title = stringResource(R.string.background_sync),
+                hint = stringResource(R.string.background_sync_hint),
+                onClick = { viewModel.setBackgroundSync(!state.backgroundSync) },
+                trailing = { Switch(checked = state.backgroundSync, onCheckedChange = viewModel::setBackgroundSync) },
+            )
+            SettingsRow(
                 title = stringResource(R.string.offline_mode),
                 hint = stringResource(R.string.offline_mode_hint),
                 onClick = { viewModel.setOfflineMode(!state.offlineMode) },

@@ -9,6 +9,7 @@ import android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED
 import android.net.NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING
 import android.net.NetworkRequest
 import android.net.wifi.WifiManager
+import android.os.Build
 import app.avoska.SyncNetwork
 import app.avoska.engine.PeerLinks
 import app.avoska.engine.SyncNetworkBlock
@@ -18,6 +19,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.net.NetworkInterface
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -50,6 +52,33 @@ fun NetworkState?.block(setting: SyncNetwork, links: PeerLinks = PeerLinks.UNKNO
 /** Whether a Sync on this network runs in a local-only session. */
 fun NetworkState?.localLinksOnly(setting: SyncNetwork): Boolean =
     setting == SyncNetwork.WIFI && block(setting) != null
+
+/**
+ * The subnets an automatic run works in with [setting] on a metered network, known before Syncthing
+ * runs: while the phone shares its connection ([tethering]), a computer can be on its hotspot or
+ * cable. None when the [links] show that every connected one is reached over the internet.
+ */
+internal fun NetworkState?.updateSubnets(setting: SyncNetwork, links: PeerLinks, tethering: () -> List<String>): List<String> =
+    if (setting == SyncNetwork.WIFI && this?.metered == true && links != PeerLinks.INTERNET) tethering() else emptyList()
+
+private fun linksIn(subnets: List<String>) = if (subnets.isEmpty()) PeerLinks.NONE else PeerLinks.LOCAL
+
+/** The policy for an automatic run now: its local-only session admits [subnets] alone, not the network the phone uses. */
+internal fun NetworkState?.updatePolicy(setting: SyncNetwork, subnets: List<String>): SyncPolicy =
+    syncPolicy(setting, linksIn(subnets)).let { if (it.localNetwork == null) it else it.copy(subnets = subnets) }
+
+/** The network an automatic run requires, as [syncConstraint]. */
+internal fun NetworkState?.updateConstraint(setting: SyncNetwork, subnets: List<String>): SyncNetwork =
+    syncConstraint(setting, linksIn(subnets))
+
+/**
+ * The subnets over which the phone shares its connection, from those of its interfaces with a
+ * [broadcast] address. The [own] ones carry networks the phone uses itself: mobile data, or a
+ * computer's hotspot. A Wi-Fi Direct group or a cable without sharing is counted too: a run then
+ * connects to nothing outside it.
+ */
+internal fun sharedSubnets(broadcast: Map<String, List<String>>, own: Collection<String?>): List<String> =
+    (broadcast - own.filterNotNull().toSet()).values.flatten().sorted()
 
 /**
  * The policy for a Sync now. A local-only session is bound to this network: a switch of the
@@ -125,6 +154,26 @@ class TransferNetwork(context: Context) {
         val capabilities = connectivity.getNetworkCapabilities(active) ?: return null
         return capabilities.snapshot(active, connectivity.getLinkProperties(active)).takeIf { connectivity.activeNetwork == active }
     }
+
+    /**
+     * The IPv4 subnets over which the phone shares its connection now, as CIDR. Android tells apps
+     * neither this nor when it changes, so it is read from the interfaces, as Syncthing finds its
+     * local networks.
+     */
+    fun tethering(): List<String> = runCatching {
+        val broadcast = NetworkInterface.getNetworkInterfaces().asSequence().filter { it.isUp && !it.isPointToPoint }
+            .associate { link ->
+                link.name to link.interfaceAddresses.filter { it.broadcast != null && !it.address.isLinkLocalAddress }
+                    .map { "${it.address.hostAddress}/${it.networkPrefixLength}" }
+            }
+        @Suppress("DEPRECATION") // The networks of this moment; a callback would report them later.
+        val own = connectivity.allNetworks.filterNot(::isLocalNetwork).map { connectivity.getLinkProperties(it)?.interfaceName }
+        sharedSubnets(broadcast, own)
+    }.getOrDefault(emptyList())
+
+    /** From Android 15 on, the hotspot itself can be a network too. */
+    private fun isLocalNetwork(network: Network): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&
+        connectivity.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_LOCAL_NETWORK) == true
 
     private fun NetworkCapabilities.snapshot(network: Network, link: LinkProperties?) = NetworkState(
         metered = !hasCapability(NET_CAPABILITY_NOT_METERED),

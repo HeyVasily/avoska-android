@@ -18,7 +18,7 @@ class ReconcilerTest {
         ).associateBy { it.name }
         val plan = Reconciler.plan(
             listOf(entry("current"), entry("old")), held, indexed,
-            rules = mapOf("old" to true), manualRoots = emptySet(),
+            rules = mapOf("old" to true),
         )
 
         assertEquals(
@@ -33,7 +33,7 @@ class ReconcilerTest {
         )
         assertEquals(setOf("gone"), plan.tombstones)
         assertEquals(listOf(updated), plan.metadata)
-        assertEquals(listOf("old"), plan.auto.map { it.path })
+        assertEquals(listOf("old"), plan.pending.map { it.path })
     }
 
     @Test
@@ -46,7 +46,7 @@ class ReconcilerTest {
             .associateBy { it.name }
         val plan = Reconciler.plan(
             tree, held, indexed + available,
-            rules = mapOf("old" to true, "new" to true), manualRoots = emptySet(), active = setOf("new/a"),
+            rules = mapOf("old" to true, "new" to true), active = setOf("new/a"),
         )
 
         assertEquals(listOf("new/z", "new/a", "new/b"), candidates)
@@ -54,7 +54,7 @@ class ReconcilerTest {
             listOf("old/a" to "new/b", "old/z" to "new/z"),
             plan.moves.map { it.from to it.to.name },
         )
-        assertEquals(listOf("new/a", "new/changed", "new/large"), plan.auto.map { it.path })
+        assertEquals(listOf("new/a", "new/changed", "new/large"), plan.pending.map { it.path })
     }
 
     @Test
@@ -65,25 +65,25 @@ class ReconcilerTest {
             held = mapOf("picked/movie" to identity("picked/movie")),
             indexed = mapOf("picked/movie" to IndexedFile("picked/movie", IndexState.DELETED), after.name to indexed(after)),
             rules = mapOf("picked" to true),
-            manualRoots = emptySet(),
         )
 
         assertEquals(listOf(LocalMove("picked/movie", after)), plan.moves)
-        assertTrue(plan.auto.isEmpty())
+        assertTrue(plan.pending.isEmpty())
     }
 
     @Test
-    fun neverDownloadsAnUnkeptCopyAndDistinguishesManualFromAutomaticWork() {
+    fun plansEverySelectedFileAndNeverAnUnkeptCopy() {
         val plan = Reconciler.plan(
-            tree = listOf(entry("manual/new"), entry("synced/new"), entry("unkept"), entry("manual/excluded")),
-            held = mapOf("unkept" to identity("unkept")),
-            indexed = mapOf("unkept" to indexed(identity("unkept", hash = "changed"))),
-            rules = mapOf("manual" to true, "manual/excluded" to false, "synced" to true),
-            manualRoots = setOf("manual"),
+            tree = listOf(entry("picked/new"), entry("synced/new"), entry("unkept"), entry("picked/excluded"), entry("synced/old")),
+            held = mapOf("unkept" to identity("unkept"), "synced/old" to identity("synced/old")),
+            indexed = mapOf(
+                "unkept" to indexed(identity("unkept", hash = "changed")),
+                "synced/old" to indexed(identity("synced/old", hash = "changed")),
+            ),
+            rules = mapOf("picked" to true, "picked/excluded" to false, "synced" to true),
         )
 
-        assertEquals(listOf("manual/new"), plan.manual.map { it.path })
-        assertEquals(listOf("synced/new"), plan.auto.map { it.path })
+        assertEquals(listOf("picked/new", "synced/new", "synced/old"), plan.pending.map { it.path })
         assertEquals(LocalCopy.OUTDATED, plan.local["unkept"])
     }
 

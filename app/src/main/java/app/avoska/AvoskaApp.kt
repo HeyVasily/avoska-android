@@ -3,10 +3,15 @@ package app.avoska
 import android.app.Application
 import androidx.work.Configuration
 import app.avoska.diagnostics.DiagnosticLog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 
 class AvoskaApp : Application(), Configuration.Provider {
     override val workManagerConfiguration: Configuration = Configuration.Builder()
         .setJobSchedulerJobIdRange(1000, 100_000)
+        // Runs wait for WorkManager on Dispatchers.Default, where its own work would otherwise queue
+        // behind them: on a phone with two cores two such runs would wait forever.
+        .setTaskExecutor(Dispatchers.IO.asExecutor())
         .build()
 
     override fun onCreate() {
@@ -22,5 +27,8 @@ class AvoskaApp : Application(), Configuration.Provider {
      * graphs (two engines would each start Syncthing).
      */
     @Synchronized
-    fun container(demo: Boolean = false): AppContainer = created ?: AppContainer(this, demo).also { created = it }
+    fun container(demo: Boolean = false): AppContainer = created ?: run {
+        DebugHooks.containerCreated(this)
+        AppContainer(this, demo).also { created = it }
+    }
 }

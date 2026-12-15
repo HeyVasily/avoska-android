@@ -24,6 +24,9 @@ type networkOptions struct {
 	// no discovery, relay or STUN servers, no NAT, TCP listeners only, and
 	// every device limited to the local subnets (see localNetworks).
 	LocalOnly bool `json:"localOnly"`
+	// LocalNetworks, CIDR subnets, replaces the local subnets a local-only
+	// session allows; nil keeps them.
+	LocalNetworks []string `json:"localNetworks,omitempty"`
 }
 
 func parseNetwork(raw string) (networkOptions, error) {
@@ -64,6 +67,8 @@ func parseNetwork(raw string) (networkOptions, error) {
 				addresses = &n.RelayServers
 			case "stunServers":
 				addresses = &n.STUNServers
+			case "localNetworks":
+				addresses = &n.LocalNetworks
 			default:
 				return n, fmt.Errorf("unknown network option %q", key)
 			}
@@ -94,6 +99,14 @@ func parseNetwork(raw string) (networkOptions, error) {
 					return n, fmt.Errorf("invalid network address %q: %w", address, err)
 				}
 			}
+		}
+	}
+	if n.LocalNetworks != nil && !n.LocalOnly {
+		return n, errors.New("localNetworks needs localOnly")
+	}
+	for _, network := range n.LocalNetworks {
+		if _, _, err := net.ParseCIDR(network); err != nil {
+			return n, fmt.Errorf("invalid local network %q", network)
 		}
 	}
 	for _, address := range n.STUNServers {

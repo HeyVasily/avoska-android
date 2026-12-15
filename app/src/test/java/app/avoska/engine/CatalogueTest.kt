@@ -96,7 +96,7 @@ class CatalogueTest {
         val new = identity("new/move")
         val plan = Reconciliation(
             mapOf(new.name to LocalCopy.CURRENT, "unsent" to LocalCopy.CURRENT),
-            setOf("old/move", "old/gone"), emptyList(), emptyList(), listOf(LocalMove("old/move", new)), emptyList(),
+            setOf("old/move", "old/gone"), emptyList(), listOf(LocalMove("old/move", new)), emptyList(),
         )
 
         store.apply("media", plan, selection)

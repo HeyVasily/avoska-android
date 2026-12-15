@@ -9,6 +9,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.File
 import java.io.IOException
@@ -24,6 +25,8 @@ data class CachedStatus(
     val folders: List<SharedFolder>,
     val thisDeviceName: String = "",
     val indexedFolders: Set<String> = emptySet(),
+    /** When a run last finished a sync, whichever folders it covered; the fallback period counts from it. */
+    val lastSyncMillis: Long? = null,
 )
 
 class StatusCache(private val file: File) {
@@ -46,6 +49,7 @@ internal fun encodeStatus(s: CachedStatus): String = buildJsonObject {
     put("thisDeviceId", s.thisDeviceId)
     put("thisDeviceName", s.thisDeviceName)
     put("indexedFolders", JsonArray(s.indexedFolders.map(::JsonPrimitive)))
+    s.lastSyncMillis?.let { put("lastSync", it) }
     put("devices", JsonArray(s.devices.map { d ->
         buildJsonObject {
             put("id", d.id)
@@ -57,7 +61,12 @@ internal fun encodeStatus(s: CachedStatus): String = buildJsonObject {
     }))
     put(
         "folders",
-        JsonArray(s.folders.map { f -> buildJsonObject { put("id", f.id); put("label", f.label); put("deviceCount", f.deviceCount) } }),
+        JsonArray(s.folders.map { f -> buildJsonObject {
+            put("id", f.id)
+            put("label", f.label)
+            put("deviceCount", f.deviceCount)
+            f.syncedAtMillis?.let { put("syncedAt", it) }
+        } }),
     )
 }.toString()
 
@@ -70,6 +79,7 @@ internal fun decodeStatus(text: String): CachedStatus {
         indexedFolders = (root["indexedFolders"] as? JsonArray).orEmpty().mapNotNull {
             (it as? JsonPrimitive)?.contentOrNull
         }.toSet(),
+        lastSyncMillis = (root["lastSync"] as? JsonPrimitive)?.longOrNull,
         devices = (root["devices"] as? JsonArray).orEmpty().map {
             val o = it.jsonObject
             Device(
@@ -81,7 +91,10 @@ internal fun decodeStatus(text: String): CachedStatus {
         },
         folders = (root["folders"] as? JsonArray).orEmpty().map {
             val o = it.jsonObject
-            SharedFolder(o.s("id").orEmpty(), o.s("label").orEmpty(), (o["deviceCount"] as? JsonPrimitive)?.intOrNull ?: 0)
+            SharedFolder(
+                o.s("id").orEmpty(), o.s("label").orEmpty(), (o["deviceCount"] as? JsonPrimitive)?.intOrNull ?: 0,
+                syncedAtMillis = (o["syncedAt"] as? JsonPrimitive)?.longOrNull,
+            )
         },
     )
 }

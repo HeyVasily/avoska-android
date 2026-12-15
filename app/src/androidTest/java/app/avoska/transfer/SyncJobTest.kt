@@ -21,6 +21,9 @@ import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferPause
 import app.avoska.engine.TransferPhase
 import app.avoska.engine.TransferRequest
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -30,6 +33,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
@@ -112,19 +116,39 @@ class SyncJobTest {
     }
 
     @Test
+    fun workManagerAnswersWhileRunsThatWaitForItHoldEveryDefaultThread() {
+        val threads = maxOf(2, Runtime.getRuntime().availableProcessors())
+        val waiting = CountDownLatch(threads)
+        val answered = CountDownLatch(1)
+        try {
+            repeat(threads) {
+                CoroutineScope(Dispatchers.Default).launch {
+                    waiting.countDown()
+                    answered.await()
+                }
+            }
+            assertTrue(waiting.await(30, TimeUnit.SECONDS))
+            WorkManager.getInstance(compose.activity).getWorkInfosForUniqueWork(UPDATES).get(30, TimeUnit.SECONDS)
+        } finally {
+            answered.countDown()
+        }
+    }
+
+    @Test
     fun syncCarriesTheChosenNetworkAndDownloadNowHasItsOwnJob() {
         val activity = compose.activity
         val sync = TransferRequest(SyncKind.SYNC)
         val wifi = buildTransferJob(activity, sync, 0, SyncNetwork.WIFI)
         val mobile = buildTransferJob(activity, sync, 0, SyncNetwork.WIFI_AND_MOBILE)
         val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(FileRef("media", "file.txt")))
-        val any = buildTransferJob(activity, download, 0, SyncNetwork.ANY)
+        val any = buildTransferJob(activity, download, 0, SyncNetwork.ANY, "attempt")
 
         assertEquals(SyncJobService.JOB_ID, wifi.id)
         assertEquals(wifi.id, mobile.id)
         assertEquals(SyncJobService.DOWNLOAD_JOB_ID, any.id)
         assertTrue(wifi.id != any.id)
         assertEquals(download, TransferIntents.decode(any.extras))
+        assertEquals("attempt", any.extras.getString(DOWNLOAD_ATTEMPT))
         assertTrue(requireNotNull(wifi.requiredNetwork).hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
         assertTrue(requireNotNull(mobile.requiredNetwork).hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING))
         assertFalse(requireNotNull(any.requiredNetwork).hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))

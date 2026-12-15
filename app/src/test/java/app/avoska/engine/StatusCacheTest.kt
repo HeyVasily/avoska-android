@@ -21,7 +21,11 @@ class StatusCacheTest {
             thisDeviceName = "Test phone",
             indexedFolders = setOf("e2e-media"),
             devices = listOf(Device(DemoData.SCANNED_DEVICE_ID, "Test computer", connected = false, lastSeen = java.time.Instant.parse("2026-12-13T08:30:00Z")), Device("X", null, connected = false)),
-            folders = listOf(SharedFolder("e2e-media", "Test media", deviceCount = 1)),
+            folders = listOf(
+                SharedFolder("e2e-media", "Test media", deviceCount = 1, syncedAtMillis = 1_765_000_000_000),
+                SharedFolder("books", "Books", deviceCount = 1),
+            ),
+            lastSyncMillis = 1_764_000_000_000,
         )
         cache.save(status)
         assertEquals(status, StatusCache(file).load())

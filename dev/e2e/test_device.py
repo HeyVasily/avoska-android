@@ -410,6 +410,13 @@ class FakeDeviceTest(unittest.TestCase):
         device.read.side_effect = [
             "UI hierarchy dumped to: /sdcard/ui.xml",
             """<hierarchy>
+              <node resource-id="com.android.systemui:id/notification_children_container" bounds="[0,0][100,50]">
+                <node content-desc="Expand" bounds="[80,0][100,10]" />
+                <node text="Waiting for an allowed network" bounds="[0,20][80,30]" />
+              </node>
+            </hierarchy>""",
+            "UI hierarchy dumped to: /sdcard/ui.xml",
+            """<hierarchy>
               <node resource-id="android:id/status_bar_latest_event_content" bounds="[0,0][100,50]">
                 <node content-desc="Expand" bounds="[80,10][100,30]" />
               </node>
@@ -421,7 +428,8 @@ class FakeDeviceTest(unittest.TestCase):
         ]
         ui = UI(device, lambda _, __, poll, *args: self.assertTrue(poll(*args)), self.fail)
         ui.expand_notification("Waiting for an allowed network")
-        device.shell.assert_called_once_with("input", "tap", "90", "70")
+        self.assertEqual([call("input", "tap", "90", "5"), call("input", "tap", "90", "70")],
+                         device.shell.call_args_list)
 
     def test_ui_distinguishes_an_app_filename_from_an_anr_window(self):
         name = "Report isn't responding"

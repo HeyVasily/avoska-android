@@ -53,8 +53,8 @@ class EngineProbeTest {
         probe.stopped()
         assertEquals(JsonPrimitive("127.0.0.1:12345"), probe.snapshot().at("engine", "apiAddress"))
         probe.started("DEVICE") { "127.0.0.1:23456" }
-        probe.reconciled("f", moves = 1, auto = 2)
-        probe.reconciled("f", moves = 0, auto = 0)
+        probe.reconciled("f", moves = 1, pending = 2)
+        probe.reconciled("f", moves = 0, pending = 0)
         probe.jobStarted()
         probe.jobStopped(reason = 10)
         probe.jobEnded(TransferResult.Failed(SyncFailure.OTHER))

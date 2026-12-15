@@ -127,15 +127,19 @@ class NetworkSettingsTest {
         assertEquals(off, sessionNetworkOptions(off, null))
         assertEquals(off, sessionNetworkOptions(off, HeldSession(SyncKind.SYNC)))
         assertEquals(localOnlyOptions(off), sessionNetworkOptions(off, HeldSession(SyncKind.SYNC, "wifi")))
+        assertEquals(
+            """{"localOnly":true,"localNetworks":["192.168.43.1/24"]}""",
+            sessionNetworkOptions("", HeldSession(SyncKind.UPDATE, "wifi", listOf("192.168.43.1/24"))),
+        )
     }
 
     @Test
-    fun onlySyncAndUpdateRunsHoldALocalOnlySession() {
+    fun allButDownloadNowHoldALocalOnlySession() {
         val local = SyncPolicy(blocked = false, localNetwork = "wifi")
         assertEquals(HeldSession(SyncKind.SYNC, "wifi"), heldSession(SyncKind.SYNC, local))
-        assertEquals(HeldSession(SyncKind.UPDATE, "wifi"), heldSession(SyncKind.UPDATE, local))
         assertEquals(HeldSession(SyncKind.SYNC), heldSession(SyncKind.SYNC, SyncPolicy(blocked = false)))
-        // Download now runs on any network, so it always takes a normal session.
+        assertEquals(HeldSession(SyncKind.UPDATE, "wifi"), heldSession(SyncKind.UPDATE, local))
+        // Download now runs on any network.
         assertEquals(HeldSession(SyncKind.SINGLE_DOWNLOAD), heldSession(SyncKind.SINGLE_DOWNLOAD, local))
     }
 
@@ -150,6 +154,17 @@ class NetworkSettingsTest {
         // Offline wins; Download now passes otherwise.
         assertEquals(TransferPause.OFFLINE, transferGate(SyncKind.SINGLE_DOWNLOAD, true, null, open))
         assertNull(transferGate(SyncKind.SINGLE_DOWNLOAD, false, onWifi, blocked))
+        // An automatic run keeps the session it chose, and a local-only one only while tethering lasts.
+        val update = SyncKind.UPDATE
+        assertNull(transferGate(update, false, HeldSession(update), open))
+        assertEquals(TransferPause.NETWORK, transferGate(update, false, HeldSession(update), wifi))
+        assertEquals(TransferPause.NETWORK, transferGate(update, false, null, wifi.copy(blocked = true)))
+        assertNull(transferGate(update, false, null, wifi))
+        assertNull(transferGate(update, false, HeldSession(update, "wifi"), wifi))
+        assertEquals(TransferPause.NETWORK, transferGate(update, false, HeldSession(update, "wifi"), wifi.copy(blocked = true)))
+        // Its session admits only the subnets it started with.
+        assertEquals(TransferPause.NETWORK, transferGate(update, false, HeldSession(update, "wifi", listOf("a")), wifi.copy(subnets = listOf("b"))))
+        assertEquals(TransferPause.NETWORK, transferGate(update, false, HeldSession(update, "wifi"), open))
         // Before a hold, the policy decides.
         assertNull(transferGate(sync, false, null, wifi))
         assertEquals(TransferPause.NETWORK, transferGate(sync, false, null, blocked))

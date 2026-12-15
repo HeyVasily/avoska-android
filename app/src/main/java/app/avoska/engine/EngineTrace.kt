@@ -19,7 +19,7 @@ internal interface EngineTrace {
     fun transferChecked() = Unit
 
     /** One folder read: [moves] local copies moved by this read, [auto] files the next update fetches. */
-    fun reconciled(folderId: String, moves: Int, auto: Int) = Unit
+    fun reconciled(folderId: String, moves: Int, pending: Int) = Unit
     /** The engine is about to pass these names to the native download bridge. */
     fun requested(names: List<String>) = Unit
     fun published(name: String, reused: Int, fetched: Int) = Unit
@@ -27,6 +27,10 @@ internal interface EngineTrace {
     fun jobStarted() = Unit
     fun jobStopped(reason: Int) = Unit
     fun jobEnded(result: TransferResult) = Unit
+    /** An automatic run's worker started, for the background period or offer of [tier]. */
+    fun workerStarted(tier: String) = Unit
+    fun workerStopped(reason: Int) = Unit
+    fun workerEnded(result: TransferResult) = Unit
 
     companion object {
         val NONE = object : EngineTrace {}

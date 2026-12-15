@@ -30,6 +30,7 @@ import app.avoska.ui.theme.LocalStatusColors
 import app.avoska.engine.Connection
 import app.avoska.ui.common.AppTopBar
 import app.avoska.ui.common.SettingsAction
+import app.avoska.ui.common.syncedAgo
 import app.avoska.ui.common.TextAndActions
 import app.avoska.ui.settings.SettingsRow
 import app.avoska.ui.settings.passwordProblem
@@ -43,6 +44,7 @@ internal fun FilesTopBar(
     onOpenSettings: () -> Unit,
     onRetry: () -> Unit,
     onOpenNetworkServers: () -> Unit,
+    syncedAtMillis: Long? = null,
 ) {
     val connection = details.connection
     var showStatus by rememberSaveable { mutableStateOf(false) }
@@ -50,6 +52,7 @@ internal fun FilesTopBar(
         title = title,
         onBack = onBack,
         subtitle = connectionText(connection),
+        subtitleSuffix = syncedAgo(syncedAtMillis),
         onSubtitleClick = { showStatus = true },
         subtitleColor = if (connection is Connection.Online) {
             LocalStatusColors.current.ok
