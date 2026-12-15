@@ -52,6 +52,7 @@ internal fun SettingsScreen(
     onNetworkServers: () -> Unit,
     onShowDeviceId: () -> Unit,
     onOpenSourceLicenses: () -> Unit,
+    onViewLog: () -> Unit,
     collectDiagnostics: suspend () -> DiagnosticsReport,
     shareDiagnostics: suspend (DiagnosticsReport) -> Boolean,
     /** Opens the Folder password screen for a device, which lets the user pick the folder. */
@@ -164,6 +165,7 @@ internal fun SettingsScreen(
     if (showAbout) {
         AboutDialog(
             onDismiss = { showAbout = false },
+            onViewLog = { showAbout = false; onViewLog() },
             collectDiagnostics = collectDiagnostics,
             shareDiagnostics = shareDiagnostics,
         )

@@ -1,5 +1,6 @@
 package app.avoska.engine
 
+import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.transfer.NetworkState
 import app.avoska.transfer.SyncJobService
 import app.avoska.transfer.UPDATE_BUDGET_MILLIS
@@ -20,10 +21,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TransfersTest {
+    @get:Rule val folder = TemporaryFolder()
+
     @Test
     fun downloadsAcrossFoldersAndAdoptsAlreadyPublishedFile() = runTest {
         val f = fixture(ONE, TWO)
@@ -1920,6 +1925,100 @@ class TransfersTest {
                 assertEquals(next, f.transfers.state.value.request)
             }
         }
+    }
+
+    @Test
+    fun failedAutomaticRunsAreLoggedWithTheirReason() = runTest {
+        DiagnosticLog.open(folder.root)
+        val f = fixture(ONE)
+        f.backend.startFailures = 3
+        assertEquals(TransferResult.Failed(SyncFailure.OTHER), f.transfers.run(UPDATE))
+        f.backend.online = false
+        assertEquals(TransferResult.Unreachable, f.transfers.run(UPDATE))
+        f.backend.online = true
+        f.backend.available = 1
+        assertEquals(TransferResult.Failed(SyncFailure.OUT_OF_SPACE), f.transfers.run(UPDATE))
+        f.backend.available = Long.MAX_VALUE
+        for (reason in listOf("peers-failed", "storage-error")) {
+            f.backend.terminal += TransferProgress("failed", reason, emptyList())
+            assertEquals(TransferResult.Failed(SyncFailure.OTHER), f.transfers.run(UPDATE))
+        }
+        f.backend.indexRead = false
+        f.backend.catalogue += ONE
+        assertEquals(TransferResult.Failed(SyncFailure.OTHER), f.transfers.run(UPDATE))
+        assertTrue(f.transfers.request(SYNC))
+        // WorkManager tries a deferred run again and again: one entry.
+        repeat(2) { assertEquals(TransferResult.Busy, f.transfers.run(UPDATE)) }
+        assertEquals(
+            listOf(
+                "Automatic sync failed: IllegalStateException",
+                "Automatic sync ended: no computer with files to download connected in time",
+                "Automatic sync failed: not enough free space",
+                "Automatic sync failed: no computer could send a file",
+                "Automatic sync failed: the phone could not read or write a file",
+                "Automatic sync failed: a folder could not be read",
+                "Automatic sync not started: another transfer is running or waiting",
+            ),
+            DiagnosticLog.events().map { it.message }.filter { "failed" in it || "ended" in it || "not started" in it },
+        )
+    }
+
+    @Test
+    fun whatAnAutomaticRunLeavesIsLogged() = runTest {
+        DiagnosticLog.open(folder.root)
+        val f = fixture(ONE, TWO)
+        f.backend.away += ONE.folderId
+        assertEquals(TransferResult.Finished(1), f.transfers.run(UPDATE))
+        f.backend.away.clear()
+        f.backend.withoutSource += ONE.folderId
+        assertEquals(TransferResult.Continued(), f.transfers.run(UPDATE, budgetMillis = 60_000))
+        assertEquals(TransferResult.Unreachable, f.transfers.run(UPDATE))
+        assertEquals(
+            listOf(
+                "Automatic sync left files for later, folders: 1",
+                "Automatic sync finished, files downloaded: 1",
+                "Automatic sync used its time",
+                "Automatic sync set a folder aside: no computer sent its files for 5 minutes",
+                "Automatic sync left files for later, folders: 1",
+                "Automatic sync ended: no computer with files to download connected in time",
+            ),
+            DiagnosticLog.events().map { it.message }.filter { "downloading" !in it },
+        )
+    }
+
+    @Test
+    fun refusedStartsAndUnsavedHoldsAreLoggedButARestoredPauseIsNot() = runTest {
+        DiagnosticLog.open(folder.root)
+        // The process ended between saving the pause and cancelling the job.
+        val holds = FakeHolds().apply { current = UserHold(SyncKind.SINGLE_DOWNLOAD, paused = true, listOf(ONE)) }
+        val f = fixture(ONE, holds = holds, host = FakeHost().apply { pendingDownload = true })
+        assertEquals(TransferResult.Stopped, f.transfers.run(UPDATE))
+        holds.writable = false
+        assertFalse(f.transfers.resume())
+        assertFalse(f.transfers.stop())
+        holds.writable = true
+        assertTrue(f.transfers.stop())
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ONE))
+        assertTrue(f.transfers.request(download))
+        assertEquals(TransferResult.Stopped, f.transfers.run(download, attempt = "earlier"))
+        assertTrue(f.transfers.stop())
+        assertTrue(f.transfers.request(SYNC))
+        repeat(2) { f.transfers.syncNotRescheduled() }
+        assertEquals(
+            listOf(
+                "Download now not started: its job outlived the user's stop or pause",
+                "Automatic sync not started: the settings, or the user's stop or pause, do not allow it",
+                "Download now failed: the end of the user's stop or pause could not be saved, estimated bytes: 0",
+                "Download now: the user's stop could not be saved",
+                "Download now stopped",
+                "Download now scheduled, estimated bytes: 0",
+                "Download now not started: its job was cancelled or replaced",
+                "Download now stopped",
+                "Sync scheduled, estimated bytes: 0",
+                "Sync paused: Android refused a job for the allowed network",
+            ),
+            DiagnosticLog.events().map { it.message },
+        )
     }
 
     private fun TestScope.fixture(

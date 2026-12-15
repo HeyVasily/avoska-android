@@ -109,6 +109,26 @@ All decided on 2026-11-02.
   Paste covers cameras that may struggle to focus on a nearby code because they support
   only continuous-video autofocus or single-shot autofocus without focus regions.
 
+- **Event log (2026-12-15):** the app keeps one log of diagnostic events in its internal storage
+  and copies it to logcat. The diagnostics report takes its last 6 hours from it, and View log
+  shows its sync, connection and pairing events; navigation events are only in the report. Logcat
+  alone could not hold a week: the phone shares its buffer between apps and clears it on restart.
+  The log keeps the last 7 days and at least the newest 1000 events of View log, within 2 MiB and
+  1000 bytes per event; navigation events are in a file of their own, within 256 KiB. A full or
+  expired file replaces the older one by a rename, so the log works when storage is almost full.
+  Events are redacted before logcat and the file, with the device IDs and servers known at that
+  moment, and again by both readers. Redaction replaces variable fields and leaves the app's words.
+  An automatic run logs how it ended, with the cause of a failure or Android's reason for
+  stopping it at any point. It also logs why it did not start (the settings, a Stop or Pause,
+  another transfer: once until the next run), the folders it sets aside or leaves, that it used its
+  time or looks again in 15 minutes, and once that its second try was queued. Errors of a
+  background check, of scheduling and of starting Syncthing, also on the phone's hotspot, are logged
+  where they happen. A Download now or Sync logs a start refused because its job was cancelled,
+  replaced or outlived a Stop or Pause. A Sync logs that Android refused it a job for the allowed
+  network, and any transfer a Stop or Pause that could not be saved. A run that moves to a new job
+  and a pause restored at the start of the process are not logged. Fixed log texts keep runs of
+  fewer than 52 letters between punctuation marks: redaction takes longer ones for device IDs.
+
 - **Removing a shared folder (2026-12-09):** after confirmation, one atomic selection write
   records the folder ID and drops its selection rules and pending deselections. The folder
   disappears at once. The engine ends its active batch, deletes library files, catalogue rows

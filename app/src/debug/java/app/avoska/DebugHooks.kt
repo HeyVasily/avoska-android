@@ -3,6 +3,8 @@ package app.avoska
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import app.avoska.diagnostics.DiagnosticLog
+import app.avoska.diagnostics.DiagnosticText
 import app.avoska.engine.DataUsed
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
@@ -13,6 +15,9 @@ import app.avoska.engine.NetworkMode
 import app.avoska.engine.NetworkServers
 import app.avoska.engine.PasswordCheck
 import app.avoska.engine.ServerList
+import app.avoska.engine.SyncFailure
+import app.avoska.engine.SyncKind
+import app.avoska.engine.TransferResult
 import app.avoska.probe.EngineProbe
 import app.avoska.ui.Screen
 import app.avoska.ui.startStack
@@ -22,7 +27,9 @@ import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.settings.NetworkServersViewModel
 import java.io.File
 import java.io.FileOutputStream
+import java.time.Instant
 import java.time.YearMonth
+import kotlin.io.path.createTempDirectory
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 
@@ -60,7 +67,7 @@ object DebugHooks {
     val scenes = listOf(
         "files-tap-download", "files-metered-download", "files-partly-selected",
         "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-remove", "files-offline", "files-no-player",
-        "settings", "sync-network", "data-used", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
+        "settings", "sync-network", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
         "folder-password", "folder-password-wrong",
     )
 
@@ -117,6 +124,7 @@ object DebugHooks {
                 container.settings.addDataUsed(month.minusMonths(1), DataUsed(local = 12_800 * MB, internet = 1_250 * MB))
                 container.settings.addDataUsed(month.minusMonths(2), DataUsed(local = 0, internet = 640 * MB))
             }
+            "view-log" -> (settings + Screen.ViewLog).also { logDemoEvents() }
             "network-servers" -> settings + Screen.NetworkServers()
             "network-servers-addresses" -> (settings + Screen.NetworkServers()).also { networkAction = { it.toggleAddresses() } }
             "network-servers-custom" -> (settings + Screen.NetworkServers()).also {
@@ -163,6 +171,24 @@ object DebugHooks {
             }
             else -> files
         }
+    }
+
+    /** Replaces this process's log with one that holds a few days of fixed events. */
+    private fun logDemoEvents() {
+        DiagnosticLog.open(createTempDirectory("demo-log").toFile())
+        fun log(time: String, message: String) =
+            DiagnosticLog.record(DiagnosticLog.TAG, message, Instant.parse(time).toEpochMilli())
+        val laptop = DiagnosticText.shortId(DemoData.LAPTOP_ID)
+        log("2026-12-11T18:02:00Z", "Computer $laptop added")
+        log("2026-12-11T18:02:20Z", "Computer $laptop connected")
+        log("2026-12-11T18:05:00Z", "Download published: ${DiagnosticText.file("talk.mp4", 1_200 * MB)}, blocks reused=0, fetched=600")
+        log("2026-12-11T18:05:10Z", DiagnosticText.outcome(SyncKind.SYNC, TransferResult.Finished(1)))
+        log("2026-12-12T02:10:00Z", DiagnosticText.outcome(SyncKind.UPDATE, TransferResult.Failed(SyncFailure.CONNECTION_LOST)))
+        log("2026-12-13T02:11:00Z", DiagnosticText.outcome(SyncKind.UPDATE, TransferResult.Failed(SyncFailure.OUT_OF_SPACE)))
+        log("2026-12-13T09:40:00Z", "Error during accepting a folder: RestHttpError HTTP 500")
+        log("2026-12-14T02:08:00Z", "Computer $laptop connected")
+        log("2026-12-14T02:09:00Z", "Computer $laptop disconnected")
+        log("2026-12-14T02:09:30Z", DiagnosticText.outcome(SyncKind.UPDATE, TransferResult.Failed(SyncFailure.OTHER), "SocketTimeoutException"))
     }
 
     /**

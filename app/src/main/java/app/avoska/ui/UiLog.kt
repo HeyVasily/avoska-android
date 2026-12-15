@@ -1,21 +1,20 @@
 package app.avoska.ui
 
-import android.util.Log
+import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.diagnostics.DiagnosticRedactor
+import app.avoska.diagnostics.DiagnosticText
+import app.avoska.diagnostics.DiagnosticText.field
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.NetworkServers
 import app.avoska.ui.pairing.peerState
 
-/** Navigation and pairing events under the `AvoskaUi` tag. Device IDs appear as their first 7 characters. */
+/** Navigation events under the `AvoskaUi` tag, which View log leaves out. Device IDs appear as their first 7 characters. */
 internal object UiLog {
     private const val TAG = "AvoskaUi"
 
-    fun info(message: String) {
-        // JVM unit tests run without Android's Log.
-        runCatching { Log.i(TAG, message) }
-    }
+    fun info(message: String) = DiagnosticLog.record(TAG, message)
 
-    fun shortId(deviceId: String): String = deviceId.take(7)
+    fun shortId(deviceId: String): String = DiagnosticText.shortId(deviceId)
 
     /** [stack] without folder paths or full device IDs. */
     fun stack(stack: List<Screen>): String = stack.joinToString(" > ") { screen ->
@@ -41,32 +40,28 @@ internal fun UiLog.state(status: EngineStatus, servers: NetworkServers = Network
         "${shortId(device.id)} $state$seen"
     }
     val redactor by lazy { DiagnosticRedactor.forState(servers, status) }
-    val offers = status.pendingOffers.joinToString(", ") { "${redactor.label(it.folderId)} from ${shortId(it.deviceId)}" }
+    val offers = status.pendingOffers.joinToString(", ") { "${field(redactor.label(it.folderId))} from ${shortId(it.deviceId)}" }
     val nav = status.navState()
     return "computers=${status.devices.size} [$computers], offers=${status.pendingOffers.size} [$offers], " +
         "folders=${status.folders.size}, config=${if (nav.live) "live" else status.listSource.name.lowercase()}, " +
         "offers ${if (nav.offersRead) "read" else "not read"}, connection=${status.connection::class.simpleName?.lowercase()}"
 }
 
-/** What changed for configured computers and their folder offers between [before] and [after]. */
+/** What pairing changed between [before] and [after]. The engine logs the connections. */
 internal fun peerChanges(before: EngineStatus, after: EngineStatus, servers: NetworkServers = NetworkServers()): List<String> {
     val changes = mutableListOf<String>()
     val configuredBefore = before.devices.map { it.id }.toSet()
     val configuredAfter = after.devices.map { it.id }.toSet()
-    (configuredAfter - configuredBefore).forEach { changes += "computer ${UiLog.shortId(it)} configured" }
-    (configuredBefore - configuredAfter).forEach { changes += "computer ${UiLog.shortId(it)} removed" }
-    val wasConnected = before.devices.filter { it.connected }.map { it.id }.toSet()
-    val isConnected = after.devices.filter { it.connected }.map { it.id }.toSet()
-    (isConnected - wasConnected).forEach { changes += "computer ${UiLog.shortId(it)} connected" }
-    (wasConnected - isConnected).forEach { changes += "computer ${UiLog.shortId(it)} disconnected" }
+    (configuredAfter - configuredBefore).forEach { changes += "Computer ${field(UiLog.shortId(it))} added" }
+    (configuredBefore - configuredAfter).forEach { changes += "Computer ${field(UiLog.shortId(it))} removed" }
     val offersBefore = before.pendingOffers.map { it.folderId to it.deviceId }.toSet()
     val offersAfter = after.pendingOffers.map { it.folderId to it.deviceId }.toSet()
     val redactor by lazy { DiagnosticRedactor.forState(servers, before, after) }
     (offersAfter - offersBefore).forEach { (folder, device) ->
-        changes += "offer of ${redactor.label(folder)} from ${UiLog.shortId(device)} appeared"
+        changes += "Folder ${field(redactor.label(folder))} offered by ${field(UiLog.shortId(device))}"
     }
     (offersBefore - offersAfter).forEach { (folder, device) ->
-        changes += "offer of ${redactor.label(folder)} from ${UiLog.shortId(device)} disappeared"
+        changes += "Offer of folder ${field(redactor.label(folder))} from ${field(UiLog.shortId(device))} ended"
     }
     return changes
 }

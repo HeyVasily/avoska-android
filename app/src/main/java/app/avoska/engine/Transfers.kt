@@ -214,6 +214,10 @@ internal class Transfers(
     private var scheduledId = 0L
     private var lastId = 0L
     private var cancelledStart: Pair<TransferRequest, TransferResult>? = null
+    /** Why the running transfer fails, for the log, where its result does not say. */
+    @Volatile private var problem: String? = null
+    /** An automatic run was deferred, and the log says so, since the last run started. */
+    private var deferred = false
     private var updatesEnabled = true
 
     /** Folders the last automatic run left with files to fetch, and until when they are not offered alone. */
@@ -226,10 +230,13 @@ internal class Transfers(
             if (it.kind == SyncKind.SINGLE_DOWNLOAD) {
                 // No job carries this one: a start already sent stays refused once the hold is lifted.
                 downloadAttempt = newAttempt()
-                if (host.hasScheduledDownload()) host.cancelScheduledDownload()
+                if (host.hasScheduledDownload()) {
+                    host.cancelScheduledDownload()
+                    logHeldJob(it.kind)
+                }
             }
             // Only Resume or Stop ends a pause, also one from before the process ended.
-            if (it.paused) setOutcome(TransferRequest(it.kind, it.refs), USER_PAUSE)
+            if (it.paused) setOutcome(TransferRequest(it.kind, it.refs), USER_PAUSE, restored = true)
         }
     }
 
@@ -283,11 +290,11 @@ internal class Transfers(
         val pending = scheduled
         val gate = backend.gate(request)
         if (gate != null) {
-            DiagnosticLog.info("${request.kind} request blocked: $gate")
+            DiagnosticLog.info("${DiagnosticText.transfer(request.kind)} not started: ${DiagnosticText.pause(gate)}")
             return null
         }
         if ((pending != null && pending.kind != SyncKind.UPDATE) || (request == SYNC && waitingSync.value != null)) {
-            DiagnosticLog.info("${request.kind} request blocked: another transfer is queued")
+            DiagnosticLog.info("${DiagnosticText.transfer(request.kind)} not started: another transfer is queued")
             return null
         }
         val active = running
@@ -313,7 +320,7 @@ internal class Transfers(
             if (active == null || active.request.kind == SyncKind.UPDATE) {
                 mutable.value = mutable.value.copy(failure = SyncFailure.OUT_OF_SPACE)
             }
-            DiagnosticLog.info("Sync error: ${request.kind} needs $estimate bytes, insufficient space")
+            DiagnosticLog.info("${DiagnosticText.transfer(request.kind)} failed: not enough free space for $estimate bytes")
             return null
         }
         val previous = mutable.value
@@ -366,7 +373,12 @@ internal class Transfers(
                 TransferState(failure = SyncFailure.OTHER)
             } else previous.copy(failure = SyncFailure.OTHER)
         }
-        DiagnosticLog.info("${request.kind} scheduling: accepted=$accepted, estimated bytes=$estimate")
+        val scheduling = when {
+            accepted -> "scheduled"
+            scheduledNow -> "failed: the end of the user's stop or pause could not be saved"
+            else -> "failed: Android refused to schedule it"
+        }
+        DiagnosticLog.info("${DiagnosticText.transfer(request.kind)} $scheduling, estimated bytes: $estimate")
         if (accepted) id else null
     }
 
@@ -537,7 +549,10 @@ internal class Transfers(
             else -> UserHold(target, paused = false)
         }
         // Saved before anything is cancelled or told to end: the process can end during the cleanup.
-        if (hold != held && !holds.save(hold)) return false
+        if (hold != held && !holds.save(hold)) {
+            DiagnosticLog.info("${DiagnosticText.transfer(target)}: the user's ${if (stop) "stop" else "pause"} could not be saved")
+            return false
+        }
         if (target == SyncKind.SYNC && stop) pausedSync = null
         if (idle) {
             if (stop) cancelScheduled(target)
@@ -590,6 +605,7 @@ internal class Transfers(
         val waiting = waitingSync.value
         if (!pending && waiting == null) return@synchronized
         host.cancelScheduledSync()
+        DiagnosticLog.info("Sync paused: Android refused a job for the allowed network")
         val current = mutable.value
         val status = pausedStatus(SYNC, NETWORK_PAUSE, waiting ?: current.status?.takeIf { current.request == SYNC })
         if (pending) scheduled = null
@@ -614,6 +630,11 @@ internal class Transfers(
     /** The job of [attempt] was cancelled or replaced: its start is stale. */
     fun downloadStartStale(attempt: String): Boolean = synchronized(lock) {
         downloadAttempt?.let { it != attempt } == true
+    }
+
+    /** As [downloadStartStale] for a start that then ends without a transfer. */
+    fun refusesStaleStart(attempt: String): Boolean = downloadStartStale(attempt).also {
+        if (it) logNotStarted(SyncKind.SINGLE_DOWNLOAD, "its job was cancelled or replaced")
     }
 
     private fun newAttempt(): String = UUID.randomUUID().toString()
@@ -710,9 +731,10 @@ internal class Transfers(
                 if (isStopped()) return TransferResult.Stopped
                 // The process ended between saving a Stop or Pause and cancelling the job it ends.
                 holds.current?.takeIf { it.kind == request.kind && request.kind != SyncKind.UPDATE }?.let {
+                    logNotStarted(request.kind, "the user stopped or paused it")
                     return if (it.paused) USER_PAUSE else TransferResult.Stopped
                 }
-                if (attempt != null && downloadStartStale(attempt)) return TransferResult.Stopped
+                if (attempt != null && refusesStaleStart(attempt)) return TransferResult.Stopped
                 val active = running
                 // A Sync retry and Download now have separate jobs, and share one engine hold.
                 if (request == SYNC && active != null && active.request.kind != SyncKind.UPDATE) {
@@ -726,10 +748,18 @@ internal class Transfers(
                     active?.request == SYNC
                 if (request.kind == SyncKind.UPDATE) {
                     // A transfer the user paused holds automatic runs back until Resume or Stop.
-                    if (!updatesEnabled || pausedByUser() || !admitted()) return TransferResult.Stopped
+                    if (!updatesEnabled || pausedByUser() || !admitted()) {
+                        logNotStarted(request.kind, "the settings, or the user's stop or pause, do not allow it")
+                        return TransferResult.Stopped
+                    }
                     val paused = mutable.value.phase == TransferPhase.PAUSED
                     if (active != null || (scheduled != null && scheduled != request) ||
-                        (paused && mutable.value.request?.kind != SyncKind.UPDATE)) return TransferResult.Busy
+                        (paused && mutable.value.request?.kind != SyncKind.UPDATE)) {
+                        // WorkManager tries again, after 30 seconds at first, until the other transfer ends.
+                        if (!deferred) DiagnosticLog.info(DiagnosticText.outcome(request.kind, TransferResult.Busy))
+                        deferred = true
+                        return TransferResult.Busy
+                    }
                 } else if ((active != null && active.request.kind != SyncKind.UPDATE && !queuedAfterSync) ||
                     (scheduled != null && scheduled != request && scheduled?.kind != SyncKind.UPDATE)) {
                     return TransferResult.Busy
@@ -749,6 +779,8 @@ internal class Transfers(
                     val now = nowMillis()
                     started = Run(request, id, budgetMillis?.let { now + it }, now + CONNECT_WINDOW_MILLIS, setAside, pause)
                         .also { running = it }
+                    problem = null
+                    deferred = false
                     mutable.value = TransferState(
                         phase = TransferPhase.RUNNING,
                         request = request,
@@ -786,6 +818,7 @@ internal class Transfers(
             throw e
         } catch (e: Exception) {
             backend.report(e)
+            problem = DiagnosticText.reason(e)
             result = instruction(run) ?: gate(run)?.let { TransferResult.Paused(it) }
                 ?: TransferResult.Failed(SyncFailure.OTHER)
         } finally {
@@ -798,6 +831,7 @@ internal class Transfers(
                     }
                 } catch (e: Exception) {
                     backend.report(e)
+                    problem = DiagnosticText.reason(e)
                     if (result is TransferResult.Finished) result = TransferResult.Failed(SyncFailure.OTHER)
                 } finally {
                     try {
@@ -806,6 +840,7 @@ internal class Transfers(
                         if (run.holdTaken) backend.release()
                     } catch (e: Exception) {
                         backend.report(e)
+                        problem = DiagnosticText.reason(e)
                         if (result is TransferResult.Finished) result = TransferResult.Failed(SyncFailure.OTHER)
                     } finally {
                         synchronized(lock) {
@@ -814,10 +849,12 @@ internal class Transfers(
                             if (run.left.isNotEmpty()) {
                                 left = run.left
                                 fruitlessUntil = nowMillis() + FRUITLESS_MILLIS
+                                DiagnosticLog.info("${DiagnosticText.transfer(request.kind)} left files for later, folders: ${run.left.size}")
                             }
                             if (scheduled == null) {
                                 setOutcome(request, result)
                             } else {
+                                logOutcome(request, result)
                                 if (request == SYNC && result == NETWORK_PAUSE) {
                                     waitingSync.value = pausedStatus(request, NETWORK_PAUSE, mutable.value.status)
                                 }
@@ -885,6 +922,7 @@ internal class Transfers(
                 }
                 // A start that uses the whole time is tried again later, not continued at once.
                 if (run.deadline != null && nowMillis() >= run.deadline) {
+                    DiagnosticLog.info("Error: Syncthing was not ready within an automatic run's time")
                     return@coroutineScope TransferResult.Failed(SyncFailure.CONNECTION_LOST)
                 }
                 val ready = withTimeoutOrNull(POLL_MILLIS) {
@@ -934,7 +972,10 @@ internal class Transfers(
             if (plan.isEmpty() && (connected || read.complete)) {
                 // A folder that could not be read may have files left: look again, and never call that finished.
                 if (!read.complete) {
-                    if (++incompleteReads >= MAX_READ_ATTEMPTS) return TransferResult.Failed(SyncFailure.OTHER)
+                    if (++incompleteReads >= MAX_READ_ATTEMPTS) {
+                        problem = "a folder could not be read"
+                        return TransferResult.Failed(SyncFailure.OTHER)
+                    }
                     waitForChange(run)
                     continue
                 }
@@ -976,13 +1017,14 @@ internal class Transfers(
                 clearActiveBatch()
                 if (needsReplan(run, priorities, files)) continue
                 backend.report(e)
+                problem = DiagnosticText.reason(e)
                 if (++startFailures >= MAX_START_ATTEMPTS) return TransferResult.Failed(SyncFailure.OTHER)
                 continue
             }
             if (batch == null) return checkNotNull(blocked)
             startFailures = 0
             val sample = files.take(8).joinToString("; ") { DiagnosticText.file(it.ref.path, it.size) }
-            DiagnosticLog.info("${run.request.kind} batch: ${files.size} files, ${files.sumOf { it.size }} bytes; $sample")
+            DiagnosticLog.info("${DiagnosticText.transfer(run.request.kind)} downloading: ${files.size} files, ${files.sumOf { it.size }} bytes; $sample")
 
             val result = watch(run, batch, plan, priorities)
             if (result != null) return result
@@ -1009,7 +1051,10 @@ internal class Transfers(
             val reachable = backend.reachable()
             val elsewhere = batch.folder !in reachable && run.folders.any(reachable::contains)
             val stalled = run.request.kind == SyncKind.UPDATE && nowMillis() - progressAt >= CONNECTION_TIMEOUT_MILLIS
-            if (stalled) run.stalled += batch.folder
+            if (stalled) {
+                run.stalled += batch.folder
+                DiagnosticLog.info("${DiagnosticText.transfer(run.request.kind)} set a folder aside: no computer sent its files for 5 minutes")
+            }
             if (elsewhere || stalled || needsReplan(run, priorities, batch.files)) {
                 cancelBatch(run)
                 backend.discardUnkept(batch.folder)
@@ -1032,10 +1077,13 @@ internal class Transfers(
                 "failed" -> {
                     run.batch = null
                     val reason = when (progress.reason) {
-                        "index-changed", "no-space" -> progress.reason
-                        else -> "other"
+                        "index-changed" -> "the file list changed"
+                        "no-space" -> "not enough free space"
+                        "peers-failed" -> "no computer could send a file".also { problem = it }
+                        "storage-error" -> "the phone could not read or write a file".also { problem = it }
+                        else -> "Syncthing could not download a file".also { problem = it }
                     }
-                    DiagnosticLog.info("${run.request.kind} batch failed: $reason")
+                    DiagnosticLog.info("${DiagnosticText.transfer(run.request.kind)} download interrupted: $reason")
                     return when (progress.reason) {
                         "index-changed" -> null
                         "no-space" -> TransferResult.Failed(SyncFailure.OUT_OF_SPACE)
@@ -1086,7 +1134,10 @@ internal class Transfers(
         // An active batch must replan and discard deselected parts before the request can end.
         if (run.batch == null && orphaned(run.request)) return TransferResult.Stopped
         gate(run)?.let { return TransferResult.Paused(it) }
-        if (!starting && !backend.alive()) return TransferResult.Failed(SyncFailure.OTHER)
+        if (!starting && !backend.alive()) {
+            problem = "Syncthing stopped"
+            return TransferResult.Failed(SyncFailure.OTHER)
+        }
         if (!starting && run.deadline != null && nowMillis() >= run.deadline) return TransferResult.Continued(run.stalled.toSet())
         val connected = if (run.folders.isEmpty()) backend.connected() else backend.reachable().any(run.folders::contains)
         synchronized(lock) {
@@ -1187,8 +1238,20 @@ internal class Transfers(
         }
     }
 
-    private fun setOutcome(request: TransferRequest?, result: TransferResult) {
-        DiagnosticLog.info("${request?.kind ?: "Transfer"} outcome: $result")
+    private fun logOutcome(request: TransferRequest?, result: TransferResult) {
+        DiagnosticLog.info(DiagnosticText.outcome(request?.kind, result, problem))
+        problem = null
+    }
+
+    private fun logNotStarted(kind: SyncKind, reason: String) =
+        DiagnosticLog.info("${DiagnosticText.transfer(kind)} not started: $reason")
+
+    private fun logHeldJob(kind: SyncKind) =
+        logNotStarted(kind, "its job outlived the user's stop or pause")
+
+    /** A pause [restored] from before the process started was logged when it began. */
+    private fun setOutcome(request: TransferRequest?, result: TransferResult, restored: Boolean = false) {
+        if (!restored) logOutcome(request, result)
         mutable.value = when (result) {
             is TransferResult.Paused -> {
                 if (request == null) return
@@ -1214,8 +1277,9 @@ internal class Transfers(
     fun restoreWaitingSync() = synchronized(lock) {
         if (holds.current?.kind == SyncKind.SYNC) {
             host.cancelScheduledSync()
+            logHeldJob(SyncKind.SYNC)
         } else if (mutable.value.phase == TransferPhase.IDLE) {
-            setOutcome(SYNC, NETWORK_PAUSE)
+            setOutcome(SYNC, NETWORK_PAUSE, restored = true)
             refreshWaitingSync()
         }
     }

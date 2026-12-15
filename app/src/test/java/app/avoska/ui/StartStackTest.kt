@@ -1,5 +1,6 @@
 package app.avoska.ui
 
+import app.avoska.diagnostics.DiagnosticText.plain
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.Device
 import app.avoska.engine.FolderOffer
@@ -327,7 +328,7 @@ class StartStackTest {
         assertEquals(
             "computers=2 [PCPCPCP connected, LAPTOPX offline last seen 2026-12-13T08:30:00Z], offers=1 [media from PCPCPCP], " +
                 "folders=0, config=live, offers read, connection=online",
-            UiLog.state(status),
+            plain(UiLog.state(status)),
         )
         val starting = status.copy(devices = listOf(pc), pendingOffers = emptyList(), connection = app.avoska.engine.Connection.Connecting)
         assertEquals(app.avoska.ui.pairing.PeerState.CONNECTING, app.avoska.ui.pairing.peerState(pc, starting.connection))
@@ -338,10 +339,10 @@ class StartStackTest {
     fun peerChangesNameComputersByShortIds() {
         val before = noFolders.copy(devices = listOf(pc))
         val after = before.copy(devices = listOf(pc.copy(connected = true)), pendingOffers = listOf(media))
-        assertEquals(listOf("computer PCPCPCP connected", "offer of media from PCPCPCP appeared"), peerChanges(before, after))
+        assertEquals(listOf("Folder media offered by PCPCPCP"), peerChanges(before, after).map(::plain))
         assertEquals(
-            listOf("computer PCPCPCP removed", "computer PCPCPCP disconnected", "offer of media from PCPCPCP disappeared"),
-            peerChanges(after, before.copy(devices = emptyList())),
+            listOf("Computer PCPCPCP removed", "Offer of folder media from PCPCPCP ended"),
+            peerChanges(after, before.copy(devices = emptyList())).map(::plain),
         )
         assertEquals(
             "computers > first-run add-device > first-run connect-folder(PCPCPCP) > settings > connect-folder(PCPCPCP)",

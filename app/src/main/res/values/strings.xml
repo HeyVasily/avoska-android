@@ -139,6 +139,10 @@
     <string name="diagnostics_preparing">Preparing diagnostics…</string>
     <string name="diagnostics_no_email">Install an email app to send this report.</string>
     <string name="diagnostics_failed">Could not prepare diagnostics. Try again.</string>
+    <!-- Button in About, and the title of the screen it opens: recent sync, connection and pairing events with their errors. -->
+    <string name="view_log">View log</string>
+    <string name="view_log_empty">Nothing has been logged yet.</string>
+    <string name="view_log_failed">Could not read the log.</string>
 
     <!-- Sync network -->
     <string name="network_off">Off</string>

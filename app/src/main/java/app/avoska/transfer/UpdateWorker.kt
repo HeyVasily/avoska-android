@@ -6,6 +6,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkerParameters
 import app.avoska.AvoskaApp
 import app.avoska.DebugHooks
+import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferPhase
 import app.avoska.engine.TransferRequest
@@ -19,10 +20,16 @@ import kotlinx.coroutines.withContext
 
 /** One automatic run in its tier's chain; a run that uses its time installs a continuation in its place. */
 class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
-    override suspend fun doWork(): Result = coroutineScope {
+    /** This run installed itself again or its continuation in its own place, which cancels it. */
+    @Volatile private var replaced = false
+
+    override suspend fun doWork(): Result =
+        DiagnosticLog.worker("automatic sync", { updateInterruption(stopReason, replaced) }) { update() }
+
+    private suspend fun update(): Result = coroutineScope {
         val container = withContext(Dispatchers.Main.immediate) { (applicationContext as AvoskaApp).container() }
         val transfers = container.transfers ?: return@coroutineScope Result.success()
-        if (!container.adoptUpdate(id, tags)) return@coroutineScope Result.success()
+        if (!container.adoptUpdate(id, tags) { replaced = true }) return@coroutineScope Result.success()
         val run = UpdateRun.of(tags)
         val tier = run.tier
         val trace = DebugHooks.engineTrace
@@ -72,8 +79,11 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
         notifications.result(request, result, transfers.state.value.takeIf { it.request == request }?.status)
         when {
             // Cancels this work, whose result then no longer matters.
-            result is TransferResult.Continued -> container.continueUpdate(id, run.copy(setAside = result.setAside))
-            leftReachable && !run.again -> container.runAgain(id, run)
+            result is TransferResult.Continued ->
+                replaced = container.continueUpdate(id, run.copy(setAside = result.setAside))
+            leftReachable && !run.again -> if (container.runAgain(id, run)) {
+                DiagnosticLog.info("Automatic sync looks for the files it left again in 15 minutes")
+            }
             else -> container.forgetAgain(id, tier)
         }
         workResult(result)
@@ -84,4 +94,20 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
     private companion object {
         const val NOTIFICATION_MILLIS = 2_000L
     }
+}
+
+/** What the log says when an automatic run is cancelled for [stopReason]; null when it [replaced] itself. */
+internal fun updateInterruption(stopReason: Int, replaced: Boolean): String? {
+    val reason = when (stopReason) {
+        WorkInfo.STOP_REASON_TIMEOUT -> "time limit"
+        WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY -> "no allowed network"
+        WorkInfo.STOP_REASON_CONSTRAINT_CHARGING -> "the phone no longer charges"
+        WorkInfo.STOP_REASON_CONSTRAINT_BATTERY_NOT_LOW -> "low battery"
+        WorkInfo.STOP_REASON_CONSTRAINT_STORAGE_NOT_LOW -> "low storage"
+        WorkInfo.STOP_REASON_QUOTA -> "Android's background time is used up"
+        WorkInfo.STOP_REASON_CANCELLED_BY_APP -> if (replaced) return null else "cancelled by Avoska"
+        WorkInfo.STOP_REASON_BACKGROUND_RESTRICTION -> "background use restricted"
+        else -> "Android stop reason $stopReason"
+    }
+    return "Automatic sync interrupted: $reason"
 }

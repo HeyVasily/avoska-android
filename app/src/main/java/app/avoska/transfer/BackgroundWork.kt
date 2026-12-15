@@ -9,6 +9,7 @@ import androidx.work.WorkerParameters
 import app.avoska.AvoskaApp
 import app.avoska.Preferences
 import app.avoska.SyncNetwork
+import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.engine.SyncFailure
 import app.avoska.engine.TransferPause
 import app.avoska.engine.TransferResult
@@ -137,9 +138,9 @@ internal fun workResult(result: TransferResult): ListenableWorker.Result = when 
 
 /** A background period, or the second try for folders a run left: it asks for an automatic run when one is due. */
 class BackgroundWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
-    override suspend fun doWork(): Result {
+    override suspend fun doWork(): Result = DiagnosticLog.worker("a background sync check") {
         val container = withContext(Dispatchers.Main.immediate) { (applicationContext as AvoskaApp).container() }
         container.startPeriod(UpdateRun.of(tags))
-        return Result.success()
+        Result.success()
     }
 }

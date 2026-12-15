@@ -266,8 +266,8 @@ internal class RestSyncEngine(
         scope.launch {
             var previous = emptySet<String>()
             live.map { if (it.running) it.connected else emptySet() }.distinctUntilChanged().collect { connected ->
-                (connected - previous).forEach { DiagnosticLog.info("Computer ${DiagnosticText.shortId(it)} connected") }
-                (previous - connected).forEach { DiagnosticLog.info("Computer ${DiagnosticText.shortId(it)} disconnected") }
+                (connected - previous).forEach { DiagnosticLog.info("Computer ${DiagnosticText.field(DiagnosticText.shortId(it))} connected") }
+                (previous - connected).forEach { DiagnosticLog.info("Computer ${DiagnosticText.field(DiagnosticText.shortId(it))} disconnected") }
                 previous = connected
             }
         }
@@ -523,6 +523,7 @@ internal class RestSyncEngine(
                     throw e
                 } catch (e: Exception) {
                     Log.w(TAG, "remove device", e)
+                    DiagnosticLog.error("removing a computer", e)
                     false
                 }
 
@@ -646,6 +647,7 @@ internal class RestSyncEngine(
                     throw e
                 } catch (e: Exception) {
                     Log.w(TAG, "add device", e)
+                    DiagnosticLog.error("adding a computer", e)
                     AddDeviceResult.Failed
                 }
                 if (result == AddDeviceResult.Added || result == AddDeviceResult.Failed) {
@@ -730,6 +732,7 @@ internal class RestSyncEngine(
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "accept folder failed", e)
+                DiagnosticLog.error("accepting a folder", e)
                 AutomaticFolderAcceptResult.Failed
             } finally {
                 refreshRequests?.trySend(null)
@@ -903,7 +906,7 @@ internal class RestSyncEngine(
             process.start(home, networkJson, deviceName)
         } catch (e: Exception) {
             Log.e(TAG, "Syncthing did not start", e)
-            DiagnosticLog.error("engine start", e)
+            DiagnosticLog.error(if (held.value?.subnets == null) "engine start" else "engine start on the phone's hotspot", e)
             live.update { it.copy(running = false, failure = e.message ?: e.toString()) }
             return
         }
@@ -1026,7 +1029,7 @@ internal class RestSyncEngine(
                 if (!process.isRunning()) {
                     val reason = process.failure().ifEmpty { "Syncthing stopped" }
                     Log.e(TAG, "Syncthing stopped by itself: $reason")
-                    DiagnosticLog.info("Sync error: Syncthing stopped unexpectedly")
+                    DiagnosticLog.info("Error: Syncthing stopped unexpectedly")
                     live.update { it.copy(failure = reason) }
                     requests.close()
                     return

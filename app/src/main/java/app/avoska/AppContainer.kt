@@ -7,6 +7,8 @@ import android.provider.Settings
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import app.avoska.diagnostics.DiagnosticLog
+import app.avoska.diagnostics.DiagnosticRedactor
 import app.avoska.engine.BridgeProcess
 import app.avoska.engine.Catalogue
 import app.avoska.engine.DemoSyncEngine
@@ -113,6 +115,9 @@ class AppContainer(context: Context, demo: Boolean) {
     internal val transfers get() = real?.transfers
 
     init {
+        DiagnosticLog.redactor = {
+            DiagnosticRedactor.forState(settings.preferences.value.networkServers, engine.status.value)
+        }
         // Offline mode is a preference; the engine only follows it. The stored value is applied
         // before the app can become visible, so Syncthing never starts in offline mode.
         engine.setOffline(settings.preferences.value.offlineMode)
@@ -196,24 +201,25 @@ class AppContainer(context: Context, demo: Boolean) {
         return host.startBackgroundUpdate(run)
     }
 
-    /** Whether the run that works as [id] may go on; otherwise it is installed again, or gone. */
-    internal fun adoptUpdate(id: UUID, tags: Set<String>): Boolean = host?.adopt(id, tags) == true
+    /** Whether the run that works as [id] may go on; otherwise it is [installed] again, or gone. */
+    internal fun adoptUpdate(id: UUID, tags: Set<String>, installed: () -> Unit): Boolean =
+        host?.adopt(id, tags, installed) == true
 
     /** What an automatic run of [tier] needs beyond the settings, read from the current network. */
     internal fun updatePause(tier: UpdateTier): TransferPause? = tier.pause(network?.value)
 
-    /** Puts the continuation [next] in the place of the automatic run [id], which used its time. */
-    internal fun continueUpdate(id: UUID, next: UpdateRun) {
-        if (updateAllowed(next.tier)) host?.replace(id, next)
-    }
+    /**
+     * Puts the continuation [next] in the place of the automatic run [id], which used its time. False
+     * when that is not allowed or another run took its place.
+     */
+    internal fun continueUpdate(id: UUID, next: UpdateRun): Boolean =
+        updateAllowed(next.tier) && host?.replace(id, next) == true
 
     /**
      * Tries [run], at work as [id], once more in a while: for files it left with their computer
-     * connected, or if its process dies.
+     * connected, or if its process dies. False when that is not allowed or another run took its place.
      */
-    internal fun runAgain(id: UUID, run: UpdateRun) {
-        if (updateAllowed(run.tier)) host?.runAgain(id, run)
-    }
+    internal fun runAgain(id: UUID, run: UpdateRun): Boolean = updateAllowed(run.tier) && host?.runAgain(id, run) == true
 
     internal fun forgetAgain(id: UUID, tier: UpdateTier) { host?.forgetAgain(id, tier) }
 

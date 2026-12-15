@@ -14,6 +14,7 @@ import androidx.work.PeriodicWorkRequest
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import app.avoska.SyncNetwork
+import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncStatus
 import app.avoska.engine.TransferHost
@@ -56,7 +57,7 @@ internal class AndroidTransferHost(
         try {
             jobs.schedule(buildTransferJob(context, request, bytes, network, attempt)) == JobScheduler.RESULT_SUCCESS
         } catch (e: RuntimeException) {
-            Log.w(TRANSFER_LOG_TAG, "Could not schedule the transfer (${e.javaClass.simpleName})")
+            DiagnosticLog.error("scheduling a transfer", e)
             false
         }
 
@@ -115,24 +116,28 @@ internal class AndroidTransferHost(
      */
     fun startBackgroundUpdate(run: UpdateRun): Boolean = synchronized(this) {
         refreshUpdateNetwork()
-        enqueue(run, ExistingWorkPolicy.KEEP)
+        val free = work.getWorkInfosForUniqueWork(run.tier.chain).get().all { it.state.isFinished }
+        val accepted = enqueue(run, ExistingWorkPolicy.KEEP)
+        // Logged here, once: the run's continuations and reinstalled copies are second tries too.
+        if (run.again && free && accepted) DiagnosticLog.info("Automatic sync queued its second try")
+        accepted
     }
 
     override fun resumeUpdate(): Boolean = enqueue(UpdateRun(UpdateTier.AUTOMATIC), ExistingWorkPolicy.REPLACE)
 
     /**
      * Whether this process installed the working run [id] for the network it needs now. Otherwise it
-     * installs the run again, and the caller ends without a transfer. So a run meant for the phone's
-     * hotspot waits for an unmetered network once the hotspot is off. At its start, WorkManager 2.12.0 can install all work of
-     * an earlier process again, because it misses the job of an ended run or finds one that was at
+     * installs the run again, which [installed] reports, and the caller ends without a transfer. So
+     * a run meant for the phone's hotspot waits for an unmetered network once the hotspot is off. At
+     * its start, WorkManager 2.12.0 can install all work of an earlier process again, because it misses the job of an ended run or finds one that was at
      * work when the process died. The run that started the process then works on without a job:
      * Android neither stops it when its constraints end nor keeps the process from being frozen.
      * WorkManager does that before anything this process asks for, so a run installed here keeps its job.
      */
-    fun adopt(id: UUID, tags: Set<String>): Boolean {
+    fun adopt(id: UUID, tags: Set<String>, installed: () -> Unit = {}): Boolean {
         val run = UpdateRun.of(tags)
         if (process in tags && (run.tier.chain != UPDATES || updateNetwork().tag in tags)) return true
-        replace(id, run)
+        if (replace(id, run)) installed()
         return false
     }
 
@@ -152,14 +157,15 @@ internal class AndroidTransferHost(
     /**
      * Starts [run], at work as [id], once more: [Transfers.FRUITLESS_MILLIS] from now at the earliest,
      * unless [forgetAgain] comes first. It waits outside the chain, where it would keep the app's own
-     * offers out, and is saved when this returns. Call it off the main thread.
+     * offers out, and is saved when this returns true. Call it off the main thread.
      */
-    fun runAgain(id: UUID, run: UpdateRun): Unit = synchronized(this) {
-        if (!isCurrent(id, run.tier)) return
+    fun runAgain(id: UUID, run: UpdateRun): Boolean = synchronized(this) {
+        if (!isCurrent(id, run.tier)) return false
         val again = OneTimeWorkRequestBuilder<BackgroundWorker>()
             .setInitialDelay(Transfers.FRUITLESS_MILLIS, TimeUnit.MILLISECONDS)
             .apply { UpdateRun(run.tier, again = true).tags.forEach(::addTag) }
         work.enqueueUniqueWork(run.tier.again, ExistingWorkPolicy.REPLACE, again.build()).result.get()
+        true
     }
 
     /** The run [id] ended and needs no second try. */

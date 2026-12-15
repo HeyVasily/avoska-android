@@ -22,6 +22,7 @@ import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import app.avoska.AppContainer
+import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.diagnostics.Diagnostics
 import app.avoska.diagnostics.DiagnosticsReport
 import app.avoska.AppSettings
@@ -61,6 +62,7 @@ import app.avoska.ui.settings.DataUsedScreen
 import app.avoska.ui.settings.DataUsedViewModel
 import app.avoska.ui.settings.SyncNetworkScreen
 import app.avoska.ui.settings.SyncNetworkViewModel
+import app.avoska.ui.settings.ViewLogScreen
 
 /** Navigation keys. Each one is a screen; [route] is its saved form. */
 sealed interface Screen {
@@ -81,6 +83,7 @@ sealed interface Screen {
     data object Folders : Screen { override val route = "folders" }
     data object StorageFolders : Screen { override val route = "storage-folders" }
     data object Settings : Screen { override val route = "settings" }
+    data object ViewLog : Screen { override val route = "view-log" }
     data object OpenSourceLicenses : Screen { override val route = "open-source-licenses" }
 
     data class LicenseDetail(val componentId: String) : Screen {
@@ -154,6 +157,7 @@ sealed interface Screen {
                 "add-device" -> AddDevice()
                 Computers.route -> Computers
                 "connect-folder" -> ConnectFolder(parts[1])
+                ViewLog.route -> ViewLog
                 OpenSourceLicenses.route -> OpenSourceLicenses
                 "license-detail" -> LicenseDetail(parts[1])
                 Folders.route -> Folders
@@ -307,7 +311,7 @@ internal fun AppNavigation(
     LaunchedEffect(engine) {
         var previous = engine.status.value
         engine.status.collect { current ->
-            peerChanges(previous, current, settings.preferences.value.networkServers).forEach(UiLog::info)
+            peerChanges(previous, current, settings.preferences.value.networkServers).forEach(DiagnosticLog::info)
             previous = current
         }
     }
@@ -401,6 +405,7 @@ internal fun AppNavigation(
                         onNetworkServers = { push(Screen.NetworkServers()) },
                         onShowDeviceId = { push(Screen.DeviceId()) },
                         onOpenSourceLicenses = { push(Screen.OpenSourceLicenses) },
+                        onViewLog = { push(Screen.ViewLog) },
                         collectDiagnostics = {
                             val snapshot = engine.status.value
                             Diagnostics.collect(
@@ -410,6 +415,10 @@ internal fun AppNavigation(
                         },
                         shareDiagnostics = { report -> shareDiagnostics(context, report) },
                         onFolderPassword = { deviceId -> push(Screen.FolderPassword("", deviceId, forOffer = false)) },
+                    )
+                    Screen.ViewLog -> ViewLogScreen(
+                        loadEvents = { Diagnostics.recentEvents(engine.status.value, settings.preferences.value) },
+                        onBack = { pop() },
                     )
                     Screen.OpenSourceLicenses -> OpenSourceLicensesScreen(
                         onBack = { pop() },

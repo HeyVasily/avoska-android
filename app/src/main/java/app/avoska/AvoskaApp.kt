@@ -2,6 +2,7 @@ package app.avoska
 
 import android.app.Application
 import androidx.work.Configuration
+import app.avoska.diagnostics.DiagnosticLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 
@@ -12,6 +13,11 @@ class AvoskaApp : Application(), Configuration.Provider {
         // behind them: on a phone with two cores two such runs would wait forever.
         .setTaskExecutor(Dispatchers.IO.asExecutor())
         .build()
+
+    override fun onCreate() {
+        super.onCreate()
+        DiagnosticLog.open(filesDir)
+    }
 
     private var created: AppContainer? = null
 

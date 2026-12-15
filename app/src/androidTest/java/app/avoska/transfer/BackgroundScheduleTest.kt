@@ -11,6 +11,8 @@ import androidx.work.WorkManager
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
 import app.avoska.SyncNetwork
+import app.avoska.diagnostics.DiagnosticLog
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -164,5 +166,13 @@ class BackgroundScheduleTest {
         assertTrue(UpdateTier.AUTOMATIC.tag in own.tags)
         host.scheduleBackground(enabled = false, setting, lastSync = null)
         assertEquals(own.id, waiting(UPDATES).single().id)
+
+        // A second try is logged once: not when it finds a run in its chain, nor for its continuation.
+        fun logged() = runBlocking { DiagnosticLog.events() }.count { it.message == "Automatic sync queued its second try" }
+        val before = logged()
+        val retry = UpdateRun(UpdateTier.PERIODIC, again = true)
+        repeat(2) { assertTrue(host.startBackgroundUpdate(retry)) }
+        assertTrue(host.replace(waiting(UPDATES_CHARGING).single().id, retry.copy(setAside = left)))
+        assertEquals(before + 1, logged())
     }
 }
