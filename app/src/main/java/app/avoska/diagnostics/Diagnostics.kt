@@ -7,7 +7,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.os.Build
-import android.os.Process
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import app.avoska.BuildConfig
@@ -23,9 +22,6 @@ import java.nio.file.Files
 import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** A separate provider keeps the diagnostics grant independent of the media library. */
@@ -86,7 +82,7 @@ internal object Diagnostics {
                 yield("- ${redactor.label(offer.label)}: offered by ${DiagnosticText.shortId(offer.deviceId)}, remote encrypted=${offer.remoteEncrypted}, receive encrypted=${offer.receiveEncrypted}")
             }
         }, REPORT_LIMIT - LOG_LIMIT - CRASH_LIMIT - 1024)
-        val logs = readLogcat(now.minus(logWindow), redactor)
+        val logs = readLog(now.minus(logWindow), redactor)
         val rawCrash = GoCrashLog.lastTrace(context.filesDir).trimEnd()
         val crash = if (rawCrash.isBlank()) "No trace available.\n" else {
             val frames = rawCrash.lineSequence().map { line ->
@@ -106,29 +102,17 @@ internal object Diagnostics {
         })
     }
 
-    /** logd already limits an ordinary app to its own UID. The explicit filter also holds on debug devices. */
-    private suspend fun readLogcat(since: Instant, redactor: DiagnosticRedactor): String = coroutineScope {
-        try {
-            val process = ProcessBuilder(
-                "/system/bin/logcat", "-d", "--uid=${Process.myUid()}", "-b", "main",
-                "-T", "${since.epochSecond}.000", "-v", "threadtime", "-v", "epoch",
-                "-s", "AvoskaUi:I", "${DiagnosticLog.TAG}:I",
-            ).redirectErrorStream(true).start()
-            val timeout = launch(Dispatchers.IO) {
-                delay(4_000)
-                process.destroyForcibly()
-            }
-            try {
-                process.inputStream.bufferedReader().use { DiagnosticText.logs(it, since, redactor = redactor) }
-            } finally {
-                timeout.cancel()
-                process.destroyForcibly()
-            }
-        } catch (_: IOException) {
-            "App log unavailable.\n"
-        } catch (_: SecurityException) {
-            "App log unavailable.\n"
-        }
+    private suspend fun readLog(since: Instant, redactor: DiagnosticRedactor): String = try {
+        DiagnosticText.logs(DiagnosticLog.events(), since, redactor = redactor)
+    } catch (_: IOException) {
+        "App log unavailable.\n"
+    }
+
+    /** What View log shows: sync, connection and pairing events, newest first, redacted as in the report. */
+    suspend fun recentEvents(status: EngineStatus, prefs: Preferences): List<DiagnosticEvent> = withContext(Dispatchers.Default) {
+        val redactor = DiagnosticRedactor.forState(prefs.networkServers, status)
+        DiagnosticLog.events().asReversed().filter { it.tag == DiagnosticLog.TAG }
+            .mapNotNull { event -> redactor.line(event.message)?.let { event.copy(message = it) } }
     }
 
     /** The chooser offers packages Android resolved for both email and this attachment. */

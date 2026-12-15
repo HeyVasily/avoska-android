@@ -151,6 +151,8 @@ internal class Transfers(
     private var lastId = 0L
     private var cancelledStart: Pair<TransferRequest, TransferResult>? = null
     private var suppressUpdates = false
+    /** Why the running transfer fails, for the log, where its result does not say. */
+    @Volatile private var problem: String? = null
     private var updatesEnabled = true
 
     private class Run(val request: TransferRequest, val id: Long) {
@@ -188,11 +190,11 @@ internal class Transfers(
         val pending = scheduled
         val gate = backend.gate(request)
         if (gate != null) {
-            DiagnosticLog.info("${request.kind} request blocked: $gate")
+            DiagnosticLog.info("${DiagnosticText.transfer(request.kind)} not started: ${DiagnosticText.pause(gate)}")
             return null
         }
         if ((pending != null && pending.kind != SyncKind.UPDATE) || (request == SYNC && waitingSync.value != null)) {
-            DiagnosticLog.info("${request.kind} request blocked: another transfer is queued")
+            DiagnosticLog.info("${DiagnosticText.transfer(request.kind)} not started: another transfer is queued")
             return null
         }
         val active = running
@@ -215,7 +217,7 @@ internal class Transfers(
         val estimate = backend.estimate(request)
         if (estimate > backend.freeBytes()) {
             if (active == null) mutable.value = mutable.value.copy(failure = SyncFailure.OUT_OF_SPACE)
-            DiagnosticLog.info("Sync error: ${request.kind} needs $estimate bytes, insufficient space")
+            DiagnosticLog.info("${DiagnosticText.transfer(request.kind)} failed: not enough free space for $estimate bytes")
             return null
         }
         val previous = mutable.value
@@ -264,7 +266,7 @@ internal class Transfers(
                 TransferState(failure = SyncFailure.OTHER)
             } else previous.copy(failure = SyncFailure.OTHER)
         }
-        DiagnosticLog.info("${request.kind} scheduling: accepted=$accepted, estimated bytes=$estimate")
+        DiagnosticLog.info("${DiagnosticText.transfer(request.kind)} ${if (accepted) "scheduled" else "failed: Android refused to schedule it"}, estimated bytes: $estimate")
         if (accepted) id else null
     }
 
@@ -540,6 +542,7 @@ internal class Transfers(
                     }
                     if (scheduled == request) scheduled = null
                     started = Run(request, id).also { running = it }
+                    problem = null
                     mutable.value = TransferState(
                         phase = TransferPhase.RUNNING,
                         request = request,
@@ -573,6 +576,7 @@ internal class Transfers(
             throw e
         } catch (e: Exception) {
             backend.report(e)
+            problem = DiagnosticText.reason(e)
             result = instruction(run) ?: backend.gate(request)?.let { TransferResult.Paused(it) }
                 ?: TransferResult.Failed(SyncFailure.OTHER)
         } finally {
@@ -585,6 +589,7 @@ internal class Transfers(
                     }
                 } catch (e: Exception) {
                     backend.report(e)
+                    problem = DiagnosticText.reason(e)
                     if (result is TransferResult.Finished) result = TransferResult.Failed(SyncFailure.OTHER)
                 } finally {
                     try {
@@ -592,6 +597,7 @@ internal class Transfers(
                         if (run.holdTaken) backend.release()
                     } catch (e: Exception) {
                         backend.report(e)
+                        problem = DiagnosticText.reason(e)
                         if (result is TransferResult.Finished) result = TransferResult.Failed(SyncFailure.OTHER)
                     } finally {
                         synchronized(lock) {
@@ -600,6 +606,7 @@ internal class Transfers(
                             if (scheduled == null) {
                                 setOutcome(request, result)
                             } else {
+                                logOutcome(request, result)
                                 if (request == SYNC && result == NETWORK_PAUSE) {
                                     waitingSync.value = pausedStatus(request, NETWORK_PAUSE, mutable.value.status)
                                 }
@@ -711,13 +718,14 @@ internal class Transfers(
                 clearActiveBatch()
                 if (needsReplan(run, priorities, files)) continue
                 backend.report(e)
+                problem = DiagnosticText.reason(e)
                 if (++startFailures >= MAX_START_ATTEMPTS) return TransferResult.Failed(SyncFailure.OTHER)
                 continue
             }
             if (batch == null) return checkNotNull(blocked)
             startFailures = 0
             val sample = files.take(8).joinToString("; ") { DiagnosticText.file(it.ref.path, it.size) }
-            DiagnosticLog.info("${run.request.kind} batch: ${files.size} files, ${files.sumOf { it.size }} bytes; $sample")
+            DiagnosticLog.info("${DiagnosticText.transfer(run.request.kind)} downloading: ${files.size} files, ${files.sumOf { it.size }} bytes; $sample")
 
             val result = watch(run, batch, plan, priorities)
             if (result != null) return result
@@ -757,10 +765,11 @@ internal class Transfers(
                 "failed" -> {
                     run.batch = null
                     val reason = when (progress.reason) {
-                        "index-changed", "no-space" -> progress.reason
-                        else -> "other"
+                        "index-changed" -> "the file list changed"
+                        "no-space" -> "not enough free space"
+                        else -> "Syncthing could not download a file".also { problem = it }
                     }
-                    DiagnosticLog.info("${run.request.kind} batch failed: $reason")
+                    DiagnosticLog.info("${DiagnosticText.transfer(run.request.kind)} download interrupted: $reason")
                     return when (progress.reason) {
                         "index-changed" -> null
                         "no-space" -> TransferResult.Failed(SyncFailure.OUT_OF_SPACE)
@@ -811,7 +820,10 @@ internal class Transfers(
         // An active batch must replan and discard deselected parts before the request can end.
         if (run.batch == null && orphaned(run.request)) return TransferResult.Stopped
         backend.gate(run.request)?.let { return TransferResult.Paused(it) }
-        if (!starting && !backend.alive()) return TransferResult.Failed(SyncFailure.OTHER)
+        if (!starting && !backend.alive()) {
+            problem = "Syncthing stopped"
+            return TransferResult.Failed(SyncFailure.OTHER)
+        }
         val connected = backend.connected()
         synchronized(lock) {
             val current = mutable.value
@@ -889,8 +901,13 @@ internal class Transfers(
         }
     }
 
+    private fun logOutcome(request: TransferRequest?, result: TransferResult) {
+        DiagnosticLog.info(DiagnosticText.outcome(request?.kind, result, problem))
+        problem = null
+    }
+
     private fun setOutcome(request: TransferRequest?, result: TransferResult) {
-        DiagnosticLog.info("${request?.kind ?: "Transfer"} outcome: $result")
+        logOutcome(request, result)
         mutable.value = when (result) {
             is TransferResult.Paused -> {
                 if (request == null) return

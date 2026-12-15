@@ -2,6 +2,7 @@ package app.avoska.engine
 
 import android.util.Log
 import app.avoska.diagnostics.CRASH_LIMIT
+import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.diagnostics.DiagnosticText
 import app.avoska.diagnostics.TRUNCATED
 import app.avoska.syncthing.bridge.Bridge
@@ -37,7 +38,10 @@ internal object GoCrashLog {
         }
 
         val archived = try {
-            if (pending != null) archive(directory, sanitized(pending))
+            if (pending != null) {
+                archive(directory, sanitized(pending))
+                DiagnosticLog.info("Error: Avoska closed earlier because Syncthing crashed")
+            }
             true
         } catch (e: IOException) {
             Log.w(TAG, "could not archive the previous Go crash", e)

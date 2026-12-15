@@ -2,11 +2,17 @@ package app.avoska
 
 import android.app.Application
 import androidx.work.Configuration
+import app.avoska.diagnostics.DiagnosticLog
 
 class AvoskaApp : Application(), Configuration.Provider {
     override val workManagerConfiguration: Configuration = Configuration.Builder()
         .setJobSchedulerJobIdRange(1000, 100_000)
         .build()
+
+    override fun onCreate() {
+        super.onCreate()
+        DiagnosticLog.open(filesDir)
+    }
 
     private var created: AppContainer? = null
 

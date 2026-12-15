@@ -109,6 +109,15 @@ All decided on 2026-11-02.
   Paste covers cameras that may struggle to focus on a nearby code because they support
   only continuous-video autofocus or single-shot autofocus without focus regions.
 
+- **Event log (2026-12-15):** the app keeps one log of diagnostic events in its internal storage
+  and copies it to logcat. The diagnostics report takes its last 6 hours from it, and View log
+  shows its sync, connection and pairing events; navigation events are only in the report. Logcat
+  alone could not hold a week: the phone shares its buffer between apps and clears it on restart.
+  The log keeps the last 7 days and at least the newest 1000 events, up to 10,000. Credentials and
+  full device IDs never reach the file, and both readers also apply the report's redaction.
+  An automatic run logs how it ended, with the cause of a failure or Android's reason for
+  stopping it.
+
 - **Removing a shared folder (2026-12-09):** after confirmation, one atomic selection write
   records the folder ID and drops its selection rules and pending deselections. The folder
   disappears at once. The engine ends its active batch, deletes library files, catalogue rows

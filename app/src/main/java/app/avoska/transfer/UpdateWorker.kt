@@ -5,6 +5,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkInfo
 import androidx.work.WorkerParameters
 import app.avoska.AvoskaApp
+import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferPause
@@ -18,7 +19,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
-    override suspend fun doWork(): Result = coroutineScope {
+    override suspend fun doWork(): Result = try {
+        update()
+    } catch (e: CancellationException) {
+        DiagnosticLog.info("Automatic sync interrupted: ${stopText(stopReason)}")
+        throw e
+    } catch (e: Exception) {
+        DiagnosticLog.error("automatic sync", e)
+        throw e
+    }
+
+    private suspend fun update(): Result = coroutineScope {
         val container = withContext(Dispatchers.Main.immediate) { (applicationContext as AvoskaApp).container() }
         val transfers = container.transfers ?: return@coroutineScope Result.success()
         val request = TransferRequest(SyncKind.UPDATE)
@@ -63,6 +74,16 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
                 if (result.reason == SyncFailure.CONNECTION_LOST) Result.retry() else Result.failure()
             is TransferResult.Finished, TransferResult.Stopped -> Result.success()
         }
+    }
+
+    private fun stopText(reason: Int): String = when (reason) {
+        WorkInfo.STOP_REASON_TIMEOUT -> "time limit"
+        WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY -> "no allowed network"
+        WorkInfo.STOP_REASON_CONSTRAINT_BATTERY_NOT_LOW -> "low battery"
+        WorkInfo.STOP_REASON_CONSTRAINT_STORAGE_NOT_LOW -> "low storage"
+        WorkInfo.STOP_REASON_CANCELLED_BY_APP -> "cancelled by Avoska"
+        WorkInfo.STOP_REASON_BACKGROUND_RESTRICTION -> "background use restricted"
+        else -> "Android stop reason $reason"
     }
 
     private fun stoppedForConnectivity() = stopReason == WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY

@@ -1,5 +1,6 @@
 package app.avoska.engine
 
+import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.transfer.SyncJobService
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -14,10 +15,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TransfersTest {
+    @get:Rule val folder = TemporaryFolder()
+
     @Test
     fun downloadsAcrossFoldersAndAdoptsAlreadyPublishedFile() = runTest {
         val f = fixture(ONE, TWO)
@@ -1521,6 +1526,28 @@ class TransfersTest {
                 assertEquals(next, f.transfers.state.value.request)
             }
         }
+    }
+
+    @Test
+    fun failedAutomaticRunsAreLoggedWithTheirReason() = runTest {
+        DiagnosticLog.open(folder.root)
+        val f = fixture(ONE)
+        f.backend.automatic += ONE
+        f.backend.startFailures = 3
+        assertEquals(TransferResult.Failed(SyncFailure.OTHER), f.transfers.run(UPDATE))
+        f.backend.online = false
+        assertEquals(TransferResult.Failed(SyncFailure.CONNECTION_LOST), f.transfers.run(UPDATE))
+        f.backend.online = true
+        f.backend.available = 1
+        assertEquals(TransferResult.Failed(SyncFailure.OUT_OF_SPACE), f.transfers.run(UPDATE))
+        assertEquals(
+            listOf(
+                "Automatic sync failed: IllegalStateException",
+                "Automatic sync failed: no connection to a computer",
+                "Automatic sync failed: not enough free space",
+            ),
+            DiagnosticLog.events().map { it.message }.filter { "failed" in it },
+        )
     }
 
     private fun TestScope.fixture(vararg refs: FileRef): Fixture {

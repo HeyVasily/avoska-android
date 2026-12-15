@@ -1,7 +1,11 @@
 package app.avoska.diagnostics
 
+import app.avoska.engine.RestHttpError
+import app.avoska.engine.SyncFailure
+import app.avoska.engine.SyncKind
+import app.avoska.engine.TransferPause
+import app.avoska.engine.TransferResult
 import app.avoska.open.MimeTypes
-import java.io.BufferedReader
 import java.time.Instant
 import java.util.ArrayDeque
 
@@ -21,14 +25,41 @@ internal object DiagnosticText {
     fun file(path: String, size: Long): String =
         "${if (MimeTypes.isVideo(path)) "video" else "document"}, $size bytes"
 
-    // logcat threadtime with the epoch modifier. Wrapped messages lack a new entry header.
-    private val logLine = Regex(
-        """\s*(\d{1,12})\.\d+\s+\d+\s+\d+\s+[VDIWEF]\s+(AvoskaUi|AvoskaDiag)\s*:\s+(.*)""",
-        RegexOption.DOT_MATCHES_ALL,
-    )
+    /** The type of [error]; its message can hold paths and addresses. */
+    fun reason(error: Exception): String =
+        error.javaClass.simpleName + (error as? RestHttpError)?.let { " HTTP ${it.status}" }.orEmpty()
+
+    fun transfer(kind: SyncKind?): String = when (kind) {
+        SyncKind.SYNC -> "Sync"
+        SyncKind.SINGLE_DOWNLOAD -> "Download now"
+        SyncKind.UPDATE -> "Automatic sync"
+        null -> "Transfer"
+    }
+
+    fun pause(reason: TransferPause): String = when (reason) {
+        TransferPause.USER -> "by the user"
+        TransferPause.NETWORK -> "no allowed network"
+        TransferPause.OFFLINE -> "Offline mode is on"
+    }
+
+    /** How a transfer ended. [problem] is the cause of a failure that [result] does not name. */
+    fun outcome(kind: SyncKind?, result: TransferResult, problem: String? = null): String {
+        val end = when (result) {
+            is TransferResult.Finished -> "finished, files downloaded: ${result.files}"
+            is TransferResult.Paused -> "paused: ${pause(result.reason)}"
+            is TransferResult.Failed -> when (result.reason) {
+                SyncFailure.CONNECTION_LOST -> "failed: no connection to a computer"
+                SyncFailure.OUT_OF_SPACE -> "failed: not enough free space"
+                SyncFailure.OTHER -> "failed: ${problem ?: "unexpected error"}"
+            }
+            TransferResult.Stopped -> "stopped"
+            TransferResult.Busy -> "not started: another transfer is running"
+        }
+        return "${transfer(kind)} $end"
+    }
 
     fun logs(
-        reader: BufferedReader,
+        events: List<DiagnosticEvent>,
         since: Instant,
         limit: Int = LOG_LIMIT,
         redactor: DiagnosticRedactor = DiagnosticRedactor.generic,
@@ -37,12 +68,10 @@ internal object DiagnosticText {
         val capacity = limit - TRUNCATED.length - 1
         var bytes = 0
         var truncated = false
-        reader.lineSequence().forEach { raw ->
-            val entry = logLine.matchEntire(raw) ?: return@forEach
-            val second = entry.groupValues[1].toLong()
-            if (second < since.epochSecond) return@forEach
-            val message = redactor.line(entry.groupValues[3]) ?: return@forEach
-            val line = "${Instant.ofEpochSecond(second)} ${entry.groupValues[2]}: $message\n"
+        events.forEach { event ->
+            if (event.millis < since.toEpochMilli()) return@forEach
+            val message = redactor.line(event.message) ?: return@forEach
+            val line = "${Instant.ofEpochSecond(event.millis / 1000)} ${event.tag}: $message\n"
             val size = line.toByteArray().size
             if (size > capacity) {
                 truncated = true

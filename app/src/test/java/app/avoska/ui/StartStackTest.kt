@@ -338,9 +338,9 @@ class StartStackTest {
     fun peerChangesNameComputersByShortIds() {
         val before = noFolders.copy(devices = listOf(pc))
         val after = before.copy(devices = listOf(pc.copy(connected = true)), pendingOffers = listOf(media))
-        assertEquals(listOf("computer PCPCPCP connected", "offer of media from PCPCPCP appeared"), peerChanges(before, after))
+        assertEquals(listOf("Folder media offered by PCPCPCP"), peerChanges(before, after))
         assertEquals(
-            listOf("computer PCPCPCP removed", "computer PCPCPCP disconnected", "offer of media from PCPCPCP disappeared"),
+            listOf("Computer PCPCPCP removed", "Offer of folder media from PCPCPCP ended"),
             peerChanges(after, before.copy(devices = emptyList())),
         )
         assertEquals(

@@ -499,6 +499,7 @@ internal class RestSyncEngine(
                     throw e
                 } catch (e: Exception) {
                     Log.w(TAG, "remove device", e)
+                    DiagnosticLog.error("removing a computer", e)
                     false
                 }
 
@@ -622,6 +623,7 @@ internal class RestSyncEngine(
                     throw e
                 } catch (e: Exception) {
                     Log.w(TAG, "add device", e)
+                    DiagnosticLog.error("adding a computer", e)
                     AddDeviceResult.Failed
                 }
                 if (result == AddDeviceResult.Added || result == AddDeviceResult.Failed) {
@@ -706,6 +708,7 @@ internal class RestSyncEngine(
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "accept folder failed", e)
+                DiagnosticLog.error("accepting a folder", e)
                 AutomaticFolderAcceptResult.Failed
             } finally {
                 refreshRequests?.trySend(null)
@@ -996,7 +999,7 @@ internal class RestSyncEngine(
                 if (!process.isRunning()) {
                     val reason = process.failure().ifEmpty { "Syncthing stopped" }
                     Log.e(TAG, "Syncthing stopped by itself: $reason")
-                    DiagnosticLog.info("Sync error: Syncthing stopped unexpectedly")
+                    DiagnosticLog.info("Error: Syncthing stopped unexpectedly")
                     live.update { it.copy(failure = reason) }
                     requests.close()
                     return
