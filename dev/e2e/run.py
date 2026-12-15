@@ -411,6 +411,7 @@ class Scenario:
         before = self.cursor()
         ui.tap("Sync")
         self.wait(45, "Notes.pdf published", self.matches_peer_file, "Notes.pdf")
+        self.wait(45, "the catalogue records the time Notes.pdf has on the phone", self.device.recorded_time_matches, "Notes.pdf")
         self.wait_probe(30, "the Sync job for Notes.pdf ends", lambda d: d["job"]["ends"] > before["job"]["ends"])
         self.expect("Sync publishes exactly Notes.pdf", lambda d: d["job"]["result"] == "Finished(files=1)"
                     and d["downloads"]["published"] == before["downloads"]["published"] + 1

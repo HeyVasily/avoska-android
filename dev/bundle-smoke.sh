@@ -105,7 +105,7 @@ try:
     if health["status"] != "OK":
         sys.exit(1)
     if not re.fullmatch("[A-Z2-7]{7}(-[A-Z2-7]{7}){7}", device or ""):
-        raise ValueError(f"no device ID in the response: {device}")
+        raise ValueError("no valid X-Syncthing-Id header")
     print(device)
 except ValueError as e:
     print(f"incomplete or invalid health response: {e}")

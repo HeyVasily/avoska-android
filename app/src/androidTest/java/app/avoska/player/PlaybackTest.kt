@@ -23,6 +23,7 @@ import androidx.media3.ui.PlayerView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.avoska.AvoskaApp
+import app.avoska.engine.FileStamp
 import app.avoska.engine.OpenTarget
 import app.avoska.engine.waitUntil
 import app.avoska.open.FileOpener
@@ -50,22 +51,29 @@ class PlaybackTest {
     private val keyguard = context.getSystemService(KeyguardManager::class.java)
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val dir = File(context.filesDir, "library/playback-test")
-    private val german = File(dir, "Clip.de.srt")
-    private val subtitles = File(dir, "Clip.eng.srt")
-    private val clip = OpenTarget(File(dir, "Clip.mp4"), "Clip.mp4", listOf(german, subtitles), contentId = "playback-test")
+    private val language = context.resources.configuration.locales[0]
+    private val foreign = File(dir, if (language.language == "de") "Clip.fr.srt" else "Clip.de.srt")
+    /** Named with the three-letter code of the phone's language, as "eng". */
+    private val subtitles = File(dir, "Clip.${language.isO3Language}.srt")
+    private var clip = OpenTarget(File(dir, "Clip.mp4"), "Clip.mp4", listOf(foreign, subtitles), contentId = "playback-test")
     private val updated = clip.copy(contentId = "playback-test-updated")
     private var hadNetwork = false
-    private var wasInAirplaneMode = false
+    private var turnedAirplaneModeOn = false
 
     @Before
     fun setUp() {
         dir.mkdirs()
         instrumentation.context.assets.open("clip.mp4").use { input -> clip.file.outputStream().use(input::copyTo) }
-        german.writeText("1\n00:00:00,000 --> 00:02:00,000\nNot the phone's language\n")
+        // As a download does: positions are saved only while the file is still the one that was opened.
+        assertTrue(clip.file.setLastModified(MODIFIED))
+        clip = clip.copy(stamp = FileStamp(clip.file.length(), MODIFIED))
+        foreign.writeText("1\n00:00:00,000 --> 00:02:00,000\nNot the phone's language\n")
         subtitles.writeText("1\n00:00:00,000 --> 00:02:00,000\nHello from the file\n")
-        wasInAirplaneMode = shell("cmd connectivity airplane-mode").trim() == "enabled"
         hadNetwork = connectivity.activeNetwork != null
-        shell("cmd connectivity airplane-mode enable")
+        if (shell("cmd connectivity airplane-mode").trim() != "enabled") {
+            turnedAirplaneModeOn = true
+            shell("cmd connectivity airplane-mode enable")
+        }
         waitUntil("the network is off", 30_000) { connectivity.activeNetwork == null }
     }
 
@@ -79,7 +87,7 @@ class PlaybackTest {
             container.settings.setPlayWithScreenOff(true)
             listOf(clip, updated).forEach { container.playbackPositions.set(it.contentId!!, 0, null) }
             dir.deleteRecursively()
-            if (!wasInAirplaneMode) shell("cmd connectivity airplane-mode disable")
+            if (turnedAirplaneModeOn) shell("cmd connectivity airplane-mode disable")
         }
         if (hadNetwork) waitUntil("the network is back", 60_000) { connectivity.activeNetwork != null }
     }
@@ -193,11 +201,17 @@ class PlaybackTest {
 
     /** The video's own surface has a frame: every colour of the clip is brighter than an empty surface. */
     private fun showsPicture(): Boolean {
-        val surface = playerView(activity!!.window.decorView)?.videoSurfaceView as? SurfaceView ?: return false
-        if (!surface.holder.surface.isValid) return false
         val pixel = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
         val copied = CompletableFuture<Int>()
-        PixelCopy.request(surface, pixel, copied::complete, Handler(Looper.getMainLooper()))
+        // The main thread attaches and removes the surface, so only there it cannot go before the request.
+        instrumentation.runOnMainSync {
+            val surface = playerView(activity!!.window.decorView)?.videoSurfaceView as? SurfaceView
+            if (surface?.holder?.surface?.isValid == true) {
+                PixelCopy.request(surface, pixel, copied::complete, Handler(Looper.getMainLooper()))
+            } else {
+                copied.complete(PixelCopy.ERROR_SOURCE_NO_DATA)
+            }
+        }
         if (copied.get(10, TimeUnit.SECONDS) != PixelCopy.SUCCESS) return false
         return pixel.getPixel(0, 0).let { maxOf(Color.red(it), Color.green(it), Color.blue(it)) } > 40
     }
@@ -216,4 +230,9 @@ class PlaybackTest {
     private fun shell(command: String): String =
         ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
             .use { it.readBytes().decodeToString() }
+
+    private companion object {
+        /** Not a whole second, like the times of most files. */
+        const val MODIFIED = 1_790_000_000_123L
+    }
 }

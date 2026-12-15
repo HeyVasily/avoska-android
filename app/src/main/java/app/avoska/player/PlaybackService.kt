@@ -132,9 +132,12 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun savePosition() {
-        val id = player.currentMediaItem?.mediaId.orEmpty()
+        val item = player.currentMediaItem ?: return
+        val id = item.mediaId
         // Until the file is read, the position is the one it was opened with.
         if (id.isEmpty() || player.playbackState == Player.STATE_IDLE) return
+        // A seek opens the path again, so after an update this may be a position in the new file.
+        if (item.target()?.let { it.stamp?.isReplaced(it.file) } == true) return
         val ended = player.playbackState == Player.STATE_ENDED
         val duration = player.duration.takeIf { it != C.TIME_UNSET }
         container.playbackPositions.set(id, if (ended) 0 else player.currentPosition, duration)

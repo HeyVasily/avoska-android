@@ -26,8 +26,11 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption.READ
 
-/** A published copy for opening, with the copies next to it that were asked for. */
-internal class OpenedCopy(val file: File, val identity: FileIdentity, val siblings: List<File>)
+/**
+ * A published copy for opening, with the copies next to it that were asked for. [contentId] is null
+ * when the file is not the recorded one: a download replaces the file before its row is updated.
+ */
+internal class OpenedCopy(val file: File, val contentId: String?, val stamp: FileStamp, val siblings: List<File>)
 
 /** The copies published in the app's library, with a durable journal for local renames. */
 class Catalogue(
@@ -37,7 +40,8 @@ class Catalogue(
     /** Writes the file atomically; tests pass one that counts or fails. */
     private val write: (File, JsonObject) -> Unit = ::writeAtomicJson,
 ) {
-    private data class Record(val identity: FileIdentity, val from: String? = null)
+    /** [fileTime] is the file's own modification time: a newer one in the index, or a move, does not touch the file. */
+    private data class Record(val identity: FileIdentity, val from: String? = null, val fileTime: String = identity.modTime)
 
     private val lock = Any()
     private val root = libraryRoot.absoluteFile
@@ -96,14 +100,18 @@ class Catalogue(
      * for opening. Only the rows are read under the lock; the disk is checked after it.
      */
     internal fun copyWithSiblings(ref: FileRef, sibling: (String) -> Boolean): OpenedCopy? {
-        val (identity, siblings) = synchronized(lock) {
+        val (record, siblings) = synchronized(lock) {
             val copies = folders[ref.folderId] ?: return null
             val copy = copies[ref.path]?.takeIf { it.from == null } ?: return null
-            copy.identity to copies.values.filter { it.from == null && it.identity.name != ref.path && sibling(it.identity.name) }
+            copy to copies.values.filter { it.from == null && it.identity.name != ref.path && sibling(it.identity.name) }
                 .map { it.identity.name }.sorted()
         }
         val file = localPath(ref)?.takeIf { it.isFile } ?: return null
-        return OpenedCopy(file, identity, siblings.mapNotNull { name -> localPath(FileRef(ref.folderId, name))?.takeIf { it.isFile } })
+        val stamp = FileStamp(record.identity.size, modifiedMillis(record.fileTime))
+        return OpenedCopy(
+            file, record.identity.contentId.takeIf { stamp.matches(file) }, stamp,
+            siblings.mapNotNull { name -> localPath(FileRef(ref.folderId, name))?.takeIf { it.isFile } },
+        )
     }
 
     /** Record a completed publication. Transfer progress controls when to flush. */
@@ -131,7 +139,8 @@ class Catalogue(
         recoverMoves(selection)
         val copies = folders.getOrPut(folderId) { mutableMapOf() }
         result.metadata.forEach { identity ->
-            if (copies[identity.name]?.identity?.sameContent(identity) == true) store(copies, Record(identity))
+            val copy = copies[identity.name]
+            if (copy?.identity?.sameContent(identity) == true) store(copies, Record(identity, fileTime = copy.fileTime))
         }
 
         val moves = result.moves.filter { move ->
@@ -141,7 +150,7 @@ class Catalogue(
                 copies[move.from]?.identity?.sameContent(move.to) == true
         }
         if (moves.isNotEmpty()) {
-            for (move in moves) store(copies, Record(move.to, from = move.from))
+            for (move in moves) store(copies, Record(move.to, from = move.from, fileTime = copies.getValue(move.from).fileTime))
             flush()
             finishMoves(folderId, copies, selection)
             flush()
@@ -276,6 +285,7 @@ class Catalogue(
                         put("version", record.identity.version)
                         put("blocksHash", record.identity.blocksHash)
                         record.from?.let { put("from", it) }
+                        if (record.fileTime != record.identity.modTime) put("fileTime", record.fileTime)
                     }
                 })
             }))
@@ -311,7 +321,7 @@ class Catalogue(
                 val oldParent = checkNotNull(from.parentFile)
                 if (oldParent.isDirectory) syncDirectory(oldParent)
                 selection.followMove(folderId, name, fromPath = fromName)
-                store(copies, Record(record.identity))
+                store(copies, record.copy(from = null))
                 copies.remove(fromName)
                 pruneDirectories(oldParent, folder)
             } else {
@@ -361,7 +371,7 @@ class Catalogue(
                         version = requireNotNull(field("version")),
                         blocksHash = requireNotNull(field("blocksHash")),
                     )
-                    Record(identity, field("from"))
+                    Record(identity, field("from"), field("fileTime") ?: identity.modTime)
                 }.associateBy { it.identity.name }.toMutableMap().also { records ->
                     val moveSources = records.values.mapNotNull { it.from }.toSet()
                     records.entries.removeAll { (name, record) ->

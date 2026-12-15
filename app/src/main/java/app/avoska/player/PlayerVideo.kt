@@ -12,6 +12,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import app.avoska.engine.FileRef
+import app.avoska.engine.FileStamp
 import app.avoska.engine.OpenTarget
 import app.avoska.open.FileOpener
 import java.io.File
@@ -23,6 +24,8 @@ private const val SUBTITLES = "subtitles"
 private const val CONTENT_ID = "contentId"
 private const val FOLDER = "folder"
 private const val PATH = "path"
+private const val SIZE = "size"
+private const val MODIFIED = "modified"
 
 internal fun Intent.putTarget(target: OpenTarget): Intent =
     putExtra(FILE, target.file.path)
@@ -31,20 +34,24 @@ internal fun Intent.putTarget(target: OpenTarget): Intent =
         .putExtra(CONTENT_ID, target.contentId)
         .putExtra(FOLDER, target.ref?.folderId)
         .putExtra(PATH, target.ref?.path)
+        .apply { target.stamp?.let { putExtra(SIZE, it.size).putExtra(MODIFIED, it.modifiedMillis) } }
 
 internal fun Intent.target(): OpenTarget? {
     val file = getStringExtra(FILE) ?: return null
     val name = getStringExtra(NAME) ?: return null
     val ref = getStringExtra(FOLDER)?.let { folder -> getStringExtra(PATH)?.let { FileRef(folder, it) } }
-    return OpenTarget(File(file), name, getStringArrayExtra(SUBTITLES).orEmpty().map(::File), getStringExtra(CONTENT_ID), ref)
+    val stamp = if (hasExtra(SIZE)) FileStamp(getLongExtra(SIZE, 0), getLongExtra(MODIFIED, 0)) else null
+    return OpenTarget(File(file), name, getStringArrayExtra(SUBTITLES).orEmpty().map(::File), getStringExtra(CONTENT_ID), ref, stamp)
 }
 
+/** The video that [mediaItem] was made from. */
+internal fun MediaItem.target(): OpenTarget? = requestMetadata.extras?.let { Intent().putExtras(it).target() }
+
 /**
- * The same file as it is on the device now: an update may have replaced it since it was opened. A file
- * that [find] no longer knows has no content ID, so it gets no other file's position.
+ * The same file as it is on the device now: an update may have replaced it since it was opened. Null
+ * when [find] no longer knows it, even if its data is still there: the user may have removed it.
  */
-internal fun OpenTarget.published(find: (FileRef) -> OpenTarget?): OpenTarget =
-    if (ref == null) this else find(ref) ?: copy(contentId = null)
+internal fun OpenTarget.published(find: (FileRef) -> OpenTarget?): OpenTarget? = if (ref == null) this else find(ref)
 
 internal val OpenTarget.uri: Uri get() = Uri.fromFile(file)
 

@@ -39,6 +39,8 @@ import kotlinx.coroutines.withContext
 class PlayerActivity : ComponentActivity() {
     private lateinit var container: AppContainer
     private var target by mutableStateOf<OpenTarget?>(null)
+    /** The engine no longer has the file. */
+    private var missing by mutableStateOf(false)
     private var player by mutableStateOf<MediaController?>(null)
     private var connection: ListenableFuture<MediaController>? = null
     private var loading: Job? = null
@@ -62,7 +64,7 @@ class PlayerActivity : ComponentActivity() {
         }
         setContent {
             AvoskaTheme {
-                target?.let { PlayerScreen(it, player, onBack = ::finish, onOpenWith = ::openWith) }
+                target?.let { PlayerScreen(it, missing, player, onBack = ::finish, onOpenWith = ::openWith) }
             }
         }
     }
@@ -96,9 +98,16 @@ class PlayerActivity : ComponentActivity() {
             var video = target ?: return@launch
             if (!player.has(video)) {
                 // Android may have kept this screen while an update replaced the file.
-                video = withContext(Dispatchers.IO) { video.published(container.engine::openTarget) }
+                val published = withContext(Dispatchers.IO) { video.published(container.engine::openTarget) }
+                missing = published == null
+                if (published == null) {
+                    player.pause()
+                    return@launch
+                }
+                video = published
                 target = video
             }
+            missing = false
             if (!player.has(video)) {
                 val position = video.contentId?.let(container.playbackPositions::get) ?: 0
                 player.setMediaItem(video.mediaItem(resources.configuration.locales[0]), position)

@@ -1,5 +1,6 @@
 """Bounded adb commands, completed shell reads and Android observations."""
 
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -199,6 +200,23 @@ class Device:
             return None
         with (source / name).open("rb") as peer_file:
             return digest[:64] == hashlib.file_digest(peer_file, "sha256").hexdigest()
+
+    def recorded_time_matches(self, name):
+        """The file has the time its catalogue row gives: the player knows the recorded file by it."""
+        path = self.library_file(Path(name).name)
+        if not path:
+            return None if path is None else False
+        times = re.fullmatch(r"(\d+) .*\.(\d{9}) .*", self.app_read("stat", "-c", "%Y %y", path) or "")
+        try:
+            folders = json.loads(self.app_read("cat", "files/catalogue.json"))["folders"]
+        except (TypeError, ValueError, KeyError):
+            return None
+        if not times:
+            return None
+        recorded = [row.get("fileTime", row["modTime"]) for rows in folders.values() for row in rows if row["name"] == name]
+        seconds, _, fraction = (recorded or ["Z"])[0].removesuffix("Z").partition(".")
+        on_phone = datetime.fromtimestamp(int(times[1]), timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        return (seconds, fraction.ljust(9, "0")) == (on_phone, times[2])
 
     def has_part(self, name=None, *, with_bytes=True):
         pattern = "*.part"

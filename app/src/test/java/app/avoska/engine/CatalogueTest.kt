@@ -10,6 +10,9 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.FileTime
+import java.time.Instant
 
 class CatalogueTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -84,6 +87,33 @@ class CatalogueTest {
             assertFalse(file.readText().contains("\"from\""))
             Files.delete(new.toPath())
         }
+    }
+
+    @Test
+    fun aFileReplacedBeforeItsRowIsUpdatedHasNoContentIdAndAMovedOneKeepsIts() {
+        val store = catalogue()
+        val selection = selection().apply { set("media", "", true) }
+        fun open(store: Catalogue, name: String) = checkNotNull(store.copyWithSiblings(FileRef("media", name)) { false })
+        fun File.modified(time: String) = Files.setLastModifiedTime(toPath(), FileTime.from(Instant.parse(time)))
+        publish(store, "a").modified(identity("a").modTime)
+        // Touched and renamed on the computer: the local file keeps its own time.
+        val moved = identity("b").copy(modTime = "2026-02-02T00:00:00Z")
+        store.apply("media", Reconciliation(emptyMap(), emptySet(), emptyList(), emptyList(), listOf(LocalMove("a", moved)), emptyList()), selection)
+        store.apply("media", Reconciliation(emptyMap(), emptySet(), emptyList(), emptyList(), emptyList(), listOf(moved.copy(version = "v2"))), selection)
+        store.flush()
+
+        val opened = open(catalogue(), "b")
+        assertEquals(moved.contentId, opened.contentId)
+        assertFalse(opened.stamp.isReplaced(opened.file))
+
+        // A download publishes the update under the same name; its row still describes the old file.
+        val update = File(library, "update").apply {
+            writeText("two")
+            modified("2026-03-03T00:00:00.123Z")
+        }
+        Files.move(update.toPath(), opened.file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        assertNull(open(catalogue(), "b").contentId)
+        assertTrue("its position is not saved as the old file's", opened.stamp.isReplaced(opened.file))
     }
 
     @Test

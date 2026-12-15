@@ -32,6 +32,7 @@ class PlaybackPositionsTest {
         val opened = OpenTarget(File(episode.name), episode.name, contentId = id, ref = ref)
         val updated = opened.copy(contentId = episode.copy(blocksHash = "hash-2").contentId)
         assertEquals("a restored player opens the update", updated, opened.published { updated.takeIf { _ -> it == ref } })
+        assertNull("a removed file does not open", opened.published { null })
         assertNull("without a hash the content is unknown", episode.copy(blocksHash = "").contentId)
     }
 

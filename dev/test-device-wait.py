@@ -256,7 +256,7 @@ echo "second=$rc"
             (headers + body[:-2], 0, None, 0, 2),
             (headers + body[:-1], 0, None, 0, 2),
             (named + "\r\n" + body[:-2], 0, None, 0, 2),
-            ("HTTP/1.0 200 OK\r\n\r\n" + body, 0, None, 0, 2),
+            ("HTTP/1.0 200 OK\r\nX-Syncthing-Id: not-for-logs\r\n\r\n" + body, 0, None, 0, 2),
             (headers + body, 0, "read failed", 0, 2),
             ("HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n", 0, None, 0, 1),
             (headers + body, 0, None, 0, 0),
@@ -268,6 +268,7 @@ echo "second=$rc"
                                       "REST_LISTENER= REST_DEVICE=")
                 self.assertIn(f"direct={status}", result.stdout, result.stdout + result.stderr)
                 self.assertIn("listener=" + (f"0100007F:1F90 {device}" if status == 0 else " ") + "\n", result.stdout)
+                self.assertNotIn("not-for-logs", result.stdout + result.stderr)
 
 
 class LogSourceGuardTest(unittest.TestCase):

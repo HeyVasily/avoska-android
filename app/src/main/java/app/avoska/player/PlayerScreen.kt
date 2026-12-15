@@ -72,11 +72,12 @@ private fun problem(player: Player, target: OpenTarget): Problem? {
 
 @OptIn(UnstableApi::class)
 @Composable
-internal fun PlayerScreen(target: OpenTarget, player: Player?, onBack: () -> Unit, onOpenWith: () -> OpenResult) {
+internal fun PlayerScreen(target: OpenTarget, missing: Boolean, player: Player?, onBack: () -> Unit, onOpenWith: () -> OpenResult) {
     val context = LocalContext.current
     var controls by remember { mutableStateOf(true) }
     var playing by remember { mutableStateOf(false) }
-    var problem by remember(target) { mutableStateOf<Problem?>(null) }
+    var playback by remember(target) { mutableStateOf<Problem?>(null) }
+    val problem = if (missing) Problem.MISSING else playback
     // Only this message is closed: a later, different problem shows.
     var dismissed by rememberSaveable(target.file.path) { mutableStateOf<Problem?>(null) }
     // Null without the dialog; true once nothing could open VLC's page.
@@ -86,12 +87,12 @@ internal fun PlayerScreen(target: OpenTarget, player: Player?, onBack: () -> Uni
         val listener = object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
                 playing = player.isPlaying
-                problem = problem(player, target)
+                playback = problem(player, target)
             }
         }
         player?.let {
             playing = it.isPlaying
-            problem = problem(it, target)
+            playback = problem(it, target)
             it.addListener(listener)
         }
         onDispose { player?.removeListener(listener) }
