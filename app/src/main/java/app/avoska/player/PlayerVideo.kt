@@ -44,6 +44,7 @@ internal fun Intent.target(): OpenTarget? {
 internal fun OpenTarget.published(find: (FileRef) -> OpenTarget?): OpenTarget? = if (ref == null) this else find(ref)
 
 /** The video with the subtitles Media3 can read. [key] names the open file ([PinnedVideo.key]). */
+@OptIn(UnstableApi::class)
 internal fun OpenTarget.mediaItem(locale: Locale, key: String): MediaItem {
     val tracks = subtitleTracks()
     val shown = tracks.firstOrNull { it.locale?.language == normalized(locale.toLanguageTag()).language } ?: tracks.firstOrNull()

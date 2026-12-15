@@ -2,6 +2,8 @@ package app.avoska.ui.pairing
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.avoska.diagnostics.DiagnosticLog
+import app.avoska.diagnostics.DiagnosticText
 import app.avoska.engine.AddDeviceResult
 import app.avoska.engine.AutomaticFolderAcceptResult
 import app.avoska.engine.Device
@@ -162,7 +164,7 @@ class ConnectFolderViewModel(
     suspend fun autoAcceptWhileWaiting() {
         combine(engine.status, acceptance, removal, rejectedAt, ::automaticDecision)
             .distinctUntilChanged().collectLatest { decision ->
-                decision.skipped?.let { UiLog.info("auto-accept skipped for ${UiLog.shortId(deviceId)}: $it") }
+                decision.skipped?.let { DiagnosticLog.info("Folder from ${DiagnosticText.field(UiLog.shortId(deviceId))} not accepted automatically: $it") }
                 val candidate = decision.candidate ?: return@collectLatest
                 delay(1_000L)
                 if (candidate == automaticCandidate(engine.status.value, acceptance.value, removal.value, rejectedAt.value)) {

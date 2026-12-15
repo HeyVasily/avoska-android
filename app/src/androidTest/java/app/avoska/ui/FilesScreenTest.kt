@@ -15,7 +15,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.avoska.AppSettings
 import app.avoska.R
 import app.avoska.engine.DemoData
+import app.avoska.engine.DemoFile
 import app.avoska.engine.DemoSyncEngine
+import app.avoska.engine.FileRef
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.MB
 import app.avoska.engine.SyncEngine
@@ -30,6 +32,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -131,6 +135,34 @@ class FilesScreenTest {
 
         compose.waitUntil(10_000) { compose.onAllNodesWithText("Courses").fetchSemanticsNodes().isNotEmpty() }
         compose.onNode(hasText("Courses") and hasText("10 MB of 8.4 GB selected", substring = true)).assertIsDisplayed()
+    }
+
+    /** After a start the engine lists the files on the device first and the others once it has read the index. */
+    @Test
+    fun theListStaysAtItsTopWhenMoreFilesArriveAboveTheFirstOnes() {
+        val template = DemoData.files().first()
+        val files = (1..30).map { template.copy(ref = FileRef(DemoData.FOLDER_ID, "Clip %02d.mkv".format(it))) }
+        fun engineWith(files: List<DemoFile>) = DemoSyncEngine(
+            CoroutineScope(Dispatchers.Main),
+            DemoData.initialState().copy(connecting = false, files = files.associateBy { it.ref }),
+            autoAdvance = false,
+        )
+        val onDevice = engineWith(files.takeLast(1))
+        val all = engineWith(files)
+        val indexRead = MutableStateFlow(false)
+        val engine = object : SyncEngine by onDevice {
+            override fun fileList(folderId: String, dir: String) = combine(
+                indexRead, onDevice.fileList(folderId, dir), all.fileList(folderId, dir),
+            ) { read, first, full -> if (read) full else first }
+        }
+        compose.setContent {
+            val model = viewModel { FilesViewModel(engine, AppSettings(), DemoData.FOLDER_ID, dir = "") }
+            AvoskaTheme { FilesScreen(model, onBack = {}, onOpenFolder = {}, onOpenSettings = {}) }
+        }
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Clip 30.mkv").fetchSemanticsNodes().isNotEmpty() }
+        indexRead.value = true
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Clip 30.mkv").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithText("Clip 01.mkv").assertIsDisplayed()
     }
 
     @Test

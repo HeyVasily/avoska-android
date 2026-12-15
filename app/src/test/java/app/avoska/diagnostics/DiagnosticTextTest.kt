@@ -17,24 +17,21 @@ class DiagnosticTextTest {
 
     @Test
     fun onlyAppDiagnosticEventsKeepShortIdsAndFileMetadata() {
-        val raw = """
-            1799999999.431 1045 1050 I AvoskaUi: expired navigation event
-            1800000001.140 1045 1050 I AvoskaUi: computer [$deviceId] connected
-            1800000002.140 1045 1050 I AvoskaDiag: Download started: ${DiagnosticText.file(filename, 482_019_274)}
-            1800000003.140 1045 1050 W GoLog: filename="$filename" api_key="$apiKey"
-            1800000004.140 1045 1050 I AvoskaDiag: PUT /rest/config/devices: {"encryptionPassword": "$password"}
-            1800000005.140 1045 1050 I AvoskaDiag: X-API-Key: $apiKey
-            1800000006.140 1045 1050 I AvoskaDiag: compact ID: ${deviceId.replace("-", "")}
-            1800000007.140 1045 1050 W AvoskaEngine: POST returned password $password
-            1800000008.140 1045 1050 I AvoskaUi: offer of Archive (${deviceId.replace('-', ' ')}) from https://discovery.example.test/
-            1800000009.140 1045 1050 I AvoskaUi: offer from intranet cluster
-            1800000010.140 1045 1050 I AvoskaUi: offer of $jsonLabel
-            continuation from a previous log entry $password
-        """.trimIndent()
+        val events = listOf(
+            "expired navigation event",
+            "computer [$deviceId] connected",
+            "Download started: ${DiagnosticText.file(filename, 482_019_274)}",
+            """PUT /rest/config/devices: {"encryptionPassword": "$password"}""",
+            "X-API-Key: $apiKey",
+            "compact ID: ${deviceId.replace("-", "")}",
+            "offer of Archive (${deviceId.replace('-', ' ')}) from https://discovery.example.test/",
+            "offer from intranet cluster",
+            "offer of $jsonLabel",
+        ).mapIndexed { index, message -> DiagnosticEvent(cutoff.toEpochMilli() - 1 + index, DiagnosticLog.TAG, message) }
         val redactor = DiagnosticRedactor(serverValues = listOf("intranet cluster"))
-        val exported = DiagnosticText.logs(raw.reader().buffered(), cutoff, redactor = redactor)
+        val exported = DiagnosticText.logs(events, cutoff, redactor = redactor)
 
-        listOf(deviceId, deviceId.replace("-", ""), filename, password, apiKey, "expired", "continuation").forEach {
+        listOf(deviceId, deviceId.replace("-", ""), filename, password, apiKey, "expired").forEach {
             assertFalse(exported.contains(it))
         }
         assertTrue(exported.contains("computer [MFZWI3D…] connected"))
@@ -77,6 +74,8 @@ class DiagnosticTextTest {
         }
         assertEquals("Before: [endpoint omitted] / after", known.label("Before: known-peer01 gateway / after"))
         assertEquals("Before [endpoint omitted] after", known.label("Before hidden\tdiscovery after"))
+        val short = DiagnosticRedactor(deviceIds = listOf("STALE"))
+        assertEquals("[device ID omitted]", short.label("STALE-${"A".repeat(50)}"))
         assertEquals("[redacted]", redact("folder password: $password"))
         assertEquals("[redacted]", redact(jsonLabel))
         assertEquals("[redacted]", redact("Archive https://discovery.example.test/?token=sample"))
@@ -124,8 +123,8 @@ class DiagnosticTextTest {
 
     @Test
     fun largeLogsKeepNewestCompleteUtf8Lines() {
-        val raw = (1..100).joinToString("\n") { "1800000001.140 1045 1050 I AvoskaUi: Öffer $it" }
-        val text = DiagnosticText.logs(raw.reader().buffered(), cutoff, limit = 105)
+        val events = (1..100).map { DiagnosticEvent(1_800_000_001_140, "AvoskaUi", "Öffer $it") }
+        val text = DiagnosticText.logs(events, cutoff, limit = 105)
         assertTrue(text.startsWith("$TRUNCATED\n"))
         assertFalse(text.contains("Öffer 98"))
         assertTrue(text.contains("Öffer 99"))

@@ -21,6 +21,7 @@ import app.avoska.R
 import app.avoska.engine.Connection
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.SyncEngine
+import app.avoska.ui.common.syncedAgo
 import app.avoska.ui.pairing.OfferAcceptance
 import app.avoska.ui.settings.SettingsRow
 import kotlinx.coroutines.flow.Flow
@@ -36,6 +37,10 @@ class FoldersViewModel(private val engine: SyncEngine, private val settings: App
     private val attempt = MutableStateFlow(OfferAcceptance())
     val acceptance = attempt.asStateFlow()
     private var acceptingOffer: FolderOffer? = null
+    private val notChanged = MutableStateFlow(false)
+
+    /** A Stop or Pause could not be saved, so the download goes on. */
+    val syncNotChanged = notChanged.asStateFlow()
 
     fun accept(offer: FolderOffer) {
         if (attempt.value.accepting || attempt.value.accepted != null) return
@@ -70,9 +75,10 @@ class FoldersViewModel(private val engine: SyncEngine, private val settings: App
     fun retryEngineStart() = engine.retryEngineStart()
     fun turnOffOffline() = settings.setOfflineMode(false)
     fun sync() { engine.startSync() }
-    fun pause() = engine.pauseSync()
+    fun pause() { if (!engine.pauseSync()) notChanged.value = true }
     fun resume() { engine.resumeSync() }
-    fun stop() = engine.stopSync()
+    fun stop() { if (!engine.stopSync()) notChanged.value = true }
+    fun syncNotChangedShown() { notChanged.value = false }
 }
 
 @Composable
@@ -91,6 +97,7 @@ fun FoldersScreen(
     val status by viewModel.status.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val acceptance by viewModel.acceptance.collectAsStateWithLifecycle()
+    val notChanged by viewModel.syncNotChanged.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     NotificationDenialSnackbar(notificationDenials, snackbar, active)
     val retry = stringResource(R.string.retry)
@@ -100,6 +107,16 @@ fun FoldersScreen(
         if (active && failure != null && failureText != null) {
             val result = snackbar.showSnackbar(failureText, actionLabel = retry, withDismissAction = true)
             viewModel.finishRetry(failure, result == SnackbarResult.ActionPerformed)
+        }
+    }
+    val notChangedText = stringResource(R.string.message_sync_not_changed)
+    LaunchedEffect(notChanged, active) {
+        if (active && notChanged) {
+            try {
+                snackbar.showSnackbar(notChangedText)
+            } finally {
+                viewModel.syncNotChangedShown()
+            }
         }
     }
     LaunchedEffect(acceptance.accepted, active) {
@@ -130,6 +147,7 @@ fun FoldersScreen(
                 SettingsRow(
                     title = folder.label,
                     icon = R.drawable.ic_folder,
+                    hint = syncedAgo(folder.syncedAtMillis),
                     value = pluralStringResource(R.plurals.folder_devices, folder.deviceCount, folder.deviceCount),
                     onClick = { onOpenFolder(folder.id) },
                 )

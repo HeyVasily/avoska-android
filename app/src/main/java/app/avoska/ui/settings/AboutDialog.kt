@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun AboutDialog(
     onDismiss: () -> Unit,
+    onViewLog: () -> Unit,
     collectDiagnostics: suspend () -> DiagnosticsReport,
     shareDiagnostics: suspend (DiagnosticsReport) -> Boolean,
 ) {
@@ -77,6 +78,7 @@ internal fun AboutDialog(
                     TextButton(onClick = { prepare(send = false) }, enabled = !working) {
                         Text(stringResource(R.string.view_diagnostics))
                     }
+                    TextButton(onClick = onViewLog) { Text(stringResource(R.string.view_log)) }
                 }
                 if (working) Text(stringResource(R.string.diagnostics_preparing))
                 error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }

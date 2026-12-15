@@ -32,6 +32,9 @@ internal class EngineProbe(
     private val lock = Object()
     private var seq = 0L
 
+    /** While true, a decision to start Syncthing waits before the engine acts on it: the phone's network can change there. */
+    @Volatile var startHeld: () -> Boolean = { false }
+
     private var visible = false
     private var offline = false
     private var holds = 0
@@ -56,6 +59,13 @@ internal class EngineProbe(
     private var jobEnds = 0
     private var jobResult: String? = null
 
+    private var workerStarts = 0
+    private var workerTier: String? = null
+    private var workerStops = 0
+    private var workerStopReason: Int? = null
+    private var workerEnds = 0
+    private var workerResult: String? = null
+
     private var published = 0
     private var removed = 0
     private var lastName: String? = null
@@ -73,12 +83,15 @@ internal class EngineProbe(
         lock.notifyAll()
     }
 
-    override fun session(visible: Boolean, offline: Boolean, holds: Int, start: Boolean) = record {
-        this.visible = visible
-        this.offline = offline
-        this.holds = holds
-        decisions++
-        if (start) startDecisions++
+    override fun session(visible: Boolean, offline: Boolean, holds: Int, start: Boolean) {
+        record {
+            this.visible = visible
+            this.offline = offline
+            this.holds = holds
+            decisions++
+            if (start) startDecisions++
+        }
+        while (start && startHeld()) Thread.sleep(50)
     }
 
     override fun started(deviceId: String, apiAddress: () -> String) = record {
@@ -110,10 +123,10 @@ internal class EngineProbe(
         if (n % CHECKS_LOGGED == 0L) log("$CHECKS_LINE $n")
     }
 
-    override fun reconciled(folderId: String, moves: Int, auto: Int) = record {
+    override fun reconciled(folderId: String, moves: Int, pending: Int) = record {
         reads++
         this.moves += moves
-        this.auto[folderId] = auto
+        this.auto[folderId] = pending
     }
 
     override fun published(name: String, reused: Int, fetched: Int) {
@@ -144,6 +157,9 @@ internal class EngineProbe(
     override fun jobStarted() = record { jobStarts++ }
     override fun jobStopped(reason: Int) = record { jobStops++; jobStopReason = reason }
     override fun jobEnded(result: TransferResult) = record { jobEnds++; jobResult = result.toString() }
+    override fun workerStarted(tier: String) = record { workerStarts++; workerTier = tier }
+    override fun workerStopped(reason: Int) = record { workerStops++; workerStopReason = reason }
+    override fun workerEnded(result: TransferResult) = record { workerEnds++; workerResult = result.toString() }
 
     fun snapshot(): JsonObject = synchronized(lock) { snapshotLocked() }
 
@@ -204,6 +220,14 @@ internal class EngineProbe(
             put("stopReason", jobStopReason)
             put("ends", jobEnds)
             put("result", jobResult)
+        }
+        putJsonObject("worker") {
+            put("starts", workerStarts)
+            put("tier", workerTier)
+            put("stops", workerStops)
+            put("stopReason", workerStopReason)
+            put("ends", workerEnds)
+            put("result", workerResult)
         }
         putJsonObject("downloads") {
             put("published", published)

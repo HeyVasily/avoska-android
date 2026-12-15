@@ -52,6 +52,7 @@ internal fun SettingsScreen(
     onNetworkServers: () -> Unit,
     onShowDeviceId: () -> Unit,
     onOpenSourceLicenses: () -> Unit,
+    onViewLog: () -> Unit,
     collectDiagnostics: suspend () -> DiagnosticsReport,
     shareDiagnostics: suspend (DiagnosticsReport) -> Boolean,
     /** Opens the Folder password screen for a device, which lets the user pick the folder. */
@@ -83,6 +84,12 @@ internal fun SettingsScreen(
                 value = stringResource(networkTitle(state.syncNetwork)),
                 chevron = true,
                 onClick = onSyncNetwork,
+            )
+            SettingsRow(
+                title = stringResource(R.string.background_sync),
+                hint = stringResource(R.string.background_sync_hint),
+                onClick = { viewModel.setBackgroundSync(!state.backgroundSync) },
+                trailing = { Switch(checked = state.backgroundSync, onCheckedChange = viewModel::setBackgroundSync) },
             )
             SettingsRow(
                 title = stringResource(R.string.offline_mode),
@@ -165,6 +172,7 @@ internal fun SettingsScreen(
     if (showAbout) {
         AboutDialog(
             onDismiss = { showAbout = false },
+            onViewLog = { showAbout = false; onViewLog() },
             collectDiagnostics = collectDiagnostics,
             shareDiagnostics = shareDiagnostics,
         )

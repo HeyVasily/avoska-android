@@ -2,12 +2,23 @@ package app.avoska
 
 import android.util.Log
 import app.avoska.engine.DataUsed
+import app.avoska.engine.FileRef
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.NetworkServers
+import app.avoska.engine.SyncKind
+import app.avoska.engine.UserHold
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import java.io.File
 import java.time.YearMonth
 import java.util.Properties
@@ -19,6 +30,8 @@ enum class SortOrder { NAME, SIZE, DATE }
 
 data class Preferences(
     val syncNetwork: SyncNetwork = SyncNetwork.WIFI,
+    /** Periodic background runs; the sync network setting still decides whether anything downloads. */
+    val backgroundSync: Boolean = true,
     val offlineMode: Boolean = false,
     val notificationPermissionAsked: Boolean = false,
     val networkServers: NetworkServers = NetworkServers(),
@@ -31,6 +44,8 @@ data class Preferences(
     val sortOrder: SortOrder = SortOrder.NAME,
     /** Whether a video keeps playing when the screen turns off. */
     val playWithScreenOff: Boolean = true,
+    /** The user's last Stop or Pause while it holds, also after the process ended. */
+    val userHold: UserHold? = null,
     /** Approximate data used by syncing, per month. */
     val dataUsed: Map<YearMonth, DataUsed> = emptyMap(),
 ) {
@@ -54,6 +69,7 @@ class AppSettings(private val file: File? = null) {
     val preferences: StateFlow<Preferences> = mutable.asStateFlow()
 
     fun setSyncNetwork(network: SyncNetwork) = update { it.copy(syncNetwork = network) }
+    fun setBackgroundSync(enabled: Boolean) = update { it.copy(backgroundSync = enabled) }
     fun setOfflineMode(enabled: Boolean) = update { it.copy(offlineMode = enabled) }
     fun setNetworkServers(servers: NetworkServers) =
         update { it.copy(networkServers = servers, networkUnreadable = false) }
@@ -62,6 +78,13 @@ class AppSettings(private val file: File? = null) {
     fun setSortOrder(order: SortOrder) = update { it.copy(sortOrder = order) }
 
     fun setPlayWithScreenOff(enabled: Boolean) = update { it.copy(playWithScreenOff = enabled) }
+    /** Unlike the other settings, the hold counts only once it is on disk: false leaves the old one. */
+    @Synchronized
+    fun setUserHold(hold: UserHold?): Boolean {
+        if (!save(mutable.value.copy(userHold = hold))) return false
+        mutable.update { it.copy(userHold = hold) }
+        return true
+    }
 
     fun answerIntroducerOffer() = update { it.copy(introducerOfferAnswered = true) }
 
@@ -80,19 +103,21 @@ class AppSettings(private val file: File? = null) {
     }
 
     /** Written synchronously: a few bytes, and a setting must not be lost if the process dies next. */
-    private fun save(p: Preferences) {
-        val target = file ?: return
-        try {
+    private fun save(p: Preferences): Boolean {
+        val target = file ?: return true
+        return try {
             target.parentFile?.mkdirs()
             val tmp = File(target.path + ".tmp")
             tmp.outputStream().use { out ->
                 Properties().apply {
                     setProperty(KEY_NETWORK, p.syncNetwork.name)
+                    setProperty(KEY_BACKGROUND, p.backgroundSync.toString())
                     setProperty(KEY_OFFLINE, p.offlineMode.toString())
                     setProperty(KEY_NOTIFICATION, p.notificationPermissionAsked.toString())
                     setProperty(KEY_INTRODUCER_OFFER, p.introducerOfferAnswered.toString())
                     setProperty(KEY_SORT, p.sortOrder.name)
                     setProperty(KEY_PLAY_SCREEN_OFF, p.playWithScreenOff.toString())
+                    setProperty(KEY_HOLD, p.userHold?.let(::holdJson).orEmpty())
                     // Unreadable settings stay unreadable until the user chooses again.
                     setProperty(KEY_NETWORK_MODE, if (p.networkUnreadable) UNREADABLE else p.networkServers.mode.name)
                     setProperty(KEY_DISCOVERY, p.networkServers.discovery.joinToString("\n"))
@@ -106,20 +131,23 @@ class AppSettings(private val file: File? = null) {
                 // On disk before the rename, so a power loss cannot leave an empty or partial file.
                 out.fd.sync()
             }
-            if (!tmp.renameTo(target)) Log.w(TAG, "settings: could not replace ${target.name}")
+            tmp.renameTo(target).also { if (!it) Log.w(TAG, "settings: could not replace ${target.name}") }
         } catch (e: Exception) {
             Log.w(TAG, "settings: not saved", e)
+            false
         }
     }
 
     private companion object {
         const val TAG = "AvoskaSettings"
         const val KEY_NETWORK = "syncNetwork"
+        const val KEY_BACKGROUND = "backgroundSync"
         const val KEY_OFFLINE = "offlineMode"
         const val KEY_INTRODUCER_OFFER = "introducerOfferAnswered"
         const val KEY_NOTIFICATION = "notificationPermissionAsked"
         const val KEY_SORT = "sortOrder"
         const val KEY_PLAY_SCREEN_OFF = "playWithScreenOff"
+        const val KEY_HOLD = "userHold"
         const val KEY_NETWORK_MODE = "networkServers"
         const val KEY_DISCOVERY = "discoveryServers"
         const val KEY_RELAYS = "relayServers"
@@ -127,6 +155,27 @@ class AppSettings(private val file: File? = null) {
         const val KEY_DATA_USED = "dataUsed"
 
         const val UNREADABLE = "UNREADABLE"
+
+        fun holdJson(hold: UserHold): String = buildJsonObject {
+            put("kind", hold.kind.name)
+            put("paused", hold.paused)
+            put("files", buildJsonArray {
+                hold.refs.forEach { ref ->
+                    add(buildJsonArray { add(JsonPrimitive(ref.folderId)); add(JsonPrimitive(ref.path)) })
+                }
+            })
+        }.toString()
+
+        fun hold(text: String): UserHold? = runCatching {
+            val root = Json.parseToJsonElement(text).jsonObject
+            UserHold(
+                kind = SyncKind.valueOf(root.getValue("kind").jsonPrimitive.content),
+                paused = root.getValue("paused").jsonPrimitive.content.toBooleanStrict(),
+                refs = root.getValue("files").jsonArray.map { ref ->
+                    FileRef(ref.jsonArray[0].jsonPrimitive.content, ref.jsonArray[1].jsonPrimitive.content)
+                },
+            )
+        }.getOrNull()
 
         /** Lines of "2026-12 <local bytes> <internet bytes>"; a line that does not read is skipped. */
         fun dataUsed(text: String): Map<YearMonth, DataUsed> = text.lines().mapNotNull { line ->
@@ -149,6 +198,7 @@ class AppSettings(private val file: File? = null) {
             Preferences(
                 syncNetwork = props.getProperty(KEY_NETWORK)
                     ?.let { name -> SyncNetwork.entries.firstOrNull { it.name == name } } ?: defaults.syncNetwork,
+                backgroundSync = props.getProperty(KEY_BACKGROUND)?.toBooleanStrictOrNull() ?: defaults.backgroundSync,
                 offlineMode = props.getProperty(KEY_OFFLINE)?.toBooleanStrictOrNull() ?: defaults.offlineMode,
                 notificationPermissionAsked = props.getProperty(KEY_NOTIFICATION)?.toBooleanStrictOrNull() ?: false,
                 networkUnreadable = knownMode == null,
@@ -156,6 +206,7 @@ class AppSettings(private val file: File? = null) {
                 sortOrder = props.getProperty(KEY_SORT)
                     ?.let { name -> SortOrder.entries.firstOrNull { it.name == name } } ?: defaults.sortOrder,
                 playWithScreenOff = props.getProperty(KEY_PLAY_SCREEN_OFF)?.toBooleanStrictOrNull() ?: defaults.playWithScreenOff,
+                userHold = props.getProperty(KEY_HOLD)?.let(::hold),
                 dataUsed = dataUsed(props.getProperty(KEY_DATA_USED).orEmpty()),
                 networkServers = NetworkServers(
                     mode = knownMode ?: NetworkMode.OFF,

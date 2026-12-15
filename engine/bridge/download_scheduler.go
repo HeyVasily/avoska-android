@@ -637,6 +637,8 @@ func (s *downloadScheduler) releaseLocal(f *scheduledFile) {
 	}
 }
 
+var errPeersFailed = errors.New("all providers failed")
+
 func exhausted(f *scheduledFile) error {
 	if len(f.providers) == 0 {
 		return nil
@@ -652,7 +654,7 @@ func exhausted(f *scheduledFile) error {
 			}
 		}
 		if len(failures) == len(f.providers) {
-			return fmt.Errorf("all providers failed for block %d: %w", i, errors.Join(failures...))
+			return fmt.Errorf("%w for block %d: %w", errPeersFailed, i, errors.Join(failures...))
 		}
 	}
 	return nil

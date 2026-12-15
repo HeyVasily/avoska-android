@@ -86,7 +86,7 @@ class SelectionStoreTest {
         recovered.set("media", "a.mkv", true)
         assertFalse(recovered.beginRemoval("media", ""))
         recovered.followMove("media", "new.mkv")
-        assertTrue(recovered.snapshot("media").rules.isEmpty())
+        assertTrue(recovered.snapshot("media").isEmpty())
         recovered.endFolderRemoval("media")
         assertTrue(store(file).folderRemovals().isEmpty())
         assertEquals(setOf("media"), store(file).removedFolders())
@@ -105,21 +105,20 @@ class SelectionStoreTest {
     }
 
     @Test
-    fun reselectingAnExcludedFileWaitsForSyncAndAMoveDoesNot() {
+    fun aMoveKeepsTheSelectionAndAnOlderManualListIsIgnored() {
         val file = File(tmp.root, "selection.json")
+        file.writeText("""{"version":3,"folders":{"media":{"Series":true}},"manual":{"media":["Series"]}}""")
         val s = store(file)
-        s.set("media", "Series", true)
-        s.markSynced("media", setOf("Series"))
+        assertTrue(s.intact)
         s.set("media", "Series/episode", false)
         s.set("media", "Series/episode", true)
         s.followMove("media", "Archive/episode", fromPath = "Series/episode")
 
         val reloaded = store(file)
-        assertEquals(setOf("Series/episode"), reloaded.snapshot("media").manualRoots)
+        assertTrue(reloaded.kept("media", "Series/other"))
         assertTrue(reloaded.kept("media", "Archive/episode"))
         assertFalse(reloaded.kept("media", "Archive/future"))
-        reloaded.set("media", "Series", false)
-        assertTrue(reloaded.snapshot("media").manualRoots.isEmpty())
+        assertFalse("manual" in file.readText())
     }
 
     @Test

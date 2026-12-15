@@ -16,7 +16,7 @@ import java.io.File
 
 /**
  * What the user chose to keep on the device, per folder. A path gets the choice of its
- * nearest rule, itself or an ancestor. Newly selected roots wait for a user-started transfer.
+ * nearest rule, itself or an ancestor.
  * Deselected roots whose local data is still being removed are journalled in the same file.
  */
 class SelectionStore(
@@ -24,11 +24,8 @@ class SelectionStore(
     /** Writes the file atomically; tests pass one that fails. */
     private val write: (File, JsonObject) -> Unit = ::writeAtomicJson,
 ) {
-    data class FolderSelection(val rules: Map<String, Boolean>, val manualRoots: Set<String>)
-
     private data class Selection(
         val rules: Map<String, Map<String, Boolean>> = emptyMap(),
-        val manual: Map<String, Set<String>> = emptyMap(),
         /** Journalled roots per folder, each with the generation of the request that journalled it. */
         val removing: Map<String, Map<String, Long>> = emptyMap(),
         val removingFolders: Set<String> = emptySet(),
@@ -45,14 +42,10 @@ class SelectionStore(
         private set
     private var current = load()
     private val mutableRules = MutableStateFlow(current.rules)
-    private val mutableManual = MutableStateFlow(current.manual)
 
     val rules: StateFlow<Map<String, Map<String, Boolean>>> = mutableRules.asStateFlow()
-    val manualRoots: StateFlow<Map<String, Set<String>>> = mutableManual.asStateFlow()
 
-    fun snapshot(folderId: String): FolderSelection = synchronized(lock) {
-        FolderSelection(current.rules[folderId].orEmpty(), current.manual[folderId].orEmpty())
-    }
+    fun snapshot(folderId: String): Map<String, Boolean> = synchronized(lock) { current.rules[folderId].orEmpty() }
 
     fun set(folderId: String, path: String, keep: Boolean) = synchronized(lock) {
         if (folderId in current.removingFolders) return@synchronized
@@ -80,14 +73,12 @@ class SelectionStore(
         val outside = folder.filterKeys { !it.isAtOrUnderAny(requested) }
         // An exact rule only where the inherited choice keeps the path; the root always gets one.
         val rules = outside + roots.filter { it.isEmpty() || isKept(outside, it.parentPath()) }.associateWith { false }
-        val manual = current.manual[folderId].orEmpty().filterNot { it.isAtOrUnderAny(requested) }.toSet()
         // A new generation, so a cleanup that began earlier cannot end this request.
         val generation = ++lastGeneration
         val removing = current.removing[folderId].orEmpty().filterKeys { !it.isAtOrUnderAny(requested) } +
             roots.associateWith { generation }
         val next = current.copy(
             rules = if (rules.isEmpty()) current.rules - folderId else current.rules + (folderId to rules),
-            manual = replaceRoots(current, folderId, manual),
             removing = current.removing + (folderId to removing),
         )
         runCatching { update(next, strict = true) }.isSuccess
@@ -125,16 +116,7 @@ class SelectionStore(
         val outside = folder.filterKeys { !it.isAtOrUnder(path) }
         val next = if (path.isNotEmpty() && isKept(outside, path.parentPath()) == keep) outside else outside + (path to keep)
         if (next == folder) return base
-        val roots = base.manual[folderId].orEmpty().filterNot { it.isAtOrUnder(path) }.toSet()
-        return base.copy(
-            rules = if (next.isEmpty()) base.rules - folderId else base.rules + (folderId to next),
-            manual = replaceRoots(base, folderId, if (keep) roots + path else roots),
-        )
-    }
-
-    fun markSynced(folderId: String, roots: Set<String>) = synchronized(lock) {
-        val existing = current.manual[folderId].orEmpty()
-        if (roots.any { it in existing }) update(current.copy(manual = replaceRoots(current, folderId, existing - roots)))
+        return base.copy(rules = if (next.isEmpty()) base.rules - folderId else base.rules + (folderId to next))
     }
 
     /** Persist the new keep rule before the move journal can be removed. */
@@ -155,7 +137,6 @@ class SelectionStore(
         runCatching {
             update(current.copy(
                 rules = current.rules - folderId,
-                manual = current.manual - folderId,
                 removing = current.removing - folderId,
                 removingFolders = current.removingFolders + folderId,
                 removedFolders = current.removedFolders + folderId,
@@ -172,9 +153,6 @@ class SelectionStore(
     /** Folders the user chose to remove require explicit acceptance when offered again. */
     fun removedFolders(): Set<String> = synchronized(lock) { current.removedFolders }
 
-    private fun replaceRoots(base: Selection, folderId: String, roots: Set<String>): Map<String, Set<String>> =
-        if (roots.isEmpty()) base.manual - folderId else base.manual + (folderId to roots)
-
     private fun load(): Selection = runCatching {
         if (!file.exists()) return Selection()
         val root = Json.parseToJsonElement(file.readText()).jsonObject
@@ -184,17 +162,13 @@ class SelectionStore(
         val rules = root["folders"]?.jsonObject.orEmpty().mapValues { (_, rules) ->
             rules.jsonObject.mapNotNull { (path, keep) -> (keep as? JsonPrimitive)?.booleanOrNull?.let { path to it } }.toMap()
         }
-        val manual = root["manual"]?.jsonObject.orEmpty().mapValues { (_, paths) ->
-            (paths as JsonArray).map { (it as JsonPrimitive).content }.toSet()
-        }
         // Generations order requests within a process; whatever a start finds journalled is one generation.
         val removing = root["removing"]?.jsonObject.orEmpty().mapValues { (_, paths) ->
             (paths as JsonArray).associate { (it as JsonPrimitive).content to 0L }
         }
         val removingFolders = (root["removingFolders"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content }.toSet()
         val removedFolders = (root["removedFolders"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content }.toSet()
-        Selection(rules - removingFolders, manual.filterValues { it.isNotEmpty() } - removingFolders,
-            removing.filterValues { it.isNotEmpty() } - removingFolders, removingFolders, removedFolders)
+        Selection(rules - removingFolders, removing.filterValues { it.isNotEmpty() } - removingFolders, removingFolders, removedFolders)
             .also { intact = true }
     }.getOrDefault(Selection())
 
@@ -210,14 +184,12 @@ class SelectionStore(
             if (next.removingFolders.isNotEmpty()) put("removingFolders", JsonArray(next.removingFolders.sorted().map(::JsonPrimitive)))
             if (next.removedFolders.isNotEmpty()) put("removedFolders", JsonArray(next.removedFolders.sorted().map(::JsonPrimitive)))
             put("folders", JsonObject(next.rules.mapValues { (_, rules) -> JsonObject(rules.mapValues { JsonPrimitive(it.value) }) }))
-            put("manual", JsonObject(next.manual.mapValues { (_, roots) -> JsonArray(roots.sorted().map(::JsonPrimitive)) }))
             put("removing", JsonObject(next.removing.mapValues { (_, roots) -> JsonArray(roots.keys.sorted().map(::JsonPrimitive)) }))
         }
         val result = runCatching { write(file, json) }
         if (strict) result.getOrThrow()
         needsSave = result.isFailure
         current = next
-        mutableManual.value = next.manual
         mutableRules.value = next.rules
     }
 

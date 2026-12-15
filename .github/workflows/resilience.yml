@@ -221,9 +221,15 @@ jobs:
         env:
           API: ${{ matrix.image-api }}
           TARGET: ${{ matrix.target }}
-        run: >-
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools
-          "platforms;android-$API" "system-images;android-$API;$TARGET;x86_64" < <(yes) > /dev/null
+        # sdkmanager gives up on the first dropped connection of a download.
+        run: |
+          for attempt in 1 2 3; do
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools \
+              "platforms;android-$API" "system-images;android-$API;$TARGET;x86_64" < <(yes) > /dev/null && exit 0
+            echo "::warning::sdkmanager failed (attempt $attempt of 3)"
+            sleep 10
+          done
+          exit 1
       - name: Prepare the replay plan
         if: matrix.trace != null
         env:

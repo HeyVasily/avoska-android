@@ -14,7 +14,16 @@ import app.avoska.engine.SyncEngine
  * or settings method that the app's screens call for the same action, so a test drives the app
  * without tapping. [EngineCommandProvider] exposes them to the shell.
  */
-internal class EngineCommands(private val engine: SyncEngine, private val settings: AppSettings) {
+internal class EngineCommands(
+    private val engine: SyncEngine,
+    private val settings: AppSettings,
+    /** Allows or holds automatic runs, as the sync network setting does; for end-to-end cases of the Sync button. */
+    private val automaticSync: (Boolean) -> Unit = {},
+    /** Does what a due background period of the named tier does; true when it started a run. */
+    private val backgroundPeriod: suspend (String) -> Boolean = { false },
+    /** Makes the second try that a periodic run armed at its start due in so many seconds; false when none is armed. */
+    private val secondTry: suspend (Long) -> Boolean = { false },
+) {
     /** What a command did: [ok] is the engine's own answer, [detail] says why it is false. */
     data class Result(val ok: Boolean, val detail: String = "")
 
@@ -38,6 +47,14 @@ internal class EngineCommands(private val engine: SyncEngine, private val settin
                 null -> Result(false, "not one of ${SyncNetwork.entries.joinToString()}")
                 else -> Result(true).also { settings.setSyncNetwork(network) }
             }
+            "automaticSync" -> when {
+                arg("enabled") != "true" -> Result(true).also { automaticSync(false) }
+                settings.preferences.value.syncNetwork == SyncNetwork.OFF -> Result(false, "the sync network setting is Off")
+                else -> Result(true).also { automaticSync(true) }
+            }
+            "backgroundPeriod" -> if (backgroundPeriod(arg("tier"))) Result(true)
+                else Result(false, "no run started: background sync off, nothing selected, or no such tier")
+            "secondTry" -> if (secondTry(arg("seconds").toLong())) Result(true) else Result(false, "no second try is armed")
             "privateNetworkServers" -> Result(true).also {
                 settings.setNetworkServers(NetworkServers(NetworkMode.CUSTOM, listOf(arg("discovery")), listOf(arg("relay"))))
             }

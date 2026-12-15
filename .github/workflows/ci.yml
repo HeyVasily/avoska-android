@@ -69,6 +69,28 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 -B -m unittest discover -s dev/resilience/tests -t dev/resilience/tests
 
+  # The bridge's unit tests and the host tests against real Syncthing peers, about 5 minutes.
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: engine/go.mod
+          # The script's path keeps this host build's cache apart from the Android job's.
+          cache-dependency-path: |
+            engine/go.sum
+            dev/test-engine.sh
+      # The tests run in a loopback-only network namespace, which Ubuntu 24.04 denies by default.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Go tests of the Syncthing bridge
+        run: bash dev/test-engine.sh
+
   # Every step after the checkout is skipped until the Gradle project exists.
   android:
     runs-on: ubuntu-24.04

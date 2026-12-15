@@ -52,6 +52,14 @@ class InventoryTest(unittest.TestCase):
         self.assertIsNone(device.parse_inventory(GOOD.replace(f"{'1' * 64}  library/{LIB}/a.mkv\n", ""), LIB))
 
 
+class StorageOpenedTest(unittest.TestCase):
+    def test_a_boot_counts_when_any_of_its_processes_opened_the_storage(self):
+        for current, recorded, expected in (("7", "6", False), ("7", "7", True), (None, "7", None), ("7", None, None)):
+            with self.subTest(current=current, recorded=recorded), \
+                    mock.patch.object(device, "field", side_effect=lambda command, _: current if "boot_count" in command else recorded):
+                self.assertIs(expected, device.storage_opened())
+
+
 class EvidenceTest(unittest.TestCase):
     def test_dump_marker_cannot_validate_an_old_file_if_the_writer_fails(self):
         guest_path = "/data/local/tmp/avoska-resilience-ui.xml"

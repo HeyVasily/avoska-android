@@ -18,12 +18,13 @@ The app follows the Syncthing model. It can be connected to any number of device
 
 ## When Syncthing runs
 
-- App visible: Syncthing runs, connects and refreshes the file list on any network. A refresh can queue updates in WorkManager.
+- App visible: Syncthing runs, connects and refreshes the file list on any network. A refresh queues an automatic sync in WorkManager while selected content waits to download.
 - A running transfer job also keeps Syncthing running. On an orderly session stop, after a job or an app visit, the app reconciles once more and removes unmatched tombstoned copies.
-- Downloads run only in a background job: Sync (flow 5), automatic updates (flow 5a) and Download now (flow 6). Sync and automatic updates run only on the networks the sync network setting (flow 9) allows.
+- Downloads run only in a background job: Sync (flow 5), automatic sync (flow 5a) and Download now (flow 6). Sync and automatic sync run only on the networks the sync network setting (flow 9) allows.
 - Offline mode on: Syncthing does not run and the app uses no network.
 - Global discovery, relays and STUN use Syncthing's public servers by default, as in stock Syncthing. Discovery and relays (flow 9) turns them off or replaces them with the user's own servers. Local discovery stays on. A change restarts Syncthing once no transfer holds it.
 - App leaves the screen with no sync running: Syncthing stops.
+- A background sync run (flow 5a) starts Syncthing without opening the app and stops it when the run ends.
 - Download job running: Syncthing runs inside the job until it finishes, is paused or is stopped.
 
 ## Flows
@@ -112,8 +113,10 @@ If Syncthing could not start, the sheet offers Retry. It also offers Discovery a
 
 ### 3. Browsing and selecting
 
-- With several shared folders the app opens on the folder list. Each row shows the folder name
-  and device count. Tap a row to open its Files screen. Back at the folder root returns to the list.
+- With several shared folders the app opens on the folder list. Each row shows the folder name,
+  when it was last synced and the device count. Tap a row to open its Files screen. Back at the folder root returns to the list.
+- A folder is synced when a run finishes with a computer of that folder connected and nothing
+  selected left to download there. The folder list and the Files top bar show "Synced … ago".
 - With one folder the app opens straight into Files and the folder root has no back arrow.
   With no folders the app opens pairing as flow 1 sets it.
 - The folder list and Files show the same global Sync bar.
@@ -123,10 +126,10 @@ If Syncthing could not start, the sheet offers Retry. It also offers Discovery a
 - Each row shows name, size and state. Folders show their total size. A partly selected folder shows how much of the total is selected.
 - Each row has a "keep on device" toggle. Toggling a folder applies to everything inside it, including files added to it later.
 - File states: not selected, selected and waiting for sync, downloading, on device, update available.
-- The bottom bar shows "Turn on what you want on this phone, then press Sync" when the selection and local library are empty. While bytes remain to download it shows the pending size. When the selected files are on the phone it says "Everything is on the device". The second line shows free space when Sync is available and can show why Sync is blocked when a network restriction applies.
+- The bottom bar shows "Turn on what you want on this phone. It downloads by itself." when the selection and local library are empty. While bytes remain to download it shows the pending size. When the selected files are on the phone it says "Everything is on the device". The second line shows free space when Sync is available and can show why Sync is blocked when a network restriction applies.
 - An empty All files tab distinguishes a first index wait, Offline mode, a missing folder connection, an unavailable list and a removed folder. A successful empty browse shows "This folder is empty" after an index arrives or after about 30 seconds with a connected folder peer.
-- Each row has a menu: Download now (flow 6), Open, Remove from device, Details. Only the actions that apply to the file's state are shown.
-- Selection changes are saved at once but download nothing until Sync is pressed.
+- Each row has a menu: Download now (flow 6), Open, Open with, Remove from device, Details. Only the actions that apply to the file's state are shown.
+- Selection changes are saved at once. Newly selected files download by themselves on a network the sync network setting allows (flow 5a); Sync starts at once.
 
 ### 4. Deselecting
 
@@ -137,9 +140,9 @@ If Syncthing could not start, the sheet offers Retry. It also offers Discovery a
 
 ### 5. Sync
 
-Sync uses a user-initiated data transfer (UIDT) job and downloads everything selected. The job has no app-imposed 10-minute limit. Sync is allowed only on the networks chosen in the sync network setting. On any other network, or with the setting off, the Sync button is disabled and the bar says why.
+Sync starts the sync of selected content (flow 5a) at once. It uses a user-initiated data transfer (UIDT) job and downloads everything selected. The job has no app-imposed 10-minute limit. Sync is allowed only on the networks chosen in the sync network setting. On any other network, or with the setting off, the Sync button is disabled and the bar says why.
 
-1. The user presses Sync. On first use the app asks for the notification permission. If it is refused, sync still runs, and the app explains that progress is visible only in the app.
+1. The user presses Sync. On first use the app asks for the notification permission, unless an automatic sync already did. If it is refused, sync still runs, and the app explains that progress is visible only in the app.
 2. If the pending download exceeds free space after counting staged bytes, sync does not start and the app says how much is missing.
 3. The bottom bar becomes a progress bar with downloaded and total size, plus Pause and Stop. Rows show per-file progress. The bar and notification show the estimated time left after five seconds of rate measurement. The estimate smooths short changes in speed and disappears after 15 seconds without progress.
 4. The user may leave the app. Sync continues.
@@ -151,15 +154,22 @@ Files that changed on other devices and are selected on the phone are downloaded
 
 An explicit deletion from another device hides the local copy. If a new name has the same hash and size during the session, the app moves the copy and keeps it selected if its old path was selected. Unmatched copies are removed when Syncthing stops.
 
-### 5a. Automatic updates
+### 5a. Automatic sync
 
-Selected content that changes on other devices downloads without pressing Sync: new versions of files on the device, and new files in selected folders.
+Everything selected downloads without pressing Sync: newly selected files, files that failed earlier, new files in selected folders and new versions of files on the device.
 
-1. When the app refreshes the list and finds such changes, it queues WorkManager work. It waits for a network the sync setting allows and for battery and storage to be above their low thresholds.
-2. The download continues after the app is closed. WorkManager can resume it across runs of about 10 minutes and after a network interruption. A paused update can say “Waiting for an allowed network”. Progress appears in the bar while the app is open and in the notification.
-3. Files newly selected by the user are not part of it: they wait for Sync or Download now.
+1. When the app refreshes the list with a computer connected and something selected is not on the device, it queues WorkManager work. Only folders shared with a connected computer count. The work waits for a network that the sync network setting allows, and for battery and storage to be above their low thresholds. The first such work asks for the notification permission.
+2. The download continues after the app is closed. WorkManager can resume it across runs of about 10 minutes and after a network interruption. With Wi-Fi selected it needs an unmetered network, or the phone sharing its connection: a computer on the phone's hotspot is then synced over the hotspot alone, without mobile data. A computer whose own metered hotspot the phone uses is served by the Sync button only. A run paused for its network says “Waiting for an allowed network” in the app, without a notification. Progress appears in each downloading row, in the bar like a Sync while the app is open, and in the notification.
+3. Sync or Download now while the automatic sync works takes over; partial downloads are reused. When it ends with selected content left, the automatic sync is queued again, also with the app closed.
+4. Stop ends it and its continuation; nothing starts by itself until the app opens again, the user starts a transfer, or the next background period. A sync or download the user paused stays paused until Resume, Stop or another transfer the user starts, also after the app restarts and when a period is due. With Sync network Off nothing downloads by itself.
 
-Checking for changes without opening the app comes after the first release.
+Background sync checks for changes without opening the app, while the Background sync switch (flow 9) is on:
+
+5. Every 6 hours while the phone charges on an unmetered default network, with battery and storage above their low thresholds, a background period starts an automatic sync. After 12 hours without a finished sync, one also starts on the sync network setting without charging, with Wi-Fi selected also over the phone's own hotspot; each finished sync starts these 12 hours again. A run that waits for the charger and one that needs none wait side by side, so neither holds back the other; one works at a time. Android may run them later. A period does nothing while nothing is selected.
+6. A run starts Syncthing and waits up to 2 minutes, the start included, for a paired computer to connect and send its changes: once a computer's cluster configuration arrived on its present connection and no index arrived from it for 5 seconds, the run plans from that index; with several computers the first one is enough. With no computer connected after 2 minutes the run ends; a computer still sending its index by then is used as it is. The run downloads from the folders whose computers are connected and leaves the others, and a folder whose computers had nothing to send for 5 minutes, to a later run. When that computer is still connected, the files left get one more try 15 minutes later, also with the app closed. The app offers them at once when it opens, more is selected or another folder has files to fetch.
+7. Android stops plain background work after about 10 minutes. After 9 minutes a run with work left stops its batch, keeps the partial downloads and queues a continuation with the same constraints, which starts at once and leaves the folders whose computers had nothing to send. A stop for a constraint (unplugged, network left) keeps WorkManager's own retry. When the process of a run dies, Android may restart that run soon; a delayed retry also starts it again, 15 minutes after the run's start at the earliest. Either reuses its partial downloads.
+8. While a run downloads, the notification shows files and size done of the total, refreshed every 2 seconds, with Stop. A run that finds nothing to download shows nothing.
+9. When the user restricted Avoska's background use in Android, no period runs. Leaving the app with selected files waiting and no transfer running shows “Update waiting”; Sync now opens the app and starts a Sync. On a network where that Sync could not start, the notice is not shown.
 
 ### 6. Downloading one file
 
@@ -173,14 +183,14 @@ Checking for changes without opening the app comes after the first release.
 
 | State | Content | Actions |
 |---|---|---|
-| Running | Progress bar, downloaded and total size | Pause, Stop |
-| Paused | “Sync paused” or “File update paused”, with progress. An automatic update paused by the network says “Waiting for an allowed network”. | Resume for a user-started transfer, Stop |
+| Running | Progress bar, downloaded and total size. An automatic sync shows files and size done of the total. | Pause and Stop; an automatic sync has Stop |
+| Paused | “Sync paused”, with progress. An automatic sync paused by the network shows none. | Resume for a user-started transfer, Stop |
 | Finished | “Sync finished” and the number of files. Visible for about 3 seconds when Avoska is on screen. A background notification disappears after 30 seconds or when the app opens. | Tap opens the app |
-| Failed | Connection lost, out of space, or “Sync failed” | Tap opens the app |
+| Failed | Connection lost, out of space, or “Sync failed”. An automatic sync reports only out of space. | Tap opens the app |
 
-Tapping the notification opens Files. Stop removes the notification. Pause and Stop keep partial downloads.
+Tapping the notification opens Files. Stop removes the notification. Pause and Stop keep partial downloads. When a Pause or Stop cannot be saved, the download goes on and the app says so: in Files or the folder list, or in a short message after the notification's action.
 
-If every device stays disconnected for five minutes, the transfer stops and the notification reports connection lost. WorkManager retries automatic updates later.
+If every device that shares a folder with files left stays disconnected for five minutes, the transfer stops and the notification reports connection lost. WorkManager retries an automatic sync later, without a notification.
 
 ### 8. Opening a file
 
@@ -209,16 +219,17 @@ If every device stays disconnected for five minutes, the transfer stops and the 
   Removing the last folder opens the wait screen if a computer remains, or Add a device otherwise.
   The computer can offer the folder again when it reconnects. That offer needs manual acceptance.
 - This phone's device ID is available as a QR code and text. Share includes a line explaining where to paste the ID in Syncthing.
-- Sync network: off; Wi-Fi (default, any unmetered network); Wi-Fi and mobile data except roaming; any network. It applies to Sync and automatic updates. Off means there is no Sync and no automatic updates, only single-file downloads. Periodic background sync, when it is added after the first release, will obey the same setting.
+- Sync network: off; Wi-Fi (default, any unmetered network); Wi-Fi and mobile data except roaming; any network. It applies to Sync, automatic sync and background sync. Off means there is no Sync and no automatic or background sync, only single-file downloads.
+- Background sync: a switch, on by default, with the hint “Downloads changes with Avoska closed, mostly while charging on Wi-Fi”. Off cancels the background periods (flow 5a) with their waiting and running downloads; automatic sync while the app refreshes the list stays.
 - Discovery and relays: Public servers (default), Off, or Your servers with lists of discovery, relay and STUN servers, up to eight each; redirects from your servers are followed. Public servers can show the addresses it uses, collapsed by default, to select, copy or open in the browser. Save checks them and confirms with "Saved"; with a transfer running the change waits for it to end. Leaving with changes not saved asks whether to discard them.
 - Untrusted devices: the row says Untrusted device. Its sheet provides Folder password when a shared folder uses or needs it. A password problem shows in the row and as a banner on Files: Wrong folder password, Folder password needed, or Holds no encrypted data. Folder password never shows the stored password; typing replaces it, and a Show button reveals what is typed. After Save, the form shows Saved when Syncthing saves the password. A later password problem appears in the device row and on Files.
 - Offline mode: a toggle. When on, the app uses no network.
 - Storage shows space used by downloaded files and free space. It opens On device sorted by size, via the folder list when several folders are configured.
 - Data used: approximate data received and sent while syncing, for this month and earlier months, over the local network and over the internet. Every 10 minutes during a transfer and when it ends, the app adds the growth of Syncthing's per-connection byte counters; relayed connections count as internet, connections Syncthing marks as LAN as local network.
 - Video: "Keep playing with the screen off", on by default.
-- About: version, open-source licences.
+- About: version, open-source licences, View report and Send diagnostics, and View log: recent sync, automatic sync, connection and pairing events with their time and the reason of each error, newest first. For automatic sync this includes runs that did not start, left files for later or were stopped by Android.
 
-Permissions are requested at the moment they are needed, following Android guidance: camera on Scan, notifications on the first Sync.
+Permissions are requested at the moment they are needed, following Android guidance: camera on Scan, notifications on the first download of selected content, automatic or with Sync, or the first Download now.
 
 ## Open questions
 

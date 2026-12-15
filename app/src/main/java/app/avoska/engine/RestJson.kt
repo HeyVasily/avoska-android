@@ -225,17 +225,21 @@ private fun parseTime(text: String): Long = runCatching { Instant.parse(text).to
 
 /**
  * GET /rest/events: the last event ID, the number of events that need a refresh, the folders whose
- * file lists changed, and the events about folder passwords ([EncryptionWatch]).
+ * file lists changed, and the events about computers in their order ([PEER_EVENTS]).
  */
 data class EventBatch(
     val lastId: Long,
     val count: Int,
     val changedFolders: Set<String>,
     val configChanged: Boolean,
-    val encryption: List<SyncthingEvent> = emptyList(),
+    val peerEvents: List<SyncthingEvent> = emptyList(),
     val remoteIndexes: Map<String, Long> = emptyMap(),
     val discoveredDevices: Set<String> = emptySet(),
 )
+
+/** Connections, index exchanges and folder password failures ([EncryptionWatch]). */
+private val PEER_EVENTS =
+    setOf("DeviceConnected", "DeviceDisconnected", "ClusterConfigReceived", "RemoteIndexUpdated", "Failure")
 
 private val INDEX_EVENTS = setOf("LocalIndexUpdated", "RemoteIndexUpdated", "FolderSummary")
 
@@ -247,7 +251,7 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
     val folders = mutableSetOf<String>()
     val remoteIndexes = mutableMapOf<String, Long>()
     var config = false
-    val encryption = mutableListOf<SyncthingEvent>()
+    val peerEvents = mutableListOf<SyncthingEvent>()
     for (e in events) {
         val o = e as? JsonObject ?: continue
         val id = o.long("id")
@@ -264,16 +268,16 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
         if (type == "DeviceDiscovered") {
             o.obj("data")?.str("device")?.takeIf { it.isNotEmpty() }?.let(discovered::add)
         }
-        if (type in EncryptionWatch.TYPES) {
+        if (type in PEER_EVENTS) {
             val data = o["data"]
-            encryption += SyncthingEvent(
+            peerEvents += SyncthingEvent(
                 type,
                 device = (data as? JsonObject)?.let { it.str("id").ifEmpty { it.str("device") } }?.ifEmpty { null },
                 text = data.string(),
             )
         }
     }
-    return EventBatch(last, count, folders, config, encryption, remoteIndexes, discovered)
+    return EventBatch(last, count, folders, config, peerEvents, remoteIndexes, discovered)
 }
 
 /**

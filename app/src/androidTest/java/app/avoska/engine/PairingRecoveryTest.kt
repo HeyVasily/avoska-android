@@ -1480,8 +1480,8 @@ class PairingRecoveryTest {
             Catalogue(File(temporary.root, "catalogue.json"), File(temporary.root, "library")),
             MutableStateFlow(null),
             transferHost = object : TransferHost {
-                override fun schedule(request: TransferRequest, estimatedBytes: Long) = false
-                override fun enqueueUpdate(expediteRetry: Boolean) = Unit
+                override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?) = false
+                override fun enqueueUpdate() = Unit
                 override fun resumeUpdate() = false
             },
             network = MutableStateFlow(NETWORK),

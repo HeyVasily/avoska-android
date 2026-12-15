@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -44,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -73,7 +76,6 @@ import app.avoska.engine.EntryState
 import app.avoska.engine.FileKind
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.SyncFailure
-import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.TransferPause
 import app.avoska.open.FileOpener
@@ -116,6 +118,7 @@ fun FilesScreen(
             FilesMessage.NoApp -> stringResource(R.string.message_no_app)
             FilesMessage.DownloadUnavailable -> stringResource(R.string.message_download_unavailable)
             FilesMessage.SyncNotStarted -> stringResource(R.string.message_sync_not_started)
+            FilesMessage.SyncNotChanged -> stringResource(R.string.message_sync_not_changed)
             is FilesMessage.DownloadNeedsSpace -> stringResource(R.string.block_not_enough_space, formatSize(it.bytes))
             FilesMessage.SelectionNotSaved -> stringResource(R.string.message_selection_not_saved)
             is FilesMessage.FolderAcceptFailed -> stringResource(R.string.folder_accept_failed, it.offer.label)
@@ -160,7 +163,7 @@ fun FilesScreen(
             Column {
                 FilesTopBar(
                     state.title, state.connectionDetails, onBack, onOpenSettings,
-                    viewModel::retryEngineStart, onOpenNetworkServers,
+                    viewModel::retryEngineStart, onOpenNetworkServers, state.syncedAtMillis,
                 )
                 FolderBanners(
                     viewModel.folderId, state.connection, state.offers, state.passwordProblem, viewModel::turnOffOfflineMode,
@@ -203,7 +206,7 @@ fun FilesScreen(
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         when (val list = state.list) {
-            is FilesList.Rows -> LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
+            is FilesList.Rows -> LazyColumn(Modifier.fillMaxSize(), rememberListStateHeldAtTop(), contentPadding = padding) {
                 fun rows(entries: List<FileRow>) {
                     items(entries, key = { it.entry.ref.path }) { row ->
                         FileRowItem(
@@ -277,6 +280,20 @@ fun FilesScreen(
             onDismiss = viewModel::dismissNoPlayer,
         )
     }
+}
+
+/**
+ * A list at its top stays there when rows arrive above the first one, as they do after a start: the files
+ * on the device come first, the others once the index is read. By default the list follows its first row.
+ */
+@Composable
+private fun rememberListStateHeldAtTop(): LazyListState {
+    val state = rememberLazyListState()
+    SideEffect {
+        val atTop = state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0
+        if (atTop && !state.isScrollInProgress) state.requestScrollToItem(0)
+    }
+    return state
 }
 
 @Composable
@@ -511,10 +528,7 @@ private fun RunningBar(
     val networkBlocked = bar.resumeBlock.isNetworkBlock()
     val title = when {
         bar.starting -> stringResource(R.string.sync_starting)
-        bar.paused && bar.kind == SyncKind.UPDATE && bar.pauseReason != TransferPause.OFFLINE ->
-            stringResource(R.string.update_paused)
         bar.paused -> stringResource(R.string.sync_paused)
-        bar.kind == SyncKind.UPDATE -> stringResource(R.string.updating_percent, percent(bar.doneBytes, bar.totalBytes))
         else -> stringResource(R.string.syncing_percent, percent(bar.doneBytes, bar.totalBytes))
     }
     val detail = when {
