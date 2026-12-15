@@ -64,6 +64,7 @@ fun FileMenuSheet(
             row.menuActions.forEach { action ->
                 when (action) {
                     MenuAction.OPEN -> MenuLine(R.drawable.ic_play, stringResource(R.string.action_open)) { onAction(action) }
+                    MenuAction.OPEN_WITH -> MenuLine(R.drawable.ic_play, stringResource(R.string.action_open_with)) { onAction(action) }
                     MenuAction.DOWNLOAD_NOW -> MenuLine(
                         icon = R.drawable.ic_down,
                         title = stringResource(R.string.action_download_now),

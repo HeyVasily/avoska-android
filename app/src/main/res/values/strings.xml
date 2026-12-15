@@ -64,6 +64,7 @@
 
     <!-- Files: menu and dialogs -->
     <string name="action_open">Open</string>
+    <string name="action_open_with">Open with</string>
     <string name="tap_downloading">Downloading… opens when ready</string>
     <string name="metered_download_title">Download on this network?</string>
     <string name="metered_download_text">Downloading %1$s uses %2$s of data.</string>

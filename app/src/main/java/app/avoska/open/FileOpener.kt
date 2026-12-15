@@ -11,6 +11,7 @@ import androidx.annotation.VisibleForTesting
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import app.avoska.DebugHooks
+import app.avoska.R
 import app.avoska.engine.OpenTarget
 import java.io.File
 
@@ -45,18 +46,27 @@ object FileOpener {
         }
     }
 
-    fun open(context: Context, target: OpenTarget?): OpenResult = open(context, target, target?.let { mimeType(it.name) })
+    fun open(context: Context, target: OpenTarget?, chooseApp: Boolean = false): OpenResult =
+        open(context, target, target?.let { mimeType(it.name) }, chooseApp)
 
     /** [open] with the type the file is offered under: tests pass one that no installed app handles. */
     @VisibleForTesting
-    internal fun open(context: Context, target: OpenTarget?, mime: String?): OpenResult {
+    internal fun open(context: Context, target: OpenTarget?, mime: String?, chooseApp: Boolean = false): OpenResult {
         if (target == null || mime == null || !target.file.isFile) return OpenResult.MISSING
-        val intent = try {
+        val view = try {
             viewIntent(context, target, mime)
         } catch (_: IllegalArgumentException) {
             return OpenResult.MISSING // outside the provider's library path
         }
-        DebugHooks.decorateOpen(context, intent)
+        DebugHooks.decorateOpen(context, view)
+        val intent = if (chooseApp) {
+            // Starting the chooser itself succeeds even when the file has no viewer.
+            if (view.resolveActivity(context.packageManager) == null) return OpenResult.NO_APP
+            Intent.createChooser(view, context.getText(R.string.action_open_with))
+                .putExtra(Intent.EXTRA_AUTO_LAUNCH_SINGLE_CHOICE, false)
+        } else {
+            view
+        }
         if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return try {
             context.startActivity(intent)
