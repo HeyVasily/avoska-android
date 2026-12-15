@@ -299,9 +299,12 @@ class Scenario:
         return dump
 
     def app_process_replaced(self, killed):
-        """Reads only the process list: a question to the app itself would start its process."""
+        """
+        Reads only the process list: a question to the app itself would start its process, and a
+        JobScheduler dump takes note of a delay that is over in place of the alarm that starts the job.
+        """
         answer = self.device.completed(f"pidof {PKG}")
-        if answer is None or self.app_jobs() is None:
+        if answer is None:
             return None
         status, raw = answer
         return status == 0 and raw.decode().strip() not in ("", killed)
@@ -743,7 +746,10 @@ class Scenario:
         self.wait(20, "the app process is killed in the middle of the file", self.kill_app_process)
         self.wait_disconnected()
         self.hold_transfer()
-        self.wait(240, "the app process is back with nobody asking for it", self.app_process_replaced, killed)
+        try:
+            self.wait(240, "the app process is back with nobody asking for it", self.app_process_replaced, killed)
+        finally:
+            self.app_jobs()
         self.wait(10, "the part remains after the kill", device.has_part, (FOLDER, name))
         self.wait_probe(120, "the interrupted run works again in the new process",
                         lambda d: d["boot"] != before_kill["boot"] and d["worker"]["starts"] == 1
