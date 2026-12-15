@@ -21,6 +21,9 @@ import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferPause
 import app.avoska.engine.TransferPhase
 import app.avoska.engine.TransferRequest
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -30,6 +33,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
@@ -108,6 +112,25 @@ class SyncJobTest {
             notifications.cancel(syncResultId)
             transfers.stop()
             container.settings.setSyncNetwork(previous)
+        }
+    }
+
+    @Test
+    fun workManagerAnswersWhileRunsThatWaitForItHoldEveryDefaultThread() {
+        val threads = maxOf(2, Runtime.getRuntime().availableProcessors())
+        val waiting = CountDownLatch(threads)
+        val answered = CountDownLatch(1)
+        try {
+            repeat(threads) {
+                CoroutineScope(Dispatchers.Default).launch {
+                    waiting.countDown()
+                    answered.await()
+                }
+            }
+            assertTrue(waiting.await(30, TimeUnit.SECONDS))
+            WorkManager.getInstance(compose.activity).getWorkInfosForUniqueWork(UPDATES).get(30, TimeUnit.SECONDS)
+        } finally {
+            answered.countDown()
         }
     }
 

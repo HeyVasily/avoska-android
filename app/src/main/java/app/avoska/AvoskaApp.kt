@@ -2,10 +2,15 @@ package app.avoska
 
 import android.app.Application
 import androidx.work.Configuration
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 
 class AvoskaApp : Application(), Configuration.Provider {
     override val workManagerConfiguration: Configuration = Configuration.Builder()
         .setJobSchedulerJobIdRange(1000, 100_000)
+        // Runs wait for WorkManager on Dispatchers.Default, where its own work would otherwise queue
+        // behind them: on a phone with two cores two such runs would wait forever.
+        .setTaskExecutor(Dispatchers.IO.asExecutor())
         .build()
 
     private var created: AppContainer? = null
