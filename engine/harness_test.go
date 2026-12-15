@@ -690,14 +690,30 @@ func randomString(n int) string {
 	return hex.EncodeToString(bs)
 }
 
+// Ports for freeAddr. They lie below Linux's ephemeral range (from 32768), so
+// the kernel gives them to no other socket before the caller binds them, and
+// above Syncthing's own default ports.
+const (
+	firstPort = 24000
+	portCount = 8000
+)
+
+var nextPort = mrand.Uint32N(portCount)
+
+// freeAddr returns a loopback address for a server that starts later. No two
+// calls in a run return the same one.
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range portCount {
+		addr := fmt.Sprintf("127.0.0.1:%d", firstPort+nextPort%portCount)
+		nextPort++
+		if l, err := net.Listen("tcp", addr); err == nil {
+			l.Close()
+			return addr
+		}
 	}
-	defer l.Close()
-	return l.Addr().String()
+	t.Fatal("no free port")
+	return ""
 }
 
 func waitFor(t *testing.T, timeout time.Duration, what string, cond func() bool) time.Duration {
