@@ -550,7 +550,7 @@ internal class Transfers(
         }
         // Saved before anything is cancelled or told to end: the process can end during the cleanup.
         if (hold != held && !holds.save(hold)) {
-            DiagnosticLog.info("${DiagnosticText.transfer(target)} goes on: the user's ${if (stop) "stop" else "pause"} could not be saved")
+            DiagnosticLog.info("${DiagnosticText.transfer(target)}: the user's ${if (stop) "stop" else "pause"} could not be saved")
             return false
         }
         if (target == SyncKind.SYNC && stop) pausedSync = null
@@ -605,6 +605,7 @@ internal class Transfers(
         val waiting = waitingSync.value
         if (!pending && waiting == null) return@synchronized
         host.cancelScheduledSync()
+        DiagnosticLog.info("Sync paused: Android refused a job for the allowed network")
         val current = mutable.value
         val status = pausedStatus(SYNC, NETWORK_PAUSE, waiting ?: current.status?.takeIf { current.request == SYNC })
         if (pending) scheduled = null

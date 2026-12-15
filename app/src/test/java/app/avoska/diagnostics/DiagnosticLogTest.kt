@@ -1,10 +1,12 @@
 package app.avoska.diagnostics
 
+import androidx.work.WorkInfo
 import app.avoska.Preferences
 import app.avoska.engine.Connection
 import app.avoska.engine.Device
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.FolderOffer
+import app.avoska.transfer.updateInterruption
 import app.avoska.ui.UiLog
 import app.avoska.ui.peerChanges
 import java.io.File
@@ -12,6 +14,7 @@ import java.io.IOException
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.CountDownLatch
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -79,9 +82,19 @@ class DiagnosticLogTest {
     }
 
     @Test
-    fun anErrorThatEndsAWorkerIsOnDiskWhenItReturns() = runTest {
-        runCatching { DiagnosticLog.worker("a background sync check") { throw IOException("/private/path") } }
-        assertTrue(File(folder.root, "events.log").readText().endsWith("Error during a background sync check: IOException\n"))
+    fun whatEndsAWorkerIsOnDiskWhenItReturnsUnlessItReplacedItself() = runTest {
+        fun last() = File(folder.root, "events.log").readLines().last().substringAfterLast('\t')
+        runCatching { DiagnosticLog.worker("automatic sync") { throw IOException("/private/path") } }
+        assertEquals("Error during automatic sync: IOException", last())
+        suspend fun stopped(reason: Int, replacing: Boolean) = runCatching {
+            DiagnosticLog.worker("automatic sync", { updateInterruption(reason, replacing) }) { throw CancellationException() }
+        }
+        // Android can stop a run before its transfer, also while it looks whether to replace itself.
+        stopped(WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY, replacing = true)
+        assertEquals("Automatic sync interrupted: no allowed network", last())
+        stopped(WorkInfo.STOP_REASON_CONSTRAINT_CHARGING, replacing = false)
+        stopped(WorkInfo.STOP_REASON_CANCELLED_BY_APP, replacing = true)
+        assertEquals("Automatic sync interrupted: the phone no longer charges", last())
     }
 
     @Test

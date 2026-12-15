@@ -54,10 +54,14 @@ internal object DiagnosticLog {
     /** Waits until every event recorded before this call is on disk, also in a cancelled coroutine. */
     suspend fun flush() = withContext(NonCancellable + writer) {}
 
-    /** Runs a worker's [work]: an error that ends it is logged, and its events are on disk when this returns. */
-    suspend fun <T> worker(operation: String, work: suspend () -> T): T = try {
+    /**
+     * Runs a worker's [work]: an error that ends it is logged, and so is what [interrupted] says about
+     * a cancellation at any point. Its events are on disk when this returns.
+     */
+    suspend fun <T> worker(operation: String, interrupted: () -> String? = { null }, work: suspend () -> T): T = try {
         work()
     } catch (e: CancellationException) {
+        interrupted()?.let(::info)
         throw e
     } catch (e: Exception) {
         error(operation, e)

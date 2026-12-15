@@ -153,14 +153,15 @@ internal class AndroidTransferHost(
     /**
      * Starts [run], at work as [id], once more: [Transfers.FRUITLESS_MILLIS] from now at the earliest,
      * unless [forgetAgain] comes first. It waits outside the chain, where it would keep the app's own
-     * offers out, and is saved when this returns. Call it off the main thread.
+     * offers out, and is saved when this returns true. Call it off the main thread.
      */
-    fun runAgain(id: UUID, run: UpdateRun): Unit = synchronized(this) {
-        if (!isCurrent(id, run.tier)) return
+    fun runAgain(id: UUID, run: UpdateRun): Boolean = synchronized(this) {
+        if (!isCurrent(id, run.tier)) return false
         val again = OneTimeWorkRequestBuilder<BackgroundWorker>()
             .setInitialDelay(Transfers.FRUITLESS_MILLIS, TimeUnit.MILLISECONDS)
             .apply { UpdateRun(run.tier, again = true).tags.forEach(::addTag) }
         work.enqueueUniqueWork(run.tier.again, ExistingWorkPolicy.REPLACE, again.build()).result.get()
+        true
     }
 
     /** The run [id] ended and needs no second try. */

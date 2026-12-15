@@ -112,7 +112,7 @@ class TransferNetwork(context: Context) {
     val state: StateFlow<NetworkState?> = mutable.asStateFlow()
 
     /** The last read of [tethering] failed, and the log says so. */
-    @Volatile private var tetheringUnread = false
+    private val tetheringUnread = AtomicBoolean()
 
     init {
         connectivity.registerDefaultNetworkCallback(
@@ -173,10 +173,9 @@ class TransferNetwork(context: Context) {
         @Suppress("DEPRECATION") // The networks of this moment; a callback would report them later.
         val own = connectivity.allNetworks.filterNot(::isLocalNetwork).map { connectivity.getLinkProperties(it)?.interfaceName }
         sharedSubnets(broadcast, own)
-    }.onSuccess { tetheringUnread = false }.getOrElse {
-        // Read again and again while a run works: one entry until it can be read.
-        if (!tetheringUnread && it is Exception) DiagnosticLog.error("reading the phone's hotspot", it)
-        tetheringUnread = true
+    }.onSuccess { tetheringUnread.set(false) }.getOrElse {
+        // Read again and again while a run works, from several threads: one entry until it can be read.
+        if (it is Exception && tetheringUnread.compareAndSet(false, true)) DiagnosticLog.error("reading the phone's hotspot", it)
         emptyList()
     }
 

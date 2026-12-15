@@ -194,10 +194,7 @@ class AppContainer(context: Context, demo: Boolean) {
     internal fun startPeriod(run: UpdateRun): Boolean {
         if (host == null) return false
         if (run.again) {
-            if (!updateAllowed(run.tier) || real?.hasSelection() != true) return false
-            // A run that Android ended with its process could not log that itself.
-            DiagnosticLog.info("Automatic sync tries again: the last run left files or ended with its process")
-            return host.startBackgroundUpdate(run)
+            return updateAllowed(run.tier) && real?.hasSelection() == true && host.startBackgroundUpdate(run)
         }
         if (!periodDue(run.tier)) return false
         transfers?.backgroundRunDue()
@@ -217,11 +214,9 @@ class AppContainer(context: Context, demo: Boolean) {
 
     /**
      * Tries [run], at work as [id], once more in a while: for files it left with their computer
-     * connected, or if its process dies.
+     * connected, or if its process dies. False when that is not allowed or another run took its place.
      */
-    internal fun runAgain(id: UUID, run: UpdateRun) {
-        if (updateAllowed(run.tier)) host?.runAgain(id, run)
-    }
+    internal fun runAgain(id: UUID, run: UpdateRun): Boolean = updateAllowed(run.tier) && host?.runAgain(id, run) == true
 
     internal fun forgetAgain(id: UUID, tier: UpdateTier) { host?.forgetAgain(id, tier) }
 

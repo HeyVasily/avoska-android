@@ -119,15 +119,15 @@ All decided on 2026-11-02.
   Events are redacted before logcat and the file, with the device IDs and servers known at that
   moment, and again by both readers. Redaction replaces variable fields and leaves the app's words.
   An automatic run logs how it ended, with the cause of a failure or Android's reason for
-  stopping it. It also logs why it did not start (the settings, a Stop or Pause, another transfer:
-  once until the next run), the folders it sets aside or leaves, that it continues in a new run or
-  looks again in 15 minutes, and a second try after its process died. Errors of a background check,
-  of scheduling and of starting Syncthing, also on the phone's hotspot, are logged where they
-  happen. A Download now or Sync logs a start refused because its job was cancelled, replaced or
-  outlived a Stop or Pause, and any transfer a Stop or Pause that could not be saved. A run that
-  moves to a new job and a pause restored at the start of the process are not logged. Fixed log
-  texts keep runs of fewer than 52 letters between punctuation marks: redaction takes longer ones
-  for device IDs.
+  stopping it at any point. It also logs why it did not start (the settings, a Stop or Pause,
+  another transfer: once until the next run), the folders it sets aside or leaves, that it used its
+  time with files left or looks again in 15 minutes, and that its second try started. Errors of a
+  background check, of scheduling and of starting Syncthing, also on the phone's hotspot, are logged
+  where they happen. A Download now or Sync logs a start refused because its job was cancelled,
+  replaced or outlived a Stop or Pause. A Sync logs that Android refused it a job for the allowed
+  network, and any transfer a Stop or Pause that could not be saved. A run that moves to a new job
+  and a pause restored at the start of the process are not logged. Fixed log texts keep runs of
+  fewer than 52 letters between punctuation marks: redaction takes longer ones for device IDs.
 
 - **Removing a shared folder (2026-12-09):** after confirmation, one atomic selection write
   records the folder ID and drops its selection rules and pending deselections. The folder

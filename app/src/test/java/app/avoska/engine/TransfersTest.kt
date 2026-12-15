@@ -1977,7 +1977,7 @@ class TransfersTest {
             listOf(
                 "Automatic sync left files for later, folders: 1",
                 "Automatic sync finished, files downloaded: 1",
-                "Automatic sync used its time, the rest continues in a new run",
+                "Automatic sync used its time with files left",
                 "Automatic sync set a folder aside: no computer sent its files for 5 minutes",
                 "Automatic sync left files for later, folders: 1",
                 "Automatic sync ended: no computer with files to download connected in time",
@@ -2001,15 +2001,21 @@ class TransfersTest {
         val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ONE))
         assertTrue(f.transfers.request(download))
         assertEquals(TransferResult.Stopped, f.transfers.run(download, attempt = "earlier"))
+        assertTrue(f.transfers.stop())
+        assertTrue(f.transfers.request(SYNC))
+        repeat(2) { f.transfers.syncNotRescheduled() }
         assertEquals(
             listOf(
                 "Download now not started: its job outlived the user's stop or pause",
                 "Automatic sync not started: the settings, or the user's stop or pause, do not allow it",
                 "Download now failed: the end of the user's stop or pause could not be saved, estimated bytes: 0",
-                "Download now goes on: the user's stop could not be saved",
+                "Download now: the user's stop could not be saved",
                 "Download now stopped",
                 "Download now scheduled, estimated bytes: 0",
                 "Download now not started: its job was cancelled or replaced",
+                "Download now stopped",
+                "Sync scheduled, estimated bytes: 0",
+                "Sync paused: Android refused a job for the allowed network",
             ),
             DiagnosticLog.events().map { it.message },
         )
