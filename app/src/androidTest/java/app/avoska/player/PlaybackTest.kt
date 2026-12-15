@@ -128,7 +128,10 @@ class PlaybackTest {
         assertEquals("PLAYING", sessionState())
 
         leaveAndReturn { rename(update, clip.file) }
-        waitUntil("the update waits at its beginning", 30_000) { sessionState() == "PAUSED" && player { it.currentPosition } == 0L }
+        // Until the update is loaded, the player drops a seek.
+        waitUntil("the update waits at its beginning", 30_000) {
+            sessionState() == "PAUSED" && player { it.currentPosition == 0L && it.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) }
+        }
         assertTrue("the old file keeps its position", savedPosition() >= 60_000)
 
         key = PinnedVideo.open(clip.file)!!.use { it.key }.also(keys::add)
