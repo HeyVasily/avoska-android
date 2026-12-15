@@ -5,7 +5,7 @@ enum class PasswordCheck {
     WRONG, REQUIRED, NOT_ENCRYPTED, POSSIBLE,
 }
 
-/** An event from Syncthing's default subscription that bears on folder passwords. */
+/** An event about a computer from Syncthing's default subscription. */
 data class SyncthingEvent(val type: String, val device: String? = null, val text: String? = null)
 
 /**
@@ -32,9 +32,6 @@ data class EncryptionWatch(
     }
 
     companion object {
-        /** Event types the watch reads, besides the ones the refresh reads. */
-        val TYPES = setOf("DeviceConnected", "DeviceDisconnected", "ClusterConfigReceived", "Failure")
-
         /**
          * Syncthing's texts (lib/model/model.go); engine/download_test.go pins the first two
          * against the embedded Syncthing.

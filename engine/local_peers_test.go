@@ -449,14 +449,13 @@ func TestLocalOnlyHandoffWaitsForTheLocalLink(t *testing.T) {
 	restart(false)
 }
 
-// TestLocalOnlyConnectsOnlyInsideTheLocalNetworks: a local-only session
-// neither dials nor accepts an address outside the local networks it started
-// with, and connects once the computer is reachable inside them.
-func TestLocalOnlyConnectsOnlyInsideTheLocalNetworks(t *testing.T) {
-	if err := bridge.SetLocalNetworksForTest(`["127.0.0.2/32"]`); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = bridge.SetLocalNetworksForTest("") })
+// TestLocalOnlyConnectsOnlyInsideTheNamedNetworks: the phone has two local
+// networks, the Wi-Fi it uses (127.0.0.1) and its own hotspot (127.0.0.2). A
+// local-only session reaches the computer over either; one that names the
+// hotspot neither dials nor accepts the computer on the Wi-Fi, and connects
+// once the computer is reachable on the hotspot.
+func TestLocalOnlyConnectsOnlyInsideTheNamedNetworks(t *testing.T) {
+	setLocalNetworks(t, `["127.0.0.1/32","127.0.0.2/32"]`)
 	relay := startRelay(t)
 	clip := randomData(44, 1<<20)
 	proxy := startProxy(t, "127.0.0.2:0", 0)
@@ -464,7 +463,12 @@ func TestLocalOnlyConnectsOnlyInsideTheLocalNetworks(t *testing.T) {
 		proxy.setTarget(c.bepAddr)
 		return []string{"tcp://" + c.bepAddr}
 	}, true)
+	waitFor(t, waitTimeout, "the computer connects over the Wi-Fi", func() bool { return p.phone.connectionsTo(p.peer).Connected })
 	p.peer.scan()
+	p.phone.stop()
+	waitFor(t, waitTimeout, "the computer sees the phone leave", func() bool { return !p.peer.connectionsTo(p.phone).Connected })
+	startBridgeNetwork(t, p, fmt.Sprintf(`{"listenAddresses":["tcp://%s"],"relayServers":[%q],"localOnly":true,"localNetworks":["127.0.0.2/32"]}`,
+		p.phone.bepAddr, relay.uri))
 	holdDisconnected(t, p, "", 0, relay, relay.counters(t))
 
 	if err := p.phone.do("PATCH", "/rest/config/devices/"+p.peer.id.String(),

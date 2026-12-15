@@ -191,10 +191,8 @@ ls -l && echo AVOSKA-LISTED || echo "AVOSKA-DENIED $PWD"
         ui.tap("Clips")
         self.wait(20, "Clips folder content", ui.has, CLIP)
         ui.tap_switch("Colour clip.srt")
-        self.wait(25, "Sync available for the subtitles", ui.enabled, "Sync")
-        ui.tap("Sync")
-        self.wait(60, "subtitles on the device", device.library_has, "Colour clip.srt")
-        self.wait(30, "the subtitle Sync has ended", negate(self.scenario.uidt_running))
+        self.wait(90, "the selected subtitles download by themselves", device.library_has, "Colour clip.srt")
+        self.wait(30, "the automatic sync of the subtitles has ended", ui.has, "Sync")
 
         self.download_clip()
         self.check(f"tapping a video downloads it and opens it in VLC through content://{PKG}.files")

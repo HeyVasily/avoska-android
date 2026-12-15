@@ -17,6 +17,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -51,6 +52,25 @@ class FoldersViewModelTest {
             model.viewModelScope.cancel()
             runCurrent()
             Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun aStopOrPauseThatCannotBeSavedIsReported() = runTest {
+        var saved = false
+        val engine = object : SyncEngine by DemoSyncEngine(backgroundScope, autoAdvance = false) {
+            override fun pauseSync() = saved
+            override fun stopSync() = saved
+        }
+        val model = FoldersViewModel(engine, AppSettings())
+        for (command in listOf(model::pause, model::stop)) {
+            saved = false
+            command()
+            assertTrue(model.syncNotChanged.value)
+            model.syncNotChangedShown()
+            saved = true
+            command()
+            assertFalse(model.syncNotChanged.value)
         }
     }
 }

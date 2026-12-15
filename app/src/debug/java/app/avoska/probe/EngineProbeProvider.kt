@@ -22,12 +22,16 @@ import kotlin.concurrent.thread
  *   process has another `boot`, at most `timeout` ms (default 10 s, at most 60 s), then answers
  *   the snapshot.
  *
+ * While `files/debug-hold-session` exists, no decision to start Syncthing is acted on.
+ *
  * The answer is written to a pipe from its own thread, so a waiting reader holds no binder thread.
  */
 class EngineProbeProvider : ContentProvider() {
     override fun onCreate(): Boolean {
-        val files = checkNotNull(context).noBackupFilesDir
-        EngineProbe.process.openRequestHistory(File(files, "engine-probe-download-requests.jsonl"))
+        val context = checkNotNull(context)
+        EngineProbe.process.openRequestHistory(File(context.noBackupFilesDir, "engine-probe-download-requests.jsonl"))
+        val hold = File(context.filesDir, "debug-hold-session")
+        EngineProbe.process.startHeld = hold::exists
         return true
     }
 

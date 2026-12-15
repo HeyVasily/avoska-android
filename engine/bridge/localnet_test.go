@@ -143,6 +143,13 @@ func TestLocalOnlyStartNeedsLocalNetworks(t *testing.T) {
 	if err := Start(home, localOnly, ""); err == nil || Running() {
 		t.Fatalf("started with no local network: %v", err)
 	}
+	// The interfaces do not stand in for an empty list that the session names.
+	if err := SetLocalNetworksForTest(`["10.9.0.0/16"]`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Start(home, `{"localOnly":true,"localNetworks":[]}`, ""); err == nil || Running() {
+		t.Fatalf("started with an empty list of networks: %v", err)
+	}
 	localNetworksMu.Lock()
 	localNetworks = func() ([]string, error) { return nil, errors.New("interfaces unavailable") }
 	localNetworksMu.Unlock()

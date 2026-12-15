@@ -100,7 +100,9 @@ say, keeps only the `tcp` entries of the listen list (a QUIC connection the
 phone accepts could move to another address after admission), and sets
 `allowedNetworks` on every configured device and on the device defaults to
 the subnets of the running interfaces, loopback, link-local and
-`alwaysLocalNets`. Syncthing then neither dials nor accepts a configured
+`alwaysLocalNets`. `"localNetworks": ["192.168.43.1/24"]` beside it sets exactly
+those subnets instead: the app names its own hotspot or cable there for a run
+it starts by itself. Syncthing then neither dials nor accepts a configured
 device's connection from another address, except for a device removed and
 added again: Syncthing admits its connection without the address check while
 the device is away. Best effort: open connections are not checked again, so

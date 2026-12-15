@@ -41,6 +41,16 @@ def unread(command, reason):
     return None
 
 
+def storage_opened():
+    """
+    Whether any app process of the current boot built the object graph, through which every read
+    and repair of stored files goes: the debug build first records the boot count. None when unknown.
+    """
+    boot = field("settings get global boot_count", r"^(\d+)$")
+    recorded = field(app_shell("cat no_backup/debug-storage-boot"), r"^(\d+)$")
+    return None if boot is None or recorded is None else recorded == boot
+
+
 def probe_snapshot(command):
     out = shell(command)
     if out is None:

@@ -28,6 +28,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -77,6 +80,8 @@ fun AppTopBar(
     subtitle: String? = null,
     subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onSubtitleClick: (() -> Unit)? = null,
+    /** Follows [subtitle] after a separator, in the secondary text colour. */
+    subtitleSuffix: String? = null,
     actions: @Composable () -> Unit = {},
 ) {
     TopAppBar(
@@ -85,8 +90,13 @@ fun AppTopBar(
             Column {
                 Text(title, style = MaterialTheme.typography.titleLarge)
                 if (subtitle != null) {
+                    val separator = stringResource(R.string.separator)
+                    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
                     Text(
-                        subtitle,
+                        buildAnnotatedString {
+                            append(subtitle)
+                            if (subtitleSuffix != null) withStyle(SpanStyle(color = secondary)) { append(separator + subtitleSuffix) }
+                        },
                         modifier = if (onSubtitleClick != null) Modifier.clickable(onClick = onSubtitleClick) else Modifier,
                         fontSize = 13.sp,
                         lineHeight = 18.sp,

@@ -28,7 +28,7 @@ internal class Removals(
     private val report: (String, Exception?) -> Unit = { _, _ -> },
 ) {
     /** Whether [path] is kept by the selection as it is now, not as it was when removal began. */
-    fun isKept(folderId: String, path: String): Boolean = SelectionStore.isKept(selection.snapshot(folderId).rules, path)
+    fun isKept(folderId: String, path: String): Boolean = SelectionStore.isKept(selection.snapshot(folderId), path)
 
     /** Removes what is not kept at or under [root] and clears its journal entry. False if a deletion failed. */
     fun finish(folderId: String, root: String): Boolean = root in finishAll(folderId, listOf(root))

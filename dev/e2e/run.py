@@ -1,5 +1,6 @@
 """Device phase of the emulator end-to-end harness."""
 
+import hashlib
 import http.client
 import json
 import os
@@ -8,6 +9,7 @@ import random
 import re
 import secrets
 import shlex
+import urllib.parse
 from time import monotonic
 
 from dev.e2e.device import DEV, PKG, Device, Failure, evaluate, negate, waits
@@ -19,9 +21,15 @@ LABEL = "Test media"
 TIMEOUT_FILE = "a [b] {c} #d !e.txt"
 SERIES_FILES = ("Series/Episode 01.mkv", "Series/Episode 02.mkv")
 STOP_REASON_TIMEOUT = 3
+STOP_REASON_CONSTRAINT_CHARGING = 6
+STOP_REASON_CONSTRAINT_CONNECTIVITY = 7
+BACKGROUND_FILE = "Big video.mkv"
+BACKGROUND_BYTES = 67108864
 ANNOUNCEMENT = "/data/local/tmp/avoska-announcement.bin"
 ANNOUNCEMENTS = 3
 MULTICAST_LOCK = "Avoska local discovery"
+# The Files banner; the status line also carries when the folder was synced.
+OFFLINE_BANNER = "Offline mode is on. The list is from the last connection."
 # The existing suite deletes Notes.pdf. Use a fixture it leaves on the peer.
 PAIRING_FILE = "Café menu.txt"
 
@@ -230,17 +238,138 @@ class Scenario:
         return "No matching executing jobs" not in out
 
     def running_notification_matches(self, pattern):
+        return self.notification_matches("710", pattern)
+
+    def notification_matches(self, note_id, pattern):
         keys = self.device.read("cmd notification list")
         if keys is None:
             return None
-        key = next((key for key in keys.splitlines() if key.split("|")[1:3] == [PKG, "710"]), None)
+        key = next((key for key in keys.splitlines() if key.split("|")[1:3] == [PKG, note_id]), None)
         if key is None:
             return False
         note = self.device.read(f"cmd notification get {shlex.quote(key)}")
         if not note:
             return None
-        (self.out / "running-notification.txt").write_text(note)
+        (self.out / f"notification-{note_id}.txt").write_text(note)
         return bool(re.search(pattern, note))
+
+    def battery(self, charging):
+        """
+        Plugs in a charging battery, or unplugs it, and waits until JobScheduler sees it. Android
+        counts a plugged battery as charging once its level rises or reaches 90 %: plugged in at
+        50 % it stays "not charging", so the level stays at 95 %.
+        """
+        if charging:
+            for key, value in (("level", "95"), ("ac", "1"), ("status", "2")):
+                self.device.shell("dumpsys", "battery", "set", key, value)
+        else:
+            self.device.shell("dumpsys", "battery", "unplug")
+            self.device.shell("dumpsys", "battery", "set", "status", "3")
+        state = "charging" if charging else "not charging"
+        self.wait(30, f"JobScheduler considers the battery {state}", self.jobs_see_charging, charging)
+
+    def jobs_see_charging(self, charging):
+        dump = self.device.dump("dumpsys jobscheduler")
+        match = re.search(r"^\s*Considered charging: (true|false)$", dump or "", re.MULTILINE)
+        return None if match is None else (match.group(1) == "true") == charging
+
+    def kill_app_process(self):
+        """
+        Ends the app process the way a low-memory kill does. `am kill` is recorded as a request
+        of the user, which WorkManager takes for a force stop and answers by rescheduling all
+        work, cancelling the job of a worker that has just started.
+        """
+        pid = self.device.read(f"pidof {PKG}")
+        if not pid or not pid.strip().isdigit():
+            return None
+        return self.device.app_read("kill", "-9", pid.strip()) is not None
+
+    def app_process_gone(self):
+        answer = self.device.completed(f"pidof {PKG}")
+        if answer is None:
+            return None
+        status, raw = answer
+        return status != 0 and not raw.strip()
+
+    def app_jobs(self):
+        """The system's state of the app's jobs, kept for a failed wait."""
+        dump = self.device.dump(f"dumpsys jobscheduler {PKG}")
+        if dump is not None:
+            (self.out / "jobscheduler.txt").write_text(dump)
+        return dump
+
+    def app_process_replaced(self, killed):
+        """
+        Reads only the process list: a question to the app itself would start its process, and a
+        JobScheduler dump takes note of a delay that is over in place of the alarm that starts the job.
+        """
+        answer = self.device.completed(f"pidof {PKG}")
+        if answer is None:
+            return None
+        status, raw = answer
+        return status == 0 and raw.decode().strip() not in ("", killed)
+
+    def metered_default(self):
+        """Whether the phone's default network is mobile data."""
+        dump = self.device.dump("dumpsys connectivity")
+        active = re.search(r"^Active default network: (\d+|none)$", dump or "", re.MULTILINE)
+        if active is None:
+            return None
+        agent = re.search(rf"NetworkAgentInfo\{{\s*(?:network\{{{active[1]}\}}|\[[^\]]* - {active[1]}\]).*", dump)
+        return agent is not None and "Transports: CELLULAR" in agent[0] and "NOT_METERED" not in agent[0]
+
+    def part_digest(self, name):
+        pattern = hashlib.sha256(f"{FOLDER}\0{name}".encode()).hexdigest() + ".part"
+        path = self.device.library_files("-name", pattern)
+        return path and self.device.app_read("sha256sum", path)
+
+    def metered_handoff(self, name):
+        """
+        The default network turns to mobile data after a run decided to start Syncthing and before
+        Syncthing starts. That session is not bound to a network, so it can start: it must end at
+        once and fetch nothing, though the peer can be reached over mobile data.
+        """
+        device = self.device
+        device.shell("svc", "data", "enable")
+        device.shell("run-as", PKG, "touch", "files/debug-hold-session")
+        before = self.cursor()
+        device.shell("svc", "wifi", "enable")
+        self.wait(15, "Wi-Fi is on", self.wifi_on)
+        self.wait_probe(240, "a run is about to start Syncthing",
+                        lambda d: counter_since(d, before, "session", "startDecisions") > 0 and d["session"]["holds"] == 1)
+        part = self.part_digest(name)
+        if not part:
+            raise Failure(f"no part of {name} to compare")
+        device.shell("svc", "wifi", "disable")
+        self.wait(30, "mobile data is the default network", self.metered_default)
+        device.shell("run-as", PKG, "rm", "files/debug-hold-session")
+        self.wait_probe(30, "the run and its session end on mobile data",
+                        lambda d: d["session"]["holds"] == 0 and not d["engine"]["running"]
+                        and counter_since(d, before, "worker", "stops") + counter_since(d, before, "worker", "ends") > 0)
+        if self.part_digest(name) != part:
+            raise Failure(f"the part of {name} changed on mobile data")
+        self.check("a run that meets mobile data while its session starts ends at once and fetches nothing")
+        device.shell("svc", "data", "disable")
+
+    def peer_sequence(self, name):
+        info = self.peer("GET", f"/rest/db/file?folder={FOLDER}&file={urllib.parse.quote(name)}")
+        sequence = None if info is None else info.get("global", {}).get("sequence")
+        return sequence if type(sequence) is int else None
+
+    def edit_on_peer(self, name, size):
+        """New bytes for a file on the peer, indexed there before the phone hears of them."""
+        seen = {}
+
+        def indexed():
+            seen["sequence"] = self.peer_sequence(name)
+            return None if seen["sequence"] is None else True
+
+        self.wait(20, f"the peer's index entry of {name}", indexed)
+        before = seen["sequence"]
+        (self.peer_dir / name).write_bytes(os.urandom(size))
+        self.peer_command("POST", f"/rest/db/scan?folder={FOLDER}")
+        self.wait(60, f"the peer indexed the edited {name}",
+                  lambda: (lambda now: None if now is None else now > before)(self.peer_sequence(name)))
 
     def paused_for_network(self):
         def paused():
@@ -268,6 +397,15 @@ class Scenario:
             self.device.shell("cmd", "wifi", "connect-network", "AndroidWifi", "open")
         self.wait(60, "the emulator associates with Wi-Fi before pairing", self.wifi_associated)
         self.device.shell("svc", "data", "disable")
+
+    def automatic_sync(self, enabled):
+        """Allows or holds automatic runs; the Sync button cases hold them so a selection waits for Sync."""
+        state = "allowed" if enabled else "held"
+        value = str(enabled).lower()
+        self.wait(20, f"automatic sync {state}", lambda: self.device.command("automaticSync", enabled=value))
+
+    def synced_shown(self):
+        return self.ui.query(lambda: any("Synced just now" in text for text in self.ui.texts))
 
     def select_and_sync(self, name):
         self.wait(25, "the previous transfer has left the Sync bar", self.ui.has, "Sync")
@@ -409,13 +547,16 @@ class Scenario:
         ui, device = self.ui, self.device
         self.wait(25, "Sync available for Notes.pdf", ui.enabled, "Sync")
         before = self.cursor()
-        ui.tap("Sync")
-        self.wait(45, "Notes.pdf published", self.matches_peer_file, "Notes.pdf")
-        self.wait_probe(30, "the Sync job for Notes.pdf ends", lambda d: d["job"]["ends"] > before["job"]["ends"])
-        self.expect("Sync publishes exactly Notes.pdf", lambda d: d["job"]["result"] == "Finished(files=1)"
-                    and d["downloads"]["published"] == before["downloads"]["published"] + 1
-                    and d["downloads"]["last"] == "Notes.pdf")
-        self.check("Sync publishes the selected file byte-for-byte, and only that file")
+        self.automatic_sync(True)
+        self.wait(90, "Notes.pdf downloads by itself", self.matches_peer_file, "Notes.pdf")
+        self.wait(25, "the automatic sync has ended", ui.has, "Sync")
+        self.wait(20, "the folder header says it was synced just now", self.synced_shown)
+        self.cursor()
+        self.expect("the automatic sync publishes exactly Notes.pdf without a Sync job",
+                    lambda d: d["downloads"]["published"] == before["downloads"]["published"] + 1
+                    and d["downloads"]["last"] == "Notes.pdf" and d["job"]["starts"] == before["job"]["starts"])
+        self.check("a selected file downloads by itself byte-for-byte, only that file, and the folder shows Synced just now")
+        self.automatic_sync(False)
 
         self.wait(20, "Big video.mkv is absent before background Sync", negate(self.device.library_has), "Big video.mkv")
         before = self.cursor()
@@ -507,6 +648,8 @@ class Scenario:
         ui.open_app()
         self.system_timeout()
         self.update_and_delete()
+        self.background_cases()
+        self.restricted_background_case()
 
     def system_timeout(self):
         ui = self.ui
@@ -540,11 +683,13 @@ class Scenario:
 
     def update_and_delete(self):
         ui, device = self.ui, self.device
+        self.automatic_sync(True)
         (self.peer_dir / "Notes.pdf").write_bytes(os.urandom(230000))
         self.peer_command("POST", f"/rest/db/scan?folder={FOLDER}")
         self.wait(90, "WorkManager replaces edited Notes.pdf without Sync", self.matches_peer_file, "Notes.pdf")
         self.wait(25, "the automatic update has ended", ui.has, "Sync")
         self.check("a selected file is updated by WorkManager without pressing Sync")
+        self.automatic_sync(False)
         (self.peer_dir / "Notes.pdf").rename(self.peer_dir.parent / "deleted-notes.pdf")
         self.peer_command("POST", f"/rest/db/scan?folder={FOLDER}")
         self.wait(45, "phone receives an explicit tombstone", device.phone_holds,
@@ -559,6 +704,129 @@ class Scenario:
         self.wait_disconnected()
         ui.open_app()
         self.wait(45, "peer has a new connection after the delete", self.peer_connected)
+
+    def background_cases(self):
+        """
+        A background period runs in a process the user did not start: an edited file arrives, and
+        a run stopped mid-file by unplugging or by leaving the allowed network resumes from its part.
+        """
+        ui, device = self.ui, self.device
+        name = BACKGROUND_FILE
+        self.wait(25, "the previous transfer has left the Sync bar", ui.has, "Sync")
+        self.wait(10, f"{name} is on the device", device.library_has, name)
+        stops = self.cursor()["engine"]["stops"]
+        ui.go_home()
+        self.wait_probe(30, "Syncthing stopped after Home", lambda d: d["engine"]["stops"] > stops)
+        self.wait_disconnected()
+        self.battery(charging=False)
+        self.edit_on_peer(name, BACKGROUND_BYTES)
+        self.hold_transfer()
+        before = self.cursor()
+        # What the periodic worker does when its 6 hours are due: WorkManager does not run a
+        # periodic worker before its time, so the period is started through its debug command.
+        self.wait(20, "a due background period starts a run that waits for charging",
+                  lambda: device.command("backgroundPeriod", tier="PERIODIC"))
+        self.wait(20, "the app process is killed", self.kill_app_process)
+        self.wait(20, "the app process is gone", self.app_process_gone)
+        self.battery(charging=True)
+        self.wait(180, "charging starts the app process for the run", negate(self.app_process_gone))
+        self.wait_probe(60, "the run works in the new process with Avoska closed",
+                        lambda d: d["boot"] != before["boot"] and d["worker"]["starts"] == 1
+                        and d["worker"]["tier"] == "PERIODIC" and not d["session"]["visible"])
+        self.wait(150, "the background run stages the edited file", device.has_part, (FOLDER, name))
+        self.wait(30, "the background notification shows files and sizes",
+                  self.notification_matches, "711", r"android\.text=.*0 of 1 file · ")
+        self.check("a background period fetches an edited file in a process it started, with files and sizes shown")
+
+        before_kill = self.cursor()
+        killed = (device.read(f"pidof {PKG}") or "").strip()
+        # Armed for 15 minutes when the run started. From here on Android alone brings the process back.
+        self.wait(20, "the run has armed its second try, now due in a minute",
+                  lambda: device.command("secondTry", seconds=60))
+        self.wait(20, "the app process is killed in the middle of the file", self.kill_app_process)
+        self.wait_disconnected()
+        self.hold_transfer()
+        try:
+            self.wait(240, "the app process is back with nobody asking for it", self.app_process_replaced, killed)
+        finally:
+            self.app_jobs()
+        self.wait(10, "the part remains after the kill", device.has_part, (FOLDER, name))
+        self.wait_probe(120, "the interrupted run works again in the new process",
+                        lambda d: d["boot"] != before_kill["boot"] and d["worker"]["starts"] == 1
+                        and d["worker"]["tier"] == "PERIODIC" and d["transfer"]["phase"] == "RUNNING"
+                        and not d["session"]["visible"])
+        self.wait(60, "the run has a connection after the kill", self.peer_connected)
+        self.check("a run whose process is killed mid-file starts again by itself and keeps its part")
+
+        self.battery(charging=False)
+        self.wait_probe(60, "unplugging stops the run and its session",
+                        lambda d: d["worker"]["stops"] == 1 and d["worker"]["stopReason"] == STOP_REASON_CONSTRAINT_CHARGING
+                        and d["session"]["holds"] == 0 and not d["engine"]["running"])
+        self.wait(10, "the part remains after the stop", device.has_part, (FOLDER, name))
+        self.check("unplugging stops a periodic run and keeps its part")
+
+        self.wait_disconnected()
+        self.hold_transfer()
+        stopped = self.cursor()
+        self.battery(charging=True)
+        self.wait_probe(180, "charging again starts the run again",
+                        lambda d: counter_since(d, stopped, "worker", "starts") == 1
+                        and d["transfer"]["phase"] == "RUNNING" and d["transfer"]["kind"] == "UPDATE")
+        self.wait(60, "the run has a connection again", self.peer_connected)
+        device.shell("svc", "wifi", "disable")
+        self.wait(15, "Wi-Fi is off", negate(self.wifi_on))
+        # WorkManager stops the run for its network, unless the run paused for it first.
+        self.wait_probe(60, "leaving the allowed network ends the run and its session",
+                        lambda d: (counter_since(d, stopped, "worker", "stops") == 1
+                                   and d["worker"]["stopReason"] == STOP_REASON_CONSTRAINT_CONNECTIVITY
+                                   or counter_since(d, stopped, "worker", "ends") == 1
+                                   and d["worker"]["result"] == "Paused(reason=NETWORK)")
+                        and d["session"]["holds"] == 0 and not d["engine"]["running"])
+        self.check("leaving the allowed network ends a periodic run")
+
+        # The phone's close cannot leave it without Wi-Fi, so the peer would hold the connection
+        # until its ping timeout; the gate drops it instead.
+        self.set_peer_gate("disconnect")
+        self.wait_disconnected()
+        self.open_peer_gate()
+        self.metered_handoff(name)
+        device.shell("svc", "wifi", "enable")
+        self.wait(15, "Wi-Fi is on", self.wifi_on)
+        self.wait(240, "the edited file arrives in the background", self.matches_peer_file, name)
+        self.wait_probe(60, "the run published the edited file reusing its part and ended",
+                        lambda d: sync_published_with_reuse(d, before, name)
+                        and d["worker"]["result"] == "Finished(files=1)" and not d["session"]["visible"])
+        self.check("the periodic run resumes from its part when charging and Wi-Fi return, with Avoska closed")
+        self.battery(charging=True)
+        device.shell("dumpsys", "battery", "reset")
+        self.wait_disconnected()
+        ui.open_app()
+        self.wait(45, "peer has a new connection after the background runs", self.peer_connected)
+        self.automatic_sync(False)
+
+    def restricted_background_case(self):
+        """With background use restricted, leaving the app says that an update waits; Sync now syncs."""
+        ui, device = self.ui, self.device
+        name = BACKGROUND_FILE
+        self.wait(25, "the previous transfer has left the Sync bar", ui.has, "Sync")
+        self.edit_on_peer(name, 1048576)
+        self.wait_probe(60, f"the phone lists the new {name} as waiting",
+                        lambda d: d["reconcile"]["auto"].get(FOLDER, 0) >= 1)
+        device.shell("cmd", "appops", "set", PKG, "RUN_ANY_IN_BACKGROUND", "ignore")
+        try:
+            ui.go_home()
+            ui.open_shade()
+            ui.expand_notification("Update waiting")
+            self.wait(15, "Sync now in the notice", ui.has, "Sync now")
+            before = self.cursor()
+            ui.tap("Sync now")
+            self.wait(20, "Sync now opens Avoska", ui.avoska_on_top)
+            self.wait_probe(30, "Sync now starts a Sync", lambda d: counter_since(d, before, "job", "starts") == 1)
+            self.wait(120, f"the new {name} arrives", self.matches_peer_file, name)
+            self.wait_probe(30, "the Sync ends", lambda d: counter_since(d, before, "job", "ends") == 1)
+        finally:
+            device.shell("cmd", "appops", "set", PKG, "RUN_ANY_IN_BACKGROUND", "allow")
+        self.check("restricted background: leaving the app notes the waiting update, and Sync now downloads it")
 
     def series_has_part(self, *, with_bytes=True):
         present = [self.device.has_part((FOLDER, name), with_bytes=with_bytes) for name in SERIES_FILES]
@@ -863,12 +1131,10 @@ class Scenario:
             self.wait(60, f"Files opens automatically and lists {PAIRING_FILE}", ui.query, file_list)
         except waits.Timeout as error:
             raise Failure(f"{error}. Last complete UI labels: {last_ui!r}") from error
-        self.wait(15, f"{PAIRING_FILE} is absent before Sync", negate(self.device.library_has), PAIRING_FILE)
+        self.wait(15, f"{PAIRING_FILE} is absent before it is selected", negate(self.device.library_has), PAIRING_FILE)
         ui.tap_switch(PAIRING_FILE)
-        self.wait(25, f"Sync is enabled for {PAIRING_FILE}", ui.enabled, "Sync")
-        ui.tap("Sync")
-        self.wait(60, f"{PAIRING_FILE} arrives with the peer's SHA-256", self.matches_peer_file, PAIRING_FILE)
-        self.check(f"Files listed {PAIRING_FILE} and Sync downloaded the peer's bytes")
+        self.wait(60, f"{PAIRING_FILE} downloads by itself with the peer's SHA-256", self.matches_peer_file, PAIRING_FILE)
+        self.check(f"Files listed {PAIRING_FILE} and selecting it downloaded the peer's bytes")
 
     def phone_sees_share(self, peer_id):
         pending = self.device.phone_holds("/rest/cluster/pending/folders",
@@ -997,6 +1263,7 @@ class Scenario:
         self.wait(30, "phone folder ignores *", device.phone_holds, f"/rest/db/ignores?folder={FOLDER}",
                   lambda d: d["ignore"] == ["*"])
         self.check("phone folder: receive-only, ignores [*]")
+        self.automatic_sync(False)
         ui.tap_switch("Notes.pdf")
         self.wait(20, "Notes.pdf switch turns on", ui.checked, "Notes.pdf")
         self.wait(20, "selection stored in files/selection.json", device.device_json_holds, "files/selection.json",
@@ -1075,14 +1342,15 @@ class Scenario:
         self.wait(30, "REST closed in offline mode", device.phone_closed)
         self.wait(30, "peer sees the phone disconnected in offline mode", negate(self.peer_connected))
         ui.key("BACK")
-        self.wait(20, "Files screen in offline mode", ui.has, "Offline mode")
+        self.wait(20, "Files screen in offline mode", ui.has, OFFLINE_BANNER)
         self.check("offline mode: Syncthing stopped and stays stopped, Files says Offline mode")
 
         boot = self.cursor()["boot"]
         device.shell("am", "force-stop", PKG)
-        self.wait(20, "the launcher has focus after force-stop", negate(ui.avoska_on_top))
+        # Until the closing transition ends no window has focus, and no screen can be checked.
+        self.wait(15, "the launcher has focus after the force stop", negate(ui.avoska_on_top))
         ui.open_app()
-        self.wait(20, "Files screen after a cold start", ui.has, "Offline mode")
+        self.wait(20, "Files screen after a cold start", ui.has, OFFLINE_BANNER)
         self.wait_probe(20, "the new process evaluates visible and offline without starting Syncthing",
                         lambda d: d["boot"] != boot and d["session"]["visible"] and d["session"]["offline"]
                         and d["session"]["startDecisions"] == d["engine"]["starts"] == 0)
