@@ -70,9 +70,20 @@ class Playback:
         self.scenario.wait_probe(30, "the clip tap publishes the AVI",
                                  lambda d: d["downloads"]["published"] == before + 1 and d["downloads"]["last"] == CLIP_PATH)
 
-    def open_clip(self):
-        self.ui.tap(CLIP)
+    def open_clip(self, *, choose_app=False):
+        if choose_app:
+            self.ui.tap(f"More actions for {CLIP}")
+            self.wait(15, "Open with in the video menu", self.ui.has, "Open with")
+            self.scenario.transfer_screenshot("open-with-menu")
+            self.ui.tap("Open with")
+            self.wait(20, "Open with displays the Android chooser", self.chooser_on_top)
+        else:
+            self.ui.tap(CLIP)
         self.wait(120, "VLC opens the clip from a content URI", self.vlc_playing)
+
+    def chooser_on_top(self):
+        top = self.device.top_activity()
+        return None if top is None else "ChooserActivity" in top
 
     def tips_or_frame(self):
         if self.ui.query(lambda: any(t in self.ui.texts for t in ("Close", "Video player tips", "Got it"))):
@@ -191,7 +202,7 @@ ls -l && echo AVOSKA-LISTED || echo "AVOSKA-DENIED $PWD"
         ui.key("BACK")
         self.wait(20, "Back returns to Avoska", ui.avoska_on_top)
 
-        self.open_clip()
+        self.open_clip(choose_app=True)
         self.wait(20, "a colour of the clip on screen", self.frame_index)
         initial, start = self.frame, self.frame_from
         self.scenario.transfer_screenshot("vlc-playing")
@@ -211,7 +222,7 @@ ls -l && echo AVOSKA-LISTED || echo "AVOSKA-DENIED $PWD"
         self.check("Back from VLC returns to Avoska")
 
         device.shell("run-as", PKG, "touch", "files/debug-subtitles-extra")
-        self.open_clip()
+        self.open_clip(choose_app=True)
         self.wait(20, "a colour of the clip on screen", self.frame_index)
         extra = self.subtitle_pixels()
         self.scenario.transfer_screenshot("vlc-subtitles-extra")
