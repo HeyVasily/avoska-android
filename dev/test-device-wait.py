@@ -245,7 +245,9 @@ echo "second=$rc"
     def test_truncated_or_failed_health_response_cannot_save_a_listener(self):
         request = "printf 'GET /rest/noauth/health"
         body = '{"status":"OK"}\n'
-        headers = f"HTTP/1.0 200 OK\r\nContent-Length: {len(body)}\r\n\r\n"
+        device = "-".join(["ABCDEF7"] * 8)
+        named = f"HTTP/1.0 200 OK\r\nX-Syncthing-Id: {device}\r\n"
+        headers = f"{named}Content-Length: {len(body)}\r\n\r\n"
         table = ("sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n"
                  "0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 10123 0 1\n")
         for response, remote, stderr, transport, status in (
@@ -253,18 +255,19 @@ echo "second=$rc"
             (headers + body[:-2], 124, None, 0, 2),
             (headers + body[:-2], 0, None, 0, 2),
             (headers + body[:-1], 0, None, 0, 2),
-            ("HTTP/1.0 200 OK\r\n\r\n" + body[:-2], 0, None, 0, 2),
+            (named + "\r\n" + body[:-2], 0, None, 0, 2),
+            ("HTTP/1.0 200 OK\r\n\r\n" + body, 0, None, 0, 2),
             (headers + body, 0, "read failed", 0, 2),
             ("HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n", 0, None, 0, 1),
             (headers + body, 0, None, 0, 0),
         ):
             with self.subTest(response=response, remote=remote, transport=transport, stderr=stderr):
                 result = run_observer("bundle-smoke.sh", "loopback_listeners rest_health syncthing_ready",
-                                      'syncthing_ready 10123; rc=$?; echo "listener=$REST_LISTENER"; (exit "$rc")',
+                                      'syncthing_ready 10123; rc=$?; echo "listener=$REST_LISTENER $REST_DEVICE"; (exit "$rc")',
                                       {"cat /proc/net/tcp": [table, 0], request: [response, remote, stderr, transport]},
-                                      "REST_LISTENER=")
+                                      "REST_LISTENER= REST_DEVICE=")
                 self.assertIn(f"direct={status}", result.stdout, result.stdout + result.stderr)
-                self.assertIn("listener=" + ("0100007F:1F90" if status == 0 else "") + "\n", result.stdout)
+                self.assertIn("listener=" + (f"0100007F:1F90 {device}" if status == 0 else " ") + "\n", result.stdout)
 
 
 class LogSourceGuardTest(unittest.TestCase):
@@ -311,8 +314,7 @@ wait_until 2 w state && echo waited
 
     def test_other_harnesses_mark_reads_before_running_adb(self):
         for script, name in (("instrumented-tests.sh", "check_crashes"), ("instrumented-tests.sh", "read_crash_log"),
-                             ("instrumented-tests.sh", "read_panic_log"), ("bundle-smoke.sh", "read_device_id"),
-                             ("bundle-smoke.sh", "read_crash_log")):
+                             ("instrumented-tests.sh", "read_panic_log"), ("bundle-smoke.sh", "read_crash_log")):
             with self.subTest(script=script, name=name):
                 result = run_observer(script, name, f"wait_until 2 w {name} 123", {},
                                       'adb() { [ -s "$OUT/log-source.mark" ] || touch "$OUT/unmarked"; return 1; }\n'
