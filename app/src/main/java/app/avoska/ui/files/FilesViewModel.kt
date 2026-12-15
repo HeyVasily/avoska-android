@@ -238,7 +238,9 @@ class FilesViewModel(
             engine.fileList(folderId, dir).map<FileList, FileList?> { it }.onStart { emit(null) },
             local,
             indexDeadline,
-        ) { status, prefs, listing, ui, _ ->
+        ) { status, prefs, listing, _, _ ->
+            // combine can still hold the state from before the last change, such as an expired request.
+            val ui = local.value
             build(status, prefs, listing, ui).also { state ->
                 // A request whose files have all left the device expires, so it never reopens for others.
                 val request = ui.removeGroup
