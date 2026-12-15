@@ -201,16 +201,19 @@ class AppContainer(context: Context, demo: Boolean) {
         return host.startBackgroundUpdate(run)
     }
 
-    /** Whether the run that works as [id] may go on; otherwise it is installed again, or gone. */
-    internal fun adoptUpdate(id: UUID, tags: Set<String>): Boolean = host?.adopt(id, tags) == true
+    /** Whether the run that works as [id] may go on; otherwise it is [installed] again, or gone. */
+    internal fun adoptUpdate(id: UUID, tags: Set<String>, installed: () -> Unit): Boolean =
+        host?.adopt(id, tags, installed) == true
 
     /** What an automatic run of [tier] needs beyond the settings, read from the current network. */
     internal fun updatePause(tier: UpdateTier): TransferPause? = tier.pause(network?.value)
 
-    /** Puts the continuation [next] in the place of the automatic run [id], which used its time. */
-    internal fun continueUpdate(id: UUID, next: UpdateRun) {
-        if (updateAllowed(next.tier)) host?.replace(id, next)
-    }
+    /**
+     * Puts the continuation [next] in the place of the automatic run [id], which used its time. False
+     * when that is not allowed or another run took its place.
+     */
+    internal fun continueUpdate(id: UUID, next: UpdateRun): Boolean =
+        updateAllowed(next.tier) && host?.replace(id, next) == true
 
     /**
      * Tries [run], at work as [id], once more in a while: for files it left with their computer

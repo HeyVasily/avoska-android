@@ -121,7 +121,7 @@ All decided on 2026-11-02.
   An automatic run logs how it ended, with the cause of a failure or Android's reason for
   stopping it at any point. It also logs why it did not start (the settings, a Stop or Pause,
   another transfer: once until the next run), the folders it sets aside or leaves, that it used its
-  time with files left or looks again in 15 minutes, and that its second try started. Errors of a
+  time or looks again in 15 minutes, and once that its second try was queued. Errors of a
   background check, of scheduling and of starting Syncthing, also on the phone's hotspot, are logged
   where they happen. A Download now or Sync logs a start refused because its job was cancelled,
   replaced or outlived a Stop or Pause. A Sync logs that Android refused it a job for the allowed

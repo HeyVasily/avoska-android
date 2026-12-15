@@ -690,8 +690,8 @@ func randomString(n int) string {
 	return hex.EncodeToString(bs)
 }
 
-// Ports for freeAddr. They lie below Linux's ephemeral range (from 32768), so
-// the kernel gives them to no other socket before the caller binds them, and
+// Ports for freeAddr. They lie below Linux's default ephemeral range (from
+// 32768), from which the kernel gives ports to sockets that ask for none, and
 // above Syncthing's own default ports.
 const (
 	firstPort = 24000
@@ -700,8 +700,8 @@ const (
 
 var nextPort = mrand.Uint32N(portCount)
 
-// freeAddr returns a loopback address for a server that starts later. No two
-// calls in a run return the same one.
+// freeAddr returns a loopback address for a server that starts later. The port
+// is free now but not reserved; portCount calls pass before one comes again.
 func freeAddr(t *testing.T) string {
 	t.Helper()
 	for range portCount {

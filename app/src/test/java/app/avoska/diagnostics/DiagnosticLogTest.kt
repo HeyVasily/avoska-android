@@ -86,14 +86,14 @@ class DiagnosticLogTest {
         fun last() = File(folder.root, "events.log").readLines().last().substringAfterLast('\t')
         runCatching { DiagnosticLog.worker("automatic sync") { throw IOException("/private/path") } }
         assertEquals("Error during automatic sync: IOException", last())
-        suspend fun stopped(reason: Int, replacing: Boolean) = runCatching {
-            DiagnosticLog.worker("automatic sync", { updateInterruption(reason, replacing) }) { throw CancellationException() }
+        suspend fun stopped(reason: Int, replaced: Boolean) = runCatching {
+            DiagnosticLog.worker("automatic sync", { updateInterruption(reason, replaced) }) { throw CancellationException() }
         }
-        // Android can stop a run before its transfer, also while it looks whether to replace itself.
-        stopped(WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY, replacing = true)
+        // Android can stop a run before its transfer, also one that has just replaced itself.
+        stopped(WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY, replaced = true)
         assertEquals("Automatic sync interrupted: no allowed network", last())
-        stopped(WorkInfo.STOP_REASON_CONSTRAINT_CHARGING, replacing = false)
-        stopped(WorkInfo.STOP_REASON_CANCELLED_BY_APP, replacing = true)
+        stopped(WorkInfo.STOP_REASON_CONSTRAINT_CHARGING, replaced = false)
+        stopped(WorkInfo.STOP_REASON_CANCELLED_BY_APP, replaced = true)
         assertEquals("Automatic sync interrupted: the phone no longer charges", last())
     }
 

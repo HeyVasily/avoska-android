@@ -1977,7 +1977,7 @@ class TransfersTest {
             listOf(
                 "Automatic sync left files for later, folders: 1",
                 "Automatic sync finished, files downloaded: 1",
-                "Automatic sync used its time with files left",
+                "Automatic sync used its time",
                 "Automatic sync set a folder aside: no computer sent its files for 5 minutes",
                 "Automatic sync left files for later, folders: 1",
                 "Automatic sync ended: no computer with files to download connected in time",

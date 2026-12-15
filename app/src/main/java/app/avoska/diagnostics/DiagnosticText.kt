@@ -62,7 +62,7 @@ internal object DiagnosticText {
                 SyncFailure.OTHER -> "failed: ${problem ?: "unexpected error"}"
             }
             TransferResult.Stopped -> "stopped"
-            is TransferResult.Continued -> "used its time with files left"
+            is TransferResult.Continued -> "used its time"
             TransferResult.Unreachable -> "ended: no computer with files to download connected in time"
             TransferResult.Busy -> "not started: another transfer is running or waiting"
         }

@@ -116,24 +116,28 @@ internal class AndroidTransferHost(
      */
     fun startBackgroundUpdate(run: UpdateRun): Boolean = synchronized(this) {
         refreshUpdateNetwork()
-        enqueue(run, ExistingWorkPolicy.KEEP)
+        val free = work.getWorkInfosForUniqueWork(run.tier.chain).get().all { it.state.isFinished }
+        val accepted = enqueue(run, ExistingWorkPolicy.KEEP)
+        // Logged here, once: the run's continuations and reinstalled copies are second tries too.
+        if (run.again && free && accepted) DiagnosticLog.info("Automatic sync queued its second try")
+        accepted
     }
 
     override fun resumeUpdate(): Boolean = enqueue(UpdateRun(UpdateTier.AUTOMATIC), ExistingWorkPolicy.REPLACE)
 
     /**
      * Whether this process installed the working run [id] for the network it needs now. Otherwise it
-     * installs the run again, and the caller ends without a transfer. So a run meant for the phone's
-     * hotspot waits for an unmetered network once the hotspot is off. At its start, WorkManager 2.12.0 can install all work of
-     * an earlier process again, because it misses the job of an ended run or finds one that was at
+     * installs the run again, which [installed] reports, and the caller ends without a transfer. So
+     * a run meant for the phone's hotspot waits for an unmetered network once the hotspot is off. At
+     * its start, WorkManager 2.12.0 can install all work of an earlier process again, because it misses the job of an ended run or finds one that was at
      * work when the process died. The run that started the process then works on without a job:
      * Android neither stops it when its constraints end nor keeps the process from being frozen.
      * WorkManager does that before anything this process asks for, so a run installed here keeps its job.
      */
-    fun adopt(id: UUID, tags: Set<String>): Boolean {
+    fun adopt(id: UUID, tags: Set<String>, installed: () -> Unit = {}): Boolean {
         val run = UpdateRun.of(tags)
         if (process in tags && (run.tier.chain != UPDATES || updateNetwork().tag in tags)) return true
-        replace(id, run)
+        if (replace(id, run)) installed()
         return false
     }
 
