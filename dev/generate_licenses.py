@@ -173,6 +173,7 @@ def maven_licenses(components, unicode, mpl):
         else:
             raise ValueError(f"{coordinate}: provide the full license text")
         license_ids = {license_id}
+        source = None
         if coordinate == "androidx.camera:camera-core:1.5.3":
             license_ids.add("BSD-3-Clause")
             texts.append((DATA / "libyuv.txt").read_text())
@@ -180,8 +181,11 @@ def maven_licenses(components, unicode, mpl):
             # InternetDomainName carries the Public Suffix List as a compiled table.
             license_ids.add("MPL-2.0")
             texts.extend(("Public Suffix List", (DATA / "public-suffix-list.txt").read_text(), mpl))
+            tag, flavor = version.rsplit("-", 1)
+            source = (f"https://github.com/google/guava/blob/v{tag}/{'android/' if flavor == 'android' else ''}"
+                      "guava/src/com/google/thirdparty/publicsuffix/PublicSuffixPatterns.java")
         versions = [unicode[component]["version"]] if component in unicode else []
-        yield entry(component, version, *with_unicode(license_ids, texts, versions))
+        yield entry(component, version, *with_unicode(license_ids, texts, versions), source=source)
 
 
 def main():

@@ -209,7 +209,7 @@ Each case requires the Test media file list to open automatically once the trust
 
 ### Built-in player
 
-`PlaybackTest` plays a two-minute H.264 and AAC clip from the test APK's assets in airplane mode. It opens the clip as a tap on its row does, checks that the subtitle file shows, closes the player past one minute and checks that the clip resumes there. With the screen off, the position the service saves must keep growing while its notification shows a foreground service. A second test turns the setting off and expects a pause with the screen, and a third plays the clip without its missing subtitle file. `PlaybackPositionsTest` covers renamed, updated and watched videos on the host.
+`PlaybackTest` plays a two-minute H.264 and AAC clip from the test APK's assets in airplane mode. It opens the clip as a tap on its row does, checks that the subtitle file in the phone's language shows, closes the player past one minute and checks that the clip resumes there. With the screen off, the position the service saves must keep growing while its notification shows a foreground service, and the picture must return when the screen turns on. A second test covers the player with another screen, returns to it through the notification and then opens an updated file at the same path, which must start from the beginning. The other two expect a pause with the screen when the setting is off, and the clip to play without its missing subtitle file. `PlaybackPositionsTest` covers renamed, updated and watched videos and damaged saved positions on the host.
 
 ### VLC playback
 

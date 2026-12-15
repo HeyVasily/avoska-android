@@ -1,6 +1,8 @@
 package app.avoska.player
 
 import app.avoska.engine.FileIdentity
+import app.avoska.engine.FileRef
+import app.avoska.engine.OpenTarget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
@@ -26,6 +28,10 @@ class PlaybackPositionsTest {
         val reopened = PlaybackPositions(file)
         assertEquals(20 * minute, reopened.get(episode.copy(name = "Series/Episode 1.mkv", version = "v2").contentId!!))
         assertEquals(0L, reopened.get(episode.copy(blocksHash = "hash-2").contentId!!))
+        val ref = FileRef("media", episode.name)
+        val opened = OpenTarget(File(episode.name), episode.name, contentId = id, ref = ref)
+        val updated = opened.copy(contentId = episode.copy(blocksHash = "hash-2").contentId)
+        assertEquals("a restored player opens the update", updated, opened.published { updated.takeIf { _ -> it == ref } })
         assertNull("without a hash the content is unknown", episode.copy(blocksHash = "").contentId)
     }
 
@@ -48,7 +54,9 @@ class PlaybackPositionsTest {
         positions.set("video 0", 2_000, null)
         positions.set("new", 1_000, null)
         positions.write()
+        file.writeText(file.readText().replaceFirst("{", "{\"negative\":-1,\"text\":\"x\","))
         val reopened = PlaybackPositions(file)
+        assertEquals("an invalid position is dropped alone", 0L, reopened.get("negative"))
         assertEquals("watched again, so not the oldest", 2_000L, reopened.get("video 0"))
         assertEquals(0L, reopened.get("video 1"))
         assertEquals(1_000L, reopened.get("new"))

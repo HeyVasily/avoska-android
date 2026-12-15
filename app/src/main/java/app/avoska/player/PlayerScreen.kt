@@ -77,7 +77,8 @@ internal fun PlayerScreen(target: OpenTarget, player: Player?, onBack: () -> Uni
     var controls by remember { mutableStateOf(true) }
     var playing by remember { mutableStateOf(false) }
     var problem by remember(target) { mutableStateOf<Problem?>(null) }
-    var dismissed by rememberSaveable(target.file.path) { mutableStateOf(false) }
+    // Only this message is closed: a later, different problem shows.
+    var dismissed by rememberSaveable(target.file.path) { mutableStateOf<Problem?>(null) }
     // Null without the dialog; true once nothing could open VLC's page.
     var noPlayer by rememberSaveable { mutableStateOf<Boolean?>(null) }
 
@@ -135,11 +136,11 @@ internal fun PlayerScreen(target: OpenTarget, player: Player?, onBack: () -> Uni
                     Text(target.name, color = Color.White, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            problem?.takeUnless { dismissed }?.let {
+            problem?.takeUnless { it == dismissed }?.let {
                 ProblemCard(
                     it,
                     onOpenWith = { if (onOpenWith() == OpenResult.NO_APP) noPlayer = false },
-                    onClose = { dismissed = true },
+                    onClose = { dismissed = it },
                 )
             }
         }

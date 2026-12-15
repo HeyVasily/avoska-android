@@ -385,7 +385,7 @@ internal class RestSyncEngine(
         val copy = catalogue.copyWithSiblings(ref) { path ->
             path.parentPath() == ref.parent && MimeTypes.isSubtitleFor(ref.name, path.substringAfterLast('/'))
         } ?: return null
-        return OpenTarget(copy.file, ref.name, copy.siblings, copy.identity.contentId)
+        return OpenTarget(copy.file, ref.name, copy.siblings, copy.identity.contentId, ref)
     }
 
     override fun startSync(): Boolean = transfers.request(TransferRequest(SyncKind.SYNC))

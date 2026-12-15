@@ -11,7 +11,8 @@
   "com.google.guava:guava": {
     "version": "33.3.1-android",
     "license": "Apache-2.0 / MPL-2.0",
-    "sha256": "1cf27b56c1e6cb2af59cc1dc43dee122dde2dd68d2cc443a8559eb8c84aa0f65"
+    "sha256": "1cf27b56c1e6cb2af59cc1dc43dee122dde2dd68d2cc443a8559eb8c84aa0f65",
+    "source": "https://github.com/google/guava/blob/v33.3.1/android/guava/src/com/google/thirdparty/publicsuffix/PublicSuffixPatterns.java"
   },
   "com.squareup.okhttp3:okhttp-android": {
     "license": "Apache-2.0 / Unicode-3.0",

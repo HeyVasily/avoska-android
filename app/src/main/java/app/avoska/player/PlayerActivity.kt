@@ -15,6 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -26,6 +27,10 @@ import app.avoska.open.FileOpener
 import app.avoska.open.OpenResult
 import app.avoska.ui.theme.AvoskaTheme
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Shows a video from the device full screen. [PlaybackService] plays it, so the sound goes on when
@@ -36,6 +41,7 @@ class PlayerActivity : ComponentActivity() {
     private var target by mutableStateOf<OpenTarget?>(null)
     private var player by mutableStateOf<MediaController?>(null)
     private var connection: ListenableFuture<MediaController>? = null
+    private var loading: Job? = null
     /** Play as soon as the video is loaded: the user has just opened it. */
     private var playNow = false
 
@@ -45,10 +51,11 @@ class PlayerActivity : ComponentActivity() {
         container = (application as AvoskaApp).container()
         target = intent.target()
         if (target == null) {
-            finish() // The notification of a player that is already gone.
+            stopped = true // Nothing to show, and no playback of its own to end.
+            finish()
             return
         }
-        playNow = savedInstanceState == null
+        playNow = savedInstanceState == null && !intent.hasExtra(RETURN)
         WindowCompat.getInsetsController(window, window.decorView).apply {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             hide(WindowInsetsCompat.Type.systemBars())
@@ -60,12 +67,12 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    /** The playback notification comes without a video and only brings the player back. */
+    /** Another video, or the playback notification, which only brings the player back. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         target = intent.target() ?: return
         setIntent(intent)
-        playNow = true
+        playNow = !intent.hasExtra(RETURN)
         player?.let(::load)
     }
 
@@ -83,16 +90,28 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun load(player: MediaController) {
-        val video = target ?: return
         showPicture(player, true)
-        if (player.currentMediaItem?.requestMetadata?.mediaUri != video.uri) {
-            val position = video.contentId?.let(container.playbackPositions::get) ?: 0
-            player.setMediaItem(video.mediaItem(resources.configuration.locales[0]), position)
+        loading?.cancel()
+        loading = lifecycleScope.launch {
+            var video = target ?: return@launch
+            if (!player.has(video)) {
+                // Android may have kept this screen while an update replaced the file.
+                video = withContext(Dispatchers.IO) { video.published(container.engine::openTarget) }
+                target = video
+            }
+            if (!player.has(video)) {
+                val position = video.contentId?.let(container.playbackPositions::get) ?: 0
+                player.setMediaItem(video.mediaItem(resources.configuration.locales[0]), position)
+                player.prepare()
+            }
+            if (playNow) player.play()
+            playNow = false
         }
-        if (player.playbackState == Player.STATE_IDLE) player.prepare()
-        if (playNow) player.play()
-        playNow = false
     }
+
+    /** The session has this content of this file open, and not only its name. */
+    private fun Player.has(video: OpenTarget): Boolean = playbackState != Player.STATE_IDLE &&
+        currentMediaItem?.let { it.requestMetadata.mediaUri == video.uri && it.mediaId == video.contentId.orEmpty() } == true
 
     private fun showPicture(player: Player, show: Boolean) {
         player.trackSelectionParameters =
@@ -129,6 +148,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun disconnect() {
+        loading?.cancel()
         // Releasing the controller leaves the service drawing on this window, which is about to go.
         player?.clearVideoSurface()
         player = null
@@ -142,6 +162,14 @@ class PlayerActivity : ComponentActivity() {
     }
 
     companion object {
+        /** In the notification's intent: show the video as it is, playing or paused. */
+        private const val RETURN = "return"
+
+        /** For the notification, with the extras of the video that plays; closes what is above the player. */
+        internal fun returnIntent(context: Context, video: Bundle): Intent = Intent(context, PlayerActivity::class.java)
+            .putExtras(video).putExtra(RETURN, true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+
         fun intent(context: Context, target: OpenTarget): Intent = Intent(context, PlayerActivity::class.java).putTarget(target)
     }
 }

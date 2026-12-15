@@ -4,11 +4,20 @@ import android.app.Instrumentation.ActivityMonitor
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.ConnectivityManager
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.view.PixelCopy
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.Lifecycle
 import androidx.media3.common.Player
 import androidx.media3.ui.PlayerView
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -25,6 +34,8 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 /**
  * The built-in player with a local video and no network. assets/clip.mp4 is two minutes of plain
@@ -39,15 +50,20 @@ class PlaybackTest {
     private val keyguard = context.getSystemService(KeyguardManager::class.java)
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val dir = File(context.filesDir, "library/playback-test")
-    private val subtitles = File(dir, "Clip.en.srt")
-    private val clip = OpenTarget(File(dir, "Clip.mp4"), "Clip.mp4", listOf(subtitles), contentId = "playback-test")
+    private val german = File(dir, "Clip.de.srt")
+    private val subtitles = File(dir, "Clip.eng.srt")
+    private val clip = OpenTarget(File(dir, "Clip.mp4"), "Clip.mp4", listOf(german, subtitles), contentId = "playback-test")
+    private val updated = clip.copy(contentId = "playback-test-updated")
     private var hadNetwork = false
+    private var wasInAirplaneMode = false
 
     @Before
     fun setUp() {
         dir.mkdirs()
         instrumentation.context.assets.open("clip.mp4").use { input -> clip.file.outputStream().use(input::copyTo) }
+        german.writeText("1\n00:00:00,000 --> 00:02:00,000\nNot the phone's language\n")
         subtitles.writeText("1\n00:00:00,000 --> 00:02:00,000\nHello from the file\n")
+        wasInAirplaneMode = shell("cmd connectivity airplane-mode").trim() == "enabled"
         hadNetwork = connectivity.activeNetwork != null
         shell("cmd connectivity airplane-mode enable")
         waitUntil("the network is off", 30_000) { connectivity.activeNetwork == null }
@@ -55,15 +71,16 @@ class PlaybackTest {
 
     @After
     fun cleanUp() {
-        shell("input keyevent KEYCODE_WAKEUP")
-        shell("wm dismiss-keyguard")
-        waitUntil("the screen is on and unlocked", 30_000) { power.isInteractive && !keyguard.isKeyguardLocked }
-        activity?.let { instrumentation.runOnMainSync(it::finish) }
-        waitUntil("playback ends with the player", 30_000) { sessionState() == null }
-        container.settings.setPlayWithScreenOff(true)
-        container.playbackPositions.set(clip.contentId!!, 0, null)
-        dir.deleteRecursively()
-        shell("cmd connectivity airplane-mode disable")
+        try {
+            turnScreenOn()
+            activity?.let { instrumentation.runOnMainSync(it::finish) }
+            waitUntil("playback ends with the player", 30_000) { sessionState() == null }
+        } finally {
+            container.settings.setPlayWithScreenOff(true)
+            listOf(clip, updated).forEach { container.playbackPositions.set(it.contentId!!, 0, null) }
+            dir.deleteRecursively()
+            if (!wasInAirplaneMode) shell("cmd connectivity airplane-mode disable")
+        }
         if (hadNetwork) waitUntil("the network is back", 60_000) { connectivity.activeNetwork != null }
     }
 
@@ -73,10 +90,10 @@ class PlaybackTest {
         waitUntil("the subtitle file shows", 30_000) { player { it.currentCues.cues.firstOrNull()?.text?.toString() } == "Hello from the file" }
         player { it.seekTo(60_000) }
         waitUntil("the video is at one minute", 30_000) { savedPosition() >= 60_000 }
+        val stopped = player { it.currentPosition }
         // Not a key: Android's note about its first full-screen window would take it.
         instrumentation.runOnMainSync { activity!!.onBackPressedDispatcher.onBackPressed() }
         waitUntil("Back ends playback", 30_000) { sessionState() == null }
-        val stopped = savedPosition()
 
         open(clip)
         val resumed = player { it.currentPosition }
@@ -88,9 +105,30 @@ class PlaybackTest {
         waitUntil("the video plays on in the dark", 60_000) { savedPosition() >= maxOf(dark, stopped) + 10_000 }
         assertTrue("the screen stayed off", !power.isInteractive)
         assertEquals("PLAYING", sessionState())
-        val notification = context.getSystemService(NotificationManager::class.java).activeNotifications
-            .map { it.notification }.single { it.channelId == PlaybackService.CHANNEL }
+        val notification = playbackNotification()
         assertTrue("the service runs in the foreground", notification.flags and Notification.FLAG_FOREGROUND_SERVICE != 0)
+
+        turnScreenOn()
+        waitUntil("the picture is back", 30_000) { showsPicture() }
+    }
+
+    @Test
+    fun theNotificationReturnsToTheVideoAndAnUpdatedFileStartsOver() {
+        open(clip)
+        player { it.seekTo(60_000) }
+        waitUntil("the video is at one minute", 30_000) { savedPosition() >= 60_000 }
+        val player = activity!!
+        // Like the browser that Get VLC opens: above the player, in its task.
+        instrumentation.runOnMainSync { player.startActivity(Intent(player, ComponentActivity::class.java)) }
+        waitUntil("the player is covered", 30_000) { player.lifecycle.currentState == Lifecycle.State.CREATED }
+        playbackNotification().contentIntent.send()
+        waitUntil("the notification returns to the player", 30_000) { player.lifecycle.currentState == Lifecycle.State.RESUMED }
+        assertEquals("PLAYING", sessionState())
+
+        assertEquals(OpenResult.OPENED, FileOpener.open(context, updated))
+        waitUntil("the update plays from the beginning", 30_000) {
+            container.playbackPositions.get(updated.contentId!!) in 1L..30_000L
+        }
     }
 
     @Test
@@ -148,6 +186,26 @@ class PlaybackTest {
         is PlayerView -> view
         is ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { playerView(view.getChildAt(it)) }
         else -> null
+    }
+
+    private fun playbackNotification(): Notification = context.getSystemService(NotificationManager::class.java).activeNotifications
+        .map { it.notification }.single { it.channelId == PlaybackService.CHANNEL }
+
+    /** The video's own surface has a frame: every colour of the clip is brighter than an empty surface. */
+    private fun showsPicture(): Boolean {
+        val surface = playerView(activity!!.window.decorView)?.videoSurfaceView as? SurfaceView ?: return false
+        if (!surface.holder.surface.isValid) return false
+        val pixel = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        val copied = CompletableFuture<Int>()
+        PixelCopy.request(surface, pixel, copied::complete, Handler(Looper.getMainLooper()))
+        if (copied.get(10, TimeUnit.SECONDS) != PixelCopy.SUCCESS) return false
+        return pixel.getPixel(0, 0).let { maxOf(Color.red(it), Color.green(it), Color.blue(it)) } > 40
+    }
+
+    private fun turnScreenOn() {
+        shell("input keyevent KEYCODE_WAKEUP")
+        shell("wm dismiss-keyguard")
+        waitUntil("the screen is on and unlocked", 30_000) { power.isInteractive && !keyguard.isKeyguardLocked }
     }
 
     private fun turnScreenOff() {

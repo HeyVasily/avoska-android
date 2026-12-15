@@ -5,9 +5,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.FileDataSource
@@ -70,11 +72,7 @@ class PlaybackService : MediaSessionService() {
             .setSeekForwardIncrementMs(SEEK_MS)
             .build()
         player.addListener(listener)
-        val open = Intent(this, PlayerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        session = MediaSession.Builder(this, player)
-            .setCallback(callback)
-            .setSessionActivity(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE))
-            .build()
+        session = MediaSession.Builder(this, player).setCallback(callback).build()
         container.stopPlayback = ::pauseAllPlayersAndStopSelf
         registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
     }
@@ -106,6 +104,14 @@ class PlaybackService : MediaSessionService() {
     }
 
     private val listener = object : Player.Listener {
+        /** The notification returns to the video that plays now. */
+        override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+            val video = item?.requestMetadata?.extras ?: return
+            val open = PlayerActivity.returnIntent(this@PlaybackService, video)
+            val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            session.setSessionActivity(PendingIntent.getActivity(this@PlaybackService, 0, open, flags))
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             saving?.cancel()
             if (isPlaying) {
@@ -138,19 +144,19 @@ class PlaybackService : MediaSessionService() {
 
     internal companion object {
         const val CHANNEL = "playback"
-        /** Apart from the transfer notifications, 710 to 718. */
-        private const val FIRST_NOTIFICATION_ID = 730
-        private const val NOTIFICATION_IDS = 10
-        private var services = 0
+        /** Above the transfer notifications, 710 to 718. */
+        private const val FIRST_NOTIFICATION_ID = 1_000
+        private const val NOTIFICATION_IDS = 1_000_000_000L
 
         /**
-         * A new one for each service: Android 14 clears a closed player by its notification's ID, some
-         * time later, and would stop a video opened meanwhile under the same ID.
+         * A new one for each service, also after the process restarts: Android 14 clears a closed player
+         * by its notification's ID, some time later, and would stop a video opened meanwhile under the
+         * same ID. The clock repeats an ID after 11 days.
          */
-        private fun nextNotificationId() = FIRST_NOTIFICATION_ID + services++ % NOTIFICATION_IDS
+        private fun nextNotificationId() = FIRST_NOTIFICATION_ID + (SystemClock.elapsedRealtime() % NOTIFICATION_IDS).toInt()
 
         private const val SEEK_MS = 10_000L
-        private const val SAVE_MS = 10_000L
+        private const val SAVE_MS = 5_000L
         private val writes = CoroutineScope(Dispatchers.IO)
     }
 }

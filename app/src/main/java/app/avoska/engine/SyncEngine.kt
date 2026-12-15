@@ -135,13 +135,15 @@ sealed interface AutomaticFolderAcceptResult {
 
 /**
  * A file to open; [name] is its indexed name, for the MIME type. [contentId] stays the same when the
- * file is renamed and changes when its content does.
+ * file is renamed and changes when its content does. [ref] finds the file again after an update; null for a file outside
+ * the catalogue.
  */
 data class OpenTarget(
     val file: java.io.File,
     val name: String,
     val subtitles: List<java.io.File> = emptyList(),
     val contentId: String? = null,
+    val ref: FileRef? = null,
 )
 
 data class FileRef(val folderId: String, val path: String) {

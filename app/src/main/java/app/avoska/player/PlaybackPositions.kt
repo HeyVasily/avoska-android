@@ -6,8 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.long
+import kotlinx.serialization.json.longOrNull
 import java.io.File
 
 /**
@@ -53,7 +52,9 @@ internal class PlaybackPositions(private val file: File?) {
     private fun load(): LinkedHashMap<String, Long> {
         val saved = LinkedHashMap<String, Long>()
         if (file?.isFile == true) try {
-            Json.parseToJsonElement(file.readText()).jsonObject.mapValuesTo(saved) { it.value.jsonPrimitive.long }
+            for ((id, value) in Json.parseToJsonElement(file.readText()).jsonObject) {
+                (value as? JsonPrimitive)?.longOrNull?.takeIf { it > 0 }?.let { saved[id] = it }
+            }
         } catch (_: Exception) {
             // Only positions are lost; the next save replaces the file.
             saved.clear()
