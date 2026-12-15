@@ -100,26 +100,29 @@ internal fun PlayerScreen(target: OpenTarget, player: Player?, onBack: () -> Uni
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.displayCutout)) {
-        AndroidView(
-            factory = {
-                PlayerView(it).apply {
-                    setShowSubtitleButton(true)
-                    setShowPreviousButton(false)
-                    setShowNextButton(false)
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                    setEnableComposeSurfaceSyncWorkaround(true)
-                    setControllerVisibilityListener(
-                        PlayerView.ControllerVisibilityListener { visibility -> controls = visibility == View.VISIBLE },
-                    )
-                }
-            },
-            update = {
-                it.player = player
-                it.keepScreenOn = playing
-            },
-            onRelease = { it.player = null },
-            modifier = Modifier.fillMaxSize(),
-        )
+        // Controls and subtitles would do nothing for a video that cannot play.
+        if (problem != Problem.CANNOT_PLAY && problem != Problem.MISSING) {
+            AndroidView(
+                factory = {
+                    PlayerView(it).apply {
+                        setShowSubtitleButton(true)
+                        setShowPreviousButton(false)
+                        setShowNextButton(false)
+                        setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                        setEnableComposeSurfaceSyncWorkaround(true)
+                        setControllerVisibilityListener(
+                            PlayerView.ControllerVisibilityListener { visibility -> controls = visibility == View.VISIBLE },
+                        )
+                    }
+                },
+                update = {
+                    it.player = player
+                    it.keepScreenOn = playing
+                },
+                onRelease = { it.player = null },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         Column(Modifier.fillMaxWidth()) {
             if (controls || problem != null) {
                 Row(

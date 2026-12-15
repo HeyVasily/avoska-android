@@ -98,7 +98,7 @@ Screens without a mockup follow the Sync network screen:
   contains surrounding text or an invalid ID.
   An accepted folder opens in Files once configured.
 - Files shows a password problem as a banner like the offer banner, with a Fix action.
-- Video player: full screen on black in both themes, with Media3's standard controls. Back and the file name are at the top and show with the controls. A message about a video the phone cannot fully play is a card in the theme's colours under them, with Open with.
+- Video player: full screen on black in both themes, with Media3's standard controls. Back and the file name are at the top and show with the controls. A message about a video the phone cannot fully play is a card in the theme's colours under them, with Open with. When nothing can play, only the name, Back and the card show.
 - No player for a video opened with Open with: a dialog with Get VLC, and the address with Copy when no app opens it.
 
 ## Rejected layouts
