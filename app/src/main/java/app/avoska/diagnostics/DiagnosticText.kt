@@ -16,6 +16,15 @@ internal const val TRUNCATED = "[truncated]"
 
 /** Free text is only accepted for labels and platform version metadata. */
 internal object DiagnosticText {
+    /** Delimits a [field]: a private-use character, removed wherever a message is shown. */
+    const val FIELD = '\uE000'
+
+    /** [value] inside a log message, so that redacting it leaves the words around it. */
+    fun field(value: String): String = "$FIELD${plain(value)}$FIELD"
+
+    /** [message] as people read it. */
+    fun plain(message: String): String = message.replace(FIELD.toString(), "")
+
     fun shortId(id: String): String = when {
         id.isEmpty() -> "unknown"
         id.length <= 7 -> "[device ID omitted]"
@@ -53,7 +62,7 @@ internal object DiagnosticText {
                 SyncFailure.OTHER -> "failed: ${problem ?: "unexpected error"}"
             }
             TransferResult.Stopped -> "stopped"
-            TransferResult.Busy -> "not started: another transfer is running"
+            TransferResult.Busy -> "not started: another transfer is running or waiting"
         }
         return "${transfer(kind)} $end"
     }
@@ -70,7 +79,7 @@ internal object DiagnosticText {
         var truncated = false
         events.forEach { event ->
             if (event.millis < since.toEpochMilli()) return@forEach
-            val message = redactor.line(event.message) ?: return@forEach
+            val message = redactor.event(event.message)?.let(::plain) ?: return@forEach
             val line = "${Instant.ofEpochSecond(event.millis / 1000)} ${event.tag}: $message\n"
             val size = line.toByteArray().size
             if (size > capacity) {

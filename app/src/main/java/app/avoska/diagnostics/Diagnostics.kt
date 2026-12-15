@@ -112,7 +112,7 @@ internal object Diagnostics {
     suspend fun recentEvents(status: EngineStatus, prefs: Preferences): List<DiagnosticEvent> = withContext(Dispatchers.Default) {
         val redactor = DiagnosticRedactor.forState(prefs.networkServers, status)
         DiagnosticLog.events().asReversed().filter { it.tag == DiagnosticLog.TAG }
-            .mapNotNull { event -> redactor.line(event.message)?.let { event.copy(message = it) } }
+            .mapNotNull { event -> redactor.event(event.message)?.let { event.copy(message = DiagnosticText.plain(it)) } }
     }
 
     /** The chooser offers packages Android resolved for both email and this attachment. */

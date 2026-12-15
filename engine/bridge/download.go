@@ -256,11 +256,17 @@ func (j *downloadJob) recordDownloadResult(err error) {
 	default:
 		j.progress.State = "failed"
 		j.progress.Error = err.Error()
+		var pathErr *fs.PathError
+		var errno unix.Errno
 		switch {
 		case errors.Is(err, errIndexChanged):
 			j.progress.Reason = "index-changed"
+		case errors.Is(err, errPeersFailed): // Before the codes below: it can wrap a socket's errno.
+			j.progress.Reason = "peers-failed"
 		case errors.Is(err, unix.ENOSPC), errors.Is(err, unix.EDQUOT):
 			j.progress.Reason = "no-space"
+		case errors.As(err, &pathErr), errors.As(err, &errno):
+			j.progress.Reason = "storage-error"
 		}
 	}
 }

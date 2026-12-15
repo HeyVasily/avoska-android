@@ -27,6 +27,9 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
     } catch (e: Exception) {
         DiagnosticLog.error("automatic sync", e)
         throw e
+    } finally {
+        // Android may end the process as soon as this returns.
+        DiagnosticLog.flush()
     }
 
     private suspend fun update(): Result = coroutineScope {

@@ -113,8 +113,11 @@ All decided on 2026-11-02.
   and copies it to logcat. The diagnostics report takes its last 6 hours from it, and View log
   shows its sync, connection and pairing events; navigation events are only in the report. Logcat
   alone could not hold a week: the phone shares its buffer between apps and clears it on restart.
-  The log keeps the last 7 days and at least the newest 1000 events, up to 10,000. Credentials and
-  full device IDs never reach the file, and both readers also apply the report's redaction.
+  The log keeps the last 7 days and at least the newest 1000 events of View log, within 2 MiB and
+  1000 bytes per event; navigation events are in a file of their own, within 256 KiB. A full or
+  expired file replaces the older one by a rename, so the log works when storage is almost full.
+  Events are redacted before logcat and the file, with the device IDs and servers known at that
+  moment, and again by both readers. Redaction replaces variable fields and leaves the app's words.
   An automatic run logs how it ended, with the cause of a failure or Android's reason for
   stopping it.
 

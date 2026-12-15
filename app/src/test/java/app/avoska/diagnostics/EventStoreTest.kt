@@ -1,8 +1,10 @@
 package app.avoska.diagnostics
 
 import java.io.File
+import java.io.IOException
 import java.time.Duration
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -17,7 +19,7 @@ class EventStoreTest {
     @Test
     fun keepsSevenDaysOrTheNewestThousandEventsInOrderAcrossRestarts() {
         val file = File(folder.root, "events.log")
-        fun open() = EventStore(file) { now }
+        fun open() = EventStore(file, FILE_BYTES) { now }
         fun EventStore.log(range: IntRange) = range.forEach { append(DiagnosticEvent(now, "tag", "event $it")) }
         fun messages(range: IntRange) = range.map { "event $it" }
 
@@ -27,23 +29,38 @@ class EventStoreTest {
         open().log(601..1200)
         assertEquals(messages(201..1200), open().read().map { it.message })
 
-        // A busy week keeps more than 1000, and the expired events leave the file.
+        // A busy week keeps more than 1000.
         now += 6 * day
         open().log(1201..2400)
         assertEquals(messages(601..2400), open().read().map { it.message })
-        assertEquals("event 201", file.readLines().first().substringAfterLast('\t'))
 
         // A flood stays bounded and loses the oldest events first.
         open().log(2401..14_000)
-        assertEquals(messages(4001..14_000), open().read().map { it.message })
-        assertTrue(file.readLines().size <= 11_000)
+        val kept = open().read().map { it.message }
+        assertTrue(kept.size >= 1000)
+        assertEquals(messages(14_001 - kept.size..14_000), kept)
+        assertTrue(folder.root.listFiles().orEmpty().sumOf { it.length() } <= 2 * FILE_BYTES)
     }
 
     @Test
-    fun storesOneRedactedLinePerEvent() {
-        val store = EventStore(File(folder.root, "events.log")) { now }
-        store.append(DiagnosticEvent(now, "tag", "first\n\tline"))
-        store.append(DiagnosticEvent(now, "tag", "password: secret"))
-        assertEquals(listOf(DiagnosticEvent(now, "tag", "first line")), store.read())
+    fun tornAndOversizedEventsLeaveTheOthersReadable() {
+        val file = File(folder.root, "events.log")
+        val store = EventStore(file) { now }
+        store.append(DiagnosticEvent(now, "tag", "Ü".repeat(100_000)))
+        assertTrue(file.length() <= 1000)
+
+        // A write that fails after its first bytes, then one that the end of the process cuts off.
+        file.setReadOnly()
+        assertThrows(IOException::class.java) { store.append(DiagnosticEvent(now, "tag", "lost")) }
+        file.setWritable(true)
+        file.appendText("$now\tnavigation\ttorn")
+        store.append(DiagnosticEvent(now, "tag", "after a failed write"))
+        file.appendText("$now\tnavigation\ttorn")
+        EventStore(file) { now }.append(DiagnosticEvent(now, "tag", "after a restart"))
+        assertEquals(listOf("after a failed write", "after a restart"), store.read().drop(1).map { it.message })
+    }
+
+    private companion object {
+        const val FILE_BYTES = 128 * 1024
     }
 }

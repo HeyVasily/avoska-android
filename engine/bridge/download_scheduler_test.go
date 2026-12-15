@@ -783,6 +783,21 @@ func TestSchedulerDiskFullKeepsLastCheckpoint(t *testing.T) {
 	})
 }
 
+func TestSchedulerNamesStorageFailure(t *testing.T) {
+	schedulerFixture(t, []fakeFile{{name: "movie", count: 1}}, func(s *schedulerTest) {
+		s.writeAt = func(f *os.File, _ []byte, _ int64) (int, error) {
+			return 0, &os.PathError{Op: "write", Path: f.Name(), Err: unix.EIO}
+		}
+		s.start()
+		if err := s.finishBy(time.Second); !errors.Is(err, unix.EIO) {
+			t.Fatalf("expected an I/O error, got %v", err)
+		}
+		if p := s.job.progress; p.State != "failed" || p.Reason != "storage-error" {
+			t.Fatalf("storage failure progress: %+v", p)
+		}
+	})
+}
+
 func TestSchedulerWaitsForMissingIndexRow(t *testing.T) {
 	schedulerFixture(t, []fakeFile{{name: "movie", count: 2}}, func(s *schedulerTest) {
 		away := func() bool {
@@ -919,6 +934,9 @@ func TestSchedulerClassifiesRepliesAcrossConnectionChanges(t *testing.T) {
 			s.start()
 			if err := s.finishBy(time.Second); !errors.Is(err, errBlockVerification) {
 				t.Fatalf("expected a terminal verification error, got %v", err)
+			}
+			if p := s.job.progress; p.State != "failed" || p.Reason != "peers-failed" {
+				t.Fatalf("exhausted peers progress: %+v", p)
 			}
 			if reads := s.snapshot(); len(reads) != 2 {
 				t.Fatalf("corrupt responses did not exhaust the peer: %+v", reads)

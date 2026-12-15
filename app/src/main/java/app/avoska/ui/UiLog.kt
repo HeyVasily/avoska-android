@@ -2,6 +2,8 @@ package app.avoska.ui
 
 import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.diagnostics.DiagnosticRedactor
+import app.avoska.diagnostics.DiagnosticText
+import app.avoska.diagnostics.DiagnosticText.field
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.NetworkServers
 import app.avoska.ui.pairing.peerState
@@ -12,7 +14,7 @@ internal object UiLog {
 
     fun info(message: String) = DiagnosticLog.record(TAG, message)
 
-    fun shortId(deviceId: String): String = deviceId.take(7)
+    fun shortId(deviceId: String): String = DiagnosticText.shortId(deviceId)
 
     /** [stack] without folder paths or full device IDs. */
     fun stack(stack: List<Screen>): String = stack.joinToString(" > ") { screen ->
@@ -38,7 +40,7 @@ internal fun UiLog.state(status: EngineStatus, servers: NetworkServers = Network
         "${shortId(device.id)} $state$seen"
     }
     val redactor by lazy { DiagnosticRedactor.forState(servers, status) }
-    val offers = status.pendingOffers.joinToString(", ") { "${redactor.label(it.folderId)} from ${shortId(it.deviceId)}" }
+    val offers = status.pendingOffers.joinToString(", ") { "${field(redactor.label(it.folderId))} from ${shortId(it.deviceId)}" }
     val nav = status.navState()
     return "computers=${status.devices.size} [$computers], offers=${status.pendingOffers.size} [$offers], " +
         "folders=${status.folders.size}, config=${if (nav.live) "live" else status.listSource.name.lowercase()}, " +
@@ -50,16 +52,16 @@ internal fun peerChanges(before: EngineStatus, after: EngineStatus, servers: Net
     val changes = mutableListOf<String>()
     val configuredBefore = before.devices.map { it.id }.toSet()
     val configuredAfter = after.devices.map { it.id }.toSet()
-    (configuredAfter - configuredBefore).forEach { changes += "Computer ${UiLog.shortId(it)} added" }
-    (configuredBefore - configuredAfter).forEach { changes += "Computer ${UiLog.shortId(it)} removed" }
+    (configuredAfter - configuredBefore).forEach { changes += "Computer ${field(UiLog.shortId(it))} added" }
+    (configuredBefore - configuredAfter).forEach { changes += "Computer ${field(UiLog.shortId(it))} removed" }
     val offersBefore = before.pendingOffers.map { it.folderId to it.deviceId }.toSet()
     val offersAfter = after.pendingOffers.map { it.folderId to it.deviceId }.toSet()
     val redactor by lazy { DiagnosticRedactor.forState(servers, before, after) }
     (offersAfter - offersBefore).forEach { (folder, device) ->
-        changes += "Folder ${redactor.label(folder)} offered by ${UiLog.shortId(device)}"
+        changes += "Folder ${field(redactor.label(folder))} offered by ${field(UiLog.shortId(device))}"
     }
     (offersBefore - offersAfter).forEach { (folder, device) ->
-        changes += "Offer of folder ${redactor.label(folder)} from ${UiLog.shortId(device)} ended"
+        changes += "Offer of folder ${field(redactor.label(folder))} from ${field(UiLog.shortId(device))} ended"
     }
     return changes
 }

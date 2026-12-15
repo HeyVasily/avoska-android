@@ -6,6 +6,8 @@ import android.provider.Settings
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import app.avoska.diagnostics.DiagnosticLog
+import app.avoska.diagnostics.DiagnosticRedactor
 import app.avoska.engine.BridgeProcess
 import app.avoska.engine.Catalogue
 import app.avoska.engine.DemoSyncEngine
@@ -84,6 +86,9 @@ class AppContainer(context: Context, demo: Boolean) {
     internal val transfers get() = real?.transfers
 
     init {
+        DiagnosticLog.redactor = {
+            DiagnosticRedactor.forState(settings.preferences.value.networkServers, engine.status.value)
+        }
         // Offline mode is a preference; the engine only follows it. The stored value is applied
         // before the app can become visible, so Syncthing never starts in offline mode.
         engine.setOffline(settings.preferences.value.offlineMode)

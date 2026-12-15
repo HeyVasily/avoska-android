@@ -245,8 +245,8 @@ internal class RestSyncEngine(
         scope.launch {
             var previous = emptySet<String>()
             live.map { if (it.running) it.connected else emptySet() }.distinctUntilChanged().collect { connected ->
-                (connected - previous).forEach { DiagnosticLog.info("Computer ${DiagnosticText.shortId(it)} connected") }
-                (previous - connected).forEach { DiagnosticLog.info("Computer ${DiagnosticText.shortId(it)} disconnected") }
+                (connected - previous).forEach { DiagnosticLog.info("Computer ${DiagnosticText.field(DiagnosticText.shortId(it))} connected") }
+                (previous - connected).forEach { DiagnosticLog.info("Computer ${DiagnosticText.field(DiagnosticText.shortId(it))} disconnected") }
                 previous = connected
             }
         }

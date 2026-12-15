@@ -524,7 +524,10 @@ internal class Transfers(
                     if (!updatesEnabled || suppressUpdates) return TransferResult.Stopped
                     val paused = mutable.value.phase == TransferPhase.PAUSED
                     if (active != null || (scheduled != null && scheduled != request) ||
-                        (paused && mutable.value.request?.kind != SyncKind.UPDATE)) return TransferResult.Busy
+                        (paused && mutable.value.request?.kind != SyncKind.UPDATE)) {
+                        DiagnosticLog.info(DiagnosticText.outcome(request.kind, TransferResult.Busy))
+                        return TransferResult.Busy
+                    }
                 } else if ((active != null && active.request.kind != SyncKind.UPDATE && !queuedAfterSync) ||
                     (scheduled != null && scheduled != request && scheduled?.kind != SyncKind.UPDATE)) {
                     return TransferResult.Busy
@@ -767,6 +770,8 @@ internal class Transfers(
                     val reason = when (progress.reason) {
                         "index-changed" -> "the file list changed"
                         "no-space" -> "not enough free space"
+                        "peers-failed" -> "no computer could send a file".also { problem = it }
+                        "storage-error" -> "the phone could not read or write a file".also { problem = it }
                         else -> "Syncthing could not download a file".also { problem = it }
                     }
                     DiagnosticLog.info("${DiagnosticText.transfer(run.request.kind)} download interrupted: $reason")

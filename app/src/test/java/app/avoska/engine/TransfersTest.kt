@@ -1540,13 +1540,23 @@ class TransfersTest {
         f.backend.online = true
         f.backend.available = 1
         assertEquals(TransferResult.Failed(SyncFailure.OUT_OF_SPACE), f.transfers.run(UPDATE))
+        f.backend.available = Long.MAX_VALUE
+        for (reason in listOf("peers-failed", "storage-error")) {
+            f.backend.terminal += TransferProgress("failed", reason, emptyList())
+            assertEquals(TransferResult.Failed(SyncFailure.OTHER), f.transfers.run(UPDATE))
+        }
+        assertTrue(f.transfers.request(SYNC))
+        assertEquals(TransferResult.Busy, f.transfers.run(UPDATE))
         assertEquals(
             listOf(
                 "Automatic sync failed: IllegalStateException",
                 "Automatic sync failed: no connection to a computer",
                 "Automatic sync failed: not enough free space",
+                "Automatic sync failed: no computer could send a file",
+                "Automatic sync failed: the phone could not read or write a file",
+                "Automatic sync not started: another transfer is running or waiting",
             ),
-            DiagnosticLog.events().map { it.message }.filter { "failed" in it },
+            DiagnosticLog.events().map { it.message }.filter { "failed" in it || "not started" in it },
         )
     }
 

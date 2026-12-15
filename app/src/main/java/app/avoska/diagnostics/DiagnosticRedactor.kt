@@ -14,6 +14,18 @@ internal class DiagnosticRedactor(
 
     fun label(value: String): String = line(value)?.takeCodePoints(256) ?: "[redacted]"
 
+    /**
+     * A log message. Each [DiagnosticText.field] is redacted on its own and the app's text around it
+     * stays; without fields the whole message is redacted. Null means it contains credentials.
+     */
+    fun event(message: String): String? {
+        val parts = message.split(DiagnosticText.FIELD)
+        if (parts.size == 1) return line(message)
+        return parts.mapIndexed { index, part -> if (index % 2 == 0) whitespace.replace(part, " ") else label(part) }
+            .joinToString(DiagnosticText.FIELD.toString())
+            .takeUnless { credential.containsMatchIn(DiagnosticText.plain(it)) }
+    }
+
     /** A null result means the whole field or log message contains credentials. */
     fun line(value: String, endpointTokens: Boolean = true): String? {
         val text = normalize(value)

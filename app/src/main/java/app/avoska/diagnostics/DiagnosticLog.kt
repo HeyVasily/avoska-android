@@ -4,22 +4,33 @@ import android.util.Log
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.Executors
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 
 /**
  * The app's event log, kept on the phone and copied to logcat. Its messages become part of the
- * exported report, and those in [TAG] also show in View log. Pass only explicit diagnostic fields.
+ * exported report, and those in [TAG] also show in View log. Pass only explicit diagnostic
+ * fields, wrapped in [DiagnosticText.field] when their text comes from outside the app.
  */
 internal object DiagnosticLog {
     const val TAG = "AvoskaDiag"
     private val writer = Executors.newSingleThreadExecutor { Thread(it, "diagnostics").apply { isDaemon = true } }
         .asCoroutineDispatcher()
-    @Volatile private var store: EventStore? = null
+
+    /** Navigation has its own store, so that it never displaces the events of View log. */
+    private class Stores(val events: EventStore, val navigation: EventStore)
+    @Volatile private var stores: Stores? = null
+
+    /** Redacts the device IDs and servers the app knows when an event happens. */
+    @Volatile var redactor: () -> DiagnosticRedactor = { DiagnosticRedactor.generic }
 
     /** Keeps events in [directory] from now on; before this they only go to logcat. */
     fun open(directory: File) {
-        store = EventStore(File(directory, "events.log"))
+        stores = Stores(
+            EventStore(File(directory, "events.log")),
+            EventStore(File(directory, "navigation.log"), fileBytes = LOG_LIMIT),
+        )
     }
 
     fun info(message: String) = record(TAG, message)
@@ -27,18 +38,24 @@ internal object DiagnosticLog {
     fun error(operation: String, error: Exception) = info("Error during $operation: ${DiagnosticText.reason(error)}")
 
     fun record(tag: String, message: String, millis: Long = System.currentTimeMillis()) {
-        runCatching { Log.i(tag, message) } // Android Log has no implementation in JVM tests.
-        val target = store ?: return
+        val safe = redactor().event(message) ?: return
+        runCatching { Log.i(tag, DiagnosticText.plain(safe)) } // Android Log has no implementation in JVM tests.
+        val target = stores?.let { if (tag == TAG) it.events else it.navigation } ?: return
         writer.executor.execute {
             try {
-                target.append(DiagnosticEvent(millis, tag, message))
+                target.append(DiagnosticEvent(millis, tag, safe))
             } catch (e: IOException) {
                 runCatching { Log.w(TAG, "Could not keep an event: ${e.javaClass.simpleName}") }
             }
         }
     }
 
+    /** Waits until every event recorded before this call is on disk, also in a cancelled coroutine. */
+    suspend fun flush() = withContext(NonCancellable + writer) {}
+
     /** Every event recorded before this call that is still kept, oldest first. */
     @Throws(IOException::class)
-    suspend fun events(): List<DiagnosticEvent> = withContext(writer) { store?.read().orEmpty() }
+    suspend fun events(): List<DiagnosticEvent> = withContext(writer) {
+        stores?.let { it.events.read() + it.navigation.read() }.orEmpty().sortedBy { it.millis }
+    }
 }
