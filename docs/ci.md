@@ -8,6 +8,7 @@ The repository is public. `.github/workflows/ci.yml` runs on every pull request 
 | Repository rules | `dev/check-repo.sh` | signing keys, `local.properties` and similar files, APK/AAB files, files over 1 MiB (except `gradle/verification-metadata.xml`), Cyrillic text, development machine paths, missing dependency protections (below) |
 | Workflows | `dev/lint-workflows.sh` | actionlint, zizmor and ShellCheck; secrets outside an environment or in a pull request workflow (below) |
 | Android | `dev/check-android.sh` | Android Lint, unit tests, a debug build, the release App Bundle, the instrumented test APK (compiled only), then `dev/check-16kb.sh`, `dev/check-debug-probe.sh` (the end-to-end state probe and the engine commands are in the debug build only) and `dev/check-licenses.py` |
+| Engine | `dev/test-engine.sh` | Go tests of the Syncthing bridge and of the engine against real Syncthing peers on the host ([engine/README.md](../engine/README.md)), about 5 minutes; not part of `dev/check.sh` |
 | CodeQL | `.github/workflows/codeql.yml` | code scanning of Kotlin, Go and the workflows; not part of `dev/check.sh` |
 | Emulator | `.github/workflows/emulator.yml` | instrumented tests, cold starts, the database after kills, a Go panic's trace, a Sync job under device conditions, and the release bundle on API 34 (4 KB pages) and API 36 (4 KB and 16 KB pages) |
 | End-to-end Syncthing | `.github/workflows/emulator.yml` | real peer pairing, selective download, background completion, stop and network resume, deselect, on API 36 with 4 KB and native 16 KB pages |

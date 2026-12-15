@@ -10,12 +10,14 @@ import app.avoska.ui.peerChanges
 import java.io.File
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -77,12 +79,17 @@ class DiagnosticLogTest {
 
     @Test
     fun flushKeepsTheLastEventOfACancelledRun() = runTest {
-        launch(start = CoroutineStart.UNDISPATCHED) {
+        val backlog = CountDownLatch(1)
+        DiagnosticLog.writer.executor.execute { backlog.await() }
+        val run = launch(start = CoroutineStart.UNDISPATCHED) {
             cancel()
-            repeat(500) { DiagnosticLog.info("Download published") }
             DiagnosticLog.info("Automatic sync interrupted")
             DiagnosticLog.flush()
-            assertTrue(File(folder.root, "events.log").readText().endsWith("Automatic sync interrupted\n"))
-        }.join()
+        }
+        val endedEarly = run.isCompleted
+        backlog.countDown()
+        run.join()
+        assertFalse(endedEarly)
+        assertTrue(File(folder.root, "events.log").readText().endsWith("Automatic sync interrupted\n"))
     }
 }

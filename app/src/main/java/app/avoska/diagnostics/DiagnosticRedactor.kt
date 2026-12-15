@@ -47,7 +47,7 @@ internal class DiagnosticRedactor(
                 spans += Span(start, start + valueWithoutTrailingSeparators.length)
             }
         }
-        for (id in ids) spans.addMatches(text, id, endpoint = false)
+        for (id in ids) spans.addMatches(text, id, endpoint = false, whole = compactLength(id) <= 7)
         if (spans.isEmpty()) return text
 
         // Leave a marker for removed endpoints so neighboring groups cannot join into an ID.
@@ -57,7 +57,9 @@ internal class DiagnosticRedactor(
             var current = spans.first()
             for (next in spans.drop(1)) {
                 if (next.start < current.end) {
-                    current = Span(current.start, maxOf(current.end, next.end), current.endpoint || next.endpoint)
+                    current = Span(
+                        current.start, maxOf(current.end, next.end), current.endpoint || next.endpoint, current.whole || next.whole,
+                    )
                 } else {
                     append(text, end, current.start)
                     append(current.replacement(text))
@@ -71,19 +73,19 @@ internal class DiagnosticRedactor(
         }
     }
 
-    private data class Span(val start: Int, val end: Int, val endpoint: Boolean = false) {
+    /** [whole]: it covers a known ID too short to keep a prefix of, also after a merge. */
+    private data class Span(val start: Int, val end: Int, val endpoint: Boolean = false, val whole: Boolean = false) {
         fun replacement(text: String): String {
             if (endpoint) return "[endpoint omitted]"
-            val compact = text.substring(start, end).filterNot { it == ' ' || it == '-' }
-            return if (compact.codePointCount(0, compact.length) <= 7) "[device ID omitted]"
-            else compact.takeCodePoints(7) + "…"
+            val id = text.substring(start, end)
+            return if (whole || compactLength(id) <= 7) "[device ID omitted]" else compact(id).takeCodePoints(7) + "…"
         }
     }
 
-    private fun MutableList<Span>.addMatches(text: String, value: String, endpoint: Boolean) {
+    private fun MutableList<Span>.addMatches(text: String, value: String, endpoint: Boolean, whole: Boolean = false) {
         var start = text.indexOf(value, ignoreCase = true)
         while (start >= 0) {
-            add(Span(start, start + value.length, endpoint))
+            add(Span(start, start + value.length, endpoint, whole))
             start = text.indexOf(value, start + 1, ignoreCase = true)
         }
     }
@@ -98,6 +100,10 @@ internal class DiagnosticRedactor(
         )
         private val privateKey = Regex("""(?i)-----BEGIN [^-]*PRIVATE KEY-----""")
         val generic = DiagnosticRedactor()
+
+        private fun compact(id: String): String = id.filterNot { it == ' ' || it == '-' }
+
+        private fun compactLength(id: String): Int = compact(id).let { it.codePointCount(0, it.length) }
 
         private fun normalize(text: String): String = whitespace.replace(text, " ").trim()
 

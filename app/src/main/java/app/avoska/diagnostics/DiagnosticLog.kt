@@ -15,7 +15,7 @@ import kotlinx.coroutines.withContext
  */
 internal object DiagnosticLog {
     const val TAG = "AvoskaDiag"
-    private val writer = Executors.newSingleThreadExecutor { Thread(it, "diagnostics").apply { isDaemon = true } }
+    internal val writer = Executors.newSingleThreadExecutor { Thread(it, "diagnostics").apply { isDaemon = true } }
         .asCoroutineDispatcher()
 
     /** Navigation has its own store, so that it never displaces the events of View log. */

@@ -74,6 +74,8 @@ class DiagnosticTextTest {
         }
         assertEquals("Before: [endpoint omitted] / after", known.label("Before: known-peer01 gateway / after"))
         assertEquals("Before [endpoint omitted] after", known.label("Before hidden\tdiscovery after"))
+        val short = DiagnosticRedactor(deviceIds = listOf("STALE"))
+        assertEquals("[device ID omitted]", short.label("STALE-${"A".repeat(50)}"))
         assertEquals("[redacted]", redact("folder password: $password"))
         assertEquals("[redacted]", redact(jsonLabel))
         assertEquals("[redacted]", redact("Archive https://discovery.example.test/?token=sample"))
