@@ -262,8 +262,12 @@ class PlaybackTest {
     /** Reads or controls the player as its screen does. */
     private fun <T> player(action: (Player) -> T): T {
         var result: Result<T>? = null
-        instrumentation.runOnMainSync {
-            result = runCatching { action(playerView(activity!!.window.decorView)!!.player!!) }
+        // On start the screen connects to the playback service again; until then its view has no player.
+        waitUntil("the screen has its player", 30_000) {
+            instrumentation.runOnMainSync {
+                result = playerView(activity!!.window.decorView)?.player?.let { runCatching { action(it) } }
+            }
+            result != null
         }
         return result!!.getOrThrow()
     }
