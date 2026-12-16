@@ -107,6 +107,10 @@
     <string name="player_cannot_play">This phone can\u2019t play this video here. Another app may play it.</string>
     <string name="player_no_picture">This phone can\u2019t show this video\u2019s picture here. Another app may show it.</string>
     <string name="player_no_sound">This phone can\u2019t play this video\u2019s sound here. Another app may play it.</string>
+    <!-- Shown over the left side of the video while repeated taps there seek back; %1$d is the number of seconds so far. "s" is the abbreviation of seconds. -->
+    <string name="player_seek_back">\u2212%1$d\u00a0s</string>
+    <!-- Shown over the right side of the video while repeated taps there seek forward; %1$d is the number of seconds so far. "s" is the abbreviation of seconds. -->
+    <string name="player_seek_forward">+%1$d\u00a0s</string>
     <!-- Name of the notification channel with the play and pause controls. -->
     <string name="notification_channel_playback">Video playback</string>
 
