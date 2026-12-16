@@ -123,10 +123,13 @@ class PlaybackTest {
     fun returningToTheVideoSwitchesToAnUpdateFromTheBeginningAndEndsOneThatWasWithdrawn() {
         open(clip)
         player { it.seekTo(60_000) }
-        waitUntil("the video is at one minute", 30_000) { savedPosition() >= 60_000 }
+        // The seek saves its position at once; the player buffers there before it plays on.
+        waitUntil("the video plays at one minute", 30_000) { savedPosition() >= 60_000 && sessionState() == "PLAYING" }
         val update = clip.file.copyTo(File(dir, "update"))
         leaveAndReturn {}
-        assertEquals("PLAYING", sessionState())
+        // The same file plays on: a pause or a switch would not come back to playing by itself.
+        waitUntil("the video plays on", 30_000) { sessionState() == "PLAYING" }
+        assertTrue("the video kept its position", savedPosition() >= 60_000)
 
         leaveAndReturn { rename(update, clip.file) }
         // Until the update is loaded, the player drops a seek.
