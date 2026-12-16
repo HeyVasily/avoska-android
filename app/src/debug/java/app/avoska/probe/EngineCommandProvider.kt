@@ -29,7 +29,7 @@ import java.util.concurrent.TimeUnit
  * `... --method select --extra folder:s:<id> --extra path:s:<path>`
  *
  * It answers `ok` and `detail`. Commands run on the main thread, where the screens call the
- * engine. A provider's permission does not cover `call`, so the provider checks the caller itself.
+ * engine; select and deselect, as the screens do, call it on an IO thread. A provider's permission does not cover `call`, so the provider checks the caller itself.
  */
 class EngineCommandProvider : ContentProvider() {
     override fun onCreate() = true

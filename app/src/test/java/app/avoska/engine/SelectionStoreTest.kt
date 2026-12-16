@@ -85,7 +85,7 @@ class SelectionStoreTest {
         assertEquals(setOf("media"), recovered.folderRemovals())
         recovered.set("media", "a.mkv", true)
         assertFalse(recovered.beginRemoval("media", ""))
-        recovered.followMove("media", "new.mkv")
+        assertTrue(recovered.followMove("media", FileIdentity("new.mkv", 1, "t", "v", "h"), "a.mkv", carry = true))
         assertTrue(recovered.snapshot("media").isEmpty())
         recovered.endFolderRemoval("media")
         assertTrue(store(file).folderRemovals().isEmpty())
@@ -112,7 +112,7 @@ class SelectionStoreTest {
         assertTrue(s.intact)
         s.set("media", "Series/episode", false)
         s.set("media", "Series/episode", true)
-        s.followMove("media", "Archive/episode", fromPath = "Series/episode")
+        assertTrue(s.followMove("media", FileIdentity("Archive/episode", 1, "t", "v", "h"), "Series/episode", carry = true))
 
         val reloaded = store(file)
         assertTrue(reloaded.kept("media", "Series/other"))
