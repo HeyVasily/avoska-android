@@ -112,8 +112,20 @@ interface SyncEngine {
     /** Deletes a file that is on the phone, on every computer too. Null when queued. */
     fun deleteEverywhere(folderId: String, path: String): ChangeRefusal? = ChangeRefusal.UNAVAILABLE
 
-    /** Cancels a change that is not running and not confirmed yet; false otherwise. */
+    /**
+     * Cancels a change that is not running and not confirmed; one that ran before only while the
+     * index shows none of its result. False otherwise.
+     */
     suspend fun cancelChange(id: String): Boolean = false
+
+    /** False when the queue of changes could not be read: then no copy on the phone is removed. */
+    val changeQueueReadable: Boolean get() = true
+
+    /**
+     * Sets an unreadable queue aside, dropping the changes no computer confirmed; files added on
+     * the phone stay in the outbox. Afterwards copies can be removed again.
+     */
+    suspend fun resetChanges(): Boolean = false
 
     suspend fun removeDevice(deviceId: String): Boolean = false
 

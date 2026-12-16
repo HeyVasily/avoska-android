@@ -1012,7 +1012,8 @@ internal class Transfers(
                 progress = backend.changeProgress(id)
                 if (progress.state != "running") break
                 val now = nowMillis()
-                if (progress.bytesDone != bytes) {
+                // The copies and scans before the confirmation are the phone's own work.
+                if (progress.stage != "confirm" || progress.bytesDone != bytes) {
                     bytes = progress.bytesDone
                     progressAt = now
                 }

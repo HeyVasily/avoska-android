@@ -1487,6 +1487,8 @@ internal class RestSyncEngine(
                     else -> catalogue.localPath(FileRef(current.folderId, checkNotNull(current.from)))
                 }
                 check(source?.isFile == true) { "The file of the change is missing" }
+                // From here computers may get the change, so a cancel checks the index first.
+                if (!current.attempted) check(changes.update(current.id) { it.copy(attempted = true) }) { "Could not record the attempt" }
                 process.startChange(current.folderId, current, checkNotNull(source)).also { runningChange = current.id }
             }
         }
@@ -1494,14 +1496,7 @@ internal class RestSyncEngine(
         override suspend fun changeProgress(id: String): ChangeProgress = withContext(Dispatchers.IO) { process.changeProgress(id) }
         override suspend fun cancelChange(id: String) = withContext(Dispatchers.IO) { process.cancelChange(id) }
 
-        override suspend fun changeEnded(change: PhoneChange, progress: ChangeProgress) = withContext(Dispatchers.IO) {
-            catalogueLock.withLock {
-                runningChange = null
-                recordChange(change, progress)
-            }
-            refreshRequests?.trySend(setOf(change.folderId))
-            Unit
-        }
+        override suspend fun changeEnded(change: PhoneChange, progress: ChangeProgress) = endChange(change, progress)
     }
 
     /** Whether a path at or under one of [paths], or a directory above one, has an unfinished change; unknown counts as yes. */
@@ -1564,11 +1559,52 @@ internal class RestSyncEngine(
     override suspend fun cancelChange(id: String): Boolean = withContext(Dispatchers.IO) {
         catalogueLock.withLock {
             val entry = changes.get(id) ?: return@withLock true
-            if (runningChange == id || entry.state == PhoneChange.State.CONFIRMED) return@withLock false
+            if (entry.state == PhoneChange.State.CONFIRMED) return@withLock false
+            if (runningChange == id) {
+                // A job the bridge no longer runs, after an error or a stop, does not hold the entry.
+                val running = runCatching { process.changeProgress(id).state == "running" }.getOrDefault(false)
+                if (running) return@withLock false
+                runningChange = null
+            }
+            if (entry.attempted && !resultAbsent(entry)) return@withLock false
             changes.remove(id).also { removed ->
                 if (removed) DiagnosticLog.info("Change from the phone cancelled: ${entry.kind.name.lowercase()}")
             }
         }
+    }
+
+    /**
+     * Whether the index shows none of an attempted change's result: the old name not deleted and
+     * the new name absent. False while Syncthing is not running, since the index is unknown; the
+     * next run then finishes a change that computers already have.
+     */
+    private fun resultAbsent(entry: PhoneChange): Boolean {
+        if (!process.isRunning()) return false
+        val files = runCatching { process.globalFiles(entry.folderId, entry.paths) }.getOrNull() ?: return false
+        val byName = files.associateBy { it.name }
+        val fromKept = entry.from?.let { byName[it]?.state == IndexState.FILE } ?: true
+        val toFree = entry.to?.let { byName[it]?.state.let { state -> state == null || state == IndexState.ABSENT || state == IndexState.DELETED } } ?: true
+        return fromKept && toFree
+    }
+
+    override val changeQueueReadable: Boolean get() = changes.intact
+
+    override suspend fun resetChanges(): Boolean = withContext(Dispatchers.IO) {
+        catalogueLock.withLock {
+            changes.reset().also { reset ->
+                if (reset) DiagnosticLog.info("The unreadable queue of changes from the phone was set aside; files added on the phone stay in the outbox")
+            }
+        }
+    }
+
+    /** Records how a change the bridge ran ended. */
+    internal suspend fun endChange(change: PhoneChange, progress: ChangeProgress) = withContext(Dispatchers.IO) {
+        catalogueLock.withLock {
+            runningChange = null
+            recordChange(change, progress)
+        }
+        refreshRequests?.trySend(setOf(change.folderId))
+        Unit
     }
 
     /** Called under [catalogueLock]: records how a change ended. */
@@ -1584,8 +1620,16 @@ internal class RestSyncEngine(
                 DiagnosticLog.info("Change from the phone confirmed by a computer: $kind")
                 finishConfirmed(checkNotNull(changes.get(entry.id)))
             }
-            "superseded", "refused" -> when (entry.kind) {
-                PhoneChange.Kind.NEW -> {
+            "superseded", "refused" -> when {
+                entry.kind == PhoneChange.Kind.RENAME && progress.state == "superseded" &&
+                    entry.from in progress.mine && entry.to !in progress.mine -> {
+                    // The old name is deleted everywhere, but a computer's newer file took the new
+                    // one: the phone's copy is the only one left, so it goes under a conflict name.
+                    val name = PhoneChanges.conflictName(checkNotNull(entry.to), wallClock(), live.value.deviceId.take(7))
+                    changes.update(entry.id) { it.copy(to = name) }
+                    DiagnosticLog.info("A computer's file took the new name of a file renamed on the phone; it is sent under a conflict name")
+                }
+                entry.kind == PhoneChange.Kind.NEW -> {
                     // A computer's newer file took the name: the phone's file goes under a conflict name.
                     val name = PhoneChanges.conflictName(checkNotNull(entry.to), wallClock(), live.value.deviceId.take(7))
                     changes.update(entry.id) { it.copy(to = name) }
@@ -1634,6 +1678,8 @@ internal class RestSyncEngine(
                 catalogue.forget(folderId, entry.from)
             }
         }
+        // A rule that is only in memory would be lost with the entry at the next start.
+        check(selection.saved) { "Could not save the selection of a finished change" }
         check(changes.remove(entry.id)) { "Could not end a finished change" }
         folders.update { current ->
             val data = current[folderId] ?: return@update current

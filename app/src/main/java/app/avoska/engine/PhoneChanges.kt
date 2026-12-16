@@ -4,6 +4,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -33,6 +34,11 @@ data class PhoneChange(
     val failures: Int = 0,
     /** The destination's index entry once a computer confirmed the change. */
     val result: FileIdentity? = null,
+    /**
+     * Set before the first attempt: from then on computers may have the change, also when the
+     * attempt ended without a result, so a cancel first checks the index.
+     */
+    val attempted: Boolean = false,
 ) {
     enum class Kind { NEW, DELETE, RENAME }
 
@@ -99,9 +105,11 @@ class PhoneChanges(
         for (path in listOfNotNull(change.to)) {
             nameProblem(path)?.let { return Result.failure(RefusedChange(it)) }
         }
+        // A computer's name may have characters Windows refuses, but never these.
+        if (change.paths.any { !ignoreSafe(it) }) return Result.failure(RefusedChange(ChangeRefusal.INVALID_NAME))
         val taken = mutable.value.filter { it.folderId == change.folderId }.flatMap { it.paths }.map(::foldCase)
         if (change.paths.any { foldCase(it) in taken }) return Result.failure(RefusedChange(ChangeRefusal.PENDING_CHANGE))
-        val entry = change.copy(id = UUID.randomUUID().toString(), failures = 0, result = null)
+        val entry = change.copy(id = UUID.randomUUID().toString(), failures = 0, result = null, attempted = false)
         save(mutable.value + entry)?.let { return Result.failure(it) }
         Result.success(entry)
     }
@@ -125,6 +133,23 @@ class PhoneChanges(
     }
 
     fun get(id: String): PhoneChange? = mutable.value.firstOrNull { it.id == id }
+
+    /**
+     * Sets an unreadable queue aside, as `changes.json.unreadable`, and starts an empty one. The
+     * outbox files stay. False when the queue was readable or the file could not be moved.
+     */
+    fun reset(): Boolean = synchronized(lock) {
+        if (intact) return false
+        val aside = File(file.parentFile, file.name + ".unreadable")
+        try {
+            java.nio.file.Files.move(file.toPath(), aside.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } catch (e: IOException) {
+            return false
+        }
+        intact = true
+        mutable.value = emptyList()
+        true
+    }
 
     /** Outbox files without an entry: kept, so a lost queue never loses an added file. */
     fun orphans(): List<File> = synchronized(lock) {
@@ -156,6 +181,7 @@ class PhoneChanges(
                 put("size", c.size)
                 put("state", c.state.name.lowercase(Locale.ROOT))
                 if (c.failures > 0) put("failures", c.failures)
+                if (c.attempted) put("attempted", true)
                 c.result?.let { r ->
                     put("result", buildJsonObject {
                         put("name", r.name)
@@ -190,6 +216,7 @@ class PhoneChanges(
                 state = PhoneChange.State.valueOf(requireNotNull(text("state")).uppercase(Locale.ROOT)),
                 failures = (row["failures"] as? JsonPrimitive)?.intOrNull ?: 0,
                 result = result,
+                attempted = (row["attempted"] as? JsonPrimitive)?.booleanOrNull == true,
             ).also { require(validShape(it)) }
         }.also { intact = true }
     }.getOrDefault(emptyList())
@@ -205,6 +232,13 @@ class PhoneChanges(
             PhoneChange.Kind.DELETE -> c.from != null && c.to == null
             PhoneChange.Kind.RENAME -> c.from != null && c.to != null && c.from != c.to
         }
+
+        /**
+         * Whether an ignore line can name [path] exactly: Syncthing splits `.stignore` at line
+         * ends and trims the spaces around each line. Checked for every path, old names too.
+         */
+        fun ignoreSafe(path: String): Boolean =
+            path.trim() == path && path.none { it.code < 0x20 || it.code == 0x7f }
 
         /** Case-insensitive comparison, as on a computer with a case-insensitive filesystem. */
         fun foldCase(path: String): String = path.lowercase(Locale.ROOT)

@@ -60,6 +60,10 @@ internal interface SyncthingProcess : Staging {
  */
 data class ChangeProgress(
     val state: String,
+    /** The running stage; a computer's progress counts only in `confirm`. */
+    val stage: String = "",
+    /** When superseded: the paths whose global entry is the phone's result. */
+    val mine: List<String> = emptyList(),
     val reason: String = "",
     val error: String = "",
     val partial: Boolean = false,
@@ -152,6 +156,8 @@ internal object BridgeProcess : SyncthingProcess {
         }
         return ChangeProgress(
             state = item.text("state"),
+            stage = item.text("stage"),
+            mine = (item["mine"] as? JsonArray)?.map { it.jsonPrimitive.content }.orEmpty(),
             reason = item.text("reason"),
             error = item.text("error"),
             partial = item["partial"]?.jsonPrimitive?.booleanOrNull == true,

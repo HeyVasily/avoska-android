@@ -2056,7 +2056,7 @@ class TransfersTest {
     fun aChangeNoComputerConfirmsTimesOutAsAFailure() = runTest {
         val f = fixture(ONE)
         f.backend.changes += change("a", ONE.folderId)
-        f.backend.changeAnswer = { ChangeProgress("running") }
+        f.backend.changeAnswer = { ChangeProgress("running", stage = "confirm") }
         assertTrue(f.transfers.request(SYNC))
         val sync = async { f.transfers.run(SYNC) }
         advanceTimeBy(Transfers.CHANGE_STALL_MILLIS - 5_000)
@@ -2083,6 +2083,55 @@ class TransfersTest {
         assertEquals(listOf("a" to "cancelled"), f.backend.changeEnds)
         assertEquals(0, f.backend.changes.single().failures)
         assertEquals(0, f.backend.holds)
+    }
+
+    @Test
+    fun aChangeConfirmedAsItIsCancelledIsFinished() = runTest {
+        val f = fixture(ONE)
+        f.backend.changes += change("a", ONE.folderId)
+        f.backend.changeAnswer = { ChangeProgress("running", stage = "confirm") }
+        f.backend.confirmedBeforeCancel = true
+        assertTrue(f.transfers.request(SYNC))
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        f.transfers.pause()
+        assertEquals(TransferResult.Paused(TransferPause.USER), sync.await())
+        assertEquals(listOf("a" to "applied"), f.backend.changeEnds)
+        assertEquals(emptyList<PhoneChange>(), f.backend.changes)
+    }
+
+    @Test
+    fun theWorkBeforeTheConfirmationDoesNotCountAsAStall() = runTest {
+        val f = fixture(ONE)
+        f.backend.changes += change("a", ONE.folderId)
+        var stage = "scan"
+        f.backend.changeAnswer = { ChangeProgress("running", stage = stage) }
+        assertTrue(f.transfers.request(SYNC))
+        val sync = async { f.transfers.run(SYNC) }
+        advanceTimeBy(2 * Transfers.CHANGE_STALL_MILLIS)
+        assertTrue("a long scan is no stall", f.backend.changeCancels.isEmpty())
+        stage = "confirm"
+        advanceTimeBy(Transfers.CHANGE_STALL_MILLIS - 5_000)
+        assertTrue(f.backend.changeCancels.isEmpty())
+        advanceTimeBy(10_000)
+        assertEquals(TransferResult.Finished(1), sync.await())
+        assertEquals(listOf("a" to "failed"), f.backend.changeEnds)
+    }
+
+    @Test
+    fun downloadNowAndASyncWaitingForItsNetworkSendNoChange() = runTest {
+        val f = fixture(ONE, TWO)
+        f.backend.changes += change("a", ONE.folderId)
+        val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(TWO))
+        assertTrue(f.transfers.request(download))
+        assertEquals(TransferResult.Finished(1), f.transfers.run(download))
+        assertEquals(emptyList<String>(), f.backend.changeStarts)
+
+        // A Sync on a network the setting does not allow waits, and its job pauses at once.
+        f.backend.networkAllowed = false
+        f.transfers.request(SYNC)
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), f.transfers.run(SYNC))
+        assertEquals(emptyList<String>(), f.backend.changeStarts)
     }
 
     @Test
@@ -2375,8 +2424,14 @@ class TransfersTest {
             return "job-${change.id}".also { jobs[it] = change }
         }
 
-        override suspend fun changeProgress(id: String): ChangeProgress =
-            if (id in cancelledJobs) ChangeProgress("cancelled") else changeAnswer(checkNotNull(jobs[id]))
+        /** A computer confirmed the change just before the cancel took effect. */
+        var confirmedBeforeCancel = false
+
+        override suspend fun changeProgress(id: String): ChangeProgress = when {
+            id !in cancelledJobs -> changeAnswer(checkNotNull(jobs[id]))
+            confirmedBeforeCancel -> ChangeProgress("applied")
+            else -> ChangeProgress("cancelled")
+        }
 
         override suspend fun cancelChange(id: String) {
             changeCancels += id

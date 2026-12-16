@@ -45,6 +45,25 @@ class PhoneChangesTest {
     }
 
     @Test
+    fun namesAnIgnoreLineCannotHoldAreRefusedAlsoAsOldNames() {
+        for (bad in listOf("x\n!/a.mkv", "a.mkv ", " a.mkv", "a\u0001.mkv", "a\u007f.mkv")) {
+            val refusal = (store().add(PhoneChange("", "media", PhoneChange.Kind.DELETE, from = bad)).exceptionOrNull() as PhoneChanges.RefusedChange).refusal
+            assertEquals(bad, ChangeRefusal.INVALID_NAME, refusal)
+        }
+        // A computer's name that Windows refuses can still be deleted or renamed.
+        assertTrue(store().add(PhoneChange("", "media", PhoneChange.Kind.RENAME, from = "a:b?.mkv", to = "ab.mkv")).isSuccess)
+    }
+
+    @Test
+    fun anAttemptSurvivesARestart() {
+        val s = store()
+        val entry = s.add(rename("a.mkv", "b.mkv")).getOrThrow()
+        assertFalse(entry.attempted)
+        assertTrue(s.update(entry.id) { it.copy(attempted = true) })
+        assertTrue(store().get(entry.id)!!.attempted)
+    }
+
+    @Test
     fun namesAComputerCannotCreateAreRefused() {
         for (bad in listOf("", "/a", "a/", "a//b", "../a", "a/./b", "con", "Com1.txt", "lpt9.mkv", "a.", "a ", "a?b", "a:b", "a\\b",
             "a|b", "a\"b", "a<b", "a*b", "tab\there", "line\nbreak", ".stignore", ".stfolder/x", "d/.syncthing.x.tmp")) {
