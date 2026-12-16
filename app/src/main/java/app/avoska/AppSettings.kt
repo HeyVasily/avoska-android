@@ -42,6 +42,8 @@ data class Preferences(
     val networkUnreadable: Boolean = false,
     val introducerOfferAnswered: Boolean = false,
     val sortOrder: SortOrder = SortOrder.NAME,
+    /** Whether a video keeps playing when the screen turns off. */
+    val playWithScreenOff: Boolean = true,
     /** The user's last Stop or Pause while it holds, also after the process ended. */
     val userHold: UserHold? = null,
     /** Approximate data used by syncing, per month. */
@@ -75,6 +77,7 @@ class AppSettings(private val file: File? = null) {
 
     fun setSortOrder(order: SortOrder) = update { it.copy(sortOrder = order) }
 
+    fun setPlayWithScreenOff(enabled: Boolean) = update { it.copy(playWithScreenOff = enabled) }
     /** Unlike the other settings, the hold counts only once it is on disk: false leaves the old one. */
     @Synchronized
     fun setUserHold(hold: UserHold?): Boolean {
@@ -113,6 +116,7 @@ class AppSettings(private val file: File? = null) {
                     setProperty(KEY_NOTIFICATION, p.notificationPermissionAsked.toString())
                     setProperty(KEY_INTRODUCER_OFFER, p.introducerOfferAnswered.toString())
                     setProperty(KEY_SORT, p.sortOrder.name)
+                    setProperty(KEY_PLAY_SCREEN_OFF, p.playWithScreenOff.toString())
                     setProperty(KEY_HOLD, p.userHold?.let(::holdJson).orEmpty())
                     // Unreadable settings stay unreadable until the user chooses again.
                     setProperty(KEY_NETWORK_MODE, if (p.networkUnreadable) UNREADABLE else p.networkServers.mode.name)
@@ -142,6 +146,7 @@ class AppSettings(private val file: File? = null) {
         const val KEY_INTRODUCER_OFFER = "introducerOfferAnswered"
         const val KEY_NOTIFICATION = "notificationPermissionAsked"
         const val KEY_SORT = "sortOrder"
+        const val KEY_PLAY_SCREEN_OFF = "playWithScreenOff"
         const val KEY_HOLD = "userHold"
         const val KEY_NETWORK_MODE = "networkServers"
         const val KEY_DISCOVERY = "discoveryServers"
@@ -200,6 +205,7 @@ class AppSettings(private val file: File? = null) {
                 introducerOfferAnswered = props.getProperty(KEY_INTRODUCER_OFFER).toBoolean(),
                 sortOrder = props.getProperty(KEY_SORT)
                     ?.let { name -> SortOrder.entries.firstOrNull { it.name == name } } ?: defaults.sortOrder,
+                playWithScreenOff = props.getProperty(KEY_PLAY_SCREEN_OFF)?.toBooleanStrictOrNull() ?: defaults.playWithScreenOff,
                 userHold = props.getProperty(KEY_HOLD)?.let(::hold),
                 dataUsed = dataUsed(props.getProperty(KEY_DATA_USED).orEmpty()),
                 networkServers = NetworkServers(

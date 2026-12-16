@@ -22,6 +22,7 @@ SQLITE_MODULE = "github.com/mattn/go-sqlite3"
 PSL_ASSET = "assets/PublicSuffixDatabase.list"
 PSL_ID = "publicsuffix.org/list"
 NDK_ID = "android-bionic-crt"
+GUAVA_ID = "com.google.guava:guava"
 GO_VERSION = re.search(r"^go (\S+)$", (ROOT / "engine/go.mod").read_text(), re.M)[1]
 
 

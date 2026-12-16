@@ -40,7 +40,8 @@ def name_for(name_id, kind, directory=""):
     """A file name: spaces, brackets, `#`, `!` and a non-ASCII letter, never `:` or a backslash."""
     stem = {
         "video": f"Clip {name_id:03d}.mkv",
-        "action": f"Action {name_id:03d}.mkv",
+        # Not a video: those open in the built-in player instead of the viewer app.
+        "action": f"Action {name_id:03d}.pdf",
         "notes": f"Notes [{name_id}] #{name_id % 7} !.txt",
         "cafe": f"Café {name_id:03d}.txt",
     }[kind]

@@ -85,7 +85,7 @@ class FileProviderTest {
         assertEquals(OpenResult.MISSING, FileOpener.open(context, OpenTarget(File(dir, "gone.mkv"), "gone.mkv")))
         val outside = File(context.cacheDir, "outside.mkv").apply { writeBytes(bytes) }
         try {
-            assertEquals(OpenResult.MISSING, FileOpener.open(context, OpenTarget(outside, "outside.mkv")))
+            assertEquals(OpenResult.MISSING, FileOpener.open(context, OpenTarget(outside, "outside.mkv"), chooseApp = true))
         } finally {
             outside.delete()
         }

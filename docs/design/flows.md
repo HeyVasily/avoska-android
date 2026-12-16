@@ -194,9 +194,12 @@ If every device that shares a folder with files left stays disconnected for five
 
 ### 8. Opening a file
 
-- A file of any type on the device: tap opens it in an external app through `FileProvider`. If several apps can open it, the system chooser appears.
+- A video on the device: tap plays it full screen in the built-in player, from where it stopped last time, or from the beginning after it was watched to the end. Controls: play and pause, 10 seconds back and forward, the time bar, subtitles, audio track and speed. Back closes the player and stops the video.
+- Playback goes on with the screen off and after Home. A media notification has play and pause and returns to the player. With "Keep playing with the screen off" turned off in Settings, the video pauses when the screen turns off.
+- The phone cannot decode the video, or only its picture or sound: the player says so and offers Open with. A video that still plays in part keeps playing, and the message can be closed.
+- Any other file on the device: tap opens it in an external app through `FileProvider`. If several apps can open it, the system chooser appears. Open with in the file menu does this for a video too.
 - No app can open it: the app says so. For video it suggests installing VLC: a dialog opens VLC's store page, or VLC's web page when no store app is installed, or shows the address with Copy when neither opens.
-- Subtitle files next to a video with the same base name are passed to the player with it. VLC 3.7.2 does not show them; this is a known limitation of the first release, followed up in `docs/tasks/todo/external-subtitles.md`.
+- Subtitle files next to a video with the same base name show in the built-in player: the one in the phone's language, or else the first. The subtitles button switches between them or turns them off. They are also passed to an external player. VLC 3.7.2 does not show them.
 - A file not on the device: tap downloads it and then opens it (flow 6).
 - An outdated file on the device opens as is.
 
@@ -223,6 +226,7 @@ If every device that shares a folder with files left stays disconnected for five
 - Offline mode: a toggle. When on, the app uses no network.
 - Storage shows space used by downloaded files and free space. It opens On device sorted by size, via the folder list when several folders are configured.
 - Data used: approximate data received and sent while syncing, for this month and earlier months, over the local network and over the internet. Every 10 minutes during a transfer and when it ends, the app adds the growth of Syncthing's per-connection byte counters; relayed connections count as internet, connections Syncthing marks as LAN as local network.
+- Video: "Keep playing with the screen off", on by default.
 - About: version, open-source licences, View report and Send diagnostics, and View log: recent sync, automatic sync, connection and pairing events with their time and the reason of each error, newest first. For automatic sync this includes runs that did not start, left files for later or were stopped by Android.
 
 Permissions are requested at the moment they are needed, following Android guidance: camera on Scan, notifications on the first download of selected content, automatic or with Sync, or the first Download now.

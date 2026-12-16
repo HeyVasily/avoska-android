@@ -13,12 +13,14 @@ import androidx.core.net.toUri
 import app.avoska.DebugHooks
 import app.avoska.R
 import app.avoska.engine.OpenTarget
+import app.avoska.player.PlayerActivity
 import java.io.File
 
 enum class OpenResult { OPENED, NO_APP, MISSING }
 
 /**
- * Flow 8: opens a file on the device in another app through `content://` URIs from the app's
+ * Flow 8: opens a video on the device in the built-in player, and any other file, or a video with
+ * Open with, in another app through `content://` URIs from the app's
  * [FileProvider], with a read grant only. The system picks the app, or asks when several match.
  */
 object FileOpener {
@@ -46,8 +48,16 @@ object FileOpener {
         }
     }
 
-    fun open(context: Context, target: OpenTarget?, chooseApp: Boolean = false): OpenResult =
-        open(context, target, target?.let { mimeType(it.name) }, chooseApp)
+    fun open(context: Context, target: OpenTarget?, chooseApp: Boolean = false): OpenResult {
+        if (target != null && !chooseApp && MimeTypes.isVideo(target.name)) {
+            if (!target.file.isFile) return OpenResult.MISSING
+            val player = PlayerActivity.intent(context, target)
+            if (context !is Activity) player.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(player)
+            return OpenResult.OPENED
+        }
+        return open(context, target, target?.let { mimeType(it.name) }, chooseApp)
+    }
 
     /** [open] with the type the file is offered under: tests pass one that no installed app handles. */
     @VisibleForTesting

@@ -13,6 +13,7 @@ import app.avoska.engine.BridgeProcess
 import app.avoska.engine.Catalogue
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.GoCrashLog
+import app.avoska.engine.OpenTarget
 import app.avoska.engine.PeerLinks
 import app.avoska.engine.RestSyncEngine
 import app.avoska.engine.SelectionStore
@@ -24,6 +25,7 @@ import app.avoska.engine.SyncPolicy
 import app.avoska.engine.TransferPause
 import app.avoska.engine.UserHold
 import app.avoska.engine.UserHolds
+import app.avoska.player.PlaybackPositions
 import app.avoska.transfer.AndroidTransferHost
 import app.avoska.transfer.SyncJobRefresh
 import app.avoska.transfer.TransferNetwork
@@ -57,6 +59,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.time.YearMonth
 import java.util.UUID
+import java.util.Locale
 
 /**
  * Manual dependency injection: the app's single object graph. [demo] swaps the real engine for
@@ -68,6 +71,14 @@ class AppContainer(context: Context, demo: Boolean) {
 
     // Demo scenes start from defaults every time; the real app keeps the user's settings.
     val settings = if (demo) AppSettings() else AppSettings(File(context.filesDir, "settings.properties"))
+    internal val playbackPositions = PlaybackPositions(if (demo) null else File(context.filesDir, "playback-positions.json"))
+    /**
+     * Puts a video in the playback service; without one, or without its file, empties the service and
+     * returns false. Only while the service runs. Main thread.
+     */
+    internal var openVideo: suspend (OpenTarget?, Locale) -> Boolean = { _, _ -> false }
+    /** Pauses the video and ends the playback service; nothing while it does not run. Main thread. */
+    internal var stopPlayback: () -> Unit = {}
     // Activity starts, stops and user transfer results are handled on the main thread.
     internal var visibleActivities = 0
     internal var requestNotificationPermission: () -> Unit = {}

@@ -11,7 +11,8 @@
 - Downloads updates of selected content automatically in the background, only on the networks the user allows.
 - Keeps a started sync running after the app is minimized, then ends it when finished.
 - Shows a notification with progress during a sync, with actions to stop or pause it.
-- Opens videos in an external player through `FileProvider`. VLC must work.
+- Plays downloaded videos in a built-in player by default and keeps playing with the screen off (`docs/decisions.md`, "Built-in player").
+- Opens videos in an external player through `FileProvider` with Open with. VLC must work.
 - Never stays running in the background permanently.
 - Meets Google Play requirements, including target API level and 16 KB memory page support.
 - Has an app design developed before implementation starts.
@@ -20,5 +21,4 @@
 ## After the first release
 
 - Periodic automatic background sync without opening the app, preferably while charging and on Wi-Fi, aiming for once every 6 hours, and on the sync network setting when that has not been possible for 12 hours. It runs as short jobs and does not stay in the background between runs (`docs/decisions.md`, "Background sync").
-- Built-in video player.
 - F-Droid and Google Play distribution.

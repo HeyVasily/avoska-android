@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -16,7 +17,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
 
-/** [RestSyncEngine.removeLocal] at the engine boundary, without Syncthing running. */
+/** Removing local copies at the engine boundary, without Syncthing running. */
 class RemoveLocalTest {
     @get:Rule val tmp = TemporaryFolder()
 
@@ -38,22 +39,10 @@ class RemoveLocalTest {
     fun aGroupRemovalHappensOnlyOnceItsJournalIsCommitted() {
         val selection = SelectionStore(selectionFile, write)
         val catalogue = Catalogue(File(tmp.root, "catalogue.json"), library)
-        StatusCache(File(tmp.root, "status.json")).save(
-            CachedStatus(PEER, emptyList(), listOf(SharedFolder(FOLDER, "Photos", 1, listOf(PEER)))),
-        )
         selection.set(FOLDER, "Album", true)
         val photos = listOf("Album/a.jpg", "Album/b.jpg").map { publish(catalogue, it) }
         val other = publish(catalogue, "Album/c.jpg")
-        val engine = RestSyncEngine(
-            scope, NoProcess, File(tmp.root, "home"), File(tmp.root, "folders"), selection,
-            StatusCache(File(tmp.root, "status.json")), catalogue, MutableStateFlow(null),
-            transferHost = object : TransferHost {
-                override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?) = false
-                override fun enqueueUpdate() = Unit
-                override fun resumeUpdate() = false
-            },
-            deviceName = "Test phone",
-        )
+        val engine = engine(selection, catalogue)
         val group = listOf("Album/a.jpg", "Album/b.jpg")
 
         failJournal = true
@@ -68,6 +57,10 @@ class RemoveLocalTest {
 
         // The user tries again once the journal fits.
         failJournal = false
+        assertTrue(selection.beginRemovals(FOLDER, group))
+        assertTrue("its copy waits for the cleanup", photos[0].exists())
+        assertNull("a removed file does not open", engine.openTarget(FileRef(FOLDER, group[0])))
+        assertEquals(other, engine.openTarget(FileRef(FOLDER, "Album/c.jpg"))?.file)
         assertTrue(engine.removeLocal(FOLDER, group))
         val deadline = System.nanoTime() + 10_000_000_000L
         while (photos.any { it.exists() } || selection.removals().isNotEmpty()) {
@@ -77,6 +70,43 @@ class RemoveLocalTest {
         assertEquals(setOf("Album/c.jpg"), catalogue.entries(FOLDER).keys)
         assertTrue(other.exists())
         assertTrue(SelectionStore.isKept(SelectionStore(selectionFile).snapshot(FOLDER), "Album/c.jpg"))
+    }
+
+    @Test
+    fun aDeselectedFileWaitingForItsCleanupDoesNotOpenEvenWithoutAJournal() {
+        val selection = SelectionStore(selectionFile, write)
+        val catalogue = Catalogue(File(tmp.root, "catalogue.json"), library)
+        selection.set(FOLDER, "Films", true)
+        val film = FileRef(FOLDER, "Films/Film.mp4")
+        val subtitle = FileRef(FOLDER, "Films/Film.en.srt")
+        val copies = listOf(film, subtitle).map { publish(catalogue, it.path) }
+        val engine = engine(selection, catalogue)
+        // No cleanup runs, so the copies stay.
+        scope.cancel()
+        failJournal = true
+
+        engine.setKeep(subtitle, false)
+        assertEquals(OpenTarget(copies[0], film.name, emptyList(), film), engine.openTarget(film))
+        engine.setKeep(subtitle, true)
+        assertEquals(listOf(copies[1]), engine.openTarget(film)?.subtitles)
+        engine.setKeep(film, false)
+        assertNull(engine.openTarget(film))
+        engine.setKeep(film, true)
+        assertEquals(copies[0], engine.openTarget(film)?.file)
+    }
+
+    private fun engine(selection: SelectionStore, catalogue: Catalogue): RestSyncEngine {
+        val cache = StatusCache(File(tmp.root, "status.json"))
+        cache.save(CachedStatus(PEER, emptyList(), listOf(SharedFolder(FOLDER, "Photos", 1, listOf(PEER)))))
+        return RestSyncEngine(
+            scope, NoProcess, File(tmp.root, "home"), File(tmp.root, "folders"), selection, cache, catalogue, MutableStateFlow(null),
+            transferHost = object : TransferHost {
+                override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?) = false
+                override fun enqueueUpdate() = Unit
+                override fun resumeUpdate() = false
+            },
+            deviceName = "Test phone",
+        )
     }
 
     private fun publish(catalogue: Catalogue, name: String): File =

@@ -42,6 +42,7 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
@@ -161,6 +162,12 @@ internal class RestSyncEngine(
         if (complete) failedRemovals.removeAll { (f, r) -> f == folderId && r.isAtOrUnder(root) } else failedRemovals += folderId to root
         removalFailed.value = failedRemovals.isNotEmpty()
     }
+
+    /**
+     * Deselected files whose removal could not be journalled, each with its request, until their
+     * cleanup: a cleanup that began earlier does not end a newer request.
+     */
+    private val unsavedRemovals = ConcurrentHashMap<FileRef, Any>()
 
     /** The network options of the session; it follows [network] only while no transfer holds Syncthing. */
     private val appliedNetwork = MutableStateFlow(network.value)
@@ -341,7 +348,10 @@ internal class RestSyncEngine(
         // The journal is the commit point; without it the copies are removed all the same, and only a
         // crash before the removal ends could leave them on the device, unselected.
         val journalled = selection.beginRemoval(ref.folderId, ref.path)
-        if (!journalled) selection.set(ref.folderId, ref.path, false)
+        if (!journalled) {
+            unsavedRemovals[ref] = Any()
+            selection.set(ref.folderId, ref.path, false)
+        }
         removeDeselected(ref.folderId, listOf(ref.path))
         return journalled || selection.saved
     }
@@ -371,7 +381,11 @@ internal class RestSyncEngine(
         scope.launch(Dispatchers.IO) {
             val done = catalogueLock.withLock {
                 if (folderId in selection.folderRemovals()) return@launch
-                removals.finishAll(folderId, paths).also { localRemovalRevision.update { it + 1 } }
+                val unsaved = unsavedRemovals.filterKeys { it.folderId == folderId && it.path in roots }
+                removals.finishAll(folderId, paths).also { done ->
+                    unsaved.forEach { (ref, request) -> if (ref.path in done) unsavedRemovals.remove(ref, request) }
+                    localRemovalRevision.update { it + 1 }
+                }
             }
             // A root that failed earlier keeps the warning until its own removal succeeds.
             for (root in paths) removalDone(folderId, root, root in done)
@@ -406,10 +420,15 @@ internal class RestSyncEngine(
     }
     override fun openTarget(ref: FileRef): OpenTarget? {
         if (!visibleFolder(ref.folderId)) return null
+        // Hidden at once when they were deselected, while their copies wait for the cleanup.
+        val removing = selection.removals()[ref.folderId].orEmpty() +
+            unsavedRemovals.keys.filter { it.folderId == ref.folderId }.map { it.path }
+        val removed = { path: String -> path.isAtOrUnderAny(removing) && !removals.isKept(ref.folderId, path) }
+        if (removed(ref.path)) return null
         val (file, subtitles) = catalogue.copyWithSiblings(ref) { path ->
-            path.parentPath() == ref.parent && MimeTypes.isSubtitleFor(ref.name, path.substringAfterLast('/'))
+            path.parentPath() == ref.parent && MimeTypes.isSubtitleFor(ref.name, path.substringAfterLast('/')) && !removed(path)
         } ?: return null
-        return OpenTarget(file, ref.name, subtitles)
+        return OpenTarget(file, ref.name, subtitles, ref)
     }
 
     override fun startSync(): Boolean = transfers.request(TransferRequest(SyncKind.SYNC))

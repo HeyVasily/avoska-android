@@ -69,10 +69,11 @@ loopback_listeners() {
 }
 # rest_health <port>: Syncthing's REST API on the device's loopback port answers its health check
 # within 5 s (the device's timeout bounds the whole request; nc -w bounds only the connection).
+# Prints the device ID from the answer's X-Syncthing-Id header, or what is wrong with the answer.
 rest_health() {
   if ! device_sh "printf 'GET /rest/noauth/health HTTP/1.0\r\nHost: 127.0.0.1:$1\r\n\r\n' | timeout 5 nc -w 3 127.0.0.1 $1" ||
     [ "$DEVICE_RC" != 0 ]; then
-    printf 'port %s, status %s: %s\n' "$1" "${DEVICE_RC:-unknown}" "${DEVICE_OUT:0:300}"
+    printf 'port %s, status %s\n' "$1" "${DEVICE_RC:-unknown}"
     return 2
   fi
   printf '%s' "$DEVICE_RAW" | python3 -I -c '
@@ -85,8 +86,11 @@ try:
     if not match:
         raise ValueError("invalid HTTP status line")
     lengths = []
+    device = None
     for field in fields:
         name, value = field.split(b":", 1)
+        if name.lower() == b"x-syncthing-id":
+            device = value.strip().decode("ascii", "replace")
         if name.lower() == b"content-length":
             lengths.append(value.strip())
         if name.lower() == b"transfer-encoding":
@@ -98,25 +102,33 @@ try:
     health = json.loads(body)
     if not isinstance(health, dict) or not isinstance(health.get("status"), str):
         raise ValueError("invalid health response")
-    sys.exit(0 if health["status"] == "OK" else 1)
+    if health["status"] != "OK":
+        sys.exit(1)
+    if not re.fullmatch("[A-Z2-7]{7}(-[A-Z2-7]{7}){7}", device or ""):
+        raise ValueError("no valid X-Syncthing-Id header")
+    print(device)
 except ValueError as e:
     print(f"incomplete or invalid health response: {e}")
     sys.exit(2)
 '
 }
 # syncthing_ready <uid>: a loopback listener of the app's uid answers Syncthing's REST health check;
-# REST_LISTENER holds its entry. Startup briefly binds other loopback sockets, which do not answer.
+# REST_LISTENER holds its entry and REST_DEVICE the device ID it answered with. Startup briefly binds
+# other loopback sockets, which do not answer.
 REST_LISTENER=
+REST_DEVICE=
 syncthing_ready() {
-  local listeners entry rc unknown=0
+  local listeners entry answer rc unknown=0
   listeners="$(loopback_listeners "$1")" || { printf '%s\n' "$listeners"; return 2; }
   for entry in $listeners; do
     rc=0
-    rest_health "$((16#${entry#*:}))" || rc=$?
+    answer="$(rest_health "$((16#${entry#*:}))")" || rc=$?
     if [ "$rc" = 0 ]; then
       REST_LISTENER=$entry
+      REST_DEVICE=$answer
       return 0
     fi
+    printf '%s\n' "$answer"
     if [ "$rc" != 1 ]; then unknown=1; fi
   done
   printf 'no REST health answer from the loopback listeners of uid %s: %s\n' "$1" "${listeners:-none}"
@@ -133,18 +145,9 @@ syncthing_closed() {
   fi
 }
 
-read_device_id() { #@after
-  log_source
-  local log
-  log="$(adb logcat -d --pid="$1" -v brief)" || return 1
-  sed -n 's/.*Syncthing started: device \([A-Z0-9-]*\).*/\1/p' <<<"${log//$'\r'/}" | tail -n 1 | grep . ||
-    { printf 'no "Syncthing started" in the log of pid %s\n' "$1" >&2; return 1; }
-}
-
 # start_app: starts the app from scratch, waits until Syncthing's REST API answers and, after Home,
-# its listener is gone, and prints the device ID that process logged. The release build has no
-# state probe, and logd's live readers can skip log lines, so the waits ask the REST API and the
-# socket table, and the log is read whole after the fact.
+# its listener is gone, and prints the device ID the REST API answered with. The release build has no
+# state probe, and Android can lose any log line, so this asks only the REST API and the socket table.
 start_app() {
   local pid uid packages prefix="package:$PKG uid:"
   packages="$(device_read "pm list packages -U $PKG")" || return 1
@@ -158,7 +161,7 @@ start_app() {
   adb shell input keyevent KEYCODE_HOME || return 1
   wait_until 60 "Home closes Syncthing's REST listener ($REST_LISTENER) in pid $pid" syncthing_closed "$uid" || return 1
   [ "$(app_pid)" = "$pid" ] || { printf 'the app process changed from pid %s\n' "$pid" >&2; return 1; }
-  read_device_id "$pid"
+  printf '%s\n' "$REST_DEVICE"
 }
 
 adb uninstall "$PKG" >/dev/null 2>&1 || true

@@ -97,17 +97,28 @@
     <!-- Dialog when no installed app can play a video. -->
     <string name="no_player_title">No app can play this video</string>
     <!-- "VLC" is the name of a free video player app; do not translate it. -->
-    <string name="no_player_text">Videos open in a player app. VLC is free and plays almost any video, with subtitles.</string>
+    <string name="no_player_text">VLC is free and plays almost any video, with subtitles.</string>
     <!-- Button: opens VLC's page in an app store, or on its website. -->
     <string name="no_player_get_vlc">Get VLC</string>
     <!-- Shown above a web address when neither an app store nor a browser could open it. -->
     <string name="no_player_address">No app store or browser could open the page. Install VLC from this address:</string>
+
+    <!-- Built-in video player. The messages show over the video, most with an "Open with" button. -->
+    <string name="player_cannot_play">This phone can\u2019t play this video here. Another app may play it.</string>
+    <string name="player_no_picture">This phone can\u2019t show this video\u2019s picture here. Another app may show it.</string>
+    <string name="player_no_sound">This phone can\u2019t play this video\u2019s sound here. Another app may play it.</string>
+    <!-- Name of the notification channel with the play and pause controls. -->
+    <string name="notification_channel_playback">Video playback</string>
+
     <string name="message_download_unavailable">No device is connected, so nothing can be downloaded</string>
 
     <!-- Settings -->
     <string name="section_devices">Devices</string>
     <string name="section_folders">Folders</string>
     <string name="section_sync">Sync</string>
+    <string name="section_video">Video</string>
+    <string name="play_screen_off">Keep playing with the screen off</string>
+    <string name="play_screen_off_hint">The sound goes on when the screen turns off</string>
     <string name="section_about">About</string>
     <string name="add_device">Add device</string>
     <plurals name="folder_devices">

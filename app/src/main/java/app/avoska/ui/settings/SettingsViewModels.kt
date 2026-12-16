@@ -39,6 +39,7 @@ private fun build(status: EngineStatus, prefs: Preferences) = SettingsUiState(
     syncNetwork = prefs.syncNetwork,
     networkMode = prefs.networkServers.mode.takeUnless { prefs.networkUnreadable },
     offlineMode = prefs.offlineMode,
+    playWithScreenOff = prefs.playWithScreenOff,
     backgroundSync = prefs.backgroundSync,
     usedBytes = status.onDeviceBytes,
     freeBytes = status.freeBytes,
@@ -56,6 +57,7 @@ data class SettingsUiState(
     val usedBytes: Long,
     val freeBytes: Long,
     val canEditDevices: Boolean = false,
+    val playWithScreenOff: Boolean = true,
 )
 
 sealed interface SettingsItem {
@@ -187,6 +189,7 @@ class SettingsViewModel(private val engine: SyncEngine, private val settings: Ap
     }
 
     fun setOfflineMode(enabled: Boolean) = settings.setOfflineMode(enabled)
+    fun setPlayWithScreenOff(enabled: Boolean) = settings.setPlayWithScreenOff(enabled)
 
     fun setBackgroundSync(enabled: Boolean) = settings.setBackgroundSync(enabled)
 }

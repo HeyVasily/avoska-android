@@ -9,7 +9,7 @@ from zipfile import ZipFile
 
 from go_source_notices import source_notices, supplemental_notices, unicode_versions
 from license_inventory import (
-    ALLOWED, DATA, ENGINE, GO_VERSION, NDK_ID, PSL_ID, ROOT, SQLITE_MODULE, SYNCTHING,
+    ALLOWED, DATA, ENGINE, GO_VERSION, GUAVA_ID, NDK_ID, PSL_ID, ROOT, SQLITE_MODULE, SYNCTHING,
     artifacts_by_coordinate, go, go_build, go_modules, maven_unicode_tables, module_directory, packaged_components,
     sqlite_header,
 )
@@ -154,7 +154,7 @@ def archive_notices(archive):
                 yield from archive_notices(nested)
 
 
-def maven_licenses(components, unicode):
+def maven_licenses(components, unicode, mpl):
     reviewed = json.loads((DATA / "maven.json").read_text())
     for (component, version), paths in sorted(components.items()):
         coordinate = f"{component}:{version}"
@@ -173,11 +173,19 @@ def maven_licenses(components, unicode):
         else:
             raise ValueError(f"{coordinate}: provide the full license text")
         license_ids = {license_id}
+        source = None
         if coordinate == "androidx.camera:camera-core:1.5.3":
             license_ids.add("BSD-3-Clause")
             texts.append((DATA / "libyuv.txt").read_text())
+        if component == GUAVA_ID:
+            # InternetDomainName carries the Public Suffix List as a compiled table.
+            license_ids.add("MPL-2.0")
+            texts.extend(("Public Suffix List", (DATA / "public-suffix-list.txt").read_text(), mpl))
+            tag, flavor = version.rsplit("-", 1)
+            source = (f"https://github.com/google/guava/blob/v{tag}/{'android/' if flavor == 'android' else ''}"
+                      "guava/src/com/google/thirdparty/publicsuffix/PublicSuffixPatterns.java")
         versions = [unicode[component]["version"]] if component in unicode else []
-        yield entry(component, version, *with_unicode(license_ids, texts, versions))
+        yield entry(component, version, *with_unicode(license_ids, texts, versions), source=source)
 
 
 def main():
@@ -197,7 +205,7 @@ def main():
     entries = [
         *bridge_licenses(build, modules, cache, goroot, args.app_version),
         *embedded_licenses(psl, native, mpl),
-        *maven_licenses(artifacts, maven_unicode_tables(artifacts)),
+        *maven_licenses(artifacts, maven_unicode_tables(artifacts), mpl),
     ]
     if len({item["id"] for item in entries}) != len(entries):
         raise ValueError("Duplicate component IDs in the license inventory")

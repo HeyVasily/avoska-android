@@ -12,10 +12,10 @@ Avoska brings files from the [Syncthing](https://syncthing.net) folders on your 
 
 - **Speaks Syncthing.** Stock Syncthing runs inside the app and pairs with Syncthing on your computers. Scan the computer's device ID QR code or paste its ID, then confirm the phone and share a folder in Syncthing on the computer. On first launch, Files opens automatically for the awaited trusted computer's sole eligible offer. Offers that need a decision stay available for manual acceptance. You can show the phone's own ID as a QR code. Encrypted devices with a folder password and your own discovery and relay servers are supported.
 - **Syncs what you choose.** The whole folder is there to browse. The files and folders you switch on download to the phone by themselves, and so do new versions of them, with the app open or closed. Sync starts a download at once.
-- **Video, offline.** Videos kept on the phone open in your player, such as VLC, wherever you are.
+- **Video, offline.** Videos kept on the phone play in Avoska wherever you are, with the screen on or off, or open in another player, such as VLC.
 - **Respects your phone.** A sync is a short Android job that finishes and leaves. It runs on the networks you allow (Wi-Fi by default), background sync runs mostly while the phone charges on Wi-Fi, and the notification offers Pause and Stop.
 
-**Next:** a built-in video player, F-Droid and Google Play.
+**Next:** F-Droid and Google Play.
 
 **Status:** in active development toward the first release on GitHub Releases; this page describes that release. For Android 14 and newer.
 
