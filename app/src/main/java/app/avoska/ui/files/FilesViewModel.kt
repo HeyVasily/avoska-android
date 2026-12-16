@@ -187,7 +187,11 @@ private data class LocalUi(
     val tapDownload: TapDownload? = null,
     val open: OpenRequest? = null,
     val noPlayer: NoPlayer? = null,
-    /** Keep choices shown before the listing has them; each is dropped once the listing shows it, or its write failed. */
+    /**
+     * Keep choices shown before the listing has them. A saved one is dropped once the listing shows
+     * it or no longer lists the file, or when a later Download now of it or a folder above it ran;
+     * a failed one at once.
+     */
     val keeps: Map<FileRef, KeepChoice> = emptyMap(),
 )
 
@@ -351,9 +355,14 @@ class FilesViewModel(
         viewModelScope.launch(selectionWrites, start = CoroutineStart.ATOMIC) { action() }
     }
 
-    /** On [selectionWrites]: Download now selects what it fetches, so the listing shows the files' choice again. */
+    /**
+     * On [selectionWrites]: Download now selects what it fetches, so the listing shows the choice of
+     * the saved choices it covers again. Those queued after it are still waiting and stay shown.
+     */
     private fun downloadNow(ref: FileRef): Long? = engine.downloadNow(ref).also {
-        local.update { ui -> ui.copy(keeps = ui.keeps.filterKeys { it.folderId != ref.folderId || !it.path.isAtOrUnder(ref.path) }) }
+        local.update { ui ->
+            ui.copy(keeps = ui.keeps.filter { (r, c) -> !c.written || r.folderId != ref.folderId || !r.path.isAtOrUnder(ref.path) })
+        }
     }
 
     /** Waits until the selection writes and Download now requests made so far have ended. */

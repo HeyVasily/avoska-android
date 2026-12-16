@@ -695,6 +695,36 @@ class FilesViewModelTest {
     }
 
     @Test
+    fun aDeselectQueuedBehindDownloadNowStaysShown() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val deselecting = CompletableDeferred<Unit>()
+        val model = modelFor(object : SyncEngine by engine {
+            override fun setKeep(ref: FileRef, keep: Boolean): Boolean {
+                deselecting.complete(Unit)
+                runBlocking { gate.await() }
+                return engine.setKeep(ref, keep)
+            }
+        }, AppSettings(), DemoData.FOLDER_ID, dir = "")
+        val collector = launch(Dispatchers.Default) { model.uiState.collect {} }
+        try {
+            val row = withTimeout(TIMEOUT) { model.uiState.first { s -> s.rows.orEmpty().any { it.entry.ref == drone } } }
+                .rows!!.single { it.entry.ref == drone }
+            model.onMenuAction(row, MenuAction.DOWNLOAD_NOW)
+            model.toggleKeep(row, false)
+            withTimeout(TIMEOUT) { deselecting.await() }
+            // The listing already has the download's select; the deselect is still being saved.
+            val shown = withTimeout(TIMEOUT) {
+                model.uiState.first { s -> s.rows.orEmpty().any { it.entry.ref == drone && it.entry.state != EntryState.NotSelected } }
+            }.rows!!.single { it.entry.ref == drone }
+            assertFalse(shown.entry.keep)
+        } finally {
+            gate.complete(Unit)
+        }
+        model.awaitSelectionWrites()
+        collector.cancel()
+    }
+
+    @Test
     fun aChoiceQueuedBehindASlowWriteIsSavedAfterTheScreenCloses() = runBlocking {
         val gate = CompletableDeferred<Unit>()
         val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
