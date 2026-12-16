@@ -30,6 +30,13 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import app.avoska.SortOrder
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.awaitCancellation
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.Collections
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -144,6 +151,39 @@ class FileSearchTest {
             val job = checkNotNull(model.viewModelScope.coroutineContext[Job])
             job.cancel()
             runBlocking { withTimeout(TIMEOUT) { job.join() } }
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun aScreenComingBackShowsItsSearchAtOnce() = runBlocking {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val searches = AtomicInteger()
+        // Only the first search answers, so a screen coming back can show only what it kept.
+        val engine = object : SyncEngine by demo {
+            override fun searchFiles(folderId: String, query: String): Flow<FileList> = flow {
+                if (searches.getAndIncrement() == 0) emitAll(demo.searchFiles(folderId, query)) else awaitCancellation()
+            }
+        }
+        val settings = AppSettings()
+        val model = FilesViewModel(engine, settings, DemoData.FOLDER_ID, "", stopTimeoutMillis = 0)
+        try {
+            model.search.open()
+            model.search.type("co")
+            val shown = launch(Dispatchers.Default) { model.uiState.collect {} }
+            val found = withTimeout(TIMEOUT) { model.uiState.first { it.search?.query == "co" } }.search
+            shown.cancelAndJoin()
+
+            val back = launch(Dispatchers.Default) { model.uiState.collect {} }
+            withTimeout(TIMEOUT) { while (searches.get() < 2) delay(10) }
+            settings.setSortOrder(SortOrder.SIZE)
+            val returned = withTimeout(TIMEOUT) { model.uiState.first { it.sort == SortOrder.SIZE } }
+            assertEquals(found!!.rows.map { it.entry.ref }.toSet(), returned.search?.rows?.map { it.entry.ref }?.toSet())
+            back.cancel()
+        } finally {
+            val job = checkNotNull(model.viewModelScope.coroutineContext[Job])
+            job.cancel()
+            withTimeout(TIMEOUT) { job.join() }
             Dispatchers.resetMain()
         }
     }

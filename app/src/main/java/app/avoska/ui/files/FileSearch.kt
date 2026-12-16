@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onStart
 import kotlin.coroutines.CoroutineContext
 
 /**
@@ -55,16 +57,26 @@ class FileSearch(
         if (text.value != null) text.value = value
     }
 
-    /** Null while the search is closed or its text is blank, so the screen shows the tab's own list. */
+    /** The last matches, so a screen coming back shows them at once instead of the folder's list. */
+    @Volatile private var last: SearchMatches? = null
+
+    /**
+     * Null while the search is closed or its text is blank, so the screen shows the tab's own list.
+     * A new collection starts with the last matches while they are for the current text.
+     */
     @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
     val matches: Flow<SearchMatches?> = text
         // Text that folds to nothing, such as a lone accent, searches nothing.
-        .map { it?.trim()?.takeIf { text -> NameSearch.fold(text).isNotEmpty() } }
+        .map(::searched)
         .distinctUntilChanged()
         .debounce { if (it == null) 0L else DEBOUNCE_MILLIS }
         .distinctUntilChanged()
         .flatMapLatest { q -> if (q == null) flowOf(null) else engine.searchFiles(folderId, q).map { SearchMatches(q, it) } }
+        .onEach { last = it }
+        .onStart { emit(last?.takeIf { it.query == searched(text.value) }) }
         .flowOn(context)
+
+    private fun searched(value: String?): String? = value?.trim()?.takeIf { NameSearch.fold(it).isNotEmpty() }
 
     companion object {
         const val DEBOUNCE_MILLIS = 150L
