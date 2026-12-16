@@ -557,6 +557,8 @@ class Run:
             return completed == "1" and unlocked == "RUNNING_UNLOCKED", f"boot completed={completed}, user={unlocked}"
 
         self.wait(300, "a new kernel boot has completed with user 0 unlocked", unlocked_after_reboot, "HARNESS")
+        if not self.peer.drop_connections(self.phone_id, self.wait):
+            raise Failure("HARNESS", None, "the peer did not close its connections to the rebooted phone")
         if adb("logcat", "-b", "crash", "-G", "1M")[0] != 0:
             raise Failure("HARNESS", None, "could not size the new crash log buffer to 1M")
         # A new logd may reuse the old PID. Validate coverage from zero on this boot. Do not clear it.
