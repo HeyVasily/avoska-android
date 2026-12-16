@@ -10,7 +10,11 @@ Syncthing behaviour on Linux with local peers. Findings are in
 The bridge runs one Syncthing instance per process. `Start(home, networkJSON)`
 forces a fresh loopback REST address and API key, enables GUI authentication,
 turns off usage and crash reporting and upgrades, and sets the protocol close
-timeout to one second. `Stop` waits for downloads and Syncthing to stop.
+timeout to one second. Every folder gets no watcher, no periodic rescans,
+`ignorePerms` and no conflict copies. With a change journal in the home,
+`Start` first recovers the folder (see Changes from the phone); a journal it
+cannot read fails the start. `Stop` waits for downloads, a change and
+Syncthing to stop.
 `Running`, `Failure`, `APIAddress`, `APIKey` and `DeviceID` expose the
 instance status. Exported calls use strings for data, bools for lifecycle status,
 and errors. Calls that return data encode it as JSON or a single string.
@@ -27,6 +31,10 @@ and errors. Calls that return data encode it as JSON or a single string.
 | `StartDownload(folder, namesJSON, targetDir)` | A job ID. Pass a nonempty JSON array of folder-relative file names and an absolute output path inside the app-private directory that contains the engine home (`filesDir` on Android). The output must be disjoint from the shared folders and the engine home. All names must already resolve to regular files in the local index. Duplicate names are downloaded once. In a local-only session, jobs download only from devices configured when the session started. |
 | `DownloadProgress(jobID)` | JSON with `state` (`running`, `completed`, `cancelled` or `failed`), an optional `error`, `bytesDone`, `bytesTotal` and `files`. Each file gives its name, byte counts, block reuse and fetch counts, and whether it is complete, along with its pinned `blocksHash`, `modTime` and `version`. The job’s `reason` is empty or the cause of a failure: `index-changed`, `no-space`, `peers-failed` (every connected provider failed to send a block) or `storage-error` (another local I/O error). |
 | `CancelDownload(jobID)` | Waits for the job to stop and its parts to close. Repeating cancellation for the latest job is safe. |
+| `StartChange(folder, changeJSON)` | A job ID. `changeJSON` is `{"id","kind","from","to","source"}`: kind `new` (`to`), `delete` (`from`) or `rename` (both); `id` is the app's queue entry; `source` is the file whose content the change publishes or removes, an absolute path inside the app-private directory and outside the engine home and the shared folders. Fails at once on invalid or Syncthing-reserved names, a running download or change, a journal of another change, a missing source, or a folder that is not receive-only with `*`. A download is refused while a change runs. |
+| `ChangeProgress(jobID)` | JSON with `state` (`running`, `applied`, `superseded`, `refused`, `cancelled` or `failed`), `stage` (`adopt`, `switch`, `disk`, `scan`, `confirm`, `restore`), `reason` (`not-adopted` or `changed-before-switch` when refused; `no-space`, `storage-error` or `syncthing-stopped` when failed), `error`, `confirmedBy`, `partial` (a superseded rename whose new name is the phone's), `bytesTotal`, `bytesDone` and, when applied with a destination, `result` with its `size`, `modTime`, `blocksHash` and `version`. |
+| `CancelChange(jobID)` | Ends the change at any stage and waits until the folder is receive-only with `*` and the copies are gone. If that fails, Syncthing stops, so the next `Start` restores it. |
+| `SetChangeHoldForTest(stage)`, `ResumeChangeForTest(jobID)` | Make later changes wait after a stage (`held` in the progress) and let a held one go on. Only tests call them. |
 | `PageSize()` | The memory page size the Go runtime uses. |
 | `SetCrashOutput(path)` | The Go runtime also writes the trace of a fatal error to this file, replacing its content, for the life of the process. |
 | `PanicForTest(message)` | Panics on a new goroutine, which ends the process. Only the instrumented crash test calls it. |
@@ -36,6 +44,27 @@ and errors. Calls that return data encode it as JSON or a single string.
 A session retains the latest job's snapshot and accepts one active job. Each
 download pins the indexed size, modification time and block list at job start.
 The phone's shared directories keep `.stignore` set to `*`.
+
+### Changes from the phone
+
+A change runs in stages. `adopt`: write the journal
+(`phone-change.json` in the home: folder, paths, their parent directories);
+copy the source, with its modification time, to each path the computers have
+as a file and create their existing parents; unignore exactly the paths and
+their parents (glob characters escaped); full scan while receive-only. An
+identical copy takes the global version; anything else is refused. `switch`:
+send-only, a scan of the paths (it queues behind the restart's full scan),
+then each path is checked again, since Syncthing could pull a computer's file
+until the switch. `disk`: the rename, removal or copy. `scan`: the paths.
+`confirm`: wait until every path's global entry is the phone's result (the
+source deleted; the destination modified by the phone with the source's size,
+modification time and blocks) and one trusted device of the folder has it. If
+a computer's change won for a path, the paths that are the phone's result
+still reach a computer first. `restore`: `*`, receive-only, full scan, the
+copies removed, the journal deleted. With a journal, `Start` sets the folder
+receive-only with `*`, removes the copies and deletes the journal before any
+folder runs; the app then runs the change again, which completes an earlier
+attempt's result or makes the change anew.
 
 One scheduler assigns blocks to current providers and prefers the peer with
 the fewest bytes outstanding. Each peer has a window of eight reads and

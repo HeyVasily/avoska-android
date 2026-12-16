@@ -31,7 +31,8 @@ The library folder stays receive-only with the ignore set `*` at all other times
   - a concurrent change on a computer gives Syncthing's conflict copy, and no data is lost;
   - a kill at every step: the next start restores receive-only and `*` from a journal and removes the copies; the change then runs again and completes.
 - [x] Record the design in `docs/decisions.md`: the switch, the journal, confirmation by the first computer that has the result, and the switch guard for unconfirmed files.
-- [ ] Move the switch, the journal and the recovery from the host tests into the bridge and the engine, with an API covered by the host tests; the folder settings (no watcher, no rescans, permissions ignored, no conflict copies) also for existing folders at start.
+- [x] Move the switch, the journal and the recovery from the host tests into the bridge, with an API covered by the host tests; the folder settings (no watcher, no rescans, permissions ignored, no conflict copies) also for existing folders at start.
+- [ ] The engine's queue of changes, the outbox, the finish of a confirmed change and the guards, with unit tests.
 - [ ] Share target (`ACTION_SEND`, `ACTION_SEND_MULTIPLE`): pick a folder and a name, copy the file into the app, a queue with progress and the same job, network and notification rules as downloads.
 - [ ] Delete, rename and move in the file menu for files on the phone, with confirmation.
 - [ ] Switch guard: until a computer has confirmed a file added from the phone, its switch cannot be turned off and Remove from device is refused.
@@ -39,7 +40,7 @@ The library folder stays receive-only with the ignore set `*` at all other times
 - [ ] Screenshots, `docs/design/flows.md`, `docs/verification.md`.
 
 ## Done
-- The mechanism holds against the pinned Syncthing with two computers and the app's folder settings: `engine/phone_change_test.go`, run with `bash dev/test-engine.sh -test.run '^TestPhoneChange'`. The switch runs in the tests over REST; the app and the bridge have no phone change code yet. A change is confirmed by the first computer that has it.
+- The mechanism holds against the pinned Syncthing with two computers and the app's folder settings: `engine/phone_change_test.go`, run with `bash dev/test-engine.sh -test.run '^TestPhoneChange'`. The switch runs in the bridge (`StartChange`, `ChangeProgress`, `CancelChange`, recovery in `Start`); the app does not call it yet. A change is confirmed by the first computer that has it.
   - `TestPhoneChangeNewFile`: new files in a new and in an existing directory reach both computers; nothing else changes.
   - `TestPhoneChangeRestoreKeepsIndex`: the restore keeps the phone's list and the computers' indexes; the bridge then downloads an updated file and the phone's own file.
   - `TestPhoneChangeHeldFileAnnouncesNothing`: a held copy takes the global version and nothing is announced; a copy with another modification time is refused, and so is every copy without `ignorePerms`.
@@ -48,8 +49,9 @@ The library folder stays receive-only with the ignore set `*` at all other times
   - `TestPhoneChangeKill`: a kill after every stage for a new file, a delete and a rename, after both computers have the change, and after one has it while the other is off; the change runs again after each.
   - `TestPhoneChangeAdoptWindow`: a computer's file pulled before the switch to send-only refuses the change, and the computers keep it.
   - `TestPhoneChangeSpecialNames`: names with glob characters; their siblings stay ignored.
+  - `TestPhoneChangeCancel`, `TestPhoneChangeUnreadableJournal`, `TestPhoneChangeRejectsInvalid`, `TestPhoneChangeFolderSettings`: cancel at each stage, a start refused with an unreadable journal, invalid requests, and the folder settings forced at start.
 - The design is the accepted entry "Changes from the phone" in `docs/decisions.md`. Accepted folders have no watcher or periodic rescans, ignore permissions and make no conflict copies.
 - A hard link in the app's data directory is refused on the API 34 and 36 emulators; the switch copies files.
 
 ## Next
-Move the switch into the bridge and the engine. Open point: a device with only encrypted data was not tested; until it is, such a device never confirms and a folder shared only with such devices has no changes.
+The engine's queue of changes and its guards. Open point: a device with only encrypted data was not tested; until it is, such a device never confirms and a folder shared only with such devices has no changes.

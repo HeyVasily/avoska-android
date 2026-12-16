@@ -72,12 +72,8 @@ func StartDownload(folder, namesJSON, targetDir string) (id string, err error) {
 	if r == nil {
 		return "", errStopped
 	}
-	if r.job != nil {
-		select {
-		case <-r.job.done:
-		default:
-			return "", errors.New("a download is already running")
-		}
+	if r.busy() {
+		return "", errors.New("a download or change is already running")
 	}
 	var names []string
 	if err := json.Unmarshal([]byte(namesJSON), &names); err != nil {
@@ -220,10 +216,12 @@ func findJob(id string) (*downloadJob, error) {
 	return instance.job, nil
 }
 
+// stopDownloads stops a running download or change.
 func (r *running) stopDownloads() {
 	if r.job != nil {
 		r.job.stop()
 	}
+	r.stopChange()
 }
 
 func (j *downloadJob) stop() {
