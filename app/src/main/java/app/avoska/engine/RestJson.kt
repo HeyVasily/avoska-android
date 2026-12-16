@@ -296,7 +296,10 @@ fun newDeviceConfig(defaults: JsonElement, deviceId: String): JsonObject =
 /**
  * PUT /rest/config/folders/{id} for an accepted offer: receive-only, shared with the offering
  * device, created paused. It is unpaused only after its ignores
- * are `*`, so accepting it downloads nothing.
+ * are `*`, so accepting it downloads nothing. The folder holds files only during a change from
+ * the phone, which scans exactly its paths: no watcher and no periodic rescans. Permissions are
+ * ignored, so a library copy (0600) matches the computers' file, and Syncthing makes no conflict
+ * copies in it.
  */
 fun newFolderConfig(defaults: JsonElement, offer: FolderOffer, path: String, password: String? = null): JsonObject =
     JsonObject(
@@ -306,6 +309,10 @@ fun newFolderConfig(defaults: JsonElement, offer: FolderOffer, path: String, pas
             "path" to JsonPrimitive(path),
             "type" to JsonPrimitive("receiveonly"),
             "paused" to JsonPrimitive(true),
+            "fsWatcherEnabled" to JsonPrimitive(false),
+            "rescanIntervalS" to JsonPrimitive(0),
+            "ignorePerms" to JsonPrimitive(true),
+            "maxConflicts" to JsonPrimitive(0),
             "devices" to JsonArray(listOf(folderDevice(offer.deviceId, password))),
         ),
     )

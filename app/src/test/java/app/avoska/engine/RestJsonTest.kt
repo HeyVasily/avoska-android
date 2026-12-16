@@ -296,9 +296,12 @@ class RestJsonTest {
         assertEquals("/data/folders/e2e-media", folder.str("path"))
         assertEquals("receiveonly", folder.str("type"))
         assertEquals("true", folder["paused"]!!.jsonPrimitive.content)
-        assertEquals(defaults.jsonObject["minDiskFree"], folder["minDiskFree"])
+        assertEquals(defaults.jsonObject["minDiskFree"], folder["minDiskFree"]) // other defaults kept
         assertEquals(peer, folder["devices"]!!.jsonArray.single().jsonObject.str("deviceID"))
-        assertEquals("3600", folder["rescanIntervalS"]!!.jsonPrimitive.content) // other defaults kept
+        assertEquals("0", folder["rescanIntervalS"]!!.jsonPrimitive.content)
+        assertEquals("false", folder["fsWatcherEnabled"]!!.jsonPrimitive.content)
+        assertEquals("true", folder["ignorePerms"]!!.jsonPrimitive.content)
+        assertEquals("0", folder["maxConflicts"]!!.jsonPrimitive.content)
     }
 
     @Test

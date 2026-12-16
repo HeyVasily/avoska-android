@@ -41,6 +41,9 @@ type group struct {
 	phone   *node
 	peers   []*node
 	library string // the app's own copies, outside the Syncthing folder
+	// adopted holds, per path of the running change, the local version the
+	// receive-only scan gave a held copy; nil for a path that was not held.
+	adopted map[string][]string
 }
 
 type phoneMode int
@@ -54,7 +57,7 @@ const (
 // newGroup starts the computers with files on the first one, then the phone
 // the way the app accepts a folder (receive-only, paused, "*", unpaused),
 // and waits until every device has every other device's index.
-func newGroup(t *testing.T, peers int, mode phoneMode, files map[string][]byte) *group {
+func newGroup(t *testing.T, peers int, mode phoneMode, files map[string][]byte, tweaks ...func(*config.FolderConfiguration)) *group {
 	t.Helper()
 	g := &group{t: t, phone: newNode(t, "phone"), library: t.TempDir()}
 	for i := range peers {
@@ -62,6 +65,10 @@ func newGroup(t *testing.T, peers int, mode phoneMode, files map[string][]byte) 
 	}
 	for name, data := range files {
 		g.peers[0].writeFile(name, data)
+		// A computer's usual mode; the library copies are 0600.
+		if err := os.Chmod(g.peers[0].path(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, p := range g.peers {
 		var others []*node
@@ -81,9 +88,10 @@ func newGroup(t *testing.T, peers int, mode phoneMode, files map[string][]byte) 
 	}
 	cfg := g.phone.baseConfig(g.peers...)
 	f := g.phone.folderConfig(&cfg, config.FolderTypeReceiveOnly, g.peers...)
-	f.Paused = true
-	f.IgnorePerms = true
-	f.MaxConflicts = 0
+	appFolderSettings(f)
+	for _, tweak := range tweaks {
+		tweak(f)
+	}
 	for _, p := range g.peers {
 		d, _, _ := cfg.Device(p.id)
 		d.RawNumConnections = 1
@@ -107,6 +115,17 @@ func newGroup(t *testing.T, peers int, mode phoneMode, files map[string][]byte) 
 	g.phone.patchFolder(map[string]any{"paused": false})
 	g.waitSettled()
 	return g
+}
+
+// appFolderSettings sets what the app's accepted folder (newFolderConfig in
+// RestJson.kt) sets on top of Syncthing's folder defaults: paused, no
+// watcher, no periodic rescans, permissions ignored and no conflict copies.
+func appFolderSettings(f *config.FolderConfiguration) {
+	f.Paused = true
+	f.FSWatcherEnabled = false
+	f.RescanIntervalS = 0
+	f.IgnorePerms = true
+	f.MaxConflicts = 0
 }
 
 func (g *group) all() []*node { return append([]*node{g.phone}, g.peers...) }
@@ -293,11 +312,11 @@ func (c change) paths() []string {
 // ignoreLines unignores exactly the paths of c and their parent
 // directories, but nothing else inside those directories. Syncthing applies
 // the first matching line, and a line for a directory also matches its
-// contents. Names with pattern characters would need escaping.
+// contents.
 func (c change) ignoreLines() []string {
 	var lines, dirs []string
 	for _, p := range c.paths() {
-		lines = append(lines, "!/"+p)
+		lines = append(lines, "!/"+escapePattern(p))
 		for _, d := range ancestors(p) {
 			if !slices.Contains(dirs, d) {
 				dirs = append(dirs, d)
@@ -306,9 +325,24 @@ func (c change) ignoreLines() []string {
 	}
 	slices.SortStableFunc(dirs, func(a, b string) int { return strings.Count(b, "/") - strings.Count(a, "/") })
 	for _, d := range dirs {
-		lines = append(lines, "/"+d+"/*", "!/"+d)
+		lines = append(lines, "/"+escapePattern(d)+"/*", "!/"+escapePattern(d))
 	}
 	return append(lines, "*")
+}
+
+// escapePattern escapes the glob characters of a name for an ignore line.
+// Every generated line starts with "/" or "!/", so the characters special
+// only at the start of a line need nothing. Backslash is Syncthing's escape
+// character outside Windows.
+func escapePattern(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		if strings.ContainsRune(`\*?[]{}`, r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // source is the library file whose content the change publishes or removes.
@@ -338,7 +372,6 @@ const (
 	superseded outcome = "superseded" // a concurrent change on a computer won
 	refused    outcome = "refused"    // a path no longer holds the phone's copy
 	stopped    outcome = "stopped"    // the run stopped after a stage, for a kill
-	rolledBack outcome = "rolled back"
 )
 
 func (g *group) libPath(name string) string {
@@ -424,11 +457,16 @@ func (g *group) resume(c change, from, until stage) outcome {
 			}
 			ph.setIgnores(c.ignoreLines())
 			ph.scanPaths() // full: reconciles the parents, which a scan of a path leaves out
+			g.adopted = map[string][]string{}
 			for _, p := range held {
-				if f := ph.dbFile(p); f.Local.Invalid || !slices.Equal(f.Local.Version, f.Global.Version) {
+				f := ph.dbFile(p)
+				if f.Local.Invalid || !slices.Equal(f.Local.Version, f.Global.Version) {
 					g.restore(c)
 					g.cleanup(c, false)
 					return refused
+				}
+				if slices.Contains(c.paths(), p) {
+					g.adopted[p] = f.Local.Version
 				}
 			}
 		case stageSendOnly:
@@ -437,6 +475,14 @@ func (g *group) resume(c change, from, until stage) outcome {
 			// scan. A scan request queues behind it, so the disk changes
 			// only after it; otherwise it can announce the change early.
 			ph.scanPaths(c.paths()...)
+			// Until the switch the folder was receive-only with the paths
+			// unignored, so Syncthing could pull a computer's newer file
+			// into them. Send-only pulls nothing: check the paths once more.
+			if !g.unchangedSinceAdopt(c) {
+				g.restore(c)
+				g.cleanup(c, false)
+				return refused
+			}
 		case stageDisk:
 			g.applyOnDisk(c)
 		case stageScan:
@@ -455,6 +501,23 @@ func (g *group) resume(c change, from, until stage) outcome {
 		return applied
 	}
 	return superseded
+}
+
+// unchangedSinceAdopt reports whether every held path still has the version
+// the adopt scan gave it, and every other path has no file.
+func (g *group) unchangedSinceAdopt(c change) bool {
+	g.t.Helper()
+	for _, p := range c.paths() {
+		local := g.phone.dbFile(p).Local
+		if v, held := g.adopted[p]; held {
+			if local.Invalid || local.Deleted || !slices.Equal(local.Version, v) {
+				return false
+			}
+		} else if local.live() || g.phone.has(p) {
+			return false
+		}
+	}
+	return true
 }
 
 // applyOnDisk makes the folder hold the result of c: the source gone, the
@@ -481,25 +544,28 @@ func (g *group) applyOnDisk(c change) {
 	}
 }
 
-// confirm waits until every computer has the phone's result for every path,
-// or a concurrent change on a computer has won over it.
+// confirm waits until a computer has the phone's result for every path, or a
+// concurrent change on a computer has won over it. The first computer that
+// has it is enough.
 func (g *group) confirm(c change) bool {
 	g.t.Helper()
 	won := true
-	waitFor(g.t, waitTimeout, "computers to have the phone's change", func() bool {
-		for _, p := range c.paths() {
-			f := g.phone.dbFile(p)
-			if !g.intended(c, p, f.Global) {
-				won = false
+	waitFor(g.t, waitTimeout, "a computer to have the phone's change", func() bool {
+		for _, peer := range g.peers {
+			has := true
+			for _, p := range c.paths() {
+				f := g.phone.dbFile(p)
+				if !g.intended(c, p, f.Global) {
+					won = false
+					return true
+				}
+				has = has && f.availableOn(peer)
+			}
+			if has {
 				return true
 			}
-			for _, peer := range g.peers {
-				if !f.availableOn(peer) {
-					return false
-				}
-			}
 		}
-		return true
+		return false
 	})
 	return won
 }
@@ -585,11 +651,21 @@ func writeAtomic(t *testing.T, path string, data []byte) {
 }
 
 // recoverOffline runs before Syncthing starts. With a journal it restores
-// receive-only and "*", so Syncthing never starts send-only.
+// receive-only and "*", so Syncthing never starts send-only, removes the
+// copies at the journal's paths and ends the journal. The app then runs the
+// change again; that attempt finds and completes an earlier result.
 func (g *group) recoverOffline() bool {
 	g.t.Helper()
-	if _, err := os.Stat(g.journalPath()); errors.Is(err, os.ErrNotExist) {
+	data, err := os.ReadFile(g.journalPath())
+	if errors.Is(err, os.ErrNotExist) {
 		return false
+	}
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	var c change
+	if err := json.Unmarshal(data, &c); err != nil {
+		g.t.Fatal(err)
 	}
 	path := filepath.Join(g.phone.home, "config.xml")
 	fd, err := os.Open(path)
@@ -608,36 +684,13 @@ func (g *group) recoverOffline() bool {
 	}
 	g.phone.writeConfig(cfg)
 	writeAtomic(g.t, g.phone.path(".stignore"), []byte("*\n"))
-	return true
-}
-
-// recoverOnline runs once the phone has every computer's index. The change
-// counts as done when every path shows the phone's result on every computer;
-// otherwise this attempt is rolled back and the app runs the change again.
-func (g *group) recoverOnline() outcome {
-	g.t.Helper()
-	data, err := os.ReadFile(g.journalPath())
-	if err != nil {
-		g.t.Fatal(err)
-	}
-	var c change
-	if err := json.Unmarshal(data, &c); err != nil {
-		g.t.Fatal(err)
-	}
-	done := true
 	for _, p := range c.paths() {
-		f := g.phone.dbFile(p)
-		want := g.intended(c, p, f.Global)
-		for _, peer := range g.peers {
-			want = want && f.availableOn(peer)
-		}
-		done = done && want
+		removeWithEmptyParents(g.t, g.phone.dir, p)
 	}
-	g.cleanup(c, done)
-	if done {
-		return applied
+	if err := os.Remove(g.journalPath()); err != nil {
+		g.t.Fatal(err)
 	}
-	return rolledBack
+	return true
 }
 
 // fileState is what the tests compare in a computer's folder.
@@ -856,6 +909,16 @@ func TestPhoneChangeHeldFileAnnouncesNothing(t *testing.T) {
 		t.Fatalf("computer sequences %v after a refused change, before %v", after, seqs)
 	}
 	assertRestored(t, g)
+
+	// Without ignorePerms the 0600 copy of the computer's 0644 file is a
+	// local change too: the app's folder needs the setting.
+	strict := newGroup(t, 1, phoneSubprocess, map[string][]byte{"c.mkv": randomData(5, 1000)},
+		func(f *config.FolderConfiguration) { f.IgnorePerms = false })
+	strict.hold("c.mkv")
+	if got := strict.apply(change{Kind: "delete", From: "c.mkv"}, stageAll); got != refused {
+		t.Fatalf("permissions compared: %s", got)
+	}
+	assertRestored(t, strict)
 }
 
 // Delete and rename of held files reach every computer; the computers
@@ -1056,45 +1119,40 @@ func TestPhoneChangeConcurrent(t *testing.T) {
 	assertRestored(t, g)
 }
 
-// A kill after every stage: the next start restores receive-only and "*"
-// from the journal before Syncthing runs, then finishes the change or rolls
-// it back, and the app runs a rolled-back change again.
+// A kill after every stage: before Syncthing starts again, the journal
+// restores receive-only and "*" and the copies are removed; the app then
+// runs the change again, which completes an earlier attempt's result or makes
+// the change anew. Also a kill once both computers have the change, and once
+// only one computer has it while the other is off.
 func TestPhoneChangeKill(t *testing.T) {
 	defer setCloseTimeout(time.Second)()
-	files := map[string][]byte{}
+	files := map[string][]byte{"keep.bin": randomData(1, 1000)}
 	stages := []stage{stageAdopt, stageSendOnly, stageDisk, stageScan, stageConfirm, stageRestore}
-	for _, s := range stages {
-		files[fmt.Sprintf("del%d.bin", s)] = randomData(uint64(100+s), 300<<10)
-		files[fmt.Sprintf("ren%d.bin", s)] = randomData(uint64(200+s), 300<<10)
+	cases := []string{"1", "2", "3", "4", "5", "6", "both", "one"}
+	for i, name := range cases {
+		files["del-"+name+".bin"] = randomData(uint64(100+i), 300<<10)
+		files["ren-"+name+".bin"] = randomData(uint64(200+i), 300<<10)
 	}
-	files["keep.bin"] = randomData(1, 1000)
 	g := newGroup(t, 2, phoneSubprocess, files)
 	for name := range files {
 		g.hold(name)
 	}
-	counts := map[outcome]int{}
-	defer func() {
-		g.t = t
-		for _, n := range g.all() {
-			n.t = t
-		}
-	}()
-	for _, s := range stages {
+	defer g.useT(t)
+	second := g.peers[1]
+
+	for i, name := range cases {
 		for _, c := range []change{
-			{Kind: "new", To: fmt.Sprintf("new/%d.bin", s)},
-			{Kind: "delete", From: fmt.Sprintf("del%d.bin", s)},
-			{Kind: "rename", From: fmt.Sprintf("ren%d.bin", s), To: fmt.Sprintf("moved/ren%d.bin", s)},
+			{Kind: "new", To: "new/" + name + ".bin"},
+			{Kind: "delete", From: "del-" + name + ".bin"},
+			{Kind: "rename", From: "ren-" + name + ".bin", To: "moved/ren-" + name + ".bin"},
 		} {
-			t.Run(fmt.Sprintf("%s after stage %d", c.Kind, s), func(t *testing.T) {
-				g.t = t
-				for _, n := range g.all() {
-					n.t = t
-				}
+			t.Run(c.Kind+" "+name, func(t *testing.T) {
+				g.useT(t)
 				var added map[string][]byte
 				var removed []string
 				switch c.Kind {
 				case "new":
-					data := randomData(uint64(300+s), 300<<10)
+					data := randomData(uint64(300+i), 300<<10)
 					writeWithTime(t, g.libPath(c.To), data, time.Now().Add(-time.Minute))
 					added = map[string][]byte{c.To: data}
 				case "delete":
@@ -1104,8 +1162,23 @@ func TestPhoneChangeKill(t *testing.T) {
 					added = map[string][]byte{c.To: files[c.From]}
 				}
 				before := snapshots(t, g)
-				if got := g.apply(c, s); got != stopped {
-					t.Fatalf("change %s", got)
+				switch name {
+				case "both":
+					// Both computers have the change; the restore did not run.
+					if got := g.apply(c, stageConfirm); got != stopped {
+						t.Fatalf("change %s", got)
+					}
+					g.waitSettled()
+				case "one":
+					// The first computer has the change, the second is off.
+					second.stop()
+					if got := g.apply(c, stageConfirm); got != stopped {
+						t.Fatalf("change %s", got)
+					}
+				default:
+					if got := g.apply(c, stages[i]); got != stopped {
+						t.Fatalf("change %s", got)
+					}
 				}
 				g.phone.kill()
 				if !g.recoverOffline() {
@@ -1119,83 +1192,119 @@ func TestPhoneChangeKill(t *testing.T) {
 					t.Fatalf("phone started with ignores %q", ign)
 				}
 				g.waitSettled()
-				got := g.recoverOnline()
-				counts[got]++
-				if got == rolledBack {
-					if again := g.apply(c, stageAll); again != applied {
-						t.Fatalf("after rollback: %s", again)
-					}
+				if got := g.apply(c, stageAll); got != applied {
+					t.Fatalf("run again: %s", got)
+				}
+				if !second.running() {
+					second.startSubprocess()
 				}
 				g.waitSettled()
 				assertPeers(t, g, before, removed, added)
 				assertRestored(t, g)
-				result(t, "recovery: %s", got)
 			})
 		}
 	}
-	result(t, "outcomes %v", counts)
+}
 
-	// A kill once the first computer has applied the change while the
-	// second is off: the attempt rolls back, the second computer gets the
-	// change from the first, and the retry completes it.
-	second := g.peers[1]
-	for _, c := range []change{
-		{Kind: "new", To: "new/partial.bin"},
-		{Kind: "delete", From: "del-partial.bin"},
-		{Kind: "rename", From: "ren-partial.bin", To: "moved/ren-partial.bin"},
+// useT points the group's helpers at t, so a subtest's failure stops that
+// subtest.
+func (g *group) useT(t *testing.T) {
+	g.t = t
+	for _, n := range g.all() {
+		n.t = t
+	}
+}
+
+// A computer changes a path while the phone's folder is still receive-only
+// with the path unignored: Syncthing pulls the computer's file, the check
+// after the switch to send-only refuses the change, and the computers keep
+// their content.
+func TestPhoneChangeAdoptWindow(t *testing.T) {
+	files := map[string][]byte{"r.bin": randomData(1, 200<<10), "d.bin": randomData(2, 200<<10)}
+	g := newGroup(t, 2, phoneInProcess, files)
+	defer g.useT(t)
+	computer := g.peers[0]
+	for i, c := range []change{
+		{Kind: "new", To: "n.bin"},
+		{Kind: "rename", From: "r.bin", To: "r2.bin"},
+		{Kind: "delete", From: "d.bin"},
 	} {
-		t.Run(c.Kind+" applied by one computer", func(t *testing.T) {
-			g.t = t
-			for _, n := range g.all() {
-				n.t = t
-			}
-			data := randomData(uint64(400+len(c.paths())*10+len(c.Kind)), 300<<10)
+		t.Run(c.Kind, func(t *testing.T) {
+			g.useT(t)
 			if c.Kind == "new" {
-				writeWithTime(t, g.libPath(c.To), data, time.Now().Add(-time.Minute))
+				writeWithTime(t, g.libPath(c.To), randomData(10, 100<<10), time.Now().Add(-time.Minute))
 			} else {
-				g.peers[0].writeFile(c.From, data)
-				g.peers[0].scan()
-				g.waitSettled()
 				g.hold(c.From)
 			}
-			before := snapshots(t, g)
-			second.stop()
-			if got := g.apply(c, stageScan); got != stopped {
-				t.Fatalf("change %s", got)
+			if got := g.apply(c, stageAdopt); got != stopped {
+				t.Fatalf("adopt: %s", got)
 			}
-			waitFor(t, waitTimeout, "the first computer applies the change", func() bool {
-				for _, p := range c.paths() {
-					if p == c.From && g.peers[0].has(p) || p == c.To && !g.peers[0].has(p) {
-						return false
-					}
-				}
-				return g.peers[0].synced()
+			// The computer writes the destination, or edits the deleted file.
+			path := c.To
+			if c.Kind == "delete" {
+				path = c.From
+			}
+			theirs := randomData(uint64(20+i), 150<<10)
+			writeWithTime(t, computer.path(path), theirs, time.Now())
+			computer.scan()
+			waitFor(t, waitTimeout, "the phone pulls the computer's file", func() bool {
+				local := g.phone.dbFile(path).Local
+				return local.live() && local.ModifiedBy == computer.id.Short().String() && local.Size == int64(len(theirs))
 			})
-			g.phone.kill()
-			if !g.recoverOffline() {
-				t.Fatal("no journal after the kill")
-			}
-			g.phone.startSubprocess()
 			g.waitSettled()
-			if got := g.recoverOnline(); got != rolledBack {
-				t.Fatalf("recovery with the second computer off: %s", got)
-			}
-			second.startSubprocess()
-			g.waitSettled()
-			if got := g.apply(c, stageAll); got != applied {
-				t.Fatalf("retry: %s", got)
+			before := snapshots(t, g)
+			if got := g.resume(c, stageSendOnly, stageAll); got != refused {
+				t.Fatalf("change after a pull: %s", got)
 			}
 			g.waitSettled()
-			var removed []string
-			added := map[string][]byte{}
-			if c.From != "" {
-				removed = []string{c.From}
+			assertPeers(t, g, before, nil, nil)
+			for _, p := range g.peers {
+				got, err := os.ReadFile(p.path(path))
+				if err != nil || !bytes.Equal(got, theirs) {
+					t.Errorf("%s lost the computer's %s: %v", p.name, path, err)
+				}
+				if copies := conflictCopies(t, p, path); len(copies) != 0 {
+					t.Errorf("%s: %d conflict copies of %s", p.name, len(copies), path)
+				}
 			}
-			if c.To != "" {
-				added[c.To] = data
-			}
-			assertPeers(t, g, before, removed, added)
 			assertRestored(t, g)
 		})
 	}
+}
+
+// Names with the glob characters of ignore patterns: the change unignores
+// exactly its paths, and a sibling whose name matches the unescaped pattern
+// stays ignored.
+func TestPhoneChangeSpecialNames(t *testing.T) {
+	files := map[string][]byte{
+		"[1080p] x {1}.mkv": randomData(1, 200<<10), "[1080p] y {1}.mkv": randomData(2, 200<<10),
+		"a*b?.bin": randomData(3, 1000), "axbx.bin": randomData(4, 1000),
+		"[dir]/f.bin": randomData(5, 1000), "d/f.bin": randomData(6, 1000),
+	}
+	g := newGroup(t, 2, phoneInProcess, files)
+	for _, name := range []string{"[1080p] x {1}.mkv", "a*b?.bin", "[dir]/f.bin"} {
+		g.hold(name)
+	}
+	before := snapshots(t, g)
+	for _, c := range []change{
+		{Kind: "delete", From: "[1080p] x {1}.mkv"},
+		{Kind: "rename", From: "a*b?.bin", To: "c[1].bin"},
+		{Kind: "rename", From: "[dir]/f.bin", To: "[dir]/g{2}.bin"},
+	} {
+		if got := g.apply(c, stageAdopt); got != stopped {
+			t.Fatalf("%+v: adopt %s", c, got)
+		}
+		for _, sibling := range []string{"[1080p] y {1}.mkv", "axbx.bin", "d/f.bin"} {
+			if f := g.phone.dbFile(sibling); f.Local.exists() && !f.Local.Ignored {
+				t.Fatalf("%+v unignored %s: %+v", c, sibling, f.Local)
+			}
+		}
+		if got := g.resume(c, stageSendOnly, stageAll); got != applied {
+			t.Fatalf("%+v: %s", c, got)
+		}
+	}
+	g.waitSettled()
+	assertPeers(t, g, before, []string{"[1080p] x {1}.mkv", "a*b?.bin", "[dir]/f.bin"},
+		map[string][]byte{"c[1].bin": files["a*b?.bin"], "[dir]/g{2}.bin": files["[dir]/f.bin"]})
+	assertRestored(t, g)
 }
