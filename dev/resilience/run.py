@@ -346,17 +346,22 @@ class Run:
             if step.get("select"):
                 record["select"] = self.select(path, True)
         elif op == "modify":
-            self.peer.write(path, *self.model.install(path, step["content"], step["size"]))
+            # A DUE name whose copy the phone shows has moved with its selection: the edit keeps it.
+            moved = self.model.carry.get(path) == scenario.DUE and self.model.holds(path, self.copy_sha(path))
+            self.peer.write(path, *self.model.install(path, step["content"], step["size"], moved=moved))
             self.scan()
             record["size"] = step["size"]
+            if moved:
+                record["moved"] = True
         elif op == "rename":
             new = self.model.new_path(step, path)
             # Read just before the rename and not stored: a settled copy must be there, and a held
-            # copy of a plain rename must follow it.
-            held = self.model.holds(path, self.copy_sha(path))
-            if self.model.must_hold(path) and not held:
+            # copy with its catalogue row is a move source the app's next folder read sees.
+            copy = self.model.holds(path, self.copy_sha(path))
+            if self.model.must_hold(path) and not copy:
                 raise Failure("INVARIANT", "complete", f"{path!r}, settled at the last checkpoint and untouched since, "
                               "lost its copy before the peer renamed it")
+            held = copy and self.catalogued(path)
             self.peer.rename(path, new)
             record.update(to=new, held=held, carry=self.model.rename(path, new, held))
             self.scan()
@@ -367,7 +372,12 @@ class Run:
         elif op in ("select", "reselect"):
             record["ok"] = self.select(path, True)
         elif op == "deselect":
-            record["ok"] = self.select(path, False)
+            listed = self.phone_lists_peer_index() if path in self.model.renamed else "listed"
+            if listed == "listed":
+                record["ok"] = self.select(path, False)
+            else:
+                # The phone has not listed the rename: the deselect waits for the next one.
+                record["skipped"] = listed
         elif op in ("sync", "stop", "resume"):
             record["ok"], record["detail"] = self.command(op)
         elif op == "kill":
@@ -402,6 +412,40 @@ class Run:
         else:
             self.model.deselect(path)
         return True
+
+    def phone_lists_peer_index(self):
+        """Whether the phone's index has reached the peer's current sequence, with a bounded
+        retry: "listed", "delayed" (it reads, but behind) or "unavailable" (no read succeeded)."""
+        seen = {}
+
+        def sequence():
+            status = self.peer.status(FOLDER)
+            seen["sequence"] = status.get("sequence") if isinstance(status, dict) else None
+            return (None if not isinstance(seen["sequence"], int) else True), str(status)[:200]
+        self.wait(30, "the peer's folder sequence can be read", sequence, "HARNESS")
+
+        reads = []
+
+        def listed():
+            s, detail = device.phone_json(f"/rest/db/status?folder={FOLDER}")
+            if s is None:
+                return None, detail
+            reads.append(True)
+            got = s.get("remoteSequence", {}).get(self.peer.device_id, -1)
+            return got >= seen["sequence"], f"phone has sequence {got} of {seen['sequence']}"
+        ok, _ = self.w.until(20, f"the phone lists the peer's index up to sequence {seen['sequence']}", listed)
+        return "listed" if ok else "delayed" if reads else "unavailable"
+
+    def catalogued(self, path):
+        """Whether catalogue.json has a settled row for `path` (no pending move)."""
+        seen = {}
+
+        def read():
+            seen["v"], ok = device.read_json("files/catalogue.json")
+            return (True if ok else None), ""
+        self.wait(30, "the app's catalogue can be read", read, "HARNESS")
+        rows = seen["v"].get("folders", {}).get(FOLDER, []) if isinstance(seen["v"], dict) else []
+        return any(isinstance(r, dict) and r.get("name") == path and "from" not in r for r in rows)
 
     def copy_sha(self, path):
         """The digest of the phone's copy of `path` now ("" when there is none)."""
@@ -513,6 +557,8 @@ class Run:
             return completed == "1" and unlocked == "RUNNING_UNLOCKED", f"boot completed={completed}, user={unlocked}"
 
         self.wait(300, "a new kernel boot has completed with user 0 unlocked", unlocked_after_reboot, "HARNESS")
+        if not self.peer.drop_connections(self.phone_id, self.wait):
+            raise Failure("HARNESS", None, "the peer did not close its connections to the rebooted phone")
         if adb("logcat", "-b", "crash", "-G", "1M")[0] != 0:
             raise Failure("HARNESS", None, "could not size the new crash log buffer to 1M")
         # A new logd may reuse the old PID. Validate coverage from zero on this boot. Do not clear it.
@@ -978,7 +1024,7 @@ class Run:
         return {
             "model": {"files": {p: {"size": e["size"], "sha256": e["sha256"], "mtime": e["mtime"]} for p, e in m.files.items()},
                       "deleted": sorted(m.deleted), "history": m.history, "expected": m.expected_map(),
-                      "moves": dict(m.moves)},
+                      "moves": dict(m.moves), "old_rules": sorted(m.old_rules)},
             "peer_index": index,
             "library": {k: files[k] for k in ("files", "staging", "other")},
             "app_files": files["app_files"],

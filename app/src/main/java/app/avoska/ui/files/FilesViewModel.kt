@@ -24,9 +24,12 @@ import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.TransferPause
+import app.avoska.engine.isAtOrUnder
 import app.avoska.open.MimeTypes
 import app.avoska.open.OpenResult
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
@@ -184,7 +187,16 @@ private data class LocalUi(
     val tapDownload: TapDownload? = null,
     val open: OpenRequest? = null,
     val noPlayer: NoPlayer? = null,
+    /**
+     * Keep choices shown before the listing has them. A saved one is dropped once the listing shows
+     * it or no longer lists the file, or when a later Download now of it or a folder above it ran;
+     * a failed one at once.
+     */
+    val keeps: Map<FileRef, KeepChoice> = emptyMap(),
 )
+
+/** Identity matters: a newer choice for the same file replaces an older one still being saved. */
+private class KeepChoice(val keep: Boolean, val written: Boolean = false)
 
 /** Files at [dir] ("" is the root) of the shared folder [folderId]. */
 class FilesViewModel(
@@ -242,6 +254,12 @@ class FilesViewModel(
             // combine can still hold the state from before the last change, such as an expired request.
             val ui = local.value
             build(status, prefs, listing, ui).also { state ->
+                // A saved choice is dropped once the listing shows it, or no longer lists the file.
+                if (listing != null) {
+                    val listed = (listing.entries + listing.onDevice).associate { it.ref to it.keep }
+                    val shown = ui.keeps.filter { (ref, choice) -> choice.written && listed[ref].let { it == null || it == choice.keep } }
+                    if (shown.isNotEmpty()) local.update { it.copy(keeps = it.keeps - shown.filter { (ref, c) -> it.keeps[ref] === c }.keys) }
+                }
                 // A request whose files have all left the device expires, so it never reopens for others.
                 val request = ui.removeGroup
                 if (request != null && listing != null && state.confirmRemoveGroup == null) {
@@ -310,8 +328,46 @@ class FilesViewModel(
             (ref.path.isEmpty() || pending.path == ref.path || pending.path.startsWith(ref.path + "/"))) {
             cancelPendingOpen()
         }
-        if (!engine.setKeep(ref, keep)) local.update { it.copy(message = FilesMessage.SelectionNotSaved) }
+        // Shown at once; the engine reads Syncthing's index for it, which can wait for a lock.
+        val choice = KeepChoice(keep)
+        local.update { it.copy(keeps = it.keeps + (ref to choice)) }
+        queue {
+            val saved = engine.setKeep(ref, keep)
+            local.update { ui ->
+                val mine = ui.keeps[ref] === choice
+                ui.copy(
+                    keeps = when {
+                        !mine -> ui.keeps
+                        saved -> ui.keeps + (ref to KeepChoice(keep, written = true))
+                        else -> ui.keeps - ref
+                    },
+                    message = if (saved) ui.message else FilesMessage.SelectionNotSaved,
+                )
+            }
+        }
     }
+
+    /**
+     * Runs [action] on [selectionWrites]. Once queued it runs even if this screen is left
+     * meanwhile: the user already saw the choice. [action] never suspends, so it runs whole.
+     */
+    private fun queue(action: () -> Unit) {
+        viewModelScope.launch(selectionWrites, start = CoroutineStart.ATOMIC) { action() }
+    }
+
+    /**
+     * On [selectionWrites]: Download now selects what it fetches, so the listing shows the choice of
+     * the saved choices it covers again. Those queued after it are still waiting and stay shown.
+     */
+    private fun downloadNow(ref: FileRef): Long? = engine.downloadNow(ref).also {
+        local.update { ui ->
+            ui.copy(keeps = ui.keeps.filter { (r, c) -> !c.written || r.folderId != ref.folderId || !r.path.isAtOrUnder(ref.path) })
+        }
+    }
+
+    /** Waits until the selection writes and Download now requests made so far have ended. */
+    @VisibleForTesting
+    internal suspend fun awaitSelectionWrites() = withContext(selectionWrites) {}
 
     /**
      * Flows 6 and 8: a file on the device opens; otherwise it downloads and then opens, if this
@@ -349,19 +405,22 @@ class FilesViewModel(
     }
 
     private fun openFile(entry: Entry, chooseApp: Boolean = false) {
-        // An outdated copy opens as it is.
-        val onDevice = entry.hasLocalCopy
-        val transfer = if (onDevice) null else engine.downloadNow(entry.ref) ?: run {
-            downloadFailed(entry.ref)
-            return
-        }
+        // An outdated copy opens as it is. The download is requested in order with the selection
+        // writes and, once queued, even if the screen is left: leaving ends only the open.
+        val submitted = if (entry.hasLocalCopy) null
+            else viewModelScope.async(selectionWrites, start = CoroutineStart.ATOMIC) { downloadNow(entry.ref) }
         cancelPendingOpen()
-        val download = transfer?.let { TapDownload(entry.ref) }
         pendingRef = entry.ref
-        local.update { it.copy(tapDownload = download) }
+        var download: TapDownload? = null
         pendingOpen = viewModelScope.launch {
             try {
+                val transfer = submitted?.await()
+                if (submitted != null && transfer == null) {
+                    downloadFailed(entry.ref)
+                    return@launch
+                }
                 if (transfer != null) {
+                    download = TapDownload(entry.ref).also { tap -> local.update { it.copy(tapDownload = tap) } }
                     // A paused transfer can still finish when resumed.
                     val state = engine.fileList(folderId, entry.ref.parent)
                         .map { list -> list.entries.firstOrNull { it.ref == entry.ref }?.state }
@@ -375,7 +434,7 @@ class FilesViewModel(
                 val target = withContext(Dispatchers.IO) { engine.openTarget(entry.ref) }
                 local.update { it.copy(open = OpenRequest(entry.ref, target, chooseApp)) }
             } finally {
-                if (download != null) local.update { if (it.tapDownload === download) it.copy(tapDownload = null) else it }
+                download?.let { tap -> local.update { if (it.tapDownload === tap) it.copy(tapDownload = null) else it } }
             }
         }
     }
@@ -419,8 +478,9 @@ class FilesViewModel(
     fun onMenuAction(row: FileRow, action: MenuAction) {
         local.update { it.copy(menu = null) }
         when (action) {
-            MenuAction.DOWNLOAD_NOW ->
-                if (engine.downloadNow(row.entry.ref) == null) downloadFailed(row.entry.ref)
+            MenuAction.DOWNLOAD_NOW -> queue {
+                if (downloadNow(row.entry.ref) == null) downloadFailed(row.entry.ref)
+            }
             MenuAction.OPEN -> openFile(row)
             MenuAction.OPEN_WITH -> openFile(row.entry, chooseApp = true)
             MenuAction.REMOVE -> requestRemove(row.entry.ref)
@@ -449,8 +509,8 @@ class FilesViewModel(
         val refs = shown.rows.map { it.entry.ref }
         // Deselecting the tapped file ends its download, so it does not open later by itself.
         if (pendingRef in refs) cancelPendingOpen()
-        viewModelScope.launch {
-            val saved = withContext(Dispatchers.IO) { engine.removeLocal(folderId, refs.map { it.path }) }
+        queue {
+            val saved = engine.removeLocal(folderId, refs.map { it.path })
             if (!saved) local.update { it.copy(message = FilesMessage.SelectionNotSaved) }
         }
     }
@@ -532,8 +592,9 @@ class FilesViewModel(
             if (dir.isEmpty()) files else files.filter { it.ref.path.startsWith("$dir/") }
         }
         val sort = ui.sort ?: prefs.sortOrder
-        val rows = if (ui.tab == FilesTab.ALL) listing?.entries?.map { FileRow(it) }
-            else onDevice?.map { FileRow(it, onDeviceTab = true) }
+        fun shown(entry: Entry) = ui.keeps[entry.ref]?.let { entry.copy(keep = it.keep) } ?: entry
+        val rows = if (ui.tab == FilesTab.ALL) listing?.entries?.map { FileRow(shown(it)) }
+            else onDevice?.map { FileRow(shown(it), onDeviceTab = true) }
         val list = if (listing?.acceptFailed == true && ui.tab == FilesTab.ALL && status.listSource != ListSource.OFFLINE) {
             FilesList.Unavailable
         } else filesList(
@@ -582,6 +643,14 @@ class FilesViewModel(
 
     private companion object {
         const val STOP_TIMEOUT_MILLIS = 5_000L
+
+        /**
+         * Selection writes and Download now requests of every files screen, one at a time in the
+         * order of the taps, so the last choice wins; off the main thread, as the engine reads
+         * Syncthing's index for them.
+         */
+        @OptIn(ExperimentalCoroutinesApi::class)
+        val selectionWrites = Dispatchers.IO.limitedParallelism(1)
     }
 }
 

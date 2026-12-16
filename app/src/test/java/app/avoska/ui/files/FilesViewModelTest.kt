@@ -9,6 +9,7 @@ import java.io.File
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FileRef
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.StateFlow
 import app.avoska.engine.SyncStatus
 import app.avoska.engine.SyncKind
@@ -320,6 +321,7 @@ class FilesViewModelTest {
     fun tappingAFileNotOnTheDeviceOpensItWhenTheDownloadEnds() = runBlocking {
         val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
         viewModel.openFile(row("Drone footage raw.mov"))
+        viewModel.awaitSelectionWrites()
         assertNull(viewModel.uiState.value.message)
         engine.advance(12_800 * MB)
         assertEquals(drone, withTimeout(TIMEOUT) { viewModel.uiState.first { it.open != null } }.open?.ref)
@@ -341,6 +343,7 @@ class FilesViewModelTest {
             } }
         }
         assertNull(state.open)
+        viewModel.awaitSelectionWrites()
         assertNull(engine.status.value.sync)
     }
 
@@ -362,6 +365,7 @@ class FilesViewModelTest {
         val download = withTimeout(TIMEOUT) { viewModel.uiState.first { it.tapDownload != null } }.tapDownload!!
         viewModel.cancelTapDownload(download)
         viewModel.onMenuAction(file, MenuAction.DOWNLOAD_NOW)
+        viewModel.awaitSelectionWrites()
         assertTrue(engine.status.value.sync != null)
     }
 
@@ -433,7 +437,7 @@ class FilesViewModelTest {
         val original = row("Conference talk.mp4")
         val updating = original.entry.copy(localBytes = 0, state = EntryState.Downloading(10, original.entry.sizeBytes))
         val target = OpenTarget(java.io.File("/library/empty.mp4"), updating.name)
-        var deselected = false
+        val deselected = CompletableDeferred<Unit>()
         val model = modelFor(object : SyncEngine by engine {
             override fun fileList(folderId: String, dir: String): Flow<FileList> =
                 MutableStateFlow(FileList(Listing.INDEXED, listOf(updating), listOf(updating)))
@@ -441,7 +445,7 @@ class FilesViewModelTest {
             override fun openTarget(ref: FileRef): OpenTarget? = target.takeIf { ref == updating.ref }
 
             override fun setKeep(ref: FileRef, keep: Boolean): Boolean {
-                if (ref == updating.ref && !keep) deselected = true
+                if (ref == updating.ref && !keep) deselected.complete(Unit)
                 return true
             }
         }, AppSettings(), DemoData.FOLDER_ID, "")
@@ -454,9 +458,9 @@ class FilesViewModelTest {
         model.toggleKeep(row, false)
         val removal = withTimeout(TIMEOUT) { model.uiState.first { it.confirmRemove != null } }
         assertEquals(row, removal.confirmRemove)
-        assertFalse(deselected)
+        assertFalse(deselected.isCompleted)
         model.confirmRemove()
-        assertTrue(deselected)
+        withTimeout(TIMEOUT) { deselected.await() }
     }
 
     private fun modelWithListing(entries: MutableStateFlow<List<Entry>>): FilesViewModel = modelFor(
@@ -471,6 +475,7 @@ class FilesViewModelTest {
     fun leavingTheScreenCancelsTheOpen() = runBlocking {
         val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
         viewModel.openFile(row("Drone footage raw.mov"))
+        viewModel.awaitSelectionWrites()
         viewModel.cancelPendingOpen()
         engine.advance(12_800 * MB)
         withTimeout(TIMEOUT) {
@@ -487,6 +492,7 @@ class FilesViewModelTest {
         engine.startSync()
         engine.pauseSync()
         viewModel.openFile(row("Drone footage raw.mov"))
+        viewModel.awaitSelectionWrites()
         engine.stopSync() // stops the tap-download; the paused sync is still there
         // The view model sees the stop on another thread. Without this wait the later download
         // could reach it first, and the file would open.
@@ -534,6 +540,7 @@ class FilesViewModelTest {
         engine.startSync()
         engine.pauseSync()
         model.openFile(row)
+        model.awaitSelectionWrites()
         engine.stopSync() // stops the tap-download; the paused sync is still there
         gate.complete(Unit)
         withTimeout(TIMEOUT) { model.openJob?.join() }
@@ -551,6 +558,7 @@ class FilesViewModelTest {
         assertTrue(viewModel.isOpenPending)
         viewModel.toggleKeep(row, false)
         assertFalse("ends with the deselect, without waiting for any state", viewModel.isOpenPending)
+        viewModel.awaitSelectionWrites()
         // Selected again and fetched by the same sync: not opened without a new tap.
         engine.setKeep(drone, true)
         assertEquals(engine.status.value.sync!!.id, engine.downloadNow(drone))
@@ -567,6 +575,7 @@ class FilesViewModelTest {
         val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
         val row = row("Drone footage raw.mov")
         viewModel.openFile(row)
+        viewModel.awaitSelectionWrites()
         engine.advance(1_000 * MB)
         viewModel.requestRemove(drone)
         viewModel.confirmRemove()
@@ -578,6 +587,7 @@ class FilesViewModelTest {
     fun deselectingAnotherFileKeepsTheOpen() = runBlocking {
         val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
         viewModel.openFile(row("Drone footage raw.mov"))
+        viewModel.awaitSelectionWrites()
         viewModel.toggleKeep(row("Conference talk.mp4").let { it.copy(entry = it.entry.copy(localBytes = 0)) }, false)
         assertTrue(viewModel.isOpenPending)
         engine.advance(12_800 * MB)
@@ -643,6 +653,106 @@ class FilesViewModelTest {
         withTimeout(TIMEOUT) { viewModel.uiState.first { s -> s.rows.orEmpty().any { it.entry.ref == drone && !it.entry.keep } } }
         assertNull(viewModel.uiState.value.message)
         collector.cancel()
+    }
+
+    @Test
+    fun choicesShowAtOnceAndReachTheEngineInTheOrderOfTheTaps() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val model = modelFor(object : SyncEngine by engine {
+            override fun setKeep(ref: FileRef, keep: Boolean): Boolean {
+                // A select that waits for Syncthing's index.
+                if (keep) runBlocking { gate.await() }
+                calls += if (keep) "select" else "deselect"
+                return engine.setKeep(ref, keep)
+            }
+
+            override fun downloadNow(ref: FileRef): Long? {
+                calls += "download"
+                return engine.downloadNow(ref)
+            }
+        }, AppSettings(), DemoData.FOLDER_ID, dir = "")
+        val collector = launch(Dispatchers.Default) { model.uiState.collect {} }
+        suspend fun shown(keep: Boolean) = withTimeout(TIMEOUT) {
+            model.uiState.first { s -> s.rows.orEmpty().any { it.entry.ref == drone && it.entry.keep == keep } }
+        }.rows!!.single { it.entry.ref == drone }
+        try {
+            val row = shown(keep = false)
+            model.toggleKeep(row, true)
+            shown(keep = true)
+            model.toggleKeep(row, false)
+            shown(keep = false)
+            model.onMenuAction(row, MenuAction.DOWNLOAD_NOW)
+            assertTrue(calls.isEmpty())
+        } finally {
+            // The writes of every files screen share one queue.
+            gate.complete(Unit)
+        }
+        model.awaitSelectionWrites()
+        assertEquals(listOf("select", "deselect", "download"), calls)
+        assertTrue(shown(keep = true).entry.keep)
+        collector.cancel()
+    }
+
+    @Test
+    fun aDeselectQueuedBehindDownloadNowStaysShown() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val deselecting = CompletableDeferred<Unit>()
+        val model = modelFor(object : SyncEngine by engine {
+            override fun setKeep(ref: FileRef, keep: Boolean): Boolean {
+                deselecting.complete(Unit)
+                runBlocking { gate.await() }
+                return engine.setKeep(ref, keep)
+            }
+        }, AppSettings(), DemoData.FOLDER_ID, dir = "")
+        val collector = launch(Dispatchers.Default) { model.uiState.collect {} }
+        try {
+            val row = withTimeout(TIMEOUT) { model.uiState.first { s -> s.rows.orEmpty().any { it.entry.ref == drone } } }
+                .rows!!.single { it.entry.ref == drone }
+            model.onMenuAction(row, MenuAction.DOWNLOAD_NOW)
+            model.toggleKeep(row, false)
+            withTimeout(TIMEOUT) { deselecting.await() }
+            // The listing already has the download's select; the deselect is still being saved.
+            val shown = withTimeout(TIMEOUT) {
+                model.uiState.first { s -> s.rows.orEmpty().any { it.entry.ref == drone && it.entry.state != EntryState.NotSelected } }
+            }.rows!!.single { it.entry.ref == drone }
+            assertFalse(shown.entry.keep)
+        } finally {
+            gate.complete(Unit)
+        }
+        model.awaitSelectionWrites()
+        collector.cancel()
+    }
+
+    @Test
+    fun aChoiceQueuedBehindASlowWriteIsSavedAfterTheScreenCloses() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val slow = object : SyncEngine by engine {
+            override fun setKeep(ref: FileRef, keep: Boolean): Boolean {
+                if (keep) runBlocking { gate.await() }
+                calls += if (keep) "select" else "deselect"
+                return engine.setKeep(ref, keep)
+            }
+        }
+        val store = androidx.lifecycle.ViewModelStore()
+        val model = androidx.lifecycle.ViewModelProvider(store, object : androidx.lifecycle.ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
+                FilesViewModel(slow, AppSettings(), DemoData.FOLDER_ID, "") as T
+        })[FilesViewModel::class.java]
+        try {
+            val row = withTimeout(TIMEOUT) { model.uiState.first { s -> s.rows.orEmpty().any { it.entry.ref == drone } } }
+                .rows!!.single { it.entry.ref == drone }
+            model.toggleKeep(row, true)
+            model.toggleKeep(row, false)
+            store.clear() // Back
+        } finally {
+            gate.complete(Unit)
+        }
+        model.awaitSelectionWrites()
+        assertEquals(listOf("select", "deselect"), calls)
+        assertFalse(engine.fileList(DemoData.FOLDER_ID, "").first().entries.single { it.ref == drone }.keep)
     }
 
     @Test
@@ -773,6 +883,7 @@ class FilesViewModelTest {
         val collector = launch(Dispatchers.Default) { model.uiState.collect {} }
         val row = withTimeout(TIMEOUT) { model.uiState.first { !it.rows.isNullOrEmpty() } }.rows!!.single()
         model.openFile(row)
+        model.awaitSelectionWrites()
         status.value = status.value.copy(sync = null)
         withTimeout(TIMEOUT) { model.openJob?.join() }
         assertFalse(model.isOpenPending)
@@ -817,6 +928,7 @@ class FilesViewModelTest {
         val collector = launch(Dispatchers.Default) { model.uiState.collect {} }
         val row = withTimeout(TIMEOUT) { model.uiState.first { !it.rows.isNullOrEmpty() } }.rows!!.single()
         model.openFile(row)
+        model.awaitSelectionWrites()
         current.value = listOf(entry(EntryState.OnDevice, local = 100))
         status.value = status.value.copy(sync = null)
         assertEquals(OpenRequest(clip, target), withTimeout(TIMEOUT) { model.uiState.first { it.open != null } }.open)

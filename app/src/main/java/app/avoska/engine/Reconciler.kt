@@ -20,7 +20,8 @@ enum class IndexState { FILE, DELETED, ABSENT, OTHER }
 
 data class IndexedFile(val name: String, val state: IndexState, val identity: FileIdentity? = null)
 
-data class LocalMove(val from: String, val to: FileIdentity)
+/** [carry]: the new name is not kept by its own rule and takes the old name's selection. */
+data class LocalMove(val from: String, val to: FileIdentity, val carry: Boolean = false)
 
 data class Reconciliation(
     val local: Map<String, LocalCopy>,
@@ -29,6 +30,10 @@ data class Reconciliation(
     val pending: List<RemoteEntry>,
     val moves: List<LocalMove>,
     val metadata: List<FileIdentity>,
+    /** The cancellations the plan saw, for the session's cleanup to end. */
+    val cancellations: List<Cancellation> = emptyList(),
+    /** The selects recorded without their content that stayed unresolved, for the cleanup to end. */
+    val selects: Set<String> = emptySet(),
 )
 
 /** Plans catalogue updates using only the currently available index. */
@@ -55,6 +60,7 @@ object Reconciler {
         indexed: Map<String, IndexedFile>,
         rules: Map<String, Boolean>,
         active: Set<String> = emptySet(),
+        cancellations: List<Cancellation> = emptyList(),
     ): Reconciliation {
         val local = mutableMapOf<String, LocalCopy>()
         val tombstones = mutableSetOf<String>()
@@ -90,10 +96,12 @@ object Reconciler {
             val identity = remote?.identity
             if (identity != null && path !in active) {
                 val matching = sources[identity.blocksHash to identity.size]
-                val source = matching?.firstOrNull { kept || SelectionStore.isKept(rules, it.name) }
+                val source = matching?.firstOrNull {
+                    SelectionStore.mayMove(rules, cancellations, it.name, identity, SelectionStore.isKept(rules, it.name))
+                }
                 if (source != null) {
                     matching.remove(source)
-                    moves += LocalMove(source.name, identity)
+                    moves += LocalMove(source.name, identity, carry = !kept)
                     local[path] = LocalCopy.CURRENT
                     continue
                 }
@@ -101,6 +109,34 @@ object Reconciler {
 
             if (kept) pending += entry
         }
-        return Reconciliation(local, tombstones, pending, moves, metadata)
+        return Reconciliation(local, tombstones, pending, moves, metadata, cancellations)
     }
+}
+
+/**
+ * One read of [folderId]: resolves the cancellations the index lists now, plans with the
+ * selection and applies the plan. [lookup] reads index entries by name. The caller serializes it
+ * with index reads, transfers and other catalogue changes.
+ */
+internal fun reconcileFolder(
+    folderId: String,
+    tree: List<RemoteEntry>,
+    active: Set<String>,
+    catalogue: Catalogue,
+    selection: SelectionStore,
+    cleanup: Boolean,
+    lookup: (List<String>) -> List<IndexedFile>,
+): Reconciliation {
+    val held = catalogue.entries(folderId)
+    // Deselects and selects whose name the index did not list yet are resolved before the plan.
+    val unresolved = selection.cancellations(folderId).filter { !it.resolved }.map { it.name }
+    val indexed = lookup((held.keys + unresolved + selection.pendingSelects(folderId)).distinct()).associateBy { it.name }
+    selection.resolveCancellations(folderId) { Cancellation.resolve(it.name, indexed[it.name], held, indexed) }
+    selection.resolveSelects(folderId, indexed)
+    val candidates = Reconciler.matchCandidates(tree, held, indexed, active)
+    val matches = if (candidates.isEmpty()) emptyMap() else lookup(candidates).associateBy { it.name }
+    val result = Reconciler.plan(tree, held, indexed + matches, selection.snapshot(folderId), active, selection.cancellations(folderId))
+        .copy(selects = selection.pendingSelects(folderId))
+    catalogue.apply(folderId, result, selection, cleanup)
+    return result
 }
