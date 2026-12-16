@@ -110,6 +110,18 @@ class DemoSyncEngine(
             FileList(s.listing(folderId), entries, local)
         }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
+    override fun searchFiles(folderId: String, query: String): Flow<FileList> {
+        val search = NameSearch(query)
+        return state.map { s ->
+            val inFolder = s.files.values.filter { it.ref.folderId == folderId }
+            val folders = inFolder.flatMap { f -> f.ref.path.split('/').dropLast(1).runningReduce { a, b -> "$a/$b" } }
+                .distinct().filter(search::matches)
+                .map { path -> s.folderEntry(FileRef(folderId, path), inFolder.filter { it.ref.path.startsWith("$path/") }) }
+            val files = inFolder.filter { search.matches(it.ref.path) }
+            FileList(s.listing(folderId), files.map { s.fileEntry(it) } + folders, files.filter { it.local != LocalCopy.NONE }.map { s.fileEntry(it) })
+        }.distinctUntilChanged().flowOn(Dispatchers.Default)
+    }
+
     override fun setKeep(ref: FileRef, keep: Boolean): Boolean {
         mutate { s -> keepChanged(s, ref, keep) }
         return true

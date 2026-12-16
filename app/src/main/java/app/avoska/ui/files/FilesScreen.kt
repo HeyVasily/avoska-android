@@ -23,8 +23,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,6 +41,7 @@ import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -52,7 +51,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
@@ -70,7 +68,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.avoska.R
-import app.avoska.SortOrder
 import app.avoska.engine.Entry
 import app.avoska.engine.EntryState
 import app.avoska.engine.FileKind
@@ -108,6 +105,9 @@ fun FilesScreen(
     onOpenNetworkServers: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val query by viewModel.search.query.collectAsStateWithLifecycle()
+    BackHandler(enabled = query != null) { viewModel.search.close() }
+    val sortMenu = SortMenuState(state.sort, state.sortMenu, viewModel::showSortMenu, viewModel::dismissSortMenu, viewModel::selectSort)
     LaunchedEffect(state.accepted, active) {
         if (active && state.accepted != null) viewModel.consumeAccepted()?.let(onAccepted)
     }
@@ -161,10 +161,18 @@ fun FilesScreen(
     Scaffold(
         topBar = {
             Column {
-                FilesTopBar(
-                    state.title, state.connectionDetails, onBack, onOpenSettings,
-                    viewModel::retryEngineStart, onOpenNetworkServers, state.syncedAtMillis,
-                )
+                val typed = query
+                if (typed != null) {
+                    SearchTopBar(typed, viewModel.search::type, viewModel.search::close, sortMenu)
+                } else {
+                    FilesTopBar(
+                        state.title, state.connectionDetails, onBack, onOpenSettings,
+                        viewModel::retryEngineStart, onOpenNetworkServers, state.syncedAtMillis,
+                    ) {
+                        SearchAction(viewModel.search::open)
+                        SortMenu(sortMenu)
+                    }
+                }
                 FolderBanners(
                     viewModel.folderId, state.connection, state.offers, state.passwordProblem, viewModel::turnOffOfflineMode,
                     viewModel::acceptOffer, viewModel::ignoreOffer, onFolderPassword,
@@ -173,7 +181,6 @@ fun FilesScreen(
                     IntroducerBanner(offer) { accept -> viewModel.answerIntroducerOffer(offer.deviceId, accept) }
                 }
                 Tabs(state, viewModel::selectTab)
-                SortRow(state.sort, viewModel::selectSort)
             }
         },
         bottomBar = {
@@ -205,17 +212,21 @@ fun FilesScreen(
         },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
-        when (val list = state.list) {
+        @Composable
+        fun fileRow(row: FileRow, path: String? = null) = FileRowItem(
+            row = row,
+            onClick = { if (row.entry.isFolder) onOpenFolder(row.entry.ref.path) else viewModel.openFile(row) },
+            onToggle = { viewModel.toggleKeep(row, it) },
+            onMenu = { viewModel.showMenu(row.entry.ref) },
+            path = path,
+        )
+        val search = state.search?.takeIf { query != null }
+        if (search != null) {
+            SearchList(search, state.folderLabel, padding) { row, path -> fileRow(row, path) }
+        } else when (val list = state.list) {
             is FilesList.Rows -> LazyColumn(Modifier.fillMaxSize(), rememberListStateHeldAtTop(), contentPadding = padding) {
                 fun rows(entries: List<FileRow>) {
-                    items(entries, key = { it.entry.ref.path }) { row ->
-                        FileRowItem(
-                            row = row,
-                            onClick = { if (row.entry.isFolder) onOpenFolder(row.entry.ref.path) else viewModel.openFile(row) },
-                            onToggle = { viewModel.toggleKeep(row, it) },
-                            onMenu = { viewModel.showMenu(row.entry.ref) },
-                        )
-                    }
+                    items(entries, key = { it.entry.ref.path }) { row -> fileRow(row) }
                 }
                 val groups = list.groups
                 if (groups == null) rows(list.entries) else groups.forEach { group ->
@@ -228,27 +239,7 @@ fun FilesScreen(
                     rows(group.rows)
                 }
             }
-            else -> {
-                val text = when (list) {
-                    FilesList.Removed -> stringResource(R.string.folder_removed)
-                    FilesList.NothingKept -> stringResource(R.string.empty_on_device)
-                    FilesList.Empty -> stringResource(R.string.empty_folder)
-                    FilesList.Offline -> stringResource(R.string.file_list_offline)
-                    FilesList.Unavailable -> stringResource(R.string.file_list_unavailable)
-                    is FilesList.Getting -> list.device?.let { stringResource(R.string.getting_file_list_from, it) }
-                        ?: stringResource(R.string.getting_file_list)
-                    is FilesList.NoPeer -> list.device?.let { stringResource(R.string.file_list_no_named_peer, it) }
-                        ?: stringResource(R.string.file_list_no_peer)
-                }
-                Row(
-                    Modifier.padding(padding).padding(24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (list is FilesList.Getting) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
-                    Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
+            else -> ListMessage(list, padding)
         }
     }
 
@@ -335,33 +326,55 @@ private fun Tabs(state: FilesUiState, onSelect: (FilesTab) -> Unit) {
     }
 }
 
+/** Search results with each row's folder under its name, or the message that nothing matches. */
 @Composable
-private fun SortRow(sort: SortOrder, onSelect: (SortOrder) -> Unit) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.padding(start = 16.dp, top = 2.dp, bottom = 2.dp),
-    ) {
-        Text(stringResource(R.string.sort_by), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        val labels = mapOf(
-            SortOrder.NAME to R.string.sort_name,
-            SortOrder.SIZE to R.string.sort_size,
-            SortOrder.DATE to R.string.sort_date,
+private fun SearchList(
+    search: SearchResults,
+    folderLabel: String,
+    padding: PaddingValues,
+    row: @Composable (FileRow, String) -> Unit,
+) {
+    search.waiting?.let {
+        ListMessage(it, padding)
+        return
+    }
+    if (search.rows.isEmpty()) {
+        Text(
+            stringResource(R.string.search_no_match, search.query),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(padding).padding(24.dp),
         )
-        SortOrder.entries.forEach { order ->
-            val selected = order == sort
-            FilterChip(
-                selected = selected,
-                onClick = { onSelect(order) },
-                label = { Text(stringResource(labels.getValue(order)), fontSize = 14.sp) },
-                border = FilterChipDefaults.filterChipBorder(
-                    enabled = true,
-                    selected = selected,
-                    borderColor = MaterialTheme.colorScheme.outline,
-                    selectedBorderColor = Color.Transparent,
-                ),
-            )
+        return
+    }
+    LazyColumn(Modifier.fillMaxSize(), rememberLazyListState(), contentPadding = padding) {
+        items(search.rows, key = { it.entry.ref.path }) { found ->
+            row(found, groupTitle(found.entry.ref.parent, folderLabel))
         }
+    }
+}
+
+/** Why a list has no rows: getting it, unavailable, offline, empty and the like. */
+@Composable
+private fun ListMessage(list: FilesList, padding: PaddingValues) {
+    val text = when (list) {
+        is FilesList.Rows -> return
+        FilesList.Removed -> stringResource(R.string.folder_removed)
+        FilesList.NothingKept -> stringResource(R.string.empty_on_device)
+        FilesList.Empty -> stringResource(R.string.empty_folder)
+        FilesList.Offline -> stringResource(R.string.file_list_offline)
+        FilesList.Unavailable -> stringResource(R.string.file_list_unavailable)
+        is FilesList.Getting -> list.device?.let { stringResource(R.string.getting_file_list_from, it) }
+            ?: stringResource(R.string.getting_file_list)
+        is FilesList.NoPeer -> list.device?.let { stringResource(R.string.file_list_no_named_peer, it) }
+            ?: stringResource(R.string.file_list_no_peer)
+    }
+    Row(
+        Modifier.padding(padding).padding(24.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (list is FilesList.Getting) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
+        Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -386,7 +399,14 @@ private fun GroupHeader(title: String, localBytes: Long, onRemove: () -> Unit) {
 }
 
 @Composable
-private fun FileRowItem(row: FileRow, onClick: () -> Unit, onToggle: (Boolean) -> Unit, onMenu: () -> Unit) {
+private fun FileRowItem(
+    row: FileRow,
+    onClick: () -> Unit,
+    onToggle: (Boolean) -> Unit,
+    onMenu: () -> Unit,
+    /** A search result's folder, shown under its name. */
+    path: String? = null,
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -400,6 +420,16 @@ private fun FileRowItem(row: FileRow, onClick: () -> Unit, onToggle: (Boolean) -
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
             Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp, lineHeight = 22.sp)
+            if (path != null) {
+                Text(
+                    path,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             val state = entry.state
             if (state is EntryState.Downloading) {
                 ThinProgress(

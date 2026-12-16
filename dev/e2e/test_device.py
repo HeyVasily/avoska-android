@@ -167,6 +167,18 @@ class FakeDeviceTest(unittest.TestCase):
         with self.fake({WINDOWS: [CLEAR_WINDOWS, 0, "cut"]}):
             self.assertIsNone(self.device.clear_focus())
 
+    def test_settling_waits_for_boot_and_a_load_below_one_and_a_half_per_cpu(self):
+        for boot, load, expected in (
+            ("0", "0.50 0.40 0.30 1/200 999\n4", False),
+            ("1", "6.10 9.00 4.00 3/400 999\n4", False),
+            ("1", "5.90 9.00 4.00 3/400 999\n4", True),
+            ("1", "garbled", None),
+        ):
+            with self.subTest(boot=boot, load=load), self.fake({
+                "getprop sys.boot_completed": [boot, 0, ""], "cat /proc/loadavg && nproc": [load, 0, ""],
+            }):
+                self.assertIs(self.device.settled()[0], expected)
+
     def test_startup_waits_through_pending_draw(self):
         boot = {"getprop sys.boot_completed": ["1", 0, ""]}
         pending = CLEAR_WINDOWS.replace("mDrawState=HAS_DRAWN", "mDrawState=DRAW_PENDING")
@@ -238,6 +250,7 @@ class FakeDeviceTest(unittest.TestCase):
         for index, (title, windows) in enumerate(cases):
             with self.subTest(title=title), self.fake({
                 "getprop sys.boot_completed": ["1", 0, ""], WINDOWS: [CLEAR_WINDOWS, 0, ""],
+                "cat /proc/loadavg && nproc": ["0.50 0.40 0.30 1/200 999\n4", 0, ""],
             }, mode="screenshot"), patch.dict(os.environ, {
                 "FAKE_PNG": base64.b64encode(png).decode(),
                 "FAKE_WINDOWS_AFTER_CAPTURE": windows,

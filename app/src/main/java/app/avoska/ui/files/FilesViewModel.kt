@@ -128,6 +128,7 @@ data class FilesUiState(
     val syncedAtMillis: Long? = null,
     val tab: FilesTab = FilesTab.ALL,
     val sort: SortOrder = SortOrder.NAME,
+    val sortMenu: Boolean = false,
     val list: FilesList = FilesList.Getting(),
     val onDeviceBytes: Long? = null,
     val bar: SyncBar,
@@ -155,6 +156,8 @@ data class FilesUiState(
     /** Flow 8: no app can play this video; the dialog suggests VLC. */
     val noPlayer: NoPlayer? = null,
     val introducerOffer: IntroducerOffer? = null,
+    /** Matches of an open search with text; the screen shows them instead of [list]. */
+    val search: SearchResults? = null,
 ) {
     val connection: Connection get() = connectionDetails.connection
     val rows: List<FileRow>? get() = (list as? FilesList.Rows)?.entries
@@ -177,6 +180,7 @@ private data class LocalUi(
     val tab: FilesTab = FilesTab.ALL,
     /** Storage's size order for this screen; otherwise the saved order applies. */
     val sort: SortOrder? = null,
+    val sortMenu: Boolean = false,
     val menu: FileRef? = null,
     val remove: FileRef? = null,
     /** The On device group to remove and the files it held when the user pressed Remove. */
@@ -216,6 +220,8 @@ class FilesViewModel(
             else -> LocalUi()
         },
     )
+    /** Kept apart from the rest of the screen's state; its matches join it in [build]. */
+    val search = FileSearch(engine, folderId)
     private val offerRetries = mutableMapOf<Pair<String, String>, FilesMessage.FolderAcceptFailed>()
     private var pendingOpen: Job? = null
     /** The file [pendingOpen] opens. */
@@ -247,16 +253,22 @@ class FilesViewModel(
         combine(
             engine.status,
             settings.preferences,
-            engine.fileList(folderId, dir).map<FileList, FileList?> { it }.onStart { emit(null) },
+            combine(
+                engine.fileList(folderId, dir).map<FileList, FileList?> { it }.onStart { emit(null) },
+                search.matches.onStart { emit(null) },
+                ::Pair,
+            ),
             local,
             indexDeadline,
-        ) { status, prefs, listing, _, _ ->
+        ) { status, prefs, (listing, matches), _, _ ->
             // combine can still hold the state from before the last change, such as an expired request.
             val ui = local.value
-            build(status, prefs, listing, ui).also { state ->
+            build(status, prefs, listing, ui, matches).also { state ->
                 // A saved choice is dropped once the listing shows it, or no longer lists the file.
+                // Search results count as listed, so a result in another folder keeps its choice.
                 if (listing != null) {
-                    val listed = (listing.entries + listing.onDevice).associate { it.ref to it.keep }
+                    val found = matches?.list?.let { it.entries + it.onDevice }.orEmpty()
+                    val listed = (listing.entries + listing.onDevice + found).associate { it.ref to it.keep }
                     val shown = ui.keeps.filter { (ref, choice) -> choice.written && listed[ref].let { it == null || it == choice.keep } }
                     if (shown.isNotEmpty()) local.update { it.copy(keeps = it.keeps - shown.filter { (ref, c) -> it.keeps[ref] === c }.keys) }
                 }
@@ -309,8 +321,11 @@ class FilesViewModel(
 
     fun selectSort(sort: SortOrder) {
         settings.setSortOrder(sort)
-        local.update { it.copy(sort = null) }
+        local.update { it.copy(sort = null, sortMenu = false) }
     }
+
+    fun showSortMenu() = local.update { it.copy(sortMenu = true) }
+    fun dismissSortMenu() = local.update { it.copy(sortMenu = false) }
 
     fun toggleKeep(row: FileRow, keep: Boolean) {
         when {
@@ -583,6 +598,7 @@ class FilesViewModel(
         prefs: Preferences,
         listing: FileList?,
         ui: LocalUi,
+        matches: SearchMatches? = null,
     ): FilesUiState {
         val folder = status.folders.firstOrNull { it.id == folderId }
         val label = folder?.label ?: folderId
@@ -607,13 +623,27 @@ class FilesViewModel(
             val groups = groupOnDevice(found.entries, sort)
             found.copy(entries = groups.flatMap { it.rows }, groups = groups)
         }
-        val byRef = (list as? FilesList.Rows)?.entries.orEmpty().associateBy { it.entry.ref }
+        val search = matches?.let { found ->
+            val unread = ui.tab == FilesTab.ALL && (found.list.listing == null || found.list.acceptFailed)
+            if (!unread) return@let searchResults(found, ui.tab, sort, ::shown)
+            val waiting = when {
+                list !is FilesList.Rows -> list
+                found.list.acceptFailed -> FilesList.Unavailable
+                status.listSource == ListSource.OFFLINE -> FilesList.Offline
+                else -> FilesList.Getting()
+            }
+            SearchResults(found.query, emptyList(), waiting)
+        }
+        // Row actions work on search results too; a row in both keeps the list's version.
+        val byRef = search?.rows.orEmpty().associateBy { it.entry.ref } +
+            (list as? FilesList.Rows)?.entries.orEmpty().associateBy { it.entry.ref }
         return FilesUiState(
             title = if (dir.isEmpty()) label else dir.substringAfterLast('/'),
             connectionDetails = status.connectionDetails(prefs),
             syncedAtMillis = status.folders.firstOrNull { it.id == folderId }?.syncedAtMillis,
             tab = ui.tab,
             sort = sort,
+            sortMenu = ui.sortMenu,
             list = list,
             onDeviceBytes = onDevice?.sumOf { it.localBytes },
             bar = syncBar(status, prefs),
@@ -638,6 +668,7 @@ class FilesViewModel(
             tapDownload = ui.tapDownload,
             open = ui.open,
             noPlayer = ui.noPlayer,
+            search = search,
         )
     }
 

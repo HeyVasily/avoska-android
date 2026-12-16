@@ -122,7 +122,8 @@ If Syncthing could not start, the sheet offers Retry. It also offers Discovery a
 - The folder list and Files show the same global Sync bar.
 - Two tabs: "All files" and "On device". Files opens on On device when Offline mode is on or the phone has no network. The tab label shows the total size of files on the device.
 - On device groups files by their parent folder. Each heading shows the path in the share, or the share name for files at its root. The group's Remove action shows its size and confirms the removal of the listed files together. A single journal write deselects the group so startup can finish an interrupted removal.
-- Sort by name, size or modification date. The app saves the order across folders. The default is name. There is no search.
+- Sort by name, size or modification date from the sort menu in the top bar. The app saves the order across folders. The default is name.
+- Search from the top bar: typing part of a name lists the matching files and folders of the whole shared folder on All files, or the matching files on the device on On device. Case and accents do not matter. Each result shows its folder and keeps the switch, tap and menu; a folder opens on tap. Back closes the search and shows the folder again.
 - Each row shows name, size and state. Folders show their total size. A partly selected folder shows how much of the total is selected.
 - Each row has a "keep on device" toggle. Toggling a folder applies to everything inside it, including files added to it later.
 - File states: not selected, selected and waiting for sync, downloading, on device, update available.

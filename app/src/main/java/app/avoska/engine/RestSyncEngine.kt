@@ -309,6 +309,28 @@ internal class RestSyncEngine(
         })
     }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
+    override fun searchFiles(folderId: String, query: String): Flow<FileList> = flow {
+        cataloguePublished.first { it }
+        val search = NameSearch(query)
+        // Names are matched again only when the tree changes, not on every transfer update.
+        var searched: List<RemoteEntry>? = null
+        var matched = emptySet<String>()
+        var listed = emptySet<String>()
+        val acceptFailed = live.map { folderId in it.failedAccepts }.distinctUntilChanged()
+        emitAll(combine(folders.map { it[folderId] }, selection.rules.map { it[folderId].orEmpty() }, transfers.state, acceptFailed) { data, rules, state, failed ->
+            val tree = data?.tree
+            if (tree !== searched) {
+                searched = tree
+                listed = tree.orEmpty().mapTo(hashSetOf()) { it.path }
+                matched = tree.orEmpty().filter { search.matches(it.path) }.mapTo(hashSetOf()) { it.path }
+            }
+            val view = data?.let { folderView(folderId, it, rules, state) }
+            // Only copies the tree does not list need their names matched here.
+            val onDevice = view?.onDevice().orEmpty().filter { it.ref.path in matched || (it.ref.path !in listed && search.matches(it.ref.path)) }
+            FileList(data?.listing, view?.entriesIn(matched).orEmpty(), onDevice, failed)
+        })
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
+
     private fun folderView(id: String, data: FolderData, rules: Map<String, Boolean>, state: TransferState) =
         FolderView(
             id, data.tree, rules, data.local, data.held,

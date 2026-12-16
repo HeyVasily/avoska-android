@@ -82,17 +82,19 @@ class EvidenceTest(unittest.TestCase):
         path = "Action 019.pdf"
         runner = run.Run.__new__(run.Run)
         runner.device_command = mock.Mock()
-        bars = {"Sort by": (38, 138), "Pause": (187, 574)}
+        # Edges: the tab row ends at 162, Pause is centred at 574.
+        bars = {"All files": (0, 114, 76, 162), "Pause": (150, 550, 224, 598)}
 
         def until(_, __, observe):
             self.assertFalse(observe()[0])
             self.assertTrue(observe())
 
         runner.wait = until
-        with mock.patch.object(device, "ui_positions", side_effect=[dict(bars, **{path: (110, 102)}),
-                                                                  dict(bars, **{path: (113, 238)})]):
+        # A row centred in the lower half of the tab row is still behind the toolbar.
+        with mock.patch.object(device, "ui_positions", side_effect=[dict(bars, **{path: (16, 130, 210, 170)}),
+                                                                  dict(bars, **{path: (16, 210, 210, 266)})]):
             runner.tap_opening_row(path)
-        self.assertEqual(runner.device_command.call_args_list, [mock.call("input swipe 38 247 38 465 300"),
+        self.assertEqual(runner.device_command.call_args_list, [mock.call("input swipe 38 265 38 471 300"),
                                                                 mock.call("input tap 113 238")])
 
     def test_ui_positions_use_enabled_nodes_in_avoska_and_reject_a_truncated_dump(self):

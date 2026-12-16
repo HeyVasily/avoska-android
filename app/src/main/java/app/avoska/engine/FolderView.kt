@@ -25,6 +25,21 @@ internal class FolderView(
             directories.filter { direct(it.path) }.map(::folderEntry)
     }
 
+    /** Files and folders anywhere in the folder whose path is in [paths]. */
+    fun entriesIn(paths: Set<String>): List<Entry> {
+        val dirs = directories.filter { it.path in paths }
+        // One pass over the files collects every listed folder's content.
+        val content = HashMap<String, MutableList<RemoteEntry>>()
+        if (dirs.isNotEmpty()) for (f in files) {
+            var parent = f.path
+            while ('/' in parent) {
+                parent = parent.substringBeforeLast('/')
+                if (parent in paths) content.getOrPut(parent, ::mutableListOf) += f
+            }
+        }
+        return files.filter { it.path in paths }.map(::fileEntry) + dirs.map { folderEntry(it, content[it.path].orEmpty()) }
+    }
+
     fun onDevice(): List<Entry> {
         val listed = files.filter { localOf(it) != LocalCopy.NONE }
         val paths = listed.mapTo(hashSetOf()) { it.path }
@@ -68,8 +83,7 @@ internal class FolderView(
         hasLocalCopy = localOf(f) != LocalCopy.NONE,
     )
 
-    private fun folderEntry(d: RemoteEntry): Entry {
-        val content = files.filter { it.path.startsWith("${d.path}/") }
+    private fun folderEntry(d: RemoteEntry, content: List<RemoteEntry> = files.filter { it.path.startsWith("${d.path}/") }): Entry {
         val kept = content.filter { isKept(it.path) }
         val states = kept.map(::fileState)
         val state = when {

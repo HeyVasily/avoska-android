@@ -21,4 +21,4 @@ The app shows every screen, notification and message in the languages the operat
 ## Done
 
 ## Next
-Ask the operator which languages to add, then inventory the user-visible text that is not yet in resources.
+Deferred until after the Google Play release, or until the operator decides otherwise. Then ask the operator which languages to add, and inventory the user-visible text that is not yet in resources.

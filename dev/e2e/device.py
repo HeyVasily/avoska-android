@@ -286,6 +286,24 @@ class Device:
         return False, ("waiting for the System UI status bar to draw and a window to have focus" if system_ui
                        else "no System UI on this image; waiting for an activity to have focus")
 
+    def settled(self):
+        """Whether Android has booted and its one-minute load fell below 1.5 per CPU.
+
+        Right after a boot on a busy host the load can stay far above that for minutes, and
+        System UI or Play services then stop responding and show a dialog.
+        """
+        boot = self.read("getprop sys.boot_completed")
+        if boot != "1":
+            return (False if boot is not None else None), "Android boot has not completed"
+        raw = self.read("cat /proc/loadavg && nproc")
+        match = re.fullmatch(r"(\d+\.\d+) \S+ \S+ \S+ \S+\s+(\d+)", (raw or "").strip())
+        if match is None:
+            return None, "could not read the load average and CPU count"
+        load, cpus = float(match[1]), int(match[2])
+        if load >= 1.5 * cpus:
+            return False, f"load {load} on {cpus} CPUs"
+        return True, ""
+
     def require_clear_screen(self):
         if self.clear_focus() is None:
             raise Failure("could not verify that System UI is ready and the screen is clear")
@@ -345,9 +363,11 @@ def evaluate(raw, predicate):
 def main():
     action, destination = sys.argv[1:]
     path = Path(destination)
-    device = Device(path if action == "wait" else path.parent)
+    device = Device(path if action in {"settle", "wait"} else path.parent)
     try:
-        if action == "wait":
+        if action == "settle":
+            waits.Waits(path / "settle-waits.jsonl", scale=1).wait(600, "the emulator settles after boot", device.settled)
+        elif action == "wait":
             waits.Waits(path / "system-ui-waits.jsonl", scale=1).wait(600, "System UI ready", device.system_ui_ready)
         elif action == "check":
             device.require_clear_screen()

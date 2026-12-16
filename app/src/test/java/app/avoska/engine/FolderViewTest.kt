@@ -18,6 +18,15 @@ class FolderViewTest {
     private fun List<Entry>.byPath() = associateBy { it.ref.path }
 
     @Test
+    fun searchRowsMatchTheRowsOfTheirOwnFolder() {
+        val view = view(rules = mapOf("Series/Episode 01.mkv" to true), local = mapOf("Series/Episode 01.mkv" to LocalCopy.CURRENT))
+        val found = view.entriesIn(setOf("Series", "Series/Episode 01.mkv")).byPath()
+        assertEquals(view.entriesAt("").byPath().getValue("Series"), found.getValue("Series"))
+        assertEquals(view.entriesAt("Series").byPath().getValue("Series/Episode 01.mkv"), found.getValue("Series/Episode 01.mkv"))
+        assertEquals(2, found.size)
+    }
+
+    @Test
     fun rootListsDirectFilesAndFolders() {
         val rows = view().entriesAt("").byPath()
         assertEquals(setOf("Notes.pdf", "Series", "Empty"), rows.keys)
