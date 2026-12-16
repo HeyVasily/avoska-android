@@ -18,9 +18,9 @@ touches:
 ---
 
 ## Goal
-The user shares a file from any app to Avoska, picks a folder of the library and a name, and the file reaches the computers. The user can also delete, rename or move a file that is on the phone. The phone keeps a new file until the chosen devices have it, for at least a chosen time, and then frees the space.
+The user shares a file from any app to Avoska, picks a folder of the library and a name, and the file reaches the computers. The user can also delete, rename or move a file that is on the phone. A file added from the phone stays on the phone as a selected file; until a computer has confirmed it, it cannot be switched off or removed from the phone.
 
-The library folder stays receive-only with the ignore set `*` at all other times. For one change at a time, the app holds every transfer, switches the folder to send-only, lets Syncthing scan exactly the changed paths, waits until the chosen devices have the result, and then restores receive-only and `*`. A change works on files that are on the phone; the app offers it only for them.
+The library folder stays receive-only with the ignore set `*` at all other times. For one change at a time, the app holds every transfer, switches the folder to send-only, lets Syncthing scan exactly the changed paths, waits until one computer that shares the folder has the result, and then restores receive-only and `*`. A change works on files that are on the phone; the app offers it only for them.
 
 ## Steps
 - [x] Prove the mechanism with host tests in `engine/` against real peers (the same harness as the existing host tests):
@@ -30,21 +30,23 @@ The library folder stays receive-only with the ignore set `*` at all other times
   - delete and rename of such a file: the peers apply the delete, or detect the rename from the blocks;
   - a concurrent change on a computer gives Syncthing's conflict copy, and no data is lost;
   - a kill at every step: the next start restores receive-only and `*` from a journal and finishes or rolls back the change.
-- [ ] Record the design in `docs/decisions.md`: the switch, the journal, which devices must confirm a change, the minimum keep time, and file versioning on the always-online computer as the safety net.
+- [x] Record the design in `docs/decisions.md`: the switch, the journal, confirmation by the first computer that has the result, and the switch guard for unconfirmed files.
+- [ ] Move the switch, the journal and the recovery from the host tests into the bridge and the engine, with an API covered by the host tests; turn off the folder's watcher and periodic rescans while it is switched; confirmation by one computer.
 - [ ] Share target (`ACTION_SEND`, `ACTION_SEND_MULTIPLE`): pick a folder and a name, copy the file into the app, a queue with progress and the same job, network and notification rules as downloads.
 - [ ] Delete, rename and move in the file menu for files on the phone, with confirmation.
+- [ ] Switch guard: until a computer has confirmed a file added from the phone, its switch cannot be turned off and Remove from device is refused.
 - [ ] Resilience: phone changes in the scenario, with kills and network loss during the switch; the computers' folders never lose a file the user did not delete.
 - [ ] Screenshots, `docs/design/flows.md`, `docs/verification.md`.
 
 ## Done
-- The mechanism holds against the pinned Syncthing with two computers: `engine/phone_change_test.go`, run with `bash dev/test-engine.sh -test.run '^TestPhoneChange'`. Findings and the switch sequence are the draft entry "Changes from the phone" in `docs/decisions.md`.
+- The mechanism holds against the pinned Syncthing with two computers: `engine/phone_change_test.go`, run with `bash dev/test-engine.sh -test.run '^TestPhoneChange'`. The switch runs in the tests over REST; the app and the bridge have no phone change code yet.
   - `TestPhoneChangeNewFile`: new files in a new and in an existing directory reach both computers; nothing else changes.
   - `TestPhoneChangeRestoreKeepsIndex`: the restore keeps the phone's list and the computers' indexes; the bridge then downloads an updated file and the phone's own file.
   - `TestPhoneChangeHeldFileAnnouncesNothing`: a held copy takes the global version and nothing is announced; a copy with another modification time is refused.
   - `TestPhoneChangeDeleteAndRename`: delete, rename in place and move to a new directory; the computers keep the inode of a renamed file.
   - `TestPhoneChangeConcurrent`: delete or new file against a newer or older edit on a computer; no content is lost.
   - `TestPhoneChangeKill`: a kill after every stage for a new file, a delete and a rename, and a kill once one computer applied the change while the other was off.
-- The switch runs in the tests over REST; the app and the bridge have no phone change code yet.
+- The design is the accepted entry "Changes from the phone" in `docs/decisions.md`. The tests still wait for every computer; the move into the bridge switches them to confirmation by one.
 
 ## Next
-Step 2: write the design in `docs/decisions.md` from the draft entry, deciding which devices must confirm and the minimum keep time. Open points for it: special characters in ignore lines need escaping; a device with only encrypted data was not tested.
+Design pass for the implementation: where the switch lives, the journal format, the queue, how running downloads wait, and the UI flows. Then move the switch into the bridge and the engine. Open points: special characters in ignore lines need escaping; a device with only encrypted data was not tested.
