@@ -41,7 +41,32 @@ internal interface SyncthingProcess : Staging {
     fun downloadProgress(id: String): TransferProgress
     fun cancelDownload(id: String)
     fun stagedBytes(target: File): Long
+
+    /**
+     * Starts the switch for [change] in [folderId], with [source] the outbox file of a new file
+     * or the library copy of a renamed or deleted one; returns the job ID. Throws when the bridge
+     * refuses it.
+     */
+    fun startChange(folderId: String, change: PhoneChange, source: File): String =
+        throw UnsupportedOperationException("changes from the phone")
+    fun changeProgress(id: String): ChangeProgress = throw UnsupportedOperationException("changes from the phone")
+    fun cancelChange(id: String): Unit = throw UnsupportedOperationException("changes from the phone")
 }
+
+/**
+ * A change's progress in the bridge. [state]: running, applied, superseded, refused, cancelled
+ * or failed; [partial]: a superseded rename whose new name is the phone's; [result]: the
+ * destination's index entry when applied.
+ */
+data class ChangeProgress(
+    val state: String,
+    val reason: String = "",
+    val error: String = "",
+    val partial: Boolean = false,
+    val bytesDone: Long = 0,
+    val bytesTotal: Long = 0,
+    val result: FileIdentity? = null,
+)
 
 /** The real Syncthing, in this process through the gomobile bridge (engine/bridge). */
 internal object BridgeProcess : SyncthingProcess {
@@ -107,6 +132,36 @@ internal object BridgeProcess : SyncthingProcess {
     override fun cancelDownload(id: String) = Bridge.cancelDownload(id)
 
     override fun stagedBytes(target: File): Long = Bridge.stagedBytes(target.absolutePath).toLong()
+
+    override fun startChange(folderId: String, change: PhoneChange, source: File): String {
+        val request = JsonObject(buildMap {
+            put("id", JsonPrimitive(change.id))
+            put("kind", JsonPrimitive(change.kind.name.lowercase(java.util.Locale.ROOT)))
+            change.from?.let { put("from", JsonPrimitive(it)) }
+            change.to?.let { put("to", JsonPrimitive(it)) }
+            put("source", JsonPrimitive(source.absolutePath))
+        })
+        return Bridge.startChange(folderId, request.toString())
+    }
+
+    override fun changeProgress(id: String): ChangeProgress {
+        val item = Json.parseToJsonElement(Bridge.changeProgress(id)).jsonObject
+        val result = (item["result"] as? JsonObject)?.let { r ->
+            // The bridge names the destination by the request; the caller fills the name in.
+            FileIdentity("", r.number("size"), r.text("modTime"), r.text("version"), r.text("blocksHash"))
+        }
+        return ChangeProgress(
+            state = item.text("state"),
+            reason = item.text("reason"),
+            error = item.text("error"),
+            partial = item["partial"]?.jsonPrimitive?.booleanOrNull == true,
+            bytesDone = item.number("bytesDone"),
+            bytesTotal = item.number("bytesTotal"),
+            result = result,
+        )
+    }
+
+    override fun cancelChange(id: String) = Bridge.cancelChange(id)
 
     override fun stagedFiles(target: File): List<StagedFile> =
         Json.parseToJsonElement(Bridge.stagedFiles(target.absolutePath)).jsonArray.map { row ->

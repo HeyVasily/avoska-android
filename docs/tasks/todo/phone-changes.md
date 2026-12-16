@@ -32,7 +32,7 @@ The library folder stays receive-only with the ignore set `*` at all other times
   - a kill at every step: the next start restores receive-only and `*` from a journal and removes the copies; the change then runs again and completes.
 - [x] Record the design in `docs/decisions.md`: the switch, the journal, confirmation by the first computer that has the result, and the switch guard for unconfirmed files.
 - [x] Move the switch, the journal and the recovery from the host tests into the bridge, with an API covered by the host tests; the folder settings (no watcher, no rescans, permissions ignored, no conflict copies) also for existing folders at start.
-- [ ] The engine's queue of changes, the outbox, the finish of a confirmed change and the guards, with unit tests.
+- [x] The engine's queue of changes, the outbox, the finish of a confirmed change and the guards, with unit tests.
 - [ ] Share target (`ACTION_SEND`, `ACTION_SEND_MULTIPLE`): pick a folder and a name, copy the file into the app, a queue with progress and the same job, network and notification rules as downloads.
 - [ ] Delete, rename and move in the file menu for files on the phone, with confirmation.
 - [ ] Switch guard: until a computer has confirmed a file added from the phone, its switch cannot be turned off and Remove from device is refused.
@@ -50,8 +50,9 @@ The library folder stays receive-only with the ignore set `*` at all other times
   - `TestPhoneChangeAdoptWindow`: a computer's file pulled before the switch to send-only refuses the change, and the computers keep it.
   - `TestPhoneChangeSpecialNames`: names with glob characters; their siblings stay ignored.
   - `TestPhoneChangeCancel`, `TestPhoneChangeUnreadableJournal`, `TestPhoneChangeRejectsInvalid`, `TestPhoneChangeFolderSettings`: cancel at each stage, a start refused with an unreadable journal, invalid requests, and the folder settings forced at start.
+- The engine queues changes (`PhoneChanges`), sends them first in a Sync or an automatic update (`Transfers`), finishes a confirmed change in the library, also at the next start, and guards the paths of unfinished ones; the UI does not offer changes yet. Unit tests: `PhoneChangesTest`; `PhoneChangeFinishTest` (a start finishes confirmed changes at every step, a delete keeps its directory's rule, guarded files cannot be deselected or removed); `TransfersTest` (changes before downloads, a failing folder held back for the run, the confirmation timeout, Pause, the automatic update's failure limit); `RemovalsTest` (a guarded file survives its directory's cleanup, an unreadable queue deletes nothing).
 - The design is the accepted entry "Changes from the phone" in `docs/decisions.md`. Accepted folders have no watcher or periodic rescans, ignore permissions and make no conflict copies.
 - A hard link in the app's data directory is refused on the API 34 and 36 emulators; the switch copies files.
 
 ## Next
-The engine's queue of changes and its guards. Open point: a device with only encrypted data was not tested; until it is, such a device never confirms and a folder shared only with such devices has no changes.
+The share target. Open point: a device with only encrypted data was not tested; until it is, such a device never confirms and a folder shared only with such devices has no changes.

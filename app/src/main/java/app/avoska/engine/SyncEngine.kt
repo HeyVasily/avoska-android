@@ -100,6 +100,21 @@ interface SyncEngine {
 
     fun removeFolder(folderId: String): Boolean = false
 
+    /** Changes made on the phone that no computer has confirmed yet, in the order they are sent. */
+    val phoneChanges: StateFlow<List<PhoneChange>> get() = NO_PHONE_CHANGES
+
+    /**
+     * Renames or moves a file that is on the phone, on every computer too; [to] is the new
+     * folder-relative path. Null when queued; a Sync then sends it. Otherwise why not.
+     */
+    fun renameFile(folderId: String, from: String, to: String): ChangeRefusal? = ChangeRefusal.UNAVAILABLE
+
+    /** Deletes a file that is on the phone, on every computer too. Null when queued. */
+    fun deleteEverywhere(folderId: String, path: String): ChangeRefusal? = ChangeRefusal.UNAVAILABLE
+
+    /** Cancels a change that is not running and not confirmed yet; false otherwise. */
+    suspend fun cancelChange(id: String): Boolean = false
+
     suspend fun removeDevice(deviceId: String): Boolean = false
 
     suspend fun ignoreDevice(deviceId: String): Boolean
@@ -336,3 +351,5 @@ internal fun listingForBrowse(receipt: Boolean, tree: List<RemoteEntry>?): Listi
     receipt || tree.isNotEmpty() -> Listing.INDEXED
     else -> Listing.UNCONFIRMED
 }
+
+private val NO_PHONE_CHANGES: StateFlow<List<PhoneChange>> = kotlinx.coroutines.flow.MutableStateFlow(emptyList())

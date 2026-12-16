@@ -128,6 +128,15 @@ internal interface TransferBackend {
     /** A run ended that left nothing selected to fetch: the time of the last sync. */
     suspend fun synced() = Unit
     fun report(error: Exception) = Unit
+
+    /** Queued changes from the phone, in order; a Sync or an automatic update sends them first. */
+    fun pendingChanges(): List<PhoneChange> = emptyList()
+    /** Starts [change] in the bridge; its job ID. Throws when it cannot start. */
+    suspend fun startChange(change: PhoneChange): String = throw UnsupportedOperationException()
+    suspend fun changeProgress(id: String): ChangeProgress = throw UnsupportedOperationException()
+    suspend fun cancelChange(id: String) = Unit
+    /** Records how [change] ended: finishes an applied one, renames or drops a superseded one, counts a failure. */
+    suspend fun changeEnded(change: PhoneChange, progress: ChangeProgress) = Unit
 }
 
 /**
@@ -254,6 +263,8 @@ internal class Transfers(
         var priorities = request.refs.distinct()
         var holdTaken = false
         var batch: Batch? = null
+        /** The running change from the phone, with its job ID. */
+        var change: Pair<PhoneChange, String>? = null
         var closed = false
         var filesDone = 0
         var bytesDone = 0L
@@ -811,7 +822,7 @@ internal class Transfers(
         var reachable = emptySet<String>()
         try {
             result = interruption(run, starting = true) ?: awaitStartup(run)
-                ?: (if (request.kind == SyncKind.UPDATE) awaitComputer(run) else null) ?: execute(run)
+                ?: (if (request.kind == SyncKind.UPDATE) awaitComputer(run) else null) ?: sendChanges(run) ?: execute(run)
         } catch (e: CancellationException) {
             cancelled = true
             result = instruction(run) ?: systemResult(request, stoppedForConnectivity())
@@ -825,6 +836,7 @@ internal class Transfers(
             withContext(NonCancellable) {
                 try {
                     try {
+                        cancelChange(run)
                         cancelBatch(run)
                     } finally {
                         backend.flush()
@@ -954,6 +966,89 @@ internal class Transfers(
     }
 
     private fun windowEnded(run: Run): Boolean = nowMillis() >= run.connectBy
+
+    /**
+     * Sends the queued changes from the phone before any download: a Sync and an automatic
+     * update, which carry the sync network setting; never a Download now. Each change is tried
+     * once per run. After a change of a folder fails or times out, the folder's other changes wait
+     * for the next run, so a computer that never confirms costs one wait per run, not one per file.
+     * An automatic update leaves a change that failed [MAX_CHANGE_FAILURES] times in a row to a Sync.
+     * Pause, Stop and the loss of every computer end the run as they do downloads.
+     */
+    private suspend fun sendChanges(run: Run): TransferResult? {
+        if (run.request.kind == SyncKind.SINGLE_DOWNLOAD) return null
+        val tried = mutableSetOf<String>()
+        val skipped = mutableSetOf<String>()
+        while (true) {
+            interruption(run)?.let { return it }
+            val reachable = backend.reachable()
+            val change = backend.pendingChanges().firstOrNull { c ->
+                c.id !in tried && c.folderId !in skipped && c.folderId in reachable &&
+                    (run.request.kind != SyncKind.UPDATE || c.failures < MAX_CHANGE_FAILURES)
+            } ?: return null
+            tried += change.id
+            val label = DiagnosticText.transfer(run.request.kind)
+            val id = try {
+                withContext(NonCancellable) { backend.startChange(change).also { run.change = change to it } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                backend.report(e)
+                DiagnosticLog.info("$label could not send a change from the phone: ${DiagnosticText.reason(e)}")
+                backend.changeEnded(change, ChangeProgress("failed", error = e.message.orEmpty()))
+                skipped += change.folderId
+                continue
+            }
+            DiagnosticLog.info("$label sending a change from the phone: ${change.kind.name.lowercase()}")
+            var bytes = -1L
+            var progressAt = nowMillis()
+            var awayAt: Long? = null
+            var progress: ChangeProgress
+            while (true) {
+                interruption(run)?.let { result ->
+                    cancelChange(run)
+                    return result
+                }
+                progress = backend.changeProgress(id)
+                if (progress.state != "running") break
+                val now = nowMillis()
+                if (progress.bytesDone != bytes) {
+                    bytes = progress.bytesDone
+                    progressAt = now
+                }
+                awayAt = if (change.folderId in backend.reachable()) null else awayAt ?: now
+                val away = awayAt?.let { now - it >= CONNECTION_TIMEOUT_MILLIS } == true
+                if (away || now - progressAt >= CHANGE_STALL_MILLIS) {
+                    DiagnosticLog.info("$label gave up waiting for a computer to confirm a change from the phone")
+                    val ended = cancelChange(run, timedOut = true)
+                    if (ended?.state == "failed") skipped += change.folderId
+                    break
+                }
+                waitForChange(run)
+            }
+            if (run.change == null) continue
+            run.change = null
+            withContext(NonCancellable) { backend.changeEnded(change, progress) }
+            if (progress.state == "failed" || progress.state == "cancelled") skipped += change.folderId
+        }
+    }
+
+    /**
+     * Cancels the running change and records how it ended: one that a computer confirmed before
+     * the cancel took effect is applied all the same. A cancel for a confirmation that did not
+     * come ([timedOut]) counts as a failure; one for Pause, Stop or a lost connection does not.
+     */
+    private suspend fun cancelChange(run: Run, timedOut: Boolean = false): ChangeProgress? {
+        val (change, id) = run.change ?: return null
+        return withContext(NonCancellable) {
+            backend.cancelChange(id)
+            run.change = null
+            var progress = backend.changeProgress(id)
+            if (timedOut && progress.state == "cancelled") progress = progress.copy(state = "failed", reason = "no-confirmation")
+            backend.changeEnded(change, progress)
+            progress
+        }
+    }
 
     private suspend fun execute(run: Run): TransferResult {
         var startFailures = 0
@@ -1305,6 +1400,12 @@ internal class Transfers(
         private const val MAX_START_ATTEMPTS = 3
         private const val MAX_READ_ATTEMPTS = 3
         private const val POLL_MILLIS = 1_000L
+
+        /** A change waits this long for a connected computer to make progress fetching it. */
+        const val CHANGE_STALL_MILLIS = 10 * 60 * 1_000L
+
+        /** An automatic update leaves a change that failed this often in a row to a Sync. */
+        const val MAX_CHANGE_FAILURES = 3
         private val UPDATE = TransferRequest(SyncKind.UPDATE)
         private val SYNC = TransferRequest(SyncKind.SYNC)
         private val NETWORK_PAUSE = TransferResult.Paused(TransferPause.NETWORK)

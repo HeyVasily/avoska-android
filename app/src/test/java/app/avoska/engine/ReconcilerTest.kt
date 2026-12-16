@@ -37,6 +37,22 @@ class ReconcilerTest {
     }
 
     @Test
+    fun pathsOfUnfinishedChangesFromThePhoneAreLeftToTheirChange() {
+        // The phone renamed old/a to new/a; the computers already have it, so the index shows the rename.
+        val held = mapOf("old/a" to identity("old/a"))
+        val tree = listOf(entry("new/a"), entry("new/b"))
+        val indexed = mapOf("old/a" to IndexedFile("old/a", IndexState.DELETED)) +
+            tree.map { indexed(identity(it.path)) }.associateBy { it.name }
+        val plan = Reconciler.plan(
+            tree, held, indexed, rules = mapOf("old" to true, "new" to true), guarded = setOf("old/a", "new/a"),
+        )
+
+        assertEquals(emptyList<String>(), plan.tombstones.toList())
+        assertEquals(emptyList<Any>(), plan.moves)
+        assertEquals(listOf("new/b"), plan.pending.map { it.path })
+    }
+
+    @Test
     fun moveMatchesSameHashAndSizeOnceInNameOrder() {
         val held = listOf("old/z", "old/a").associateWith { identity(it) }
         val tree = listOf(entry("new/z"), entry("new/a"), entry("new/b"), entry("new/changed"), entry("new/large", 20))

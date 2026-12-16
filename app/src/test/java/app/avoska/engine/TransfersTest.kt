@@ -2021,6 +2021,82 @@ class TransfersTest {
         )
     }
 
+    @Test
+    fun aSyncSendsTheQueuedChangesBeforeItsDownloads() = runTest {
+        val f = fixture(ONE)
+        f.backend.changes += change("a", ONE.folderId)
+        f.backend.onPlan = { assertEquals("changes go first", listOf("a" to "applied"), f.backend.changeEnds) }
+        assertTrue(f.transfers.request(SYNC))
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+        assertEquals(listOf("a"), f.backend.changeStarts)
+        assertEquals(emptyList<PhoneChange>(), f.backend.changes)
+        assertEquals(listOf(listOf(ONE)), f.backend.starts)
+    }
+
+    @Test
+    fun aFailedChangeHoldsBackOnlyItsFolderForTheRun() = runTest {
+        val f = fixture(ONE, TWO)
+        f.backend.changes += listOf(change("a", ONE.folderId), change("b", ONE.folderId), change("c", TWO.folderId))
+        f.backend.changeAnswer = { if (it.id == "a") ChangeProgress("failed", reason = "no-space") else ChangeProgress("applied") }
+        assertTrue(f.transfers.request(SYNC))
+        assertEquals(TransferResult.Finished(2), f.transfers.run(SYNC))
+        assertEquals(listOf("a", "c"), f.backend.changeStarts)
+        assertEquals(listOf("a", "b"), f.backend.changes.map { it.id })
+        assertEquals(1, f.backend.changes.first().failures)
+
+        // The next run tries the folder again, from its first change.
+        f.backend.changeAnswer = { ChangeProgress("applied") }
+        assertTrue(f.transfers.request(SYNC))
+        f.transfers.run(SYNC)
+        assertEquals(listOf("a", "c", "a", "b"), f.backend.changeStarts)
+        assertEquals(emptyList<PhoneChange>(), f.backend.changes)
+    }
+
+    @Test
+    fun aChangeNoComputerConfirmsTimesOutAsAFailure() = runTest {
+        val f = fixture(ONE)
+        f.backend.changes += change("a", ONE.folderId)
+        f.backend.changeAnswer = { ChangeProgress("running") }
+        assertTrue(f.transfers.request(SYNC))
+        val sync = async { f.transfers.run(SYNC) }
+        advanceTimeBy(Transfers.CHANGE_STALL_MILLIS - 5_000)
+        assertTrue("still waiting", f.backend.changeCancels.isEmpty())
+        advanceTimeBy(10_000)
+        assertEquals(TransferResult.Finished(1), sync.await())
+        assertEquals(listOf("job-a"), f.backend.changeCancels)
+        assertEquals(listOf("a" to "failed"), f.backend.changeEnds)
+        assertEquals(1, f.backend.changes.single().failures)
+    }
+
+    @Test
+    fun aPauseCancelsTheRunningChangeWithoutCountingAFailure() = runTest {
+        val f = fixture(ONE)
+        f.backend.changes += change("a", ONE.folderId)
+        f.backend.changeAnswer = { ChangeProgress("running") }
+        assertTrue(f.transfers.request(SYNC))
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertEquals(listOf("a"), f.backend.changeStarts)
+        f.transfers.pause()
+        assertEquals(TransferResult.Paused(TransferPause.USER), sync.await())
+        assertEquals(listOf("job-a"), f.backend.changeCancels)
+        assertEquals(listOf("a" to "cancelled"), f.backend.changeEnds)
+        assertEquals(0, f.backend.changes.single().failures)
+        assertEquals(0, f.backend.holds)
+    }
+
+    @Test
+    fun anAutomaticUpdateLeavesARepeatedlyFailingChangeToASync() = runTest {
+        val f = fixture(ONE)
+        f.backend.changes += change("a", ONE.folderId, failures = Transfers.MAX_CHANGE_FAILURES)
+        f.transfers.offerUpdates(setOf(ONE.folderId))
+        f.transfers.run(UPDATE)
+        assertEquals(emptyList<String>(), f.backend.changeStarts)
+        assertTrue(f.transfers.request(SYNC))
+        assertTrue(f.transfers.run(SYNC) is TransferResult.Finished)
+        assertEquals(listOf("a"), f.backend.changeStarts)
+    }
+
     private fun TestScope.fixture(
         vararg refs: FileRef,
         holds: UserHolds = UserHoldInMemory(),
@@ -2281,7 +2357,45 @@ class TransfersTest {
 
         var syncs = 0
         override suspend fun synced() { syncs++ }
+
+        /** The queue of changes from the phone, as the engine keeps it. */
+        val changes = mutableListOf<PhoneChange>()
+        /** How the bridge answers each poll of a change: by the change's ID. */
+        var changeAnswer: (PhoneChange) -> ChangeProgress = { ChangeProgress("applied") }
+        val changeStarts = mutableListOf<String>()
+        val changeCancels = mutableListOf<String>()
+        val changeEnds = mutableListOf<Pair<String, String>>()
+        private val jobs = mutableMapOf<String, PhoneChange>()
+        private val cancelledJobs = mutableSetOf<String>()
+
+        override fun pendingChanges() = changes.toList()
+
+        override suspend fun startChange(change: PhoneChange): String {
+            changeStarts += change.id
+            return "job-${change.id}".also { jobs[it] = change }
+        }
+
+        override suspend fun changeProgress(id: String): ChangeProgress =
+            if (id in cancelledJobs) ChangeProgress("cancelled") else changeAnswer(checkNotNull(jobs[id]))
+
+        override suspend fun cancelChange(id: String) {
+            changeCancels += id
+            cancelledJobs += id
+        }
+
+        override suspend fun changeEnded(change: PhoneChange, progress: ChangeProgress) {
+            changeEnds += change.id to progress.state
+            val index = changes.indexOfFirst { it.id == change.id }
+            when (progress.state) {
+                "applied", "superseded", "refused" -> changes.removeAt(index)
+                "cancelled" -> Unit
+                else -> changes[index] = changes[index].copy(failures = changes[index].failures + 1)
+            }
+        }
     }
+
+    private fun change(id: String, folderId: String, failures: Int = 0) =
+        PhoneChange(id, folderId, PhoneChange.Kind.DELETE, from = "gone-$id", state = PhoneChange.State.QUEUED, failures = failures)
 
     private companion object {
         val ONE = FileRef("first", "one")

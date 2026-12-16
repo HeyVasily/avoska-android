@@ -17,7 +17,7 @@ class RemovalsTest {
     private val staging = FakeStaging()
 
     /** A fresh set of objects over the same files, as after a process restart. */
-    private inner class Engine(failSelectionWrites: Boolean = false) {
+    private inner class Engine(failSelectionWrites: Boolean = false, guarded: (String) -> Set<String>? = { emptySet() }) {
         var catalogueWrites = 0
         var selectionWrites = 0
         /** Runs once, right after the next catalogue write: something the user does meanwhile. */
@@ -32,7 +32,7 @@ class RemovalsTest {
             writeAtomicJson(file, json)
             afterCatalogueWrite?.also { afterCatalogueWrite = null }?.invoke()
         }
-        val removals = Removals(selection, catalogue, staging)
+        val removals = Removals(selection, catalogue, staging, guarded = guarded)
 
         /** Many copies with one catalogue write. */
         fun publishAll(names: List<String>): List<File> = names.map { name ->
@@ -72,6 +72,36 @@ class RemovalsTest {
         assertTrue(Engine().removals.recover(listOf(FOLDER)))
         assertFalse(late.exists())
         assertTrue("an untracked copy that is still selected stays", kept.exists())
+    }
+
+    @Test
+    fun aFileWithAnUnfinishedChangeFromThePhoneSurvivesItsDirectoryCleanup() {
+        val before = Engine()
+        before.selection.set(FOLDER, "Album", true)
+        val renamed = before.publish("Album/a.jpg")
+        val other = before.publish("Album/b.jpg")
+        assertTrue(before.selection.beginRemoval(FOLDER, "Album"))
+
+        val after = Engine(guarded = { setOf("Album/a.jpg") })
+        after.removals.recover(listOf(FOLDER))
+        assertTrue(renamed.exists())
+        assertFalse(other.exists())
+        assertEquals(setOf("Album/a.jpg"), after.held())
+    }
+
+    @Test
+    fun whileTheQueueOfChangesIsUnreadableNothingIsRemoved() {
+        val before = Engine()
+        before.selection.set(FOLDER, "Album", true)
+        val copy = before.publish("Album/a.jpg")
+        val untracked = before.untracked("Late/one.mkv")
+        assertTrue(before.selection.beginRemoval(FOLDER, "Album"))
+
+        val after = Engine(guarded = { null })
+        assertFalse(after.removals.recover(listOf(FOLDER)))
+        assertTrue(copy.exists())
+        assertTrue(untracked.exists())
+        assertEquals("the journal waits for a readable queue", mapOf(FOLDER to setOf("Album")), after.selection.removals())
     }
 
     @Test
