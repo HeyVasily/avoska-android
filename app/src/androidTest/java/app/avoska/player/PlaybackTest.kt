@@ -98,8 +98,9 @@ class PlaybackTest {
         waitUntil("the subtitle file shows", 30_000) { player { it.currentCues.cues.firstOrNull()?.text?.toString() } == "Hello from the file" }
         player { it.seekTo(60_000) }
         waitUntil("the video is at one minute", 30_000) { savedPosition() >= 60_000 }
-        val stopped = player { it.currentPosition }
         close()
+        // Where the service's player stopped; the screen's controller only estimates the position.
+        val stopped = savedPosition()
 
         open(clip)
         val resumed = player { it.currentPosition }
@@ -254,8 +255,9 @@ class PlaybackTest {
         else -> null
     }
 
+    /** The open video's: Android removes the notification of a closed player only some time later. */
     private fun playbackNotification(): Notification = context.getSystemService(NotificationManager::class.java).activeNotifications
-        .map { it.notification }.single { it.channelId == PlaybackService.CHANNEL }
+        .filter { it.notification.channelId == PlaybackService.CHANNEL }.maxBy { it.postTime }.notification
 
     /** The video's own surface has a frame: every colour of the clip is brighter than an empty surface. */
     private fun showsPicture(): Boolean {
