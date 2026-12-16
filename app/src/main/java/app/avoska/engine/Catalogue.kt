@@ -4,6 +4,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -34,7 +35,8 @@ class Catalogue(
     /** Writes the file atomically; tests pass one that counts or fails. */
     private val write: (File, JsonObject) -> Unit = ::writeAtomicJson,
 ) {
-    private data class Record(val identity: FileIdentity, val from: String? = null)
+    /** [from]: a journalled move; [carry]: it takes the old name's selection, as planned (null in rows of release 0.2.0). */
+    private data class Record(val identity: FileIdentity, val from: String? = null, val carry: Boolean? = null)
 
     private val lock = Any()
     private val root = libraryRoot.absoluteFile
@@ -138,7 +140,7 @@ class Catalogue(
                 copies[move.from]?.identity?.sameContent(move.to) == true
         }
         if (moves.isNotEmpty()) {
-            for (move in moves) store(copies, Record(move.to, from = move.from))
+            for (move in moves) store(copies, Record(move.to, from = move.from, carry = move.carry))
             flush()
             finishMoves(folderId, copies, selection)
             flush()
@@ -157,6 +159,8 @@ class Catalogue(
                 dirty = true
             }
             flush()
+            // The tombstoned copies are gone, so nothing is left to move: the session ends its cancellations.
+            selection.endCancellations(folderId, result.cancellations, result.selects)
         }
     }
 
@@ -273,6 +277,7 @@ class Catalogue(
                         put("version", record.identity.version)
                         put("blocksHash", record.identity.blocksHash)
                         record.from?.let { put("from", it) }
+                        record.carry?.let { put("carry", it) }
                     }
                 })
             }))
@@ -287,7 +292,16 @@ class Catalogue(
             val fromName = checkNotNull(record.from)
             val from = localPath(FileRef(folderId, fromName))
             val to = localPath(FileRef(folderId, name))
-            if (from == null || to == null || from == to) {
+            if (from == null || to == null || from == to || (!from.isFile && !to.isFile)) {
+                copies.remove(name)
+                dirty = true
+                continue
+            }
+            // The plan's decision again, on the selection as it is now: a deselect since then wins and
+            // the copy stays at its old name, which the cleanup removes. A copy already renamed got its
+            // rule durably first, so the decision there stays yes unless the selection file was lost;
+            // then the copy stays where it is.
+            if (!selection.followMove(folderId, record.identity, fromName, record.carry) && from.isFile) {
                 copies.remove(name)
                 dirty = true
                 continue
@@ -307,7 +321,6 @@ class Catalogue(
                 }
                 val oldParent = checkNotNull(from.parentFile)
                 if (oldParent.isDirectory) syncDirectory(oldParent)
-                selection.followMove(folderId, name, fromPath = fromName)
                 store(copies, Record(record.identity))
                 copies.remove(fromName)
                 pruneDirectories(oldParent, folder)
@@ -358,7 +371,7 @@ class Catalogue(
                         version = requireNotNull(field("version")),
                         blocksHash = requireNotNull(field("blocksHash")),
                     )
-                    Record(identity, field("from"))
+                    Record(identity, field("from"), (row["carry"] as? JsonPrimitive)?.booleanOrNull)
                 }.associateBy { it.identity.name }.toMutableMap().also { records ->
                     val moveSources = records.values.mapNotNull { it.from }.toSet()
                     records.entries.removeAll { (name, record) ->

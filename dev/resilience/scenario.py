@@ -153,13 +153,16 @@ class Model:
       showed the copy of a renamed name (`settle`);
     - `settled`: selected names whose copy the last passed checkpoint confirmed and that no peer
       edit, deselect or delete has changed since: the phone must hold that copy;
-    - `touched`: names the user selected or deselected, or the peer edited, in this round;
-    - `renamed`: every name a rename produced in this round; the generator selects and deselects
-      none of them until the round's checkpoint;
-    - `carry`: DUE for a plain rename (a settled, untouched name whose copy the phone holds): the
-      copy moves with its selection; OPEN for a race (any other selected or carried name):
-      absent and not kept, or present, kept and whole;
-    - `moves`: {new name: old name} of this round's plain renames, for the reuse check.
+    - `renamed`: every name a rename produced in this round; the generator selects none of them
+      until the round's checkpoint, and deselects one only once the phone lists it (run.py);
+    - `carry`: DUE when the phone held the current copy of a selected or carried name just before
+      its rename, or the name was DUE and not edited since: the copy moves with its selection; a
+      peer edit once the harness saw the move completed keeps the name DUE (`edited`), and the new
+      content must arrive; OPEN for any other selected or carried name: absent and not kept, or
+      present, kept and whole;
+    - `moves`: {new name: old name} of this round's DUE renames, for the reuse check;
+    - `old_rules`: selected names renamed before the phone held their copy: the app still keeps
+      their rule, with which a copy published after the rename moves.
     - `anchor`: the file the generator's anchor steps hit: round 1 selects it, and each later
       round starts with its plain rename, so every run of two or more rounds checks `reuse`; no
       other step hits it.
@@ -173,8 +176,9 @@ class Model:
         self.deleted = set()
         self.selected = set()
         self.settled = set()
-        self.touched = set()
         self.renamed = set()
+        self.old_rules = set()
+        self.edited = set()  # DUE names edited after their move: their content moves no more
         self.carry = {}
         self.moves = {}
         self.deselected = []  # for "reselect": names the user deselected, oldest first
@@ -184,17 +188,19 @@ class Model:
         data = content_bytes(self.seed, content, size)
         return data, hashlib.sha256(data).hexdigest()
 
-    def install(self, path, content, size):
-        """Records content `content` at `path`; returns its bytes and mtime for the peer."""
+    def install(self, path, content, size, moved=False):
+        """Records content `content` at `path`; returns its bytes and mtime for the peer. `moved`:
+        the phone held the copy of a DUE `path` just before, so its move with the selection is done."""
         data, digest = self.content(content, size)
         self.files[path] = {"content": content, "size": size, "sha256": digest, "mtime": content_mtime(content)}
         self.history.setdefault(path, []).append(digest)
         self.deleted.discard(path)
         self.settled.discard(path)
-        self.touched.add(path)
-        self.moves.pop(path, None)
-        if path in self.carry:
-            self.carry[path] = OPEN  # a peer edit after the rename races with the move
+        self.moves.pop(path, None)  # the new content downloads
+        if path in self.carry and not (self.carry[path] == DUE and moved):
+            self.carry[path] = OPEN  # a peer edit before the move races with it
+        elif path in self.carry:
+            self.edited.add(path)
         return data, content_mtime(content)
 
     def holds(self, path, sha256):
@@ -220,25 +226,30 @@ class Model:
         self.settled.discard(path)
         self.carry.pop(path, None)
         self.moves.pop(path, None)
+        self.edited.discard(path)
 
     def rename(self, old, new, held):
-        """The peer renames `old` to `new`; `held`: the phone has a copy of `old`'s current
-        content, read just before the rename. Returns the carry of `new`."""
-        if old in self.settled and old not in self.touched and held:
+        """The peer renames `old` to `new`; `held`: the phone has a catalogued copy of `old`'s
+        current content, read just before the rename. Returns the carry of `new`."""
+        chosen = old in self.selected or old in self.carry
+        if (held and chosen) or (self.carry.get(old) == DUE and old not in self.edited):
             value = DUE
-        elif old in self.selected or old in self.carry:
+        elif chosen:
             value = OPEN
         else:
             value = None
+        if old in self.selected and not held:
+            self.old_rules.add(old)
         entry = self.files.pop(old)
         self.files[new] = entry
         self.history.setdefault(new, []).append(entry["sha256"])
         self.deleted.add(old)
         self.deleted.discard(new)
-        for names in (self.selected, self.settled, self.touched):
+        for names in (self.selected, self.settled):
             names.discard(old)
         self.carry.pop(old, None)
         self.moves.pop(old, None)
+        self.edited.discard(old)
         self.renamed.add(new)
         if old == self.anchor:
             self.anchor = new
@@ -252,23 +263,22 @@ class Model:
 
     def select(self, path):
         self.selected.add(path)
-        self.touched.add(path)
         if path in self.deselected:
             self.deselected.remove(path)
 
     def deselect(self, path):
         self.selected.discard(path)
         self.settled.discard(path)
-        self.touched.add(path)
         self.carry.pop(path, None)
         self.moves.pop(path, None)
+        self.edited.discard(path)
         if path not in self.deselected:
             self.deselected.append(path)
 
     def choosable(self, path):
-        """A name a rename produced in this round is neither selected nor deselected before the
-        round's checkpoint: the app's followMove keeps a moved name over an earlier deselect, and
-        a select races the move (docs/tasks/todo/resilience-renames.md)."""
+        """A name a rename produced in this round is not selected before the round's checkpoint:
+        a select races the move. A deselect may aim at it; run.py issues one once the phone lists
+        the rename."""
         return path not in self.renamed
 
     def settle(self, present):
@@ -283,7 +293,8 @@ class Model:
         self.carry.clear()
         self.moves.clear()
         self.renamed.clear()
-        self.touched.clear()
+        self.old_rules.clear()
+        self.edited.clear()
         self.settled = {p for p in self.selected if p in present}
         return decided
 
@@ -317,7 +328,7 @@ class Model:
             if found:
                 return found[min(int(step["pick"] * len(found)), len(found) - 1)]
         found = [p for p in self.candidates(step.get("target", "any"), active) if p != self.anchor]
-        if step["op"] in ("select", "reselect", "deselect"):
+        if step["op"] in ("select", "reselect"):
             found = [p for p in found if self.choosable(p)]
         if not found:
             return None

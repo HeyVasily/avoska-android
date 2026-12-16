@@ -67,7 +67,7 @@ class ReconcilerTest {
             rules = mapOf("picked" to true),
         )
 
-        assertEquals(listOf(LocalMove("picked/movie", after)), plan.moves)
+        assertEquals(listOf(LocalMove("picked/movie", after, carry = true)), plan.moves)
         assertTrue(plan.pending.isEmpty())
     }
 

@@ -3,15 +3,16 @@
 The reference app has the three clocks of the real one, each running late at random points:
 - `receive`: the phone's index (Syncthing's) takes the peer's current one; the app lists those names;
 - `reconcile`: the app's folder read: a tombstoned copy moves to the new name of the same content
-  when that name is kept, or when its old name is kept (then followMove keeps the new name);
-  every kept name whose copy is missing or old is fetched;
+  when that name is kept, or when its old name is kept and no deselect cancelled the move (then
+  the new name is kept too); every kept name whose copy is missing or old is fetched;
 - `complete`: fetched copies are published, also after the peer renamed them.
-The session's end removes the tombstoned copies.
+A deselect of a listed name cancels the move of its content into it and into its later names;
+a select of that content ends the cancellation. The session's end removes the tombstoned copies
+and the cancellations.
 
-A plain rename of a settled copy must move the copy and its selection; in a race the new name may
-arrive selected or not (docs/decisions.md, "Renames on the computer"). A correct app passes every
-random scenario; an app that breaks one rule, leaves a copy without its selection, or loses a
-settled copy fails."""
+A held copy of a chosen name must move with its selection, also through chains; a race leaves
+the new name selected or not (docs/decisions.md, "Renames on the computer"). A correct app passes
+every random scenario; an app that breaks one rule fails."""
 
 import os
 import random
@@ -36,23 +37,55 @@ class ReferenceApp:
         self.moved_in = set()
         self.requested = set()  # every name passed to the native download bridge
         self.published = set()
+        self.cancelled = {}  # deselected name -> (its content or None until listed, move sources or None)
+        self.selects = {}  # selected name whose content was unknown -> the cancellations before it
+        self.peer = None  # the peer's folder now: the bridge fetches blocks by name and content
 
     def select(self, path):
         self.rules[path] = True
+        content = self.known.get(path)
+        self.end(path, content, set(self.cancelled))
+        if content is None and self.cancelled:
+            self.selects[path] = set(self.cancelled)  # resolved once the index lists it
+
+    def end(self, path, content, older):
+        for name, (entry, _) in list(self.cancelled.items()):
+            if name in older and (name == path or (content is not None and entry == content)):
+                del self.cancelled[name]
 
     def deselect(self, path):
         # The generator selects files only, and no folder rule keeps them: the rule goes.
         self.rules.pop(path, None)
+        self.cancelled[path] = (None, None)
+        for older in self.selects.values():
+            older.discard(path)
+        self.resolve()
         self.library.pop(path, None)
         self.fetching.pop(path, None)
+
+    def resolve(self):
+        """Binds each cancellation of a listed name to its content and its tombstoned copies, and
+        ends the cancellations of the content of each recorded select the index lists now."""
+        for path in sorted(set(self.selects) & set(self.known)):
+            self.end(path, self.known[path], self.selects.pop(path))
+        for name, (entry, _) in list(self.cancelled.items()):
+            if entry is None and name in self.known:
+                content = self.known[name]
+                sources = {p for p, c in self.library.items() if p not in self.known and c == content}
+                self.cancelled[name] = (content, sources or None)
 
     def receive(self, index):
         self.known = dict(index)
 
+    def covered(self, old, new, copy):
+        return any(entry == copy and (new == name or sources is None or old in sources)
+                   for name, (entry, sources) in self.cancelled.items())
+
     def may_move(self, old, new, copy):
-        return is_kept(self.rules, new) or is_kept(self.rules, old)
+        return is_kept(self.rules, new) or (is_kept(self.rules, old) and not self.covered(old, new, copy))
 
     def reconcile(self):
+        self.resolve()
         for old in sorted(p for p in self.library if p not in self.known):
             copy = self.library[old]
             new = next((q for q, entry in sorted(self.known.items()) if entry == copy and q not in self.library), None)
@@ -78,8 +111,9 @@ class ReferenceApp:
             self.rules[new] = True
 
     def complete(self):
+        peer = self.peer() if self.peer else {}
         for path, entry in sorted(self.fetching.items()):
-            if is_kept(self.rules, path):
+            if is_kept(self.rules, path) and peer.get(path) == entry:
                 self.library[path] = entry
                 self.published.add(path)
         self.fetching.clear()
@@ -87,6 +121,33 @@ class ReferenceApp:
     def end_session(self):
         for path in [p for p in self.library if p not in self.known]:
             del self.library[path]
+        self.cancelled.clear()
+        self.selects.clear()
+
+
+class MoveWinsOverADeselect(ReferenceApp):
+    def covered(self, old, new, copy):
+        return False
+
+
+class DoesNotCarryAMovedCopyAgain(ReferenceApp):
+    def may_move(self, old, new, copy):
+        return is_kept(self.rules, new) or (old not in self.moved_in and super().may_move(old, new, copy))
+
+
+class DropsTheOldNameRule(ReferenceApp):
+    def receive(self, index):
+        gone = set(self.known) - set(index)
+        super().receive(index)
+        for path in gone:
+            self.rules.pop(path, None)
+
+
+class KeepsCancellationsAfterTheSession(ReferenceApp):
+    def end_session(self):
+        kept = dict(self.cancelled)
+        super().end_session()
+        self.cancelled = kept
 
 
 class MovesWithoutTheSelection(ReferenceApp):
@@ -138,6 +199,7 @@ class Harness:
     def __init__(self, seed, app):
         self.model = scenario.Model(seed)
         self.app = app
+        app.peer = self.index
         self.reused = 0  # plain renames that a passed checkpoint during the session checked
         self.anchored = 0  # of those, the anchor's
 
@@ -156,7 +218,10 @@ class Harness:
             self.select(path)
 
     def modify(self, path, content, size=20):
-        self.model.install(path, content, size)
+        """As run.py: the phone's copy of a DUE name, read just before the edit, shows its move."""
+        copy = self.app.library.get(path)
+        moved = self.model.carry.get(path) == scenario.DUE and self.model.holds(path, copy[0] if copy else "")
+        self.model.install(path, content, size, moved=moved)
 
     def rename(self, old, new):
         """As run.py: a settled copy must be there just before the rename."""
@@ -174,15 +239,19 @@ class Harness:
         self.model.select(path)
 
     def deselect(self, path):
+        """As run.py: a renamed name only once the phone lists it; False when skipped."""
+        if path in self.model.renamed and path not in self.app.known:
+            return False
         self.app.deselect(path)
         self.model.deselect(path)
+        return True
 
     def snapshot(self, ended):
         m, app = self.model, self.app
         return {
             "model": {"files": {p: {k: e[k] for k in ("size", "sha256", "mtime")} for p, e in m.files.items()},
                       "deleted": sorted(m.deleted), "history": m.history, "expected": m.expected_map(),
-                      "moves": dict(m.moves)},
+                      "moves": dict(m.moves), "old_rules": sorted(m.old_rules)},
             "requested_renames": sorted(m.moves.keys() & app.requested),
             "peer_index": {p: {"size": e["size"], "mtime": e["mtime"]} for p, e in m.files.items()},
             "library": {"files": {p: {"size": size, "sha256": sha} for p, (sha, size) in app.library.items()},
@@ -190,7 +259,8 @@ class Harness:
             "app_files": ["catalogue.json", "selection.json"],
             "catalogue": {"version": 1, "folders": {scenario.FOLDER_ID: [
                 {"name": p, "size": size, "modTime": "t", "version": "v", "blocksHash": "b"} for p, (_, size) in app.library.items()]}},
-            "selection": {"version": 3, "folders": {scenario.FOLDER_ID: dict(app.rules)}, "manual": {}, "removing": {}},
+            "selection": {"version": 3, "folders": {scenario.FOLDER_ID: dict(app.rules)}, "manual": {}, "removing": {},
+                          "cancelled": {scenario.FOLDER_ID: sorted(app.cancelled)} if app.cancelled else {}},
             "probe": {"transfer": {"phase": "IDLE"}, "engine": {"running": not ended}, "session": {"holds": 0},
                       "reconcile": {"auto": {scenario.FOLDER_ID: 0}}},
             "active_jobs": [], "crashes": [], "session_ended": ended,
@@ -340,18 +410,51 @@ class ReferenceAppTest(unittest.TestCase):
                 self.assertEqual({}, h.model.carry)
         # The rename while the copy is still downloading.
         race(lambda h: (h.app.receive(h.index()), h.app.reconcile(), h.rename("A", "B"), h.app.complete()))
-        # A chain, and a peer edit after a plain rename.
-        def chain(h):
-            self.assertEqual([], h.checkpoint())
-            h.rename("A", "B")
-            h.rename("B", "C")
-        race(chain)
+        # A peer edit after a rename, before the phone shows the move.
         def edit(h):
             self.assertEqual([], h.checkpoint())
             h.rename("A", "B")
-            h.learn()
             h.modify("B", 5)
         race(edit)
+
+    def test_a_held_copy_follows_chains_and_a_later_edit(self):
+        def chain(h):
+            h.rename("A", "B")
+            h.learn()
+            self.assertEqual(scenario.DUE, h.rename("B", "C"))
+        def edit(h):
+            h.rename("A", "B")
+            h.learn()
+            h.modify("B", 5)
+        for steps, broken in ((chain, DoesNotCarryAMovedCopyAgain()), (edit, DropsAMovedSelectionAfterAnEdit())):
+            for app, want in ((ReferenceApp(), set()), (broken, {"selection", "complete"})):
+                with self.subTest(steps=steps.__name__, app=type(app).__name__):
+                    h = self.settled_a(app)
+                    steps(h)
+                    got = invariants(h.checkpoint())
+                    self.assertTrue(want <= got and bool(want) == bool(got), got)
+        for broken in (DoesNotCarryAMovedCopyAgain(), DropsAMovedSelectionAfterAnEdit()):
+            self.assertTrue([seed for seed in range(300) if play(seed, broken)], type(broken).__name__)
+
+    def test_a_name_edited_after_its_move_and_renamed_before_the_new_content_arrives_is_open(self):
+        h = self.settled_a()
+        h.rename("A", "B")
+        h.learn()
+        h.modify("B", 2)  # the phone shows the moved copy: B stays due
+        self.assertEqual(scenario.DUE, h.model.carry["B"])
+        self.assertEqual(scenario.OPEN, h.rename("B", "C"), "the phone holds the old content only")
+        self.assertEqual([], h.checkpoint())
+
+    def test_the_old_name_keeps_its_rule_after_a_rename_before_the_first_copy(self):
+        for app, want in ((ReferenceApp(), set()), (DropsTheOldNameRule(), {"selection"})):
+            h = self.harness(app)
+            h.create("A", select=True)
+            h.create("other")
+            h.app.receive(h.index())
+            self.assertEqual(scenario.OPEN, h.rename("A", "B"))
+            h.app.receive(h.index())
+            self.assertEqual(want, invariants(h.checkpoint()), type(app).__name__)
+        self.assertTrue([seed for seed in range(300) if play(seed, DropsTheOldNameRule())])
 
     def test_requesting_a_rename_destination_fails_reuse_even_if_the_app_dies_before_publication(self):
         h = self.settled_a()
@@ -382,9 +485,8 @@ class ReferenceAppTest(unittest.TestCase):
         h.create("A", select=True)
         h.learn()
         h.rename("A", "B")
-        self.assertEqual({"B": None}, h.model.expected_map())
+        self.assertEqual({"B": True}, h.model.expected_map(), "the phone held A's copy")
         self.assertEqual([], h.checkpoint())
-        self.assertEqual({"B": True}, h.model.expected_map(), "settled: the app moved the copy")
         h.app.rules.pop("B")
         h.app.library.pop("B")
         self.assertEqual({"selection", "complete"}, invariants(h.checkpoint()))
@@ -423,21 +525,22 @@ class ReferenceAppTest(unittest.TestCase):
         h.app.rules.pop("A")
         self.assertEqual({"selection"}, invariants(h.checkpoint()))
 
-    def test_a_choice_racing_a_move_fails_without_the_restriction(self):
-        h = self.harness()
+    def test_a_deselect_of_a_listed_rename_wins_over_the_move_until_the_session_ends(self):
+        for app, want in ((ReferenceApp(), set()), (MoveWinsOverADeselect(), {"selection"})):
+            h = self.settled_a(app)
+            h.rename("A", "B")
+            self.assertFalse(h.deselect("B"), "the phone does not list B yet")
+            h.app.receive(h.index())
+            self.assertTrue(h.deselect("B"))
+            h.rename("B", "C")
+            self.assertEqual(want, invariants(h.checkpoint()), type(app).__name__)
+        self.assertTrue([seed for seed in range(300) if play(seed, MoveWinsOverADeselect())])
+        h = self.harness(KeepsCancellationsAfterTheSession())
         h.create("A", select=True)
-        h.learn()
-        h.rename("A", "B")
         h.app.receive(h.index())
-        h.deselect("B")  # what the generator never does in the round of the rename
-        self.assertEqual({"selection"}, invariants(h.checkpoint()), "followMove keeps B over the deselect")
-        choosable = scenario.Model.choosable
-        scenario.Model.choosable = lambda self, path: True
-        try:
-            failed = [seed for seed in range(300) if play(seed, ReferenceApp())]
-        finally:
-            scenario.Model.choosable = choosable
-        self.assertTrue(failed, "without the restriction, random scenarios deselect a pending move")
+        h.deselect("A")
+        self.assertEqual([], h.checkpoint())
+        self.assertEqual({"selection"}, invariants(h.checkpoint(ended=True)))
 
 
 if __name__ == "__main__":

@@ -8,11 +8,57 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.File
+
+/**
+ * An explicit deselect of [name] that wins over the pending move of its content: no selection is
+ * carried into [name] with the content ([blocksHash], [size]), and the selection of its move
+ * sources ([sources], or every tombstoned copy of the content when null) is not carried into a
+ * later name of it either. A destination kept by its own rule still gets the copy. Without
+ * [blocksHash] the phone did not list [name] as a file yet; a folder read resolves it.
+ */
+data class Cancellation(
+    val name: String,
+    val blocksHash: String? = null,
+    val size: Long = 0,
+    val sources: Set<String>? = null,
+) {
+    val resolved: Boolean get() = blocksHash != null
+
+    /** Whether the move of the copy at [from] to [to] would carry a selection this deselect cancelled. */
+    fun covers(from: String, to: FileIdentity): Boolean =
+        blocksHash == to.blocksHash && size == to.size && (to.name == name || sources == null || from in sources)
+
+    companion object {
+        /**
+         * The cancellation for a deselect of [name], whose index entry is [entry]: bound to the
+         * held copies of its content that the index lists as deleted ([indexed] holds their
+         * entries). Unresolved while the index does not list [name]; none for a directory or a
+         * file without blocks, which no move can reach.
+         */
+        fun resolve(
+            name: String,
+            entry: IndexedFile?,
+            held: Map<String, FileIdentity>,
+            indexed: Map<String, IndexedFile>,
+        ): Cancellation? = when (entry?.state) {
+            IndexState.FILE -> entry.identity?.takeIf { it.blocksHash.isNotEmpty() }?.let { content ->
+                val sources = held.filter { (path, copy) ->
+                    path != name && copy.sameContent(content) && indexed[path]?.state == IndexState.DELETED
+                }.keys
+                Cancellation(name, content.blocksHash, content.size, sources.ifEmpty { null })
+            }
+            IndexState.OTHER -> null
+            else -> Cancellation(name)
+        }
+    }
+}
 
 /**
  * What the user chose to keep on the device, per folder. A path gets the choice of its
@@ -30,6 +76,13 @@ class SelectionStore(
         val removing: Map<String, Map<String, Long>> = emptyMap(),
         val removingFolders: Set<String> = emptySet(),
         val removedFolders: Set<String> = emptySet(),
+        /** Cancelled moves per folder, by the deselected name. */
+        val cancelled: Map<String, Map<String, Cancellation>> = emptyMap(),
+        /**
+         * Selected names per folder whose content was unknown at the select, each with the names of
+         * the cancellations recorded before it, which it may end once a folder read resolves it.
+         */
+        val selects: Map<String, Map<String, Set<String>>> = emptyMap(),
     )
 
     private val lock = Any()
@@ -47,9 +100,85 @@ class SelectionStore(
 
     fun snapshot(folderId: String): Map<String, Boolean> = synchronized(lock) { current.rules[folderId].orEmpty() }
 
-    fun set(folderId: String, path: String, keep: Boolean) = synchronized(lock) {
+    /** [cancellation]: of a deselect whose removal journal could not be written; kept in memory with the rule. */
+    fun set(folderId: String, path: String, keep: Boolean, cancellation: Cancellation? = null) = synchronized(lock) {
         if (folderId in current.removingFolders) return@synchronized
-        val next = withRule(current, folderId, path, keep)
+        val next = withCancellations(withRule(current, folderId, path, keep), folderId, listOfNotNull(cancellation))
+        if (next != current) update(next)
+    }
+
+    /**
+     * An explicit select of [path]: keeps it and, in the same write, ends the cancellations of
+     * that name, of its [content], and for a [directory] those at or under it. A file whose
+     * content is unknown (no session, not listed yet) is recorded for a folder read to resolve.
+     */
+    fun select(folderId: String, path: String, content: FileIdentity?, directory: Boolean = false) = synchronized(lock) {
+        if (folderId in current.removingFolders) return@synchronized
+        var next = withoutCancellations(withRule(current, folderId, path, true), folderId, ended(current, folderId, path, content, directory))
+        val older = next.cancelled[folderId].orEmpty().keys
+        if (content == null && !directory && older.isNotEmpty()) {
+            next = next.copy(selects = withFolder(next.selects, folderId, next.selects[folderId].orEmpty() + (path to older)))
+        }
+        if (next != current) update(next)
+    }
+
+    private fun ended(base: Selection, folderId: String, path: String, content: FileIdentity?, directory: Boolean) =
+        base.cancelled[folderId].orEmpty().values.filter { c ->
+            c.name == path || (directory && c.name.isAtOrUnder(path)) ||
+                (content != null && c.blocksHash == content.blocksHash && c.size == content.size)
+        }
+
+    /** Selects recorded without their content, for [resolveSelects]. */
+    fun pendingSelects(folderId: String): Set<String> = synchronized(lock) { current.selects[folderId].orEmpty().keys }
+
+    /**
+     * Resolves the recorded selects of [folderId] by their index entries in [indexed]: a listed
+     * file ends the cancellations of its content, a directory those at or under it, of those
+     * recorded before the select; a name still not listed stays recorded.
+     */
+    fun resolveSelects(folderId: String, indexed: Map<String, IndexedFile>) = synchronized(lock) {
+        val pending = current.selects[folderId].orEmpty()
+        if (pending.isEmpty()) return@synchronized
+        var next = current
+        val resolved = mutableSetOf<String>()
+        for ((name, older) in pending) {
+            val entry = indexed[name] ?: continue
+            val content = entry.identity?.takeIf { entry.state == IndexState.FILE }
+            val directory = entry.state == IndexState.OTHER
+            if (content == null && !directory) continue
+            next = withoutCancellations(next, folderId, ended(next, folderId, name, content, directory).filter { it.name in older })
+            resolved += name
+        }
+        if (resolved.isNotEmpty()) update(next.copy(selects = withFolder(next.selects, folderId, pending - resolved)))
+    }
+
+    fun cancellations(folderId: String): List<Cancellation> = synchronized(lock) {
+        current.cancelled[folderId].orEmpty().values.toList()
+    }
+
+    /**
+     * Resolves each unresolved cancellation of [folderId] by [resolve], which returns it
+     * resolved, unchanged, or null to drop it. One that a newer deselect replaced meanwhile stays.
+     */
+    fun resolveCancellations(folderId: String, resolve: (Cancellation) -> Cancellation?) {
+        val pending = synchronized(lock) { current.cancelled[folderId].orEmpty().values.filter { !it.resolved } }
+        if (pending.isEmpty()) return
+        val results = pending.associateWith(resolve)
+        synchronized(lock) {
+            val folder = current.cancelled[folderId].orEmpty()
+            val next = folder.toMutableMap()
+            for ((before, after) in results) {
+                if (folder[before.name] != before) continue
+                if (after == null) next.remove(before.name) else next[before.name] = after
+            }
+            if (next != folder) update(current.copy(cancelled = withFolder(current.cancelled, folderId, next)))
+        }
+    }
+
+    /** Ends exactly [seen] and [selects]: the cancellations and recorded selects a session's cleanup planned with. */
+    fun endCancellations(folderId: String, seen: Collection<Cancellation>, selects: Set<String> = emptySet()) = synchronized(lock) {
+        val rest = current.selects[folderId].orEmpty() - selects
+        val next = withoutCancellations(current, folderId, seen).let { it.copy(selects = withFolder(it.selects, folderId, rest)) }
         if (next != current) update(next)
     }
 
@@ -57,13 +186,18 @@ class SelectionStore(
      * Deselects [path] and journals the removal of its local data, in one durable write. Returns
      * false, with nothing changed, when the write fails.
      */
-    fun beginRemoval(folderId: String, path: String): Boolean = beginRemovals(folderId, listOf(path))
+    fun beginRemoval(folderId: String, path: String, cancellation: Cancellation? = null): Boolean =
+        beginRemovals(folderId, listOf(path), listOfNotNull(cancellation))
 
     /**
-     * [beginRemoval] for every path in [paths] together, in one durable write. Built in one pass,
-     * so a large album holds the lock only briefly.
+     * [beginRemoval] for every path in [paths] together, in one durable write with
+     * [cancellations]. Built in one pass, so a large album holds the lock only briefly.
      */
-    fun beginRemovals(folderId: String, paths: Collection<String>): Boolean = synchronized(lock) {
+    fun beginRemovals(
+        folderId: String,
+        paths: Collection<String>,
+        cancellations: Collection<Cancellation> = emptyList(),
+    ): Boolean = synchronized(lock) {
         if (folderId in current.removingFolders) return@synchronized false
         if (paths.isEmpty()) return@synchronized true
         val requested = paths.toSet()
@@ -77,10 +211,10 @@ class SelectionStore(
         val generation = ++lastGeneration
         val removing = current.removing[folderId].orEmpty().filterKeys { !it.isAtOrUnderAny(requested) } +
             roots.associateWith { generation }
-        val next = current.copy(
+        val next = withCancellations(current.copy(
             rules = if (rules.isEmpty()) current.rules - folderId else current.rules + (folderId to rules),
             removing = current.removing + (folderId to removing),
-        )
+        ), folderId, cancellations)
         runCatching { update(next, strict = true) }.isSuccess
     }
 
@@ -119,17 +253,43 @@ class SelectionStore(
         return base.copy(rules = if (next.isEmpty()) base.rules - folderId else base.rules + (folderId to next))
     }
 
-    /** Persist the new keep rule before the move journal can be removed. */
-    fun followMove(folderId: String, newPath: String, fromPath: String? = null) = synchronized(lock) {
+    private fun withCancellations(base: Selection, folderId: String, added: Collection<Cancellation>): Selection {
+        if (added.isEmpty()) return base
+        val folder = base.cancelled[folderId].orEmpty() + added.associateBy { it.name }
+        // A newer cancellation of a name is not one that an earlier select may end.
+        val names = added.map { it.name }.toSet()
+        val selects = base.selects[folderId].orEmpty().mapValues { it.value - names }.filterValues { it.isNotEmpty() }
+        return base.copy(cancelled = withFolder(base.cancelled, folderId, folder), selects = withFolder(base.selects, folderId, selects))
+    }
+
+    private fun withoutCancellations(base: Selection, folderId: String, ended: Collection<Cancellation>): Selection {
+        val folder = base.cancelled[folderId] ?: return base
+        val next = folder.filterValues { it !in ended }
+        return if (next.size == folder.size) base else base.copy(cancelled = withFolder(base.cancelled, folderId, next))
+    }
+
+    private fun <T> withFolder(all: Map<String, Map<String, T>>, folderId: String, folder: Map<String, T>) =
+        if (folder.isEmpty()) all - folderId else all + (folderId to folder)
+
+    /**
+     * Decides a journalled move of the copy at [fromPath] to [to] again, as [Reconciler.plan]
+     * did, on the selection as it is now; [carry]: the plan carried the source's selection. The
+     * source's current rule is not read, since its name may hold other content by now; only a
+     * journal row of a release that did not record [carry] (null) is judged by it, as that
+     * release did. A carried rule is durable before this returns true; false: the move must not happen.
+     */
+    fun followMove(folderId: String, to: FileIdentity, fromPath: String, carry: Boolean?): Boolean = synchronized(lock) {
+        if (folderId in current.removingFolders) return@synchronized true
         val folder = current.rules[folderId].orEmpty()
-        if (folderId in current.removingFolders) return@synchronized
-        if (fromPath != null && !isKept(folder, fromPath)) return@synchronized
-        if (!isKept(folder, newPath)) {
-            update(current.copy(rules = current.rules + (folderId to (folder + (newPath to true)))), strict = true)
-        } else if (needsSave) {
+        if (isKept(folder, to.name)) {
             // A prior UI write may have updated only memory.
-            update(current, strict = true)
+            if (needsSave) update(current, strict = true)
+            return@synchronized true
         }
+        val carried = carry ?: isKept(folder, fromPath)
+        if (!mayMove(folder, current.cancelled[folderId].orEmpty().values, fromPath, to, carried)) return@synchronized false
+        update(current.copy(rules = current.rules + (folderId to (folder + (to.name to true)))), strict = true)
+        true
     }
 
     fun beginFolderRemoval(folderId: String): Boolean = synchronized(lock) {
@@ -138,6 +298,8 @@ class SelectionStore(
             update(current.copy(
                 rules = current.rules - folderId,
                 removing = current.removing - folderId,
+                cancelled = current.cancelled - folderId,
+                selects = current.selects - folderId,
                 removingFolders = current.removingFolders + folderId,
                 removedFolders = current.removedFolders + folderId,
             ), strict = true)
@@ -168,8 +330,24 @@ class SelectionStore(
         }
         val removingFolders = (root["removingFolders"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content }.toSet()
         val removedFolders = (root["removedFolders"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content }.toSet()
-        Selection(rules - removingFolders, removing.filterValues { it.isNotEmpty() } - removingFolders, removingFolders, removedFolders)
-            .also { intact = true }
+        val cancelled = root["cancelled"]?.jsonObject.orEmpty().mapValues { (_, list) ->
+            (list as JsonArray).map { item ->
+                val row = item.jsonObject
+                Cancellation(
+                    name = requireNotNull((row["name"] as? JsonPrimitive)?.contentOrNull),
+                    blocksHash = (row["blocksHash"] as? JsonPrimitive)?.contentOrNull,
+                    size = (row["size"] as? JsonPrimitive)?.longOrNull ?: 0L,
+                    sources = (row["sources"] as? JsonArray)?.map { (it as JsonPrimitive).content }?.toSet(),
+                )
+            }.associateBy { it.name }
+        }
+        val selects = root["selects"]?.jsonObject.orEmpty().mapValues { (_, names) ->
+            names.jsonObject.mapValues { (_, older) -> (older as JsonArray).map { (it as JsonPrimitive).content }.toSet() }
+        }
+        Selection(
+            rules - removingFolders, removing.filterValues { it.isNotEmpty() } - removingFolders, removingFolders, removedFolders,
+            cancelled.filterValues { it.isNotEmpty() } - removingFolders, selects.filterValues { it.isNotEmpty() } - removingFolders,
+        ).also { intact = true }
     }.getOrDefault(Selection())
 
     private var needsSave = false
@@ -185,6 +363,18 @@ class SelectionStore(
             if (next.removedFolders.isNotEmpty()) put("removedFolders", JsonArray(next.removedFolders.sorted().map(::JsonPrimitive)))
             put("folders", JsonObject(next.rules.mapValues { (_, rules) -> JsonObject(rules.mapValues { JsonPrimitive(it.value) }) }))
             put("removing", JsonObject(next.removing.mapValues { (_, roots) -> JsonArray(roots.keys.sorted().map(::JsonPrimitive)) }))
+            if (next.selects.isNotEmpty()) put("selects", JsonObject(next.selects.mapValues { (_, names) ->
+                JsonObject(names.mapValues { (_, older) -> JsonArray(older.sorted().map(::JsonPrimitive)) })
+            }))
+            if (next.cancelled.isNotEmpty()) put("cancelled", JsonObject(next.cancelled.mapValues { (_, folder) ->
+                JsonArray(folder.values.sortedBy { it.name }.map { c ->
+                    buildJsonObject {
+                        put("name", c.name)
+                        c.blocksHash?.let { put("blocksHash", it); put("size", c.size) }
+                        c.sources?.let { put("sources", JsonArray(it.sorted().map(::JsonPrimitive))) }
+                    }
+                })
+            }))
         }
         val result = runCatching { write(file, json) }
         if (strict) result.getOrThrow()
@@ -194,6 +384,14 @@ class SelectionStore(
     }
 
     companion object {
+        /**
+         * Whether the copy at [from] may move to [to]: [to] is kept by its own rule, or the move
+         * carries the source's selection ([carry]) and no cancellation covers it. The plan and
+         * the journal replay both decide by this.
+         */
+        fun mayMove(rules: Map<String, Boolean>, cancellations: Collection<Cancellation>, from: String, to: FileIdentity, carry: Boolean): Boolean =
+            isKept(rules, to.name) || (carry && cancellations.none { it.covers(from, to) })
+
         /** Whether [path] is kept under [rules]: the nearest rule at or above it decides. */
         fun isKept(rules: Map<String, Boolean>, path: String): Boolean {
             var p = path

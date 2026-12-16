@@ -379,11 +379,23 @@ class WaitsTest(unittest.TestCase):
         for text in ("0 timed out", "stderr: error: device offline", "observer raised RuntimeError", "unexpected observer state"):
             self.assertIn(text, summary)
 
+    def test_a_deselect_of_a_rename_waits_until_the_phone_lists_it(self):
+        runner = run.Run.__new__(run.Run)
+        runner.w, runner.progress = waits.Waits(os.path.join(self.dir.name, "gate.jsonl"), scale=0.05), None
+        runner.peer = mock.Mock(device_id="PEER", **{"status.return_value": {"sequence": 7}})
+        for status, want in (({"remoteSequence": {"PEER": 7}}, "listed"), ({"remoteSequence": {"PEER": 6}}, "delayed"),
+                             (None, "unavailable")):
+            with mock.patch.object(device, "phone_json", return_value=(status, "detail")):
+                self.assertEqual(want, runner.phone_lists_peer_index())
+        behind_then_lost = [({"remoteSequence": {"PEER": 6}}, "")] + [(None, "no answer")] * 100
+        with mock.patch.object(device, "phone_json", side_effect=behind_then_lost):
+            self.assertEqual("delayed", runner.phone_lists_peer_index(), "a read succeeded")
+
     def test_checkpoint_retries_a_changing_snapshot_as_observed(self):
         runner = run.Run.__new__(run.Run)
         runner.w, runner.out, runner.round = self.w, self.dir.name, 4
         runner.peer = mock.Mock(**{"index.return_value": {}})
-        runner.model = mock.Mock(files={}, deleted=[], history={}, moves={},
+        runner.model = mock.Mock(files={}, deleted=[], history={}, moves={}, old_rules=set(),
                                  **{"expected_map.return_value": {}, "settle.return_value": []})
         before, after = {"boot": "first", "seq": 9}, {"boot": "second", "seq": 10}
         inventory = {"files": {}, "staging": [], "other": [], "app_files": []}

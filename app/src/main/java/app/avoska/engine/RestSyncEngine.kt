@@ -340,27 +340,82 @@ internal class RestSyncEngine(
     override fun setKeep(ref: FileRef, keep: Boolean): Boolean {
         if (!visibleFolder(ref.folderId)) return false
         if (keep) {
-            selection.set(ref.folderId, ref.path, true)
+            val entry = indexEntry(ref)
+            selection.select(
+                ref.folderId, ref.path,
+                entry?.identity?.takeIf { entry.state == IndexState.FILE } ?: catalogue.entries(ref.folderId)[ref.path],
+                directory = entry?.state == IndexState.OTHER,
+            )
             transfers.selected()
             refreshRequests?.trySend(setOf(ref.folderId))
             return selection.saved
         }
-        // The journal is the commit point; without it the copies are removed all the same, and only a
-        // crash before the removal ends could leave them on the device, unselected.
-        val journalled = selection.beginRemoval(ref.folderId, ref.path)
+        val cancellation = try {
+            cancellationFor(ref)
+        } catch (e: Exception) {
+            // Without the index the deselect cannot be sure to win over a pending move.
+            Log.w(TAG, "deselect: index read", e)
+            return false
+        }
+        // The journal, with the cancellation, is the commit point; without it the copies are removed
+        // all the same, and only a crash before the removal ends could leave them on the device, unselected.
+        val journalled = selection.beginRemoval(ref.folderId, ref.path, cancellation)
         if (!journalled) {
             unsavedRemovals[ref] = Any()
-            selection.set(ref.folderId, ref.path, false)
+            selection.set(ref.folderId, ref.path, false, cancellation)
         }
         removeDeselected(ref.folderId, listOf(ref.path))
         return journalled || selection.saved
     }
 
+    private fun cancellationFor(ref: FileRef): Cancellation? = cancellationsFor(ref.folderId, listOf(ref.path)).single()
+
+    /**
+     * What a deselect of each of [paths] cancels: a pending move of its indexed content into it.
+     * Without a running Syncthing, also one that stops meanwhile, the next folder read resolves
+     * them. Throws when the running Syncthing cannot read its index.
+     */
+    private fun cancellationsFor(folderId: String, paths: List<String>): List<Cancellation?> {
+        val unresolved = paths.map { Cancellation(it) }
+        val entries = indexReads { process.globalFiles(folderId, paths).associateBy { it.name } } ?: return unresolved
+        val contents = paths.mapNotNull { path -> entries[path]?.takeIf { it.state == IndexState.FILE }?.identity }
+        val held = if (contents.isEmpty()) emptyMap() else catalogue.entries(folderId)
+        val candidates = held.filter { (path, copy) -> path !in entries && contents.any(copy::sameContent) }.keys
+        val indexed = if (candidates.isEmpty()) emptyMap()
+            else indexReads { process.globalFiles(folderId, candidates.toList()).associateBy { it.name } } ?: return unresolved
+        return paths.map { Cancellation.resolve(it, entries[it], held, entries + indexed) }
+    }
+
+    /** The index entry of [ref], or null without a running Syncthing or when its read fails. */
+    private fun indexEntry(ref: FileRef): IndexedFile? = runCatching {
+        indexReads { process.globalFiles(ref.folderId, listOf(ref.path)).firstOrNull { it.name == ref.path } }
+    }.onFailure { Log.w(TAG, "select: index read", it) }.getOrNull()
+
+    /**
+     * [read] while Syncthing runs; null when it does not run, also when it stopped during the
+     * read. Rethrows the failure of a read while it still runs.
+     */
+    private fun <T> indexReads(read: () -> T): T? {
+        if (!process.isRunning()) return null
+        return try {
+            read()
+        } catch (e: Exception) {
+            if (process.isRunning()) throw e
+            null
+        }
+    }
+
     override fun removeLocal(folderId: String, paths: List<String>): Boolean {
         if (!visibleFolder(folderId)) return false
         val distinct = paths.distinct()
+        val cancellations = try {
+            cancellationsFor(folderId, distinct)
+        } catch (e: Exception) {
+            Log.w(TAG, "remove: index read", e)
+            return false
+        }
         // Only a committed journal lets a restart finish every file, so nothing happens without it.
-        if (!selection.beginRemovals(folderId, distinct)) return false
+        if (!selection.beginRemovals(folderId, distinct, cancellations.filterNotNull())) return false
         removeDeselected(folderId, distinct)
         return true
     }
@@ -1173,15 +1228,8 @@ internal class RestSyncEngine(
         // Shutdown can run after Android has restricted the app's network access.
         val tree = process.globalTree(id)
             .filter { catalogue.localPath(FileRef(id, it.path)) != null }
-        val held = catalogue.entries(id)
         val active = transfers.state.value.active.filter { it.folderId == id }.map { it.path }.toSet()
-        val indexed = process.globalFiles(id, held.keys.toList()).associateBy { it.name }
-        val candidates = Reconciler.matchCandidates(tree, held, indexed, active)
-        val matches = if (candidates.isEmpty()) emptyMap()
-            else process.globalFiles(id, candidates.toList()).associateBy { it.name }
-        val selected = selection.snapshot(id)
-        val result = Reconciler.plan(tree, held, indexed + matches, selected, active)
-        catalogue.apply(id, result, selection, cleanup)
+        val result = reconcileFolder(id, tree, active, catalogue, selection, cleanup) { names -> process.globalFiles(id, names) }
         trace.reconciled(id, result.moves.size, result.pending.size)
         val current = catalogue.entries(id)
         val visibleTree = tree.filterNot { it.path in result.tombstones }.toMutableList()
@@ -1259,7 +1307,12 @@ internal class RestSyncEngine(
             sessionHolds.gate(request.kind, offline.value)
 
         override fun freeBytes() = freeSpace()
-        override fun select(ref: FileRef) { setKeep(ref, true) }
+        // Called under the transfers' lock: no index read, a folder read resolves the content.
+        override fun select(ref: FileRef) {
+            selection.select(ref.folderId, ref.path, content = null)
+            transfers.selected()
+            refreshRequests?.trySend(setOf(ref.folderId))
+        }
         override fun isKept(ref: FileRef) = SelectionStore.isKept(selection.rules.value[ref.folderId].orEmpty(), ref.path)
         override fun connected() = connectedDevices().isNotEmpty()
         override fun reachable(): Set<String> = reachableFolders()

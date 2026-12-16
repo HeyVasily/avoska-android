@@ -8,6 +8,8 @@ import app.avoska.engine.FileRef
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.NetworkServers
 import app.avoska.engine.SyncEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Debug-only app actions for the resilience suite (dev/resilience): each command calls the engine
@@ -32,8 +34,8 @@ internal class EngineCommands(
         fun ref() = FileRef(arg("folder"), arg("path"))
         return when (method) {
             // FilesViewModel.toggleKeep and confirmRemove end in the same setKeep call.
-            "select" -> saved(engine.setKeep(ref(), true))
-            "deselect" -> saved(engine.setKeep(ref(), false))
+            "select" -> saved(withContext(Dispatchers.IO) { engine.setKeep(ref(), true) })
+            "deselect" -> saved(withContext(Dispatchers.IO) { engine.setKeep(ref(), false) })
             // FilesViewModel.sync: no Sync while the sync network setting is Off.
             "sync" -> when {
                 settings.preferences.value.syncNetwork == SyncNetwork.OFF -> Result(false, "the sync network setting is Off")

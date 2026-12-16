@@ -86,8 +86,10 @@ class ModelTest(unittest.TestCase):
                 op = step["op"]
                 active = m.live()[:1] if active_first else []
                 path = m.resolve(step, active) if op in ("modify", "rename", "delete", "select", "reselect", "deselect") else None
-                if op in ("select", "reselect", "deselect") and path is not None:
+                if op in ("select", "reselect") and path is not None:
                     self.assertNotIn(path, destinations, f"seed {seed}: a {op} of a name renamed in this round")
+                if op == "deselect" and path in destinations:
+                    self.renamed_deselects = getattr(self, "renamed_deselects", 0) + 1
                 if op == "create":
                     path = m.new_path(step)
                     self.assertNotIn(path, m.files)
@@ -135,24 +137,25 @@ class ModelTest(unittest.TestCase):
             self.assertTrue(all(v in (True, False) for v in m.expected_map().values()), f"seed {seed}")
             self.assertTrue(m.selected <= set(m.files), f"seed {seed}: a selected name that is not live")
 
-    def test_no_choice_aims_at_a_name_renamed_in_the_round(self):
-        # play() checks every select and deselect of 40 seeds against the recorded renames.
+    def test_only_deselects_aim_at_a_name_renamed_in_the_round(self):
+        # play() checks every select of 40 seeds against the recorded renames.
         m = self.model("A", "C", "U")
         m.select("A")
         m.select("C")
-        m.rename("A", "B", held=False)
+        m.rename("A", "B", held=True)
         m.rename("U", "V", held=False)  # an unselected file renamed: also a destination
-        step = {"op": "deselect", "target": "selected", "pick": 0.0}
-        self.assertEqual("C", m.resolve(step))
-        self.assertIsNone(m.resolve({"op": "deselect", "target": "active", "pick": 0.0}, ["B"]))
-        self.assertEqual({"C"}, {m.resolve({"op": "deselect", "target": "any", "pick": p}) for p in (0.0, 0.99)})
-        self.assertNotIn(m.resolve({"op": "select", "target": "unselected", "pick": 0.99}), ("B", "V"))
+        self.assertEqual("B", m.resolve({"op": "deselect", "target": "active", "pick": 0.0}, ["B"]))
+        self.assertEqual({"B", "C", "V"}, {m.resolve({"op": "deselect", "target": "any", "pick": p}) for p in (0.0, 0.5, 0.99)})
+        select = {"op": "select", "target": "unselected", "pick": 0.0}
+        self.assertNotIn(m.resolve(select), ("B", "V"))
         m.settle({"B"})
-        self.assertEqual("B", m.resolve(step), "from the next round on")
+        self.assertEqual("V", m.resolve(select), "from the next round on")
 
-    def test_seeds_rename_files_and_choose_none_of_them_in_the_round(self):
-        renames = sum(1 for seed in range(40) for op, p in self.play(seed)[1] if op == "rename" and p)
-        self.assertGreater(renames, 0)
+    def test_seeds_deselect_renamed_names_and_select_none_of_them_in_the_round(self):
+        self.renamed_deselects = 0
+        steps = [step for seed in range(40) for step in self.play(seed)[1]]
+        self.assertGreater(sum(1 for op, p in steps if op == "rename" and p), 0)
+        self.assertGreater(self.renamed_deselects, 0)
 
     def test_selections_name_live_files_and_no_name_is_reused(self):
         # play() asserts both on every step of 40 seeds, with and without the file being downloaded.
@@ -192,33 +195,55 @@ class ModelTest(unittest.TestCase):
         m.settle({"B"})
         self.assertTrue(m.must_hold("B"))
 
-    def test_races_with_a_rename_are_optional(self):
-        def renamed(m, held=True):
-            m.rename("A", "B", held)
-            return m.expected_map()["B"]
-        # A file not yet settled: selected in this round, or still downloading.
+    def test_a_held_copy_of_a_chosen_name_must_follow_its_renames(self):
+        # Selected in this round, also after a repeated select, with the copy on the phone.
+        for select_again in (False, True):
+            m = self.model("A") if not select_again else self.settled("A")
+            m.select("A")
+            self.assertEqual(scenario.DUE, m.rename("A", "B", held=True))
+            self.assertEqual({"B": "A"}, m.moves)
+        # A chain: the next rename is due whether or not the phone shows the move yet.
+        for held in (False, True):
+            m = self.settled("A")
+            m.rename("A", "B", held=True)
+            self.assertEqual(scenario.DUE, m.rename("B", "C", held=held))
+            self.assertEqual({"C": True, "other": False}, m.expected_map())
+        # An open name whose current copy the phone shows before its next rename.
         m = self.model("A")
         m.select("A")
-        self.assertIsNone(renamed(m, held=False))
-        # A user action on the name before the rename: a repeated select keeps the copy required.
+        self.assertEqual(scenario.OPEN, m.rename("A", "B", held=False))
+        self.assertEqual(scenario.DUE, m.rename("B", "C", held=True))
+        # A peer edit once the phone shows the moved copy keeps it due; the new content downloads.
         m = self.settled("A")
+        m.rename("A", "B", held=True)
+        m.install("B", 7, 70, moved=True)
+        self.assertEqual(({"B": True, "other": False}, {}), (m.expected_map(), m.moves))
+
+    def test_races_with_a_rename_are_optional(self):
+        # Selected, but the phone has no current copy yet: the old name's rule stays, checked on its own.
+        m = self.model("A")
         m.select("A")
-        self.assertTrue(m.must_hold("A"), "the phone must still hold A")
-        self.assertIsNone(renamed(m))
+        self.assertEqual(scenario.OPEN, m.rename("A", "B", held=False))
+        self.assertEqual(({"B": None}, {"A"}), (m.expected_map(), m.old_rules))
+        m.settle(set())
+        self.assertEqual(set(), m.old_rules)
         # A peer edit before the rename.
         m = self.settled("A")
         m.install("A", 7, 70)
-        self.assertIsNone(renamed(m, held=False))
-        # A peer edit after the rename.
+        self.assertEqual(scenario.OPEN, m.rename("A", "B", held=False))
+        # A peer edit after the rename, before the phone shows the move.
         m = self.settled("A")
-        renamed(m)
+        m.rename("A", "B", held=True)
         m.install("B", 7, 70)
         self.assertEqual({"B": None, "other": False}, m.expected_map())
-        # A chain of renames.
+
+    def test_a_deselect_ends_the_obligation_of_a_renamed_name(self):
         m = self.settled("A")
-        renamed(m)
-        self.assertEqual(scenario.OPEN, m.rename("B", "C", held=True))
-        self.assertEqual({"C": None, "other": False}, m.expected_map())
+        m.rename("A", "B", held=True)
+        m.deselect("B")
+        self.assertEqual(({"B": False, "other": False}, {}), (m.expected_map(), m.moves))
+        self.assertIsNone(m.rename("B", "C", held=False))
+        self.assertEqual({"C": False, "other": False}, m.expected_map())
 
     def test_a_settled_copy_lost_before_a_rename_is_a_violation(self):
         m = self.settled("A")
