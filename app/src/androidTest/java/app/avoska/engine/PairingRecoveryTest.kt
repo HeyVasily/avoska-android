@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.StateRestorationTester
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsFocused
@@ -183,7 +184,8 @@ class PairingRecoveryTest {
                     input.performClick().assertIsFocused()
                     assertFalse(Bridge.running())
                     input.performTextInput(DemoData.HOME_PC_ID)
-                    onNodeWithText(DemoData.HOME_PC_ID).assertIsDisplayed()
+                    // The keyboard opens late and scrolls the field out of view for a few frames; check its text.
+                    input.assert(hasText(DemoData.HOME_PC_ID))
                     input.assertIsFocused()
                     allowStart.countDown()
                     // The folder Syncthing loads is configured, so Files replaces the form.
