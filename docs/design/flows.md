@@ -195,7 +195,7 @@ If every device that shares a folder with files left stays disconnected for five
 
 ### 8. Opening a file
 
-- A video on the device: tap plays it full screen in the built-in player, from where it stopped last time, or from the beginning after it was watched to the end. Controls: play and pause, 10 seconds back and forward, the time bar, subtitles, audio track and speed. Back closes the player and stops the video.
+- A video on the device: tap plays it full screen in the built-in player, from where it stopped last time, or from the beginning after it was watched to the end. Controls: play and pause, 10 seconds back and forward, the time bar, subtitles, audio track and speed. A double tap on the left or right third of the video seeks 5 seconds back or forward; each further quick tap there seeks 10 seconds more. Back closes the player and stops the video.
 - Playback goes on with the screen off and after Home. A media notification has play and pause and returns to the player. With "Keep playing with the screen off" turned off in Settings, the video pauses when the screen turns off.
 - The phone cannot decode the video, or only its picture or sound: the player says so and offers Open with. A video that still plays in part keeps playing, and the message can be closed.
 - Any other file on the device: tap opens it in an external app through `FileProvider`. If several apps can open it, the system chooser appears. Open with in the file menu does this for a video too.

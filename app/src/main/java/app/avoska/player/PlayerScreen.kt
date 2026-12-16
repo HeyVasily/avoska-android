@@ -2,15 +2,21 @@ package app.avoska.player
 
 import android.view.View
 import androidx.annotation.OptIn
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -29,10 +35,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -47,6 +56,8 @@ import app.avoska.open.FileOpener
 import app.avoska.open.OpenResult
 import app.avoska.ui.common.TextAndActions
 import app.avoska.ui.files.NoPlayerDialog
+import kotlinx.coroutines.delay
+import kotlin.math.abs
 
 /** What keeps the video from playing in full. Only a missing file cannot open in another app either. */
 private enum class Problem(val text: Int) {
@@ -82,6 +93,13 @@ internal fun PlayerScreen(target: OpenTarget, missing: Boolean, player: Player?,
     var dismissed by rememberSaveable(target.file.path) { mutableStateOf<Problem?>(null) }
     // Null without the dialog; true once nothing could open VLC's page.
     var noPlayer by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var tapSeek by remember { mutableStateOf<SeekFeedback?>(null) }
+    LaunchedEffect(tapSeek) {
+        if (tapSeek != null) {
+            delay(TapSeek.SERIES_MS + FEEDBACK_AFTER_MS)
+            tapSeek = null
+        }
+    }
 
     DisposableEffect(player, target) {
         val listener = object : Player.Listener {
@@ -106,7 +124,8 @@ internal fun PlayerScreen(target: OpenTarget, missing: Boolean, player: Player?,
         if (problem != Problem.CANNOT_PLAY && problem != Problem.MISSING) {
             AndroidView(
                 factory = {
-                    PlayerView(it).apply {
+                    TapSeekPlayerView(it).apply {
+                        onSeek = { forward, seek, x, y -> tapSeek = SeekFeedback(forward, seek.total, Offset(x, y), (tapSeek?.taps ?: 0) + 1) }
                         setShowSubtitleButton(true)
                         setShowPreviousButton(false)
                         setShowNextButton(false)
@@ -124,6 +143,7 @@ internal fun PlayerScreen(target: OpenTarget, missing: Boolean, player: Player?,
                 onRelease = { it.player = null },
                 modifier = Modifier.fillMaxSize(),
             )
+            tapSeek?.let { SeekOverlay(it) }
         }
         Column(Modifier.fillMaxWidth()) {
             if (controls || problem != null) {
@@ -154,6 +174,48 @@ internal fun PlayerScreen(target: OpenTarget, missing: Boolean, player: Player?,
         )
     }
 }
+
+/** The feedback of a [TapSeek] series: its side, signed amount so far, and the latest tap. */
+private data class SeekFeedback(val forward: Boolean, val total: Long, val tap: Offset, val taps: Int)
+
+/** How long the overlay stays after the series has ended. */
+private const val FEEDBACK_AFTER_MS = 300L
+
+/** A shade over the series' third of the video with the amount, and a ripple from each tap. */
+@Composable
+private fun SeekOverlay(feedback: SeekFeedback) {
+    val ripple = remember { Animatable(0f) }
+    LaunchedEffect(feedback.taps) {
+        ripple.snapTo(0f)
+        ripple.animateTo(1f, tween(RIPPLE_MS))
+    }
+    val text = stringResource(
+        if (feedback.forward) R.string.player_seek_forward else R.string.player_seek_back,
+        (abs(feedback.total) + 500) / 1_000,
+    )
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val side = Modifier.fillMaxHeight().width(maxWidth / 3).align(if (feedback.forward) Alignment.CenterEnd else Alignment.CenterStart)
+        // The shade bulges toward the middle, as the edge of a circle.
+        val bulge = if (feedback.forward) {
+            RoundedCornerShape(topStartPercent = 50, bottomStartPercent = 50)
+        } else {
+            RoundedCornerShape(topEndPercent = 50, bottomEndPercent = 50)
+        }
+        Box(side.clip(bulge).background(Color.White.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
+            Text(text, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Medium)
+        }
+        Canvas(Modifier.fillMaxSize()) {
+            val progress = ripple.value
+            drawCircle(
+                Color.White.copy(alpha = 0.3f * (1 - progress)),
+                radius = size.minDimension / 4 * (0.3f + 0.7f * progress),
+                center = feedback.tap,
+            )
+        }
+    }
+}
+
+private const val RIPPLE_MS = 400
 
 @Composable
 private fun ProblemCard(problem: Problem, onOpenWith: () -> Unit, onClose: () -> Unit) {

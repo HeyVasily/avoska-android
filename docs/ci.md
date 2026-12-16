@@ -7,7 +7,7 @@ The repository is public. `.github/workflows/ci.yml` runs on every pull request 
 | Secrets | `dev/check-secrets.sh` | gitleaks over the history of the checked-out commit and the uncommitted working tree; other fetched branches are left to their own checks |
 | Repository rules | `dev/check-repo.sh` | signing keys, `local.properties` and similar files, APK/AAB files, files over 1 MiB (except `gradle/verification-metadata.xml`), Cyrillic text, development machine paths, missing dependency protections (below) |
 | Workflows | `dev/lint-workflows.sh` | actionlint, zizmor and ShellCheck; secrets outside an environment or in a pull request workflow (below) |
-| Android | `dev/check-android.sh` | Android Lint, unit tests, a debug build, the release App Bundle, the instrumented test APK (compiled only), then `dev/check-16kb.sh`, `dev/check-debug-probe.sh` (the end-to-end state probe and the engine commands are in the debug build only) and `dev/check-licenses.py` |
+| Android | `dev/check-android.sh` | Android Lint, unit tests, a debug build, the release App Bundle, the instrumented test APK (compiled only), then `dev/check-16kb.sh`, `dev/check-debug-probe.sh` (the end-to-end state probe and the engine commands are in the debug build only), the [Baseline Profile](#baseline-profile) and `dev/check-licenses.py` |
 | Engine | `dev/test-engine.sh` | Go tests of the Syncthing bridge and of the engine against real Syncthing peers on the host ([engine/README.md](../engine/README.md)), about 5 minutes; not part of `dev/check.sh` |
 | CodeQL | `.github/workflows/codeql.yml` | code scanning of Kotlin, Go and the workflows; not part of `dev/check.sh` |
 | Emulator | `.github/workflows/emulator.yml` | instrumented tests, cold starts, the database after kills, a Go panic's trace, a Sync job under device conditions, and the release bundle on API 34 (4 KB pages) and API 36 (4 KB and 16 KB pages) |
@@ -77,7 +77,7 @@ CI, CodeQL and Emulator restore the same GitHub Actions cache for Gradle's downl
 
 An exact hit runs Gradle with `--offline` and strict dependency verification. The job log reports the matched key and offline mode. Without an exact hit, the job can reuse the latest cache for the same runner platform and wrapper properties, then resolve missing entries online with `--info` to log repository requests. A wrapper configuration without a matching cache downloads and verifies the distribution before unpacking it. Gradle retries transient repository errors, including HTTP 429 and 5xx, up to four total attempts with waits of 5, 10 and 20 seconds. Each build and test still runs once. CodeQL continues to disable the Gradle build cache so it can observe Kotlin compilation.
 
-`settings.gradle.kts` resolves the Android application, Kotlin Android and Kotlin Compose plugins directly to their implementation modules. Their versions come from `gradle/libs.versions.toml`. This avoids fetching plugin marker POMs on cold builds.
+`settings.gradle.kts` resolves the Android application and test, Kotlin Android, Kotlin Compose and Baseline Profile plugins directly to their implementation modules. Their versions come from `gradle/libs.versions.toml`. This avoids fetching plugin marker POMs on cold builds.
 
 The CI setup action sets `AVOSKA_CI_MAVEN_MIRROR=true` to enable the fixed Google Maven Central mirror ahead of Maven Central for plugin implementations and project dependencies. Maven Central is the next source for modules absent from the mirror. Once Gradle finds a module's metadata, it downloads that module's artifacts from the same repository and verifies them against `gradle/verification-metadata.xml`. Local builds retain the original repository order. [Google's mirror documentation](https://maven-central.storage.googleapis.com/index.html)
 
@@ -99,6 +99,20 @@ The Go job builds the bridge with the `noassets` tag so CodeQL sees the Go sourc
 `dev/check-android.sh` passes it the debug APK and the release bundle by path, so a missing output fails the check.
 
 At runtime the emulator workflow checks the app on a 16 KB device. Background: [research/16kb-page-size.md](research/16kb-page-size.md).
+
+## Baseline profile
+
+The app ships a Baseline Profile, so ART compiles the UI code of starting the app and of moving through folders ahead of time instead of interpreting it on first use. The journey runs on the demo engine, so the profile covers the UI, not the Syncthing engine code. `app/src/main/generated/baselineProfiles/baseline-prof.txt` is committed and is a plain source file of every build: AGP merges it with the profiles that the libraries ship and compiles the result into each non-debuggable APK and bundle; `androidx.profileinstaller` installs it on devices that do not get it from Play. `assembleRelease` and `bundleRelease` never generate it (`automaticGenerationDuringBuild = false`), so the Release workflow and F-Droid build from the committed file and the build stays reproducible. `dev/check-android.sh` fails when the release build's merged profile has no `app.avoska` rules or the release bundle has no compiled profile, and it compiles the journey and the `nonMinifiedRelease` app sources.
+
+The `androidx.baselineprofile` plugin and the `:baselineprofile` module generate it. The journey (`BaselineProfileGenerator`) starts the app on the `folders` debug scene, opens Movies and its Series folder, goes back, switches the Files tabs and goes back to the folder list. The plugin adds the `nonMinifiedRelease` and `benchmarkRelease` build types to the app; `nonMinifiedRelease` compiles the debug sources instead of the release ones, so the scenes and the demo engine fill the screens. The filter keeps only `app.avoska` rules, without the debug scenes and the demo engine: the libraries' own profiles cover their code, and the file stays under the 1 MiB limit of [Repository rules](#ci).
+
+To regenerate it after a change to startup or navigation, connect one device or emulator with API 34 or later (no root needed), then run:
+
+```sh
+./gradlew :app:generateBaselineProfile
+```
+
+The task builds both APKs, runs the journey on the device and writes the file into `app/src/main/generated/baselineProfiles/`; commit it with the change. AGP's test engine calls `adb` on the default server port 5037; with an adb server on another port, make port 5037 reach it for the run. The task also succeeds when the test could not reach the device, so check that the file changed and that `baselineprofile/build/outputs/androidTest-results/connected/` reports the test as passed.
 
 ## Emulator
 
