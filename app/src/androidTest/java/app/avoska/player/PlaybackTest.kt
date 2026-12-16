@@ -12,7 +12,10 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.os.SystemClock
 import android.system.Os
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.View
@@ -193,6 +196,27 @@ class PlaybackTest {
         assertEquals("PLAYING", sessionState())
     }
 
+    @Test
+    fun tapsAtTheEdgesSeekAndKeepTheVideoPaused() {
+        // Android's note about full screen would take the taps, so it counts as read.
+        val note = shell("settings get secure $FULL_SCREEN_NOTE").trim()
+        shell("settings put secure $FULL_SCREEN_NOTE confirmed")
+        try {
+            open(clip)
+            player { it.pause(); it.seekTo(60_000) }
+            waitUntil("the video waits at one minute", 30_000) {
+                player { it.playbackState == Player.STATE_READY && !it.playWhenReady && it.currentPosition == 60_000L }
+            }
+            tapThreeTimes(forward = true)
+            waitUntil("a double tap and one more tap seek 15 seconds forward", 30_000) { player { it.currentPosition == 75_000L } }
+            tapThreeTimes(forward = false)
+            waitUntil("and on the left as far back", 30_000) { player { it.currentPosition == 60_000L } }
+            assertTrue("the video stays paused", player { !it.playWhenReady })
+        } finally {
+            shell(if (note == "null") "settings delete secure $FULL_SCREEN_NOTE" else "settings put secure $FULL_SCREEN_NOTE $note")
+        }
+    }
+
     private var activity: PlayerActivity? = null
 
     /** Opens the video as a tap on its row does, and waits until it plays. */
@@ -248,6 +272,35 @@ class PlaybackTest {
         return result!!.getOrThrow()
     }
 
+    /**
+     * A double tap and one more tap on the right or left third of the video, injected as touches on
+     * the screen. The taps carry times 150 ms apart, so how fast the events arrive does not matter.
+     */
+    private fun tapThreeTimes(forward: Boolean) {
+        val at = IntArray(2)
+        var size = 0 to 0
+        instrumentation.runOnMainSync {
+            val view = playerView(activity!!.window.decorView)!!
+            view.getLocationOnScreen(at)
+            size = view.width to view.height
+        }
+        // Clear of the controls, which show while the video is paused.
+        val x = at[0] + size.first * (if (forward) 5 else 1) / 6f
+        val y = at[1] + size.second / 3f
+        val start = SystemClock.uptimeMillis() - 1_000
+        repeat(3) { tap ->
+            val down = start + tap * 150L
+            listOf(MotionEvent.ACTION_DOWN to down, MotionEvent.ACTION_UP to down + 50).forEach { (action, time) ->
+                val event = MotionEvent.obtain(down, time, action, x, y, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+                try {
+                    assertTrue("the touch reached the screen", instrumentation.uiAutomation.injectInputEvent(event, true))
+                } finally {
+                    event.recycle()
+                }
+            }
+        }
+    }
+
     private fun playerView(view: View): PlayerView? = when (view) {
         is PlayerView -> view
         is ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { playerView(view.getChildAt(it)) }
@@ -291,5 +344,6 @@ class PlaybackTest {
 
     private companion object {
         const val MODIFIED = 1_790_000_000_123L
+        const val FULL_SCREEN_NOTE = "immersive_mode_confirmations"
     }
 }
