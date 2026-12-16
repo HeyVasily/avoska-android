@@ -195,12 +195,14 @@ func (e dbEntry) live() bool {
 }
 
 type dbFile struct {
-	Global       dbEntry `json:"global"`
-	Local        dbEntry `json:"local"`
-	Availability []struct {
-		ID            string `json:"id"`
-		FromTemporary bool   `json:"fromTemporary"`
-	} `json:"availability"`
+	Global       dbEntry          `json:"global"`
+	Local        dbEntry          `json:"local"`
+	Availability []dbAvailability `json:"availability"`
+}
+
+type dbAvailability struct {
+	ID            string `json:"id"`
+	FromTemporary bool   `json:"fromTemporary"`
 }
 
 // dbFile returns what n knows about name; both sides are empty when n has
@@ -341,6 +343,7 @@ type changeProgress struct {
 	Error       string
 	ConfirmedBy string
 	Partial     bool
+	Mine        []string
 	Result      *struct {
 		Size       int64
 		BlocksHash string
@@ -1131,10 +1134,15 @@ func TestPhoneChangeKill(t *testing.T) {
 func TestPhoneChangeUnreadableJournal(t *testing.T) {
 	g := newGroup(t, 1, map[string][]byte{"a.bin": randomData(1, 1000)})
 	g.phone.stop()
-	writeAtomic(t, g.journalPath(), []byte("{"))
-	if err := bridge.Start(g.phone.home, g.phone.bridgeNetwork(), ""); err == nil {
-		_ = bridge.Stop()
-		t.Fatal("started with an unreadable journal")
+	for _, journal := range []string{
+		"{",
+		`{"version":1,"id":"x","folder":"` + folderID + `","kind":"delete","from":"x\n!","paths":["x\n!"],"dirs":[]}`,
+	} {
+		writeAtomic(t, g.journalPath(), []byte(journal))
+		if err := bridge.Start(g.phone.home, g.phone.bridgeNetwork(), ""); err == nil {
+			_ = bridge.Stop()
+			t.Fatalf("started with the journal %q", journal)
+		}
 	}
 	if err := os.Remove(g.journalPath()); err != nil {
 		t.Fatal(err)
@@ -1259,7 +1267,13 @@ func TestPhoneChangeRejectsInvalid(t *testing.T) {
 		"dot dot":        `{"kind":"new","to":"../x.bin","source":"` + g.libPath("a.bin") + `"}`,
 		"syncthing file": `{"kind":"new","to":".stignore","source":"` + g.libPath("a.bin") + `"}`,
 		"missing source": `{"kind":"new","to":"b.bin","source":"` + g.libPath("nope.bin") + `"}`,
-		"source outside": `{"kind":"new","to":"b.bin","source":"` + outside + `"}`,
+		// Syncthing splits .stignore at newlines and trims each line.
+		"newline in an old name":        `{"kind":"delete","from":"x\n!/a.bin","source":"` + g.libPath("a.bin") + `"}`,
+		"newline in a new name":         `{"kind":"rename","from":"a.bin","to":"x\n!/b.bin","source":"` + g.libPath("a.bin") + `"}`,
+		"control character":             `{"kind":"new","to":"b\u0001.bin","source":"` + g.libPath("a.bin") + `"}`,
+		"trailing space in an old name": `{"kind":"delete","from":"a.bin ","source":"` + g.libPath("a.bin") + `"}`,
+		"leading space in a new name":   `{"kind":"new","to":" b.bin","source":"` + g.libPath("a.bin") + `"}`,
+		"source outside":                `{"kind":"new","to":"b.bin","source":"` + outside + `"}`,
 	} {
 		if _, err := bridge.StartChange(folderID, body); err == nil {
 			t.Errorf("%s: started", name)
@@ -1288,10 +1302,25 @@ func TestPhoneChangeCancel(t *testing.T) {
 			if got := g.apply(c, s); got != stopped {
 				t.Fatalf("hold: %s", got)
 			}
-			// Once confirmed, the change is applied; a cancel during the
-			// restore only ends it sooner.
+			// Once a computer has the change, it is applied: a cancel only
+			// ends it sooner.
 			want := cancelled
-			if s == stageRestore {
+			switch s {
+			case stageScan:
+				waitFor(t, waitTimeout, "the phone sees that the computers have the change", func() bool {
+					for _, p := range g.peers {
+						for _, path := range c.paths() {
+							if !slices.ContainsFunc(g.phone.dbFile(path).Availability, func(a dbAvailability) bool {
+								return a.ID == p.id.String() && !a.FromTemporary
+							}) {
+								return false
+							}
+						}
+					}
+					return true
+				})
+				want = applied
+			case stageConfirm, stageRestore:
 				want = applied
 			}
 			if got := g.cancel(); got != want {
@@ -1306,6 +1335,127 @@ func TestPhoneChangeCancel(t *testing.T) {
 			}
 			g.waitSettled()
 			assertPeers(t, g, before, []string{c.From}, map[string][]byte{c.To: files[c.From]})
+			assertRestored(t, g)
+		})
+	}
+}
+
+// The phone renames a file while a computer creates a newer file at the new
+// name. The computer's file keeps the name, and the deletion of the old name
+// reaches the computers, so the bridge reports which paths are the phone's;
+// the app then sends its copy under a conflict name, and no content is lost.
+func TestPhoneChangeRenameLosesItsName(t *testing.T) {
+	files := map[string][]byte{"r.bin": randomData(1, 200<<10)}
+	g := newGroup(t, 2, files)
+	computer := g.peers[0]
+	g.hold("r.bin")
+	c := change{Kind: "rename", From: "r.bin", To: "taken.bin"}
+	if got := g.apply(c, stageDisk); got != stopped {
+		t.Fatalf("disk: %s", got)
+	}
+	theirs := randomData(2, 100<<10)
+	writeWithTime(t, computer.path("taken.bin"), theirs, time.Now().Add(time.Hour))
+	computer.scan()
+	waitFor(t, waitTimeout, "the phone sees the computer's file", func() bool {
+		return g.phone.dbFile("taken.bin").Global.ModifiedBy == computer.id.Short().String()
+	})
+	if got := g.resume(); got != superseded || g.last.Partial || !slices.Equal(g.last.Mine, []string{"r.bin"}) {
+		t.Fatalf("change %s %+v", got, g.last)
+	}
+	g.waitSettled()
+	for _, p := range g.peers {
+		if p.has("r.bin") {
+			t.Fatalf("%s kept r.bin", p.name)
+		}
+	}
+	// As the app does: the phone's copy goes under a conflict name.
+	name := fmt.Sprintf("taken.sync-conflict-%s-%s.bin", time.Now().Format("20060102-150405"), g.phone.id.Short())
+	if got := g.apply(change{Kind: "rename", From: "r.bin", To: name}, stageAll); got != applied {
+		t.Fatalf("conflict name %s %+v", got, g.last)
+	}
+	g.waitSettled()
+	for _, p := range g.peers {
+		for path, want := range map[string][]byte{"taken.bin": theirs, name: files["r.bin"]} {
+			got, err := os.ReadFile(p.path(path))
+			if err != nil || !bytes.Equal(got, want) {
+				t.Errorf("%s: %s does not hold the expected content (%v)", p.name, path, err)
+			}
+		}
+	}
+	assertRestored(t, g)
+}
+
+// A new file, or a rename's new name, at a name whose deletion is newer than
+// the file: the phone's file takes the name, whether or not the phone had
+// recorded the deletion before the change.
+func TestPhoneChangeOnADeletedName(t *testing.T) {
+	files := map[string][]byte{
+		"gone-new.bin": randomData(1, 1000), "gone-renamed.bin": randomData(2, 1000),
+		"mine.bin": randomData(3, 1000), "source.bin": randomData(4, 100<<10),
+	}
+	g := newGroup(t, 2, files)
+	defer g.useT(t)
+	computer := g.peers[0]
+	g.hold("mine.bin")
+	g.hold("source.bin")
+	old := time.Now().Add(-time.Hour)
+	// Deleted on a computer: the phone never held these names.
+	for _, name := range []string{"gone-new.bin", "gone-renamed.bin"} {
+		if err := os.Remove(computer.path(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	computer.scan()
+	// Deleted from the phone: the phone recorded the deletion itself.
+	if got := g.apply(change{Kind: "delete", From: "mine.bin"}, stageAll); got != applied {
+		t.Fatalf("delete %s", got)
+	}
+	g.waitSettled()
+	for _, name := range []string{"gone-new.bin", "gone-renamed.bin", "mine.bin"} {
+		if global := g.phone.dbFile(name).Global; !global.Deleted || !global.Modified.After(old) {
+			t.Fatalf("%s is not a newer deletion: %+v", name, global)
+		}
+	}
+	for i, c := range []change{
+		{Kind: "new", To: "gone-new.bin"},
+		{Kind: "rename", From: "source.bin", To: "gone-renamed.bin"},
+		{Kind: "new", To: "mine.bin"},
+	} {
+		t.Run(c.Kind+" "+c.To, func(t *testing.T) {
+			g.useT(t)
+			data := files["source.bin"]
+			if c.Kind == "new" {
+				data = randomData(uint64(10+i), 50<<10)
+				writeWithTime(t, g.libPath(c.To), data, old)
+			} else {
+				if err := os.Chtimes(g.libPath(c.From), old, old); err != nil {
+					t.Fatal(err)
+				}
+				// The computers' copy carries the same time, as a download leaves it.
+				for _, p := range g.peers {
+					if err := os.Chtimes(p.path(c.From), old, old); err != nil {
+						t.Fatal(err)
+					}
+				}
+				computer.scan()
+				waitFor(t, waitTimeout, "the phone sees the time", func() bool {
+					return g.phone.dbFile(c.From).Global.Modified.Equal(old.Truncate(time.Second)) ||
+						g.phone.dbFile(c.From).Global.Modified.Equal(old)
+				})
+			}
+			if got := g.apply(c, stageAll); got != applied {
+				t.Fatalf("change %s %+v", got, g.last)
+			}
+			g.waitSettled()
+			for _, p := range g.peers {
+				got, err := os.ReadFile(p.path(c.To))
+				if err != nil || !bytes.Equal(got, data) {
+					t.Errorf("%s: %s does not hold the phone's file (%v)", p.name, c.To, err)
+				}
+				if copies := conflictCopies(t, p, c.To); len(copies) != 0 {
+					t.Errorf("%s: %d conflict copies of %s", p.name, len(copies), c.To)
+				}
+			}
 			assertRestored(t, g)
 		})
 	}

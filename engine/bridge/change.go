@@ -44,6 +44,10 @@ const (
 	journalVersion = 1
 	// confirmPoll is how often the confirm stage reads the index.
 	confirmPoll = 200 * time.Millisecond
+	// changeScanTimeout bounds each scan of a change. The folder holds only
+	// the change's copies, so a scan that takes longer waits behind a folder
+	// restart that never finishes its first scan.
+	changeScanTimeout = 5 * time.Minute
 )
 
 // Stages, in order; a progress report names the running one.
@@ -97,16 +101,20 @@ type changeResult struct {
 }
 
 type changeProgress struct {
-	State       string        `json:"state"` // running, applied, superseded, refused, cancelled, failed
-	Stage       string        `json:"stage"`
-	Held        bool          `json:"held,omitempty"` // stopped by SetChangeHoldForTest
-	Reason      string        `json:"reason,omitempty"`
-	Error       string        `json:"error,omitempty"`
-	ConfirmedBy string        `json:"confirmedBy,omitempty"`
-	Partial     bool          `json:"partial,omitempty"`
-	BytesTotal  int64         `json:"bytesTotal"`
-	BytesDone   int64         `json:"bytesDone"`
-	Result      *changeResult `json:"result,omitempty"`
+	State       string `json:"state"` // running, applied, superseded, refused, cancelled, failed
+	Stage       string `json:"stage"`
+	Held        bool   `json:"held,omitempty"` // stopped by SetChangeHoldForTest
+	Reason      string `json:"reason,omitempty"`
+	Error       string `json:"error,omitempty"`
+	ConfirmedBy string `json:"confirmedBy,omitempty"`
+	Partial     bool   `json:"partial,omitempty"`
+	// Mine lists the paths whose global entry is the phone's result, when
+	// superseded: a rename whose deletion of the old name won but whose new
+	// name lost must be sent again under another name.
+	Mine       []string      `json:"mine,omitempty"`
+	BytesTotal int64         `json:"bytesTotal"`
+	BytesDone  int64         `json:"bytesDone"`
+	Result     *changeResult `json:"result,omitempty"`
 }
 
 type changeJob struct {
@@ -123,6 +131,12 @@ type changeJob struct {
 	size       int64
 	modTime    time.Time
 	blocksHash []byte
+	// toModTime is the destination's modification time: the source's, or
+	// later than a deletion recorded for the destination, so the phone's
+	// file wins over that deletion.
+	toModTime time.Time
+	// copyTime is the modification time of each held path's copy.
+	copyTime map[string]time.Time
 
 	// adopted is the global version of each held path at the adopt stage.
 	adopted map[string]protocol.Vector
@@ -135,6 +149,7 @@ var (
 	errRefused     = errors.New("refused")
 	errNoSpace     = errors.New("not enough space for the copies")
 	errRestoreFail = errors.New("restore failed")
+	errScanTimeout = errors.New("a scan did not finish in time")
 	// holdStage is the stage after which a change waits, for tests.
 	holdStage string
 )
@@ -244,7 +259,7 @@ func validChange(c changeRequest) error {
 		return fmt.Errorf("invalid change %q from %q to %q", c.Kind, c.From, c.To)
 	}
 	for _, p := range c.paths() {
-		if !fs.ValidPath(p) || p == "." || strings.ContainsRune(p, 0) || strings.ContainsRune(p, '\\') {
+		if !fs.ValidPath(p) || p == "." || strings.ContainsRune(p, '\\') || !ignoreSafe(p) {
 			return fmt.Errorf("invalid change path %q", p)
 		}
 		first := strings.SplitN(p, "/", 2)[0]
@@ -253,6 +268,20 @@ func validChange(c changeRequest) error {
 		}
 	}
 	return nil
+}
+
+// ignoreSafe reports whether an ignore line can name p exactly: Syncthing
+// splits .stignore at line ends and trims the spaces around each line.
+func ignoreSafe(p string) bool {
+	if strings.TrimSpace(p) != p {
+		return false
+	}
+	for _, r := range p {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // resolveChangeSource checks that source is a regular file in the app's
@@ -310,11 +339,12 @@ func ChangeProgress(id string) (result string, err error) {
 func CancelChange(id string) (err error) {
 	defer recoverTo(&err)
 	mu.Lock()
-	defer mu.Unlock()
 	job, err := findChange(id)
+	mu.Unlock()
 	if err != nil {
 		return err
 	}
+	// Other calls go on meanwhile; the restore's scans are bounded.
 	job.stop()
 	return nil
 }
@@ -406,6 +436,10 @@ func (j *changeJob) run(ctx context.Context, r *running, holdAt string) {
 	switch {
 	case err == nil:
 		j.progress.State = state
+	case state != "":
+		// Decided before the restore failed: a computer has the result.
+		j.progress.State = state
+		j.progress.Error = err.Error()
 	case errors.Is(err, errRefused):
 		j.progress.State = "refused"
 		j.progress.Reason = strings.TrimPrefix(err.Error(), errRefused.Error()+": ")
@@ -417,6 +451,8 @@ func (j *changeJob) run(ctx context.Context, r *running, holdAt string) {
 		switch {
 		case errors.Is(err, errRestoreFail):
 			j.progress.Reason = "syncthing-stopped"
+		case errors.Is(err, errScanTimeout):
+			j.progress.Reason = "scan-timeout"
 		case errors.Is(err, errStopped):
 			j.progress.Reason = "syncthing-stopped"
 		case errors.Is(err, errNoSpace), errors.Is(err, unix.ENOSPC), errors.Is(err, unix.EDQUOT):
@@ -437,7 +473,6 @@ func (j *changeJob) apply(ctx context.Context, r *running, holdAt string) (state
 	if err := j.readSource(ctx); err != nil {
 		return "", err
 	}
-	in := r.app.Internals
 	paths := j.req.paths()
 	var dirs []string
 	for _, p := range paths {
@@ -469,7 +504,7 @@ func (j *changeJob) apply(ctx context.Context, r *running, holdAt string) (state
 			return
 		}
 		if rerr := j.restore(ctx, r, root, journal, ""); rerr != nil {
-			state, err = "", errors.Join(err, rerr)
+			err = errors.Join(err, rerr)
 		}
 	}()
 
@@ -486,8 +521,7 @@ func (j *changeJob) apply(ctx context.Context, r *running, holdAt string) (state
 	}
 	// The type change restarts the folder, which starts a full scan. This
 	// scan queues behind it, so the disk changes only after it.
-	// Syncthing rewrites the slice it scans.
-	if err := in.ScanFolderSubdirs(j.folder, slices.Clone(paths)); err != nil {
+	if err := j.scan(ctx, r, paths); err != nil {
 		return "", err
 	}
 	// Until the switch Syncthing could pull a computer's file into the
@@ -499,21 +533,22 @@ func (j *changeJob) apply(ctx context.Context, r *running, holdAt string) (state
 		return "", err
 	}
 
+	// From here a cancel looks once more whether a computer already has
+	// the result, which an earlier attempt may have left too.
 	j.setStage(stageDisk)
 	if err := j.applyOnDisk(root); err != nil {
 		return "", err
 	}
 	if err := j.hold(ctx, stageDisk, holdAt); err != nil {
-		return "", err
+		return j.lastLook(ctx, r, err)
 	}
 
 	j.setStage(stageScan)
-	// Syncthing rewrites the slice it scans.
-	if err := in.ScanFolderSubdirs(j.folder, slices.Clone(paths)); err != nil {
-		return "", err
+	if err := j.scan(ctx, r, paths); err != nil {
+		return j.lastLook(ctx, r, err)
 	}
 	if err := j.hold(ctx, stageScan, holdAt); err != nil {
-		return "", err
+		return j.lastLook(ctx, r, err)
 	}
 
 	j.setStage(stageConfirm)
@@ -521,14 +556,43 @@ func (j *changeJob) apply(ctx context.Context, r *running, holdAt string) (state
 	if err != nil {
 		return "", err
 	}
-	if err := j.hold(ctx, stageConfirm, holdAt); err != nil {
-		return "", err
-	}
+	// The result is decided: a cancel now only ends the change sooner.
+	_ = j.hold(ctx, stageConfirm, holdAt)
 	restored = true
 	if err := j.restore(ctx, r, root, journal, holdAt); err != nil {
-		return "", err
+		return state, err
 	}
 	return state, nil
+}
+
+// lastLook turns a cancel into the result a computer already has, if any.
+func (j *changeJob) lastLook(ctx context.Context, r *running, err error) (string, error) {
+	if !errors.Is(err, context.Canceled) {
+		return "", err
+	}
+	// Only a result counts: before its scan the phone's paths are not yet
+	// global, which would read as superseded.
+	if state, cerr := j.confirm(ctx, r); cerr == nil && state == "applied" {
+		return state, nil
+	}
+	return "", err
+}
+
+// scan scans subs of the folder (all of it for nil), until ctx ends or
+// changeScanTimeout passes. Syncthing rewrites the slice it scans.
+func (j *changeJob) scan(ctx context.Context, r *running, subs []string) error {
+	done := make(chan error, 1)
+	go func(subs []string) { done <- r.app.Internals.ScanFolderSubdirs(j.folder, subs) }(slices.Clone(subs))
+	timer := time.NewTimer(changeScanTimeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return errScanTimeout
+	}
 }
 
 // readSource reads the source's size, modification time and blocks hash.
@@ -543,6 +607,7 @@ func (j *changeJob) readSource(ctx context.Context) error {
 		return err
 	}
 	j.size, j.modTime = info.Size(), info.ModTime()
+	j.toModTime = j.modTime
 	blocks, err := scanner.Blocks(ctx, f, protocol.BlockSize(info.Size()), info.Size(), nil)
 	if err != nil {
 		return err
@@ -573,15 +638,33 @@ func (j *changeJob) adopt(ctx context.Context, r *running, root *os.Root, dirs [
 			heldDirs = append(heldDirs, d)
 		}
 	}
+	self, err := protocol.DeviceIDFromString(r.myID)
+	if err != nil {
+		return err
+	}
 	j.adopted = map[string]protocol.Vector{}
+	j.copyTime = map[string]time.Time{}
 	for _, p := range j.req.paths() {
 		fi, ok, err := in.GlobalFileInfo(j.folder, p)
 		if err != nil {
 			return err
 		}
-		if ok && globalFileState(fi, ok) == "file" {
+		switch {
+		case ok && globalFileState(fi, ok) == "file":
 			heldFiles = append(heldFiles, p)
 			j.adopted[p] = fi.Version
+			j.copyTime[p] = j.modTime
+			if p == j.req.To && j.phonesResult(fi, self) {
+				// An earlier attempt's result: its copy takes that time.
+				j.toModTime = fi.ModTime()
+				j.copyTime[p] = fi.ModTime()
+			}
+		case ok && p == j.req.To && fi.IsDeleted() && !fi.IsInvalid() && !j.toModTime.After(fi.ModTime()):
+			// A deletion of the destination wins over an older file, the
+			// conflict rule compares modification times. A file one second
+			// after the deletion takes the name, and a computer's file made
+			// after the deletion stays newer than it.
+			j.toModTime = fi.ModTime().Truncate(time.Second).Add(time.Second)
 		}
 	}
 	if err := j.checkSpace(int64(len(heldFiles)) * j.size); err != nil {
@@ -593,7 +676,7 @@ func (j *changeJob) adopt(ctx context.Context, r *running, root *os.Root, dirs [
 		}
 	}
 	for _, p := range heldFiles {
-		if err := copyFile(ctx, j.req.Source, root, p, j.modTime); err != nil {
+		if err := copyFile(ctx, j.req.Source, root, p, j.copyTime[p]); err != nil {
 			return err
 		}
 	}
@@ -601,7 +684,7 @@ func (j *changeJob) adopt(ctx context.Context, r *running, root *os.Root, dirs [
 		return err
 	}
 	// A full scan: it reconciles the parents, which a scan of a path leaves out.
-	if err := in.ScanFolderSubdirs(j.folder, nil); err != nil {
+	if err := j.scan(ctx, r, nil); err != nil {
 		return err
 	}
 	held := append(slices.Clone(heldFiles), heldDirs...)
@@ -662,7 +745,7 @@ func (j *changeJob) unchangedSinceAdopt(r *running, root *os.Root) error {
 		if err != nil {
 			return err
 		}
-		if statErr != nil || !info.Mode().IsRegular() || info.Size() != j.size || !info.ModTime().Equal(j.modTime) ||
+		if statErr != nil || !info.Mode().IsRegular() || info.Size() != j.size || !info.ModTime().Equal(j.copyTime[p]) ||
 			!ok || !fi.Version.Equal(v) {
 			return fmt.Errorf("%w: changed-before-switch", errRefused)
 		}
@@ -683,11 +766,16 @@ func (j *changeJob) applyOnDisk(root *os.Root) error {
 				if err := root.Rename(from, to); err != nil {
 					return err
 				}
+				if !j.toModTime.Equal(j.modTime) {
+					if err := root.Chtimes(to, j.toModTime, j.toModTime); err != nil {
+						return err
+					}
+				}
 			} else {
 				if err := j.checkSpace(j.size); err != nil {
 					return err
 				}
-				if err := copyFile(context.Background(), j.req.Source, root, j.req.To, j.modTime); err != nil {
+				if err := copyFile(context.Background(), j.req.Source, root, j.req.To, j.toModTime); err != nil {
 					return err
 				}
 			}
@@ -724,6 +812,9 @@ func (j *changeJob) confirm(ctx context.Context, r *running) (string, error) {
 	}
 	ticker := time.NewTicker(confirmPoll)
 	defer ticker.Stop()
+	// After a cancel the index is read once more: a computer may have
+	// taken the result since the last reading.
+	final := false
 	for {
 		globals := map[string]protocol.FileInfo{}
 		var mine []string // paths whose global entry is the phone's result
@@ -755,6 +846,7 @@ func (j *changeJob) confirm(ctx context.Context, r *running) (string, error) {
 				// withdraws the phone's copies.
 				j.mu.Lock()
 				j.progress.Partial = j.req.Kind == "rename" && slices.Contains(mine, j.req.To)
+				j.progress.Mine = slices.Clone(mine)
 				j.mu.Unlock()
 				return "superseded", nil
 			}
@@ -781,9 +873,12 @@ func (j *changeJob) confirm(ctx context.Context, r *running) (string, error) {
 			j.progress.BytesDone = max(0, j.progress.BytesTotal-best)
 			j.mu.Unlock()
 		}
+		if final {
+			return "", ctx.Err()
+		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			final = true
 		case <-ticker.C:
 		}
 	}
@@ -797,8 +892,14 @@ func (j *changeJob) intended(p string, fi protocol.FileInfo, ok bool, self proto
 	if p == j.req.From {
 		return ok && fi.IsDeleted() && !fi.IsInvalid()
 	}
-	return ok && globalFileState(fi, ok) == "file" && fi.ModifiedBy == self.Short() &&
-		fi.Size == j.size && fi.ModTime().Equal(j.modTime) && bytes.Equal(fi.BlocksHash, j.blocksHash)
+	return ok && j.phonesResult(fi, self)
+}
+
+// phonesResult reports whether fi is a file the phone made with the source's
+// content. Its time is the source's or later, see toModTime.
+func (j *changeJob) phonesResult(fi protocol.FileInfo, self protocol.DeviceID) bool {
+	return globalFileState(fi, true) == "file" && fi.ModifiedBy == self.Short() &&
+		fi.Size == j.size && !fi.ModTime().Before(j.modTime) && bytes.Equal(fi.BlocksHash, j.blocksHash)
 }
 
 // restore sets "*" and receive-only, scans, removes the copies and ends the
@@ -807,13 +908,13 @@ func (j *changeJob) intended(p string, fi protocol.FileInfo, ok bool, self proto
 // stage waits before the copies go; a cancel there still removes them.
 func (j *changeJob) restore(ctx context.Context, r *running, root *os.Root, journal changeJournal, holdAt string) error {
 	j.setStage(stageRestore)
-	in := r.app.Internals
 	err := j.setIgnores(r, []string{"*"})
 	if err == nil {
 		err = j.setType(r, config.FolderTypeReceiveOnly)
 	}
 	if err == nil {
-		err = in.ScanFolderSubdirs(j.folder, nil)
+		// Never cut short by a cancel; a scan that does not end stops Syncthing.
+		err = j.scan(context.Background(), r, nil)
 	}
 	if err == nil {
 		_ = j.hold(ctx, stageRestore, holdAt)
@@ -1045,7 +1146,7 @@ func recoverChange(cfg config.Wrapper, home string) error {
 		return fmt.Errorf("change journal: unknown version %d or no folder", journal.Version)
 	}
 	for _, p := range append(slices.Clone(journal.Paths), journal.Dirs...) {
-		if !fs.ValidPath(p) || p == "." {
+		if !fs.ValidPath(p) || p == "." || !ignoreSafe(p) {
 			return fmt.Errorf("change journal: invalid path %q", p)
 		}
 	}
