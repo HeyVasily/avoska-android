@@ -19,6 +19,12 @@ interface SyncEngine {
     /** The browse, direct entries in [dir], and local copies across this folder. */
     fun fileList(folderId: String, dir: String): Flow<FileList>
 
+    /**
+     * Like [fileList] for the whole of [folderId]: files and folders at any depth whose name matches
+     * [query] ([NameSearch]), and the matching local copies.
+     */
+    fun searchFiles(folderId: String, query: String): Flow<FileList>
+
     /** The last known index state without reading or enumerating any files. */
     fun folderListing(folderId: String): Listing? = null
 

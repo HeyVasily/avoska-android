@@ -66,7 +66,7 @@ object DebugHooks {
 
     val scenes = listOf(
         "files-tap-download", "files-metered-download", "files-partly-selected",
-        "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-remove", "files-offline", "files-no-player",
+        "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-search", "files-sort-menu", "files-remove", "files-offline", "files-no-player",
         "settings", "sync-network", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
         "folder-password", "folder-password-wrong",
     )
@@ -113,6 +113,13 @@ object DebugHooks {
                 filesAction = { it.openFile(FileRow(entry), metered = name == "files-metered-download") }
             }
             "files-menu" -> files.also { filesAction = { it.showMenu(ref("Conference talk.mp4")) } }
+            "files-search" -> files.also {
+                filesAction = {
+                    it.search.open()
+                    it.search.type("co")
+                }
+            }
+            "files-sort-menu" -> files.also { filesAction = { it.showSortMenu() } }
             "files-remove" -> files.also { filesAction = { it.requestRemove(ref("Altai trip 2024.mp4")) } }
             "files-offline" -> files.also { container.settings.setOfflineMode(true) }
             "files-no-player" -> files.also { filesAction = { it.showNoPlayer(ref("Conference talk.mp4")) } }

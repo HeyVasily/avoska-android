@@ -495,8 +495,9 @@ def app_left():
     return (None if on_top is None else not on_top), focus
 
 
-def ui_positions(labels):
-    """Centers of visible text or descriptions in a fresh accessibility tree."""
+def ui_positions(labels, *, edges=False):
+    """Centers, or with `edges` the (left, top, right, bottom) edges, of visible text or
+    descriptions in a fresh accessibility tree."""
     path = "/data/local/tmp/avoska-resilience-ui.xml"
     # Android can print a successful dump marker even when its XML writer fails.
     result = shell(f"rm -f -- {path} && test ! -e {path} && test ! -L {path} && uiautomator dump {path} && cat {path}")
@@ -531,7 +532,7 @@ def ui_positions(labels):
                 return unread("uiautomator dump", f"could not read bounds for {label!r}")
             left, top, right, bottom = map(int, bounds.groups())
             if left < right and top < bottom:
-                positions[label] = ((left + right) // 2, (top + bottom) // 2)
+                positions[label] = (left, top, right, bottom) if edges else ((left + right) // 2, (top + bottom) // 2)
     return positions
 
 

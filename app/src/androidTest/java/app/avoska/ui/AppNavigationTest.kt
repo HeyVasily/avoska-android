@@ -195,11 +195,16 @@ class AppNavigationTest {
         compose.onNodeWithText(label(R.string.storage)).performScrollTo().performClick()
         val allFiles = compose.onNodeWithText(label(R.string.tab_all_files))
         allFiles.assertIsNotSelected()
-        compose.onNodeWithText(label(R.string.sort_size)).assertIsSelected()
+        // The sort menu of each screen stays open; the next screen has its own.
+        fun assertSortedBy(order: Int) {
+            compose.onNodeWithContentDescription(label(R.string.sort_by)).performClick()
+            compose.onNodeWithText(label(order)).assertIsSelected()
+        }
+        assertSortedBy(R.string.sort_size)
         allFiles.performClick()
         compose.onNodeWithText("Series").assertIsDisplayed().performClick()
         allFiles.assertIsSelected()
-        compose.onNodeWithText(label(R.string.sort_name)).assertIsSelected()
+        assertSortedBy(R.string.sort_name)
         compose.onNodeWithText("Episode 01.mkv").assertIsDisplayed()
     }
 

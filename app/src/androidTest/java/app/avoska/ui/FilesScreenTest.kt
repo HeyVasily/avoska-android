@@ -4,12 +4,15 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.avoska.AppSettings
@@ -112,6 +115,31 @@ class FilesScreenTest {
         compose.onNodeWithText(action).performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithText(missing).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(missing).assertIsDisplayed()
+    }
+
+    @Test
+    fun searchShowsMatchesWithTheirFolderAndBackClosesIt() {
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            val engine = remember { DemoSyncEngine(scope, DemoData.initialState().copy(connecting = false), autoAdvance = false) }
+            val model = viewModel { FilesViewModel(engine, AppSettings(), DemoData.FOLDER_ID, dir = "") }
+            AvoskaTheme { FilesScreen(model, onBack = {}, onOpenFolder = {}, onOpenSettings = {}) }
+        }
+        fun shown(text: String) = compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+        compose.waitUntil(10_000) { shown("Altai trip 2024.mp4") }
+
+        compose.onNodeWithContentDescription(text(R.string.search)).performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("WORKSHOP")
+        compose.waitUntil(5_000) { !shown("Altai trip 2024.mp4") }
+        compose.onNode(hasText("Workshop recording.mkv") and hasText("Courses")).assertIsDisplayed()
+
+        compose.onNode(hasSetTextAction()).performTextReplacement("zzz")
+        val none = compose.activity.getString(R.string.search_no_match, "zzz")
+        compose.waitUntil(5_000) { shown(none) }
+
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        compose.waitUntil(5_000) { shown("Altai trip 2024.mp4") }
+        compose.onNodeWithContentDescription(text(R.string.search)).assertIsDisplayed()
     }
 
     @Test

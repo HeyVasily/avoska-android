@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # Keep in sync with DebugHooks.scenes.
-all_scenes=(files-tap-download files-metered-download files-partly-selected folders files files-first files-getting-list files-empty files-on-device files-syncing files-menu files-remove files-offline files-no-player
+all_scenes=(files-tap-download files-metered-download files-partly-selected folders files files-first files-getting-list files-empty files-on-device files-syncing files-menu files-search files-sort-menu files-remove files-offline files-no-player
   settings sync-network data-used view-log network-servers network-servers-addresses network-servers-custom device-id add-device pairing-waiting folder-offer settings-folder-offer
   folder-password folder-password-wrong)
 
@@ -16,6 +16,9 @@ capture() {
   local apk=$1 out=$2 theme scene
   shift 2
   local system_ui=(python3 -B -m dev.e2e.device)
+  # A freshly booted emulator on a busy host can stay loaded for minutes, and System UI then
+  # stops responding; wait for the load to settle before checking the screen.
+  "${system_ui[@]}" settle "$out"
   "${system_ui[@]}" wait "$out"
   adb shell getprop ro.build.fingerprint
   adb install -r -t "$apk" >/dev/null

@@ -795,20 +795,23 @@ class Run:
         # Both action fixtures sort first by name. Settings can leave the top rows scrolled
         # underneath the toolbar on the small guest, so reveal the start of the list if needed.
         def tap_when_visible():
-            positions = device.ui_positions((path, "Sort by", "Pause"))
-            if positions is None:
+            # The tab row is the lowest part of the Files toolbar: rows count from its bottom edge.
+            edges = device.ui_positions((path, "All files", "Pause"), edges=True)
+            if edges is None:
                 return None, "no accessibility tree"
-            if "Sort by" not in positions or "Pause" not in positions:
+            if "All files" not in edges or "Pause" not in edges:
                 return False, "the Files toolbar or running Sync bar is missing"
-            left, top = positions["Sort by"]
-            bottom = positions["Pause"][1]
+            tab = edges["All files"]
+            x, top = (tab[0] + tab[2]) // 2, tab[3]
+            bottom = (edges["Pause"][1] + edges["Pause"][3]) // 2
             margin = (bottom - top) // 4
-            row = positions.get(path)
+            row = edges.get(path)
+            row = row and ((row[0] + row[2]) // 2, (row[1] + row[3]) // 2)
             if row and top + margin // 4 < row[1] < bottom:
                 self.device_command(f"input tap {row[0]} {row[1]}")
                 return True
             if margin > 0:
-                self.device_command(f"input swipe {left} {top + margin} {left} {bottom - margin} 300")
+                self.device_command(f"input swipe {x} {top + margin} {x} {bottom - margin} 300")
             return False, "scrolling the first files below the toolbar"
 
         self.wait(25, f"the downloading row {path!r} is visible and tapped", tap_when_visible)

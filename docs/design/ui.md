@@ -38,11 +38,14 @@ the offline and offer banners and the global Sync bar with Files.
 
 From top to bottom:
 
-1. Top bar: folder name, connection status with "Synced … ago" after it, and Settings. The back arrow appears in a subfolder or when the folder list is beneath Files.
+1. Top bar: folder name, connection status with "Synced … ago" after it, then Search, Sort and Settings. The back arrow appears in a subfolder or when the folder list is beneath Files.
 2. Tabs: "All files" and "On device" with the size kept on the device.
-3. Sort row: Name, Size, Date as chips.
-4. File rows: type icon, name, size and state, a "keep on device" switch, a menu button.
-5. Bottom bar: size waiting for download, free space and Sync. With no selection or local copies it says "Turn on what you want on this phone. It downloads by itself." During a sync, started with Sync or by itself, it shows progress, Pause and Stop.
+3. File rows: type icon, name, size and state, a "keep on device" switch, a menu button.
+4. Bottom bar: size waiting for download, free space and Sync. With no selection or local copies it says "Turn on what you want on this phone. It downloads by itself." During a sync, started with Sync or by itself, it shows progress, Pause and Stop.
+
+Sort opens a menu headed "Sort by" with Name, Size and Date; the chosen order has a check mark.
+
+Search replaces the top bar with a back arrow, a "Search files" field with the keyboard open, Clear once text is typed, and Sort. The tabs stay under it and choose what is searched. Results are file rows with the folder's path in the secondary colour under the name, "Movies" for the shared folder's root and "Series / Season 1" below it. With no match the list says "No files match “…”". Back closes the search.
 
 Each tab has half the width. The label is centred and can wrap within its tab. The Sync bar
 puts the buttons below the text when the row is too narrow. Offline, offer and password

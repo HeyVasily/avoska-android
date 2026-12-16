@@ -45,6 +45,8 @@ internal fun FilesTopBar(
     onRetry: () -> Unit,
     onOpenNetworkServers: () -> Unit,
     syncedAtMillis: Long? = null,
+    /** Shown before Settings. */
+    actions: @Composable () -> Unit = {},
 ) {
     val connection = details.connection
     var showStatus by rememberSaveable { mutableStateOf(false) }
@@ -59,7 +61,10 @@ internal fun FilesTopBar(
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
         },
-        actions = { SettingsAction(onOpenSettings) },
+        actions = {
+            actions()
+            SettingsAction(onOpenSettings)
+        },
     )
     if (showStatus) {
         ModalBottomSheet(onDismissRequest = { showStatus = false }) {
