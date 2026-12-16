@@ -5,6 +5,7 @@ import javax.inject.Inject
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.baselineprofile)
 }
 
 android {
@@ -47,11 +48,52 @@ android {
         buildConfig = true
     }
 
+    // The Baseline Profile plugin adds these build types for :baselineprofile.
+    buildTypes.configureEach {
+        if (name == "nonMinifiedRelease" || name == "benchmarkRelease") {
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+
     packaging {
         jniLibs {
             // Stored uncompressed and 16 KB-aligned in the APK, loaded in place (16 KB page support).
             useLegacyPackaging = false
         }
+    }
+}
+
+// The plugin gives nonMinifiedRelease the release sources. Generation runs on the debug scenes
+// instead, so the demo engine fills Files; no release build compiles them.
+androidComponents.finalizeDsl { android ->
+    android.sourceSets.getByName("nonMinifiedRelease").run {
+        for (dirs in listOf(java.directories, kotlin.directories)) {
+            dirs.clear()
+            dirs += "src/debug/java"
+        }
+    }
+}
+
+// The committed profile (src/main/generated/baselineProfiles) is a plain source input of every
+// build; only `generateBaselineProfile` regenerates it, on a device (docs/ci.md#baseline-profile).
+baselineProfile {
+    automaticGenerationDuringBuild = false
+    saveInSrc = true
+    mergeIntoMain = true
+    dexLayoutOptimization = false
+    filter {
+        // The libraries ship their own profiles, which every build merges; this one adds the app's
+        // code and stays under the repository's 1 MiB file limit (docs/ci.md#baseline-profile).
+        include("app.avoska.**")
+        // Debug scenes and the demo engine only run during generation. The demo engine's synthetic
+        // classes keep a few rules; they exist in release builds too and are never loaded there.
+        exclude("app.avoska.DebugHooks")
+        exclude("app.avoska.probe.**")
+        exclude("app.avoska.engine.DemoData")
+        exclude("app.avoska.engine.DemoFile")
+        exclude("app.avoska.engine.DemoState")
+        exclude("app.avoska.engine.DemoSyncEngine")
+        exclude("app.avoska.engine.DemoSyncEngineKt")
     }
 }
 
@@ -97,6 +139,8 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.kotlinx.serialization.json)
     implementation(files(bridgeAar).builtBy(buildBridge))
+    implementation(libs.androidx.profileinstaller)
+    baselineProfile(project(":baselineprofile"))
     constraints {
         implementation(libs.guava) { because("Media3 1.11.1 brings Guava 33.3.1-android (GHSA-xxph-c9ww-hj94)") }
     }

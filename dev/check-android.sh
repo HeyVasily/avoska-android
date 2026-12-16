@@ -31,6 +31,7 @@ fi
 bash gradlew --no-daemon --continue --stacktrace --dependency-verification strict \
   ${AVOSKA_GRADLE_OFFLINE:+"--offline"} ${AVOSKA_GRADLE_INFO:+"$AVOSKA_GRADLE_INFO"} \
   lint testDebugUnitTest assembleDebug bundleRelease assembleDebugAndroidTest \
+  :app:compileNonMinifiedReleaseKotlin :baselineprofile:compileNonMinifiedReleaseKotlin \
   checkDebugOpenSourceLicenses checkReleaseOpenSourceLicenses || status=1
 # A record is "ctime hash path"; a different ctime or hash means the file was written.
 if after="$(inventory)" && changes="$(awk '
@@ -56,5 +57,18 @@ bash dev/check-16kb.sh app/build/outputs/apk/debug/app-debug.apk \
 # The end-to-end test's state probe is in the debug APK and nowhere in the release bundle.
 bash dev/check-debug-probe.sh app/build/outputs/apk/debug/app-debug.apk \
   app/build/outputs/bundle/release/app-release.aab || status=1
+# The release build merges the committed Baseline Profile (the libraries' profiles alone have no
+# app.avoska rules), and the release bundle carries the compiled profile.
+profile=app/build/intermediates/merged_art_profile/release/mergeReleaseArtProfile/baseline-prof.txt
+if ! grep -q '^[HSP]*Lapp/avoska/' "$profile"; then
+  printf '%s: no rules for app.avoska (docs/ci.md#baseline-profile)\n' "$profile" >&2
+  status=1
+fi
+# The listing is read whole: grep -q would stop unzip early and pipefail would report that.
+if ! listing="$(unzip -l app/build/outputs/bundle/release/app-release.aab)" ||
+    ! grep -q 'BUNDLE-METADATA/com.android.tools.build.profiles/baseline.prof$' <<< "$listing"; then
+  printf 'the release bundle has no Baseline Profile\n' >&2
+  status=1
+fi
 python3 -B dev/test-license-check.py || status=1
 exit "$status"
