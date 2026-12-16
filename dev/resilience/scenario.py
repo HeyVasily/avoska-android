@@ -9,7 +9,7 @@ trace records the resolved value.
 import hashlib
 import random
 
-VERSION = 4
+VERSION = 5
 FOLDER_ID = "resilience"
 FOLDER_LABEL = "Resilience"
 
@@ -18,8 +18,8 @@ PEER_STEPS = {"modify": 10, "rename": 8, "delete": 5, "create": 5}
 APP_STEPS = {"select": 6, "deselect": 6, "reselect": 3, "sync": 6, "stop": 4, "resume": 4}
 FAULT_STEPS = {"kill": 3, "wifi_off": 3}
 TARGETS = {"active": 50, "selected": 25, "unselected": 15, "any": 10}
-# A deselect also aims at the destination of a rename earlier in the round, a race with its move.
-DESELECT_TARGETS = dict(TARGETS, renamed=25)
+# Half of the renames in a burst are followed by a deselect of the new name: a race with its move.
+RENAME_DESELECT = 0.5
 
 DUE, OPEN = "due", "open"
 
@@ -75,8 +75,8 @@ def generate(seed, rounds=3):
         names = sorted(table)
         return rng.choices(names, weights=[table[n] for n in names])[0]
 
-    def target(table=TARGETS):
-        return {"target": weighted(table), "pick": round(rng.random(), 6)}
+    def target():
+        return {"target": weighted(TARGETS), "pick": round(rng.random(), 6)}
 
     plan = []
     for number in range(rounds):
@@ -101,7 +101,7 @@ def generate(seed, rounds=3):
                 op = "wifi_on"
             step = {"op": op}
             if op in ("modify", "delete", "deselect"):
-                step.update(target(DESELECT_TARGETS if op == "deselect" else TARGETS))
+                step.update(target())
             elif op == "rename":
                 step.update(target())
                 step["name_id"] = next_id("name")
@@ -114,6 +114,8 @@ def generate(seed, rounds=3):
                 step["size"] = rng.randint(*(LARGE if rng.random() < 0.5 else SMALL))
                 step["content"] = next_id("content")
             burst.append(step)
+            if op == "rename" and rng.random() < RENAME_DESELECT:
+                burst.append({"op": "deselect", "target": "renamed", "pick": 0.0})
             if op == "wifi_off":
                 wifi_off_at = i
             elif op == "wifi_on":
@@ -179,6 +181,7 @@ class Model:
         self.selected = set()
         self.settled = set()
         self.renamed = set()
+        self.latest = None  # the name the latest rename produced, for the deselect that may follow it
         self.old_rules = set()
         self.edited = set()  # DUE names edited after their move: their content moves no more
         self.carry = {}
@@ -253,6 +256,7 @@ class Model:
         self.moves.pop(old, None)
         self.edited.discard(old)
         self.renamed.add(new)
+        self.latest = new
         if old == self.anchor:
             self.anchor = new
         if value:
@@ -308,16 +312,18 @@ class Model:
 
     def candidates(self, target, active=()):
         """The live paths of a target class; an empty class falls back to the next one: the file
-        being downloaded, then selected files, then any file; a name renamed in this round (not the
-        anchor), then unselected files."""
+        being downloaded, then selected files, then any file; the name the latest rename of this
+        round produced (not the anchor), then unselected files."""
         if target == "active":
             found = sorted(p for p in active if p in self.files)
             return found or self.candidates("selected")
         if target == "selected":
             return self.selected_paths() or self.live()
         if target == "renamed":
-            found = sorted(p for p in self.renamed if p in self.files and p != self.anchor)
-            return found or self.candidates("unselected")
+            latest = self.latest
+            if latest in self.renamed and latest in self.files and latest != self.anchor:
+                return [latest]
+            return self.candidates("unselected")
         if target == "unselected":
             return [p for p in self.live() if self.expected(p) is not True] or self.live()
         return self.live()

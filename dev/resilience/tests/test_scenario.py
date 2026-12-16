@@ -147,7 +147,7 @@ class ModelTest(unittest.TestCase):
         self.assertEqual("B", m.resolve({"op": "deselect", "target": "active", "pick": 0.0}, ["B"]))
         self.assertEqual({"B", "C", "V"}, {m.resolve({"op": "deselect", "target": "any", "pick": p}) for p in (0.0, 0.5, 0.99)})
         renamed = {"op": "deselect", "target": "renamed"}
-        self.assertEqual({"B", "V"}, {m.resolve(dict(renamed, pick=p)) for p in (0.0, 0.99)})
+        self.assertEqual("V", m.resolve(dict(renamed, pick=0.0)), "the name the latest rename produced")
         select = {"op": "select", "target": "unselected", "pick": 0.0}
         self.assertNotIn(m.resolve(select), ("B", "V"))
         m.settle({"B"})
@@ -159,8 +159,8 @@ class ModelTest(unittest.TestCase):
         steps = [step for seed in range(40) for step in self.play(seed)[1]]
         self.assertGreater(sum(1 for op, p in steps if op == "rename" and p), 0)
         deselects = sum(1 for op, p in steps if op == "deselect" and p)
-        # The renamed class aims about one deselect in five at a rename destination of its round, when there is one.
-        self.assertGreater(self.renamed_deselects, deselects // 10)
+        # Half of the renames are followed by a deselect of the new name.
+        self.assertGreater(self.renamed_deselects, deselects // 4)
 
     def test_selections_name_live_files_and_no_name_is_reused(self):
         # play() asserts both on every step of 40 seeds, with and without the file being downloaded.
@@ -316,7 +316,7 @@ class ModelTest(unittest.TestCase):
         self.assertTrue(scenario.is_kept({"": True}, "a/b"))
 
 
-GOLDEN_SEED_7 = ['delete', 'reselect', 'create', 'kill', 'select', 'resume', 'select', 'rename', 'delete']
+GOLDEN_SEED_7 = ['delete', 'select', 'deselect', 'sync', 'deselect', 'delete']
 
 if __name__ == "__main__":
     unittest.main()
