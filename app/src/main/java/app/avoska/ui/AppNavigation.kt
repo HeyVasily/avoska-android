@@ -344,6 +344,9 @@ internal fun AppNavigation(
     NavDisplay(
         backStack = backStack,
         onBack = { pop() },
+        transitionSpec = zoomIn(),
+        popTransitionSpec = zoomOut(),
+        predictivePopTransitionSpec = predictiveZoomOut(),
         entryDecorators = listOf(
             rememberSaveableStateHolderNavEntryDecorator(),
             rememberViewModelStoreNavEntryDecorator(),

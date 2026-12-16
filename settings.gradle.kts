@@ -2,9 +2,10 @@ pluginManagement {
     resolutionStrategy {
         eachPlugin {
             val module = when (requested.id.id) {
-                "com.android.application" -> "com.android.tools.build:gradle"
+                "com.android.application", "com.android.test" -> "com.android.tools.build:gradle"
                 "org.jetbrains.kotlin.android" -> "org.jetbrains.kotlin:kotlin-gradle-plugin"
                 "org.jetbrains.kotlin.plugin.compose" -> "org.jetbrains.kotlin:compose-compiler-gradle-plugin"
+                "androidx.baselineprofile" -> "androidx.benchmark:benchmark-baseline-profile-gradle-plugin"
                 else -> return@eachPlugin
             }
             val version = requested.version ?: return@eachPlugin
@@ -46,3 +47,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "avoska"
 include(":app")
+include(":baselineprofile")

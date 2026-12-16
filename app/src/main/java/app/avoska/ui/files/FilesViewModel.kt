@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
@@ -46,6 +47,7 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Why Sync, or Resume, is disabled. */
 enum class SyncBlock {
@@ -194,6 +196,7 @@ class FilesViewModel(
     private val dir: String,
     private val isNetworkMetered: () -> Boolean? = { false },
     fromStorage: Boolean = false,
+    stopTimeoutMillis: Long = STOP_TIMEOUT_MILLIS,
 ) : ViewModel() {
     private val local = MutableStateFlow(
         when {
@@ -231,11 +234,19 @@ class FilesViewModel(
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
+    /**
+     * The last listing read. A restart of [uiState] after the screen was away begins with it, so a
+     * parent folder coming back, also under the predictive back gesture, does not blink to "Getting
+     * the file list".
+     */
+    private val lastListing = MutableStateFlow<FileList?>(null)
+
     val uiState: StateFlow<FilesUiState> =
         combine(
             engine.status,
             settings.preferences,
-            engine.fileList(folderId, dir).map<FileList, FileList?> { it }.onStart { emit(null) },
+            engine.fileList(folderId, dir).onEach { lastListing.value = it }
+                .map<FileList, FileList?> { it }.onStart { emit(lastListing.value) },
             local,
             indexDeadline,
         ) { status, prefs, listing, _, _ ->
@@ -252,9 +263,15 @@ class FilesViewModel(
             .flowOn(Dispatchers.Default)
             .stateIn(
                 viewModelScope,
-                SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                SharingStarted.WhileSubscribed(stopTimeoutMillis),
                 build(engine.status.value, settings.preferences.value, null, local.value),
             )
+
+    init {
+        // The screen collects only once its first frame is composed. Reading the listing from the
+        // start lets it arrive while that frame fades in, rather than as a "Getting the file list" step.
+        viewModelScope.launch { withTimeoutOrNull(FIRST_LISTING_WAIT_MILLIS) { uiState.first { lastListing.value != null } } }
+    }
 
     fun answerIntroducerOffer(deviceId: String, accept: Boolean) {
         val offer = introducerOffer(engine.status.value, settings.preferences.value, local.value)
@@ -582,6 +599,7 @@ class FilesViewModel(
 
     private companion object {
         const val STOP_TIMEOUT_MILLIS = 5_000L
+        const val FIRST_LISTING_WAIT_MILLIS = 2_000L
     }
 }
 

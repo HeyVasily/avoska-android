@@ -19,6 +19,15 @@ Standalone HTML files in [mockups/](mockups/), each showing three screens in the
 - Light and dark themes, both required on every screen. The app follows the system theme.
 - One accent colour (blue in the mockups). File state is shown by text under the file name, with colour as a second cue.
 
+## Motion
+
+Screens change with Material's shared axis Z, shortened to 220 ms. Opening a screen, such as a
+folder, zooms in: the old screen fades out in the first 70 ms while growing slightly, and the new
+one fades in while growing from 92 %. Back is the mirror and zooms out. The predictive back gesture
+shrinks the screen over the one beneath as the finger moves, and fades it out in the second half.
+Otherwise the two screens never show through each other. The system's Remove animations setting
+turns the motion off. A parent folder keeps its scroll position and list on return.
+
 ## Folder list
 
 With several shared folders, Avoska opens a list with a folder icon, name, "Synced … ago" and

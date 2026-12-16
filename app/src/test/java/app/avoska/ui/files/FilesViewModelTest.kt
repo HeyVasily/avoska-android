@@ -46,6 +46,14 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.junit.Assert.assertNotSame
+import java.util.concurrent.Executors
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class FilesViewModelTest {
@@ -664,7 +672,11 @@ class FilesViewModelTest {
 
     @Test
     fun rowsAreNullUntilLoaded() {
-        val fresh = modelFor(engine, AppSettings(), DemoData.FOLDER_ID, dir = "")
+        // The model starts reading at once, so the listing here never answers.
+        val unanswered = object : SyncEngine by engine {
+            override fun fileList(folderId: String, dir: String): Flow<FileList> = flow { awaitCancellation() }
+        }
+        val fresh = modelFor(unanswered, AppSettings(), DemoData.FOLDER_ID, dir = "")
         assertNull(fresh.uiState.value.rows)
         assertNull(fresh.uiState.value.onDeviceBytes)
         assertEquals("Movies", fresh.uiState.value.title)
@@ -831,6 +843,67 @@ class FilesViewModelTest {
         viewModel.cancelPendingOpen()
         withTimeout(TIMEOUT) { viewModel.uiState.first { it.open == null } }
         collector.cancel()
+    }
+
+    @Test
+    fun aFolderKeepsItsListWhenItsScreenReturns() = runBlocking {
+        val reads = MutableStateFlow(0)
+        val running = MutableStateFlow(0)
+        val wrapped = object : SyncEngine by engine {
+            // Only the first read answers; later ones hang, like a slow index after a return.
+            override fun fileList(folderId: String, dir: String): Flow<FileList> = flow {
+                running.update { it + 1 }
+                try {
+                    if (reads.getAndUpdate { it + 1 } > 0) awaitCancellation()
+                    emitAll(engine.fileList(folderId, dir))
+                } finally {
+                    running.update { it - 1 }
+                }
+            }
+        }
+        val settings = AppSettings()
+        val model = FilesViewModel(wrapped, settings, DemoData.FOLDER_ID, "Series", stopTimeoutMillis = 0).also(models::add)
+        val shown = launch(Dispatchers.Default) { model.uiState.collect {} }
+        val rows = withTimeout(TIMEOUT) { model.uiState.first { !it.rows.isNullOrEmpty() } }.rows
+        // The screen leaves: once nothing collects, every read stops.
+        shown.cancelAndJoin()
+        withTimeout(TIMEOUT) { running.first { it == 0 } }
+        val before = reads.value
+
+        val back = launch(Dispatchers.Default) { model.uiState.collect {} }
+        withTimeout(TIMEOUT) { reads.first { it > before } }
+        settings.setSortOrder(SortOrder.DATE)
+        val returned = withTimeout(TIMEOUT) { model.uiState.first { it.sort == SortOrder.DATE } }
+        assertEquals(sortRows(rows!!, SortOrder.DATE), returned.rows)
+        back.cancel()
+    }
+
+    @Test
+    fun aFolderListIsReadOffTheMainThread() = runBlocking {
+        // The setUp model would dispatch on this test's Main, which is closed at the end.
+        checkNotNull(viewModel.viewModelScope.coroutineContext[Job]).cancelAndJoin()
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        try {
+            val readOn = CompletableDeferred<Thread>()
+            val wrapped = object : SyncEngine by engine {
+                override fun fileList(folderId: String, dir: String): Flow<FileList> = flow {
+                    readOn.complete(Thread.currentThread())
+                    emitAll(engine.fileList(folderId, dir))
+                }
+            }
+            val (mainThread, model) = withContext(main) {
+                Thread.currentThread() to FilesViewModel(wrapped, AppSettings(), DemoData.FOLDER_ID, "Series")
+            }
+            try {
+                assertNotSame(mainThread, withTimeout(TIMEOUT) { readOn.await() })
+            } finally {
+                checkNotNull(model.viewModelScope.coroutineContext[Job]).cancelAndJoin()
+            }
+        } finally {
+            Dispatchers.setMain(Dispatchers.Unconfined)
+            main.close()
+        }
     }
 
     private companion object {
