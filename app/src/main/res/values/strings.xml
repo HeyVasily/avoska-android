@@ -71,6 +71,7 @@
     <!-- Files: menu and dialogs -->
     <string name="action_open">Open</string>
     <string name="action_open_with">Open with</string>
+    <string name="action_save_to_downloads">Save to Downloads</string>
     <string name="tap_downloading">Downloading… opens when ready</string>
     <string name="metered_download_title">Download on this network?</string>
     <string name="metered_download_text">Downloading %1$s uses %2$s of data.</string>
@@ -100,6 +101,9 @@
     <string name="message_file_missing">This file is no longer on the device</string>
     <!-- Snackbar: no installed app accepts this kind of file (not a video). -->
     <string name="message_no_app">No app on this phone can open this file</string>
+    <!-- Snackbar: Save to Downloads copied the file to Download/Avoska in shared storage. -->
+    <string name="message_saved_to_downloads">Saved to Downloads/Avoska</string>
+    <string name="message_save_failed">Could not save the file to Downloads</string>
     <!-- Dialog when no installed app can play a video. -->
     <string name="no_player_title">No app can play this video</string>
     <!-- "VLC" is the name of a free video player app; do not translate it. -->

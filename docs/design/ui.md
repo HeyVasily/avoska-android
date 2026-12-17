@@ -61,8 +61,8 @@ first index is due. Without a connected folder peer, it asks the user to connect
 Offline mode, an unavailable list and a removed folder each have their own message.
 A successful empty browse shows "This folder is empty" after an index arrives or 30 seconds with a connected folder peer.
 
-Row menu actions are Download now, Open, Open with, Remove from device and Details.
-Open and Open with appear for files with a copy on the device.
+Row menu actions are Download now, Open, Open with, Save to Downloads, Remove from device and Details.
+Open, Open with and Save to Downloads appear for files with a copy on the device.
 
 Folder rows show the full size. A partly selected folder shows “2.9 of 8.4 GB selected”.
 Files with an older local copy show “Update available” in the row and details.

@@ -44,11 +44,11 @@ class FilesModelTest {
     fun menuOffersOnlyApplicableActions() {
         val rows = rootRows().associateBy { it.entry.name }
         assertEquals(
-            listOf(MenuAction.OPEN, MenuAction.OPEN_WITH, MenuAction.DOWNLOAD_NOW, MenuAction.REMOVE, MenuAction.DETAILS),
+            listOf(MenuAction.OPEN, MenuAction.OPEN_WITH, MenuAction.SAVE_TO_DOWNLOADS, MenuAction.DOWNLOAD_NOW, MenuAction.REMOVE, MenuAction.DETAILS),
             rows.getValue("Conference talk.mp4").menuActions,
         )
         assertEquals(listOf(MenuAction.DOWNLOAD_NOW, MenuAction.DETAILS), rows.getValue("Drone footage raw.mov").menuActions)
-        assertEquals(listOf(MenuAction.OPEN, MenuAction.OPEN_WITH, MenuAction.REMOVE, MenuAction.DETAILS), rows.getValue("Notes.pdf").menuActions)
+        assertEquals(listOf(MenuAction.OPEN, MenuAction.OPEN_WITH, MenuAction.SAVE_TO_DOWNLOADS, MenuAction.REMOVE, MenuAction.DETAILS), rows.getValue("Notes.pdf").menuActions)
 
         engine.startSync()
         val downloading = rootRows().single { it.entry.name == "Family archive 1998.mkv" }
@@ -59,7 +59,7 @@ class FilesModelTest {
     fun menuCanOpenOrRemoveAnEmptyCopyDuringAnUpdate() {
         val file = rootRows().single { it.entry.name == "Conference talk.mp4" }.entry
         val updating = file.copy(localBytes = 0, state = EntryState.Downloading(10, file.sizeBytes))
-        assertEquals(listOf(MenuAction.OPEN, MenuAction.OPEN_WITH, MenuAction.REMOVE, MenuAction.DETAILS), FileRow(updating).menuActions)
+        assertEquals(listOf(MenuAction.OPEN, MenuAction.OPEN_WITH, MenuAction.SAVE_TO_DOWNLOADS, MenuAction.REMOVE, MenuAction.DETAILS), FileRow(updating).menuActions)
     }
 
     @Test

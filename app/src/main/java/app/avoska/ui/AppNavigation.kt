@@ -31,7 +31,9 @@ import app.avoska.R
 import app.avoska.engine.Connection
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.FolderOffer
+import app.avoska.engine.OpenTarget
 import app.avoska.engine.SyncEngine
+import app.avoska.open.DownloadsSaver
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
@@ -247,6 +249,9 @@ internal fun AppNavigation(
     val requests = viewModel { DeviceRequestsViewModel(engine) }
     val requestAction by requests.actions.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    // The view models outlive the activity, so they hold the application's context.
+    val appContext = context.applicationContext
+    val saveToDownloads: suspend (OpenTarget) -> Boolean = { DownloadsSaver.save(appContext, it.file, it.name) != null }
     LaunchedEffect(status.removalFailed) {
         if (status.removalFailed) Toast.makeText(context, R.string.message_remove_failed, Toast.LENGTH_LONG).show()
     }
@@ -388,8 +393,10 @@ internal fun AppNavigation(
                     )
                     is Screen.Files -> FilesScreen(
                         viewModel = viewModel {
-                            FilesViewModel(engine, settings, key.folderId, key.dir, isNetworkMetered, fromStorage = key.fromStorage)
-                                .also(DebugHooks::onFilesViewModel)
+                            FilesViewModel(
+                                engine, settings, key.folderId, key.dir, isNetworkMetered, fromStorage = key.fromStorage,
+                                saveToDownloads = saveToDownloads,
+                            ).also(DebugHooks::onFilesViewModel)
                         },
                         onBack = if (key.dir.isEmpty() && backStack.firstOrNull() == key) null else { { pop() } },
                         onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
@@ -407,7 +414,7 @@ internal fun AppNavigation(
                         viewModel = viewModel {
                             FilesViewModel(
                                 engine, settings, folderId = "", dir = "", isNetworkMetered,
-                                fromStorage = key.onDevice, searchOnly = true,
+                                fromStorage = key.onDevice, searchOnly = true, saveToDownloads = saveToDownloads,
                             ).also(DebugHooks::onFilesViewModel)
                         },
                         onBack = { pop() },

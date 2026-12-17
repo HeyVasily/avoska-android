@@ -129,7 +129,8 @@ If Syncthing could not start, the sheet offers Retry. It also offers Discovery a
 - File states: not selected, selected and waiting for sync, downloading, on device, update available.
 - The bottom bar shows "Turn on what you want on this phone. It downloads by itself." when the selection and local library are empty. While bytes remain to download it shows the pending size. When the selected files are on the phone it says "Everything is on the device". The second line shows free space when Sync is available and can show why Sync is blocked when a network restriction applies.
 - An empty All files tab distinguishes a first index wait, Offline mode, a missing folder connection, an unavailable list and a removed folder. A successful empty browse shows "This folder is empty" after an index arrives or after about 30 seconds with a connected folder peer.
-- Each row has a menu: Download now (flow 6), Open, Open with, Remove from device, Details. Only the actions that apply to the file's state are shown.
+- Each row has a menu: Download now (flow 6), Open, Open with, Save to Downloads, Remove from device, Details. Only the actions that apply to the file's state are shown.
+- Save to Downloads copies a file on the device to Download/Avoska in the phone's shared storage, where a file manager can open it, for example to install an APK. The copy is the user's own: sync does not track it, and the file in Avoska stays as it is. A name already taken gets a number, such as "Notes (1).pdf". A message says "Saved to Downloads/Avoska", or that the file could not be saved.
 - Selection changes are saved at once. Newly selected files download by themselves on a network the sync network setting allows (flow 5a); Sync starts at once.
 
 ### 4. Deselecting

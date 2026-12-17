@@ -125,6 +125,8 @@ fun FilesScreen(
             is FilesMessage.DownloadNeedsSpace -> stringResource(R.string.block_not_enough_space, formatSize(it.bytes))
             FilesMessage.SelectionNotSaved -> stringResource(R.string.message_selection_not_saved)
             FilesMessage.ChangeNotCancelled -> stringResource(R.string.message_change_not_cancelled)
+            FilesMessage.SavedToDownloads -> stringResource(R.string.message_saved_to_downloads)
+            FilesMessage.SaveFailed -> stringResource(R.string.message_save_failed)
             is FilesMessage.FolderAcceptFailed -> stringResource(R.string.folder_accept_failed, it.offer.label)
         }
     }

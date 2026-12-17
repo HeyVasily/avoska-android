@@ -95,6 +95,8 @@ sealed interface FilesMessage {
     data class DownloadNeedsSpace(val bytes: Long) : FilesMessage
     data object SelectionNotSaved : FilesMessage
     data object ChangeNotCancelled : FilesMessage
+    data object SavedToDownloads : FilesMessage
+    data object SaveFailed : FilesMessage
     class FolderAcceptFailed(val offer: FolderOffer) : FilesMessage
 }
 
@@ -222,6 +224,8 @@ class FilesViewModel(
     fromStorage: Boolean = false,
     stopTimeoutMillis: Long = STOP_TIMEOUT_MILLIS,
     internal val searchOnly: Boolean = false,
+    /** Copies a file of the library to shared Downloads; false when it could not. */
+    private val saveToDownloads: suspend (OpenTarget) -> Boolean = { false },
 ) : ViewModel() {
     private val local = MutableStateFlow(
         when {
@@ -541,8 +545,22 @@ class FilesViewModel(
             }
             MenuAction.OPEN -> openFile(row)
             MenuAction.OPEN_WITH -> openFile(row.entry, chooseApp = true)
+            MenuAction.SAVE_TO_DOWNLOADS -> saveToDownloads(row.entry.ref)
             MenuAction.REMOVE -> requestRemove(row.entry.ref)
             MenuAction.DETAILS -> local.update { it.copy(details = row.entry.ref) }
+        }
+    }
+
+    /** Copies the file's local copy, as it is, to shared Downloads and says how it went. */
+    private fun saveToDownloads(ref: FileRef) {
+        viewModelScope.launch {
+            val target = withContext(Dispatchers.IO) { engine.openTarget(ref) }
+            val message = when {
+                target == null -> FilesMessage.FileMissing
+                saveToDownloads(target) -> FilesMessage.SavedToDownloads
+                else -> FilesMessage.SaveFailed
+            }
+            local.update { it.copy(message = message) }
         }
     }
 
