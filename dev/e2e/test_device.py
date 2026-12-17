@@ -187,6 +187,11 @@ class FakeDeviceTest(unittest.TestCase):
         for answers, expected in (({CLOSE_DIALOGS: ["Broadcast completed: result=0", 0, ""]}, False), ({}, None)):
             with self.subTest(closed=bool(answers)), self.fake({**settled, WINDOWS: [anr, 0, ""], **answers}):
                 self.assertIs(self.device.settled()[0], expected)
+        # The app's own dialog is never closed.
+        ours = add_window("Application Not Responding: app.avoska", "android", "SYSTEM_ERROR", dump=CLEAR_WINDOWS)
+        with self.fake({**settled, WINDOWS: [ours, 0, ""], CLOSE_DIALOGS: ["Broadcast completed: result=0", 0, ""]}):
+            with self.assertRaisesRegex(Failure, "app.avoska"):
+                self.device.settled()
 
     def test_startup_waits_through_pending_draw(self):
         boot = {"getprop sys.boot_completed": ["1", 0, ""]}

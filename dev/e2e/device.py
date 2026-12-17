@@ -22,6 +22,8 @@ ADB_TIMEOUT = int(os.environ.get("ADB_TIMEOUT", "60"))
 WINDOWS = "dumpsys window displays && dumpsys window windows"
 PACKAGES = "pm list packages"
 CLOSE_DIALOGS = "am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS"
+# System apps whose "not responding" dialog from a loaded boot is closed while settling.
+BOOT_ANR_PACKAGES = {"com.android.systemui", "com.android.launcher3", "com.google.android.apps.nexuslauncher"}
 WINDOW_HEADER = r"^  Window #\d+ Window\{(\S+) u\d+ ([^\n]+)\}:[ \t]*$"
 SYSTEM_DIALOG_TYPES = {"SYSTEM_DIALOG", "SYSTEM_ALERT", "SYSTEM_ERROR", "KEYGUARD_DIALOG"}
 PERMISSION_CONTROLLERS = {"com.android.permissioncontroller", "com.google.android.permissioncontroller"}
@@ -292,8 +294,9 @@ class Device:
         shows that it is not responding.
 
         Right after a boot on a busy host the load can stay far above that for minutes, and
-        System UI or Play services then stop responding and show a dialog. That dialog stays
+        System UI or the launcher then stop responding and show a dialog. That dialog stays
         after the load falls, so it is closed here, before the app under test is installed.
+        Any other app's dialog fails at once.
         """
         boot = self.read("getprop sys.boot_completed")
         if boot != "1":
@@ -308,8 +311,11 @@ class Device:
         windows = self.dump(WINDOWS)
         if windows is None:
             return None, "could not read the windows"
-        anr = re.search(r"^  Window #\d+ Window\{\S+ u\d+ (Application Not Responding: [^\n]+)\}:", windows, re.MULTILINE)
+        anr = re.search(r"^  Window #\d+ Window\{\S+ u\d+ (Application Not Responding: ([^\n]+))\}:", windows, re.MULTILINE)
         if anr:
+            # Only a system app's dialog is closed; any other app's fails at once.
+            if anr[2] not in BOOT_ANR_PACKAGES:
+                raise Failure(f"system dialog is showing: {anr[1]}")
             if self.read(CLOSE_DIALOGS) is None:
                 return None, f"could not close {anr[1]}"
             return False, f"closed {anr[1]}, shown while the boot loaded the device"
