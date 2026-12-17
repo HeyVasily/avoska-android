@@ -1,5 +1,6 @@
 package app.avoska.player
 
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -22,6 +23,8 @@ import app.avoska.AppContainer
 import app.avoska.AvoskaApp
 import app.avoska.R
 import app.avoska.engine.OpenTarget
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -47,6 +50,9 @@ class PlaybackService : MediaSessionService() {
     /** The open file of the video in the player. */
     private var pinned: PinnedVideo? = null
     private var saving: Job? = null
+    private val notificationId = nextNotificationId()
+    /** The service ends: its notification goes and Media3 posts it no more. */
+    private var ending = false
 
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -59,7 +65,7 @@ class PlaybackService : MediaSessionService() {
         container = (application as AvoskaApp).container()
         setMediaNotificationProvider(
             DefaultMediaNotificationProvider.Builder(this)
-                .setNotificationId(nextNotificationId())
+                .setNotificationId(notificationId)
                 .setChannelId(CHANNEL)
                 .setChannelName(R.string.notification_channel_playback)
                 .build()
@@ -85,10 +91,24 @@ class PlaybackService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession = session
 
-    /** The user swiped the app away. */
-    override fun onTaskRemoved(rootIntent: Intent?) = pauseAllPlayersAndStopSelf()
+    /**
+     * The user swiped the app away. Android posts the notification of a foreground service on its own
+     * thread, so a post Media3 asked for while the video played can come after Media3 removed the
+     * notification at the service's end. Leaving the foreground with the notification removes it after
+     * any such post.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        ending = true
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        pauseAllPlayersAndStopSelf()
+    }
+
+    /** Here and not in onUpdateNotification: once Media3's own was called, it updates regardless. */
+    override fun onUpdateNotificationAsync(session: MediaSession, startInForegroundRequired: Boolean): ListenableFuture<Void?> =
+        if (ending) Futures.immediateVoidFuture() else super.onUpdateNotificationAsync(session, startInForegroundRequired)
 
     override fun onDestroy() {
+        ending = true
         container.openVideo = { _, _ -> false }
         container.stopPlayback = {}
         unregisterReceiver(screenOff)
@@ -98,6 +118,8 @@ class PlaybackService : MediaSessionService() {
         pinned?.close()
         session.release()
         super.onDestroy()
+        // Media3 posts no update from now on, so this removal is the last word.
+        getSystemService(NotificationManager::class.java).cancel(notificationId)
     }
 
     /**
