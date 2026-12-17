@@ -7,6 +7,7 @@ const val GB: Long = 1_000_000_000L
 object DemoData {
     const val FOLDER_ID = "movies"
     const val FOLDER_LABEL = "Movies"
+    const val BOOKS_ID = "books"
 
     /** The folder a newly added demo device offers. */
     const val OFFERED_FOLDER_ID = "photos"
@@ -22,8 +23,15 @@ object DemoData {
     private const val DAY = 86_400_000L
     private const val NOW = 1_794_960_000_000L // 2026-11-17, fixed so the demo is reproducible
 
-    private fun file(path: String, size: Long, daysAgo: Int, keep: Boolean, local: LocalCopy = LocalCopy.NONE) = DemoFile(
-        ref = FileRef(FOLDER_ID, path),
+    private fun file(
+        path: String,
+        size: Long,
+        daysAgo: Int,
+        keep: Boolean,
+        local: LocalCopy = LocalCopy.NONE,
+        folderId: String = FOLDER_ID,
+    ) = DemoFile(
+        ref = FileRef(folderId, path),
         sizeBytes = size,
         modifiedMillis = NOW - daysAgo * DAY,
         kind = if (path.endsWith(".pdf")) FileKind.DOCUMENT else FileKind.VIDEO,
@@ -48,6 +56,8 @@ object DemoData {
             file("Conference talk.mp4", 1_200 * MB, daysAgo = 1, keep = true, local = LocalCopy.OUTDATED),
             file("Drone footage raw.mov", 12_800 * MB, daysAgo = 14, keep = false),
             file("Notes.pdf", 2 * MB, daysAgo = 7, keep = true, local = on),
+            file("Cookbook.pdf", 24 * MB, daysAgo = 60, keep = false, folderId = BOOKS_ID),
+            file("Travel/Corsica guide.pdf", 18 * MB, daysAgo = 90, keep = true, local = on, folderId = BOOKS_ID),
         )
     }
 
@@ -71,7 +81,7 @@ object DemoData {
                 syncedAtMillis = System.currentTimeMillis() - 25 * MINUTE_MILLIS,
             ),
             SharedFolder(
-                "books", "Books", deviceCount = 1, deviceIds = listOf(HOME_PC_ID),
+                BOOKS_ID, "Books", deviceCount = 1, deviceIds = listOf(HOME_PC_ID),
                 syncedAtMillis = System.currentTimeMillis() - 3 * 60 * MINUTE_MILLIS,
             ),
         ),

@@ -152,7 +152,7 @@ class LongLabelsTest {
             val scope = rememberCoroutineScope()
             val engine = remember { DemoSyncEngine(scope, autoAdvance = false) }
             val model = viewModel { FilesViewModel(engine, AppSettings(), DemoData.FOLDER_ID, "") }
-            FilesScreen(model, onBack = {}, onOpenFolder = {}, onOpenSettings = {})
+            FilesScreen(model, onBack = {}, onOpenFolder = { _, _ -> }, onOpenSettings = {})
         }
         val labelBounds = visibleText(label)
         val viewport = compose.onNodeWithTag("label viewport").getUnclippedBoundsInRoot()

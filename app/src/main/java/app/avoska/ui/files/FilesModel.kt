@@ -71,3 +71,7 @@ fun groupOnDevice(rows: List<FileRow>, order: SortOrder): List<OnDeviceGroup> {
 /** A group's heading: "Series / Season 1" inside the shared folder, its [folderLabel] for the root. */
 fun groupTitle(path: String, folderLabel: String): String =
     if (path.isEmpty()) folderLabel else path.split('/').joinToString(" / ")
+
+/** A search result's place, greyed under its name: its shared folder, then the path inside it. */
+fun searchPath(parent: String, folderLabel: String, separator: String): String =
+    if (parent.isEmpty()) folderLabel else folderLabel + separator + groupTitle(parent, folderLabel)

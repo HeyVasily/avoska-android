@@ -141,7 +141,7 @@ internal fun reduceStack(stack: List<Screen>, state: NavState, inputs: FormInput
             is Screen.FolderPassword -> (!screen.firstRun || home != null) && passwordFormValid(screen, state, inputs)
             // A startup cache can lack a folder: only the live configuration or a running removal shows it gone.
             is Screen.Files -> screen.folderId in ids || (!state.live && screen.folderId !in state.removing)
-            Screen.StorageFolders -> ids.isNotEmpty() || (!state.live && state.removing.isEmpty())
+            Screen.StorageFolders, is Screen.Search -> ids.isNotEmpty() || (!state.live && state.removing.isEmpty())
             Screen.Folders -> home == null
             else -> true
         }

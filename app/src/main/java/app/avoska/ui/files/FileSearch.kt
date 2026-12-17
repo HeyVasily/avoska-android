@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -23,21 +24,34 @@ import kotlinx.coroutines.flow.onStart
 import kotlin.coroutines.CoroutineContext
 
 /**
- * Search results for [query] on the current tab, in the chosen order. While the folder's index is
- * not read, All files shows [waiting], the tab's own state, instead.
+ * Search results for [query] on the current tab, in the chosen order, from every shared folder.
+ * [labels] names each folder for the rows. [unsearched] folders could not answer All files yet;
+ * when none could, All files shows [waiting] instead.
  */
-data class SearchResults(val query: String, val rows: List<FileRow>, val waiting: FilesList? = null)
+data class SearchResults(
+    val query: String,
+    val rows: List<FileRow>,
+    val labels: Map<String, String> = emptyMap(),
+    val unsearched: Int = 0,
+    val waiting: FilesList? = null,
+)
 
-/** The engine's matches for [query] across the whole shared folder. */
-data class SearchMatches(val query: String, val list: FileList)
+/** One shared folder's matches. */
+data class FolderMatches(val folderId: String, val label: String, val list: FileList) {
+    /** Whether All files could search it: its index is read and its listing works. */
+    val searched: Boolean get() = list.listing != null && !list.acceptFailed
+}
+
+/** The engine's matches for [query] in every shared folder. */
+data class SearchMatches(val query: String, val folders: List<FolderMatches>)
 
 /**
- * The search of one Files screen: whether it is open, the typed text, and the engine's matches for
- * it once typing pauses for [DEBOUNCE_MILLIS]. Matching runs on [context], off the main thread.
+ * The search of one screen: whether it is open, the typed text, and the engine's matches for it in
+ * every shared folder once typing pauses for [DEBOUNCE_MILLIS]. Matching runs on [context], off
+ * the main thread, one engine search per folder.
  */
 class FileSearch(
     private val engine: SyncEngine,
-    private val folderId: String,
     private val context: CoroutineContext = Dispatchers.Default,
 ) {
     private val text = MutableStateFlow<String?>(null)
@@ -71,29 +85,52 @@ class FileSearch(
         .distinctUntilChanged()
         .debounce { if (it == null) 0L else DEBOUNCE_MILLIS }
         .distinctUntilChanged()
-        .flatMapLatest { q -> if (q == null) flowOf(null) else engine.searchFiles(folderId, q).map { SearchMatches(q, it) } }
+        .flatMapLatest { q -> if (q == null) flowOf(null) else everyFolder(q) }
         .onEach { last = it }
         .onStart { emit(last?.takeIf { it.query == searched(text.value) }) }
         .flowOn(context)
 
     private fun searched(value: String?): String? = value?.trim()?.takeIf { NameSearch.fold(it).isNotEmpty() }
 
+    /** One engine search per shared folder, started again when the folders change. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun everyFolder(query: String): Flow<SearchMatches> = engine.status
+        .map { status -> status.folders.map { it.id to it.label } }
+        .distinctUntilChanged()
+        .flatMapLatest { folders ->
+            if (folders.isEmpty()) return@flatMapLatest flowOf(SearchMatches(query, emptyList()))
+            combine(folders.map { (id, label) -> engine.searchFiles(id, query).map { FolderMatches(id, label, it) } }) {
+                SearchMatches(query, it.toList())
+            }
+        }
+
     companion object {
         const val DEBOUNCE_MILLIS = 150L
     }
 }
 
-/** The rows a tab shows for [matches]: every match on All files, the local copies on On device. */
+/**
+ * The rows a tab shows for [matches]: every match on All files, the local copies on On device.
+ * On All files, folders whose index is not read are counted; when no folder could answer, the
+ * results are [waiting] instead.
+ */
 internal fun searchResults(
     matches: SearchMatches,
     tab: FilesTab,
     sort: SortOrder,
     /** The entry as the screen shows it, with a selection change that is still being saved. */
     shown: (Entry) -> Entry = { it },
+    /** What All files shows while no folder can answer. */
+    waiting: () -> FilesList = { FilesList.Getting() },
 ): SearchResults {
-    val rows = when (tab) {
-        FilesTab.ALL -> matches.list.entries.map { FileRow(shown(it)) }
-        FilesTab.ON_DEVICE -> matches.list.onDevice.map { FileRow(shown(it), onDeviceTab = true) }
+    val labels = matches.folders.associate { it.folderId to it.label }
+    if (tab == FilesTab.ON_DEVICE) {
+        val rows = matches.folders.flatMap { f -> f.list.onDevice.map { FileRow(shown(it), onDeviceTab = true) } }
+        return SearchResults(matches.query, sortRows(rows, sort), labels)
     }
-    return SearchResults(matches.query, sortRows(rows, sort))
+    val (searched, unsearched) = matches.folders.partition { it.searched }
+    if (searched.isEmpty() && unsearched.isNotEmpty()) return SearchResults(matches.query, emptyList(), labels, unsearched.size, waiting())
+    val rows = searched.flatMap { f -> f.list.entries.map { FileRow(shown(it)) } }
+    return SearchResults(matches.query, sortRows(rows, sort), labels, unsearched.size)
 }
+

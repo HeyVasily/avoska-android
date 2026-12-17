@@ -80,6 +80,11 @@ sealed interface Screen {
         override val route get() = listOf(if (fromStorage) "on-device" else "files", folderId, dir).joinToString(SEPARATOR)
     }
 
+    /** The search of every shared folder from the folder list; [onDevice] starts it on On device. */
+    data class Search(val onDevice: Boolean = false) : Screen {
+        override val route get() = if (onDevice) "search-on-device" else "search"
+    }
+
     data object Folders : Screen { override val route = "folders" }
     data object StorageFolders : Screen { override val route = "storage-folders" }
     data object Settings : Screen { override val route = "settings" }
@@ -153,6 +158,7 @@ sealed interface Screen {
             }
             val parts = route.split(SEPARATOR, limit = 3)
             return when (parts[0]) {
+                "search", "search-on-device" -> Search(onDevice = parts[0] == "search-on-device")
                 "files", "on-device" -> Files(parts[1], parts[2], fromStorage = parts[0] == "on-device")
                 "add-device" -> AddDevice()
                 Computers.route -> Computers
@@ -370,6 +376,7 @@ internal fun AppNavigation(
                     Screen.Folders, Screen.StorageFolders -> FoldersScreen(
                         viewModel = viewModel { FoldersViewModel(engine, settings) },
                         onOpenFolder = { push(Screen.Files(it, fromStorage = key == Screen.StorageFolders)) },
+                        onSearch = { push(Screen.Search(onDevice = key == Screen.StorageFolders)) },
                         onBack = if (key == Screen.StorageFolders) { { pop() } } else null,
                         onOpenSettings = ::openSettings,
                         onOpenNetworkServers = { push(Screen.NetworkServers()) },
@@ -387,14 +394,33 @@ internal fun AppNavigation(
                         onBack = if (key.dir.isEmpty() && backStack.firstOrNull() == key) null else { { pop() } },
                         onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
                         active = active,
-                        onOpenFolder = { dir ->
-                            if (engine.status.value.folders.any { it.id == key.folderId }) push(key.copy(dir = dir))
+                        onOpenFolder = { folderId, dir ->
+                            if (engine.status.value.folders.any { it.id == folderId }) push(key.copy(folderId = folderId, dir = dir))
                         },
                         onOpenSettings = ::openSettings,
                         onOpenNetworkServers = { push(Screen.NetworkServers()) },
                         onSyncNetwork = { push(Screen.SyncNetwork) },
                         notificationDenials = notificationDenials,
                         onFolderPassword = { folderId, deviceId, forOffer -> push(Screen.FolderPassword(folderId, deviceId, forOffer)) },
+                    )
+                    is Screen.Search -> FilesScreen(
+                        viewModel = viewModel {
+                            FilesViewModel(
+                                engine, settings, folderId = "", dir = "", isNetworkMetered,
+                                fromStorage = key.onDevice, searchOnly = true,
+                            ).also(DebugHooks::onFilesViewModel)
+                        },
+                        onBack = { pop() },
+                        active = active,
+                        onOpenFolder = { folderId, dir ->
+                            if (engine.status.value.folders.any { it.id == folderId }) {
+                                push(Screen.Files(folderId, dir, fromStorage = key.onDevice))
+                            }
+                        },
+                        onOpenSettings = ::openSettings,
+                        onOpenNetworkServers = { push(Screen.NetworkServers()) },
+                        onSyncNetwork = { push(Screen.SyncNetwork) },
+                        notificationDenials = notificationDenials,
                     )
                     Screen.Settings -> SettingsScreen(
                         viewModel = viewModel { SettingsViewModel(engine, settings) },

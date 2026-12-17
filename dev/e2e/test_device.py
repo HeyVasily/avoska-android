@@ -13,7 +13,7 @@ import unittest
 import zlib
 from unittest.mock import Mock, call, patch
 
-from dev.e2e.device import Device, Failure, PACKAGES, PROBE_STATE, REFUSED, WINDOWS, negate, waits
+from dev.e2e.device import CLOSE_DIALOGS, Device, Failure, PACKAGES, PROBE_STATE, REFUSED, WINDOWS, negate, waits
 from dev.e2e.run import (
     FOLDER, SERIES_FILES, Scenario, background_sync_restarted, background_transfer_finished, sync_published_with_reuse,
 )
@@ -176,7 +176,16 @@ class FakeDeviceTest(unittest.TestCase):
         ):
             with self.subTest(boot=boot, load=load), self.fake({
                 "getprop sys.boot_completed": [boot, 0, ""], "cat /proc/loadavg && nproc": [load, 0, ""],
+                WINDOWS: [CLEAR_WINDOWS, 0, ""],
             }):
+                self.assertIs(self.device.settled()[0], expected)
+
+    def test_settling_closes_a_dialog_of_an_app_that_stopped_responding_during_the_boot(self):
+        anr = add_window("Application Not Responding: com.android.systemui", "android", "SYSTEM_ERROR", dump=CLEAR_WINDOWS)
+        settled = {"getprop sys.boot_completed": ["1", 0, ""], "cat /proc/loadavg && nproc": ["1.00 1.00 1.00 1/200 999\n4", 0, ""]}
+        # The dialog is closed, and the next poll checks that it is gone; a close that fails is unknown.
+        for answers, expected in (({CLOSE_DIALOGS: ["Broadcast completed: result=0", 0, ""]}, False), ({}, None)):
+            with self.subTest(closed=bool(answers)), self.fake({**settled, WINDOWS: [anr, 0, ""], **answers}):
                 self.assertIs(self.device.settled()[0], expected)
 
     def test_startup_waits_through_pending_draw(self):

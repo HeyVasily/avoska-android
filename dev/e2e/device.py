@@ -21,6 +21,7 @@ PKG = "app.avoska"
 ADB_TIMEOUT = int(os.environ.get("ADB_TIMEOUT", "60"))
 WINDOWS = "dumpsys window displays && dumpsys window windows"
 PACKAGES = "pm list packages"
+CLOSE_DIALOGS = "am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS"
 WINDOW_HEADER = r"^  Window #\d+ Window\{(\S+) u\d+ ([^\n]+)\}:[ \t]*$"
 SYSTEM_DIALOG_TYPES = {"SYSTEM_DIALOG", "SYSTEM_ALERT", "SYSTEM_ERROR", "KEYGUARD_DIALOG"}
 PERMISSION_CONTROLLERS = {"com.android.permissioncontroller", "com.google.android.permissioncontroller"}
@@ -287,10 +288,12 @@ class Device:
                        else "no System UI on this image; waiting for an activity to have focus")
 
     def settled(self):
-        """Whether Android has booted and its one-minute load fell below 1.5 per CPU.
+        """Whether Android has booted, its one-minute load fell below 1.5 per CPU and no app
+        shows that it is not responding.
 
         Right after a boot on a busy host the load can stay far above that for minutes, and
-        System UI or Play services then stop responding and show a dialog.
+        System UI or Play services then stop responding and show a dialog. That dialog stays
+        after the load falls, so it is closed here, before the app under test is installed.
         """
         boot = self.read("getprop sys.boot_completed")
         if boot != "1":
@@ -302,6 +305,14 @@ class Device:
         load, cpus = float(match[1]), int(match[2])
         if load >= 1.5 * cpus:
             return False, f"load {load} on {cpus} CPUs"
+        windows = self.dump(WINDOWS)
+        if windows is None:
+            return None, "could not read the windows"
+        anr = re.search(r"^  Window #\d+ Window\{\S+ u\d+ (Application Not Responding: [^\n]+)\}:", windows, re.MULTILINE)
+        if anr:
+            if self.read(CLOSE_DIALOGS) is None:
+                return None, f"could not close {anr[1]}"
+            return False, f"closed {anr[1]}, shown while the boot loaded the device"
         return True, ""
 
     def require_clear_screen(self):
