@@ -454,6 +454,8 @@ class DemoSyncEngine(
 
     /** Queues [files]; their copies hold still at 40 percent. */
     override suspend fun addFiles(folderId: String, files: List<NewFile>): AddFilesResult {
+        // The demo copies nothing: whatever was opened for it is closed at once.
+        files.forEach { it.discard() }
         val refusals = files.map { newFileRefusal(folderId, it.path) }
         if (refusals.any { it != null }) return AddFilesResult.Refused(refusals)
         val ids = files.map { file ->

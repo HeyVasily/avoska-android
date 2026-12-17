@@ -154,7 +154,13 @@ class ShareViewModel(private val engine: SyncEngine, read: () -> List<SharedSour
         if (!state.canAdd) return
         val ui = local.value
         val sources = ui.sources ?: return
-        local.update { it.copy(adding = true, refusal = null, openFailed = false) }
+        // A second tap before the first one's answer adds nothing.
+        var started = false
+        local.update { current ->
+            started = !current.adding && current.ids == null
+            if (started) current.copy(adding = true, refusal = null, openFailed = false) else current
+        }
+        if (!started) return
         viewModelScope.launch(NonCancellable) {
             val opened = mutableListOf<java.io.InputStream>()
             val files = try {
@@ -169,11 +175,19 @@ class ShareViewModel(private val engine: SyncEngine, read: () -> List<SharedSour
                 local.update { it.copy(adding = false, openFailed = true) }
                 return@launch
             }
-            when (val result = engine.addFiles(folderId, files)) {
+            val result = try {
+                engine.addFiles(folderId, files)
+            } catch (e: Exception) {
+                AddFilesResult.Refused(files.map { ChangeRefusal.STORAGE })
+            }
+            when (result) {
                 is AddFilesResult.Queued -> local.update { it.copy(adding = false, ids = result.ids) }
                 // Item problems show by themselves; a refusal of the whole batch shows on its own.
-                is AddFilesResult.Refused -> local.update {
-                    it.copy(adding = false, refusal = result.refusals.firstOrNull { r -> r != null && r != ChangeRefusal.NAME_TAKEN && r != ChangeRefusal.INVALID_NAME })
+                // Nothing is copied then: the opened items are closed here too.
+                is AddFilesResult.Refused -> {
+                    opened.forEach { stream -> runCatching { stream.close() } }
+                    val refusal = result.refusals.firstOrNull { r -> r != null && r != ChangeRefusal.NAME_TAKEN && r != ChangeRefusal.INVALID_NAME }
+                    local.update { it.copy(adding = false, refusal = refusal) }
                 }
             }
         }

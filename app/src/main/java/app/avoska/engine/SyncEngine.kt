@@ -123,8 +123,10 @@ interface SyncEngine {
      * into the app one after another in the engine's scope, so leaving the screen does not stop
      * the copy, and asks for a Sync after each copy. Nothing is queued when any file is refused.
      */
-    suspend fun addFiles(folderId: String, files: List<NewFile>): AddFilesResult =
-        AddFilesResult.Refused(files.map { ChangeRefusal.UNAVAILABLE })
+    suspend fun addFiles(folderId: String, files: List<NewFile>): AddFilesResult {
+        files.forEach { it.discard() }
+        return AddFilesResult.Refused(files.map { ChangeRefusal.UNAVAILABLE })
+    }
 
     /** Copies of added files in progress or failed, by change ID; a finished copy leaves the map. */
     val copies: StateFlow<Map<String, CopyProgress>> get() = NO_COPIES

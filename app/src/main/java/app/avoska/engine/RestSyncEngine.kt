@@ -1567,7 +1567,7 @@ internal class RestSyncEngine(
         }
         DiagnosticLog.info("Files added on the phone: ${queued.size}, copying")
         scope.launch(Dispatchers.IO) {
-            queued.zip(files).forEach { (entry, file) -> copyIn(entry.id, file) }
+            queued.zip(files).forEach { (entry, file) -> copyIn(entry.id, folderId, file) }
         }
         return AddFilesResult.Queued(queued.map { it.id })
     }
@@ -1576,7 +1576,7 @@ internal class RestSyncEngine(
      * Copies [file] into the part file of change [id], then moves it to the outbox and queues the
      * change. A cancel during the copy ends it; a failure drops the entry and is shown as failed.
      */
-    private suspend fun copyIn(id: String, file: NewFile) {
+    private suspend fun copyIn(id: String, folderId: String, file: NewFile) {
         val part = changes.partFile(id)
         try {
             var done = 0L
@@ -1593,7 +1593,7 @@ internal class RestSyncEngine(
                         if (monotonicMillis() - shownAt >= COPY_PROGRESS_MILLIS) {
                             shownAt = monotonicMillis()
                             if (changes.get(id) == null) throw CancelledCopy()
-                            copyProgress.update { it + (id to (it[id] ?: CopyProgress(0, file.size)).copy(doneBytes = done)) }
+                            copyProgress.update { it + (id to (it[id] ?: CopyProgress(0, file.size, folderId = folderId, path = file.path)).copy(doneBytes = done)) }
                         }
                     }
                     output.fd.sync()
@@ -1611,7 +1611,7 @@ internal class RestSyncEngine(
             part.delete()
             val cancelled = e is CancelledCopy
             withContext(NonCancellable) { catalogueLock.withLock { changes.remove(id) } }
-            copyProgress.update { if (cancelled) it - id else it + (id to (it[id] ?: CopyProgress(0, file.size)).copy(failed = true)) }
+            copyProgress.update { if (cancelled) it - id else it + (id to (it[id] ?: CopyProgress(0, file.size, folderId = folderId, path = file.path)).copy(failed = true)) }
             if (!cancelled) DiagnosticLog.info("A file added on the phone could not be copied: ${DiagnosticText.reason(e)}")
             if (e is CancellationException) throw e
         } finally {
