@@ -378,6 +378,25 @@ class Run:
             else:
                 # The phone has not listed the rename: the deselect waits for the next one.
                 record["skipped"] = listed
+        elif op in ("phone_new", "phone_rename", "phone_delete"):
+            # The model is the user's intent: the checkpoint after the changes are sent checks it.
+            path = step["path"]
+            if op == "phone_new":
+                method, extras = "addFile", {"size": step["size"], "seed": step["seed"]}
+            elif op == "phone_rename":
+                method, extras = "renameFile", {"to": step["to"]}
+            else:
+                method, extras = "deleteEverywhere", {}
+            ok, detail = self.command(method, folder=FOLDER, path=path, **extras)
+            if not ok:
+                raise Failure("INVARIANT", "phone-changes", f"the app refused {method} of {path!r}: {detail}")
+            if op == "phone_new":
+                self.model.phone_new(path, scenario.phone_bytes(step["seed"], step["size"]))
+            elif op == "phone_rename":
+                self.model.phone_rename(path, step["to"])
+            else:
+                self.model.delete(path)
+            record.update(path=path, **{k: step[k] for k in ("to", "size") if k in step})
         elif op in ("sync", "stop", "resume"):
             record["ok"], record["detail"] = self.command(op)
         elif op == "kill":
@@ -914,6 +933,68 @@ class Run:
         self.wait(15, "the viewer still has exactly one handoff", read_viewer)
         self.device_command(device.app_shell("rm -f -- /data/user/0/app.avoska/files/debug-resilience-viewer"))
 
+    def queued_changes(self):
+        """The entries of the app's queue of changes from the phone, or None when unreadable."""
+        queue, read = device.read_json("files/changes.json")
+        if not read:
+            return None
+        return [] if queue is None else queue.get("changes", []) if isinstance(queue, dict) else None
+
+    def switching(self):
+        """Whether a change runs in Syncthing now: its journal is in the engine home."""
+        journal, read = device.read_json("files/syncthing/phone-change.json")
+        return (journal is not None if read else None), f"journal {'unreadable' if not read else 'present' if journal is not None else 'absent'}"
+
+    def phone_changes(self):
+        """Changes from the phone (docs/decisions.md, "Changes from the phone"): a new file, a
+        rename and a delete of files on the phone, sent by a Sync that is killed during the switch
+        and then loses Wi-Fi during it. Afterwards the peer holds exactly the model: the phone's
+        changes, and nothing the user did not delete is lost."""
+        case = self.scenario.get("phone")
+        if case is None:
+            return
+        settled = sorted(p for p in self.model.settled if p in self.model.files and p != self.model.anchor)
+        if len(settled) < 2:
+            self.trace(op="phone_changes", skipped=f"{len(settled)} settled files")
+            return
+        deleted = settled[min(int(case["delete"] * len(settled)), len(settled) - 1)]
+        renamed = next(p for p in settled if p != deleted)
+        new_name = self.model.new_path({"name_id": case["rename_id"], "move": True}, renamed)
+        added = self.model.new_path(case["new"])
+        self.step({"op": "phone_new", "path": added, "size": case["new"]["size"], "seed": f"{self.seed}:{case['new']['content']}"})
+        self.step({"op": "phone_rename", "path": renamed, "to": new_name})
+        self.step({"op": "phone_delete", "path": deleted})
+        self.wait(60, "the added file is copied and queued", lambda: (
+            None if (q := self.queued_changes()) is None else all(c.get("state") == "queued" for c in q),
+            f"queue {self.queued_changes()}"))
+        faults = []
+        for fault in ("kill", "wifi_off"):
+            self.sync_accepted()
+            ok, last = self.w.until(120, f"a change from the phone runs ({fault} next)", self.switching)
+            if not ok:
+                faults.append(f"{fault}: no switch seen ({last})")
+                continue
+            if fault == "kill":
+                self.kill()
+            else:
+                self.step({"op": "wifi_off"})
+                # A lost network cancels the running change, which stays queued.
+                self.wait(120, "the switch ends without Wi-Fi", lambda: (
+                    None if (on := self.switching()[0]) is None else not on, "journal"))
+                self.wifi_on()
+            faults.append(fault)
+        self.heal()
+        for attempt in range(1, CONVERGE_SYNCS + 1):
+            self.converge()
+            queue = self.queued_changes()
+            if queue == []:
+                break
+            self.trace(op="phone_changes_wait", attempt=attempt, queue=queue)
+        else:
+            raise Failure("STUCK", "phone-changes", f"changes from the phone still queued after {CONVERGE_SYNCS} Syncs: {queue}")
+        self.trace(op="phone_changes", added=added, renamed=[renamed, new_name], deleted=deleted, faults=faults)
+        self.checkpoint(label="phone-changes")
+
     # ------------------------------------------------------------------ round
     def kickoff(self, steps):
         self.step(steps[0])
@@ -1292,6 +1373,8 @@ class Run:
                 self.storage_and_mobile_faults()
                 self.save_progress("app actions")
                 self.app_actions()
+                self.save_progress("phone changes")
+                self.phone_changes()
             t_cases = time.monotonic()
             self.save_progress("session end")
             self.end_session()

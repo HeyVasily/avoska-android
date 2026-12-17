@@ -36,7 +36,7 @@ The library folder stays receive-only with the ignore set `*` at all other times
 - [x] Share target (`ACTION_SEND`, `ACTION_SEND_MULTIPLE`): pick a folder and a name, copy the file into the app, a queue with progress and the same job, network and notification rules as downloads.
 - [x] The file menu for files on the phone: Remove from device leaves the menu (the switch removes the copy; the on-device group keeps its Remove). Delete… opens a dialog saying the file is deleted from the phone and from the computers; Yes queues the delete for every device. Rename… and Move… as designed. None is offered for a name with control characters or spaces at its ends. An unreadable queue shows an error with Reset changes. Record the menu in `docs/decisions.md` and `docs/design/flows.md`.
 - [x] Switch guard: until a computer has confirmed a change of a file, its switch cannot be turned off and the on-device group's Remove is refused.
-- [ ] Resilience: phone changes in the scenario, with kills and network loss during the switch; the computers' folders never lose a file the user did not delete.
+- [x] Resilience: phone changes in the scenario, with kills and network loss during the switch; the computers' folders never lose a file the user did not delete.
 - [ ] Screenshots, `docs/design/flows.md`, `docs/verification.md`.
 
 ## Done
@@ -61,4 +61,4 @@ The library folder stays receive-only with the ignore set `*` at all other times
 - A hard link in the app's data directory is refused on the API 34 and 36 emulators; the switch copies files.
 
 ## Next
-Resilience with phone changes. Open point: a device with only encrypted data was not tested; until it is, such a device never confirms and a folder shared only with such devices has no changes.
+Screenshots and docs. Open point: a device with only encrypted data was not tested; until it is, such a device never confirms and a folder shared only with such devices has no changes.
