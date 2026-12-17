@@ -95,6 +95,7 @@ class PlayerActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         container.visibleActivities++
+        visiblePlayers++
         player?.let(::load)
     }
 
@@ -113,10 +114,13 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    /** Playback that starts in the background, from the notification or a headset, decodes only the sound. */
+    /**
+     * Playback that starts while no player screen shows, from the notification or a headset, decodes only
+     * the sound. A covered screen leaves the picture to a newer one that shows.
+     */
     private val background = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (isPlaying && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) player?.let { showPicture(it, false) }
+            if (isPlaying && visiblePlayers == 0) player?.let { showPicture(it, false) }
         }
     }
 
@@ -133,6 +137,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onStop() {
         container.visibleActivities--
+        visiblePlayers--
         // Nobody sees the picture now, so only the sound is decoded. A paused video keeps its picture,
         // which costs nothing and shows at once on return.
         if (!isChangingConfigurations) player?.takeIf { it.isPlaying }?.let { showPicture(it, false) }
@@ -143,9 +148,10 @@ class PlayerActivity : ComponentActivity() {
     override fun onDestroy() {
         // Closed from the background, for example by a sync notification that opens Files.
         if (isFinishing && !stopped) stopPlayback()
-        // The surface went with the window. Released first, the controller cannot clear the surface of
-        // a newer player screen when the view lets it go.
-        disconnect(clearSurface = false)
+        // A recreation clears its surface, which still shows. Otherwise the surface went with the window;
+        // released first, the controller cannot clear the surface of a newer player screen when the view
+        // lets it go.
+        disconnect(clearSurface = isChangingConfigurations)
         super.onDestroy()
     }
 
@@ -173,6 +179,9 @@ class PlayerActivity : ComponentActivity() {
     }
 
     companion object {
+        /** Started player screens; only the main thread counts them. */
+        private var visiblePlayers = 0
+
         /** In the notification's intent: show the video as it is, playing or paused. */
         private const val RETURN = "return"
 
