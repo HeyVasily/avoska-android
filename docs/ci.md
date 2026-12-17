@@ -87,6 +87,8 @@ The CI setup action sets `AVOSKA_CI_MAVEN_MIRROR=true` to enable the fixed Googl
 
 The Go job builds the bridge with the `noassets` tag so CodeQL sees the Go source compiled by the app.
 
+Kotlin is held at a version CodeQL's Kotlin extractor supports; Dependabot ignores newer Kotlin versions (`.github/dependabot.yml`).
+
 ## 16 KB pages
 
 `dev/check-16kb.sh [apk|aab...]` checks every APK under `*/build/outputs/apk/` (except the androidTest APK) and every App Bundle under `*/build/outputs/bundle/`, or the files it is given. A bundle is checked through the split APKs that bundletool generates from it, as Play would serve them, after `bundletool validate`; its config must store libraries uncompressed with `PAGE_ALIGNMENT_16K`. In each APK it checks:
