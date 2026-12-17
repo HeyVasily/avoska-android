@@ -328,6 +328,17 @@ class FakeDeviceTest(unittest.TestCase):
             scenario.device_setup()
         self.assertEqual(["settled", "system UI ready"], calls)
 
+    def test_static_peer_address_retries_a_lost_patch_until_the_phone_holds_it(self):
+        scenario = self.scenario()
+        scenario.peer_id = "PEER"
+        with patch.dict(os.environ, {"PEER_BEP": "10.0.2.2:22000"}), patch.object(waits.time, "sleep"), \
+                patch.object(scenario.device, "phone", side_effect=[(None, None), (True, b"{}")]) as phone, \
+                patch.object(scenario.device, "phone_holds", return_value=True) as holds:
+            scenario.set_static_peer_address()
+        self.assertEqual(2, phone.call_count)
+        phone.assert_called_with("PATCH", "/rest/config/devices/PEER", {"addresses": ["tcp://10.0.2.2:22000"]})
+        holds.assert_called_once()
+
     def test_find_requires_a_successful_completed_read(self):
         path = "files/library/.avoska-parts-media/a.part\n"
         for payload, code, behavior, expected in (

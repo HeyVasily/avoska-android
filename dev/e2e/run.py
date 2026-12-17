@@ -12,7 +12,7 @@ import shlex
 import urllib.parse
 from time import monotonic
 
-from dev.e2e.device import DEV, PKG, Device, Failure, evaluate, negate, waits
+from dev.e2e.device import DEV, PKG, REFUSED, Device, Failure, evaluate, negate, waits
 from dev.e2e.ui import UI
 from dev.resilience.peer import Peer, PeerExited, free_ports, http_request
 
@@ -160,9 +160,8 @@ class Scenario:
         if os.environ["PEER_ON_LINK"] == "1":
             self.check(f"the peer's address {host} is on the emulator's own network")
             return
-        ok, _ = self.device.phone("PATCH", "/rest/config/options", {"alwaysLocalNets": [f"{host}/32"]})
-        if ok is not True:
-            raise Failure("could not list the peer's address as local")
+        self.wait(30, f"the phone lists the peer's address {host} as local", self.patch_phone_config,
+                  "/rest/config/options", "alwaysLocalNets", [f"{host}/32"])
         self.check(f"the peer's routed address {host} is listed in the phone's alwaysLocalNets")
 
     def verify_direct_history(self):
@@ -964,12 +963,18 @@ class Scenario:
                   lambda d: d["autoAcceptFolders"] is False and bool(d.get("untrusted")) is untrusted)
         self.check("peer device added through the app UI")
 
+    def patch_phone_config(self, path, key, value):
+        """Sets one config field and reads it back; the PATCH is idempotent, so a lost call is retried."""
+        ok, _ = self.device.phone("PATCH", path, {key: value})
+        if ok is not True:
+            return None if ok is None or ok is REFUSED else False
+        return self.device.phone_holds(path, lambda d: d[key] == value)
+
     def set_static_peer_address(self, backend=None):
         peer_id, address = ((self.peer_id, f"tcp://{os.environ['PEER_BEP']}") if backend is None
                             else (backend.device_id, backend.address))
-        ok, _ = self.device.phone("PATCH", f"/rest/config/devices/{peer_id}", {"addresses": [address]})
-        if ok is not True:
-            raise Failure("could not set the peer address")
+        self.wait(30, f"the phone holds the static peer address {address}", self.patch_phone_config,
+                  f"/rest/config/devices/{peer_id}", "addresses", [address])
         self.check(f"static peer address {address} set on the phone for the later scenarios")
 
     def pair(self, playback):
