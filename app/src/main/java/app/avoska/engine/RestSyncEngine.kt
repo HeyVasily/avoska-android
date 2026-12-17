@@ -221,7 +221,7 @@ internal class RestSyncEngine(
 
     private val availability = combine(offline, networkBlock, removalFailed, network, appliedNetwork) { o, b, r, wanted, applied ->
         Availability(o, b, r, wanted != applied)
-    }
+    }.combine(changes.changes) { a, queue -> a.copy(queuedChanges = queue.count { it.state == PhoneChange.State.QUEUED }) }
     override val status: StateFlow<EngineStatus> =
         combine(live, folders, selection.rules, transfers.state, availability, ::buildStatus)
             .flowOn(Dispatchers.Default)
@@ -235,6 +235,7 @@ internal class RestSyncEngine(
         val block: SyncNetworkBlock?,
         val removalFailed: Boolean,
         val networkPending: Boolean,
+        val queuedChanges: Int = 0,
     )
 
     init {
@@ -257,6 +258,11 @@ internal class RestSyncEngine(
                     .onFailure { Log.w(TAG, "finish interrupted removals", it) }
                 // Then changes a computer confirmed whose library update a stop interrupted.
                 if (!changes.intact) DiagnosticLog.info("The queue of changes from the phone could not be read; nothing in the library is removed")
+                // A copy a stop interrupted cannot go on: its source was another app's grant.
+                for (entry in changes.changes.value.filter { it.state == PhoneChange.State.COPYING }) {
+                    if (changes.remove(entry.id)) changes.partFile(entry.id).delete()
+                    DiagnosticLog.info("A file added on the phone was not copied before the app stopped; it is not added")
+                }
                 for (entry in changes.changes.value.filter { it.state == PhoneChange.State.CONFIRMED }) {
                     runCatching { finishConfirmed(entry) }.onFailure { Log.w(TAG, "finish a confirmed change", it) }
                 }
@@ -1506,10 +1512,8 @@ internal class RestSyncEngine(
     }
 
     /** A folder takes changes when a trusted computer shares it: an encrypted-only device never confirms one. */
-    private fun changesAllowed(folderId: String): Boolean {
-        val folder = live.value.config?.folders?.firstOrNull { it.id == folderId } ?: return false
-        return folder.deviceIds.any { it != live.value.deviceId && it !in folder.passwordDevices }
-    }
+    private fun changesAllowed(folderId: String): Boolean =
+        buildFolders(live.value).firstOrNull { it.id == folderId }?.takesChanges == true
 
     override val phoneChanges: StateFlow<List<PhoneChange>> get() = changes.changes
 
@@ -1518,6 +1522,97 @@ internal class RestSyncEngine(
 
     override fun deleteEverywhere(folderId: String, path: String): ChangeRefusal? =
         queueChange(PhoneChange("", folderId, PhoneChange.Kind.DELETE, from = path))
+
+    private val copyProgress = MutableStateFlow<Map<String, CopyProgress>>(emptyMap())
+    override val copies: StateFlow<Map<String, CopyProgress>> get() = copyProgress
+
+    override fun newFileRefusal(folderId: String, path: String): ChangeRefusal? {
+        if (!visibleFolder(folderId) || offline.value || !changesAllowed(folderId)) return ChangeRefusal.UNAVAILABLE
+        PhoneChanges.destinationProblem(path)?.let { return it }
+        if (nameTaken(folderId, path, except = null)) return ChangeRefusal.NAME_TAKEN
+        val guarded = changes.guarded(folderId) ?: return ChangeRefusal.STORAGE
+        if (guarded.any { PhoneChanges.foldCase(it) == PhoneChanges.foldCase(path) }) return ChangeRefusal.NAME_TAKEN
+        return null
+    }
+
+    override suspend fun addFiles(folderId: String, files: List<NewFile>): AddFilesResult {
+        cataloguePublished.first { it }
+        val queued = catalogueLock.withLock {
+            val folded = files.map { PhoneChanges.foldCase(it.path) }
+            val refusals = files.mapIndexed { i, file ->
+                newFileRefusal(folderId, file.path)
+                    ?: ChangeRefusal.NAME_TAKEN.takeIf { folded.indexOf(folded[i]) != i }
+            }.toMutableList()
+            val known = files.sumOf { it.size ?: 0L }
+            if (refusals.all { it == null } && known > freeSpace()) refusals.fill(ChangeRefusal.NO_SPACE)
+            if (refusals.any { it != null }) return AddFilesResult.Refused(refusals)
+            val entries = mutableListOf<PhoneChange>()
+            for (file in files) {
+                val entry = changes.add(
+                    PhoneChange("", folderId, PhoneChange.Kind.NEW, to = file.path, size = file.size ?: 0, state = PhoneChange.State.COPYING),
+                ).getOrElse { error ->
+                    entries.forEach { changes.remove(it.id) }
+                    val refusal = (error as? PhoneChanges.RefusedChange)?.refusal ?: ChangeRefusal.STORAGE
+                    return AddFilesResult.Refused(files.map { refusal })
+                }
+                entries += entry
+                copyProgress.update { it + (entry.id to CopyProgress(0, file.size)) }
+            }
+            entries
+        }
+        DiagnosticLog.info("Files added on the phone: ${queued.size}, copying")
+        scope.launch(Dispatchers.IO) {
+            queued.zip(files).forEach { (entry, file) -> copyIn(entry.id, file) }
+        }
+        return AddFilesResult.Queued(queued.map { it.id })
+    }
+
+    /**
+     * Copies [file] into the part file of change [id], then moves it to the outbox and queues the
+     * change. A cancel during the copy ends it; a failure drops the entry and is shown as failed.
+     */
+    private suspend fun copyIn(id: String, file: NewFile) {
+        val part = changes.partFile(id)
+        try {
+            var done = 0L
+            var shownAt = monotonicMillis()
+            part.parentFile?.mkdirs()
+            file.open().use { input ->
+                java.io.FileOutputStream(part).use { output ->
+                    val buffer = ByteArray(COPY_BUFFER)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                        done += read
+                        if (monotonicMillis() - shownAt >= COPY_PROGRESS_MILLIS) {
+                            shownAt = monotonicMillis()
+                            if (changes.get(id) == null) throw CancelledCopy()
+                            copyProgress.update { it + (id to CopyProgress(done, file.size)) }
+                        }
+                    }
+                    output.fd.sync()
+                }
+            }
+            catalogueLock.withLock {
+                if (changes.get(id) == null) throw CancelledCopy()
+                java.nio.file.Files.move(part.toPath(), changes.outboxFile(id).toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+                check(changes.update(id) { it.copy(state = PhoneChange.State.QUEUED, size = done) }) { "Could not queue a copied file" }
+            }
+            copyProgress.update { it - id }
+            DiagnosticLog.info("Change from the phone queued: new")
+            transfers.request(TransferRequest(SyncKind.SYNC))
+        } catch (e: Exception) {
+            part.delete()
+            val cancelled = e is CancelledCopy
+            withContext(NonCancellable) { catalogueLock.withLock { changes.remove(id) } }
+            copyProgress.update { if (cancelled) it - id else it + (id to (it[id] ?: CopyProgress(0, file.size)).copy(failed = true)) }
+            if (!cancelled) DiagnosticLog.info("A file added on the phone could not be copied: ${DiagnosticText.reason(e)}")
+            if (e is CancellationException) throw e
+        }
+    }
+
+    private class CancelledCopy : Exception("cancelled")
 
     /**
      * Queues a rename or delete of a file on the phone and asks for a Sync, which sends it first.
@@ -1528,7 +1623,7 @@ internal class RestSyncEngine(
         if (!visibleFolder(change.folderId) || offline.value || !changesAllowed(change.folderId)) return ChangeRefusal.UNAVAILABLE
         val copy = change.from?.let { catalogue.entries(change.folderId)[it] } ?: return ChangeRefusal.UNAVAILABLE
         change.to?.let { to ->
-            PhoneChanges.nameProblem(to)?.let { return it }
+            PhoneChanges.destinationProblem(to)?.let { return it }
             if (nameTaken(change.folderId, to, except = change.from)) return ChangeRefusal.NAME_TAKEN
         }
         val entry = changes.add(change.copy(size = copy.size)).getOrElse {
@@ -1786,6 +1881,7 @@ internal class RestSyncEngine(
             removalFailed = removalFailed,
             networkPending = networkPending,
             lastSyncMillis = l.lastSync,
+            queuedChanges = availability.queuedChanges,
         )
     }
 
@@ -1795,6 +1891,8 @@ internal class RestSyncEngine(
         const val REFRESH_DELAY_MILLIS = 250L
         const val RETRY_MILLIS = 1_000L
         const val DATA_USAGE_MILLIS = 10 * 60_000L
+        const val COPY_BUFFER = 256 * 1024
+        const val COPY_PROGRESS_MILLIS = 200L
 
         fun millisSince(t0: Long) = (System.nanoTime() - t0) / 1_000_000
 

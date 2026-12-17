@@ -180,6 +180,16 @@ Background sync checks for changes without opening the app, while the Background
 - A completed Download now shows the same “Sync finished” notification as Sync.
 - Nothing else that is selected is downloaded.
 
+### 6a. Adding a file from another app
+
+Avoska is a share target for one file or several, of any type, from any app (`ACTION_SEND`, `ACTION_SEND_MULTIPLE`); text shared without a file is saved as a `.txt` file.
+
+1. Add to Avoska opens over the sharing app. It waits for the file list, then shows the folder (a menu when several folders take files), the directories of the current directory with Up one level, and a name field per item, filled with the name the sharing app gives. A folder takes files when a trusted computer shares it; a folder shared only with untrusted devices does not. In Offline mode the screen asks to turn it off in Avoska first.
+2. A name a computer cannot create (control characters, `/ \ : * ? " < > |`, a dot or a space at its end, a space at its start, a reserved device name) is refused under its field. So is a name taken by a file or directory in the chosen directory, ignoring case, by a queued change, or by another item of the share: the user picks another name; nothing is overwritten. Add stays off until every name can be used; it is refused when the phone has no room for the files.
+3. Add queues the items as new files and copies them into the app one at a time, away from the main thread; the screen shows each copy's progress, then "Copied, waiting to be sent", and Done returns to the sharing app. The copy goes on when the screen is left while Android keeps the sharing app's permission; a copy that fails or that a stop of the app interrupted is dropped and says so.
+4. Each copied file asks for a Sync (flow 5), which sends changes from the phone before any download, on the networks the sync network setting allows and with the same job, notification, Pause and Stop. Sync is enabled while changes wait, also with nothing to download, and an automatic sync (flow 5a) sends them too.
+5. Until a computer has the file, Files shows it in a banner of the folder and of the directories above it: copying with its percentage, or "sent with the next Sync", with Cancel. Once a computer has it, the file appears in Files as a selected file on the phone.
+
 ### 7. Notification
 
 | State | Content | Actions |

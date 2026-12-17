@@ -60,6 +60,8 @@ enum class ChangeRefusal {
     UNAVAILABLE,
     /** The queue could not be read or written. */
     STORAGE,
+    /** The phone has no room for the copy of an added file. */
+    NO_SPACE,
 }
 
 /**
@@ -83,6 +85,9 @@ class PhoneChanges(
     val changes: StateFlow<List<PhoneChange>> = mutable.asStateFlow()
 
     fun outboxFile(id: String): File = File(outbox, id)
+
+    /** Where an added file is copied before it moves to [outboxFile]; never an orphan. */
+    fun partFile(id: String): File = File(outbox, "$id.tmp")
 
     /**
      * The paths the queue guards in each folder: the source and destination of every entry.
@@ -239,6 +244,10 @@ class PhoneChanges(
          */
         fun ignoreSafe(path: String): Boolean =
             path.trim() == path && path.none { it.code < 0x20 || it.code == 0x7f }
+
+        /** Why [path] cannot be the destination of a change, by its name alone, or null. */
+        fun destinationProblem(path: String): ChangeRefusal? =
+            nameProblem(path) ?: ChangeRefusal.INVALID_NAME.takeUnless { ignoreSafe(path) }
 
         /** Case-insensitive comparison, as on a computer with a case-insensitive filesystem. */
         fun foldCase(path: String): String = path.lowercase(Locale.ROOT)

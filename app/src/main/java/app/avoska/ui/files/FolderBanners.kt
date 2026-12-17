@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.avoska.R
 import app.avoska.engine.FolderOffer
+import app.avoska.engine.PhoneChange
 import app.avoska.ui.theme.LocalStatusColors
 import app.avoska.engine.Connection
 import app.avoska.ui.common.AppTopBar
@@ -227,4 +228,62 @@ private fun Banner(text: String, actions: @Composable () -> Unit) {
             actions = actions,
         )
     }
+}
+
+/** Changes from the phone waiting for a computer: one line each, the first [MAX_CHANGE_LINES], with Cancel. */
+@Composable
+internal fun PhoneChangesBanner(changes: List<PendingChangeRow>, onCancel: (String) -> Unit) {
+    if (changes.isEmpty()) return
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Column(Modifier.padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)) {
+            changes.take(MAX_CHANGE_LINES).forEach { row ->
+                val change = row.change
+                val copy = row.copy
+                TextAndActions(
+                    text = {
+                        Text(
+                            changeText(change) + stringResource(R.string.separator) + when {
+                                copy?.failed == true -> stringResource(R.string.change_copy_failed)
+                                copy != null -> copy.totalBytes?.takeIf { it > 0 }
+                                    ?.let { stringResource(R.string.change_copying_percent, app.avoska.ui.common.percent(copy.doneBytes, it)) }
+                                    ?: stringResource(R.string.change_copying)
+                                change.state == PhoneChange.State.CONFIRMED -> stringResource(R.string.change_confirmed)
+                                else -> stringResource(R.string.change_waiting)
+                            },
+                            modifier = Modifier.padding(vertical = 6.dp),
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    actions = {
+                        if (change.state != PhoneChange.State.CONFIRMED && copy?.failed != true) {
+                            TextButton(onClick = { onCancel(change.id) }) { Text(stringResource(R.string.cancel), fontSize = 15.sp) }
+                        }
+                    },
+                )
+            }
+            if (changes.size > MAX_CHANGE_LINES) {
+                Text(
+                    pluralStringResource(R.plurals.changes_more, changes.size - MAX_CHANGE_LINES, changes.size - MAX_CHANGE_LINES),
+                    modifier = Modifier.padding(vertical = 6.dp),
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+private const val MAX_CHANGE_LINES = 3
+
+@Composable
+private fun changeText(change: PhoneChange): String = when (change.kind) {
+    PhoneChange.Kind.NEW -> stringResource(R.string.change_new, change.to.orEmpty().substringAfterLast('/'))
+    PhoneChange.Kind.DELETE -> stringResource(R.string.change_delete, change.from.orEmpty().substringAfterLast('/'))
+    PhoneChange.Kind.RENAME -> stringResource(R.string.change_rename, change.from.orEmpty().substringAfterLast('/'), change.to.orEmpty())
 }

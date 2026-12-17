@@ -94,8 +94,12 @@ sealed interface FilesMessage {
     data object SyncNotChanged : FilesMessage
     data class DownloadNeedsSpace(val bytes: Long) : FilesMessage
     data object SelectionNotSaved : FilesMessage
+    data object ChangeNotCancelled : FilesMessage
     class FolderAcceptFailed(val offer: FolderOffer) : FilesMessage
 }
+
+/** A change from the phone not yet confirmed; [copy] while an added file is copied in. */
+data class PendingChangeRow(val change: app.avoska.engine.PhoneChange, val copy: app.avoska.engine.CopyProgress?)
 
 /** A folder offer; one that [needsPassword] opens the Folder password screen before it is accepted. */
 data class OfferItem(val offer: FolderOffer, val deviceName: String, val needsPassword: Boolean)
@@ -306,6 +310,23 @@ class FilesViewModel(
         // The screen collects only once its first frame is composed. Reading the listing from the
         // start lets it arrive while that frame fades in, rather than as a "Getting the file list" step.
         viewModelScope.launch { withTimeoutOrNull(FIRST_LISTING_WAIT_MILLIS) { uiState.first { lastListing.value != null } } }
+    }
+
+    /**
+     * Changes from the phone at or under this directory that no computer has confirmed yet, with
+     * the copy of an added file while it runs.
+     */
+    val changes: StateFlow<List<PendingChangeRow>> =
+        combine(engine.phoneChanges, engine.copies) { queue, copies ->
+            queue.filter { change -> change.folderId == folderId && change.paths.any { dir.isEmpty() || it.isAtOrUnder(dir) } }
+                .map { PendingChangeRow(it, copies[it.id]) }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(stopTimeoutMillis), emptyList())
+
+    /** Cancels a change that has not run; one that ran stays when the index may show it. */
+    fun cancelChange(id: String) {
+        viewModelScope.launch {
+            if (!engine.cancelChange(id)) local.update { it.copy(message = FilesMessage.ChangeNotCancelled) }
+        }
     }
 
     fun answerIntroducerOffer(deviceId: String, accept: Boolean) {
@@ -751,7 +772,7 @@ internal fun syncBar(status: EngineStatus, prefs: Preferences): SyncBar {
         networkOff -> SyncBlock.NETWORK_OFF
         !status.syncNetworkAllowed -> SyncBlock.NETWORK_NOT_ALLOWED
         connectionBlock(status) != null -> connectionBlock(status)
-        !status.hasPendingFiles -> SyncBlock.NOTHING_TO_DOWNLOAD
+        !status.hasPendingFiles && status.queuedChanges == 0 -> SyncBlock.NOTHING_TO_DOWNLOAD
         status.spaceRequired > status.freeBytes -> SyncBlock.NOT_ENOUGH_SPACE
         else -> null
     }

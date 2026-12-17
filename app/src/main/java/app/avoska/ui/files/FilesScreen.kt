@@ -124,6 +124,7 @@ fun FilesScreen(
             FilesMessage.SyncNotChanged -> stringResource(R.string.message_sync_not_changed)
             is FilesMessage.DownloadNeedsSpace -> stringResource(R.string.block_not_enough_space, formatSize(it.bytes))
             FilesMessage.SelectionNotSaved -> stringResource(R.string.message_selection_not_saved)
+            FilesMessage.ChangeNotCancelled -> stringResource(R.string.message_change_not_cancelled)
             is FilesMessage.FolderAcceptFailed -> stringResource(R.string.folder_accept_failed, it.offer.label)
         }
     }
@@ -181,6 +182,8 @@ fun FilesScreen(
                         viewModel.folderId, state.connection, state.offers, state.passwordProblem, viewModel::turnOffOfflineMode,
                         viewModel::acceptOffer, viewModel::ignoreOffer, onFolderPassword,
                     )
+                    val changes by viewModel.changes.collectAsStateWithLifecycle()
+                    PhoneChangesBanner(changes, viewModel::cancelChange)
                     state.introducerOffer?.let { offer ->
                         IntroducerBanner(offer) { accept -> viewModel.answerIntroducerOffer(offer.deviceId, accept) }
                     }
