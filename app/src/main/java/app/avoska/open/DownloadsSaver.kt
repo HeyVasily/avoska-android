@@ -26,12 +26,17 @@ object DownloadsSaver {
     private const val BUFFER_BYTES = 256 * 1024
 
     /**
-     * The platform's type for [name]'s extension, so that MediaStore keeps the name; otherwise
-     * a generic type, which MediaStore accepts in Downloads under any name.
+     * The app's own type for [name], else the platform's, when MediaStore maps [name]'s extension
+     * to that type and so keeps the name; otherwise a generic type, which MediaStore accepts in
+     * Downloads under any name, without adding a second extension.
      */
-    fun mimeType(name: String): String =
-        MimeTypes.extension(name).takeIf { it.isNotEmpty() }
-            ?.let { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) } ?: "application/octet-stream"
+    fun mimeType(name: String, platform: (String) -> String? = MimeTypeMap.getSingleton()::getMimeTypeFromExtension): String {
+        val type = MimeTypes.of(name, platform)
+        val extension = MimeTypes.extension(name)
+        return if (extension.isNotEmpty() && platform(extension) == type) type else GENERIC
+    }
+
+    private const val GENERIC = "application/octet-stream"
 
     /**
      * Copies [source] as [name] away from the main thread. The entry stays pending, hidden from

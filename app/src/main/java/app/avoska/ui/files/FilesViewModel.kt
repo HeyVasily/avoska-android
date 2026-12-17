@@ -224,8 +224,8 @@ class FilesViewModel(
     fromStorage: Boolean = false,
     stopTimeoutMillis: Long = STOP_TIMEOUT_MILLIS,
     internal val searchOnly: Boolean = false,
-    /** Copies a file of the library to shared Downloads; false when it could not. */
-    private val saveToDownloads: suspend (OpenTarget) -> Boolean = { false },
+    /** Starts a copy of a file of the library to shared Downloads, beyond this screen; then reports whether it was saved. */
+    private val saveToDownloads: (OpenTarget, (Boolean) -> Unit) -> Unit = { _, done -> done(false) },
 ) : ViewModel() {
     private val local = MutableStateFlow(
         when {
@@ -555,12 +555,13 @@ class FilesViewModel(
     private fun saveToDownloads(ref: FileRef) {
         viewModelScope.launch {
             val target = withContext(Dispatchers.IO) { engine.openTarget(ref) }
-            val message = when {
-                target == null -> FilesMessage.FileMissing
-                saveToDownloads(target) -> FilesMessage.SavedToDownloads
-                else -> FilesMessage.SaveFailed
+            if (target == null) {
+                local.update { it.copy(message = FilesMessage.FileMissing) }
+                return@launch
             }
-            local.update { it.copy(message = message) }
+            saveToDownloads(target) { saved ->
+                local.update { it.copy(message = if (saved) FilesMessage.SavedToDownloads else FilesMessage.SaveFailed) }
+            }
         }
     }
 

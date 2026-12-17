@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +35,10 @@ import app.avoska.engine.FolderOffer
 import app.avoska.engine.OpenTarget
 import app.avoska.engine.SyncEngine
 import app.avoska.open.DownloadsSaver
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
@@ -210,7 +215,10 @@ private fun backStackSaver(
  */
 @Composable
 fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () -> Unit) {
-    AppNavigation(container.engine, container.settings, startStack, onExit, container.notificationDenials, container::isNetworkMetered)
+    AppNavigation(
+        container.engine, container.settings, startStack, onExit, container.notificationDenials, container::isNetworkMetered,
+        appScope = container.appScope,
+    )
 }
 
 @Composable
@@ -224,6 +232,8 @@ internal fun AppNavigation(
     shareDiagnostics: suspend (Context, DiagnosticsReport) -> Boolean = { context, report ->
         Diagnostics.share(context, report)
     },
+    /** Work that outlives the screens, such as Save to Downloads. */
+    appScope: CoroutineScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Default) },
 ) {
     val status by engine.status.collectAsStateWithLifecycle()
     // Keep the entry key stable for the form's SavedStateHandle. Store its target separately
@@ -251,7 +261,10 @@ internal fun AppNavigation(
     val context = LocalContext.current
     // The view models outlive the activity, so they hold the application's context.
     val appContext = context.applicationContext
-    val saveToDownloads: suspend (OpenTarget) -> Boolean = { DownloadsSaver.save(appContext, it.file, it.name) != null }
+    // In the app's scope: leaving the screen does not stop the copy, only its message.
+    val saveToDownloads: (OpenTarget, (Boolean) -> Unit) -> Unit = { target, done ->
+        appScope.launch { done(DownloadsSaver.save(appContext, target.file, target.name) != null) }
+    }
     LaunchedEffect(status.removalFailed) {
         if (status.removalFailed) Toast.makeText(context, R.string.message_remove_failed, Toast.LENGTH_LONG).show()
     }
