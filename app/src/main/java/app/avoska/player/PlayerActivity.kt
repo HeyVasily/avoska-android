@@ -15,6 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
 import androidx.media3.common.Player
@@ -67,6 +68,18 @@ class PlayerActivity : ComponentActivity() {
                 target?.let { PlayerScreen(it, missing, player, onBack = ::finish, onOpenWith = ::openWith) }
             }
         }
+        // Kept until the screen goes, so a return shows the paused picture and controls at once.
+        val connecting = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
+        connection = connecting
+        connecting.addListener({
+            // Released, and so cancelled, when the screen went first.
+            if (connection === connecting && !connecting.isCancelled) {
+                player = connecting.get().also {
+                    it.addListener(background)
+                    if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) load(it)
+                }
+            }
+        }, mainExecutor)
     }
 
     /** Another video, or the playback notification, which only brings the player back. */
@@ -75,20 +88,14 @@ class PlayerActivity : ComponentActivity() {
         target = intent.target() ?: return
         setIntent(intent)
         playNow = !intent.hasExtra(RETURN)
-        player?.let(::load)
+        // A return from the background loads in onStart, which follows.
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) player?.let(::load)
     }
 
     override fun onStart() {
         super.onStart()
         container.visibleActivities++
-        val connecting = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
-        connection = connecting
-        connecting.addListener({
-            // Released, and so cancelled, when the activity stopped first.
-            if (connection === connecting && !connecting.isCancelled) {
-                player = connecting.get().also(::load)
-            }
-        }, mainExecutor)
+        player?.let(::load)
     }
 
     private fun load(player: MediaController) {
@@ -106,6 +113,13 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    /** Playback that starts in the background, from the notification or a headset, decodes only the sound. */
+    private val background = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) player?.let { showPicture(it, false) }
+        }
+    }
+
     private fun showPicture(player: Player, show: Boolean) {
         player.trackSelectionParameters =
             player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !show).build()
@@ -119,15 +133,19 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onStop() {
         container.visibleActivities--
-        // Nobody sees the picture now, so only the sound is decoded.
-        if (!isChangingConfigurations) player?.let { showPicture(it, false) }
-        disconnect()
+        // Nobody sees the picture now, so only the sound is decoded. A paused video keeps its picture,
+        // which costs nothing and shows at once on return.
+        if (!isChangingConfigurations) player?.takeIf { it.isPlaying }?.let { showPicture(it, false) }
+        loading?.cancel()
         super.onStop()
     }
 
     override fun onDestroy() {
         // Closed from the background, for example by a sync notification that opens Files.
         if (isFinishing && !stopped) stopPlayback()
+        // The surface went with the window. Released first, the controller cannot clear the surface of
+        // a newer player screen when the view lets it go.
+        disconnect(clearSurface = false)
         super.onDestroy()
     }
 
@@ -140,10 +158,10 @@ class PlayerActivity : ComponentActivity() {
         disconnect()
     }
 
-    private fun disconnect() {
+    private fun disconnect(clearSurface: Boolean = true) {
         loading?.cancel()
         // Releasing the controller leaves the service drawing on this window, which is about to go.
-        player?.clearVideoSurface()
+        if (clearSurface) player?.clearVideoSurface()
         player = null
         connection?.let(MediaController::releaseFuture)
         connection = null

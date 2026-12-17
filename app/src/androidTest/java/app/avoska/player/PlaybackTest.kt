@@ -21,6 +21,7 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.Lifecycle
+import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.ui.PlayerView
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -216,6 +217,28 @@ class PlaybackTest {
     private var activity: PlayerActivity? = null
 
     /** Opens the video as a tap on its row does, and waits until it plays. */
+    @Test
+    fun aPausedVideoIsBackAtOnceAndPlayingInTheBackgroundDecodesOnlyTheSound() {
+        open(clip)
+        player { it.pause() }
+        waitUntil("the paused video shows its picture", 30_000) { sessionState() == "PAUSED" && showsPicture() }
+        leaveAndReturn {}
+        var kept = false
+        instrumentation.runOnMainSync {
+            val view = playerView(activity!!.window.decorView)
+            kept = view?.player != null && view.findViewById<View>(androidx.media3.ui.R.id.exo_shutter).visibility != View.VISIBLE
+        }
+        assertTrue("the view kept its player and the picture is not covered", kept)
+
+        leaveAndReturn {
+            shell("cmd media_session dispatch play")
+            waitUntil("only the sound plays", 30_000) {
+                sessionState() == "PLAYING" && player { !it.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO) }
+            }
+        }
+        waitUntil("the picture is back", 30_000) { showsPicture() }
+    }
+
     private fun open(target: OpenTarget) {
         key = PinnedVideo.open(target.file)!!.use { it.key }.also(keys::add)
         val monitor = ActivityMonitor(PlayerActivity::class.java.name, null, false)
@@ -262,8 +285,12 @@ class PlaybackTest {
     /** Reads or controls the player as its screen does. */
     private fun <T> player(action: (Player) -> T): T {
         var result: Result<T>? = null
-        instrumentation.runOnMainSync {
-            result = runCatching { action(playerView(activity!!.window.decorView)!!.player!!) }
+        // On start the screen connects to the playback service again; until then its view has no player.
+        waitUntil("the screen has its player", 30_000) {
+            instrumentation.runOnMainSync {
+                result = playerView(activity!!.window.decorView)?.player?.let { runCatching { action(it) } }
+            }
+            result != null
         }
         return result!!.getOrThrow()
     }
