@@ -307,6 +307,24 @@ class FakeDeviceTest(unittest.TestCase):
         self.assertEqual((self.out / "logcat.txt").read_text(), "fake device log\n")
         self.assertFalse((self.out / "failure.png").exists())
 
+    def test_device_setup_settles_before_system_ui_ready(self):
+        scenario = self.scenario()
+        calls = []
+
+        def settled():
+            calls.append("settled")
+            return True, ""
+
+        def system_ui_ready():
+            calls.append("system UI ready")
+            raise Failure("stop")
+
+        with patch.object(scenario.device, "settled", settled), \
+                patch.object(scenario.device, "system_ui_ready", system_ui_ready), \
+                self.assertRaises(Failure):
+            scenario.device_setup()
+        self.assertEqual(["settled", "system UI ready"], calls)
+
     def test_find_requires_a_successful_completed_read(self):
         path = "files/library/.avoska-parts-media/a.part\n"
         for payload, code, behavior, expected in (

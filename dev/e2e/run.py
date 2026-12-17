@@ -457,6 +457,8 @@ class Scenario:
         self.wait(20, f"the UI is idle in night mode {mode}", self.ui.dump)
 
     def device_setup(self):
+        # A boot under load can leave a system app's "not responding" dialog; settling closes it.
+        self.wait(600, "the emulator settles after boot", self.device.settled)
         self.wait(600, "System UI ready", self.device.system_ui_ready)
         self.startup_ready = True
         for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
