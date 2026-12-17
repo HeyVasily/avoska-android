@@ -31,7 +31,7 @@ uiautomator = "2.4.1"
 # Constraints only: androidx.benchmark brings okio 2.10.0 (GHSA-w33c-445m-f8w7) and wire-runtime 6.4.0
 # (GHSA-9rm7-3qhh-h2mc).
 okio = "3.18.2"
-wire = "6.4.7"
+wire = "7.2.2"
 
 [libraries]
 androidx-core = { module = "androidx.core:core", version.ref = "core" }
