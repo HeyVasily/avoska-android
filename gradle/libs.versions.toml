@@ -30,7 +30,7 @@ benchmark = "1.5.0"
 uiautomator = "2.4.1"
 # Constraints only: androidx.benchmark brings okio 2.10.0 (GHSA-w33c-445m-f8w7) and wire-runtime 6.4.0
 # (GHSA-9rm7-3qhh-h2mc).
-okio = "3.17.0"
+okio = "3.18.2"
 wire = "6.4.7"
 
 [libraries]
