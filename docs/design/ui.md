@@ -61,8 +61,15 @@ first index is due. Without a connected folder peer, it asks the user to connect
 Offline mode, an unavailable list and a removed folder each have their own message.
 A successful empty browse shows "This folder is empty" after an index arrives or 30 seconds with a connected folder peer.
 
-Row menu actions are Download now, Open, Open with, Save to Downloads, Remove from device and Details.
-Open, Open with and Save to Downloads appear for files with a copy on the device.
+Row menu actions are Download now, Open, Open with, Save to Downloads, Rename…, Move…, Delete… and Details.
+Open, Open with and Save to Downloads appear for files with a copy on the device. Rename…, Move… and
+Delete… appear for such files in a folder that takes changes from the phone, unless the file has a
+change no computer has confirmed or its name has control characters or spaces at its ends. The
+switch removes a copy from the device; the On device group keeps its Remove.
+
+Changes from the phone that no computer has confirmed show in a banner on Files: up to three
+lines, each with its state and Cancel. An unreadable queue of changes shows a banner with Reset
+changes, which asks first.
 
 Folder rows show the full size. A partly selected folder shows “2.9 of 8.4 GB selected”.
 Files with an older local copy show “Update available” in the row and details.

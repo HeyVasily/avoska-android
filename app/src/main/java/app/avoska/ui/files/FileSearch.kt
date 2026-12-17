@@ -118,19 +118,22 @@ internal fun searchResults(
     matches: SearchMatches,
     tab: FilesTab,
     sort: SortOrder,
-    /** The entry as the screen shows it, with a selection change that is still being saved. */
-    shown: (Entry) -> Entry = { it },
+    /**
+     * The row of an entry, on the On device tab or not: as the screen shows it, with a selection
+     * change that is still being saved and what its folder allows.
+     */
+    row: (Entry, Boolean) -> FileRow = { entry, onDeviceTab -> FileRow(entry, onDeviceTab) },
     /** What All files shows while no folder can answer. */
     waiting: () -> FilesList = { FilesList.Getting() },
 ): SearchResults {
     val labels = matches.folders.associate { it.folderId to it.label }
     if (tab == FilesTab.ON_DEVICE) {
-        val rows = matches.folders.flatMap { f -> f.list.onDevice.map { FileRow(shown(it), onDeviceTab = true) } }
+        val rows = matches.folders.flatMap { f -> f.list.onDevice.map { row(it, true) } }
         return SearchResults(matches.query, sortRows(rows, sort), labels)
     }
     val (searched, unsearched) = matches.folders.partition { it.searched }
     if (searched.isEmpty() && unsearched.isNotEmpty()) return SearchResults(matches.query, emptyList(), labels, unsearched.size, waiting())
-    val rows = searched.flatMap { f -> f.list.entries.map { FileRow(shown(it)) } }
+    val rows = searched.flatMap { f -> f.list.entries.map { row(it, false) } }
     return SearchResults(matches.query, sortRows(rows, sort), labels, unsearched.size)
 }
 

@@ -125,6 +125,9 @@ fun FilesScreen(
             is FilesMessage.DownloadNeedsSpace -> stringResource(R.string.block_not_enough_space, formatSize(it.bytes))
             FilesMessage.SelectionNotSaved -> stringResource(R.string.message_selection_not_saved)
             FilesMessage.ChangeNotCancelled -> stringResource(R.string.message_change_not_cancelled)
+            is FilesMessage.ChangeRefused -> stringResource(app.avoska.ui.share.refusalText(it.refusal))
+            FilesMessage.ChangePending -> stringResource(R.string.message_change_pending)
+            FilesMessage.ChangesNotReset -> stringResource(R.string.message_changes_not_reset)
             FilesMessage.SavedToDownloads -> stringResource(R.string.message_saved_to_downloads)
             FilesMessage.SaveFailed -> stringResource(R.string.message_save_failed)
             is FilesMessage.FolderAcceptFailed -> stringResource(R.string.folder_accept_failed, it.offer.label)
@@ -186,6 +189,7 @@ fun FilesScreen(
                     )
                     val changes by viewModel.changes.collectAsStateWithLifecycle()
                     PhoneChangesBanner(changes, viewModel::cancelChange)
+                    if (!state.changesReadable) ChangesUnreadableBanner(viewModel::requestResetChanges)
                     state.introducerOffer?.let { offer ->
                         IntroducerBanner(offer) { accept -> viewModel.answerIntroducerOffer(offer.deviceId, accept) }
                     }
@@ -274,6 +278,16 @@ fun FilesScreen(
         )
     }
     state.details?.let { DetailsDialog(it, onDismiss = viewModel::dismissDetails) }
+    state.confirmDelete?.let { DeleteDialog(it, onConfirm = viewModel::confirmDelete, onDismiss = viewModel::dismissDelete) }
+    state.change?.let { dialog ->
+        if (dialog.move) {
+            val dirs by viewModel.moveDirs.collectAsStateWithLifecycle()
+            MoveDialog(dialog, state.folderLabel, dirs, viewModel::moveIn, onConfirm = { viewModel.confirmChange(dialog.ref.name) }, onDismiss = viewModel::dismissChange)
+        } else {
+            RenameDialog(dialog, onConfirm = viewModel::confirmChange, onDismiss = viewModel::dismissChange)
+        }
+    }
+    if (state.confirmReset) ResetChangesDialog(onConfirm = viewModel::confirmResetChanges, onDismiss = viewModel::dismissResetChanges)
     state.noPlayer?.let { noPlayer ->
         NoPlayerDialog(
             showAddress = noPlayer.showAddress,
@@ -479,6 +493,8 @@ private fun FileRowItem(
         Switch(
             checked = entry.keep,
             onCheckedChange = onToggle,
+            // Until a computer has confirmed its change, the file stays on the phone.
+            enabled = !(row.pending && entry.keep),
             modifier = Modifier.semantics { contentDescription = keepLabel },
         )
         IconButton(onClick = onMenu) {

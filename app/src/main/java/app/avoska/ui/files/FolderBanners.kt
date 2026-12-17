@@ -287,3 +287,11 @@ private fun changeText(change: PhoneChange): String = when (change.kind) {
     PhoneChange.Kind.DELETE -> stringResource(R.string.change_delete, change.from.orEmpty().substringAfterLast('/'))
     PhoneChange.Kind.RENAME -> stringResource(R.string.change_rename, change.from.orEmpty().substringAfterLast('/'), change.to.orEmpty())
 }
+
+/** The queue of changes could not be read: nothing is removed from the phone until it is reset. */
+@Composable
+internal fun ChangesUnreadableBanner(onReset: () -> Unit) {
+    Banner(stringResource(R.string.changes_unreadable)) {
+        TextButton(onClick = onReset) { Text(stringResource(R.string.reset_changes), fontSize = 15.sp) }
+    }
+}

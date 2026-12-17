@@ -79,7 +79,6 @@
     <string name="action_download_now_hint">Downloads it now, on any network</string>
     <string name="action_download_new_version_hint">Gets the new version, on any network</string>
     <string name="action_download_unavailable_hint">Needs a connected device</string>
-    <string name="action_remove">Remove from device</string>
     <string name="action_details">Details</string>
     <string name="remove_title">Remove from device?</string>
     <string name="remove_file_text">%1$s will be deleted from this phone. This frees %2$s. The file stays on your other devices.</string>
@@ -565,4 +564,20 @@
         <item quantity="other">and %1$d more changes</item>
     </plurals>
     <string name="message_change_not_cancelled">A computer may already have this change; it is finished with the next Sync.</string>
+    <string name="action_rename">Rename…</string>
+    <string name="action_move">Move…</string>
+    <string name="action_delete">Delete…</string>
+    <string name="delete_title">Delete “%1$s”?</string>
+    <string name="delete_text">The file is deleted from this phone and from your computers with the next Sync.</string>
+    <string name="delete_confirm">Delete</string>
+    <string name="rename_title">Rename</string>
+    <string name="rename_confirm">Rename</string>
+    <string name="move_title">Move “%1$s”</string>
+    <string name="move_confirm">Move here</string>
+    <string name="message_change_pending">This file waits for a computer to confirm its change, so it stays on the phone.</string>
+    <string name="changes_unreadable">The list of changes from this phone could not be read. Nothing is removed from the phone until it is reset.</string>
+    <string name="reset_changes">Reset changes</string>
+    <string name="reset_changes_title">Reset changes?</string>
+    <string name="reset_changes_text">Changes that no computer has yet are dropped. Files added on this phone stay in the app.</string>
+    <string name="message_changes_not_reset">The changes could not be reset.</string>
 </resources>
