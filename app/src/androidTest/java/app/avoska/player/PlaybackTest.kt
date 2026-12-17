@@ -1,5 +1,6 @@
 package app.avoska.player
 
+import android.app.ActivityManager
 import android.app.Instrumentation.ActivityMonitor
 import android.app.KeyguardManager
 import android.app.Notification
@@ -68,6 +69,8 @@ class PlaybackTest {
 
     @Before
     fun setUp() {
+        // A screen left off or locked would keep the player from starting.
+        turnScreenOn()
         dir.mkdirs()
         instrumentation.context.assets.open("clip.mp4").use { input -> clip.file.outputStream().use(input::copyTo) }
         foreign.writeText("1\n00:00:00,000 --> 00:02:00,000\nNot the phone's language\n")
@@ -216,7 +219,6 @@ class PlaybackTest {
 
     private var activity: PlayerActivity? = null
 
-    /** Opens the video as a tap on its row does, and waits until it plays. */
     @Test
     fun aPausedVideoIsBackAtOnceAndPlayingInTheBackgroundDecodesOnlyTheSound() {
         open(clip)
@@ -239,6 +241,24 @@ class PlaybackTest {
         waitUntil("the picture is back", 30_000) { showsPicture() }
     }
 
+    @Test
+    fun swipingTheAppAwayEndsPlaybackAndItsNotification() {
+        val tasks = context.getSystemService(ActivityManager::class.java)
+        listOf(true, false).forEach { playing ->
+            open(clip)
+            if (!playing) player { it.pause() }
+            // Away, as the app is when the user swipes it from the recent apps.
+            val player = activity!!
+            instrumentation.runOnMainSync { player.startActivity(Intent(player, ComponentActivity::class.java)) }
+            waitUntil("the player is covered", 30_000) { player.lifecycle.currentState == Lifecycle.State.CREATED }
+            tasks.appTasks.forEach { it.finishAndRemoveTask() }
+            waitUntil("playback and its notification end, playing: $playing", 30_000) {
+                sessionState() == null && notifications().none { it.notification.channelId == PlaybackService.CHANNEL }
+            }
+        }
+    }
+
+    /** Opens the video as a tap on its row does, and waits until it plays. */
     private fun open(target: OpenTarget) {
         key = PinnedVideo.open(target.file)!!.use { it.key }.also(keys::add)
         val monitor = ActivityMonitor(PlayerActivity::class.java.name, null, false)
@@ -249,7 +269,16 @@ class PlaybackTest {
         } finally {
             instrumentation.removeMonitor(monitor)
         }
-        waitUntil("the video plays", 30_000) { sessionState() == "PLAYING" }
+        try {
+            waitUntil("the video plays", 30_000) { sessionState() == "PLAYING" }
+        } catch (e: AssertionError) {
+            val session = shell("dumpsys media_session").substringAfter("package=${context.packageName}\n", "").substringBefore("package=")
+            val focus = shell("dumpsys audio").substringAfter("Audio Focus stack entries", "").take(2_000)
+            throw AssertionError(
+                "${e.message}\nplayer: ${activity?.lifecycle?.currentState}\nsession: ${session.take(3_000)}\naudio focus: $focus",
+                e,
+            )
+        }
     }
 
     private fun close() {
@@ -328,8 +357,10 @@ class PlaybackTest {
     }
 
     /** The open video's: Android removes the notification of a closed player only some time later. */
-    private fun playbackNotification(): Notification = context.getSystemService(NotificationManager::class.java).activeNotifications
+    private fun playbackNotification(): Notification = notifications()
         .filter { it.notification.channelId == PlaybackService.CHANNEL }.maxBy { it.postTime }.notification
+
+    private fun notifications() = context.getSystemService(NotificationManager::class.java).activeNotifications
 
     /** The video's own surface has a frame: every colour of the clip is brighter than an empty surface. */
     private fun showsPicture(): Boolean {
