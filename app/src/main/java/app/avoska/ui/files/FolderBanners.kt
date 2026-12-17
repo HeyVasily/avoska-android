@@ -243,29 +243,26 @@ internal fun PhoneChangesBanner(changes: List<PendingChangeRow>, onCancel: (Stri
             changes.take(MAX_CHANGE_LINES).forEach { row ->
                 val change = row.change
                 val copy = row.copy
-                TextAndActions(
-                    text = {
-                        Text(
-                            changeText(change) + stringResource(R.string.separator) + when {
-                                copy?.failed == true -> stringResource(R.string.change_copy_failed)
-                                copy != null -> copy.totalBytes?.takeIf { it > 0 }
-                                    ?.let { stringResource(R.string.change_copying_percent, app.avoska.ui.common.percent(copy.doneBytes, it)) }
-                                    ?: stringResource(R.string.change_copying)
-                                change.state == PhoneChange.State.CONFIRMED -> stringResource(R.string.change_confirmed)
-                                else -> stringResource(R.string.change_waiting)
-                            },
-                            modifier = Modifier.padding(vertical = 6.dp),
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    },
-                    actions = {
-                        if (change.state != PhoneChange.State.CONFIRMED && copy?.failed != true) {
-                            TextButton(onClick = { onCancel(change.id) }) { Text(stringResource(R.string.cancel), fontSize = 15.sp) }
-                        }
-                    },
-                )
+                // One line per change, its Cancel beside it however long the names are.
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        changeText(change) + stringResource(R.string.separator) + when {
+                            copy?.failed == true -> stringResource(R.string.change_copy_failed)
+                            copy != null -> copy.totalBytes?.takeIf { it > 0 }
+                                ?.let { stringResource(R.string.change_copying_percent, app.avoska.ui.common.percent(copy.doneBytes, it)) }
+                                ?: stringResource(R.string.change_copying)
+                            change.state == PhoneChange.State.CONFIRMED -> stringResource(R.string.change_confirmed)
+                            else -> stringResource(R.string.change_waiting)
+                        },
+                        modifier = Modifier.weight(1f).padding(vertical = 6.dp),
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (change.state != PhoneChange.State.CONFIRMED && copy?.failed != true) {
+                        TextButton(onClick = { onCancel(change.id) }) { Text(stringResource(R.string.cancel), fontSize = 15.sp) }
+                    }
+                }
             }
             if (changes.size > MAX_CHANGE_LINES) {
                 Text(

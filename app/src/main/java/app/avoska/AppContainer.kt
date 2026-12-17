@@ -67,7 +67,7 @@ import java.util.Locale
  */
 class AppContainer(context: Context, demo: Boolean) {
     internal val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val appContext = context.applicationContext
+    internal val appContext: Context = context.applicationContext
 
     // Demo scenes start from defaults every time; the real app keeps the user's settings.
     val settings = if (demo) AppSettings() else AppSettings(File(context.filesDir, "settings.properties"))
