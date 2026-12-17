@@ -149,6 +149,11 @@ internal fun reduceStack(stack: List<Screen>, state: NavState, inputs: FormInput
     if (home != null) return (listOf(home) + kept).distinct()
     val base = kept.takeWhile { it == Screen.Folders || it is Screen.Files }
     val files = base.filterIsInstance<Screen.Files>()
-    val root = if (ids.size == 1) files.ifEmpty { listOf(Screen.Files(ids.single())) } else listOf(Screen.Folders) + files
+    val root = if (ids.size == 1) {
+        // A subfolder or another folder's files, opened from a search, never become the bottom screen.
+        val first = files.firstOrNull()
+        val home = Screen.Files(ids.single(), fromStorage = first?.fromStorage == true)
+        if (first?.folderId == home.folderId && first.dir.isEmpty()) files else listOf(home) + files
+    } else listOf(Screen.Folders) + files
     return root + kept.drop(base.size)
 }
