@@ -1515,7 +1515,8 @@ class PairingRecoveryTest {
             container.settings.setOfflineMode(true)
             try {
                 waitUntil("the app's engine is offline", 60_000) {
-                    container.engine.status.value.connection == Connection.Disabled && !Bridge.running()
+                    container.engine.status.value.connection == Connection.Disabled &&
+                        (container.engine as? RestSyncEngine)?.noSession?.value != false && !Bridge.running()
                 }
                 test()
             } finally {

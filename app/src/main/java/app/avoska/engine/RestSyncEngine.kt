@@ -135,6 +135,13 @@ internal class RestSyncEngine(
     private val visible = MutableStateFlow(false)
     private val offline = MutableStateFlow(false)
     private val restart = MutableStateFlow(0)
+    private val sessionIdle = MutableStateFlow(true)
+
+    /**
+     * True while no session runs nor is being started or stopped: Syncthing's start is not seen by
+     * the bridge until it ends. Tests that run a Syncthing of their own wait for it.
+     */
+    internal val noSession: StateFlow<Boolean> get() = sessionIdle
     private val cataloguePublished = MutableStateFlow(false)
     private val live = MutableStateFlow(Live(
         deviceId = cached?.thisDeviceId.orEmpty(),
@@ -284,7 +291,16 @@ internal class RestSyncEngine(
             }
                 .combine(restart) { options, attempt -> options to attempt }
                 .distinctUntilChanged().collectLatest { (options, _) ->
-                    if (options != null) runSession(options)
+                    // collectLatest starts this only once the previous session has fully stopped.
+                    if (options != null) {
+                        sessionIdle.value = false
+                        try {
+                            runSession(options)
+                        } finally {
+                            // After runSession's own cleanup, which stops Syncthing.
+                            sessionIdle.value = true
+                        }
+                    }
                 }
         }
         scope.launch { network.collect { applyNetwork() } }

@@ -3,6 +3,7 @@ package app.avoska.engine
 import android.system.Os
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import app.avoska.AvoskaApp
 import app.avoska.syncthing.bridge.Bridge
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -36,9 +37,21 @@ class WatcherTest {
             check(mkdir())
             File(this, "fixture.txt").writeText("initial scan fixture")
         }
-        // Another test's activity may still hold the app's Syncthing; it stops once none is visible.
-        waitUntil("the app's Syncthing stops", 60_000) { !Bridge.running() }
-        Bridge.start(home.absolutePath, NETWORK, "")
+        // The app's own engine is taken offline, so no session of it starts or runs meanwhile:
+        // the bridge shows a start only once it has ended.
+        val container = (context.applicationContext as AvoskaApp).container()
+        val wasOffline = container.settings.preferences.value.offlineMode
+        container.settings.setOfflineMode(true)
+        try {
+            waitUntil("the app's Syncthing stops", 60_000) {
+                container.engine.status.value.connection == Connection.Disabled &&
+                    (container.engine as? RestSyncEngine)?.noSession?.value != false && !Bridge.running()
+            }
+            Bridge.start(home.absolutePath, NETWORK, "")
+        } catch (e: Throwable) {
+            container.settings.setOfflineMode(wasOffline)
+            throw e
+        }
         try {
             val api = RestApi(SyncthingSession(Bridge.apiAddress(), Bridge.apiKey(), Bridge.deviceID()))
             val defaults = api.get("rest", "config", "defaults", "folder").jsonObject
@@ -99,6 +112,7 @@ class WatcherTest {
             assertEquals("watch error", "", status(api)["watchError"]?.jsonPrimitive?.content.orEmpty())
         } finally {
             Bridge.stop()
+            container.settings.setOfflineMode(wasOffline)
             root.deleteRecursively()
         }
     }
