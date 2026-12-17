@@ -282,7 +282,9 @@ fun FilesScreen(
     state.change?.let { dialog ->
         if (dialog.move) {
             val dirs by viewModel.moveDirs.collectAsStateWithLifecycle()
-            MoveDialog(dialog, state.folderLabel, dirs, viewModel::moveIn, onConfirm = { viewModel.confirmChange(dialog.ref.name) }, onDismiss = viewModel::dismissChange)
+            // A search result can be in another shared folder.
+            val label = state.search?.labels?.get(dialog.ref.folderId) ?: state.folderLabel
+            MoveDialog(dialog, label, dirs, viewModel::moveIn, onConfirm = { viewModel.confirmChange(dialog.ref.name) }, onDismiss = viewModel::dismissChange)
         } else {
             RenameDialog(dialog, onConfirm = viewModel::confirmChange, onDismiss = viewModel::dismissChange)
         }

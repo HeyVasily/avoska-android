@@ -181,10 +181,10 @@ class PhoneChangeFinishTest {
         File(tmp.root, "changes.json").writeText("{not json")
         val engine = engine(selection, catalogue, changes())
 
-        assertFalse(engine.changeQueueReadable)
+        assertFalse(engine.changeQueueReadable.value)
         assertFalse(engine.setKeep(FileRef(FOLDER, "a.mkv"), false))
         assertTrue(runBlocking { engine.resetChanges() })
-        assertTrue(engine.changeQueueReadable)
+        assertTrue(engine.changeQueueReadable.value)
         assertEquals("{not json", File(tmp.root, "changes.json.unreadable").readText())
         assertTrue(outboxFile.exists())
         assertTrue(engine.setKeep(FileRef(FOLDER, "a.mkv"), false))

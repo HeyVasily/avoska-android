@@ -30,8 +30,9 @@ data class FileRow(
                 add(MenuAction.SAVE_TO_DOWNLOADS)
             }
             if (entry.state != EntryState.OnDevice && entry.state !is EntryState.Downloading) add(MenuAction.DOWNLOAD_NOW)
-            // An ignore line cannot hold a name with control characters or spaces at its ends.
-            if (onDevice && !entry.isFolder && changes && !pending && PhoneChanges.ignoreSafe(entry.ref.path)) {
+            // An ignore line cannot hold a name with control characters or spaces at its ends. The
+            // copy must be the current version: an outdated one is refused by the computers.
+            if (entry.state == EntryState.OnDevice && !entry.isFolder && changes && !pending && PhoneChanges.ignoreSafe(entry.ref.path)) {
                 add(MenuAction.RENAME)
                 add(MenuAction.MOVE)
                 add(MenuAction.DELETE)

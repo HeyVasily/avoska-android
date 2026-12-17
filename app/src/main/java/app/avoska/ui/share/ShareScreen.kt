@@ -1,5 +1,6 @@
 package app.avoska.ui.share
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -47,8 +48,10 @@ import app.avoska.ui.common.formatSize
 @Composable
 fun ShareScreen(viewModel: ShareViewModel, onClose: () -> Unit) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    // While Add opens the shared items, the screen stays: its read permission ends with it.
+    BackHandler(enabled = state.adding) {}
     Scaffold(
-        topBar = { AppTopBar(title = stringResource(R.string.share_title), onBack = onClose) },
+        topBar = { AppTopBar(title = stringResource(R.string.share_title), onBack = onClose.takeUnless { state.adding }) },
         bottomBar = {
             Row(
                 Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
@@ -56,7 +59,7 @@ fun ShareScreen(viewModel: ShareViewModel, onClose: () -> Unit) {
             ) {
                 val copies = state.copies
                 if (copies == null) {
-                    TextButton(onClick = onClose) { Text(stringResource(R.string.cancel)) }
+                    TextButton(onClick = onClose, enabled = !state.adding) { Text(stringResource(R.string.cancel)) }
                     Spacer(Modifier.size(8.dp))
                     Button(onClick = viewModel::add, enabled = state.canAdd, modifier = Modifier.testTag("share_add")) {
                         Text(stringResource(R.string.share_add))
@@ -111,6 +114,9 @@ fun ShareScreen(viewModel: ShareViewModel, onClose: () -> Unit) {
                     supportingText = item.problem?.let { { Text(stringResource(refusalText(it))) } },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).testTag("share_name_$index"),
                 )
+            }
+            if (state.openFailed) {
+                item { Text(stringResource(R.string.share_open_failed), color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
             }
             state.refusal?.let { refusal ->
                 item { Text(stringResource(refusalText(refusal)), color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }

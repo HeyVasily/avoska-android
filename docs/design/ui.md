@@ -68,7 +68,7 @@ change no computer has confirmed or its name has control characters or spaces at
 switch removes a copy from the device; the On device group keeps its Remove.
 
 Changes from the phone that no computer has confirmed show in a banner on Files: up to three
-lines, each with its state and Cancel. An unreadable queue of changes shows a banner with Reset
+lines, each with its state and Cancel; a failed copy of an added file comes first, with Dismiss. An unreadable queue of changes shows a banner with Reset
 changes, which asks first.
 
 Folder rows show the full size. A partly selected folder shows “2.9 of 8.4 GB selected”.

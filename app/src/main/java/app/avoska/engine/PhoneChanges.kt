@@ -84,6 +84,11 @@ class PhoneChanges(
 
     val changes: StateFlow<List<PhoneChange>> = mutable.asStateFlow()
 
+    private val intactFlow = MutableStateFlow(intact)
+
+    /** [intact] as a flow: a reset can leave the queue as it was, empty, and change only this. */
+    val readable: StateFlow<Boolean> = intactFlow.asStateFlow()
+
     fun outboxFile(id: String): File = File(outbox, id)
 
     /** Where an added file is copied before it moves to [outboxFile]; never an orphan. */
@@ -153,6 +158,7 @@ class PhoneChanges(
         }
         intact = true
         mutable.value = emptyList()
+        intactFlow.value = true
         true
     }
 

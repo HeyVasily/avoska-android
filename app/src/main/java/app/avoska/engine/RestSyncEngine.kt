@@ -1545,18 +1545,23 @@ internal class RestSyncEngine(
             }.toMutableList()
             val known = files.sumOf { it.size ?: 0L }
             if (refusals.all { it == null } && known > freeSpace()) refusals.fill(ChangeRefusal.NO_SPACE)
-            if (refusals.any { it != null }) return AddFilesResult.Refused(refusals)
+            if (refusals.any { it != null }) {
+                files.forEach { it.discard() }
+                return AddFilesResult.Refused(refusals)
+            }
             val entries = mutableListOf<PhoneChange>()
             for (file in files) {
                 val entry = changes.add(
                     PhoneChange("", folderId, PhoneChange.Kind.NEW, to = file.path, size = file.size ?: 0, state = PhoneChange.State.COPYING),
                 ).getOrElse { error ->
                     entries.forEach { changes.remove(it.id) }
+                    copyProgress.update { it - entries.map { e -> e.id }.toSet() }
+                    files.forEach { it.discard() }
                     val refusal = (error as? PhoneChanges.RefusedChange)?.refusal ?: ChangeRefusal.STORAGE
                     return AddFilesResult.Refused(files.map { refusal })
                 }
                 entries += entry
-                copyProgress.update { it + (entry.id to CopyProgress(0, file.size)) }
+                copyProgress.update { it + (entry.id to CopyProgress(0, file.size, folderId = folderId, path = file.path)) }
             }
             entries
         }
@@ -1588,7 +1593,7 @@ internal class RestSyncEngine(
                         if (monotonicMillis() - shownAt >= COPY_PROGRESS_MILLIS) {
                             shownAt = monotonicMillis()
                             if (changes.get(id) == null) throw CancelledCopy()
-                            copyProgress.update { it + (id to CopyProgress(done, file.size)) }
+                            copyProgress.update { it + (id to (it[id] ?: CopyProgress(0, file.size)).copy(doneBytes = done)) }
                         }
                     }
                     output.fd.sync()
@@ -1609,6 +1614,8 @@ internal class RestSyncEngine(
             copyProgress.update { if (cancelled) it - id else it + (id to (it[id] ?: CopyProgress(0, file.size)).copy(failed = true)) }
             if (!cancelled) DiagnosticLog.info("A file added on the phone could not be copied: ${DiagnosticText.reason(e)}")
             if (e is CancellationException) throw e
+        } finally {
+            file.discard()
         }
     }
 
@@ -1640,20 +1647,29 @@ internal class RestSyncEngine(
      */
     private fun nameTaken(folderId: String, path: String, except: String?): Boolean {
         val tree = folders.value[folderId]?.tree ?: return true
-        val names = tree.filter { it.path != except }.associateBy { PhoneChanges.foldCase(it.path) }
-        if (PhoneChanges.foldCase(path) in names) return true
+        val names = foldedNames(tree)
+        fun others(name: String) = names[PhoneChanges.foldCase(name)].orEmpty().filter { it.path != except }
+        if (others(path).isNotEmpty()) return true
         // A parent that exists as a file blocks the name too.
         var parent = path.parentPath()
         while (parent.isNotEmpty()) {
-            names[PhoneChanges.foldCase(parent)]?.let { if (!it.isDirectory) return true }
+            if (others(parent).any { !it.isDirectory }) return true
             parent = parent.parentPath()
         }
         return false
     }
 
+    /** The last tree's entries by case-folded path, kept while the tree stays the same. */
+    @Volatile private var folded: Pair<List<RemoteEntry>, Map<String, List<RemoteEntry>>>? = null
+
+    private fun foldedNames(tree: List<RemoteEntry>): Map<String, List<RemoteEntry>> =
+        folded?.takeIf { it.first === tree }?.second
+            ?: tree.groupBy { PhoneChanges.foldCase(it.path) }.also { folded = tree to it }
+
     override suspend fun cancelChange(id: String): Boolean = withContext(Dispatchers.IO) {
         catalogueLock.withLock {
-            val entry = changes.get(id) ?: return@withLock true
+            // A failed copy has no entry: cancelling it dismisses it.
+            val entry = changes.get(id) ?: return@withLock true.also { copyProgress.update { it - id } }
             if (entry.state == PhoneChange.State.CONFIRMED) return@withLock false
             if (runningChange == id) {
                 // A job the bridge no longer runs, after an error or a stop, does not hold the entry.
@@ -1682,7 +1698,7 @@ internal class RestSyncEngine(
         return fromKept && toFree
     }
 
-    override val changeQueueReadable: Boolean get() = changes.intact
+    override val changeQueueReadable: StateFlow<Boolean> get() = changes.readable
 
     override suspend fun resetChanges(): Boolean = withContext(Dispatchers.IO) {
         catalogueLock.withLock {

@@ -195,6 +195,8 @@ data class ChangeDialog(
     val move: Boolean,
     val dir: String = ref.parent,
     val refusal: app.avoska.engine.ChangeRefusal? = null,
+    /** The change is being queued: further taps wait for its answer. */
+    val saving: Boolean = false,
 )
 
 /** Identity matters: a new Remove press is a new request even for the same files. */
@@ -309,11 +311,12 @@ class FilesViewModel(
                 ::Pair,
             ),
             local,
-            combine(indexDeadline, engine.phoneChanges) { deadline, changes -> deadline to changes },
-        ) { status, prefs, (listing, matches), _, _ ->
+            // The unconfirmed changes; null while the queue cannot be read.
+            combine(indexDeadline, engine.phoneChanges, engine.changeQueueReadable) { _, changes, readable -> changes.takeIf { readable } },
+        ) { status, prefs, (listing, matches), _, queue ->
             // combine can still hold the state from before the last change, such as an expired request.
             val ui = local.value
-            build(status, prefs, listing, ui, matches).also { state ->
+            build(status, prefs, listing, ui, matches, queue).also { state ->
                 // A saved choice is dropped once the listing shows it, or no longer lists the file.
                 // Search results count as listed, so a result in another folder keeps its choice.
                 if (listing != null) {
@@ -333,7 +336,7 @@ class FilesViewModel(
             .stateIn(
                 viewModelScope,
                 SharingStarted.WhileSubscribed(stopTimeoutMillis),
-                build(engine.status.value, settings.preferences.value, null, local.value),
+                build(engine.status.value, settings.preferences.value, null, local.value, queue = engine.phoneChanges.value.takeIf { engine.changeQueueReadable.value }),
             )
 
     init {
@@ -348,8 +351,13 @@ class FilesViewModel(
      */
     val changes: StateFlow<List<PendingChangeRow>> =
         combine(engine.phoneChanges, engine.copies) { queue, copies ->
-            queue.filter { change -> change.folderId == folderId && change.paths.any { dir.isEmpty() || it.isAtOrUnder(dir) } }
+            fun here(path: String) = dir.isEmpty() || path.isAtOrUnder(dir)
+            val pending = queue.filter { change -> change.folderId == folderId && change.paths.any(::here) }
                 .map { PendingChangeRow(it, copies[it.id]) }
+            // A failed copy has left the queue; it shows first until it is dismissed.
+            val queued = queue.mapTo(mutableSetOf()) { it.id }
+            copies.filter { (id, copy) -> copy.failed && id !in queued && copy.folderId == folderId && here(copy.path) }
+                .map { (id, copy) -> PendingChangeRow(app.avoska.engine.PhoneChange(id, copy.folderId, app.avoska.engine.PhoneChange.Kind.NEW, to = copy.path), copy) } + pending
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(stopTimeoutMillis), emptyList())
 
     /** Cancels a change that has not run; one that ran stays when the index may show it. */
@@ -611,24 +619,28 @@ class FilesViewModel(
      * Sync sends; a refusal keeps the dialog open and says why.
      */
     fun confirmChange(name: String) {
-        val dialog = local.value.change ?: return
+        val shown = local.value.change ?: return
+        // A second tap while the first one is being queued would only be refused.
+        if (shown.saving) return
         if ('/' in name) {
-            local.update { it.copy(change = dialog.copy(refusal = app.avoska.engine.ChangeRefusal.INVALID_NAME)) }
+            local.update { it.copy(change = shown.copy(refusal = app.avoska.engine.ChangeRefusal.INVALID_NAME)) }
             return
         }
-        val to = if (dialog.dir.isEmpty()) name else "${dialog.dir}/$name"
+        val to = if (shown.dir.isEmpty()) name else "${shown.dir}/$name"
+        val dialog = shown.copy(saving = true, refusal = null)
+        local.update { it.copy(change = dialog) }
         viewModelScope.launch {
             val refusal = if (to == dialog.ref.path) null
                 else withContext(Dispatchers.IO) { engine.renameFile(dialog.ref.folderId, dialog.ref.path, to) }
             local.update {
                 if (it.change != dialog) it
-                else it.copy(change = if (refusal == null) null else dialog.copy(refusal = refusal))
+                else it.copy(change = if (refusal == null) null else dialog.copy(saving = false, refusal = refusal))
             }
         }
     }
 
     /** Move…: shows the directories of [dir], "" for the folder root. */
-    fun moveIn(dir: String) = local.update { ui -> ui.copy(change = ui.change?.copy(dir = dir, refusal = null)) }
+    fun moveIn(dir: String) = local.update { ui -> ui.copy(change = ui.change?.takeUnless { it.saving }?.copy(dir = dir, refusal = null) ?: ui.change) }
 
     fun dismissChange() = local.update { it.copy(change = null) }
 
@@ -754,6 +766,7 @@ class FilesViewModel(
         listing: FileList?,
         ui: LocalUi,
         matches: SearchMatches? = null,
+        queue: List<app.avoska.engine.PhoneChange>?,
     ): FilesUiState {
         val folder = status.folders.firstOrNull { it.id == folderId }
         val label = folder?.label ?: folderId
@@ -767,7 +780,7 @@ class FilesViewModel(
         // Search results can come from every folder: each row takes its own folder's rules.
         val takesChanges = status.folders.filter { it.takesChanges }.mapTo(mutableSetOf()) { it.id }
         // Paths of unconfirmed changes by folder; all of them while the queue cannot be read.
-        val guarded = if (engine.changeQueueReadable) engine.phoneChanges.value.groupBy({ it.folderId }, { it.paths }) else null
+        val guarded = queue?.groupBy({ it.folderId }, { it.paths })
         fun row(entry: Entry, onDeviceTab: Boolean) = FileRow(
             shown(entry), onDeviceTab, changes = entry.ref.folderId in takesChanges,
             pending = guarded == null || guarded[entry.ref.folderId].orEmpty().any { paths -> paths.any { it.isAtOrUnder(entry.ref.path) } },

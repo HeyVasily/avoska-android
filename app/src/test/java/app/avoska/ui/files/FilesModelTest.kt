@@ -56,6 +56,8 @@ class FilesModelTest {
         assertEquals(changes, notes.copy(changes = true).menuActions.filter { it in changes })
         assertEquals(emptyList<MenuAction>(), notes.copy(changes = true, pending = true).menuActions.filter { it in changes })
         assertEquals(emptyList<MenuAction>(), rows.getValue("Drone footage raw.mov").copy(changes = true).menuActions.filter { it in changes })
+        // An outdated copy: the computers would refuse the change.
+        assertEquals(emptyList<MenuAction>(), rows.getValue("Conference talk.mp4").copy(changes = true).menuActions.filter { it in changes })
         val spaced = notes.entry.copy(ref = notes.entry.ref.copy(path = "Notes.pdf "))
         assertEquals(emptyList<MenuAction>(), FileRow(spaced, changes = true).menuActions.filter { it in changes })
 

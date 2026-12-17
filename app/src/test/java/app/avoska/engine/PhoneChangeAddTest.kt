@@ -81,6 +81,10 @@ class PhoneChangeAddTest {
         } as AddFilesResult.Queued
         awaitTrue { engine.copies.value[failed.ids.single()]?.failed == true }
         assertTrue(changes.changes.value.isEmpty())
+        // The failure stays, with its place, until it is dismissed.
+        assertEquals("broken.mp4", engine.copies.value.getValue(failed.ids.single()).path)
+        assertTrue(runBlocking { engine.cancelChange(failed.ids.single()) })
+        assertTrue(engine.copies.value.isEmpty())
 
         val reading = CountDownLatch(1)
         val endless = object : InputStream() {

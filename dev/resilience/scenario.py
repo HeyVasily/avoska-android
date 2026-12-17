@@ -143,7 +143,7 @@ def generate(seed, rounds=3):
     # Changes from the phone, with a kill and a Wi-Fi flap during the switch: drawn last, so the
     # draws above stay as they were.
     phone = {"new": new_file((200_000, 600_000), "notes", "Series"), "rename_id": next_id("name"),
-             "kill": round(rng.random(), 6), "delete": round(rng.random(), 6)}
+             "delete": round(rng.random(), 6)}
     return {"version": VERSION, "seed": seed, "rounds": rounds, "folder": FOLDER_ID, "initial": initial,
             "plan": plan, "storage": storage, "download": download, "opening": opening, "rearm": rearm,
             "phone": phone}

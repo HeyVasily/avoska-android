@@ -12,7 +12,11 @@ import app.avoska.engine.NewFile
 import app.avoska.engine.PhoneChanges
 import app.avoska.engine.SharedFolder
 import app.avoska.engine.SyncEngine
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -47,6 +51,8 @@ data class ShareUiState(
     val block: ShareBlock? = null,
     /** Why the last Add was refused as a whole, such as no space. */
     val refusal: ChangeRefusal? = null,
+    /** A shared item could not be opened when Add was tapped. */
+    val openFailed: Boolean = false,
     val adding: Boolean = false,
     /** Set once the items are queued: each item's copy, null once copied. */
     val copies: List<ShareCopy>? = null,
@@ -55,18 +61,32 @@ data class ShareUiState(
     val canAdd: Boolean get() = block == null && folderId != null && !adding && copies == null && items.all { it.problem == null }
 }
 
-/** The share target: picks a folder, a directory and names for what another app shares, then adds it. */
-class ShareViewModel(private val engine: SyncEngine, private val sources: List<SharedSource>) : ViewModel() {
+/**
+ * The share target: picks a folder, a directory and names for what another app shares, then adds
+ * it. [read] reads the shared items away from the main thread, since a provider can be slow.
+ */
+class ShareViewModel(private val engine: SyncEngine, read: () -> List<SharedSource>) : ViewModel() {
     private data class Local(
         val folderId: String? = null,
         val dir: String = "",
-        val names: List<String>,
+        /** Null until the shared items are read. */
+        val sources: List<SharedSource>? = null,
+        val names: List<String> = emptyList(),
         val refusal: ChangeRefusal? = null,
+        /** A shared item could not be opened at Add. */
+        val openFailed: Boolean = false,
         val adding: Boolean = false,
         val ids: List<String>? = null,
     )
 
-    private val local = MutableStateFlow(Local(names = sources.map { it.name }))
+    private val local = MutableStateFlow(Local())
+
+    init {
+        viewModelScope.launch {
+            val sources = withContext(Dispatchers.IO) { read() }
+            local.update { it.copy(sources = sources, names = sources.map { s -> s.name }) }
+        }
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val listing = local.map { it.folderId to it.dir }.distinctUntilChanged().flatMapLatest { (folderId, dir) ->
@@ -74,10 +94,12 @@ class ShareViewModel(private val engine: SyncEngine, private val sources: List<S
     }
 
     val uiState: StateFlow<ShareUiState> = combine(engine.status, listing, local, engine.phoneChanges, engine.copies) { status, list, ui, _, copies ->
+        val sources = ui.sources
         val folders = status.folders.filter { it.takesChanges }
         val folderId = ui.folderId?.takeIf { id -> folders.any { it.id == id } } ?: folders.singleOrNull()?.id
         if (folderId != ui.folderId && ui.ids == null) local.update { it.copy(folderId = folderId, dir = "") }
         val block = when {
+            sources == null -> ShareBlock.STARTING
             sources.isEmpty() -> ShareBlock.NOTHING_SHARED
             status.connection == Connection.Disabled -> ShareBlock.OFFLINE
             status.listSource != ListSource.LIVE -> ShareBlock.STARTING
@@ -85,9 +107,10 @@ class ShareViewModel(private val engine: SyncEngine, private val sources: List<S
             folderId != null && list == null -> ShareBlock.STARTING
             else -> null
         }
-        val items = sources.mapIndexed { i, source ->
-            val name = ui.names[i]
-            ShareItem(name, source.size, if (folderId == null || block != null) null else problem(folderId, ui, i))
+        // Names are checked only until the items are added; the copies' progress then changes alone.
+        val check = folderId != null && block == null && ui.ids == null && !ui.adding
+        val items = sources.orEmpty().mapIndexed { i, source ->
+            ShareItem(ui.names[i], source.size, if (check) problem(checkNotNull(folderId), ui, i) else null)
         }
         ShareUiState(
             folders = folders,
@@ -97,10 +120,11 @@ class ShareViewModel(private val engine: SyncEngine, private val sources: List<S
             items = items,
             block = block,
             refusal = ui.refusal,
+            openFailed = ui.openFailed,
             adding = ui.adding,
             copies = ui.ids?.mapIndexed { i, id -> ShareCopy(ui.names[i], copies[id]) },
         )
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, ShareUiState(items = sources.map { ShareItem(it.name, it.size) }))
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, ShareUiState(block = ShareBlock.STARTING))
 
     private fun problem(folderId: String, ui: Local, index: Int): ChangeRefusal? {
         val name = ui.names[index]
@@ -110,23 +134,41 @@ class ShareViewModel(private val engine: SyncEngine, private val sources: List<S
         return engine.newFileRefusal(folderId, path(ui.dir, name))
     }
 
-    fun selectFolder(id: String) = local.update { if (it.ids != null) it else it.copy(folderId = id, dir = "", refusal = null) }
+    fun selectFolder(id: String) = local.update { if (it.ids != null || it.adding) it else it.copy(folderId = id, dir = "", refusal = null) }
 
-    fun openDir(name: String) = local.update { if (it.ids != null) it else it.copy(dir = path(it.dir, name), refusal = null) }
+    fun openDir(name: String) = local.update { if (it.ids != null || it.adding) it else it.copy(dir = path(it.dir, name), refusal = null) }
 
-    fun upDir() = local.update { if (it.ids != null) it else it.copy(dir = it.dir.substringBeforeLast('/', ""), refusal = null) }
+    fun upDir() = local.update { if (it.ids != null || it.adding) it else it.copy(dir = it.dir.substringBeforeLast('/', ""), refusal = null) }
 
     fun rename(index: Int, name: String) =
-        local.update { if (it.ids != null) it else it.copy(names = it.names.toMutableList().also { names -> names[index] = name }, refusal = null) }
+        local.update { if (it.ids != null || it.adding) it else it.copy(names = it.names.toMutableList().also { names -> names[index] = name }, refusal = null) }
 
+    /**
+     * Opens every shared item, then adds them. An open item stays readable after this screen
+     * closes and Android takes back the read permission the sharing app gave it, so later copies
+     * in the queue do not fail. Leaving the screen does not stop it once started.
+     */
     fun add() {
         val state = uiState.value
         val folderId = state.folderId ?: return
         if (!state.canAdd) return
         val ui = local.value
-        local.update { it.copy(adding = true, refusal = null) }
-        viewModelScope.launch {
-            val files = sources.mapIndexed { i, source -> NewFile(path(ui.dir, ui.names[i]), source.size, source.open) }
+        val sources = ui.sources ?: return
+        local.update { it.copy(adding = true, refusal = null, openFailed = false) }
+        viewModelScope.launch(NonCancellable) {
+            val opened = mutableListOf<java.io.InputStream>()
+            val files = try {
+                withContext(Dispatchers.IO) {
+                    sources.mapIndexed { i, source ->
+                        val input = source.open().also(opened::add)
+                        NewFile(path(ui.dir, ui.names[i]), source.size, discard = { runCatching { input.close() } }) { input }
+                    }
+                }
+            } catch (e: Exception) {
+                opened.forEach { runCatching { it.close() } }
+                local.update { it.copy(adding = false, openFailed = true) }
+                return@launch
+            }
             when (val result = engine.addFiles(folderId, files)) {
                 is AddFilesResult.Queued -> local.update { it.copy(adding = false, ids = result.ids) }
                 // Item problems show by themselves; a refusal of the whole batch shows on its own.

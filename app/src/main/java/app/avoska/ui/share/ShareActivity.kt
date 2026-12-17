@@ -19,7 +19,7 @@ class ShareActivity : ComponentActivity() {
         val container = (application as AvoskaApp).container()
         setContent {
             AvoskaTheme {
-                ShareScreen(viewModel { ShareViewModel(container.engine, SharedSources.read(this@ShareActivity, intent)) }, onClose = ::finish)
+                ShareScreen(viewModel { ShareViewModel(container.engine) { SharedSources.read(applicationContext, intent) } }, onClose = ::finish)
             }
         }
     }

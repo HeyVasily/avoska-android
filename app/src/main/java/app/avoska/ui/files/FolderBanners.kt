@@ -259,7 +259,10 @@ internal fun PhoneChangesBanner(changes: List<PendingChangeRow>, onCancel: (Stri
                         lineHeight = 18.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (change.state != PhoneChange.State.CONFIRMED && copy?.failed != true) {
+                    // Cancel drops a change; on a failed copy it dismisses the line.
+                    if (copy?.failed == true) {
+                        TextButton(onClick = { onCancel(change.id) }) { Text(stringResource(R.string.change_dismiss), fontSize = 15.sp) }
+                    } else if (change.state != PhoneChange.State.CONFIRMED) {
                         TextButton(onClick = { onCancel(change.id) }) { Text(stringResource(R.string.cancel), fontSize = 15.sp) }
                     }
                 }

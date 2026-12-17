@@ -136,7 +136,7 @@ interface SyncEngine {
     suspend fun cancelChange(id: String): Boolean = false
 
     /** False when the queue of changes could not be read: then no copy on the phone is removed. */
-    val changeQueueReadable: Boolean get() = true
+    val changeQueueReadable: StateFlow<Boolean> get() = READABLE
 
     /**
      * Sets an unreadable queue aside, dropping the changes no computer confirmed; files added on
@@ -388,9 +388,14 @@ internal fun listingForBrowse(receipt: Boolean, tree: List<RemoteEntry>?): Listi
 
 private val NO_PHONE_CHANGES: StateFlow<List<PhoneChange>> = kotlinx.coroutines.flow.MutableStateFlow(emptyList())
 private val NO_COPIES: StateFlow<Map<String, CopyProgress>> = kotlinx.coroutines.flow.MutableStateFlow(emptyMap())
+private val READABLE: StateFlow<Boolean> = kotlinx.coroutines.flow.MutableStateFlow(true)
 
-/** A file another app shares: its folder-relative [path], its size when known, and its content. */
-class NewFile(val path: String, val size: Long?, val open: () -> java.io.InputStream)
+/**
+ * A file another app shares: its folder-relative [path], its size when known, and its content.
+ * [discard] is called once the copy has ended or will not run, so a stream opened in advance is
+ * closed.
+ */
+class NewFile(val path: String, val size: Long?, val discard: () -> Unit = {}, val open: () -> java.io.InputStream)
 
 sealed interface AddFilesResult {
     /** The change ID of each file, in order. */
@@ -400,5 +405,14 @@ sealed interface AddFilesResult {
     data class Refused(val refusals: List<ChangeRefusal?>) : AddFilesResult
 }
 
-/** The copy of an added file: [totalBytes] is null when the source did not say. */
-data class CopyProgress(val doneBytes: Long, val totalBytes: Long?, val failed: Boolean = false)
+/**
+ * The copy of an added file to [path] of [folderId]: [totalBytes] is null when the source did not
+ * say. A failed copy stays until it is dismissed with cancelChange, so Files can say so.
+ */
+data class CopyProgress(
+    val doneBytes: Long,
+    val totalBytes: Long?,
+    val failed: Boolean = false,
+    val folderId: String = "",
+    val path: String = "",
+)
