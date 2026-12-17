@@ -1716,10 +1716,11 @@ internal class RestSyncEngine(
                 finishConfirmed(checkNotNull(changes.get(entry.id)))
             }
             "superseded", "refused" -> when {
-                entry.kind == PhoneChange.Kind.RENAME && progress.state == "superseded" &&
+                entry.kind == PhoneChange.Kind.RENAME && !progress.partial &&
                     entry.from in progress.mine && entry.to !in progress.mine -> {
-                    // The old name is deleted everywhere, but a computer's newer file took the new
-                    // one: the phone's copy is the only one left, so it goes under a conflict name.
+                    // The old name is deleted everywhere, also by an earlier attempt whose result
+                    // was not recorded, but a computer's newer file took the new one: the phone's
+                    // copy is the only one left, so it goes under a conflict name.
                     val name = PhoneChanges.conflictName(checkNotNull(entry.to), wallClock(), live.value.deviceId.take(7))
                     changes.update(entry.id) { it.copy(to = name) }
                     DiagnosticLog.info("A computer's file took the new name of a file renamed on the phone; it is sent under a conflict name")

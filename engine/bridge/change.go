@@ -109,8 +109,9 @@ type changeProgress struct {
 	ConfirmedBy string `json:"confirmedBy,omitempty"`
 	Partial     bool   `json:"partial,omitempty"`
 	// Mine lists the paths whose global entry is the phone's result, when
-	// superseded: a rename whose deletion of the old name won but whose new
-	// name lost must be sent again under another name.
+	// superseded or refused: a rename whose deletion of the old name won,
+	// in this attempt or an earlier one, but whose new name lost must be
+	// sent again under another name.
 	Mine       []string      `json:"mine,omitempty"`
 	BytesTotal int64         `json:"bytesTotal"`
 	BytesDone  int64         `json:"bytesDone"`
@@ -428,6 +429,11 @@ func (j *changeJob) run(ctx context.Context, r *running, holdAt string) {
 		defer recoverTo(&err)
 		state, err = j.apply(ctx, r, holdAt)
 	}()
+	var mine []string
+	if state == "" && errors.Is(err, errRefused) {
+		// An earlier attempt may have deleted the old name everywhere.
+		mine = j.mineNow(r)
+	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	defer close(j.done)
@@ -442,6 +448,7 @@ func (j *changeJob) run(ctx context.Context, r *running, holdAt string) {
 		j.progress.Error = err.Error()
 	case errors.Is(err, errRefused):
 		j.progress.State = "refused"
+		j.progress.Mine = mine
 		j.progress.Reason = strings.TrimPrefix(err.Error(), errRefused.Error()+": ")
 	case errors.Is(err, context.Canceled):
 		j.progress.State = "cancelled"
@@ -882,6 +889,26 @@ func (j *changeJob) confirm(ctx context.Context, r *running) (string, error) {
 		case <-ticker.C:
 		}
 	}
+}
+
+// mineNow lists the paths whose global entry is the phone's result now; none
+// when the index cannot be read.
+func (j *changeJob) mineNow(r *running) []string {
+	self, err := protocol.DeviceIDFromString(r.myID)
+	if err != nil {
+		return nil
+	}
+	var mine []string
+	for _, p := range j.req.paths() {
+		fi, ok, err := r.app.Internals.GlobalFileInfo(j.folder, p)
+		if err != nil {
+			return nil
+		}
+		if j.intended(p, fi, ok, self) {
+			mine = append(mine, p)
+		}
+	}
+	return mine
 }
 
 // intended reports whether the global entry of path p is the phone's result:

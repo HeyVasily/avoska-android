@@ -1385,6 +1385,50 @@ func TestPhoneChangeRenameLosesItsName(t *testing.T) {
 	assertRestored(t, g)
 }
 
+// The same race, but the attempt that deleted the old name everywhere is
+// cancelled before the phone records its result: the retry is refused at the
+// new name, still names the old name as the phone's, and the app sends the
+// phone's copy again under a conflict name.
+func TestPhoneChangeRenameRetryAfterItsNameWasTaken(t *testing.T) {
+	files := map[string][]byte{"r.bin": randomData(3, 200<<10)}
+	g := newGroup(t, 2, files)
+	computer := g.peers[0]
+	g.hold("r.bin")
+	c := change{Kind: "rename", From: "r.bin", To: "taken.bin"}
+	if got := g.apply(c, stageScan); got != stopped {
+		t.Fatalf("scan: %s", got)
+	}
+	theirs := randomData(4, 100<<10)
+	writeWithTime(t, computer.path("taken.bin"), theirs, time.Now().Add(time.Hour))
+	computer.scan()
+	waitFor(t, waitTimeout, "the computer has the deletion and the phone its file", func() bool {
+		old := g.phone.dbFile("r.bin")
+		return old.Global.Deleted && slices.ContainsFunc(old.Availability, func(a dbAvailability) bool {
+			return a.ID == computer.id.String() && !a.FromTemporary
+		}) && g.phone.dbFile("taken.bin").Global.ModifiedBy == computer.id.Short().String()
+	})
+	if got := g.cancel(); got != cancelled {
+		t.Fatalf("cancel: %s %+v", got, g.last)
+	}
+	if got := g.apply(c, stageAll); got != refused || !slices.Equal(g.last.Mine, []string{"r.bin"}) {
+		t.Fatalf("retry: %s %+v; r.bin %+v", got, g.last, g.phone.dbFile("r.bin"))
+	}
+	name := fmt.Sprintf("taken.sync-conflict-%s-%s.bin", time.Now().Format("20060102-150405"), g.phone.id.Short())
+	if got := g.apply(change{Kind: "rename", From: "r.bin", To: name}, stageAll); got != applied {
+		t.Fatalf("conflict name %s %+v", got, g.last)
+	}
+	g.waitSettled()
+	for _, p := range g.peers {
+		for path, want := range map[string][]byte{"taken.bin": theirs, name: files["r.bin"]} {
+			got, err := os.ReadFile(p.path(path))
+			if err != nil || !bytes.Equal(got, want) {
+				t.Errorf("%s: %s does not hold the expected content (%v)", p.name, path, err)
+			}
+		}
+	}
+	assertRestored(t, g)
+}
+
 // A new file, or a rename's new name, at a name whose deletion is newer than
 // the file: the phone's file takes the name, whether or not the phone had
 // recorded the deletion before the change.

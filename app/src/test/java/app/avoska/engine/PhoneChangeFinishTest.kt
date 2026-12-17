@@ -141,6 +141,11 @@ class PhoneChangeFinishTest {
         // A partial rename: both names are on the computers, nothing is left to send.
         runBlocking { engine.endChange(requeued, ChangeProgress("superseded", partial = true, mine = listOf(checkNotNull(requeued.to)))) }
         assertEquals(emptyList<PhoneChange>(), changes.changes.value)
+
+        // A retry refused at the new name after an earlier attempt deleted the old name everywhere.
+        val retried = changes.add(PhoneChange("", FOLDER, PhoneChange.Kind.RENAME, from = "a.mkv", to = "b.mkv")).getOrThrow()
+        runBlocking { engine.endChange(retried, ChangeProgress("refused", reason = "not-adopted", mine = listOf("a.mkv"))) }
+        assertTrue(changes.changes.value.single().to.orEmpty().startsWith("b.sync-conflict-"))
     }
 
     @Test

@@ -62,7 +62,7 @@ data class ChangeProgress(
     val state: String,
     /** The running stage; a computer's progress counts only in `confirm`. */
     val stage: String = "",
-    /** When superseded: the paths whose global entry is the phone's result. */
+    /** When superseded or refused: the paths whose global entry is the phone's result. */
     val mine: List<String> = emptyList(),
     val reason: String = "",
     val error: String = "",
