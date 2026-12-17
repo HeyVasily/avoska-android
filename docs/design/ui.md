@@ -31,8 +31,13 @@ turns the motion off. A parent folder keeps its scroll position and list on retu
 ## Folder list
 
 With several shared folders, Avoska opens a list with a folder icon, name, "Synced … ago" and
-device count on each row. Its top bar shows the app name, connection state and Settings. The list shares
+device count on each row. Its top bar shows the app name, connection state, Search and Settings. The list shares
 the offline and offer banners and the global Sync bar with Files.
+
+Search on the folder list opens a search screen of its own: the search field over the "All files"
+and "On device" tabs, the results and the Sync bar. It starts on All files, or on On device when
+it is opened from the storage list, in Offline mode or without a network. Back or the field's back arrow returns to
+the folder list.
 
 ## Files screen
 
@@ -45,7 +50,7 @@ From top to bottom:
 
 Sort opens a menu headed "Sort by" with Name, Size and Date; the chosen order has a check mark.
 
-Search replaces the top bar with a back arrow, a "Search files" field with the keyboard open, Clear once text is typed, and Sort. The tabs stay under it and choose what is searched. Results are file rows with the folder's path in the secondary colour under the name, "Movies" for the shared folder's root and "Series / Season 1" below it. With no match the list says "No files match “…”". Back closes the search.
+Search replaces the top bar with a back arrow, a "Search files" field with the keyboard open, Clear once text is typed, and Sort. The tabs stay under it and choose what is searched. Every shared folder is searched, whichever screen the search starts on. Results are file rows with their place in the secondary colour under the name: the shared folder's label, "Movies" at its root and "Movies · Series / Season 1" below it. While some folders cannot be searched yet, a line above the results says "Some folders are not searched yet". With no match the list says "No files match “…”". Back closes the search.
 
 Each tab has half the width. The label is centred and can wrap within its tab. The Sync bar
 puts the buttons below the text when the row is too narrow. Offline, offer and password

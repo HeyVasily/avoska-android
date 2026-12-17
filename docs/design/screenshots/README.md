@@ -15,7 +15,8 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Tap to open, metered confirmation | `files-metered-download-light.png` | `files-metered-download-dark.png` | none |
 | Files, syncing with the time left | `files-syncing-light.png` | `files-syncing-dark.png` | `files.html` |
 | File menu, update available | `files-menu-light.png` | `files-menu-dark.png` | `files-states.html` |
-| Search with results | `files-search-light.png` | `files-search-dark.png` | none |
+| Search with results from every folder | `files-search-light.png` | `files-search-dark.png` | none |
+| Search from the folder list | `folders-search-light.png` | `folders-search-dark.png` | none |
 | Sort menu | `files-sort-menu-light.png` | `files-sort-menu-dark.png` | none |
 | Remove confirmation | `files-remove-light.png` | `files-remove-dark.png` | `files-states.html` |
 | Offline mode, opened on On device | `files-offline-light.png` | `files-offline-dark.png` | `files-states.html` |
@@ -77,5 +78,5 @@ Run `bash dev/screenshots.sh` (or `bash dev/screenshots.sh <scene>...` for some 
 - My device ID shows a QR code generated with `io.nayuki:qrcodegen` and the ID in two lines of four groups.
 - Fonts and spacing follow Android's Roboto and the Material 3 components, so text sits a few pixels differently than in the browser mockups.
 - The emulator screen is 1080 x 1920, shorter than the 390 x 844 mockup frame, so Settings is cut off and scrolls.
-- Files has Search and a Sort menu in the top bar instead of the sort row under the tabs.
+- Files has Search and a Sort menu in the top bar instead of the sort row under the tabs. The folder list has Search too.
 - Add a device puts Untrusted device under Advanced and offers to share the Syncthing download link. Settings includes Discovery and relays.

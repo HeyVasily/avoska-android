@@ -81,7 +81,7 @@ class FilesScreenTest {
             }
             val model = viewModel { FilesViewModel(engine, AppSettings(), DemoData.FOLDER_ID, dir = "Series") }
             AvoskaTheme {
-                FilesScreen(model, onBack = {}, onOpenFolder = {}, onOpenSettings = {})
+                FilesScreen(model, onBack = {}, onOpenFolder = { _, _ -> }, onOpenSettings = {})
             }
         }
 
@@ -102,7 +102,7 @@ class FilesScreenTest {
                 DemoSyncEngine(scope, state, autoAdvance = false)
             }
             val model = viewModel { FilesViewModel(engine, AppSettings(), DemoData.FOLDER_ID, dir = "Series") }
-            AvoskaTheme { FilesScreen(model, onBack = {}, onOpenFolder = {}, onOpenSettings = {}) }
+            AvoskaTheme { FilesScreen(model, onBack = {}, onOpenFolder = { _, _ -> }, onOpenSettings = {}) }
         }
 
         val menu = compose.activity.getString(R.string.more_actions, file.ref.name)
@@ -112,26 +112,36 @@ class FilesScreenTest {
             compose.onAllNodesWithText(file.ref.name).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithContentDescription(menu).performClick()
+        // The sheet's actions reach the merged tree only once it has slid in.
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(action).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(action).performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithText(missing).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(missing).assertIsDisplayed()
     }
 
     @Test
-    fun searchShowsMatchesWithTheirFolderAndBackClosesIt() {
+    fun searchShowsMatchesOfEveryFolderWithTheirPlaceAndBackClosesIt() {
+        val opened = mutableListOf<Pair<String, String>>()
         compose.setContent {
             val scope = rememberCoroutineScope()
             val engine = remember { DemoSyncEngine(scope, DemoData.initialState().copy(connecting = false), autoAdvance = false) }
             val model = viewModel { FilesViewModel(engine, AppSettings(), DemoData.FOLDER_ID, dir = "") }
-            AvoskaTheme { FilesScreen(model, onBack = {}, onOpenFolder = {}, onOpenSettings = {}) }
+            AvoskaTheme { FilesScreen(model, onBack = {}, onOpenFolder = { id, path -> opened += id to path }, onOpenSettings = {}) }
         }
         fun shown(text: String) = compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
         compose.waitUntil(10_000) { shown("Altai trip 2024.mp4") }
 
+        // A Movies screen finds a file of Books, with its shared folder and path under its name.
         compose.onNodeWithContentDescription(text(R.string.search)).performClick()
-        compose.onNode(hasSetTextAction()).performTextInput("WORKSHOP")
+        compose.onNode(hasSetTextAction()).performTextInput("CORSICA")
         compose.waitUntil(5_000) { !shown("Altai trip 2024.mp4") }
-        compose.onNode(hasText("Workshop recording.mkv") and hasText("Courses")).assertIsDisplayed()
+        compose.onNode(hasText("Corsica guide.pdf") and hasText("Books \u00b7 Travel")).assertIsDisplayed()
+
+        // A folder of another shared folder opens there.
+        compose.onNode(hasSetTextAction()).performTextReplacement("travel")
+        compose.waitUntil(5_000) { !shown("Corsica guide.pdf") }
+        compose.onNode(hasText("Travel") and hasText("Books")).performClick()
+        compose.runOnIdle { assertEquals(listOf(DemoData.BOOKS_ID to "Travel"), opened) }
 
         compose.onNode(hasSetTextAction()).performTextReplacement("zzz")
         val none = compose.activity.getString(R.string.search_no_match, "zzz")
@@ -158,7 +168,7 @@ class FilesScreenTest {
                 DemoSyncEngine(scope, state, autoAdvance = false)
             }
             val model = viewModel { FilesViewModel(engine, AppSettings(), DemoData.FOLDER_ID, dir = "") }
-            AvoskaTheme { FilesScreen(model, onBack = {}, onOpenFolder = {}, onOpenSettings = {}) }
+            AvoskaTheme { FilesScreen(model, onBack = {}, onOpenFolder = { _, _ -> }, onOpenSettings = {}) }
         }
 
         compose.waitUntil(10_000) { compose.onAllNodesWithText("Courses").fetchSemanticsNodes().isNotEmpty() }
@@ -185,7 +195,7 @@ class FilesScreenTest {
         }
         compose.setContent {
             val model = viewModel { FilesViewModel(engine, AppSettings(), DemoData.FOLDER_ID, dir = "") }
-            AvoskaTheme { FilesScreen(model, onBack = {}, onOpenFolder = {}, onOpenSettings = {}) }
+            AvoskaTheme { FilesScreen(model, onBack = {}, onOpenFolder = { _, _ -> }, onOpenSettings = {}) }
         }
         compose.waitUntil(10_000) { compose.onAllNodesWithText("Clip 30.mkv").fetchSemanticsNodes().isNotEmpty() }
         indexRead.value = true
@@ -256,7 +266,7 @@ class FilesScreenTest {
                 FilesScreen(
                     viewModel { FilesViewModel(engine, settings, DemoData.FOLDER_ID, "") },
                     onBack = {},
-                    onOpenFolder = {},
+                    onOpenFolder = { _, _ -> },
                     onOpenSettings = {},
                     notificationDenials = denials,
                 )

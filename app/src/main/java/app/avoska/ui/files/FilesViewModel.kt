@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.first
@@ -204,7 +205,10 @@ private data class LocalUi(
 /** Identity matters: a newer choice for the same file replaces an older one still being saved. */
 private class KeepChoice(val keep: Boolean, val written: Boolean = false)
 
-/** Files at [dir] ("" is the root) of the shared folder [folderId]. */
+/**
+ * Files at [dir] ("" is the root) of the shared folder [folderId], or with [searchOnly] the search
+ * of every shared folder alone, opened from the folder list, with no folder of its own.
+ */
 class FilesViewModel(
     private val engine: SyncEngine,
     private val settings: AppSettings,
@@ -213,6 +217,7 @@ class FilesViewModel(
     private val isNetworkMetered: () -> Boolean? = { false },
     fromStorage: Boolean = false,
     stopTimeoutMillis: Long = STOP_TIMEOUT_MILLIS,
+    internal val searchOnly: Boolean = false,
 ) : ViewModel() {
     private val local = MutableStateFlow(
         when {
@@ -224,7 +229,7 @@ class FilesViewModel(
         },
     )
     /** Kept apart from the rest of the screen's state; its matches join it in [build]. */
-    val search = FileSearch(engine, folderId)
+    val search = FileSearch(engine).also { if (searchOnly) it.open() }
     private val offerRetries = mutableMapOf<Pair<String, String>, FilesMessage.FolderAcceptFailed>()
     private var pendingOpen: Job? = null
     /** The file [pendingOpen] opens. */
@@ -264,7 +269,7 @@ class FilesViewModel(
             engine.status,
             settings.preferences,
             combine(
-                engine.fileList(folderId, dir).onEach { lastListing.value = it }
+                (if (searchOnly) flowOf(NO_FILES) else engine.fileList(folderId, dir)).onEach { lastListing.value = it }
                     .map<FileList, FileList?> { it }.onStart { emit(lastListing.value) },
                 search.matches,
                 ::Pair,
@@ -278,7 +283,7 @@ class FilesViewModel(
                 // A saved choice is dropped once the listing shows it, or no longer lists the file.
                 // Search results count as listed, so a result in another folder keeps its choice.
                 if (listing != null) {
-                    val found = matches?.list?.let { it.entries + it.onDevice }.orEmpty()
+                    val found = matches?.folders.orEmpty().flatMap { it.list.entries + it.list.onDevice }
                     val listed = (listing.entries + listing.onDevice + found).associate { it.ref to it.keep }
                     val shown = ui.keeps.filter { (ref, choice) -> choice.written && listed[ref].let { it == null || it == choice.keep } }
                     if (shown.isNotEmpty()) local.update { it.copy(keeps = it.keeps - shown.filter { (ref, c) -> it.keeps[ref] === c }.keys) }
@@ -454,7 +459,7 @@ class FilesViewModel(
                 if (transfer != null) {
                     download = TapDownload(entry.ref).also { tap -> local.update { it.copy(tapDownload = tap) } }
                     // A paused transfer can still finish when resumed.
-                    val state = engine.fileList(folderId, entry.ref.parent)
+                    val state = engine.fileList(entry.ref.folderId, entry.ref.parent)
                         .map { list -> list.entries.firstOrNull { it.ref == entry.ref }?.state }
                     val final = combine(state, engine.transferPresent(transfer), ::Pair).first { (s, present) ->
                         s == null || s == EntryState.OnDevice || !present
@@ -641,15 +646,15 @@ class FilesViewModel(
             found.copy(entries = groups.flatMap { it.rows }, groups = groups)
         }
         val search = matches?.let { found ->
-            val unread = ui.tab == FilesTab.ALL && (found.list.listing == null || found.list.acceptFailed)
-            if (!unread) return@let searchResults(found, ui.tab, sort, ::shown)
-            val waiting = when {
-                list !is FilesList.Rows -> list
-                found.list.acceptFailed -> FilesList.Unavailable
-                status.listSource == ListSource.OFFLINE -> FilesList.Offline
-                else -> FilesList.Getting()
+            searchResults(found, ui.tab, sort, ::shown) {
+                when {
+                    // This folder's own state says why, such as which computer is not connected.
+                    !searchOnly && list !is FilesList.Rows -> list
+                    status.listSource == ListSource.OFFLINE -> FilesList.Offline
+                    found.folders.all { it.list.acceptFailed } -> FilesList.Unavailable
+                    else -> FilesList.Getting()
+                }
             }
-            SearchResults(found.query, emptyList(), waiting)
         }
         // Row actions work on search results too; a row in both keeps the list's version.
         val byRef = search?.rows.orEmpty().associateBy { it.entry.ref } +
@@ -662,7 +667,7 @@ class FilesViewModel(
             sort = sort,
             sortMenu = ui.sortMenu,
             list = list,
-            onDeviceBytes = onDevice?.sumOf { it.localBytes },
+            onDeviceBytes = onDevice?.takeUnless { searchOnly }?.sumOf { it.localBytes },
             bar = syncBar(status, prefs),
             canDownload = status.canDownload,
             offers = status.offerItems(),
@@ -692,6 +697,8 @@ class FilesViewModel(
     private companion object {
         const val STOP_TIMEOUT_MILLIS = 5_000L
         const val FIRST_LISTING_WAIT_MILLIS = 2_000L
+        /** The search screen's own listing: it has no folder. */
+        val NO_FILES = FileList(null, emptyList(), emptyList())
 
         /**
          * Selection writes and Download now requests of every files screen, one at a time in the

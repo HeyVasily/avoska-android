@@ -94,7 +94,8 @@ import kotlinx.coroutines.flow.emptyFlow
 fun FilesScreen(
     viewModel: FilesViewModel,
     onBack: (() -> Unit)?,
-    onOpenFolder: (String) -> Unit,
+    /** Opens a folder of a shared folder: its ID and path. */
+    onOpenFolder: (folderId: String, path: String) -> Unit,
     onOpenSettings: () -> Unit,
     onSyncNetwork: () -> Unit = {},
     notificationDenials: Flow<Unit> = emptyFlow(),
@@ -106,7 +107,9 @@ fun FilesScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val query by viewModel.search.query.collectAsStateWithLifecycle()
-    BackHandler(enabled = query != null) { viewModel.search.close() }
+    // The search screen of its own closes by going back; a folder's search returns to its files.
+    val closeSearch = if (viewModel.searchOnly) onBack ?: {} else viewModel.search::close
+    BackHandler(enabled = query != null && !viewModel.searchOnly) { viewModel.search.close() }
     val sortMenu = SortMenuState(state.sort, state.sortMenu, viewModel::showSortMenu, viewModel::dismissSortMenu, viewModel::selectSort)
     LaunchedEffect(state.accepted, active) {
         if (active && state.accepted != null) viewModel.consumeAccepted()?.let(onAccepted)
@@ -163,7 +166,7 @@ fun FilesScreen(
             Column {
                 val typed = query
                 if (typed != null) {
-                    SearchTopBar(typed, viewModel.search::type, viewModel.search::close, sortMenu)
+                    SearchTopBar(typed, viewModel.search::type, closeSearch, sortMenu)
                 } else {
                     FilesTopBar(
                         state.title, state.connectionDetails, onBack, onOpenSettings,
@@ -173,12 +176,14 @@ fun FilesScreen(
                         SortMenu(sortMenu)
                     }
                 }
-                FolderBanners(
-                    viewModel.folderId, state.connection, state.offers, state.passwordProblem, viewModel::turnOffOfflineMode,
-                    viewModel::acceptOffer, viewModel::ignoreOffer, onFolderPassword,
-                )
-                state.introducerOffer?.let { offer ->
-                    IntroducerBanner(offer) { accept -> viewModel.answerIntroducerOffer(offer.deviceId, accept) }
+                if (!viewModel.searchOnly) {
+                    FolderBanners(
+                        viewModel.folderId, state.connection, state.offers, state.passwordProblem, viewModel::turnOffOfflineMode,
+                        viewModel::acceptOffer, viewModel::ignoreOffer, onFolderPassword,
+                    )
+                    state.introducerOffer?.let { offer ->
+                        IntroducerBanner(offer) { accept -> viewModel.answerIntroducerOffer(offer.deviceId, accept) }
+                    }
                 }
                 Tabs(state, viewModel::selectTab)
             }
@@ -215,15 +220,15 @@ fun FilesScreen(
         @Composable
         fun fileRow(row: FileRow, path: String? = null) = FileRowItem(
             row = row,
-            onClick = { if (row.entry.isFolder) onOpenFolder(row.entry.ref.path) else viewModel.openFile(row) },
+            onClick = { if (row.entry.isFolder) onOpenFolder(row.entry.ref.folderId, row.entry.ref.path) else viewModel.openFile(row) },
             onToggle = { viewModel.toggleKeep(row, it) },
             onMenu = { viewModel.showMenu(row.entry.ref) },
             path = path,
         )
         val search = state.search?.takeIf { query != null }
         if (search != null) {
-            SearchList(search, state.folderLabel, padding) { row, path -> fileRow(row, path) }
-        } else when (val list = state.list) {
+            SearchList(search, padding) { row, path -> fileRow(row, path) }
+        } else if (!viewModel.searchOnly) when (val list = state.list) {
             is FilesList.Rows -> LazyColumn(Modifier.fillMaxSize(), rememberListStateHeldAtTop(), contentPadding = padding) {
                 fun rows(entries: List<FileRow>) {
                     items(entries, key = { it.entry.ref.path }) { row -> fileRow(row) }
@@ -330,7 +335,6 @@ private fun Tabs(state: FilesUiState, onSelect: (FilesTab) -> Unit) {
 @Composable
 private fun SearchList(
     search: SearchResults,
-    folderLabel: String,
     padding: PaddingValues,
     row: @Composable (FileRow, String) -> Unit,
 ) {
@@ -339,18 +343,37 @@ private fun SearchList(
         return
     }
     if (search.rows.isEmpty()) {
-        Text(
-            stringResource(R.string.search_no_match, search.query),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(padding).padding(24.dp),
-        )
+        Column(Modifier.padding(padding)) {
+            if (search.unsearched > 0) UnsearchedNote()
+            Text(
+                stringResource(R.string.search_no_match, search.query),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(24.dp),
+            )
+        }
         return
     }
+    val separator = stringResource(R.string.separator)
     LazyColumn(Modifier.fillMaxSize(), rememberLazyListState(), contentPadding = padding) {
-        items(search.rows, key = { it.entry.ref.path }) { found ->
-            row(found, groupTitle(found.entry.ref.parent, folderLabel))
+        if (search.unsearched > 0) item(key = "/unsearched") { UnsearchedNote() }
+        // Folder IDs never contain a newline, so the keys of different folders stay apart.
+        items(search.rows, key = { it.entry.ref.folderId + "\n" + it.entry.ref.path }) { found ->
+            val ref = found.entry.ref
+            row(found, searchPath(ref.parent, search.labels[ref.folderId] ?: ref.folderId, separator))
         }
     }
+}
+
+/** Above search results while some shared folders could not be searched yet. */
+@Composable
+private fun UnsearchedNote() {
+    Text(
+        stringResource(R.string.search_some_unsearched),
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+    )
 }
 
 /** Why a list has no rows: getting it, unavailable, offline, empty and the like. */

@@ -93,6 +93,8 @@ fun FoldersScreen(
     notificationDenials: Flow<Unit> = emptyFlow(),
     onBack: (() -> Unit)? = null,
     onOpenNetworkServers: () -> Unit,
+    /** Opens the search of every shared folder. */
+    onSearch: () -> Unit = {},
 ) {
     val status by viewModel.status.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
@@ -127,7 +129,7 @@ fun FoldersScreen(
             FilesTopBar(
                 stringResource(R.string.app_name), status.connectionDetails(prefs), onBack, onOpenSettings,
                 viewModel::retryEngineStart, onOpenNetworkServers,
-            )
+            ) { SearchAction(onSearch) }
         },
         bottomBar = {
             SyncBottomBar(

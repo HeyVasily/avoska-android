@@ -42,7 +42,7 @@ class StartStackTest {
         assertEquals(onDevice, storageScreen(single))
         assertEquals(Screen.StorageFolders, storageScreen(several))
         assertEquals(stack, reconcileStack(stack, single))
-        for (screen in listOf(onDevice.copy(dir = "a\nb"), Screen.StorageFolders, Screen.DataUsed)) {
+        for (screen in listOf(onDevice.copy(dir = "a\nb"), Screen.StorageFolders, Screen.DataUsed, Screen.Search(), Screen.Search(onDevice = true))) {
             assertEquals(screen, Screen.fromRoute(screen.route))
         }
     }
@@ -244,6 +244,13 @@ class StartStackTest {
                 listOf(Screen.Folders, Screen.Settings, Screen.StorageFolders, onDevice),
                 nothing.copy(devices = listOf(pc), live = false, offersRead = false),
                 listOf(Screen.Computers, Screen.Settings, Screen.StorageFolders, onDevice)),
+            Row("search of every folder when the last folder is removed", listOf(Screen.Folders, Screen.Search()),
+                onePc, listOf(Screen.Computers)),
+            Row("a subfolder of another folder, opened from a search, when the first folder is removed",
+                listOf(Screen.Folders, Screen.Files("two"), Screen.Files("one", "Travel")), onePc.copy(folders = listOf(one)),
+                listOf(files, Screen.Files("one", "Travel"))),
+            Row("search of every folder above a single folder's files", listOf(Screen.Folders, Screen.Search()),
+                onePc.copy(folders = listOf(one)), listOf(files, Screen.Search())),
             Row("restored storage list, the live configuration has the folders",
                 listOf(Screen.Computers, Screen.Settings, Screen.StorageFolders, onDevice), onePc.copy(folders = listOf(one, two)),
                 listOf(Screen.Folders, Screen.Settings, Screen.StorageFolders, onDevice)),
