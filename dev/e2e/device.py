@@ -23,7 +23,13 @@ WINDOWS = "dumpsys window displays && dumpsys window windows"
 PACKAGES = "pm list packages"
 CLOSE_DIALOGS = "am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS"
 # System apps whose "not responding" dialog from a loaded boot is closed while settling.
-BOOT_ANR_PACKAGES = {"com.android.systemui", "com.android.launcher3", "com.google.android.apps.nexuslauncher"}
+BOOT_ANR_PACKAGES = {
+    "com.android.systemui",
+    "com.android.launcher3",
+    "com.google.android.apps.nexuslauncher",
+    "com.google.android.gms",
+    "com.google.android.gms.persistent",
+}
 WINDOW_HEADER = r"^  Window #\d+ Window\{(\S+) u\d+ ([^\n]+)\}:[ \t]*$"
 SYSTEM_DIALOG_TYPES = {"SYSTEM_DIALOG", "SYSTEM_ALERT", "SYSTEM_ERROR", "KEYGUARD_DIALOG"}
 PERMISSION_CONTROLLERS = {"com.android.permissioncontroller", "com.google.android.permissioncontroller"}
