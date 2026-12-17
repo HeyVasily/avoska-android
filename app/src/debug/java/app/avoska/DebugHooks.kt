@@ -28,6 +28,7 @@ import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.files.MenuAction
 import app.avoska.ui.settings.NetworkServersViewModel
 import app.avoska.ui.share.ShareActivity
+import app.avoska.ui.share.ShareViewModel
 import java.io.File
 import java.io.FileOutputStream
 import java.time.Instant
@@ -63,6 +64,9 @@ object DebugHooks {
 
     /** Applied to the next Files screen, then cleared. */
     private var filesAction: ((FilesViewModel) -> Unit)? = null
+
+    /** Applied to the next Add to Avoska screen, then cleared. */
+    private var shareAction: ((ShareViewModel) -> Unit)? = null
 
     /** Applied to the next Discovery and relays screen, then cleared. */
     private var networkAction: ((NetworkServersViewModel) -> Unit)? = null
@@ -116,7 +120,7 @@ object DebugHooks {
                 }
                 filesAction = { it.openFile(FileRow(entry), metered = name == "files-metered-download") }
             }
-            "files-menu" -> files.also { filesAction = { it.showMenu(ref("Conference talk.mp4")) } }
+            "files-menu" -> files.also { filesAction = { it.showMenu(ref("Altai trip 2024.mp4")) } }
             "files-search" -> files.also {
                 filesAction = {
                     it.search.open()
@@ -137,13 +141,17 @@ object DebugHooks {
             }
             "files-changes" -> files.also {
                 engine.renameFile(DemoData.FOLDER_ID, "Altai trip 2024.mp4", "Altai trip, August 2024.mp4")
-                engine.deleteEverywhere(DemoData.FOLDER_ID, "Conference talk.mp4")
+                engine.deleteEverywhere(DemoData.FOLDER_ID, "Notes.pdf")
                 runBlocking {
                     engine.addFiles(DemoData.FOLDER_ID, listOf(NewFile("Boarding pass.pdf", 2 * MB) { "".byteInputStream() }))
                 }
             }
             // The share target, opened over the Files screen as another app would open it.
             "share" -> files.also {
+                shareAction = {
+                    it.selectFolder(DemoData.FOLDER_ID)
+                    it.openDir("Series")
+                }
                 container.appContext.startActivity(
                     Intent(container.appContext, ShareActivity::class.java)
                         .setAction(Intent.ACTION_SEND).setType("text/plain")
@@ -247,6 +255,11 @@ object DebugHooks {
     fun onNetworkServersViewModel(viewModel: NetworkServersViewModel) {
         networkAction?.invoke(viewModel)
         networkAction = null
+    }
+
+    fun onShareViewModel(viewModel: ShareViewModel) {
+        shareAction?.invoke(viewModel)
+        shareAction = null
     }
 
     fun onFilesViewModel(viewModel: FilesViewModel) {

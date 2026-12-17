@@ -553,7 +553,8 @@
     <string name="change_no_space">Not enough space on this phone.</string>
     <string name="change_new">Adding %1$s</string>
     <string name="change_delete">Deleting %1$s</string>
-    <string name="change_rename">Moving %1$s to %2$s</string>
+    <string name="change_rename">Renaming %1$s to %2$s</string>
+    <string name="change_move">Moving %1$s to %2$s</string>
     <string name="change_copying">copying…</string>
     <string name="change_copying_percent">copying… %1$d%%</string>
     <string name="change_copy_failed">could not copy</string>

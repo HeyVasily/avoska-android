@@ -285,7 +285,16 @@ private const val MAX_CHANGE_LINES = 3
 private fun changeText(change: PhoneChange): String = when (change.kind) {
     PhoneChange.Kind.NEW -> stringResource(R.string.change_new, change.to.orEmpty().substringAfterLast('/'))
     PhoneChange.Kind.DELETE -> stringResource(R.string.change_delete, change.from.orEmpty().substringAfterLast('/'))
-    PhoneChange.Kind.RENAME -> stringResource(R.string.change_rename, change.from.orEmpty().substringAfterLast('/'), change.to.orEmpty())
+    // A new name in the same directory is a rename; another directory is a move, shown with its path.
+    PhoneChange.Kind.RENAME -> {
+        val from = change.from.orEmpty()
+        val to = change.to.orEmpty()
+        if (from.substringBeforeLast('/', "") == to.substringBeforeLast('/', "")) {
+            stringResource(R.string.change_rename, from.substringAfterLast('/'), to.substringAfterLast('/'))
+        } else {
+            stringResource(R.string.change_move, from.substringAfterLast('/'), to)
+        }
+    }
 }
 
 /** The queue of changes could not be read: nothing is removed from the phone until it is reset. */

@@ -6,6 +6,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.avoska.AvoskaApp
+import app.avoska.DebugHooks
 import app.avoska.ui.theme.AvoskaTheme
 
 /**
@@ -19,7 +20,7 @@ class ShareActivity : ComponentActivity() {
         val container = (application as AvoskaApp).container()
         setContent {
             AvoskaTheme {
-                ShareScreen(viewModel { ShareViewModel(container.engine) { SharedSources.read(applicationContext, intent) } }, onClose = ::finish)
+                ShareScreen(viewModel { ShareViewModel(container.engine) { SharedSources.read(applicationContext, intent) }.also(DebugHooks::onShareViewModel) }, onClose = ::finish)
             }
         }
     }
