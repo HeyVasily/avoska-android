@@ -317,7 +317,11 @@ internal class RestSyncEngine(
         var matched = emptySet<String>()
         var listed = emptySet<String>()
         val acceptFailed = live.map { folderId in it.failedAccepts }.distinctUntilChanged()
-        emitAll(combine(folders.map { it[folderId] }, selection.rules.map { it[folderId].orEmpty() }, transfers.state, acceptFailed) { data, rules, state, failed ->
+        // Only this folder's transfers, so another folder's download does not rebuild this view.
+        val transfersHere = transfers.state.map { s ->
+            TransferState(queued = s.queued.filterTo(hashSetOf()) { it.folderId == folderId }, progress = s.progress.filterKeys { it.folderId == folderId })
+        }.distinctUntilChanged()
+        emitAll(combine(folders.map { it[folderId] }, selection.rules.map { it[folderId].orEmpty() }, transfersHere, acceptFailed) { data, rules, state, failed ->
             val tree = data?.tree
             if (tree !== searched) {
                 searched = tree
