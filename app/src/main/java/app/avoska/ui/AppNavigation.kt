@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.compose.runtime.mutableStateOf
@@ -31,7 +32,13 @@ import app.avoska.R
 import app.avoska.engine.Connection
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.FolderOffer
+import app.avoska.engine.OpenTarget
 import app.avoska.engine.SyncEngine
+import app.avoska.open.DownloadsSaver
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
@@ -208,7 +215,10 @@ private fun backStackSaver(
  */
 @Composable
 fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () -> Unit) {
-    AppNavigation(container.engine, container.settings, startStack, onExit, container.notificationDenials, container::isNetworkMetered)
+    AppNavigation(
+        container.engine, container.settings, startStack, onExit, container.notificationDenials, container::isNetworkMetered,
+        appScope = container.appScope,
+    )
 }
 
 @Composable
@@ -222,6 +232,8 @@ internal fun AppNavigation(
     shareDiagnostics: suspend (Context, DiagnosticsReport) -> Boolean = { context, report ->
         Diagnostics.share(context, report)
     },
+    /** Work that outlives the screens, such as Save to Downloads. */
+    appScope: CoroutineScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Default) },
 ) {
     val status by engine.status.collectAsStateWithLifecycle()
     // Keep the entry key stable for the form's SavedStateHandle. Store its target separately
@@ -247,6 +259,12 @@ internal fun AppNavigation(
     val requests = viewModel { DeviceRequestsViewModel(engine) }
     val requestAction by requests.actions.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    // The view models outlive the activity, so they hold the application's context.
+    val appContext = context.applicationContext
+    // In the app's scope: leaving the screen does not stop the copy, only its message.
+    val saveToDownloads: (OpenTarget, (Boolean) -> Unit) -> Unit = { target, done ->
+        appScope.launch { done(DownloadsSaver.save(appContext, target.file, target.name) != null) }
+    }
     LaunchedEffect(status.removalFailed) {
         if (status.removalFailed) Toast.makeText(context, R.string.message_remove_failed, Toast.LENGTH_LONG).show()
     }
@@ -388,8 +406,10 @@ internal fun AppNavigation(
                     )
                     is Screen.Files -> FilesScreen(
                         viewModel = viewModel {
-                            FilesViewModel(engine, settings, key.folderId, key.dir, isNetworkMetered, fromStorage = key.fromStorage)
-                                .also(DebugHooks::onFilesViewModel)
+                            FilesViewModel(
+                                engine, settings, key.folderId, key.dir, isNetworkMetered, fromStorage = key.fromStorage,
+                                saveToDownloads = saveToDownloads,
+                            ).also(DebugHooks::onFilesViewModel)
                         },
                         onBack = if (key.dir.isEmpty() && backStack.firstOrNull() == key) null else { { pop() } },
                         onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
@@ -407,7 +427,7 @@ internal fun AppNavigation(
                         viewModel = viewModel {
                             FilesViewModel(
                                 engine, settings, folderId = "", dir = "", isNetworkMetered,
-                                fromStorage = key.onDevice, searchOnly = true,
+                                fromStorage = key.onDevice, searchOnly = true, saveToDownloads = saveToDownloads,
                             ).also(DebugHooks::onFilesViewModel)
                         },
                         onBack = { pop() },

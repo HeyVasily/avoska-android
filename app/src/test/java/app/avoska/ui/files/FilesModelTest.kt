@@ -44,11 +44,22 @@ class FilesModelTest {
     fun menuOffersOnlyApplicableActions() {
         val rows = rootRows().associateBy { it.entry.name }
         assertEquals(
-            listOf(MenuAction.OPEN, MenuAction.OPEN_WITH, MenuAction.DOWNLOAD_NOW, MenuAction.REMOVE, MenuAction.DETAILS),
+            listOf(MenuAction.OPEN, MenuAction.OPEN_WITH, MenuAction.SAVE_TO_DOWNLOADS, MenuAction.DOWNLOAD_NOW, MenuAction.DETAILS),
             rows.getValue("Conference talk.mp4").menuActions,
         )
         assertEquals(listOf(MenuAction.DOWNLOAD_NOW, MenuAction.DETAILS), rows.getValue("Drone footage raw.mov").menuActions)
-        assertEquals(listOf(MenuAction.OPEN, MenuAction.OPEN_WITH, MenuAction.REMOVE, MenuAction.DETAILS), rows.getValue("Notes.pdf").menuActions)
+        assertEquals(listOf(MenuAction.OPEN, MenuAction.OPEN_WITH, MenuAction.SAVE_TO_DOWNLOADS, MenuAction.DETAILS), rows.getValue("Notes.pdf").menuActions)
+        // Changes from the phone: only for a file on the phone, in a folder that takes them, with no
+        // unconfirmed change, and with a name an ignore line can hold.
+        val notes = rows.getValue("Notes.pdf")
+        val changes = listOf(MenuAction.RENAME, MenuAction.MOVE, MenuAction.DELETE)
+        assertEquals(changes, notes.copy(changes = true).menuActions.filter { it in changes })
+        assertEquals(emptyList<MenuAction>(), notes.copy(changes = true, pending = true).menuActions.filter { it in changes })
+        assertEquals(emptyList<MenuAction>(), rows.getValue("Drone footage raw.mov").copy(changes = true).menuActions.filter { it in changes })
+        // An outdated copy: the computers would refuse the change.
+        assertEquals(emptyList<MenuAction>(), rows.getValue("Conference talk.mp4").copy(changes = true).menuActions.filter { it in changes })
+        val spaced = notes.entry.copy(ref = notes.entry.ref.copy(path = "Notes.pdf "))
+        assertEquals(emptyList<MenuAction>(), FileRow(spaced, changes = true).menuActions.filter { it in changes })
 
         engine.startSync()
         val downloading = rootRows().single { it.entry.name == "Family archive 1998.mkv" }
@@ -56,10 +67,10 @@ class FilesModelTest {
     }
 
     @Test
-    fun menuCanOpenOrRemoveAnEmptyCopyDuringAnUpdate() {
+    fun menuCanOpenAnEmptyCopyDuringAnUpdate() {
         val file = rootRows().single { it.entry.name == "Conference talk.mp4" }.entry
         val updating = file.copy(localBytes = 0, state = EntryState.Downloading(10, file.sizeBytes))
-        assertEquals(listOf(MenuAction.OPEN, MenuAction.OPEN_WITH, MenuAction.REMOVE, MenuAction.DETAILS), FileRow(updating).menuActions)
+        assertEquals(listOf(MenuAction.OPEN, MenuAction.OPEN_WITH, MenuAction.SAVE_TO_DOWNLOADS, MenuAction.DETAILS), FileRow(updating).menuActions)
     }
 
     @Test

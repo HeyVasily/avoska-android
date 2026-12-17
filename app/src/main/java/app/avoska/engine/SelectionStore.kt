@@ -245,6 +245,17 @@ class SelectionStore(
     /** Whether the last change reached disk. */
     val saved: Boolean get() = synchronized(lock) { !needsSave }
 
+    /**
+     * Drops the rule of exactly [path], if it has one: a name the phone deleted or renamed. A rule
+     * on a parent directory stays, and so does every rule under [path].
+     */
+    fun forget(folderId: String, path: String) = synchronized(lock) {
+        val folder = current.rules[folderId] ?: return@synchronized
+        if (path !in folder) return@synchronized
+        val next = folder - path
+        update(current.copy(rules = if (next.isEmpty()) current.rules - folderId else current.rules + (folderId to next)))
+    }
+
     private fun withRule(base: Selection, folderId: String, path: String, keep: Boolean): Selection {
         val folder = base.rules[folderId].orEmpty()
         val outside = folder.filterKeys { !it.isAtOrUnder(path) }

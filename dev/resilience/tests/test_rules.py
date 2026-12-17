@@ -54,7 +54,7 @@ class RulesTest(unittest.TestCase):
     def test_the_model_changes_only_in_steps_and_after_a_passed_checkpoint(self):
         """run.py changes the expected selection in the steps (and the initial folder), and
         settles it only in `checkpoint`, after the last way that checkpoint can fail."""
-        mutators = {"install", "delete", "rename", "select", "deselect", "settle"}
+        mutators = {"install", "delete", "rename", "select", "deselect", "settle", "phone_new", "phone_rename"}
         allowed = {"setup_peer": {"install"}, "step": mutators - {"settle"}, "select": {"select", "deselect"},
                    "checkpoint": {"settle"}}
         found = set()

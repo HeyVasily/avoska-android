@@ -20,15 +20,32 @@ internal interface Staging {
  * [recover] repeats unfinished removals at start. Callers serialize these calls with every other
  * catalogue change. Deletion happens only under a journalled or explicitly given root, never
  * because something is merely not selected: a lost selection file must not empty the library.
+ * A path of an unfinished change from the phone is always kept; while those paths are unknown
+ * (an unreadable queue), no copy is deleted.
  */
 internal class Removals(
     private val selection: SelectionStore,
     private val catalogue: Catalogue,
     private val staging: Staging,
     private val report: (String, Exception?) -> Unit = { _, _ -> },
+    /** The paths of unfinished changes in a folder, or null when the queue could not be read. */
+    private val guarded: (String) -> Set<String>? = { emptySet() },
 ) {
-    /** Whether [path] is kept by the selection as it is now, not as it was when removal began. */
-    fun isKept(folderId: String, path: String): Boolean = SelectionStore.isKept(selection.snapshot(folderId), path)
+    /** Whether [path] is kept by the selection as it is now, not as it was when removal began, or by a change. */
+    fun isKept(folderId: String, path: String): Boolean = keptNow(folderId)(path)
+
+    /** [isKept] for many paths of one folder, from one reading; everything while the queue is unreadable. */
+    fun keptNow(folderId: String): (String) -> Boolean = keeper(folderId) ?: { true }
+
+    /**
+     * One reading of the selection and the queue for a whole operation: whether a path is kept.
+     * Null when the queue could not be read, so nothing may be deleted.
+     */
+    private fun keeper(folderId: String): ((String) -> Boolean)? {
+        val changes = guarded(folderId) ?: return null
+        val rules = selection.snapshot(folderId)
+        return { path -> path in changes || SelectionStore.isKept(rules, path) }
+    }
 
     /** Removes what is not kept at or under [root] and clears its journal entry. False if a deletion failed. */
     fun finish(folderId: String, root: String): Boolean = root in finishAll(folderId, listOf(root))
@@ -44,13 +61,17 @@ internal class Removals(
         val requested = roots.toSet()
         // The requests this cleanup serves; one journalled again meanwhile stays for its own cleanup.
         val serving = selection.removalGenerations(folderId).filterKeys { it in requested }
+        val kept = keeper(folderId) ?: run {
+            report("the queue of changes from the phone could not be read; nothing is removed", null)
+            return emptySet()
+        }
         val done = try {
-            catalogue.remove(folderId, requested, selection) { isKept(folderId, it) }
+            catalogue.remove(folderId, requested, selection, kept)
         } catch (e: Exception) {
             report("remove local copies under a deselected root", e)
             emptySet()
         }
-        discard(folderId) { it.isAtOrUnderAny(requested) && !isKept(folderId, it) }
+        discard(folderId) { it.isAtOrUnderAny(requested) && !kept(it) }
         if (done.size < requested.size) report("a deselected copy could not be deleted", null)
         selection.endRemovals(folderId, serving.filterKeys { it in done })
         return done
@@ -67,8 +88,9 @@ internal class Removals(
         }
         if (!selection.intact) return journalled
         return folderIds.fold(journalled) { ok, folderId ->
+            val kept = keeper(folderId) ?: return@fold false
             val swept = try {
-                catalogue.removeUntracked(folderId) { isKept(folderId, it) }
+                catalogue.removeUntracked(folderId, kept)
             } catch (e: Exception) {
                 report("remove untracked copies at start", e)
                 false
@@ -97,7 +119,10 @@ internal class Removals(
     }
 
     /** Discards the folder's staged parts that are no longer selected, after their batch stopped. */
-    fun discardUnkept(folderId: String) = discard(folderId) { !isKept(folderId, it) }
+    fun discardUnkept(folderId: String) {
+        val kept = keeper(folderId) ?: return
+        discard(folderId) { !kept(it) }
+    }
 
     /**
      * At the end of a session: discards staged parts that are not selected or whose file is
@@ -105,10 +130,11 @@ internal class Removals(
      * index keeps its part, since the index may be incomplete.
      */
     fun sweep(folderId: String, tombstoned: (List<String>) -> Set<String>) {
+        val kept = keeper(folderId) ?: return
         val staged = list(folderId) ?: return
         val names = staged.map { it.name }
         val deleted = if (names.isEmpty()) emptySet() else tombstoned(names)
-        val discard = sweepNames(staged, { isKept(folderId, it) }, deleted)
+        val discard = sweepNames(staged, kept, deleted)
         try {
             staging.discardStaged(catalogue.targetDirectory(folderId), folderId, discard, orphans = true)
         } catch (e: Exception) {

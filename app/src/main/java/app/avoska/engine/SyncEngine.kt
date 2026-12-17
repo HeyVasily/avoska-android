@@ -100,6 +100,52 @@ interface SyncEngine {
 
     fun removeFolder(folderId: String): Boolean = false
 
+    /** Changes made on the phone that no computer has confirmed yet, in the order they are sent. */
+    val phoneChanges: StateFlow<List<PhoneChange>> get() = NO_PHONE_CHANGES
+
+    /**
+     * Renames or moves a file that is on the phone, on every computer too; [to] is the new
+     * folder-relative path. Null when queued; a Sync then sends it. Otherwise why not.
+     */
+    fun renameFile(folderId: String, from: String, to: String): ChangeRefusal? = ChangeRefusal.UNAVAILABLE
+
+    /** Deletes a file that is on the phone, on every computer too. Null when queued. */
+    fun deleteEverywhere(folderId: String, path: String): ChangeRefusal? = ChangeRefusal.UNAVAILABLE
+
+    /**
+     * Why [path] cannot be added now as a new file of [folderId], or null: its name, a file or
+     * directory of that name ignoring case, or a queued change that uses it. Reads no disk.
+     */
+    fun newFileRefusal(folderId: String, path: String): ChangeRefusal? = ChangeRefusal.UNAVAILABLE
+
+    /**
+     * Adds [files] from another app as new files of [folderId]: queues each, then copies them
+     * into the app one after another in the engine's scope, so leaving the screen does not stop
+     * the copy, and asks for a Sync after each copy. Nothing is queued when any file is refused.
+     */
+    suspend fun addFiles(folderId: String, files: List<NewFile>): AddFilesResult {
+        files.forEach { it.discard() }
+        return AddFilesResult.Refused(files.map { ChangeRefusal.UNAVAILABLE })
+    }
+
+    /** Copies of added files in progress or failed, by change ID; a finished copy leaves the map. */
+    val copies: StateFlow<Map<String, CopyProgress>> get() = NO_COPIES
+
+    /**
+     * Cancels a change that is not running and not confirmed; one that ran before only while the
+     * index shows none of its result. False otherwise.
+     */
+    suspend fun cancelChange(id: String): Boolean = false
+
+    /** False when the queue of changes could not be read: then no copy on the phone is removed. */
+    val changeQueueReadable: StateFlow<Boolean> get() = READABLE
+
+    /**
+     * Sets an unreadable queue aside, dropping the changes no computer confirmed; files added on
+     * the phone stay in the outbox. Afterwards copies can be removed again.
+     */
+    suspend fun resetChanges(): Boolean = false
+
     suspend fun removeDevice(deviceId: String): Boolean = false
 
     suspend fun ignoreDevice(deviceId: String): Boolean
@@ -218,7 +264,10 @@ data class SharedFolder(
     val passwordDeviceIds: Set<String> = emptySet(),
     /** Wall-clock time a finished run last left nothing selected to fetch here, with a peer connected. */
     val syncedAtMillis: Long? = null,
-)
+) {
+    /** A trusted computer shares it: an encrypted-only device never confirms a change. */
+    val takesChanges: Boolean get() = deviceIds.any { it !in passwordDeviceIds }
+}
 
 /** A folder a connected device wants to share with this phone. */
 data class FolderOffer(
@@ -316,6 +365,8 @@ data class EngineStatus(
     val lastSyncMillis: Long? = null,
     /** [pendingOffers] is this session's read of Syncthing's pending folders, not an empty start. */
     val offersRead: Boolean = listSource == ListSource.LIVE,
+    /** Changes from the phone waiting to be sent: a Sync sends them even with nothing to download. */
+    val queuedChanges: Int = 0,
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
 }
@@ -336,3 +387,34 @@ internal fun listingForBrowse(receipt: Boolean, tree: List<RemoteEntry>?): Listi
     receipt || tree.isNotEmpty() -> Listing.INDEXED
     else -> Listing.UNCONFIRMED
 }
+
+private val NO_PHONE_CHANGES: StateFlow<List<PhoneChange>> = kotlinx.coroutines.flow.MutableStateFlow(emptyList())
+private val NO_COPIES: StateFlow<Map<String, CopyProgress>> = kotlinx.coroutines.flow.MutableStateFlow(emptyMap())
+private val READABLE: StateFlow<Boolean> = kotlinx.coroutines.flow.MutableStateFlow(true)
+
+/**
+ * A file another app shares: its folder-relative [path], its size when known, and its content.
+ * [discard] is called once the copy has ended or will not run, so a stream opened in advance is
+ * closed.
+ */
+class NewFile(val path: String, val size: Long?, val discard: () -> Unit = {}, val open: () -> java.io.InputStream)
+
+sealed interface AddFilesResult {
+    /** The change ID of each file, in order. */
+    data class Queued(val ids: List<String>) : AddFilesResult
+
+    /** Why each file was refused, null for one that could be added; nothing was queued. */
+    data class Refused(val refusals: List<ChangeRefusal?>) : AddFilesResult
+}
+
+/**
+ * The copy of an added file to [path] of [folderId]: [totalBytes] is null when the source did not
+ * say. A failed copy stays until it is dismissed with cancelChange, so Files can say so.
+ */
+data class CopyProgress(
+    val doneBytes: Long,
+    val totalBytes: Long?,
+    val failed: Boolean = false,
+    val folderId: String = "",
+    val path: String = "",
+)

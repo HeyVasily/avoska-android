@@ -258,6 +258,69 @@ class Catalogue(
         return complete
     }
 
+    /**
+     * Publishes an added file that a computer confirmed: [outbox] moves to the library under
+     * [identity]'s name, then the row is recorded. Repeating it after a crash finds the file
+     * already moved and records the row. False when neither file exists.
+     */
+    fun publishNew(folderId: String, outbox: File, identity: FileIdentity): Boolean = synchronized(lock) {
+        val destination = localPath(FileRef(folderId, identity.name)) ?: throw IOException("Invalid library name")
+        if (outbox.isFile) {
+            val parent = checkNotNull(destination.parentFile)
+            Files.createDirectories(parent.toPath())
+            Files.move(outbox.toPath(), destination.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+            syncParents(destination)
+            syncDirectory(checkNotNull(outbox.parentFile))
+        }
+        if (!destination.isFile) return@synchronized false
+        store(folders.getOrPut(folderId) { mutableMapOf() }, Record(identity))
+        flush()
+        true
+    }
+
+    /**
+     * Moves the copy at [from] to [to]'s name for a rename made on the phone, through the move
+     * journal; the selection follows it, which the caller made keep [to]. Repeating it after a
+     * crash finds the copy at [to] and records its row.
+     */
+    fun moveLocal(folderId: String, from: String, to: FileIdentity, selection: SelectionStore) = synchronized(lock) {
+        recoverMoves(selection)
+        val copies = folders.getOrPut(folderId) { mutableMapOf() }
+        val source = localPath(FileRef(folderId, from))
+        val destination = localPath(FileRef(folderId, to.name)) ?: throw IOException("Invalid library name")
+        if (source?.isFile == true) {
+            store(copies, Record(to, from = from, carry = true))
+            flush()
+            finishMoves(folderId, copies, selection)
+        } else if (destination.isFile) {
+            store(copies, Record(to))
+            if (copies.remove(from) != null) dirty = true
+        }
+        flush()
+    }
+
+    /**
+     * Deletes the copy at [path] and its row, for a delete made on the phone, whatever the
+     * selection keeps. Repeating it finds nothing left.
+     */
+    fun forget(folderId: String, path: String) = synchronized(lock) {
+        val file = localPath(FileRef(folderId, path))
+        if (file != null && Files.deleteIfExists(file.toPath())) {
+            syncDirectory(checkNotNull(file.parentFile))
+            pruneDirectories(checkNotNull(file.parentFile), targetDirectory(folderId))
+        }
+        if (folders[folderId]?.remove(path) != null) dirty = true
+        flush()
+    }
+
+    private fun syncParents(file: File) {
+        var parent = file.parentFile
+        while (parent != null && parent != root.parentFile) {
+            syncDirectory(parent)
+            parent = parent.parentFile
+        }
+    }
+
     fun dropFolder(folderId: String) = synchronized(lock) {
         deleteFolderDirectory(targetDirectory(folderId))
         if (folders.remove(folderId) != null) dirty = true

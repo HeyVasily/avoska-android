@@ -3,6 +3,9 @@ package app.avoska.probe
 import app.avoska.AppSettings
 import app.avoska.SyncNetwork
 import app.avoska.engine.AddDeviceResult
+import app.avoska.engine.AddFilesResult
+import app.avoska.engine.ChangeRefusal
+import app.avoska.engine.NewFile
 import app.avoska.engine.DeviceIds
 import app.avoska.engine.FileRef
 import app.avoska.engine.NetworkMode
@@ -74,9 +77,35 @@ internal class EngineCommands(
                 val offer = engine.status.value.pendingOffers.firstOrNull { it.folderId == folder && it.deviceId == device }
                 if (offer == null) Result(false, "no offer of $folder from $device") else if (engine.acceptFolder(offer)) Result(true) else Result(false, "folder acceptance failed")
             }
+            // Changes from the phone: the share target's addFiles and the file menu's calls.
+            "addFile" -> {
+                val size = arg("size").toLong()
+                val seed = arg("seed")
+                when (val result = engine.addFiles(arg("folder"), listOf(NewFile(arg("path"), size) { generated(seed, size) }))) {
+                    is AddFilesResult.Queued -> Result(true)
+                    is AddFilesResult.Refused -> Result(false, result.refusals.toString())
+                }
+            }
+            "renameFile" -> refused(withContext(Dispatchers.IO) { engine.renameFile(arg("folder"), arg("path"), arg("to")) })
+            "deleteEverywhere" -> refused(withContext(Dispatchers.IO) { engine.deleteEverywhere(arg("folder"), arg("path")) })
             else -> throw IllegalArgumentException("unknown command $method")
         }
     }
 
     private fun saved(saved: Boolean) = if (saved) Result(true) else Result(false, "the selection was not saved")
+    private fun refused(refusal: ChangeRefusal?) = if (refusal == null) Result(true) else Result(false, refusal.name)
+
+    /**
+     * [size] bytes for [seed]: SHA-256 of "seed:0", "seed:1", … one after another, as the
+     * resilience harness computes them (dev/resilience/scenario.py, `phone_bytes`).
+     */
+    private fun generated(seed: String, size: Long): java.io.InputStream {
+        val out = java.io.ByteArrayOutputStream(size.toInt())
+        var block = 0
+        while (out.size() < size) {
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest("$seed:${block++}".toByteArray())
+            out.write(digest, 0, minOf(digest.size.toLong(), size - out.size()).toInt())
+        }
+        return out.toByteArray().inputStream()
+    }
 }

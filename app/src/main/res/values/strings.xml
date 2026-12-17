@@ -71,6 +71,7 @@
     <!-- Files: menu and dialogs -->
     <string name="action_open">Open</string>
     <string name="action_open_with">Open with</string>
+    <string name="action_save_to_downloads">Save to Downloads</string>
     <string name="tap_downloading">Downloading… opens when ready</string>
     <string name="metered_download_title">Download on this network?</string>
     <string name="metered_download_text">Downloading %1$s uses %2$s of data.</string>
@@ -78,7 +79,6 @@
     <string name="action_download_now_hint">Downloads it now, on any network</string>
     <string name="action_download_new_version_hint">Gets the new version, on any network</string>
     <string name="action_download_unavailable_hint">Needs a connected device</string>
-    <string name="action_remove">Remove from device</string>
     <string name="action_details">Details</string>
     <string name="remove_title">Remove from device?</string>
     <string name="remove_file_text">%1$s will be deleted from this phone. This frees %2$s. The file stays on your other devices.</string>
@@ -100,6 +100,9 @@
     <string name="message_file_missing">This file is no longer on the device</string>
     <!-- Snackbar: no installed app accepts this kind of file (not a video). -->
     <string name="message_no_app">No app on this phone can open this file</string>
+    <!-- Snackbar: Save to Downloads copied the file to Download/Avoska in shared storage. -->
+    <string name="message_saved_to_downloads">Saved to Downloads/Avoska</string>
+    <string name="message_save_failed">Could not save the file to Downloads</string>
     <!-- Dialog when no installed app can play a video. -->
     <string name="no_player_title">No app can play this video</string>
     <!-- "VLC" is the name of a free video player app; do not translate it. -->
@@ -526,4 +529,58 @@
     <string name="remove_folder_confirm_empty">Remove %1$s from this phone?</string>
     <string name="folder_shared_with_none">Shared with no device</string>
     <string name="folder_local_size">%1$s on this phone</string>
+    <!-- Share target and changes from the phone -->
+    <string name="share_label">Add to Avoska</string>
+    <string name="share_title">Add to Avoska</string>
+    <string name="share_add">Add</string>
+    <string name="share_folder">Folder</string>
+    <string name="share_pick_folder">Pick a folder</string>
+    <string name="share_up">Up one level</string>
+    <string name="share_name">Name</string>
+    <string name="share_name_size">Name · %1$s</string>
+    <string name="share_nothing">Nothing to add: the app shared no file.</string>
+    <string name="share_no_folder">No folder can take files from this phone yet. Accept a folder that a computer shares; a folder shared only with untrusted devices cannot take files.</string>
+    <string name="share_offline">Offline mode is on. Turn it off in Avoska to add files.</string>
+    <string name="share_queued">The files go to your computers with the next Sync, and stay on this phone.</string>
+    <string name="share_copied">Copied, waiting to be sent</string>
+    <string name="share_copy_failed">Could not copy this file</string>
+    <string name="share_copying">Copying… %1$s</string>
+    <string name="share_copying_of">Copying… %1$s of %2$s</string>
+    <string name="change_invalid_name">A computer cannot use this name. Avoid / \\ : * ? " &lt; &gt; |, spaces at its ends and a dot at its end.</string>
+    <string name="change_name_taken">This name is taken. Pick another name.</string>
+    <string name="change_unavailable">This folder cannot take changes now.</string>
+    <string name="change_storage">The list of changes could not be saved.</string>
+    <string name="change_no_space">Not enough space on this phone.</string>
+    <string name="change_new">Adding %1$s</string>
+    <string name="change_delete">Deleting %1$s</string>
+    <string name="change_rename">Renaming %1$s to %2$s</string>
+    <string name="change_move">Moving %1$s to %2$s</string>
+    <string name="change_copying">copying…</string>
+    <string name="change_copying_percent">copying… %1$d%%</string>
+    <string name="change_copy_failed">could not copy</string>
+    <string name="change_dismiss">Dismiss</string>
+    <string name="share_open_failed">A shared file could not be opened. Share it again from its app.</string>
+    <string name="change_waiting">sent with the next Sync</string>
+    <string name="change_confirmed">sent</string>
+    <plurals name="changes_more">
+        <item quantity="one">and %1$d more change</item>
+        <item quantity="other">and %1$d more changes</item>
+    </plurals>
+    <string name="message_change_not_cancelled">A computer may already have this change; it is finished with the next Sync.</string>
+    <string name="action_rename">Rename…</string>
+    <string name="action_move">Move…</string>
+    <string name="action_delete">Delete…</string>
+    <string name="delete_title">Delete “%1$s”?</string>
+    <string name="delete_text">The file is deleted from this phone and from your computers with the next Sync.</string>
+    <string name="delete_confirm">Delete</string>
+    <string name="rename_title">Rename</string>
+    <string name="rename_confirm">Rename</string>
+    <string name="move_title">Move “%1$s”</string>
+    <string name="move_confirm">Move here</string>
+    <string name="message_change_pending">This file waits for a computer to confirm its change, so it stays on the phone.</string>
+    <string name="changes_unreadable">The list of changes from this phone could not be read. Nothing is removed from the phone until it is reset.</string>
+    <string name="reset_changes">Reset changes</string>
+    <string name="reset_changes_title">Reset changes?</string>
+    <string name="reset_changes_text">Changes that no computer has yet are dropped. Files added on this phone stay in the app.</string>
+    <string name="message_changes_not_reset">The changes could not be reset.</string>
 </resources>

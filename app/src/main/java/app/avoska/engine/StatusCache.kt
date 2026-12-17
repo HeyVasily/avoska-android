@@ -65,6 +65,8 @@ internal fun encodeStatus(s: CachedStatus): String = buildJsonObject {
             put("id", f.id)
             put("label", f.label)
             put("deviceCount", f.deviceCount)
+            if (f.deviceIds.isNotEmpty()) put("deviceIds", JsonArray(f.deviceIds.map(::JsonPrimitive)))
+            if (f.passwordDeviceIds.isNotEmpty()) put("passwordDevices", JsonArray(f.passwordDeviceIds.map(::JsonPrimitive)))
             f.syncedAtMillis?.let { put("syncedAt", it) }
         } }),
     )
@@ -93,6 +95,8 @@ internal fun decodeStatus(text: String): CachedStatus {
             val o = it.jsonObject
             SharedFolder(
                 o.s("id").orEmpty(), o.s("label").orEmpty(), (o["deviceCount"] as? JsonPrimitive)?.intOrNull ?: 0,
+                deviceIds = (o["deviceIds"] as? JsonArray).orEmpty().mapNotNull { id -> (id as? JsonPrimitive)?.contentOrNull },
+                passwordDeviceIds = (o["passwordDevices"] as? JsonArray).orEmpty().mapNotNull { id -> (id as? JsonPrimitive)?.contentOrNull }.toSet(),
                 syncedAtMillis = (o["syncedAt"] as? JsonPrimitive)?.longOrNull,
             )
         },

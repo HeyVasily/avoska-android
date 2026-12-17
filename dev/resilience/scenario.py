@@ -33,6 +33,17 @@ def content_bytes(seed, content, size):
     return hashlib.shake_256(f"avoska-resilience:{seed}:{content}".encode()).digest(size)
 
 
+def phone_bytes(seed, size):
+    """The bytes of a file added on the phone: SHA-256 of "seed:0", "seed:1", … one after another,
+    as the app's debug command `addFile` writes them (EngineCommands.kt)."""
+    out = bytearray()
+    block = 0
+    while len(out) < size:
+        out += hashlib.sha256(f"{seed}:{block}".encode()).digest()
+        block += 1
+    return bytes(out[:size])
+
+
 def content_mtime(content):
     """A whole-second mtime unique per content."""
     return MTIME_BASE + content * 60
@@ -129,8 +140,13 @@ def generate(seed, rounds=3):
     download = {"op": "create", **new_file((12_000_000, 12_000_000), "action", "")}
     opening = {"op": "create", **new_file((LARGE[1], LARGE[1]), "action", ""), "select": True}
     rearm = {"op": "create", **new_file(LARGE, "video", ""), "select": True}
+    # Changes from the phone, with a kill and a Wi-Fi flap during the switch: drawn last, so the
+    # draws above stay as they were.
+    phone = {"new": new_file((200_000, 600_000), "notes", "Series"), "rename_id": next_id("name"),
+             "delete": round(rng.random(), 6)}
     return {"version": VERSION, "seed": seed, "rounds": rounds, "folder": FOLDER_ID, "initial": initial,
-            "plan": plan, "storage": storage, "download": download, "opening": opening, "rearm": rearm}
+            "plan": plan, "storage": storage, "download": download, "opening": opening, "rearm": rearm,
+            "phone": phone}
 
 
 def is_kept(rules, path):
@@ -303,6 +319,28 @@ class Model:
         self.edited.clear()
         self.settled = {p for p in self.selected if p in present}
         return decided
+
+    def phone_new(self, path, data):
+        """A file the phone added: once a computer has it, the peer holds it with the phone's
+        modification time, which the harness does not set (None: any), and the phone keeps it."""
+        digest = hashlib.sha256(data).hexdigest()
+        self.files[path] = {"content": None, "size": len(data), "sha256": digest, "mtime": None}
+        self.history.setdefault(path, []).append(digest)
+        self.deleted.discard(path)
+        self.select(path)
+
+    def phone_rename(self, old, new):
+        """The phone renamed `old`: the peer moves its file, and the phone keeps the new name."""
+        entry = self.files.pop(old)
+        self.files[new] = entry
+        self.history.setdefault(new, []).append(entry["sha256"])
+        self.deleted.add(old)
+        self.deleted.discard(new)
+        for names in (self.selected, self.settled):
+            names.discard(old)
+        self.select(new)
+        if old in self.deselected:
+            self.deselected.remove(old)
 
     def selected_paths(self):
         return sorted(p for p in self.files if self.expected(p) is True)

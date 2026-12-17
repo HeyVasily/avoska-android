@@ -13,6 +13,7 @@ import app.avoska.engine.FileRef
 import app.avoska.engine.MB
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.NetworkServers
+import app.avoska.engine.NewFile
 import app.avoska.engine.PasswordCheck
 import app.avoska.engine.ServerList
 import app.avoska.engine.SyncFailure
@@ -24,7 +25,10 @@ import app.avoska.ui.startStack
 import app.avoska.ui.files.FileRow
 import app.avoska.ui.files.FilesTab
 import app.avoska.ui.files.FilesViewModel
+import app.avoska.ui.files.MenuAction
 import app.avoska.ui.settings.NetworkServersViewModel
+import app.avoska.ui.share.ShareActivity
+import app.avoska.ui.share.ShareViewModel
 import java.io.File
 import java.io.FileOutputStream
 import java.time.Instant
@@ -61,12 +65,16 @@ object DebugHooks {
     /** Applied to the next Files screen, then cleared. */
     private var filesAction: ((FilesViewModel) -> Unit)? = null
 
+    /** Applied to the next Add to Avoska screen, then cleared. */
+    private var shareAction: ((ShareViewModel) -> Unit)? = null
+
     /** Applied to the next Discovery and relays screen, then cleared. */
     private var networkAction: ((NetworkServersViewModel) -> Unit)? = null
 
     val scenes = listOf(
         "files-tap-download", "files-metered-download", "files-partly-selected",
         "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-search", "folders-search", "files-sort-menu", "files-remove", "files-offline", "files-no-player",
+        "files-delete", "files-rename", "files-changes", "share",
         "settings", "sync-network", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
         "folder-password", "folder-password-wrong",
     )
@@ -112,7 +120,7 @@ object DebugHooks {
                 }
                 filesAction = { it.openFile(FileRow(entry), metered = name == "files-metered-download") }
             }
-            "files-menu" -> files.also { filesAction = { it.showMenu(ref("Conference talk.mp4")) } }
+            "files-menu" -> files.also { filesAction = { it.showMenu(ref("Altai trip 2024.mp4")) } }
             "files-search" -> files.also {
                 filesAction = {
                     it.search.open()
@@ -124,6 +132,34 @@ object DebugHooks {
             }
             "files-sort-menu" -> files.also { filesAction = { it.showSortMenu() } }
             "files-remove" -> files.also { filesAction = { it.requestRemove(ref("Altai trip 2024.mp4")) } }
+            "files-delete", "files-rename" -> files.also {
+                val entry = runBlocking {
+                    engine.fileList(DemoData.FOLDER_ID, "").first().entries.single { it.name == "Altai trip 2024.mp4" }
+                }
+                val action = if (name == "files-delete") MenuAction.DELETE else MenuAction.RENAME
+                filesAction = { it.onMenuAction(FileRow(entry, changes = true), action) }
+            }
+            "files-changes" -> files.also {
+                engine.renameFile(DemoData.FOLDER_ID, "Altai trip 2024.mp4", "Altai trip, August 2024.mp4")
+                engine.deleteEverywhere(DemoData.FOLDER_ID, "Notes.pdf")
+                runBlocking {
+                    engine.addFiles(DemoData.FOLDER_ID, listOf(NewFile("Boarding pass.pdf", 2 * MB) { "".byteInputStream() }))
+                }
+            }
+            // The share target, opened over the Files screen as another app would open it.
+            "share" -> files.also {
+                shareAction = {
+                    it.selectFolder(DemoData.FOLDER_ID)
+                    it.openDir("Series")
+                }
+                container.appContext.startActivity(
+                    Intent(container.appContext, ShareActivity::class.java)
+                        .setAction(Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(Intent.EXTRA_SUBJECT, "Packing list")
+                        .putExtra(Intent.EXTRA_TEXT, "Tent, stove, two maps")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
             "files-offline" -> files.also { container.settings.setOfflineMode(true) }
             "files-no-player" -> files.also { filesAction = { it.showNoPlayer(ref("Conference talk.mp4")) } }
             "settings" -> settings
@@ -219,6 +255,11 @@ object DebugHooks {
     fun onNetworkServersViewModel(viewModel: NetworkServersViewModel) {
         networkAction?.invoke(viewModel)
         networkAction = null
+    }
+
+    fun onShareViewModel(viewModel: ShareViewModel) {
+        shareAction?.invoke(viewModel)
+        shareAction = null
     }
 
     fun onFilesViewModel(viewModel: FilesViewModel) {

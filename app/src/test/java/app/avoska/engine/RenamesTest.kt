@@ -251,7 +251,7 @@ class RenamesTest {
             }
         }
 
-        fun read(cleanup: Boolean = false) = reconcileFolder(FOLDER, tree(), emptySet(), catalogue, selection, cleanup, ::lookup)
+        fun read(cleanup: Boolean = false) = reconcileFolder(FOLDER, tree(), emptySet(), catalogue, selection, cleanup, lookup = ::lookup)
 
         /** The plan a read makes now, not applied yet. */
         fun plan(): Reconciliation {

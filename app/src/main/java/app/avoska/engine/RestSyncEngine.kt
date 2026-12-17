@@ -83,6 +83,8 @@ internal class RestSyncEngine(
     private val policyChanges: Flow<Any?> = networkBlock,
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val monotonicMillis: () -> Long = { System.nanoTime() / 1_000_000 },
+    /** The queue of changes from the phone and its outbox, beside the library. */
+    private val changes: PhoneChanges = PhoneChanges(File(home.parentFile, "changes.json"), File(home.parentFile, "outbox")),
 ) : SyncEngine {
     private data class Live(
         val running: Boolean = false,
@@ -133,6 +135,13 @@ internal class RestSyncEngine(
     private val visible = MutableStateFlow(false)
     private val offline = MutableStateFlow(false)
     private val restart = MutableStateFlow(0)
+    private val sessionIdle = MutableStateFlow(true)
+
+    /**
+     * True while no session runs nor is being started or stopped: Syncthing's start is not seen by
+     * the bridge until it ends. Tests that run a Syncthing of their own wait for it.
+     */
+    internal val noSession: StateFlow<Boolean> get() = sessionIdle
     private val cataloguePublished = MutableStateFlow(false)
     private val live = MutableStateFlow(Live(
         deviceId = cached?.thisDeviceId.orEmpty(),
@@ -150,7 +159,10 @@ internal class RestSyncEngine(
     @Volatile private var verified: Set<String> = emptySet()
     private val catalogueLock = Mutex()
     private val localRemovalRevision = MutableStateFlow(0L)
-    private val removals = Removals(selection, catalogue, process) { message, error -> Log.w(TAG, message, error) }
+    private val removals = Removals(selection, catalogue, process, { message, error -> Log.w(TAG, message, error) }, changes::guarded)
+
+    /** The ID of the change the bridge runs, under [catalogueLock]; a running change cannot be cancelled. */
+    private var runningChange: String? = null
     private val removalFailed = MutableStateFlow(false)
     private val usage = DataUsageCounter()
 
@@ -216,7 +228,7 @@ internal class RestSyncEngine(
 
     private val availability = combine(offline, networkBlock, removalFailed, network, appliedNetwork) { o, b, r, wanted, applied ->
         Availability(o, b, r, wanted != applied)
-    }
+    }.combine(changes.changes) { a, queue -> a.copy(queuedChanges = queue.count { it.state == PhoneChange.State.QUEUED }) }
     override val status: StateFlow<EngineStatus> =
         combine(live, folders, selection.rules, transfers.state, availability, ::buildStatus)
             .flowOn(Dispatchers.Default)
@@ -230,6 +242,7 @@ internal class RestSyncEngine(
         val block: SyncNetworkBlock?,
         val removalFailed: Boolean,
         val networkPending: Boolean,
+        val queuedChanges: Int = 0,
     )
 
     init {
@@ -250,6 +263,19 @@ internal class RestSyncEngine(
                         }
                     }
                     .onFailure { Log.w(TAG, "finish interrupted removals", it) }
+                // Then changes a computer confirmed whose library update a stop interrupted.
+                if (!changes.intact) DiagnosticLog.info("The queue of changes from the phone could not be read; nothing in the library is removed")
+                // A copy a stop interrupted cannot go on: its source was another app's grant.
+                for (entry in changes.changes.value.filter { it.state == PhoneChange.State.COPYING }) {
+                    if (changes.remove(entry.id)) changes.partFile(entry.id).delete()
+                    DiagnosticLog.info("A file added on the phone was not copied before the app stopped; it is not added")
+                }
+                for (entry in changes.changes.value.filter { it.state == PhoneChange.State.CONFIRMED }) {
+                    runCatching { finishConfirmed(entry) }.onFailure { Log.w(TAG, "finish a confirmed change", it) }
+                }
+                changes.orphans().takeIf { it.isNotEmpty() }?.let {
+                    DiagnosticLog.info("Files added on the phone without a queue entry are kept: ${it.size}")
+                }
             }
             folders.value = buildFolders(live.value).associate { folder -> folder.id to catalogueData(folder.id) }
             cataloguePublished.value = true
@@ -265,7 +291,16 @@ internal class RestSyncEngine(
             }
                 .combine(restart) { options, attempt -> options to attempt }
                 .distinctUntilChanged().collectLatest { (options, _) ->
-                    if (options != null) runSession(options)
+                    // collectLatest starts this only once the previous session has fully stopped.
+                    if (options != null) {
+                        sessionIdle.value = false
+                        try {
+                            runSession(options)
+                        } finally {
+                            // After runSession's own cleanup, which stops Syncthing.
+                            sessionIdle.value = true
+                        }
+                    }
                 }
         }
         scope.launch { network.collect { applyNetwork() } }
@@ -365,6 +400,8 @@ internal class RestSyncEngine(
 
     override fun setKeep(ref: FileRef, keep: Boolean): Boolean {
         if (!visibleFolder(ref.folderId)) return false
+        // A file whose change no computer has confirmed yet stays on the phone.
+        if (!keep && guardedUnder(ref.folderId, listOf(ref.path))) return false
         if (keep) {
             val entry = indexEntry(ref)
             selection.select(
@@ -434,6 +471,7 @@ internal class RestSyncEngine(
     override fun removeLocal(folderId: String, paths: List<String>): Boolean {
         if (!visibleFolder(folderId)) return false
         val distinct = paths.distinct()
+        if (guardedUnder(folderId, distinct)) return false
         val cancellations = try {
             cancellationsFor(folderId, distinct)
         } catch (e: Exception) {
@@ -450,7 +488,8 @@ internal class RestSyncEngine(
     private fun removeDeselected(folderId: String, paths: List<String>) {
         if (paths.isEmpty()) return
         val roots = paths.toSet()
-        val removed = { path: String -> path.isAtOrUnderAny(roots) && !removals.isKept(folderId, path) }
+        val kept = removals.keptNow(folderId)
+        val removed = { path: String -> path.isAtOrUnderAny(roots) && !kept(path) }
         folders.update { current ->
             val data = current[folderId] ?: return@update current
             current + (folderId to data.copy(
@@ -504,7 +543,8 @@ internal class RestSyncEngine(
         // Hidden at once when they were deselected, while their copies wait for the cleanup.
         val removing = selection.removals()[ref.folderId].orEmpty() +
             unsavedRemovals.keys.filter { it.folderId == ref.folderId }.map { it.path }
-        val removed = { path: String -> path.isAtOrUnderAny(removing) && !removals.isKept(ref.folderId, path) }
+        val kept = removals.keptNow(ref.folderId)
+        val removed = { path: String -> path.isAtOrUnderAny(removing) && !kept(path) }
         if (removed(ref.path)) return null
         val (file, subtitles) = catalogue.copyWithSiblings(ref) { path ->
             path.parentPath() == ref.parent && MimeTypes.isSubtitleFor(ref.name, path.substringAfterLast('/')) && !removed(path)
@@ -555,7 +595,10 @@ internal class RestSyncEngine(
     }
 
     override fun removeFolder(folderId: String): Boolean {
-        if (!visibleFolder(folderId) || !selection.beginFolderRemoval(folderId)) return false
+        if (!visibleFolder(folderId)) return false
+        // The user cancels or waits for the folder's changes first.
+        if (changes.guarded(folderId)?.isEmpty() != true) return false
+        if (!selection.beginFolderRemoval(folderId)) return false
         live.update { it.copy(removing = it.removing + folderId) }
         folders.update { it - folderId }
         transfers.selectionChanged()
@@ -1255,7 +1298,7 @@ internal class RestSyncEngine(
         val tree = process.globalTree(id)
             .filter { catalogue.localPath(FileRef(id, it.path)) != null }
         val active = transfers.state.value.active.filter { it.folderId == id }.map { it.path }.toSet()
-        val result = reconcileFolder(id, tree, active, catalogue, selection, cleanup) { names -> process.globalFiles(id, names) }
+        val result = reconcileFolder(id, tree, active, catalogue, selection, cleanup, changes.guarded(id)) { names -> process.globalFiles(id, names) }
         trace.reconciled(id, result.moves.size, result.pending.size)
         val current = catalogue.entries(id)
         val visibleTree = tree.filterNot { it.path in result.tombstones }.toMutableList()
@@ -1281,8 +1324,11 @@ internal class RestSyncEngine(
     private fun offerUpdates(reachableBefore: Set<String> = emptySet()) {
         val reachable = reachableFolders() + reachableBefore
         if (!offline.value && reachable.isNotEmpty()) {
+            val queued = changes.changes.value.filter { it.state == PhoneChange.State.QUEUED && it.failures < Transfers.MAX_CHANGE_FAILURES }
+                .map { it.folderId }
             transfers.offerUpdates(
-                folders.value.filter { (id, data) -> id in reachable && data.pending.isNotEmpty() }.keys,
+                folders.value.filter { (id, data) -> id in reachable && data.pending.isNotEmpty() }.keys +
+                    queued.filter { it in reachable },
             )
         }
     }
@@ -1450,6 +1496,325 @@ internal class RestSyncEngine(
             }
             Unit
         }
+
+        override fun pendingChanges(): List<PhoneChange> =
+            changes.changes.value.filter { it.state == PhoneChange.State.QUEUED && changesAllowed(it.folderId) }
+
+        override suspend fun startChange(change: PhoneChange): String = withContext(Dispatchers.IO) {
+            catalogueLock.withLock {
+                val current = checkNotNull(changes.get(change.id)) { "The change was cancelled" }
+                check(current.state == PhoneChange.State.QUEUED && current.folderId !in selection.folderRemovals())
+                val source = when (current.kind) {
+                    PhoneChange.Kind.NEW -> changes.outboxFile(current.id)
+                    else -> catalogue.localPath(FileRef(current.folderId, checkNotNull(current.from)))
+                }
+                check(source?.isFile == true) { "The file of the change is missing" }
+                // From here computers may get the change, so a cancel checks the index first.
+                if (!current.attempted) check(changes.update(current.id) { it.copy(attempted = true) }) { "Could not record the attempt" }
+                process.startChange(current.folderId, current, checkNotNull(source)).also { runningChange = current.id }
+            }
+        }
+
+        override suspend fun changeProgress(id: String): ChangeProgress = withContext(Dispatchers.IO) { process.changeProgress(id) }
+        override suspend fun cancelChange(id: String) = withContext(Dispatchers.IO) { process.cancelChange(id) }
+
+        override suspend fun changeEnded(change: PhoneChange, progress: ChangeProgress) = endChange(change, progress)
+    }
+
+    /** Whether a path at or under one of [paths], or a directory above one, has an unfinished change; unknown counts as yes. */
+    private fun guardedUnder(folderId: String, paths: List<String>): Boolean {
+        val guarded = changes.guarded(folderId) ?: return true
+        return guarded.any { it.isAtOrUnderAny(paths.toSet()) }
+    }
+
+    /** A folder takes changes when a trusted computer shares it: an encrypted-only device never confirms one. */
+    private fun changesAllowed(folderId: String): Boolean =
+        buildFolders(live.value).firstOrNull { it.id == folderId }?.takesChanges == true
+
+    override val phoneChanges: StateFlow<List<PhoneChange>> get() = changes.changes
+
+    override fun renameFile(folderId: String, from: String, to: String): ChangeRefusal? =
+        queueChange(PhoneChange("", folderId, PhoneChange.Kind.RENAME, from = from, to = to))
+
+    override fun deleteEverywhere(folderId: String, path: String): ChangeRefusal? =
+        queueChange(PhoneChange("", folderId, PhoneChange.Kind.DELETE, from = path))
+
+    private val copyProgress = MutableStateFlow<Map<String, CopyProgress>>(emptyMap())
+    override val copies: StateFlow<Map<String, CopyProgress>> get() = copyProgress
+
+    override fun newFileRefusal(folderId: String, path: String): ChangeRefusal? {
+        if (!visibleFolder(folderId) || offline.value || !changesAllowed(folderId)) return ChangeRefusal.UNAVAILABLE
+        PhoneChanges.destinationProblem(path)?.let { return it }
+        if (nameTaken(folderId, path, except = null)) return ChangeRefusal.NAME_TAKEN
+        val guarded = changes.guarded(folderId) ?: return ChangeRefusal.STORAGE
+        if (guarded.any { PhoneChanges.foldCase(it) == PhoneChanges.foldCase(path) }) return ChangeRefusal.NAME_TAKEN
+        return null
+    }
+
+    override suspend fun addFiles(folderId: String, files: List<NewFile>): AddFilesResult {
+        cataloguePublished.first { it }
+        val queued = catalogueLock.withLock {
+            val folded = files.map { PhoneChanges.foldCase(it.path) }
+            val refusals = files.mapIndexed { i, file ->
+                newFileRefusal(folderId, file.path)
+                    ?: ChangeRefusal.NAME_TAKEN.takeIf { folded.indexOf(folded[i]) != i }
+            }.toMutableList()
+            val known = files.sumOf { it.size ?: 0L }
+            if (refusals.all { it == null } && known > freeSpace()) refusals.fill(ChangeRefusal.NO_SPACE)
+            if (refusals.any { it != null }) {
+                files.forEach { it.discard() }
+                return AddFilesResult.Refused(refusals)
+            }
+            val entries = mutableListOf<PhoneChange>()
+            for (file in files) {
+                val entry = changes.add(
+                    PhoneChange("", folderId, PhoneChange.Kind.NEW, to = file.path, size = file.size ?: 0, state = PhoneChange.State.COPYING),
+                ).getOrElse { error ->
+                    entries.forEach { changes.remove(it.id) }
+                    copyProgress.update { it - entries.map { e -> e.id }.toSet() }
+                    files.forEach { it.discard() }
+                    val refusal = (error as? PhoneChanges.RefusedChange)?.refusal ?: ChangeRefusal.STORAGE
+                    return AddFilesResult.Refused(files.map { refusal })
+                }
+                entries += entry
+                copyProgress.update { it + (entry.id to CopyProgress(0, file.size, folderId = folderId, path = file.path)) }
+            }
+            entries
+        }
+        DiagnosticLog.info("Files added on the phone: ${queued.size}, copying")
+        scope.launch(Dispatchers.IO) {
+            queued.zip(files).forEach { (entry, file) -> copyIn(entry.id, folderId, file) }
+        }
+        return AddFilesResult.Queued(queued.map { it.id })
+    }
+
+    /**
+     * Copies [file] into the part file of change [id], then moves it to the outbox and queues the
+     * change. A cancel during the copy ends it; a failure drops the entry and is shown as failed.
+     */
+    private suspend fun copyIn(id: String, folderId: String, file: NewFile) {
+        val part = changes.partFile(id)
+        try {
+            var done = 0L
+            var shownAt = monotonicMillis()
+            part.parentFile?.mkdirs()
+            file.open().use { input ->
+                java.io.FileOutputStream(part).use { output ->
+                    val buffer = ByteArray(COPY_BUFFER)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                        done += read
+                        if (monotonicMillis() - shownAt >= COPY_PROGRESS_MILLIS) {
+                            shownAt = monotonicMillis()
+                            if (changes.get(id) == null) throw CancelledCopy()
+                            copyProgress.update { it + (id to (it[id] ?: CopyProgress(0, file.size, folderId = folderId, path = file.path)).copy(doneBytes = done)) }
+                        }
+                    }
+                    output.fd.sync()
+                }
+            }
+            catalogueLock.withLock {
+                if (changes.get(id) == null) throw CancelledCopy()
+                java.nio.file.Files.move(part.toPath(), changes.outboxFile(id).toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+                check(changes.update(id) { it.copy(state = PhoneChange.State.QUEUED, size = done) }) { "Could not queue a copied file" }
+            }
+            copyProgress.update { it - id }
+            DiagnosticLog.info("Change from the phone queued: new")
+            transfers.request(TransferRequest(SyncKind.SYNC))
+        } catch (e: Exception) {
+            part.delete()
+            val cancelled = e is CancelledCopy
+            withContext(NonCancellable) { catalogueLock.withLock { changes.remove(id) } }
+            copyProgress.update { if (cancelled) it - id else it + (id to (it[id] ?: CopyProgress(0, file.size, folderId = folderId, path = file.path)).copy(failed = true)) }
+            if (!cancelled) DiagnosticLog.info("A file added on the phone could not be copied: ${DiagnosticText.reason(e)}")
+            if (e is CancellationException) throw e
+        } finally {
+            file.discard()
+        }
+    }
+
+    private class CancelledCopy : Exception("cancelled")
+
+    /**
+     * Queues a rename or delete of a file on the phone and asks for a Sync, which sends it first.
+     * The file must be on the phone; a new name must be one a computer can create and must not
+     * exist in the folder, ignoring case.
+     */
+    private fun queueChange(change: PhoneChange): ChangeRefusal? {
+        if (!visibleFolder(change.folderId) || offline.value || !changesAllowed(change.folderId)) return ChangeRefusal.UNAVAILABLE
+        val copy = change.from?.let { catalogue.entries(change.folderId)[it] } ?: return ChangeRefusal.UNAVAILABLE
+        change.to?.let { to ->
+            PhoneChanges.destinationProblem(to)?.let { return it }
+            if (nameTaken(change.folderId, to, except = change.from)) return ChangeRefusal.NAME_TAKEN
+        }
+        val entry = changes.add(change.copy(size = copy.size)).getOrElse {
+            return (it as? PhoneChanges.RefusedChange)?.refusal ?: ChangeRefusal.STORAGE
+        }
+        DiagnosticLog.info("Change from the phone queued: ${entry.kind.name.lowercase()}")
+        transfers.request(TransferRequest(SyncKind.SYNC))
+        return null
+    }
+
+    /**
+     * Whether [path] or one of its parents names an existing entry of the folder other than
+     * [except], ignoring case: a computer with a case-insensitive filesystem could not hold both.
+     */
+    private fun nameTaken(folderId: String, path: String, except: String?): Boolean {
+        val tree = folders.value[folderId]?.tree ?: return true
+        val names = foldedNames(tree)
+        fun others(name: String) = names[PhoneChanges.foldCase(name)].orEmpty().filter { it.path != except }
+        if (others(path).isNotEmpty()) return true
+        // A parent that exists as a file blocks the name too.
+        var parent = path.parentPath()
+        while (parent.isNotEmpty()) {
+            if (others(parent).any { !it.isDirectory }) return true
+            parent = parent.parentPath()
+        }
+        return false
+    }
+
+    /** The last tree's entries by case-folded path, kept while the tree stays the same. */
+    @Volatile private var folded: Pair<List<RemoteEntry>, Map<String, List<RemoteEntry>>>? = null
+
+    private fun foldedNames(tree: List<RemoteEntry>): Map<String, List<RemoteEntry>> =
+        folded?.takeIf { it.first === tree }?.second
+            ?: tree.groupBy { PhoneChanges.foldCase(it.path) }.also { folded = tree to it }
+
+    override suspend fun cancelChange(id: String): Boolean = withContext(Dispatchers.IO) {
+        catalogueLock.withLock {
+            // A failed copy has no entry: cancelling it dismisses it.
+            val entry = changes.get(id) ?: return@withLock true.also { copyProgress.update { it - id } }
+            if (entry.state == PhoneChange.State.CONFIRMED) return@withLock false
+            if (runningChange == id) {
+                // A job the bridge no longer runs, after an error or a stop, does not hold the entry.
+                val running = runCatching { process.changeProgress(id).state == "running" }.getOrDefault(false)
+                if (running) return@withLock false
+                runningChange = null
+            }
+            if (entry.attempted && !resultAbsent(entry)) return@withLock false
+            changes.remove(id).also { removed ->
+                if (removed) DiagnosticLog.info("Change from the phone cancelled: ${entry.kind.name.lowercase()}")
+            }
+        }
+    }
+
+    /**
+     * Whether the index shows none of an attempted change's result: the old name not deleted and
+     * the new name absent. False while Syncthing is not running, since the index is unknown; the
+     * next run then finishes a change that computers already have.
+     */
+    private fun resultAbsent(entry: PhoneChange): Boolean {
+        if (!process.isRunning()) return false
+        val files = runCatching { process.globalFiles(entry.folderId, entry.paths) }.getOrNull() ?: return false
+        val byName = files.associateBy { it.name }
+        val fromKept = entry.from?.let { byName[it]?.state == IndexState.FILE } ?: true
+        val toFree = entry.to?.let { byName[it]?.state.let { state -> state == null || state == IndexState.ABSENT || state == IndexState.DELETED } } ?: true
+        return fromKept && toFree
+    }
+
+    override val changeQueueReadable: StateFlow<Boolean> get() = changes.readable
+
+    override suspend fun resetChanges(): Boolean = withContext(Dispatchers.IO) {
+        catalogueLock.withLock {
+            changes.reset().also { reset ->
+                if (reset) DiagnosticLog.info("The unreadable queue of changes from the phone was set aside; files added on the phone stay in the outbox")
+            }
+        }
+    }
+
+    /** Records how a change the bridge ran ended. */
+    internal suspend fun endChange(change: PhoneChange, progress: ChangeProgress) = withContext(Dispatchers.IO) {
+        catalogueLock.withLock {
+            runningChange = null
+            recordChange(change, progress)
+        }
+        refreshRequests?.trySend(setOf(change.folderId))
+        Unit
+    }
+
+    /** Called under [catalogueLock]: records how a change ended. */
+    private fun recordChange(change: PhoneChange, progress: ChangeProgress) {
+        val entry = changes.get(change.id) ?: return
+        val kind = entry.kind.name.lowercase()
+        when (progress.state) {
+            "applied" -> {
+                val result = progress.result?.copy(name = checkNotNull(entry.to))
+                check(changes.update(entry.id) { it.copy(state = PhoneChange.State.CONFIRMED, result = result) }) {
+                    "Could not record a confirmed change"
+                }
+                DiagnosticLog.info("Change from the phone confirmed by a computer: $kind")
+                finishConfirmed(checkNotNull(changes.get(entry.id)))
+            }
+            "superseded", "refused" -> when {
+                entry.kind == PhoneChange.Kind.RENAME && !progress.partial &&
+                    entry.from in progress.mine && entry.to !in progress.mine -> {
+                    // The old name is deleted everywhere, also by an earlier attempt whose result
+                    // was not recorded, but a computer's newer file took the new one: the phone's
+                    // copy is the only one left, so it goes under a conflict name.
+                    val name = PhoneChanges.conflictName(checkNotNull(entry.to), wallClock(), live.value.deviceId.take(7))
+                    changes.update(entry.id) { it.copy(to = name) }
+                    DiagnosticLog.info("A computer's file took the new name of a file renamed on the phone; it is sent under a conflict name")
+                }
+                entry.kind == PhoneChange.Kind.NEW -> {
+                    // A computer's newer file took the name: the phone's file goes under a conflict name.
+                    val name = PhoneChanges.conflictName(checkNotNull(entry.to), wallClock(), live.value.deviceId.take(7))
+                    changes.update(entry.id) { it.copy(to = name) }
+                    DiagnosticLog.info("A computer's file took the name of a file added on the phone; it is sent under a conflict name")
+                }
+                else -> {
+                    changes.remove(entry.id)
+                    DiagnosticLog.info(when {
+                        progress.partial -> "Renamed on the computers, but an edit there kept the old name too"
+                        progress.state == "refused" -> "Change from the phone dropped: the file changed on a computer first ($kind)"
+                        else -> "Change from the phone dropped: a newer change on a computer won ($kind)"
+                    })
+                }
+            }
+            "cancelled" -> Unit
+            else -> {
+                changes.update(entry.id) { it.copy(failures = it.failures + 1) }
+                DiagnosticLog.info("Change from the phone not sent ($kind): ${progress.reason.ifEmpty { progress.error }}")
+            }
+        }
+    }
+
+    /**
+     * Called under [catalogueLock]: updates the library for a change a computer confirmed, then
+     * deletes its entry. Each step can be repeated after a crash; the entry goes last, and until
+     * then its paths are guarded, so no cleanup touches them.
+     */
+    private fun finishConfirmed(entry: PhoneChange) {
+        val folderId = entry.folderId
+        when (entry.kind) {
+            PhoneChange.Kind.NEW -> {
+                val result = checkNotNull(entry.result)
+                selection.select(folderId, result.name, result)
+                catalogue.publishNew(folderId, changes.outboxFile(entry.id), result)
+            }
+            PhoneChange.Kind.RENAME -> {
+                val result = checkNotNull(entry.result)
+                // The phone's rename wins over a deselect recorded for either name.
+                selection.select(folderId, result.name, result)
+                selection.forget(folderId, checkNotNull(entry.from))
+                catalogue.moveLocal(folderId, entry.from, result, selection)
+            }
+            PhoneChange.Kind.DELETE -> {
+                // Only this file: a rule on a parent directory stays, whatever it keeps.
+                selection.forget(folderId, checkNotNull(entry.from))
+                catalogue.forget(folderId, entry.from)
+            }
+        }
+        // A rule that is only in memory would be lost with the entry at the next start.
+        check(selection.saved) { "Could not save the selection of a finished change" }
+        check(changes.remove(entry.id)) { "Could not end a finished change" }
+        folders.update { current ->
+            val data = current[folderId] ?: return@update current
+            val held = catalogue.entries(folderId)
+            current + (folderId to data.copy(held = held, local = data.local.filterKeys { it in held } +
+                held.keys.filter { it !in data.local }.associateWith { LocalCopy.CURRENT }))
+        }
     }
 
     private fun saveCache(): Boolean {
@@ -1549,6 +1914,7 @@ internal class RestSyncEngine(
             removalFailed = removalFailed,
             networkPending = networkPending,
             lastSyncMillis = l.lastSync,
+            queuedChanges = availability.queuedChanges,
         )
     }
 
@@ -1558,6 +1924,8 @@ internal class RestSyncEngine(
         const val REFRESH_DELAY_MILLIS = 250L
         const val RETRY_MILLIS = 1_000L
         const val DATA_USAGE_MILLIS = 10 * 60_000L
+        const val COPY_BUFFER = 256 * 1024
+        const val COPY_PROGRESS_MILLIS = 200L
 
         fun millisSince(t0: Long) = (System.nanoTime() - t0) / 1_000_000
 

@@ -56,6 +56,7 @@ type running struct {
 	cfg            config.Wrapper
 	homeDir        string
 	job            *downloadJob
+	change         *changeJob
 	downloads      downloadSession
 	cancel         context.CancelFunc
 	wg             sync.WaitGroup
@@ -236,6 +237,12 @@ func start(home string, network networkOptions, deviceName string) (*running, er
 		r.shutdown()
 		return nil, fmt.Errorf("config: %w", err)
 	}
+	// Folders run only after the app starts, so a change cut short never
+	// runs send-only and its copies are gone before the first scan.
+	if err := recoverChange(cfg, homeDir); err != nil {
+		r.shutdown()
+		return nil, err
+	}
 	if network.LocalOnly {
 		// Devices paired later in this session serve no blocks.
 		r.downloads.devices = make(map[protocol.DeviceID]bool)
@@ -299,6 +306,16 @@ func force(cfg config.Wrapper, apiKey string, network networkOptions, myID proto
 		o.StartBrowser = false
 		network.apply(o)
 		restrictDevices(c, myID, allowed)
+		// The phone's folders hold files only during a change from the
+		// phone, which scans exactly its paths. Library copies are 0600,
+		// and a send-only folder must make no conflict copies.
+		for i := range c.Folders {
+			f := &c.Folders[i]
+			f.FSWatcherEnabled = false
+			f.RescanIntervalS = 0
+			f.IgnorePerms = true
+			f.MaxConflicts = 0
+		}
 	})
 	if err != nil {
 		return err

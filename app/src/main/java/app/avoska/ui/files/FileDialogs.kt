@@ -2,6 +2,14 @@ package app.avoska.ui.files
 
 import android.content.ClipData
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -65,6 +73,7 @@ fun FileMenuSheet(
                 when (action) {
                     MenuAction.OPEN -> MenuLine(R.drawable.ic_play, stringResource(R.string.action_open)) { onAction(action) }
                     MenuAction.OPEN_WITH -> MenuLine(R.drawable.ic_play, stringResource(R.string.action_open_with)) { onAction(action) }
+                    MenuAction.SAVE_TO_DOWNLOADS -> MenuLine(R.drawable.ic_save, stringResource(R.string.action_save_to_downloads)) { onAction(action) }
                     MenuAction.DOWNLOAD_NOW -> MenuLine(
                         icon = R.drawable.ic_down,
                         title = stringResource(R.string.action_download_now),
@@ -77,7 +86,9 @@ fun FileMenuSheet(
                         ),
                         enabled = canDownload,
                     ) { onAction(action) }
-                    MenuAction.REMOVE -> MenuLine(R.drawable.ic_trash, stringResource(R.string.action_remove)) { onAction(action) }
+                    MenuAction.RENAME -> MenuLine(R.drawable.ic_doc, stringResource(R.string.action_rename)) { onAction(action) }
+                    MenuAction.MOVE -> MenuLine(R.drawable.ic_folder, stringResource(R.string.action_move)) { onAction(action) }
+                    MenuAction.DELETE -> MenuLine(R.drawable.ic_trash, stringResource(R.string.action_delete)) { onAction(action) }
                     MenuAction.DETAILS -> MenuLine(R.drawable.ic_info, stringResource(R.string.action_details)) { onAction(action) }
                 }
             }
@@ -202,5 +213,92 @@ fun DetailsDialog(row: FileRow, onDismiss: () -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) } },
+    )
+}
+
+/** Delete…: the file goes from the phone and from every computer. */
+@Composable
+fun DeleteDialog(row: FileRow, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.delete_title, row.entry.name)) },
+        text = { Text(stringResource(R.string.delete_text), fontSize = 15.sp, lineHeight = 22.sp) },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(stringResource(R.string.delete_confirm), fontSize = 15.sp) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), fontSize = 15.sp) } },
+    )
+}
+
+/** Rename…: a new name in the same directory, on the phone and on every computer. */
+@Composable
+fun RenameDialog(dialog: ChangeDialog, onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
+    var name by rememberSaveable(dialog.ref) { mutableStateOf(dialog.ref.name) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.rename_title)) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                singleLine = true,
+                isError = dialog.refusal != null,
+                supportingText = dialog.refusal?.let { { Text(stringResource(app.avoska.ui.share.refusalText(it))) } },
+                modifier = Modifier.fillMaxWidth().testTag("rename_name"),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(name) }, enabled = name.isNotEmpty() && name != dialog.ref.name) {
+                Text(stringResource(R.string.rename_confirm), fontSize = 15.sp)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), fontSize = 15.sp) } },
+    )
+}
+
+/** Move…: another directory of the same folder, on the phone and on every computer. */
+@Composable
+fun MoveDialog(
+    dialog: ChangeDialog,
+    folderLabel: String,
+    dirs: List<String>,
+    onOpen: (String) -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.move_title, dialog.ref.name)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    (listOf(folderLabel) + dialog.dir.split('/').filter { it.isNotEmpty() }).joinToString(" / "),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                if (dialog.dir.isNotEmpty()) {
+                    MenuLine(R.drawable.ic_back, stringResource(R.string.share_up)) { onOpen(dialog.dir.substringBeforeLast('/', "")) }
+                }
+                dirs.forEach { name ->
+                    MenuLine(R.drawable.ic_folder, name) { onOpen(if (dialog.dir.isEmpty()) name else "${dialog.dir}/$name") }
+                }
+                dialog.refusal?.let { Text(stringResource(app.avoska.ui.share.refusalText(it)), color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, enabled = dialog.dir != dialog.ref.parent) {
+                Text(stringResource(R.string.move_confirm), fontSize = 15.sp)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), fontSize = 15.sp) } },
+    )
+}
+
+/** Reset changes: sets the unreadable queue aside; files added on the phone stay in the app. */
+@Composable
+fun ResetChangesDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.reset_changes_title)) },
+        text = { Text(stringResource(R.string.reset_changes_text), fontSize = 15.sp, lineHeight = 22.sp) },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(stringResource(R.string.reset_changes), fontSize = 15.sp) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), fontSize = 15.sp) } },
     )
 }

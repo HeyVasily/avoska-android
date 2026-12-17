@@ -6,6 +6,7 @@ import app.avoska.engine.EngineTrace
 import app.avoska.ui.Screen
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.settings.NetworkServersViewModel
+import app.avoska.ui.share.ShareViewModel
 
 /** Release builds have no debug scenes. The debug source set has the real implementation. */
 object DebugHooks {
@@ -28,4 +29,7 @@ object DebugHooks {
 
     @Suppress("UNUSED_PARAMETER")
     fun onFilesViewModel(viewModel: FilesViewModel) = Unit
+
+    @Suppress("UNUSED_PARAMETER")
+    fun onShareViewModel(viewModel: ShareViewModel) = Unit
 }

@@ -3,13 +3,23 @@ package app.avoska.ui.files
 import app.avoska.SortOrder
 import app.avoska.engine.Entry
 import app.avoska.engine.EntryState
+import app.avoska.engine.PhoneChanges
 
 enum class FilesTab { ALL, ON_DEVICE }
 
-enum class MenuAction { DOWNLOAD_NOW, OPEN, OPEN_WITH, REMOVE, DETAILS }
+enum class MenuAction { DOWNLOAD_NOW, OPEN, OPEN_WITH, SAVE_TO_DOWNLOADS, RENAME, MOVE, DELETE, DETAILS }
 
-/** An engine entry as a row. [onDeviceTab] rows sit under an [OnDeviceGroup] that names their folder. */
-data class FileRow(val entry: Entry, val onDeviceTab: Boolean = false) {
+/**
+ * An engine entry as a row. [onDeviceTab] rows sit under an [OnDeviceGroup] that names their folder.
+ * [changes]: its folder takes changes from the phone. [pending]: a change of it that no computer has
+ * confirmed, which keeps it on the phone.
+ */
+data class FileRow(
+    val entry: Entry,
+    val onDeviceTab: Boolean = false,
+    val changes: Boolean = false,
+    val pending: Boolean = false,
+) {
     /** Only the actions that apply to the entry's state (ui.md, flow 3). */
     val menuActions: List<MenuAction>
         get() = buildList {
@@ -17,9 +27,16 @@ data class FileRow(val entry: Entry, val onDeviceTab: Boolean = false) {
             if (onDevice && !entry.isFolder) {
                 add(MenuAction.OPEN)
                 add(MenuAction.OPEN_WITH)
+                add(MenuAction.SAVE_TO_DOWNLOADS)
             }
             if (entry.state != EntryState.OnDevice && entry.state !is EntryState.Downloading) add(MenuAction.DOWNLOAD_NOW)
-            if (onDevice) add(MenuAction.REMOVE)
+            // An ignore line cannot hold a name with control characters or spaces at its ends. The
+            // copy must be the current version: an outdated one is refused by the computers.
+            if (entry.state == EntryState.OnDevice && !entry.isFolder && changes && !pending && PhoneChanges.ignoreSafe(entry.ref.path)) {
+                add(MenuAction.RENAME)
+                add(MenuAction.MOVE)
+                add(MenuAction.DELETE)
+            }
             add(MenuAction.DETAILS)
         }
 }

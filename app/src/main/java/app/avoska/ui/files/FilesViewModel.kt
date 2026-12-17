@@ -94,8 +94,18 @@ sealed interface FilesMessage {
     data object SyncNotChanged : FilesMessage
     data class DownloadNeedsSpace(val bytes: Long) : FilesMessage
     data object SelectionNotSaved : FilesMessage
+    data object ChangeNotCancelled : FilesMessage
+    data class ChangeRefused(val refusal: app.avoska.engine.ChangeRefusal) : FilesMessage
+    /** A file whose change no computer has confirmed stays on the phone. */
+    data object ChangePending : FilesMessage
+    data object ChangesNotReset : FilesMessage
+    data object SavedToDownloads : FilesMessage
+    data object SaveFailed : FilesMessage
     class FolderAcceptFailed(val offer: FolderOffer) : FilesMessage
 }
+
+/** A change from the phone not yet confirmed; [copy] while an added file is copied in. */
+data class PendingChangeRow(val change: app.avoska.engine.PhoneChange, val copy: app.avoska.engine.CopyProgress?)
 
 /** A folder offer; one that [needsPassword] opens the Folder password screen before it is accepted. */
 data class OfferItem(val offer: FolderOffer, val deviceName: String, val needsPassword: Boolean)
@@ -161,12 +171,33 @@ data class FilesUiState(
     val introducerOffer: IntroducerOffer? = null,
     /** Matches of an open search with text; the screen shows them instead of [list]. */
     val search: SearchResults? = null,
+    /** Delete…: the file to delete from the phone and the computers, once confirmed. */
+    val confirmDelete: FileRow? = null,
+    /** Rename… or Move… of a file on the phone. */
+    val change: ChangeDialog? = null,
+    /** Reset changes asks first: it drops the changes no computer has. */
+    val confirmReset: Boolean = false,
+    /** False when the queue of changes from the phone could not be read; Reset changes then shows. */
+    val changesReadable: Boolean = true,
 ) {
     val connection: Connection get() = connectionDetails.connection
     val rows: List<FileRow>? get() = (list as? FilesList.Rows)?.entries
 }
 
 class TapDownload(val ref: FileRef)
+
+/**
+ * Rename… ([move] false) or Move… of [ref]: the new name, or the directory to move to, and why the
+ * last attempt was refused.
+ */
+data class ChangeDialog(
+    val ref: FileRef,
+    val move: Boolean,
+    val dir: String = ref.parent,
+    val refusal: app.avoska.engine.ChangeRefusal? = null,
+    /** The change is being queued: further taps wait for its answer. */
+    val saving: Boolean = false,
+)
 
 /** Identity matters: a new Remove press is a new request even for the same files. */
 class RemoveGroupRequest(val path: String, val refs: Set<FileRef>)
@@ -194,6 +225,9 @@ private data class LocalUi(
     val tapDownload: TapDownload? = null,
     val open: OpenRequest? = null,
     val noPlayer: NoPlayer? = null,
+    val delete: FileRef? = null,
+    val change: ChangeDialog? = null,
+    val confirmReset: Boolean = false,
     /**
      * Keep choices shown before the listing has them. A saved one is dropped once the listing shows
      * it or no longer lists the file, or when a later Download now of it or a folder above it ran;
@@ -218,6 +252,8 @@ class FilesViewModel(
     fromStorage: Boolean = false,
     stopTimeoutMillis: Long = STOP_TIMEOUT_MILLIS,
     internal val searchOnly: Boolean = false,
+    /** Starts a copy of a file of the library to shared Downloads, beyond this screen; then reports whether it was saved. */
+    private val saveToDownloads: (OpenTarget, (Boolean) -> Unit) -> Unit = { _, done -> done(false) },
 ) : ViewModel() {
     private val local = MutableStateFlow(
         when {
@@ -275,11 +311,12 @@ class FilesViewModel(
                 ::Pair,
             ),
             local,
-            indexDeadline,
-        ) { status, prefs, (listing, matches), _, _ ->
+            // The unconfirmed changes; null while the queue cannot be read.
+            combine(indexDeadline, engine.phoneChanges, engine.changeQueueReadable) { _, changes, readable -> changes.takeIf { readable } },
+        ) { status, prefs, (listing, matches), _, queue ->
             // combine can still hold the state from before the last change, such as an expired request.
             val ui = local.value
-            build(status, prefs, listing, ui, matches).also { state ->
+            build(status, prefs, listing, ui, matches, queue).also { state ->
                 // A saved choice is dropped once the listing shows it, or no longer lists the file.
                 // Search results count as listed, so a result in another folder keeps its choice.
                 if (listing != null) {
@@ -299,13 +336,35 @@ class FilesViewModel(
             .stateIn(
                 viewModelScope,
                 SharingStarted.WhileSubscribed(stopTimeoutMillis),
-                build(engine.status.value, settings.preferences.value, null, local.value),
+                build(engine.status.value, settings.preferences.value, null, local.value, queue = engine.phoneChanges.value.takeIf { engine.changeQueueReadable.value }),
             )
 
     init {
         // The screen collects only once its first frame is composed. Reading the listing from the
         // start lets it arrive while that frame fades in, rather than as a "Getting the file list" step.
         viewModelScope.launch { withTimeoutOrNull(FIRST_LISTING_WAIT_MILLIS) { uiState.first { lastListing.value != null } } }
+    }
+
+    /**
+     * Changes from the phone at or under this directory that no computer has confirmed yet, with
+     * the copy of an added file while it runs.
+     */
+    val changes: StateFlow<List<PendingChangeRow>> =
+        combine(engine.phoneChanges, engine.copies) { queue, copies ->
+            fun here(path: String) = dir.isEmpty() || path.isAtOrUnder(dir)
+            val pending = queue.filter { change -> change.folderId == folderId && change.paths.any(::here) }
+                .map { PendingChangeRow(it, copies[it.id]) }
+            // A failed copy has left the queue; it shows first until it is dismissed.
+            val queued = queue.mapTo(mutableSetOf()) { it.id }
+            copies.filter { (id, copy) -> copy.failed && id !in queued && copy.folderId == folderId && here(copy.path) }
+                .map { (id, copy) -> PendingChangeRow(app.avoska.engine.PhoneChange(id, copy.folderId, app.avoska.engine.PhoneChange.Kind.NEW, to = copy.path), copy) } + pending
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(stopTimeoutMillis), emptyList())
+
+    /** Cancels a change that has not run; one that ran stays when the index may show it. */
+    fun cancelChange(id: String) {
+        viewModelScope.launch {
+            if (!engine.cancelChange(id)) local.update { it.copy(message = FilesMessage.ChangeNotCancelled) }
+        }
     }
 
     fun answerIntroducerOffer(deviceId: String, accept: Boolean) {
@@ -351,6 +410,7 @@ class FilesViewModel(
 
     fun toggleKeep(row: FileRow, keep: Boolean) {
         when {
+            !keep && row.pending -> local.update { it.copy(message = FilesMessage.ChangePending) }
             keep -> setKeep(row.entry.ref, true)
             row.entry.hasLocalCopy -> requestRemove(row.entry.ref)
             // Flow 4: nothing on the device, at most a partial download, so no confirmation.
@@ -520,8 +580,89 @@ class FilesViewModel(
             }
             MenuAction.OPEN -> openFile(row)
             MenuAction.OPEN_WITH -> openFile(row.entry, chooseApp = true)
-            MenuAction.REMOVE -> requestRemove(row.entry.ref)
+            MenuAction.SAVE_TO_DOWNLOADS -> saveToDownloads(row.entry.ref)
+            MenuAction.DELETE -> local.update { it.copy(delete = row.entry.ref) }
+            MenuAction.RENAME -> local.update { it.copy(change = ChangeDialog(row.entry.ref, move = false)) }
+            MenuAction.MOVE -> local.update { it.copy(change = ChangeDialog(row.entry.ref, move = true)) }
             MenuAction.DETAILS -> local.update { it.copy(details = row.entry.ref) }
+        }
+    }
+
+    /** Copies the file's local copy, as it is, to shared Downloads and says how it went. */
+    private fun saveToDownloads(ref: FileRef) {
+        viewModelScope.launch {
+            val target = withContext(Dispatchers.IO) { engine.openTarget(ref) }
+            if (target == null) {
+                local.update { it.copy(message = FilesMessage.FileMissing) }
+                return@launch
+            }
+            saveToDownloads(target) { saved ->
+                local.update { it.copy(message = if (saved) FilesMessage.SavedToDownloads else FilesMessage.SaveFailed) }
+            }
+        }
+    }
+
+    /** Delete…: queues the delete for the phone and every computer. */
+    fun confirmDelete() {
+        val ref = local.value.delete ?: return
+        local.update { it.copy(delete = null) }
+        viewModelScope.launch {
+            val refusal = withContext(Dispatchers.IO) { engine.deleteEverywhere(ref.folderId, ref.path) }
+            if (refusal != null) local.update { it.copy(message = FilesMessage.ChangeRefused(refusal)) }
+        }
+    }
+
+    fun dismissDelete() = local.update { it.copy(delete = null) }
+
+    /**
+     * Rename… with [name], or Move… to the dialog's directory: queues the change, which the next
+     * Sync sends; a refusal keeps the dialog open and says why.
+     */
+    fun confirmChange(name: String) {
+        val shown = local.value.change ?: return
+        // A second tap while the first one is being queued would only be refused.
+        if (shown.saving) return
+        if ('/' in name) {
+            local.update { it.copy(change = shown.copy(refusal = app.avoska.engine.ChangeRefusal.INVALID_NAME)) }
+            return
+        }
+        val to = if (shown.dir.isEmpty()) name else "${shown.dir}/$name"
+        val dialog = shown.copy(saving = true, refusal = null)
+        local.update { it.copy(change = dialog) }
+        viewModelScope.launch {
+            val refusal = if (to == dialog.ref.path) null
+                else withContext(Dispatchers.IO) { engine.renameFile(dialog.ref.folderId, dialog.ref.path, to) }
+            local.update {
+                if (it.change != dialog) it
+                else it.copy(change = if (refusal == null) null else dialog.copy(saving = false, refusal = refusal))
+            }
+        }
+    }
+
+    /** Move…: shows the directories of [dir], "" for the folder root. */
+    fun moveIn(dir: String) = local.update { ui -> ui.copy(change = ui.change?.takeUnless { it.saving }?.copy(dir = dir, refusal = null) ?: ui.change) }
+
+    fun dismissChange() = local.update { it.copy(change = null) }
+
+    /** The directories in the Move… dialog's directory. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val moveDirs: StateFlow<List<String>> = local.map { ui -> ui.change?.takeIf { it.move }?.let { it.ref.folderId to it.dir } }
+        .distinctUntilChanged()
+        .flatMapLatest { target ->
+            if (target == null) flow { emit(emptyList()) }
+            else engine.fileList(target.first, target.second).map { list ->
+                list.entries.filter { it.isFolder }.map { it.name }.sortedWith(String.CASE_INSENSITIVE_ORDER)
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+
+    fun requestResetChanges() = local.update { it.copy(confirmReset = true) }
+    fun dismissResetChanges() = local.update { it.copy(confirmReset = false) }
+
+    /** Sets an unreadable queue of changes aside, so copies can be removed again. */
+    fun confirmResetChanges() {
+        local.update { it.copy(confirmReset = false) }
+        viewModelScope.launch {
+            if (!engine.resetChanges()) local.update { it.copy(message = FilesMessage.ChangesNotReset) }
         }
     }
 
@@ -543,6 +684,10 @@ class FilesViewModel(
     fun confirmRemoveGroup(shown: OnDeviceGroup) {
         if (local.value.removeGroup?.path != shown.path) return
         local.update { it.copy(removeGroup = null) }
+        if (shown.rows.any { it.pending }) {
+            local.update { it.copy(message = FilesMessage.ChangePending) }
+            return
+        }
         val refs = shown.rows.map { it.entry.ref }
         // Deselecting the tapped file ends its download, so it does not open later by itself.
         if (pendingRef in refs) cancelPendingOpen()
@@ -621,6 +766,7 @@ class FilesViewModel(
         listing: FileList?,
         ui: LocalUi,
         matches: SearchMatches? = null,
+        queue: List<app.avoska.engine.PhoneChange>?,
     ): FilesUiState {
         val folder = status.folders.firstOrNull { it.id == folderId }
         val label = folder?.label ?: folderId
@@ -631,8 +777,16 @@ class FilesViewModel(
         }
         val sort = ui.sort ?: prefs.sortOrder
         fun shown(entry: Entry) = ui.keeps[entry.ref]?.let { entry.copy(keep = it.keep) } ?: entry
-        val rows = if (ui.tab == FilesTab.ALL) listing?.entries?.map { FileRow(shown(it)) }
-            else onDevice?.map { FileRow(shown(it), onDeviceTab = true) }
+        // Search results can come from every folder: each row takes its own folder's rules.
+        val takesChanges = status.folders.filter { it.takesChanges }.mapTo(mutableSetOf()) { it.id }
+        // Paths of unconfirmed changes by folder; all of them while the queue cannot be read.
+        val guarded = queue?.groupBy({ it.folderId }, { it.paths })
+        fun row(entry: Entry, onDeviceTab: Boolean) = FileRow(
+            shown(entry), onDeviceTab, changes = entry.ref.folderId in takesChanges,
+            pending = guarded == null || guarded[entry.ref.folderId].orEmpty().any { paths -> paths.any { it.isAtOrUnder(entry.ref.path) } },
+        )
+        val rows = if (ui.tab == FilesTab.ALL) listing?.entries?.map { row(it, false) }
+            else onDevice?.map { row(it, true) }
         val list = if (listing?.acceptFailed == true && ui.tab == FilesTab.ALL && status.listSource != ListSource.OFFLINE) {
             FilesList.Unavailable
         } else filesList(
@@ -646,7 +800,7 @@ class FilesViewModel(
             found.copy(entries = groups.flatMap { it.rows }, groups = groups)
         }
         val search = matches?.let { found ->
-            searchResults(found, ui.tab, sort, ::shown) {
+            searchResults(found, ui.tab, sort, ::row) {
                 when {
                     // This folder's own state says why, such as which computer is not connected.
                     !searchOnly && list !is FilesList.Rows -> list
@@ -691,6 +845,10 @@ class FilesViewModel(
             open = ui.open,
             noPlayer = ui.noPlayer,
             search = search,
+            confirmDelete = ui.delete?.let(byRef::get),
+            change = ui.change,
+            confirmReset = ui.confirmReset,
+            changesReadable = guarded != null,
         )
     }
 
@@ -751,7 +909,7 @@ internal fun syncBar(status: EngineStatus, prefs: Preferences): SyncBar {
         networkOff -> SyncBlock.NETWORK_OFF
         !status.syncNetworkAllowed -> SyncBlock.NETWORK_NOT_ALLOWED
         connectionBlock(status) != null -> connectionBlock(status)
-        !status.hasPendingFiles -> SyncBlock.NOTHING_TO_DOWNLOAD
+        !status.hasPendingFiles && status.queuedChanges == 0 -> SyncBlock.NOTHING_TO_DOWNLOAD
         status.spaceRequired > status.freeBytes -> SyncBlock.NOT_ENOUGH_SPACE
         else -> null
     }

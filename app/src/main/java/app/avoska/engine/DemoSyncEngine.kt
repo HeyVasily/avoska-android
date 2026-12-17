@@ -428,6 +428,51 @@ class DemoSyncEngine(
         true
     }
 
+    // Changes from the phone: queued for the screens; the demo never sends them.
+    private val changes = MutableStateFlow<List<PhoneChange>>(emptyList())
+    private val copying = MutableStateFlow<Map<String, CopyProgress>>(emptyMap())
+    private var changeIds = 0
+    override val phoneChanges: StateFlow<List<PhoneChange>> = changes.asStateFlow()
+    override val copies: StateFlow<Map<String, CopyProgress>> = copying.asStateFlow()
+
+    private fun queue(change: PhoneChange): ChangeRefusal? = synchronized(lock) {
+        if (change.paths.any { path -> changes.value.any { path in it.paths } }) return ChangeRefusal.PENDING_CHANGE
+        change.to?.let { PhoneChanges.destinationProblem(it) }?.let { return it }
+        changes.value = changes.value + change.copy(id = "demo-${++changeIds}")
+        null
+    }
+
+    override fun renameFile(folderId: String, from: String, to: String): ChangeRefusal? =
+        queue(PhoneChange("", folderId, PhoneChange.Kind.RENAME, from = from, to = to))
+
+    override fun deleteEverywhere(folderId: String, path: String): ChangeRefusal? =
+        queue(PhoneChange("", folderId, PhoneChange.Kind.DELETE, from = path))
+
+    override fun newFileRefusal(folderId: String, path: String): ChangeRefusal? =
+        PhoneChanges.destinationProblem(path)
+            ?: ChangeRefusal.NAME_TAKEN.takeIf { changes.value.any { it.folderId == folderId && it.to == path } }
+
+    /** Queues [files]; their copies hold still at 40 percent. */
+    override suspend fun addFiles(folderId: String, files: List<NewFile>): AddFilesResult {
+        // The demo copies nothing: whatever was opened for it is closed at once.
+        files.forEach { it.discard() }
+        val refusals = files.map { newFileRefusal(folderId, it.path) }
+        if (refusals.any { it != null }) return AddFilesResult.Refused(refusals)
+        val ids = files.map { file ->
+            queue(PhoneChange("", folderId, PhoneChange.Kind.NEW, to = file.path, state = PhoneChange.State.COPYING))
+            val id = changes.value.last().id
+            copying.value = copying.value + (id to CopyProgress((file.size ?: 0) * 2 / 5, file.size))
+            id
+        }
+        return AddFilesResult.Queued(ids)
+    }
+
+    override suspend fun cancelChange(id: String): Boolean {
+        changes.value = changes.value.filterNot { it.id == id }
+        copying.value = copying.value - id
+        return true
+    }
+
     /** Simulation: the running download receives [bytes]. */
     fun advance(bytes: Long) = mutate { s ->
         val run = s.active?.takeUnless { it.paused } ?: return@mutate s

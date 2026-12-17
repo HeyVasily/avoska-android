@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.avoska.R
 import app.avoska.engine.FolderOffer
+import app.avoska.engine.PhoneChange
 import app.avoska.ui.theme.LocalStatusColors
 import app.avoska.engine.Connection
 import app.avoska.ui.common.AppTopBar
@@ -226,5 +227,80 @@ private fun Banner(text: String, actions: @Composable () -> Unit) {
             modifier = Modifier.padding(start = 16.dp, end = 4.dp),
             actions = actions,
         )
+    }
+}
+
+/** Changes from the phone waiting for a computer: one line each, the first [MAX_CHANGE_LINES], with Cancel. */
+@Composable
+internal fun PhoneChangesBanner(changes: List<PendingChangeRow>, onCancel: (String) -> Unit) {
+    if (changes.isEmpty()) return
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Column(Modifier.padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)) {
+            changes.take(MAX_CHANGE_LINES).forEach { row ->
+                val change = row.change
+                val copy = row.copy
+                // One line per change, its Cancel beside it however long the names are.
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        changeText(change) + stringResource(R.string.separator) + when {
+                            copy?.failed == true -> stringResource(R.string.change_copy_failed)
+                            copy != null -> copy.totalBytes?.takeIf { it > 0 }
+                                ?.let { stringResource(R.string.change_copying_percent, app.avoska.ui.common.percent(copy.doneBytes, it)) }
+                                ?: stringResource(R.string.change_copying)
+                            change.state == PhoneChange.State.CONFIRMED -> stringResource(R.string.change_confirmed)
+                            else -> stringResource(R.string.change_waiting)
+                        },
+                        modifier = Modifier.weight(1f).padding(vertical = 6.dp),
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    // Cancel drops a change; on a failed copy it dismisses the line.
+                    if (copy?.failed == true) {
+                        TextButton(onClick = { onCancel(change.id) }) { Text(stringResource(R.string.change_dismiss), fontSize = 15.sp) }
+                    } else if (change.state != PhoneChange.State.CONFIRMED) {
+                        TextButton(onClick = { onCancel(change.id) }) { Text(stringResource(R.string.cancel), fontSize = 15.sp) }
+                    }
+                }
+            }
+            if (changes.size > MAX_CHANGE_LINES) {
+                Text(
+                    pluralStringResource(R.plurals.changes_more, changes.size - MAX_CHANGE_LINES, changes.size - MAX_CHANGE_LINES),
+                    modifier = Modifier.padding(vertical = 6.dp),
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+private const val MAX_CHANGE_LINES = 3
+
+@Composable
+private fun changeText(change: PhoneChange): String = when (change.kind) {
+    PhoneChange.Kind.NEW -> stringResource(R.string.change_new, change.to.orEmpty().substringAfterLast('/'))
+    PhoneChange.Kind.DELETE -> stringResource(R.string.change_delete, change.from.orEmpty().substringAfterLast('/'))
+    // A new name in the same directory is a rename; another directory is a move, shown with its path.
+    PhoneChange.Kind.RENAME -> {
+        val from = change.from.orEmpty()
+        val to = change.to.orEmpty()
+        if (from.substringBeforeLast('/', "") == to.substringBeforeLast('/', "")) {
+            stringResource(R.string.change_rename, from.substringAfterLast('/'), to.substringAfterLast('/'))
+        } else {
+            stringResource(R.string.change_move, from.substringAfterLast('/'), to)
+        }
+    }
+}
+
+/** The queue of changes could not be read: nothing is removed from the phone until it is reset. */
+@Composable
+internal fun ChangesUnreadableBanner(onReset: () -> Unit) {
+    Banner(stringResource(R.string.changes_unreadable)) {
+        TextButton(onClick = onReset) { Text(stringResource(R.string.reset_changes), fontSize = 15.sp) }
     }
 }

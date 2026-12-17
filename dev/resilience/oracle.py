@@ -10,7 +10,8 @@ A snapshot (JSON) holds:
 - `requested_renames`: the plain-rename destinations the app requested for download,
   or null while evidence is incomplete;
 - `peer_index`: {path: {size, mtime}} of the peer's indexed files (REST `/rest/db/browse`); the
-  mtime, unique per content, binds the index to the content the harness wrote;
+  mtime, unique per content, binds the index to the content the harness wrote; a file the phone
+  added has the phone's mtime, which the model leaves open (null);
 - `library`: `files` {path: {size, sha256}} under files/library/<folder>/, `staging` [files under
   files/library/.avoska-parts-*], `other` [anything else that is not a directory];
 - `catalogue` and `selection`: the app's JSON files (null when absent or unreadable), and
@@ -123,7 +124,7 @@ def check(s, *, require_evidence=True):
         got = index.get(path)
         if got is None:
             v.append(("peer-index", f"the peer has not indexed {path!r}"))
-        elif (got.get("size"), got.get("mtime")) != (entry["size"], entry["mtime"]):
+        elif got.get("size") != entry["size"] or (entry["mtime"] is not None and got.get("mtime") != entry["mtime"]):
             v.append(("peer-index", f"the peer indexed {path!r} with {got}, not size {entry['size']} and mtime {entry['mtime']}"))
     for path in sorted(set(index) - set(live)):
         v.append(("peer-index", f"the peer indexed {path!r}, which the harness did not write"))
