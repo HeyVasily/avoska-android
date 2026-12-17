@@ -111,6 +111,11 @@ class FileSearchTest {
             model.selectTab(FilesTab.ON_DEVICE)
             val onDevice = await { it.tab == FilesTab.ON_DEVICE && it.search != null }.search!!.rows
             assertEquals(setOf("movies:Conference talk.mp4", "books:Travel/Corsica guide.pdf"), onDevice.map { it.place() }.toSet())
+            // Each result offers the changes its own folder takes, as in Files, and a pending change guards it.
+            assertTrue(onDevice.all { MenuAction.DELETE in it.menuActions })
+            assertEquals(null, demo.deleteEverywhere(DemoData.BOOKS_ID, "Travel/Corsica guide.pdf"))
+            val guarded = await { state -> state.search?.rows?.any { it.place() == "books:Travel/Corsica guide.pdf" && it.pending } == true }
+            assertTrue(guarded.search!!.rows.single { it.entry.ref.folderId == DemoData.FOLDER_ID }.let { !it.pending && MenuAction.DELETE in it.menuActions })
 
             // A file of Books opens from a Movies screen once its download ends, and has its menu.
             model.selectTab(FilesTab.ALL)
