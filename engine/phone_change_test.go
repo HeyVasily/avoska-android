@@ -637,8 +637,15 @@ func TestPhoneChangeRestoreKeepsIndex(t *testing.T) {
 		return data
 	}
 	tree, before, seqs := globals(), snapshots(t, g), peerSequences(t, g)
-	if got := g.resume(); got != applied {
+	// The Resilience harness resumes the latest change without its ID.
+	if err := bridge.ResumeChangeForTest(""); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.wait(); got != applied {
 		t.Fatalf("change %s", got)
+	}
+	if err := bridge.ResumeChangeForTest(""); err != nil {
+		t.Fatalf("resume without a held change: %v", err)
 	}
 	g.waitSettled()
 	if after := globals(); after != tree {
@@ -660,6 +667,31 @@ func TestPhoneChangeRestoreKeepsIndex(t *testing.T) {
 	assertFile(t, root, "video/a.mkv", updated)
 	assertFile(t, root, "inbox/clip.mkv", clip)
 	assertRestored(t, g)
+}
+
+// Releasing the hold without an ID, as the Resilience harness does, also
+// lets a change go on that started under the hold but has not reached it.
+func TestPhoneChangeReleaseBeforeTheHold(t *testing.T) {
+	g := newGroup(t, 1, map[string][]byte{"video/a.mkv": randomData(1, 300<<10)})
+	writeWithTime(t, g.libPath("inbox/clip.mkv"), randomData(3, 400<<10), time.Now().Add(-time.Minute))
+	c := change{Kind: "new", To: "inbox/clip.mkv"}
+	if err := bridge.SetChangeHoldForTest(string(stageScan)); err != nil {
+		t.Fatal(err)
+	}
+	id, err := bridge.StartChange(folderID, g.changeJSON(c))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.job, g.running = id, c
+	if err := bridge.SetChangeHoldForTest(""); err != nil {
+		t.Fatal(err)
+	}
+	if err := bridge.ResumeChangeForTest(""); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.wait(); got != applied {
+		t.Fatalf("change %s: %+v", got, g.last)
+	}
 }
 
 // A copy with the global content takes the global version, so unignoring

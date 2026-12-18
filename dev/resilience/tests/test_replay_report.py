@@ -186,6 +186,22 @@ class ReplayTest(unittest.TestCase):
             replay.recover_interrupted(root, 34, "other", 20)
             self.assertEqual(json.loads((root / "verdict.json").read_text()), verdict)
 
+    def test_a_budget_kill_is_one_failure_with_nothing_to_reduce(self):
+        signatures = set()
+        for phase, wait in (("converge", "the converging Sync job ends"), ("round", "Sync starts")):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as output:
+                root = Path(output)
+                replay.atomic_json(root / "progress.json", dict(trace=full_trace(7), phase=phase, wait=wait,
+                                                                 replay="replay command"))
+                replay.atomic_json(root / "budget.json", dict(budget=1680, exit=124))
+                replay.recover_interrupted(root, 36, "revision", 19)
+                verdict = json.loads((root / "verdict.json").read_text())
+                self.assertEqual((verdict["kind"], verdict["result"]), ("BUDGET", "fail"))
+                self.assertIn(wait, verdict["message"])
+                self.assertFalse((root / "corpus-candidate.json").exists())
+                signatures.add(verdict["signature"])
+        self.assertEqual(len(signatures), 1)
+
     def test_interrupted_replay_carries_only_matching_valid_reduction_state(self):
         with tempfile.TemporaryDirectory() as output:
             root = Path(output)

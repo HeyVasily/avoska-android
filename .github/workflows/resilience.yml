@@ -170,7 +170,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.runs != '[]'
     runs-on: ubuntu-24.04
-    # Nightly runs are capped at 30 minutes per emulator attempt. A failed boot has a
+    # Nightly runs are capped at 35 minutes per emulator attempt. A failed boot has a
     # 5-minute timeout and a reducer has a separate 30-minute cap. The full job also
     # covers image installation, the build and diagnostics (docs/ci.md, "Resilience").
     timeout-minutes: ${{ github.event_name == 'schedule' && 90 || matrix.profile == 'rounds' && 180 || 60 }}
@@ -227,6 +227,8 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools \
               "platforms;android-$API" "system-images;android-$API;$TARGET;x86_64" < <(yes) > /dev/null && exit 0
             echo "::warning::sdkmanager failed (attempt $attempt of 3)"
+            # A broken download stays in sdkmanager's temporary directory and fails the retry too.
+            find "$ANDROID_HOME" -mindepth 1 -maxdepth 1 -name .temp -exec rm -rf {} +
             sleep 10
           done
           exit 1
@@ -245,7 +247,7 @@ jobs:
       - name: Run the resilience rounds
         id: first
         continue-on-error: true
-        timeout-minutes: ${{ (github.event_name == 'schedule' || matrix.profile != 'rounds') && 30 || 150 }}
+        timeout-minutes: ${{ (github.event_name == 'schedule' || matrix.profile != 'rounds') && 35 || 150 }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           ANDROID_ADB_LOG_PATH: ${{ runner.temp }}/emulator-1/adb-server.log
@@ -255,7 +257,7 @@ jobs:
           ROUNDS: ${{ needs.plan.outputs.rounds }}
           PROFILE: ${{ matrix.profile }}
           RESILIENCE_REPLAY: ${{ matrix.trace != null && '1' || '0' }}
-          RESILIENCE_ROUND_BUDGET: ${{ github.event_name == 'schedule' && matrix.profile == 'rounds' && '1380' || '' }}
+          RESILIENCE_ROUND_BUDGET: ${{ matrix.profile == 'rounds' && needs.plan.outputs.rounds == '8' && '1680' || '' }}
           E2E_VLC_APK: ${{ matrix.profile == 'large' && format('{0}/vlc.apk', runner.temp) || '' }}
         with:
           api-level: ${{ matrix.image-api }}
@@ -277,7 +279,7 @@ jobs:
         id: second
         if: steps.boot.outputs.booted == 'false'
         continue-on-error: true
-        timeout-minutes: ${{ (github.event_name == 'schedule' || matrix.profile != 'rounds') && 30 || 150 }}
+        timeout-minutes: ${{ (github.event_name == 'schedule' || matrix.profile != 'rounds') && 35 || 150 }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           ANDROID_ADB_LOG_PATH: ${{ runner.temp }}/emulator-2/adb-server.log
@@ -287,7 +289,7 @@ jobs:
           ROUNDS: ${{ needs.plan.outputs.rounds }}
           PROFILE: ${{ matrix.profile }}
           RESILIENCE_REPLAY: ${{ matrix.trace != null && '1' || '0' }}
-          RESILIENCE_ROUND_BUDGET: ${{ github.event_name == 'schedule' && matrix.profile == 'rounds' && '1380' || '' }}
+          RESILIENCE_ROUND_BUDGET: ${{ matrix.profile == 'rounds' && needs.plan.outputs.rounds == '8' && '1680' || '' }}
           E2E_VLC_APK: ${{ matrix.profile == 'large' && format('{0}/vlc.apk', runner.temp) || '' }}
         with:
           api-level: ${{ matrix.image-api }}
@@ -317,6 +319,10 @@ jobs:
         id: reducible
         if: github.event_name == 'schedule' && (steps.first.outcome == 'failure' || steps.second.outcome == 'failure')
         run: |
+          if [ -f .build/resilience/budget.json ]; then
+            echo 'The run outlasted its time budget: nothing to reduce'
+            exit 0
+          fi
           if [ -f .build/resilience/corpus-candidate.json ] &&
              jq -e '.minimal == false' .build/resilience/corpus-candidate.json >/dev/null; then
             echo "ready=true" >>"$GITHUB_OUTPUT"
@@ -356,6 +362,9 @@ jobs:
           {
             echo "### API $API, seed $SEED"
             echo '```'
+            if [ -f .build/resilience/budget.json ]; then
+              echo "RESILIENCE BUDGET: the run outlasted its $(jq .budget .build/resilience/budget.json) s budget"
+            fi
             if [ -f .build/resilience/result.txt ]; then
               grep -E '^(ROUND|SCALE|RESILIENCE|replay|  [a-z-]+:)' .build/resilience/result.txt || true
             else

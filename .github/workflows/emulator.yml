@@ -118,6 +118,23 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      # Installed with its own bound, so the run steps below only start the emulator.
+      - name: Install the emulator and system image
+        timeout-minutes: 6
+        env:
+          API: ${{ matrix.api }}
+          TARGET: ${{ matrix.target }}
+        # sdkmanager gives up on the first dropped connection or broken archive of a download.
+        run: |
+          for attempt in 1 2 3; do
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools \
+              "platforms;android-$API" "system-images;android-$API;$TARGET;x86_64" < <(yes) > /dev/null && exit 0
+            echo "::warning::sdkmanager failed (attempt $attempt of 3)"
+            # A broken download stays in sdkmanager's temporary directory and fails the retry too.
+            find "$ANDROID_HOME" -mindepth 1 -maxdepth 1 -name .temp -exec rm -rf {} +
+            sleep 10
+          done
+          exit 1
       # The emulator writes -stdouterr-file only into an existing file.
       - name: Prepare the emulator logs
         run: |

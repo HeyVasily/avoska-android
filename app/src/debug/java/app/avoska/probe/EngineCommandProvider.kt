@@ -12,6 +12,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import app.avoska.AvoskaApp
+import app.avoska.syncthing.bridge.Bridge
 import app.avoska.transfer.BackgroundWorker
 import app.avoska.transfer.UpdateRun
 import app.avoska.transfer.UpdateTier
@@ -27,6 +28,7 @@ import java.util.concurrent.TimeUnit
  *
  * `adb shell content call --uri content://app.avoska.e2e.command --method sync`
  * `... --method select --extra folder:s:<id> --extra path:s:<path>`
+ * `... --method holdChanges --extra stage:s:switch`, `... --method releaseChanges`
  *
  * It answers `ok` and `detail`. Commands run on the main thread, where the screens call the
  * engine; select and deselect, as the screens do, call it on an IO thread. A provider's permission does not cover `call`, so the provider checks the caller itself.
@@ -54,6 +56,12 @@ class EngineCommandProvider : ContentProvider() {
                             tier != null && withContext(Dispatchers.Default) { container.startPeriod(UpdateRun(tier)) }
                         },
                         secondTry = { seconds -> withContext(Dispatchers.Default) { hastenSecondTry(context, seconds) } },
+                        changeHold = { stage ->
+                            withContext(Dispatchers.IO) {
+                                Bridge.setChangeHoldForTest(stage)
+                                if (stage.isEmpty()) Bridge.resumeChangeForTest("")
+                            }
+                        },
                     ).run(method, args)
                 }
             }

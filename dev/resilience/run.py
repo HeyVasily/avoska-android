@@ -281,13 +281,7 @@ class Run:
             return ok, detail
         self.wait(60, "the folder offer is accepted", accepted)
 
-        def folder_ready():
-            cfg, detail = device.phone_json(f"/rest/config/folders/{FOLDER}")
-            ignores, _ = device.phone_json(f"/rest/db/ignores?folder={FOLDER}")
-            if cfg is None or ignores is None:
-                return None, detail
-            return cfg.get("type") == "receiveonly" and cfg.get("paused") is False and ignores.get("ignore") == ["*"], str(cfg)[:200]
-        self.wait(60, "the phone's folder is receive-only, ignores * and runs", folder_ready)
+        self.wait(60, "the phone's folder is receive-only, ignores * and runs", self.folder_ready)
         self.log("paired: folder accepted, receive-only, ignores *")
 
     # ------------------------------------------------------------------ waits on state
@@ -940,16 +934,77 @@ class Run:
             return None
         return [] if queue is None else queue.get("changes", []) if isinstance(queue, dict) else None
 
+    @staticmethod
+    def folder_ready():
+        """The phone's folder as the app keeps it outside a change: receive-only, ignoring *, running."""
+        cfg, detail = device.phone_json(f"/rest/config/folders/{FOLDER}")
+        ignores, _ = device.phone_json(f"/rest/db/ignores?folder={FOLDER}")
+        if cfg is None or ignores is None:
+            return None, detail
+        return cfg.get("type") == "receiveonly" and cfg.get("paused") is False and ignores.get("ignore") == ["*"], str(cfg)[:200]
+
     def switching(self):
         """Whether a change runs in Syncthing now: its journal is in the engine home."""
         journal, read = device.read_json("files/syncthing/phone-change.json")
         return (journal is not None if read else None), f"journal {'unreadable' if not read else 'present' if journal is not None else 'absent'}"
 
+    def change_hold(self, stage):
+        """Holds every later change from the phone after `stage` of the switch; "" holds none and
+        lets a held one go on. The hold lives in the app process, so a kill drops it."""
+        ok, detail = self.command("holdChanges", stage=stage) if stage else self.command("releaseChanges")
+        if not ok:
+            raise Failure("HARNESS", None, f"the change hold {stage!r} was refused: {detail}")
+        self.trace(op="change_hold", stage=stage)
+
+    def switch_held(self, fault):
+        """Waits until a change from the phone stands in its switch (journal present, the folder
+        send-only), held there by the change hold. The app sends queued changes by itself; a Sync
+        is asked for only after 30 seconds without a switch."""
+        asked = time.monotonic()
+
+        def observe():
+            nonlocal asked
+            on, detail = self.switching()
+            if on:
+                cfg, why = device.phone_json(f"/rest/config/folders/{FOLDER}")
+                if not isinstance(cfg, dict):
+                    return None, f"{detail}, folder config unread ({why})"
+                return cfg.get("type") == "sendonly", f"{detail}, folder {cfg.get('type')}"
+            if on is False and time.monotonic() - asked >= 30:
+                asked = time.monotonic()
+                snapshot = self.probe.read()
+                method = "resume" if snapshot and snapshot["transfer"]["phase"] == "PAUSED" else "sync"
+                ok, why = device.command(method)
+                detail += f", {method} {'started' if ok else f'refused ({why})'}"
+            return on, detail
+        last = self.wait(120, f"a change from the phone is held in its switch ({fault} next)", observe, "HARNESS")
+        self.trace(op="phone_change_fault", fault=fault, held=last[:200])
+
+    def wifi_loss_during_switch(self):
+        """Wi-Fi goes off during a held switch. Where Wi-Fi carried the link the run loses its
+        network and cancels the change; where another network carries it the change goes on."""
+        self.step({"op": "wifi_off"})
+
+        def observe():
+            on, detail = self.switching()
+            if on is not True:
+                return (None if on is None else True), detail
+            transport = device.default_transport()
+            if transport is None:
+                return None, f"{detail}, default network unread"
+            if transport in ("none", "WIFI"):
+                return False, f"{detail}, default network {transport}"
+            connected, why = self.peer.connected_since(self.phone_id, 0)
+            return connected, f"{detail}, default network {transport}, peer {why}"
+        last = self.wait(120, "the switch ends without Wi-Fi, or goes on over another network", observe)
+        self.wifi_on()
+        self.trace(op="phone_change_fault", fault="wifi_off", outcome=last[:200])
+
     def phone_changes(self):
         """Changes from the phone (docs/decisions.md, "Changes from the phone"): a new file, a
-        rename and a delete of files on the phone, sent by a Sync that is killed during the switch
-        and then loses Wi-Fi during it. Afterwards the peer holds exactly the model: the phone's
-        changes, and nothing the user did not delete is lost."""
+        rename and a delete of files on the phone. The change hold stops each change in its
+        switch, where Wi-Fi goes off and later the app is killed. Afterwards the peer holds exactly
+        the model: the phone's changes, and nothing the user did not delete is lost."""
         case = self.scenario.get("phone")
         if case is None:
             return
@@ -961,28 +1016,30 @@ class Run:
         renamed = next(p for p in settled if p != deleted)
         new_name = self.model.new_path({"name_id": case["rename_id"], "move": True}, renamed)
         added = self.model.new_path(case["new"])
-        self.step({"op": "phone_new", "path": added, "size": case["new"]["size"], "seed": f"{self.seed}:{case['new']['content']}"})
-        self.step({"op": "phone_rename", "path": renamed, "to": new_name})
-        self.step({"op": "phone_delete", "path": deleted})
-        self.wait(60, "the added file is copied and queued", lambda: (
-            None if (q := self.queued_changes()) is None else all(c.get("state") == "queued" for c in q),
-            f"queue {self.queued_changes()}"))
-        faults = []
-        for fault in ("kill", "wifi_off"):
-            self.sync_accepted()
-            ok, last = self.w.until(120, f"a change from the phone runs ({fault} next)", self.switching)
-            if not ok:
-                faults.append(f"{fault}: no switch seen ({last})")
-                continue
-            if fault == "kill":
-                self.kill()
-            else:
-                self.step({"op": "wifi_off"})
-                # A lost network cancels the running change, which stays queued.
-                self.wait(120, "the switch ends without Wi-Fi", lambda: (
-                    None if (on := self.switching()[0]) is None else not on, "journal"))
-                self.wifi_on()
-            faults.append(fault)
+        # The app sends a queued change at once: the hold comes first, so the change waits.
+        self.change_hold("switch")
+        try:
+            self.step({"op": "phone_new", "path": added, "size": case["new"]["size"], "seed": f"{self.seed}:{case['new']['content']}"})
+            self.step({"op": "phone_rename", "path": renamed, "to": new_name})
+            self.step({"op": "phone_delete", "path": deleted})
+
+            def queued():
+                queue = self.queued_changes()
+                if queue is None:
+                    return None, "queue unreadable"
+                return bool(queue) and all(c.get("state") == "queued" for c in queue), f"queue {queue}"
+            self.wait(60, "the added file is copied and every change is queued", queued)
+            self.switch_held("wifi_off")
+            self.wifi_loss_during_switch()
+            # The hold still stands in this process: the change, sent again, waits in its switch.
+            self.switch_held("kill")
+            self.kill()
+        except BaseException:
+            # The run ends with this failure: lift the hold if the app still answers.
+            device.command("releaseChanges")
+            raise
+        # The replacement process holds nothing: this makes sure no change waits for a resume.
+        self.change_hold("")
         self.heal()
         for attempt in range(1, CONVERGE_SYNCS + 1):
             self.converge()
@@ -992,7 +1049,14 @@ class Run:
             self.trace(op="phone_changes_wait", attempt=attempt, queue=queue)
         else:
             raise Failure("STUCK", "phone-changes", f"changes from the phone still queued after {CONVERGE_SYNCS} Syncs: {queue}")
-        self.trace(op="phone_changes", added=added, renamed=[renamed, new_name], deleted=deleted, faults=faults)
+
+        def restored():
+            on, detail = self.switching()
+            if on is not False:
+                return (None if on is None else False), detail
+            return self.folder_ready()
+        self.wait(30, "no switch is left: no journal, the folder receive-only and ignoring *", restored, "INVARIANT")
+        self.trace(op="phone_changes", added=added, renamed=[renamed, new_name], deleted=deleted)
         self.checkpoint(label="phone-changes")
 
     # ------------------------------------------------------------------ round

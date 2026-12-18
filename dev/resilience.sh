@@ -12,6 +12,8 @@
 #   connected emulator and its runner loopback alias.
 #   E2E_HOST_IP overrides the address the emulator dials (as in dev/e2e-emulator.sh).
 #   E2E_TIMEOUT_SCALE (default 1) multiplies every wait's timeout.
+#   RESILIENCE_ROUND_BUDGET (seconds, connected emulator only) ends the run after that long and
+#   writes budget.json to the results.
 # Results: .build/resilience/ (result.txt, verdict.json, scenario.json, trace.jsonl, waits.jsonl,
 # logcat and peer logs, a snapshot per checkpoint).
 set -euo pipefail
@@ -111,7 +113,26 @@ if [ "$shrink" = 1 ]; then
   python3 "$ROOT/dev/resilience/replay.py" --source "$OUT" --output "$ROOT/.build/resilience-shrink" -- "${run[@]}"
 elif [ "$DEVICE_TOOL" = adb ]; then
   if [ -n "${RESILIENCE_ROUND_BUDGET:-}" ]; then
-    timeout --kill-after=10 "$RESILIENCE_ROUND_BUDGET" "${run[@]}"
+    # A run that outlasts its budget is recorded, so CI reports a budget failure (replay.py).
+    status=0 started=$SECONDS
+    timeout --kill-after=10 "$RESILIENCE_ROUND_BUDGET" "${run[@]}" || status=$?
+    # 124: timeout ended the run; 137: it had to kill it after the grace period.
+    if [ "$status" = 124 ] || { [ "$status" = 137 ] && [ $((SECONDS - started)) -ge "$RESILIENCE_ROUND_BUDGET" ]; }; then
+      if [ -f "$OUT/verdict.json" ]; then
+        # The verdict came first: it decides, and only the teardown was cut short.
+        printf '::warning::The %s s budget cut the teardown after the verdict; diagnostics may be missing\n' \
+          "$RESILIENCE_ROUND_BUDGET"
+        status=1
+        if python3 -I -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["result"] != "pass")' \
+          "$OUT/verdict.json"; then
+          status=0
+        fi
+      else
+        printf '{"budget": %s, "exit": %s}\n' "$RESILIENCE_ROUND_BUDGET" "$status" >"$OUT/budget.json"
+        printf 'RESILIENCE BUDGET: the run outlasted its %s s budget\n' "$RESILIENCE_ROUND_BUDGET" >&2
+      fi
+    fi
+    exit "$status"
   else
     "${run[@]}"
   fi
