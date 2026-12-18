@@ -154,7 +154,7 @@ entry with the new one only, and the phone connects there. A phone whose
 first dials failed while the computer was down connects within 5 seconds of
 `DialNow`, more than ten seconds before Syncthing's next redial; `DialNow` with
 the computer connected pauses nothing and drops nothing, and a computer it
-paused that config.xml saved as paused is resumed at the next start. JVM tests cover the remembered addresses read from
+paused that config.xml saved as paused is resumed at the next start, also when its list is torn. JVM tests cover the remembered addresses read from
 `/rest/system/connections` and discovery and dropped after a dial that failed since the computer was last seen, but kept when it connected after the failure, the list confirmation times and their
 cache, "List from … ago" in place of "Synced … ago", and a pull to refresh that
 lasts until a computer of the folder connects.

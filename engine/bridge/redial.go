@@ -252,7 +252,7 @@ const dialPausedFile = "dial-now-paused.json"
 // recordDialPaused adds ids to dialPausedFile, durably, before they are paused.
 func recordDialPaused(home string, ids []protocol.DeviceID) error {
 	path := filepath.Join(home, dialPausedFile)
-	listed, err := readDialPaused(path)
+	listed, _, err := readDialPaused(path) // Start resumed and removed a torn list already.
 	if err != nil {
 		return err
 	}
@@ -268,20 +268,21 @@ func recordDialPaused(home string, ids []protocol.DeviceID) error {
 	return writeFileSync(path, data)
 }
 
-func readDialPaused(path string) ([]string, error) {
+// readDialPaused returns the devices listed in path, or all when the list does
+// not parse: a torn write can lose any device a DialNow paused.
+func readDialPaused(path string) (listed []string, all bool, err error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	var listed []string
 	if err := json.Unmarshal(data, &listed); err != nil {
-		// A torn write lists nothing that is not also in the config as paused.
-		return nil, nil
+		slog.Warn("the list of computers a dial paused does not parse; resuming every paused computer", "file", dialPausedFile, "error", err)
+		return nil, true, nil
 	}
-	return listed, nil
+	return listed, false, nil
 }
 
 // writeFileSync replaces path with data through a synced temporary file.
@@ -318,18 +319,18 @@ func writeFileSync(path string, data []byte) error {
 // and did not see saved resumed, then forgets them once config.xml says so.
 func resumeDialPaused(cfg config.Wrapper, home string) error {
 	path := filepath.Join(home, dialPausedFile)
-	listed, err := readDialPaused(path)
+	listed, all, err := readDialPaused(path)
 	if err != nil {
 		// Kept for the next start: the computers it lists stay paused until it can be read.
 		slog.Warn("read the list of computers a dial paused", "file", dialPausedFile, "error", err)
 		return nil
 	}
-	if len(listed) == 0 {
+	if len(listed) == 0 && !all {
 		return removeIfExists(path)
 	}
 	if err := modify(cfg, func(c *config.Configuration) {
 		for i := range c.Devices {
-			if slices.Contains(listed, c.Devices[i].DeviceID.String()) {
+			if all || slices.Contains(listed, c.Devices[i].DeviceID.String()) {
 				c.Devices[i].Paused = false
 			}
 		}

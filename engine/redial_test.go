@@ -128,6 +128,22 @@ func TestDialNowRedialsBeforeTheNextAttempt(t *testing.T) {
 		t.Fatalf("record of paused computers after the start: %v", err)
 	}
 	waitFor(t, 30*time.Second, "connection after the start", func() bool { return p.phone.connectedTo(p.peer) })
+
+	// A torn list names no device: the start resumes every paused one.
+	p.phone.stop()
+	fc.Options.LocalAnnPort = freeUDPPort(t)
+	p.phone.writeConfig(fc)
+	if err := os.WriteFile(filepath.Join(p.phone.home, "dial-now-paused.json"), []byte(`["`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	startBridgeNetwork(t, p, `{"listenAddresses":["tcp://`+p.phone.bepAddr+`"],"discoveryServers":[],"relayServers":[]}`)
+	p.phone.get("/rest/config/devices/"+p.peer.id.String(), &resumed)
+	if resumed.Paused {
+		t.Fatal("the computer stays paused after a start with a torn list")
+	}
+	if _, err := os.Stat(filepath.Join(p.phone.home, "dial-now-paused.json")); !os.IsNotExist(err) {
+		t.Fatalf("torn list after the start: %v", err)
+	}
 }
 
 // TestAnnounceKnownKeepsAFreshlyAnnouncedAddress: the computer announced a new
