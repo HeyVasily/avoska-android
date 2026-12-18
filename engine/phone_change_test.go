@@ -1644,6 +1644,23 @@ func TestPhoneChangeFolderChanged(t *testing.T) {
 	}
 	assertRestored(t, g)
 	assertNoDirs(t, g.phone)
+
+	// A move onto a directory a computer has under another case.
+	if err := os.Remove(g.peers[1].path("photos/new.bin")); err != nil {
+		t.Fatal(err)
+	}
+	g.peers[1].writeFile("archive/pictures/c.bin", randomData(6, 1000))
+	g.peers[1].scan()
+	g.waitSettled()
+	before = snapshots(t, g)
+	move := change{Kind: "rename", From: "photos", To: "archive/Pictures", Directory: true,
+		Files: []string{"a.bin", "sub/b.bin"}, Dirs: []string{"sub", "empty"}}
+	if got := g.apply(move, stageAll); got != refused || g.last.Reason != "folder-changed" {
+		t.Fatalf("move: %s %+v", got, g.last)
+	}
+	g.waitSettled()
+	assertPeers(t, g, before, nil, nil)
+	assertRestored(t, g)
 }
 
 // A kill once the folder's copies are renamed on disk, and once both

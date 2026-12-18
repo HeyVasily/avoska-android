@@ -899,10 +899,9 @@ func (j *changeJob) foreignEntries(r *running) error {
 	for _, p := range append(j.filePaths(), append(slices.Clone(j.oldDirs), j.madeDirs...)...) {
 		own[p] = true
 	}
-	roots := []string{j.req.From}
-	if j.req.To != "" {
-		roots = append(roots, j.req.To)
-	}
+	// The new directory is compared ignoring case: a computer with a
+	// case-insensitive filesystem could not hold both names.
+	to := strings.ToLower(j.req.To)
 	var others []string
 	all, failed := in.AllGlobalFiles(j.folder)
 	for f := range all {
@@ -910,7 +909,7 @@ func (j *changeJob) foreignEntries(r *running) error {
 		if own[name] || f.Deleted {
 			continue
 		}
-		if slices.ContainsFunc(roots, func(root string) bool { return isUnder(name, root) }) {
+		if isUnder(name, j.req.From) || (to != "" && isUnder(strings.ToLower(name), to)) {
 			others = append(others, name)
 		}
 	}
