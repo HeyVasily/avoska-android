@@ -168,6 +168,8 @@ data class FilesUiState(
     val open: OpenRequest? = null,
     /** Flow 8: no app can play this video; the dialog suggests VLC. */
     val noPlayer: NoPlayer? = null,
+    /** Flow 8: an app package to install; the dialog asks to allow Avoska to install apps. */
+    val allowInstalls: AllowInstalls? = null,
     val introducerOffer: IntroducerOffer? = null,
     /** Matches of an open search with text; the screen shows them instead of [list]. */
     val search: SearchResults? = null,
@@ -208,6 +210,9 @@ data class OpenRequest(val ref: FileRef, val target: OpenTarget?, val chooseApp:
 /** [showAddress] once neither a store app nor a browser could open VLC's page. */
 data class NoPlayer(val ref: FileRef, val showAddress: Boolean = false)
 
+/** [request] opens again once the user allows installs; [inSettings] while the system screen is open. */
+data class AllowInstalls(val request: OpenRequest, val inSettings: Boolean = false)
+
 private data class LocalUi(
     val introducerAttempt: IntroducerOffer? = null,
     val accepted: FolderOffer? = null,
@@ -225,6 +230,7 @@ private data class LocalUi(
     val tapDownload: TapDownload? = null,
     val open: OpenRequest? = null,
     val noPlayer: NoPlayer? = null,
+    val allowInstalls: AllowInstalls? = null,
     val delete: FileRef? = null,
     val change: ChangeDialog? = null,
     val confirmReset: Boolean = false,
@@ -538,14 +544,27 @@ class FilesViewModel(
 
     fun openConsumed() = local.update { it.copy(open = null) }
 
-    /** What the screen's attempt to open [ref] came to. */
-    fun opened(ref: FileRef, result: OpenResult) = local.update {
+    /** What the screen's attempt to open [request] came to. */
+    fun opened(request: OpenRequest, result: OpenResult) = local.update {
+        val ref = request.ref
         when (result) {
             OpenResult.OPENED -> it
             OpenResult.MISSING -> it.copy(message = FilesMessage.FileMissing)
             OpenResult.NO_APP -> if (MimeTypes.isVideo(ref.path)) it.copy(noPlayer = NoPlayer(ref)) else it.copy(message = FilesMessage.NoApp)
+            OpenResult.INSTALL_NOT_ALLOWED -> it.copy(allowInstalls = AllowInstalls(request))
         }
     }
+
+    /** The user went to the system screen that allows Avoska to install apps. */
+    fun allowInstallsInSettings() = local.update { ui -> ui.copy(allowInstalls = ui.allowInstalls?.copy(inSettings = true)) }
+
+    /** Back from that screen: opens the package again once installs are [allowed]. */
+    fun allowInstallsReturned(allowed: Boolean) = local.update { ui ->
+        val request = ui.allowInstalls?.request
+        ui.copy(allowInstalls = null, open = if (allowed && request != null) request else ui.open)
+    }
+
+    fun dismissAllowInstalls() = local.update { it.copy(allowInstalls = null) }
 
     fun showNoPlayer(ref: FileRef) = local.update { it.copy(noPlayer = NoPlayer(ref)) }
 
@@ -845,6 +864,7 @@ class FilesViewModel(
             tapDownload = ui.tapDownload,
             open = ui.open,
             noPlayer = ui.noPlayer,
+            allowInstalls = ui.allowInstalls,
             search = search,
             confirmDelete = ui.delete?.let(byRef::get),
             change = ui.change,

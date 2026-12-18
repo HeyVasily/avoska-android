@@ -27,6 +27,7 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Changes from the phone waiting for a computer | `files-changes-light.png` | `files-changes-dark.png` | none |
 | Adding a file from another app | `share-light.png` | `share-dark.png` | none |
 | No player for a video | `files-no-player-light.png` | `files-no-player-dark.png` | none |
+| Opening an APK before installs are allowed | `files-allow-installs-light.png` | `files-allow-installs-dark.png` | none |
 | Settings | `settings-light.png` | `settings-dark.png` | `settings.html` |
 | Sync network | `sync-network-light.png` | `sync-network-dark.png` | `settings.html` |
 | Data used | `data-used-light.png` | `data-used-dark.png` | none |

@@ -195,6 +195,18 @@ fun NoPlayerDialog(showAddress: Boolean, onGetVlc: () -> Unit, onDismiss: () -> 
     )
 }
 
+/** Flow 8: an app package opens in the installer only after the user allows Avoska to install apps. */
+@Composable
+fun AllowInstallsDialog(onOpenSettings: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.allow_installs_title)) },
+        text = { Text(stringResource(R.string.allow_installs_text), fontSize = 15.sp, lineHeight = 22.sp) },
+        confirmButton = { TextButton(onClick = onOpenSettings) { Text(stringResource(R.string.allow_installs_open_settings), fontSize = 15.sp) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), fontSize = 15.sp) } },
+    )
+}
+
 @Composable
 fun DetailsDialog(row: FileRow, onDismiss: () -> Unit) {
     val entry = row.entry

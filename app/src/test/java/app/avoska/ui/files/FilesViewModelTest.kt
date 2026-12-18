@@ -617,24 +617,39 @@ class FilesViewModelTest {
         val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
         val video = FileRef(DemoData.FOLDER_ID, "Altai trip 2024.mp4")
         val pdf = FileRef(DemoData.FOLDER_ID, "Notes.pdf")
-        viewModel.opened(video, OpenResult.MISSING)
+        viewModel.opened(OpenRequest(video, null), OpenResult.MISSING)
         // The state is combined on another thread: wait for this message, not the previous one.
         withTimeout(TIMEOUT) { viewModel.uiState.first { it.message == FilesMessage.FileMissing } }
         viewModel.messageShown()
-        viewModel.opened(pdf, OpenResult.NO_APP)
+        viewModel.opened(OpenRequest(pdf, null), OpenResult.NO_APP)
         withTimeout(TIMEOUT) { viewModel.uiState.first { it.message == FilesMessage.NoApp } }
         viewModel.messageShown()
 
-        viewModel.opened(video, OpenResult.NO_APP)
+        viewModel.opened(OpenRequest(video, null), OpenResult.NO_APP)
         assertEquals(NoPlayer(video), withTimeout(TIMEOUT) { viewModel.uiState.first { it.noPlayer != null } }.noPlayer)
         assertNull(viewModel.uiState.value.message)
         viewModel.vlcPageOpened(false)
         assertEquals(NoPlayer(video, showAddress = true), withTimeout(TIMEOUT) { viewModel.uiState.first { it.noPlayer?.showAddress == true } }.noPlayer)
         viewModel.vlcPageOpened(true)
         withTimeout(TIMEOUT) { viewModel.uiState.first { it.noPlayer == null } }
-        viewModel.opened(video, OpenResult.OPENED)
+        viewModel.opened(OpenRequest(video, null), OpenResult.OPENED)
         assertNull(viewModel.uiState.value.noPlayer)
         assertNull(viewModel.uiState.value.message)
+
+        // An app package opens again once the user allowed installs in the system screen.
+        val apk = OpenRequest(FileRef(DemoData.FOLDER_ID, "App.apk"), null, chooseApp = true)
+        viewModel.opened(apk, OpenResult.INSTALL_NOT_ALLOWED)
+        withTimeout(TIMEOUT) { viewModel.uiState.first { it.allowInstalls == AllowInstalls(apk) } }
+        viewModel.allowInstallsInSettings()
+        viewModel.allowInstallsReturned(allowed = false)
+        withTimeout(TIMEOUT) { viewModel.uiState.first { it.allowInstalls == null } }
+        assertNull(viewModel.uiState.value.open)
+        viewModel.opened(apk, OpenResult.INSTALL_NOT_ALLOWED)
+        withTimeout(TIMEOUT) { viewModel.uiState.first { it.allowInstalls != null } }
+        viewModel.allowInstallsInSettings()
+        viewModel.allowInstallsReturned(allowed = true)
+        assertEquals(apk, withTimeout(TIMEOUT) { viewModel.uiState.first { it.open != null } }.open)
+        assertNull(viewModel.uiState.value.allowInstalls)
         collector.cancel()
     }
 

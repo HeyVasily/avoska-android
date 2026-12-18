@@ -1,6 +1,8 @@
 package app.avoska.open
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
@@ -12,6 +14,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -97,6 +100,25 @@ class FileProviderTest {
         assertEquals("apps that open $NO_APP_TYPE", emptyList<String>(), handlers.map { it.activityInfo.packageName + "/" + it.activityInfo.name })
         assertEquals(OpenResult.NO_APP, FileOpener.open(context, unknown, NO_APP_TYPE))
         assertEquals(OpenResult.NO_APP, FileOpener.open(context, unknown, NO_APP_TYPE, chooseApp = true))
+    }
+
+    /** Flow 8: an app package goes to the package installer, with a read grant, once installs are allowed. */
+    @Test
+    fun anAppPackageOpensInTheInstallerOnlyWhenInstallsAreAllowed() {
+        // Without the declaration the installer refuses the package, and Android offers no switch to allow it.
+        val requested = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS).requestedPermissions
+        assertTrue(Manifest.permission.REQUEST_INSTALL_PACKAGES in requested.orEmpty())
+        val apk = OpenTarget(File(dir, "Tool.apk").apply { writeBytes(bytes) }, "Tool.apk")
+        val intent = FileOpener.viewIntent(context, apk)
+        assertEquals("application/vnd.android.package-archive", intent.type)
+        assertTrue(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+        val handler = context.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo
+        assertTrue("handler $handler", handler?.packageName.orEmpty().endsWith(".packageinstaller"))
+
+        // Changing the setting from a test would kill the app's process, so the test sees the default.
+        assumeFalse("installs are allowed on this device", context.packageManager.canRequestPackageInstalls())
+        assertEquals(OpenResult.INSTALL_NOT_ALLOWED, FileOpener.open(context, apk))
+        assertEquals(OpenResult.INSTALL_NOT_ALLOWED, FileOpener.open(context, apk, chooseApp = true))
     }
 
     private companion object {
