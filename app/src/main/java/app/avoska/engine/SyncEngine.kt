@@ -104,12 +104,12 @@ interface SyncEngine {
     val phoneChanges: StateFlow<List<PhoneChange>> get() = NO_PHONE_CHANGES
 
     /**
-     * Renames or moves a file that is on the phone, on every computer too; [to] is the new
-     * folder-relative path. Null when queued; a Sync then sends it. Otherwise why not.
+     * Renames or moves a file or a folder that is on the phone, on every computer too; [to] is
+     * the new folder-relative path. Null when queued; a Sync then sends it. Otherwise why not.
      */
     fun renameFile(folderId: String, from: String, to: String): ChangeRefusal? = ChangeRefusal.UNAVAILABLE
 
-    /** Deletes a file that is on the phone, on every computer too. Null when queued. */
+    /** Deletes a file or a folder with its content that is on the phone, on every computer too. Null when queued. */
     fun deleteEverywhere(folderId: String, path: String): ChangeRefusal? = ChangeRefusal.UNAVAILABLE
 
     /**

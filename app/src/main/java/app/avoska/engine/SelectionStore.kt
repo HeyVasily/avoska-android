@@ -256,6 +256,29 @@ class SelectionStore(
         update(current.copy(rules = if (next.isEmpty()) current.rules - folderId else current.rules + (folderId to next)))
     }
 
+    /** Drops every rule at or under [dir]: a folder the phone deleted. A rule on a parent directory stays. */
+    fun forgetTree(folderId: String, dir: String) = synchronized(lock) {
+        val folder = current.rules[folderId] ?: return@synchronized
+        val next = folder.filterKeys { !it.isAtOrUnder(dir) }
+        if (next.size == folder.size) return@synchronized
+        update(current.copy(rules = if (next.isEmpty()) current.rules - folderId else current.rules + (folderId to next)))
+    }
+
+    /**
+     * Moves every rule at or under [from] to the same place under [to]: a folder the phone
+     * renamed, whose files were all kept. Without such rules, [to] gets one that keeps it, unless
+     * it is kept already; so repeating it after a crash changes nothing.
+     */
+    fun moveTree(folderId: String, from: String, to: String) = synchronized(lock) {
+        val folder = current.rules[folderId].orEmpty()
+        val moved = folder.filterKeys { it.isAtOrUnder(from) }
+        if (moved.isEmpty() && isKept(folder, to)) return@synchronized
+        val placed = folder.filterKeys { !it.isAtOrUnder(from) && (moved.isEmpty() || !it.isAtOrUnder(to)) } +
+            moved.mapKeys { (path, _) -> to + path.removePrefix(from) }
+        val next = if (isKept(placed, to)) placed else placed + (to to true)
+        update(current.copy(rules = current.rules + (folderId to next)))
+    }
+
     private fun withRule(base: Selection, folderId: String, path: String, keep: Boolean): Selection {
         val folder = base.rules[folderId].orEmpty()
         val outside = folder.filterKeys { !it.isAtOrUnder(path) }

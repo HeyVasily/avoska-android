@@ -39,13 +39,58 @@ data class PhoneChange(
      * attempt ended without a result, so a cancel first checks the index.
      */
     val attempted: Boolean = false,
+    /**
+     * A delete or rename of the directory [from] with its content when queued: [files] and
+     * [dirs] (its subdirectories), both relative to [from].
+     */
+    val directory: Boolean = false,
+    val files: List<String> = emptyList(),
+    val dirs: List<String> = emptyList(),
+    /** Of a confirmed directory rename: each new file's index entry, by its new path. */
+    val results: List<FileIdentity> = emptyList(),
 ) {
     enum class Kind { NEW, DELETE, RENAME }
 
     /** [COPYING]: an added file is still being copied into the outbox; [CONFIRMED]: a computer has it, the library is being updated. */
     enum class State { COPYING, QUEUED, CONFIRMED }
 
-    val paths: List<String> get() = listOfNotNull(from, to)
+    /** Every path the change guards: its files, and for a directory the directories at both ends. */
+    val paths: List<String>
+        get() = if (!directory) listOfNotNull(from, to)
+        else roots.flatMap { root -> listOf(root) + (dirs + files).map { "$root/$it" } }
+
+    /** A directory change's directories, old and new; nothing at or under them can take another change. */
+    val roots: List<String> get() = if (directory) listOfNotNull(from, to) else emptyList()
+
+    /** Each file's old path and its new one, or null for a delete. */
+    val moves: List<Pair<String, String?>>
+        get() = if (!directory) listOfNotNull(from?.let { it to to })
+        else files.map { "$from/$it" to to?.let { t -> "$t/$it" } }
+}
+
+/** A folder's content for a change from the phone: [files] and subdirectories [dirs], relative to it. */
+internal data class FolderContent(val files: List<String>, val dirs: List<String>, val size: Long) {
+    companion object {
+        /**
+         * The content of [dir] in [tree] when it has a file and every file under it is selected
+         * by [rules] and on the phone in its current version ([local], [held]); null otherwise,
+         * so nothing that exists only on a computer goes with the folder.
+         */
+        fun of(
+            tree: List<RemoteEntry>,
+            local: Map<String, LocalCopy>,
+            held: Map<String, FileIdentity>,
+            rules: Map<String, Boolean>,
+            dir: String,
+        ): FolderContent? {
+            val inside = tree.filter { it.path.startsWith("$dir/") }
+            val files = inside.filter { !it.isDirectory }
+            if (files.isEmpty()) return null
+            if (files.any { local[it.path] != LocalCopy.CURRENT || it.path !in held || !SelectionStore.isKept(rules, it.path) }) return null
+            val relative = { e: RemoteEntry -> e.path.removePrefix("$dir/") }
+            return FolderContent(files.map(relative), inside.filter { it.isDirectory }.map(relative), files.sumOf { held.getValue(it.path).size })
+        }
+    }
 }
 
 /** Why a change cannot be queued. */
@@ -117,11 +162,34 @@ class PhoneChanges(
         }
         // A computer's name may have characters Windows refuses, but never these.
         if (change.paths.any { !ignoreSafe(it) }) return Result.failure(RefusedChange(ChangeRefusal.INVALID_NAME))
-        val taken = mutable.value.filter { it.folderId == change.folderId }.flatMap { it.paths }.map(::foldCase)
-        if (change.paths.any { foldCase(it) in taken }) return Result.failure(RefusedChange(ChangeRefusal.PENDING_CHANGE))
+        if (overlaps(mutable.value.filter { it.folderId == change.folderId }, change)) {
+            return Result.failure(RefusedChange(ChangeRefusal.PENDING_CHANGE))
+        }
         val entry = change.copy(id = UUID.randomUUID().toString(), failures = 0, result = null, attempted = false)
         save(mutable.value + entry)?.let { return Result.failure(it) }
         Result.success(entry)
+    }
+
+    /**
+     * Whether [path] of [folderId] is at or under a directory of a queued directory change; null
+     * when the queue could not be read.
+     */
+    fun underRoot(folderId: String, path: String): Boolean? = synchronized(lock) {
+        if (!intact) return null
+        val folded = foldCase(path)
+        mutable.value.any { it.folderId == folderId && it.roots.any { root -> folded.isAtOrUnder(foldCase(root)) } }
+    }
+
+    /**
+     * Replaces the entry [id] with [next] in one write, each with a new ID: a directory change
+     * that left some of its files to be sent again. False when it is gone or the write failed.
+     */
+    fun replace(id: String, next: List<PhoneChange>): Boolean = synchronized(lock) {
+        val current = mutable.value
+        val index = current.indexOfFirst { it.id == id }
+        if (index < 0) return false
+        val added = next.map { it.copy(id = UUID.randomUUID().toString()) }
+        save(current.toMutableList().also { it.removeAt(index); it.addAll(index, added) }) == null
     }
 
     /** Replaces the entry [id] through [update]; false when it is gone or the write failed. */
@@ -193,17 +261,23 @@ class PhoneChanges(
                 put("state", c.state.name.lowercase(Locale.ROOT))
                 if (c.failures > 0) put("failures", c.failures)
                 if (c.attempted) put("attempted", true)
-                c.result?.let { r ->
-                    put("result", buildJsonObject {
-                        put("name", r.name)
-                        put("size", r.size)
-                        put("modTime", r.modTime)
-                        put("version", r.version)
-                        put("blocksHash", r.blocksHash)
-                    })
+                if (c.directory) {
+                    put("directory", true)
+                    put("files", JsonArray(c.files.map(::JsonPrimitive)))
+                    put("dirs", JsonArray(c.dirs.map(::JsonPrimitive)))
                 }
+                c.result?.let { put("result", identityJson(it)) }
+                if (c.results.isNotEmpty()) put("results", JsonArray(c.results.map(::identityJson)))
             }
         }))
+    }
+
+    private fun identityJson(r: FileIdentity) = buildJsonObject {
+        put("name", r.name)
+        put("size", r.size)
+        put("modTime", r.modTime)
+        put("version", r.version)
+        put("blocksHash", r.blocksHash)
     }
 
     private fun load(): List<PhoneChange> = runCatching {
@@ -213,10 +287,12 @@ class PhoneChanges(
         (root.getValue("changes") as JsonArray).map { item ->
             val row = item.jsonObject
             fun text(key: String) = (row[key] as? JsonPrimitive)?.contentOrNull
-            val result = (row["result"] as? JsonObject)?.let { r ->
+            fun identity(r: JsonObject): FileIdentity {
                 fun field(key: String) = requireNotNull((r[key] as? JsonPrimitive)?.contentOrNull)
-                FileIdentity(field("name"), requireNotNull((r["size"] as? JsonPrimitive)?.longOrNull), field("modTime"), field("version"), field("blocksHash"))
+                return FileIdentity(field("name"), requireNotNull((r["size"] as? JsonPrimitive)?.longOrNull), field("modTime"), field("version"), field("blocksHash"))
             }
+            fun texts(key: String) = (row[key] as? JsonArray)?.map { requireNotNull((it as? JsonPrimitive)?.contentOrNull) }.orEmpty()
+            val result = (row["result"] as? JsonObject)?.let(::identity)
             PhoneChange(
                 id = requireNotNull(text("id")),
                 folderId = requireNotNull(text("folder")),
@@ -228,6 +304,10 @@ class PhoneChanges(
                 failures = (row["failures"] as? JsonPrimitive)?.intOrNull ?: 0,
                 result = result,
                 attempted = (row["attempted"] as? JsonPrimitive)?.booleanOrNull == true,
+                directory = (row["directory"] as? JsonPrimitive)?.booleanOrNull == true,
+                files = texts("files"),
+                dirs = texts("dirs"),
+                results = (row["results"] as? JsonArray)?.map { identity(it.jsonObject) }.orEmpty(),
             ).also { require(validShape(it)) }
         }.also { intact = true }
     }.getOrDefault(emptyList())
@@ -239,9 +319,23 @@ class PhoneChanges(
             (1..9).flatMap { listOf("COM$it", "LPT$it") }
 
         private fun validShape(c: PhoneChange) = when (c.kind) {
-            PhoneChange.Kind.NEW -> c.from == null && c.to != null
+            PhoneChange.Kind.NEW -> c.from == null && c.to != null && !c.directory
             PhoneChange.Kind.DELETE -> c.from != null && c.to == null
             PhoneChange.Kind.RENAME -> c.from != null && c.to != null && c.from != c.to
+        } && (c.directory == c.files.isNotEmpty()) && (c.directory || c.dirs.isEmpty())
+
+        /**
+         * Whether [change] touches a path of [queued], ignoring case: the same path, or one at or
+         * under a directory change's directory, either way.
+         */
+        fun overlaps(queued: List<PhoneChange>, change: PhoneChange): Boolean {
+            val taken = queued.flatMap { it.paths }.mapTo(hashSetOf(), ::foldCase)
+            val paths = change.paths.map(::foldCase)
+            if (paths.any { it in taken }) return true
+            val roots = change.roots.map(::foldCase)
+            if (taken.any { path -> roots.any { path.isAtOrUnder(it) } }) return true
+            val queuedRoots = queued.flatMap { it.roots }.map(::foldCase)
+            return paths.any { path -> queuedRoots.any { path.isAtOrUnder(it) } }
         }
 
         /**

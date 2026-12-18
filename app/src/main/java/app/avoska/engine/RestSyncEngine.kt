@@ -1504,14 +1504,13 @@ internal class RestSyncEngine(
             catalogueLock.withLock {
                 val current = checkNotNull(changes.get(change.id)) { "The change was cancelled" }
                 check(current.state == PhoneChange.State.QUEUED && current.folderId !in selection.folderRemovals())
-                val source = when (current.kind) {
-                    PhoneChange.Kind.NEW -> changes.outboxFile(current.id)
-                    else -> catalogue.localPath(FileRef(current.folderId, checkNotNull(current.from)))
-                }
-                check(source?.isFile == true) { "The file of the change is missing" }
+                // Each file's content: the outbox copy of a new file, otherwise the library copy.
+                val sources = current.moves.map { (from) -> catalogue.localPath(FileRef(current.folderId, from)) }
+                    .ifEmpty { listOf(changes.outboxFile(current.id)) }
+                check(sources.all { it?.isFile == true }) { "The file of the change is missing" }
                 // From here computers may get the change, so a cancel checks the index first.
                 if (!current.attempted) check(changes.update(current.id) { it.copy(attempted = true) }) { "Could not record the attempt" }
-                process.startChange(current.folderId, current, checkNotNull(source)).also { runningChange = current.id }
+                process.startChange(current.folderId, current, sources.map { checkNotNull(it) }).also { runningChange = current.id }
             }
         }
 
@@ -1548,6 +1547,7 @@ internal class RestSyncEngine(
         if (nameTaken(folderId, path, except = null)) return ChangeRefusal.NAME_TAKEN
         val guarded = changes.guarded(folderId) ?: return ChangeRefusal.STORAGE
         if (guarded.any { PhoneChanges.foldCase(it) == PhoneChanges.foldCase(path) }) return ChangeRefusal.NAME_TAKEN
+        if (changes.underRoot(folderId, path) != false) return ChangeRefusal.NAME_TAKEN
         return null
     }
 
@@ -1638,21 +1638,31 @@ internal class RestSyncEngine(
     private class CancelledCopy : Exception("cancelled")
 
     /**
-     * Queues a rename or delete of a file on the phone and asks for a Sync, which sends it first.
-     * The file must be on the phone; a new name must be one a computer can create and must not
-     * exist in the folder, ignoring case.
+     * Queues a rename or delete of a file or a folder on the phone and asks for a Sync, which
+     * sends it first. Every file must be on the phone; a new name must be one a computer can
+     * create and must not exist in the folder, ignoring case.
      */
     private fun queueChange(change: PhoneChange): ChangeRefusal? {
         if (!visibleFolder(change.folderId) || offline.value || !changesAllowed(change.folderId)) return ChangeRefusal.UNAVAILABLE
-        val copy = change.from?.let { catalogue.entries(change.folderId)[it] } ?: return ChangeRefusal.UNAVAILABLE
+        val from = change.from ?: return ChangeRefusal.UNAVAILABLE
+        val data = folders.value[change.folderId] ?: return ChangeRefusal.UNAVAILABLE
+        val directory = data.tree.any { it.path == from && it.isDirectory }
+        val content = if (!directory) null
+            else FolderContent.of(data.tree, data.local, catalogue.entries(change.folderId), selection.snapshot(change.folderId), from)
+                ?: return ChangeRefusal.UNAVAILABLE
+        val copy = if (directory) null else catalogue.entries(change.folderId)[from] ?: return ChangeRefusal.UNAVAILABLE
         change.to?.let { to ->
             PhoneChanges.destinationProblem(to)?.let { return it }
-            if (nameTaken(change.folderId, to, except = change.from)) return ChangeRefusal.NAME_TAKEN
+            // A folder cannot move into itself.
+            if (directory && to.isAtOrUnder(from)) return ChangeRefusal.INVALID_NAME
+            if (nameTaken(change.folderId, to, except = from)) return ChangeRefusal.NAME_TAKEN
         }
-        val entry = changes.add(change.copy(size = copy.size)).getOrElse {
+        val queued = if (content == null) change.copy(size = checkNotNull(copy).size)
+            else change.copy(directory = true, files = content.files, dirs = content.dirs, size = content.size)
+        val entry = changes.add(queued).getOrElse {
             return (it as? PhoneChanges.RefusedChange)?.refusal ?: ChangeRefusal.STORAGE
         }
-        DiagnosticLog.info("Change from the phone queued: ${entry.kind.name.lowercase()}")
+        DiagnosticLog.info("Change from the phone queued: ${entry.kind.name.lowercase()}${if (entry.directory) " of a folder" else ""}")
         transfers.request(TransferRequest(SyncKind.SYNC))
         return null
     }
@@ -1707,11 +1717,15 @@ internal class RestSyncEngine(
      */
     private fun resultAbsent(entry: PhoneChange): Boolean {
         if (!process.isRunning()) return false
-        val files = runCatching { process.globalFiles(entry.folderId, entry.paths) }.getOrNull() ?: return false
+        val moves: List<Pair<String?, String?>> = entry.moves.ifEmpty { listOf(null to entry.to) }
+        val names = moves.flatMap { listOfNotNull(it.first, it.second) }
+        val files = runCatching { process.globalFiles(entry.folderId, names) }.getOrNull() ?: return false
         val byName = files.associateBy { it.name }
-        val fromKept = entry.from?.let { byName[it]?.state == IndexState.FILE } ?: true
-        val toFree = entry.to?.let { byName[it]?.state.let { state -> state == null || state == IndexState.ABSENT || state == IndexState.DELETED } } ?: true
-        return fromKept && toFree
+        return moves.all { (from, to) ->
+            val fromKept = from?.let { byName[it]?.state == IndexState.FILE } ?: true
+            val toFree = to?.let { byName[it]?.state.let { state -> state == null || state == IndexState.ABSENT || state == IndexState.DELETED } } ?: true
+            fromKept && toFree
+        }
     }
 
     override val changeQueueReadable: StateFlow<Boolean> get() = changes.readable
@@ -1740,14 +1754,37 @@ internal class RestSyncEngine(
         val kind = entry.kind.name.lowercase()
         when (progress.state) {
             "applied" -> {
-                val result = progress.result?.copy(name = checkNotNull(entry.to))
-                check(changes.update(entry.id) { it.copy(state = PhoneChange.State.CONFIRMED, result = result) }) {
+                check(changes.update(entry.id) {
+                    if (entry.directory) it.copy(state = PhoneChange.State.CONFIRMED, results = progress.results)
+                    else it.copy(state = PhoneChange.State.CONFIRMED, result = progress.result?.copy(name = checkNotNull(entry.to)))
+                }) {
                     "Could not record a confirmed change"
                 }
-                DiagnosticLog.info("Change from the phone confirmed by a computer: $kind")
+                DiagnosticLog.info("Change from the phone confirmed by a computer: $kind${if (entry.directory) " of a folder" else ""}")
+                if (progress.keptDirs.isNotEmpty()) {
+                    DiagnosticLog.info("A computer kept a folder the phone deleted or moved: it holds files that computer ignores")
+                }
                 finishConfirmed(checkNotNull(changes.get(entry.id)))
             }
             "superseded", "refused" -> when {
+                entry.directory -> {
+                    // As for a renamed file: a file whose old name is deleted everywhere but whose new
+                    // name a computer's newer file took is only on the phone, so it is sent again under
+                    // a conflict name. The rest follows the computers by the usual folder reads.
+                    val lost = entry.moves.mapNotNull { (from, to) -> if (to != null && from in progress.mine && to !in progress.mine) from to to else null }
+                    val held = catalogue.entries(entry.folderId)
+                    val again = lost.map { (from, to) ->
+                        PhoneChange("", entry.folderId, PhoneChange.Kind.RENAME, from = from,
+                            to = PhoneChanges.conflictName(to, wallClock(), live.value.deviceId.take(7)), size = held[from]?.size ?: 0)
+                    }
+                    changes.replace(entry.id, again)
+                    DiagnosticLog.info(when {
+                        again.isNotEmpty() -> "A computer's files took new names of a folder changed on the phone; they are sent under conflict names"
+                        progress.reason == "folder-changed" -> "Change from the phone dropped: the folder changed on a computer first ($kind)"
+                        progress.state == "refused" -> "Change from the phone dropped: a file of the folder changed on a computer first ($kind)"
+                        else -> "Change from the phone dropped: a newer change on a computer won ($kind of a folder)"
+                    })
+                }
                 entry.kind == PhoneChange.Kind.RENAME && !progress.partial &&
                     entry.from in progress.mine && entry.to !in progress.mine -> {
                     // The old name is deleted everywhere, also by an earlier attempt whose result
@@ -1787,20 +1824,31 @@ internal class RestSyncEngine(
      */
     private fun finishConfirmed(entry: PhoneChange) {
         val folderId = entry.folderId
-        when (entry.kind) {
-            PhoneChange.Kind.NEW -> {
+        when {
+            entry.directory && entry.kind == PhoneChange.Kind.DELETE -> {
+                // Every rule at or under the folder goes; one on a parent directory stays.
+                selection.forgetTree(folderId, checkNotNull(entry.from))
+                for ((from) in entry.moves) catalogue.forget(folderId, from)
+            }
+            entry.directory -> {
+                // The folder's rules move with it, and it stays kept at its new place.
+                selection.moveTree(folderId, checkNotNull(entry.from), checkNotNull(entry.to))
+                val results = entry.results.associateBy { it.name }
+                for ((from, to) in entry.moves) catalogue.moveLocal(folderId, from, checkNotNull(results[to]) { "No result for a moved file" }, selection)
+            }
+            entry.kind == PhoneChange.Kind.NEW -> {
                 val result = checkNotNull(entry.result)
                 selection.select(folderId, result.name, result)
                 catalogue.publishNew(folderId, changes.outboxFile(entry.id), result)
             }
-            PhoneChange.Kind.RENAME -> {
+            entry.kind == PhoneChange.Kind.RENAME -> {
                 val result = checkNotNull(entry.result)
                 // The phone's rename wins over a deselect recorded for either name.
                 selection.select(folderId, result.name, result)
                 selection.forget(folderId, checkNotNull(entry.from))
                 catalogue.moveLocal(folderId, entry.from, result, selection)
             }
-            PhoneChange.Kind.DELETE -> {
+            else -> {
                 // Only this file: a rule on a parent directory stays, whatever it keeps.
                 selection.forget(folderId, checkNotNull(entry.from))
                 catalogue.forget(folderId, entry.from)

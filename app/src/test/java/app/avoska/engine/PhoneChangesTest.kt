@@ -34,6 +34,52 @@ class PhoneChangesTest {
     }
 
     @Test
+    fun aFolderChangeSurvivesARestartAndGuardsEverythingInsideAtBothEnds() {
+        val s = store()
+        val entry = s.add(PhoneChange("", "media", PhoneChange.Kind.RENAME, from = "Trip", to = "Archive/Trip", directory = true,
+            files = listOf("a.jpg", "Day 2/b.jpg"), dirs = listOf("Day 2", "empty"))).getOrThrow()
+        val results = listOf(FileIdentity("Archive/Trip/a.jpg", 3, "2026-12-16T10:00:00Z", "v", "h"))
+        s.update(entry.id) { it.copy(state = PhoneChange.State.CONFIRMED, results = results) }
+
+        val again = store().changes.value.single()
+        assertEquals(entry.copy(state = PhoneChange.State.CONFIRMED, results = results), again)
+        assertEquals(listOf("Trip/a.jpg" to "Archive/Trip/a.jpg", "Trip/Day 2/b.jpg" to "Archive/Trip/Day 2/b.jpg"), again.moves)
+        assertTrue(store().guarded("media")!!.containsAll(listOf("Trip", "Trip/empty", "Trip/Day 2/b.jpg", "Archive/Trip", "Archive/Trip/a.jpg")))
+    }
+
+    @Test
+    fun aFolderChangeAndAChangeInsideItExcludeEachOther() {
+        val folder = PhoneChange("", "media", PhoneChange.Kind.DELETE, from = "Trip", directory = true, files = listOf("a.jpg"))
+        val s = store()
+        s.add(rename("Trip/b.jpg", "b.jpg")).getOrThrow()
+        assertEquals(ChangeRefusal.PENDING_CHANGE, (s.add(folder).exceptionOrNull() as PhoneChanges.RefusedChange).refusal)
+
+        val t = PhoneChanges(File(tmp.root, "other.json"), File(tmp.root, "outbox"))
+        t.add(folder).getOrThrow()
+        for (change in listOf(rename("TRIP/new.jpg", "x.jpg"), PhoneChange("", "media", PhoneChange.Kind.NEW, to = "trip/new.jpg"))) {
+            assertEquals(ChangeRefusal.PENDING_CHANGE, (t.add(change).exceptionOrNull() as PhoneChanges.RefusedChange).refusal)
+        }
+        assertEquals(true, t.underRoot("media", "trip/new.jpg"))
+        assertEquals(false, t.underRoot("media", "Trips/new.jpg"))
+    }
+
+    @Test
+    fun aFolderTakesAChangeOnlyWithEveryFileCurrentOnThePhone() {
+        fun file(path: String) = RemoteEntry(path, false, 4, 0)
+        val tree = listOf(RemoteEntry("Trip", true, 0, 0), file("Trip/a.jpg"), RemoteEntry("Trip/Day 2", true, 0, 0), file("Trip/Day 2/b.jpg"), file("Other.jpg"))
+        val names = listOf("Trip/a.jpg", "Trip/Day 2/b.jpg")
+        val held = names.associateWith { FileIdentity(it, 4, "2026-01-01T00:00:00Z", "v", "h") }
+        val local = names.associateWith { LocalCopy.CURRENT }
+        val rules = mapOf("Trip" to true)
+
+        assertEquals(FolderContent(listOf("a.jpg", "Day 2/b.jpg"), listOf("Day 2"), 8), FolderContent.of(tree, local, held, rules, "Trip"))
+        assertNull("outdated", FolderContent.of(tree, local + ("Trip/a.jpg" to LocalCopy.OUTDATED), held, rules, "Trip"))
+        assertNull("only on a computer", FolderContent.of(tree, local - "Trip/a.jpg", held - "Trip/a.jpg", rules, "Trip"))
+        assertNull("not selected", FolderContent.of(tree, local, held, rules + ("Trip/Day 2" to false), "Trip"))
+        assertNull("no file", FolderContent.of(tree, local, held, rules, "Trip/Day 2/none"))
+    }
+
+    @Test
     fun aSecondChangeOfAQueuedNameIsRefusedIgnoringCase() {
         val s = store()
         s.add(rename("a.mkv", "b.mkv")).getOrThrow()
