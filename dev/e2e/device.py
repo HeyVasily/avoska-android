@@ -317,14 +317,17 @@ class Device:
         windows = self.dump(WINDOWS)
         if windows is None:
             return None, "could not read the windows"
-        anr = re.search(r"^  Window #\d+ Window\{\S+ u\d+ (Application Not Responding: ([^\n]+))\}:", windows, re.MULTILINE)
-        if anr:
-            # Only a system app's dialog is closed; any other app's fails at once.
-            if anr[2] not in BOOT_ANR_PACKAGES:
-                raise Failure(f"system dialog is showing: {anr[1]}")
+        anrs = re.findall(r"^  Window #\d+ Window\{\S+ u\d+ (Application Not Responding: ([^\n]+))\}:", windows, re.MULTILINE)
+        if anrs:
+            # Only system apps' dialogs are closed, and the broadcast closes every dialog, so any
+            # other app's dialog fails at once, before it.
+            for title, package in anrs:
+                if package not in BOOT_ANR_PACKAGES:
+                    raise Failure(f"system dialog is showing: {title}")
+            titles = ", ".join(title for title, _ in anrs)
             if self.read(CLOSE_DIALOGS) is None:
-                return None, f"could not close {anr[1]}"
-            return False, f"closed {anr[1]}, shown while the boot loaded the device"
+                return None, f"could not close {titles}"
+            return False, f"closed {titles}, shown while the boot loaded the device"
         return True, ""
 
     def require_clear_screen(self):

@@ -1,7 +1,7 @@
 """Colour-coded test clip for the end-to-end VLC stage, and frame checks on raw screenshots.
 
   python3 -I dev/e2e-clip.py make DIR        writes DIR/Colour clip.avi and DIR/Colour clip.srt
-  python3 -I dev/e2e-clip.py index RAW       prints the palette index shown mid-screen, or -1
+  python3 -I dev/e2e-clip.py index RAW       prints the palette index shown around mid-screen, or -1
   python3 -I dev/e2e-clip.py subtitle RAW    prints the near-white pixels in the video's lower third
 
 The clip is an uncompressed AVI at 1 frame per second, 120 s long: twelve solid colours of
@@ -78,9 +78,13 @@ def palette_index(rgb):
 def index(path):
     frame = load(path)
     width, height, _ = frame
-    votes = [palette_index(pixel(frame, width * k // 10, height // 2)) for k in (3, 4, 5, 6, 7)]
+    # Off the centre, where VLC draws its loading cone: four points on the middle row near the
+    # sides and one above the centre, inside a 16:9 picture in either orientation.
+    above = height // 2 - min(height, width * 9 // 16) // 3
+    points = [(width * k // 10, height // 2) for k in (1, 2, 8, 9)] + [(width // 2, above)]
+    votes = [palette_index(pixel(frame, x, y)) for x, y in points]
     best = max(set(votes), key=votes.count)
-    return best if best >= 0 and votes.count(best) >= 3 else -1
+    return best if best >= 0 and votes.count(best) >= 4 else -1
 
 
 def subtitle(path):

@@ -16,6 +16,10 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    # CodeQL's Kotlin extractor supports Kotlin below 2.4.30 (CodeQL 2.27.7); lift when a bundle supports 2.5.
+    ignore:
+      - dependency-name: "org.jetbrains.kotlin*"
+        versions: [">=2.5.0"]
   - package-ecosystem: gomod
     directory: /engine
     schedule:

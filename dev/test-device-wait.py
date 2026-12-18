@@ -404,5 +404,21 @@ class FrameTest(unittest.TestCase):
                 if status == 0:
                     self.assertEqual(result.stdout.strip(), "0")
 
+    def test_index_ignores_vlc_loading_cone(self):
+        # A portrait screen with a letterboxed green picture and VLC's orange cone in the centre.
+        width, height = 320, 640
+        black, green, orange = bytes((0, 0, 0, 255)), bytes((0, 170, 0, 255)), bytes((255, 136, 0, 255))
+        rows = []
+        for y in range(height):
+            row = green * width if 230 <= y < 410 else black * width
+            if 285 <= y < 355:
+                row = row[:125 * 4] + orange * 80 + row[205 * 4:]
+            rows.append(row)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "frame.raw"
+            path.write_bytes(struct.pack("<4I", width, height, 1, 1) + b"".join(rows))
+            result = subprocess.run(["python3", "-I", DEV / "e2e-clip.py", "index", path], capture_output=True, text=True)
+            self.assertEqual((result.returncode, result.stdout.strip()), (0, "1"), result.stderr)
+
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 from pathlib import Path
+import re
 import runpy
 import shlex
 import struct
@@ -14,10 +15,16 @@ from urllib.parse import unquote
 import device
 import waits
 
+VLC = "org.videolan.vlc"
+
 INDEX_COUNT = 100_000
 GAP = 1 << 32
 INDEX_TARGET = "zz-last.txt"
 LARGE_TARGET = "Long offset.mkv"
+# The cue just after the gap. VLC buffers about 3 s ahead of a seek, so a skip from at most 5 s
+# into the video lands before it without reading across the gap.
+GAP_CUE = 19_000
+START_LIMIT = 5_000
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -49,10 +56,10 @@ def element(tag, value):
 
 
 def matroska(path, frames, gap=GAP):
-    """Write a seekable Motion JPEG track with a cue immediately after the gap at 15 seconds."""
+    """Write a seekable Motion JPEG track with a cue immediately after the gap at 19 seconds."""
     tags = (0x1549A966, 0x1654AE6B, 0x1C53BB6B, 0x1F43B675)
     groups = [(i * 10_000, 10, jpeg) for i, jpeg in enumerate(frames)]
-    groups[1:2] = [(10_000, 5, frames[1]), (15_000, 5, frames[1])]
+    groups[1:2] = [(10_000, GAP_CUE // 1000 - 10, frames[1]), (GAP_CUE, 20 - GAP_CUE // 1000, frames[1])]
 
     def seek_head(offsets):
         return element(0x114D9B74, b"".join(
@@ -85,7 +92,7 @@ def matroska(path, frames, gap=GAP):
     void = uint(0xEC) + vint(gap)
     offsets = []
     for i, cluster in enumerate(clusters):
-        if groups[i][0] == 15_000:
+        if groups[i][0] == GAP_CUE:
             position += len(void) + gap
         offsets.append(position)
         position += len(cluster)
@@ -96,7 +103,7 @@ def matroska(path, frames, gap=GAP):
         segment_start = stream.tell()
         stream.write(seek_head(metadata) + info + tracks + cues(offsets))
         for i, cluster in enumerate(clusters):
-            if groups[i][0] == 15_000:
+            if groups[i][0] == GAP_CUE:
                 stream.write(void)
                 stream.seek(gap, 1)
             assert stream.tell() == segment_start + offsets[i]
@@ -229,13 +236,23 @@ def playback(run, target, offsets, fail):
         open_video()
         run.wait(10, "VLC shows the first pre-gap color", lambda: player.frame_index() and player.frame == 0)
         initial, start = player.frame, player.frame_from
-        # The second skip lands after the first cue past the gap, even if it requests 19.999 s.
+
+        def near_start():
+            position = vlc_position(android)
+            return None if position is None else (position <= START_LIMIT, f"position {position} ms")
+
+        # A later start lets the first skip buffer across the gap, and VLC then stalls on it.
+        run.wait(5, f"VLC is at most {START_LIMIT} ms into the video before the skips", near_start, "HARNESS")
+        # The second skip lands after the cue past the gap.
         for _ in range(3):
             ui.key("MEDIA_FAST_FORWARD")
 
         def after_seek():
             beyond_playback = player.seeked_past(initial, start)
-            return beyond_playback and player.frame >= 2, f"frame {player.frame}, initial {initial}"
+            # Three skips of 10 s from at most 5 s in, plus the time since, reach frame 3 at most;
+            # a later frame is a misread.
+            possible = player.frame <= 4 + int((player.frame_at - start) // 10)
+            return beyond_playback and 2 <= player.frame and possible, f"frame {player.frame}, initial {initial}"
 
         run.wait(8, "VLC seeks to a post-gap frame faster than ordinary playback could reach it", after_seek)
         if not offsets[initial] < GAP < offsets[player.frame]:
@@ -244,6 +261,25 @@ def playback(run, target, offsets, fail):
                   offsets=[offsets[initial], offsets[player.frame]], seconds=player.frame_at - start)
     except Failure as e:
         fail("VLC could not play the large video", str(e))
+
+
+def vlc_position(android):
+    """VLC's playback position in milliseconds from its media session, or None."""
+    out = android.dump("cat /proc/uptime && dumpsys media_session")
+    if out is None:
+        return None
+    uptime = re.match(r"(\d+\.\d+) ", out)
+    vlc = False
+    for line in out.splitlines()[1:]:
+        if "package=" in line:
+            vlc = line.strip().split()[0] == f"package={VLC}"
+        state = re.search(r"state=PlaybackState \{state=(\w+)\(\d+\), position=(-?\d+), .*?speed=([\d.]+), "
+                          r"updated=(\d+),", line) if vlc else None
+        if state and uptime:
+            # updated is elapsedRealtime, which /proc/uptime reads as well.
+            moving = float(state[3]) if state[1] == "PLAYING" else 0
+            return int(state[2]) + int((float(uptime[1]) * 1000 - int(state[4])) * moving)
+    return None
 
 
 def api37_fixture(folder):

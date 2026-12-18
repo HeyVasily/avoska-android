@@ -187,11 +187,14 @@ class FakeDeviceTest(unittest.TestCase):
         for answers, expected in (({CLOSE_DIALOGS: ["Broadcast completed: result=0", 0, ""]}, False), ({}, None)):
             with self.subTest(closed=bool(answers)), self.fake({**settled, WINDOWS: [anr, 0, ""], **answers}):
                 self.assertIs(self.device.settled()[0], expected)
-        # The app's own dialog is never closed.
+        # The app's own dialog is never closed, also when a System UI dialog is listed above it.
         ours = add_window("Application Not Responding: app.avoska", "android", "SYSTEM_ERROR", dump=CLEAR_WINDOWS)
-        with self.fake({**settled, WINDOWS: [ours, 0, ""], CLOSE_DIALOGS: ["Broadcast completed: result=0", 0, ""]}):
-            with self.assertRaisesRegex(Failure, "app.avoska"):
-                self.device.settled()
+        both = add_window("Application Not Responding: app.avoska", "android", "SYSTEM_ERROR", dump=anr)
+        for windows in (ours, both):
+            with self.subTest(windows=windows.count("Not Responding")), self.fake(
+                    {**settled, WINDOWS: [windows, 0, ""], CLOSE_DIALOGS: ["Broadcast completed: result=0", 0, ""]}):
+                with self.assertRaisesRegex(Failure, "app.avoska"):
+                    self.device.settled()
 
     def test_startup_waits_through_pending_draw(self):
         boot = {"getprop sys.boot_completed": ["1", 0, ""]}
@@ -306,6 +309,35 @@ class FakeDeviceTest(unittest.TestCase):
             self.assertFalse(scenario.collect_diagnostics(False))
         self.assertEqual((self.out / "logcat.txt").read_text(), "fake device log\n")
         self.assertFalse((self.out / "failure.png").exists())
+
+    def test_device_setup_settles_before_system_ui_ready(self):
+        scenario = self.scenario()
+        calls = []
+
+        def settled():
+            calls.append("settled")
+            return True, ""
+
+        def system_ui_ready():
+            calls.append("system UI ready")
+            raise Failure("stop")
+
+        with patch.object(scenario.device, "settled", settled), \
+                patch.object(scenario.device, "system_ui_ready", system_ui_ready), \
+                self.assertRaises(Failure):
+            scenario.device_setup()
+        self.assertEqual(["settled", "system UI ready"], calls)
+
+    def test_static_peer_address_retries_a_lost_patch_until_the_phone_holds_it(self):
+        scenario = self.scenario()
+        scenario.peer_id = "PEER"
+        with patch.dict(os.environ, {"PEER_BEP": "10.0.2.2:22000"}), patch.object(waits.time, "sleep"), \
+                patch.object(scenario.device, "phone", side_effect=[(None, None), (True, b"{}")]) as phone, \
+                patch.object(scenario.device, "phone_holds", return_value=True) as holds:
+            scenario.set_static_peer_address()
+        self.assertEqual(2, phone.call_count)
+        phone.assert_called_with("PATCH", "/rest/config/devices/PEER", {"addresses": ["tcp://10.0.2.2:22000"]})
+        holds.assert_called_once()
 
     def test_find_requires_a_successful_completed_read(self):
         path = "files/library/.avoska-parts-media/a.part\n"

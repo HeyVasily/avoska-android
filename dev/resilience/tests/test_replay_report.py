@@ -218,6 +218,29 @@ class ReplayTest(unittest.TestCase):
                 for offset in offsets:
                     stream.seek(offset)
                     self.assertEqual(stream.read(4), bytes.fromhex("1f43b675"))
+                # The cluster right after the gap starts at the 19 s cue and holds one second.
+                cue = scale.element(0x1F43B675, scale.element(0xE7, scale.GAP_CUE) +
+                                    scale.element(0xA3, bytes((0x81, 0, 0, 0x80)) + b"jpeg"))
+                stream.seek(offsets[2] - len(cue))
+                self.assertEqual(stream.read(len(cue)), cue)
+
+    def test_vlc_position_follows_the_media_session_clock(self):
+        session = ("  Sessions Stack - have 2 sessions:\n"
+                   "    VLC org.videolan.vlc/VLC/8 (userId=0)\n      package=org.videolan.vlc\n"
+                   "      state=PlaybackState {{state={state}, position=1000, buffered position=0, speed=1.0, "
+                   "updated=636812, actions=4210523, custom actions=[], active item id=0, error=null}}\n"
+                   "    MediaPlaybackService com.android.music/MediaPlaybackService/6 (userId=0)\n"
+                   "      package=com.android.music\n      state=PlaybackState {{state=NONE(0), position=0, "
+                   "buffered position=0, speed=0.0, updated=0, actions=516, custom actions=[], error=null}}\n")
+        for state, dump, expected in (
+            ("PLAYING(3)", "640.312 1200.00\n", 4500),
+            ("PAUSED(2)", "640.312 1200.00\n", 1000),
+            ("PLAYING(3)", "garbled\n", None),
+        ):
+            with self.subTest(state=state, dump=dump):
+                android = Mock()
+                android.dump.return_value = dump + session.format(state=state)
+                self.assertEqual(scale.vlc_position(android), expected)
 
 
 class ReportTest(unittest.TestCase):

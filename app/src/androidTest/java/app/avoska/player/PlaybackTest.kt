@@ -222,6 +222,8 @@ class PlaybackTest {
     @Test
     fun aPausedVideoIsBackAtOnceAndPlayingInTheBackgroundDecodesOnlyTheSound() {
         open(clip)
+        // Android 14's decoder can drop a frame it reserved before the surface switch at start; the next one draws.
+        waitUntil("the video shows its picture", 30_000) { showsPicture() }
         player { it.pause() }
         waitUntil("the paused video shows its picture", 30_000) { sessionState() == "PAUSED" && showsPicture() }
         leaveAndReturn {}
