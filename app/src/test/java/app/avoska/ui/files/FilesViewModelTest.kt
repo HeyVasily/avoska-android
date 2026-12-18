@@ -719,11 +719,11 @@ class FilesViewModelTest {
             model.onMenuAction(row, MenuAction.DOWNLOAD_NOW)
             model.toggleKeep(row, false)
             withTimeout(TIMEOUT) { deselecting.await() }
-            // The listing already has the download's select; the deselect is still being saved.
-            val shown = withTimeout(TIMEOUT) {
-                model.uiState.first { s -> s.rows.orEmpty().any { it.entry.ref == drone && it.entry.state != EntryState.NotSelected } }
-            }.rows!!.single { it.entry.ref == drone }
-            assertFalse(shown.entry.keep)
+            // The listing already has the download's select; the deselect is still being saved and
+            // shows. A state combined before the deselect was made can still show the select first.
+            withTimeout(TIMEOUT) {
+                model.uiState.first { s -> s.rows.orEmpty().any { it.entry.ref == drone && it.entry.state != EntryState.NotSelected && !it.entry.keep } }
+            }
         } finally {
             gate.complete(Unit)
         }
