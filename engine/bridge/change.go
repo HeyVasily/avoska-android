@@ -62,23 +62,85 @@ const (
 
 var changeStages = []string{stageAdopt, stageSwitch, stageDisk, stageScan, stageConfirm, stageRestore}
 
-// changeRequest is StartChange's changeJSON.
+// changeRequest is StartChange's changeJSON. A directory change deletes or
+// renames the directory From with its files and subdirectories, named
+// relative to From; each file has its own source.
 type changeRequest struct {
-	ID     string `json:"id"`
-	Kind   string `json:"kind"` // "new", "delete" or "rename"
-	From   string `json:"from,omitempty"`
-	To     string `json:"to,omitempty"`
+	ID        string       `json:"id"`
+	Kind      string       `json:"kind"` // "new", "delete" or "rename"
+	From      string       `json:"from,omitempty"`
+	To        string       `json:"to,omitempty"`
+	Source    string       `json:"source,omitempty"`
+	Directory bool         `json:"directory,omitempty"`
+	Files     []changeFile `json:"files,omitempty"`
+	Dirs      []string     `json:"dirs,omitempty"`
+}
+
+type changeFile struct {
+	Name   string `json:"name"`
 	Source string `json:"source"`
 }
 
-func (c changeRequest) paths() []string {
+// changeItem is one file of a change: its source and destination path, or
+// either alone, and the content the change publishes or removes.
+type changeItem struct {
+	from, to, source string
+
+	// Of the source, read before the change starts.
+	size       int64
+	modTime    time.Time
+	blocksHash []byte
+	// toModTime is the destination's modification time: the source's, or
+	// later than a deletion recorded for the destination, so the phone's
+	// file wins over that deletion.
+	toModTime time.Time
+}
+
+func (it *changeItem) paths() []string {
 	var ps []string
-	for _, p := range []string{c.From, c.To} {
+	for _, p := range []string{it.from, it.to} {
 		if p != "" {
 			ps = append(ps, p)
 		}
 	}
 	return ps
+}
+
+// items returns the files of the request; sources are as given.
+func (c changeRequest) items() []*changeItem {
+	if !c.Directory {
+		return []*changeItem{{from: c.From, to: c.To, source: c.Source}}
+	}
+	var out []*changeItem
+	for _, f := range c.Files {
+		it := &changeItem{from: c.From + "/" + f.Name, source: f.Source}
+		if c.To != "" {
+			it.to = c.To + "/" + f.Name
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+// dirs returns the directories a directory change removes and makes, the
+// changed directory first.
+func (c changeRequest) dirs() (old, made []string) {
+	if !c.Directory {
+		return nil, nil
+	}
+	for _, d := range append([]string{""}, c.Dirs...) {
+		join := func(base string) string {
+			if d == "" {
+				return base
+			}
+			return base + "/" + d
+		}
+		old = append(old, join(c.From))
+		if c.To != "" {
+			made = append(made, join(c.To))
+		}
+	}
+	return old, made
 }
 
 // changeJournal is what recovery needs: every path and directory the bridge
@@ -116,6 +178,17 @@ type changeProgress struct {
 	BytesTotal int64         `json:"bytesTotal"`
 	BytesDone  int64         `json:"bytesDone"`
 	Result     *changeResult `json:"result,omitempty"`
+	// Results has each new path's index entry of an applied directory change.
+	Results []namedResult `json:"results,omitempty"`
+	// KeptDirs lists old directories the confirming computer had not
+	// deleted when an applied directory change ended: it keeps a directory
+	// that holds files it ignores.
+	KeptDirs []string `json:"keptDirs,omitempty"`
+}
+
+type namedResult struct {
+	Name string `json:"name"`
+	changeResult
 }
 
 type changeJob struct {
@@ -128,16 +201,14 @@ type changeJob struct {
 	done   chan struct{}
 	resume chan struct{}
 
-	// Of the source, read before the change starts.
-	size       int64
-	modTime    time.Time
-	blocksHash []byte
-	// toModTime is the destination's modification time: the source's, or
-	// later than a deletion recorded for the destination, so the phone's
-	// file wins over that deletion.
-	toModTime time.Time
+	items []*changeItem
+	// oldDirs and madeDirs are the directories a directory change removes
+	// and makes, outermost first.
+	oldDirs, madeDirs []string
 	// copyTime is the modification time of each held path's copy.
 	copyTime map[string]time.Time
+	// byPath finds the file of each path; see item.
+	byPath map[string]*changeItem
 
 	// adopted is the global version of each held path at the adopt stage.
 	adopted map[string]protocol.Vector
@@ -192,7 +263,11 @@ func ResumeChangeForTest(id string) (err error) {
 // changeJSON is {"id","kind","from","to","source"}: kind "new" (to), "delete"
 // (from) or "rename" (from and to); source is the file whose content the
 // change publishes or removes, an absolute path in the app's directory
-// outside the engine home and the Syncthing folders. It fails at once on
+// outside the engine home and the Syncthing folders. A directory change,
+// {"id","kind","from","to","directory":true,"files","dirs"}, deletes or
+// renames the directory from with every file in files ({"name","source"},
+// name relative to from) and every subdirectory in dirs (relative to from);
+// the index must hold nothing else under from or to. It fails at once on
 // invalid names, another running job, a journal left by another change, a
 // missing source, or a folder that is not receive-only with "*".
 func StartChange(folder, changeJSON string) (id string, err error) {
@@ -231,9 +306,11 @@ func StartChange(folder, changeJSON string) (id string, err error) {
 	if !slices.Equal(lines, []string{"*"}) {
 		return "", fmt.Errorf("folder %q does not ignore everything", folder)
 	}
-	source, err := r.resolveChangeSource(req.Source)
-	if err != nil {
-		return "", err
+	items := req.items()
+	for _, it := range items {
+		if it.source, err = r.resolveChangeSource(it.source); err != nil {
+			return "", err
+		}
 	}
 	dir, err := canonicalPath(cfg.Filesystem().URI())
 	if err != nil {
@@ -244,8 +321,9 @@ func StartChange(folder, changeJSON string) (id string, err error) {
 		id: randomKey(), folder: folder, req: req, dir: dir, home: r.homeDir,
 		cancel: cancel, done: make(chan struct{}), resume: make(chan struct{}, 1),
 		progress: changeProgress{State: "running", Stage: stageAdopt},
+		items:    items,
 	}
-	job.req.Source = source
+	job.oldDirs, job.madeDirs = req.dirs()
 	r.change = job
 	go job.run(ctx, r, holdStage)
 	return job.id, nil
@@ -253,13 +331,29 @@ func StartChange(folder, changeJSON string) (id string, err error) {
 
 func validChange(c changeRequest) error {
 	switch {
-	case c.Kind == "new" && c.From == "" && c.To != "":
+	case c.Kind == "new" && c.From == "" && c.To != "" && !c.Directory:
 	case c.Kind == "delete" && c.From != "" && c.To == "":
 	case c.Kind == "rename" && c.From != "" && c.To != "" && c.From != c.To:
 	default:
 		return fmt.Errorf("invalid change %q from %q to %q", c.Kind, c.From, c.To)
 	}
-	for _, p := range c.paths() {
+	if !c.Directory && (len(c.Files) > 0 || len(c.Dirs) > 0) {
+		return errors.New("files and dirs belong to a directory change")
+	}
+	if c.Directory && (c.Source != "" || len(c.Files) == 0) {
+		return errors.New("a directory change names its files, each with its own source")
+	}
+	if c.Directory && c.To != "" && (isUnder(c.To, c.From) || isUnder(c.From, c.To)) {
+		return fmt.Errorf("cannot move %q into itself or its parent onto %q", c.From, c.To)
+	}
+	var all []string
+	for _, it := range c.items() {
+		all = append(all, it.paths()...)
+	}
+	old, made := c.dirs()
+	all = append(append(all, old...), made...)
+	seen := map[string]bool{}
+	for _, p := range all {
 		if !fs.ValidPath(p) || p == "." || strings.ContainsRune(p, '\\') || !ignoreSafe(p) {
 			return fmt.Errorf("invalid change path %q", p)
 		}
@@ -267,9 +361,16 @@ func validChange(c changeRequest) error {
 		if strings.HasPrefix(first, ".st") || strings.HasPrefix(path.Base(p), ".syncthing.") {
 			return fmt.Errorf("change path %q is reserved for Syncthing", p)
 		}
+		if seen[p] {
+			return fmt.Errorf("change path %q appears twice", p)
+		}
+		seen[p] = true
 	}
 	return nil
 }
+
+// isUnder reports whether p is dir or inside it.
+func isUnder(p, dir string) bool { return p == dir || strings.HasPrefix(p, dir+"/") }
 
 // ignoreSafe reports whether an ignore line can name p exactly: Syncthing
 // splits .stignore at line ends and trims the spaces around each line.
@@ -477,21 +578,33 @@ func (j *changeJob) run(ctx context.Context, r *running, holdAt string) {
 // journal gone, or with Syncthing stopped when the restore failed, so the
 // next start restores it.
 func (j *changeJob) apply(ctx context.Context, r *running, holdAt string) (state string, err error) {
-	if err := j.readSource(ctx); err != nil {
+	if err := j.readSources(ctx); err != nil {
 		return "", err
 	}
-	paths := j.req.paths()
+	files := j.filePaths()
+	// Every parent directory and every directory the change names.
+	explicit := append(slices.Clone(j.oldDirs), j.madeDirs...)
 	var dirs []string
-	for _, p := range paths {
+	seen := map[string]bool{}
+	for _, p := range append(slices.Clone(files), explicit...) {
 		for _, d := range ancestors(p) {
-			if !slices.Contains(dirs, d) {
+			if !seen[d] {
+				seen[d] = true
 				dirs = append(dirs, d)
 			}
 		}
 	}
+	for _, d := range explicit {
+		if !seen[d] {
+			seen[d] = true
+			dirs = append(dirs, d)
+		}
+	}
+	// What the switch and the disk stage scan.
+	paths := append(slices.Clone(files), explicit...)
 	journal := changeJournal{
 		Version: journalVersion, ID: j.req.ID, Folder: j.folder, Kind: j.req.Kind,
-		From: j.req.From, To: j.req.To, Paths: paths, Dirs: dirs,
+		From: j.req.From, To: j.req.To, Paths: files, Dirs: dirs,
 	}
 	data, err := json.Marshal(journal)
 	if err != nil {
@@ -515,7 +628,7 @@ func (j *changeJob) apply(ctx context.Context, r *running, holdAt string) (state
 		}
 	}()
 
-	if err := j.adopt(ctx, r, root, dirs); err != nil {
+	if err := j.adopt(ctx, r, root, files, dirs); err != nil {
 		return "", err
 	}
 	if err := j.hold(ctx, stageAdopt, holdAt); err != nil {
@@ -602,9 +715,56 @@ func (j *changeJob) scan(ctx context.Context, r *running, subs []string) error {
 	}
 }
 
-// readSource reads the source's size, modification time and blocks hash.
-func (j *changeJob) readSource(ctx context.Context) error {
-	f, err := os.Open(j.req.Source)
+// filePaths lists every file path of the change, sources and destinations.
+func (j *changeJob) filePaths() []string {
+	var ps []string
+	for _, it := range j.items {
+		ps = append(ps, it.paths()...)
+	}
+	return ps
+}
+
+// required lists the paths whose result a computer must have: every file
+// path and every directory the change makes. The old directories follow
+// on a computer only when it holds nothing it ignores in them, see confirm.
+func (j *changeJob) required() []string {
+	return append(j.filePaths(), j.madeDirs...)
+}
+
+// item returns the file of the change at path p, and whether p is its
+// source.
+func (j *changeJob) item(p string) (*changeItem, bool) {
+	if j.byPath == nil {
+		j.byPath = map[string]*changeItem{}
+		for _, it := range j.items {
+			for _, q := range it.paths() {
+				j.byPath[q] = it
+			}
+		}
+	}
+	it := j.byPath[p]
+	return it, it != nil && it.from == p
+}
+
+// readSources reads each source's size, modification time and blocks hash.
+func (j *changeJob) readSources(ctx context.Context) error {
+	var total int64
+	for _, it := range j.items {
+		if err := it.read(ctx); err != nil {
+			return err
+		}
+		if it.to != "" {
+			total += it.size
+		}
+	}
+	j.mu.Lock()
+	j.progress.BytesTotal = total
+	j.mu.Unlock()
+	return nil
+}
+
+func (it *changeItem) read(ctx context.Context) error {
+	f, err := os.Open(it.source)
 	if err != nil {
 		return err
 	}
@@ -613,28 +773,26 @@ func (j *changeJob) readSource(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	j.size, j.modTime = info.Size(), info.ModTime()
-	j.toModTime = j.modTime
+	it.size, it.modTime = info.Size(), info.ModTime()
+	it.toModTime = it.modTime
 	blocks, err := scanner.Blocks(ctx, f, protocol.BlockSize(info.Size()), info.Size(), nil)
 	if err != nil {
 		return err
 	}
-	j.blocksHash = protocol.BlocksHash(blocks)
-	j.mu.Lock()
-	if j.req.To != "" {
-		j.progress.BytesTotal = j.size
-	}
-	j.mu.Unlock()
+	it.blocksHash = protocol.BlocksHash(blocks)
 	return nil
 }
 
-// adopt copies the source to each path the computers have as a file, makes
-// their existing parent directories, unignores the paths and their parents,
-// and scans the folder while receive-only. A copy with the global content
-// takes the global version; anything else is a receive-only change, and the
-// change is refused.
-func (j *changeJob) adopt(ctx context.Context, r *running, root *os.Root, dirs []string) error {
+// adopt copies each source to its paths the computers have as a file, makes
+// the existing directories, unignores the paths and directories, and scans
+// the folder while receive-only. A copy with the global content takes the
+// global version; anything else is a receive-only change, and the change is
+// refused.
+func (j *changeJob) adopt(ctx context.Context, r *running, root *os.Root, files, dirs []string) error {
 	in := r.app.Internals
+	if err := j.foreignEntries(r); err != nil {
+		return err
+	}
 	var heldDirs, heldFiles []string
 	for _, d := range dirs {
 		fi, ok, err := in.GlobalFileInfo(j.folder, d)
@@ -651,30 +809,34 @@ func (j *changeJob) adopt(ctx context.Context, r *running, root *os.Root, dirs [
 	}
 	j.adopted = map[string]protocol.Vector{}
 	j.copyTime = map[string]time.Time{}
-	for _, p := range j.req.paths() {
-		fi, ok, err := in.GlobalFileInfo(j.folder, p)
-		if err != nil {
-			return err
-		}
-		switch {
-		case ok && globalFileState(fi, ok) == "file":
-			heldFiles = append(heldFiles, p)
-			j.adopted[p] = fi.Version
-			j.copyTime[p] = j.modTime
-			if p == j.req.To && j.phonesResult(fi, self) {
-				// An earlier attempt's result: its copy takes that time.
-				j.toModTime = fi.ModTime()
-				j.copyTime[p] = fi.ModTime()
+	var need int64
+	for _, it := range j.items {
+		for _, p := range it.paths() {
+			fi, ok, err := in.GlobalFileInfo(j.folder, p)
+			if err != nil {
+				return err
 			}
-		case ok && p == j.req.To && fi.IsDeleted() && !fi.IsInvalid() && !j.toModTime.After(fi.ModTime()):
-			// A deletion of the destination wins over an older file, the
-			// conflict rule compares modification times. A file one second
-			// after the deletion takes the name, and a computer's file made
-			// after the deletion stays newer than it.
-			j.toModTime = fi.ModTime().Truncate(time.Second).Add(time.Second)
+			switch {
+			case ok && globalFileState(fi, ok) == "file":
+				heldFiles = append(heldFiles, p)
+				need += it.size
+				j.adopted[p] = fi.Version
+				j.copyTime[p] = it.modTime
+				if p == it.to && it.phonesResult(fi, self) {
+					// An earlier attempt's result: its copy takes that time.
+					it.toModTime = fi.ModTime()
+					j.copyTime[p] = fi.ModTime()
+				}
+			case ok && p == it.to && fi.IsDeleted() && !fi.IsInvalid() && !it.toModTime.After(fi.ModTime()):
+				// A deletion of the destination wins over an older file, the
+				// conflict rule compares modification times. A file one second
+				// after the deletion takes the name, and a computer's file made
+				// after the deletion stays newer than it.
+				it.toModTime = fi.ModTime().Truncate(time.Second).Add(time.Second)
+			}
 		}
 	}
-	if err := j.checkSpace(int64(len(heldFiles)) * j.size); err != nil {
+	if err := j.checkSpace(need); err != nil {
 		return err
 	}
 	for _, d := range heldDirs {
@@ -683,25 +845,29 @@ func (j *changeJob) adopt(ctx context.Context, r *running, root *os.Root, dirs [
 		}
 	}
 	for _, p := range heldFiles {
-		if err := copyFile(ctx, j.req.Source, root, p, j.copyTime[p]); err != nil {
+		it, _ := j.item(p)
+		if err := copyFile(ctx, it.source, root, p, j.copyTime[p]); err != nil {
 			return err
 		}
 	}
-	if err := j.setIgnores(r, ignoreLines(j.req.paths())); err != nil {
+	if err := j.setIgnores(r, ignoreLines(files, dirs)); err != nil {
 		return err
 	}
 	// A full scan: it reconciles the parents, which a scan of a path leaves out.
 	if err := j.scan(ctx, r, nil); err != nil {
 		return err
 	}
-	held := append(slices.Clone(heldFiles), heldDirs...)
+	held := map[string]bool{}
+	for _, p := range append(slices.Clone(heldFiles), heldDirs...) {
+		held[p] = true
+	}
 	for page := 1; ; page++ {
 		changed, err := in.LocalChangedFolderFiles(j.folder, page, 1000)
 		if err != nil {
 			return err
 		}
 		for _, f := range changed {
-			if slices.Contains(held, f.Name) {
+			if held[f.Name] {
 				return fmt.Errorf("%w: not-adopted", errRefused)
 			}
 		}
@@ -716,6 +882,57 @@ func (j *changeJob) adopt(ctx context.Context, r *running, root *os.Root, dirs [
 		}
 		if !ok || !fi.Version.Equal(j.adopted[p]) {
 			return fmt.Errorf("%w: not-adopted", errRefused)
+		}
+	}
+	return j.foreignEntries(r)
+}
+
+// foreignEntries refuses a directory change when the index holds a live
+// entry under its directories that is not one of its own paths, such as a
+// file a computer added, or one of its directories as a file.
+func (j *changeJob) foreignEntries(r *running) error {
+	if !j.req.Directory {
+		return nil
+	}
+	in := r.app.Internals
+	own := map[string]bool{}
+	for _, p := range append(j.filePaths(), append(slices.Clone(j.oldDirs), j.madeDirs...)...) {
+		own[p] = true
+	}
+	roots := []string{j.req.From}
+	if j.req.To != "" {
+		roots = append(roots, j.req.To)
+	}
+	var others []string
+	all, failed := in.AllGlobalFiles(j.folder)
+	for f := range all {
+		name := filepath.ToSlash(f.Name)
+		if own[name] || f.Deleted {
+			continue
+		}
+		if slices.ContainsFunc(roots, func(root string) bool { return isUnder(name, root) }) {
+			others = append(others, name)
+		}
+	}
+	if err := failed(); err != nil {
+		return err
+	}
+	for _, name := range others {
+		fi, ok, err := in.GlobalFileInfo(j.folder, name)
+		if err != nil {
+			return err
+		}
+		if ok && !fi.IsDeleted() && !fi.IsInvalid() {
+			return fmt.Errorf("%w: folder-changed", errRefused)
+		}
+	}
+	for _, d := range append(slices.Clone(j.oldDirs), j.madeDirs...) {
+		fi, ok, err := in.GlobalFileInfo(j.folder, d)
+		if err != nil {
+			return err
+		}
+		if ok && !fi.IsDeleted() && !fi.IsInvalid() && !fi.IsDirectory() {
+			return fmt.Errorf("%w: folder-changed", errRefused)
 		}
 	}
 	return nil
@@ -736,53 +953,78 @@ func (j *changeJob) checkSpace(need int64) error {
 }
 
 // unchangedSinceAdopt checks, once send-only, that every held path still has
-// the global version and the content of the adopt stage, and that every
-// other path has no file.
+// the global version and the content of the adopt stage, that every other
+// path has no file, and that a directory change's directories hold nothing
+// else.
 func (j *changeJob) unchangedSinceAdopt(r *running, root *os.Root) error {
-	for _, p := range j.req.paths() {
-		info, statErr := root.Lstat(filepath.FromSlash(p))
-		v, held := j.adopted[p]
-		if !held {
-			if !errors.Is(statErr, fs.ErrNotExist) {
+	for _, it := range j.items {
+		for _, p := range it.paths() {
+			info, statErr := root.Lstat(filepath.FromSlash(p))
+			v, held := j.adopted[p]
+			if !held {
+				if !errors.Is(statErr, fs.ErrNotExist) {
+					return fmt.Errorf("%w: changed-before-switch", errRefused)
+				}
+				continue
+			}
+			fi, ok, err := r.app.Internals.GlobalFileInfo(j.folder, p)
+			if err != nil {
+				return err
+			}
+			if statErr != nil || !info.Mode().IsRegular() || info.Size() != it.size || !info.ModTime().Equal(j.copyTime[p]) ||
+				!ok || !fi.Version.Equal(v) {
 				return fmt.Errorf("%w: changed-before-switch", errRefused)
 			}
-			continue
 		}
-		fi, ok, err := r.app.Internals.GlobalFileInfo(j.folder, p)
-		if err != nil {
+	}
+	return j.foreignEntries(r)
+}
+
+// applyOnDisk makes the folder hold the result: each source gone, each
+// destination present with its source's content, the new directories made
+// and the old ones removed.
+func (j *changeJob) applyOnDisk(root *os.Root) error {
+	for _, it := range j.items {
+		if err := j.applyItem(root, it); err != nil {
 			return err
 		}
-		if statErr != nil || !info.Mode().IsRegular() || info.Size() != j.size || !info.ModTime().Equal(j.copyTime[p]) ||
-			!ok || !fi.Version.Equal(v) {
-			return fmt.Errorf("%w: changed-before-switch", errRefused)
+	}
+	for _, d := range j.madeDirs {
+		if err := root.MkdirAll(filepath.FromSlash(d), 0o700); err != nil {
+			return err
+		}
+	}
+	old := slices.Clone(j.oldDirs)
+	slices.SortStableFunc(old, func(a, b string) int { return strings.Count(b, "/") - strings.Count(a, "/") })
+	for _, d := range old {
+		if err := root.Remove(filepath.FromSlash(d)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
 		}
 	}
 	return nil
 }
 
-// applyOnDisk makes the folder hold the result: the source gone, the
-// destination present with the source's content.
-func (j *changeJob) applyOnDisk(root *os.Root) error {
-	from, to := filepath.FromSlash(j.req.From), filepath.FromSlash(j.req.To)
-	if j.req.To != "" {
+func (j *changeJob) applyItem(root *os.Root, it *changeItem) error {
+	from, to := filepath.FromSlash(it.from), filepath.FromSlash(it.to)
+	if it.to != "" {
 		if _, err := root.Lstat(to); errors.Is(err, fs.ErrNotExist) {
 			if err := root.MkdirAll(filepath.Dir(to), 0o700); err != nil {
 				return err
 			}
-			if _, err := root.Lstat(from); j.req.From != "" && err == nil {
+			if _, err := root.Lstat(from); it.from != "" && err == nil {
 				if err := root.Rename(from, to); err != nil {
 					return err
 				}
-				if !j.toModTime.Equal(j.modTime) {
-					if err := root.Chtimes(to, j.toModTime, j.toModTime); err != nil {
+				if !it.toModTime.Equal(it.modTime) {
+					if err := root.Chtimes(to, it.toModTime, it.toModTime); err != nil {
 						return err
 					}
 				}
 			} else {
-				if err := j.checkSpace(j.size); err != nil {
+				if err := j.checkSpace(it.size); err != nil {
 					return err
 				}
-				if err := copyFile(context.Background(), j.req.Source, root, j.req.To, j.toModTime); err != nil {
+				if err := copyFile(context.Background(), it.source, root, it.to, it.toModTime); err != nil {
 					return err
 				}
 			}
@@ -790,7 +1032,7 @@ func (j *changeJob) applyOnDisk(root *os.Root) error {
 			return err
 		}
 	}
-	if j.req.From != "" {
+	if it.from != "" {
 		if err := root.Remove(from); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
@@ -798,9 +1040,13 @@ func (j *changeJob) applyOnDisk(root *os.Root) error {
 	return nil
 }
 
-// confirm waits until every path's global entry is the intended result and
-// one trusted device of the folder has all of them, or until a computer's
-// change has won over the phone's.
+// dirGrace is how long an applied directory change waits, once a computer
+// has every file, for that computer to delete the old directories too.
+var dirGrace = 10 * time.Second
+
+// confirm waits until every required path's global entry is the intended
+// result and one trusted device of the folder has all of them, or until a
+// computer's change has won over the phone's.
 func (j *changeJob) confirm(ctx context.Context, r *running) (string, error) {
 	in := r.app.Internals
 	cfg, ok := r.cfg.Folder(j.folder)
@@ -817,15 +1063,32 @@ func (j *changeJob) confirm(ctx context.Context, r *running) (string, error) {
 			trusted = append(trusted, d.DeviceID)
 		}
 	}
+	required := j.required()
+	hasTo := slices.ContainsFunc(j.items, func(it *changeItem) bool { return it.to != "" })
+	// devHas reports whether dev announced the global entry of every path.
+	devHas := func(dev protocol.DeviceID, paths []string, globals map[string]protocol.FileInfo) (bool, error) {
+		for _, p := range paths {
+			avail, err := in.BlockAvailability(j.folder, globals[p], protocol.BlockInfo{})
+			if err != nil {
+				return false, err
+			}
+			// For a deleted entry or a directory this is the only source: the device announced it.
+			if !slices.ContainsFunc(avail, func(a model.Availability) bool { return a.ID == dev && !a.FromTemporary }) {
+				return false, nil
+			}
+		}
+		return true, nil
+	}
 	ticker := time.NewTicker(confirmPoll)
 	defer ticker.Stop()
+	hasSince := map[protocol.DeviceID]time.Time{}
 	// After a cancel the index is read once more: a computer may have
 	// taken the result since the last reading.
 	final := false
 	for {
 		globals := map[string]protocol.FileInfo{}
 		var mine []string // paths whose global entry is the phone's result
-		for _, p := range j.req.paths() {
+		for _, p := range required {
 			fi, ok, err := in.GlobalFileInfo(j.folder, p)
 			if err != nil {
 				return "", err
@@ -835,40 +1098,56 @@ func (j *changeJob) confirm(ctx context.Context, r *running) (string, error) {
 			}
 			globals[p] = fi
 		}
-		superseded := len(mine) < len(j.req.paths())
+		superseded := len(mine) < len(required)
 		var best int64 = -1
 		for _, dev := range trusted {
-			has := true
-			for _, p := range mine {
-				avail, err := in.BlockAvailability(j.folder, globals[p], protocol.BlockInfo{})
-				if err != nil {
-					return "", err
-				}
-				// For a deleted entry this is the only source: the device announced it.
-				has = has && slices.ContainsFunc(avail, func(a model.Availability) bool { return a.ID == dev && !a.FromTemporary })
+			has, err := devHas(dev, mine, globals)
+			if err != nil {
+				return "", err
 			}
 			if has && superseded {
 				// A computer's change won for some path. What is the phone's
 				// result elsewhere is on a computer first, since the restore
 				// withdraws the phone's copies.
 				j.mu.Lock()
-				j.progress.Partial = j.req.Kind == "rename" && slices.Contains(mine, j.req.To)
+				j.progress.Partial = !j.req.Directory && j.req.Kind == "rename" && slices.Contains(mine, j.req.To)
 				j.progress.Mine = slices.Clone(mine)
 				j.mu.Unlock()
 				return "superseded", nil
 			}
 			if has {
-				to := globals[j.req.To]
+				kept, err := j.keptDirs(r, dev)
+				if err != nil {
+					return "", err
+				}
+				if len(kept) > 0 && !final {
+					if hasSince[dev].IsZero() {
+						hasSince[dev] = time.Now()
+					}
+					if time.Since(hasSince[dev]) < dirGrace {
+						continue
+					}
+				}
 				j.mu.Lock()
 				j.progress.ConfirmedBy = dev.String()
 				j.progress.BytesDone = j.progress.BytesTotal
-				if j.req.To != "" {
-					j.progress.Result = &changeResult{Size: to.Size, fileIdentity: indexedIdentity(to)}
+				j.progress.KeptDirs = kept
+				for _, it := range j.items {
+					if it.to == "" {
+						continue
+					}
+					to := globals[it.to]
+					result := changeResult{Size: to.Size, fileIdentity: indexedIdentity(to)}
+					if j.req.Directory {
+						j.progress.Results = append(j.progress.Results, namedResult{Name: it.to, changeResult: result})
+					} else {
+						j.progress.Result = &result
+					}
 				}
 				j.mu.Unlock()
 				return "applied", nil
 			}
-			if j.req.To != "" && in.IsConnectedTo(dev) {
+			if hasTo && in.IsConnectedTo(dev) {
 				need, err := in.NeedSize(j.folder, dev)
 				if err == nil && (best < 0 || need.Bytes < best) {
 					best = need.Bytes
@@ -891,6 +1170,30 @@ func (j *changeJob) confirm(ctx context.Context, r *running) (string, error) {
 	}
 }
 
+// keptDirs lists the old directories whose deletion dev has not announced.
+func (j *changeJob) keptDirs(r *running, dev protocol.DeviceID) ([]string, error) {
+	in := r.app.Internals
+	var kept []string
+	for _, d := range j.oldDirs {
+		fi, ok, err := in.GlobalFileInfo(j.folder, d)
+		if err != nil {
+			return nil, err
+		}
+		if !ok || !fi.IsDeleted() {
+			kept = append(kept, d)
+			continue
+		}
+		avail, err := in.BlockAvailability(j.folder, fi, protocol.BlockInfo{})
+		if err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(avail, func(a model.Availability) bool { return a.ID == dev && !a.FromTemporary }) {
+			kept = append(kept, d)
+		}
+	}
+	return kept, nil
+}
+
 // mineNow lists the paths whose global entry is the phone's result now; none
 // when the index cannot be read.
 func (j *changeJob) mineNow(r *running) []string {
@@ -899,7 +1202,7 @@ func (j *changeJob) mineNow(r *running) []string {
 		return nil
 	}
 	var mine []string
-	for _, p := range j.req.paths() {
+	for _, p := range j.required() {
 		fi, ok, err := r.app.Internals.GlobalFileInfo(j.folder, p)
 		if err != nil {
 			return nil
@@ -912,21 +1215,26 @@ func (j *changeJob) mineNow(r *running) []string {
 }
 
 // intended reports whether the global entry of path p is the phone's result:
-// the source deleted, the destination the phone's file with the source's
-// content. A retry can find an earlier attempt's result, so it does not
-// compare versions.
+// a source deleted, a destination the phone's file with its source's
+// content, a new directory present. A retry can find an earlier attempt's
+// result, so it does not compare versions.
 func (j *changeJob) intended(p string, fi protocol.FileInfo, ok bool, self protocol.DeviceID) bool {
-	if p == j.req.From {
+	it, isFrom := j.item(p)
+	switch {
+	case it == nil:
+		return ok && !fi.IsDeleted() && !fi.IsInvalid() && fi.IsDirectory()
+	case isFrom:
 		return ok && fi.IsDeleted() && !fi.IsInvalid()
+	default:
+		return ok && it.phonesResult(fi, self)
 	}
-	return ok && j.phonesResult(fi, self)
 }
 
 // phonesResult reports whether fi is a file the phone made with the source's
 // content. Its time is the source's or later, see toModTime.
-func (j *changeJob) phonesResult(fi protocol.FileInfo, self protocol.DeviceID) bool {
+func (it *changeItem) phonesResult(fi protocol.FileInfo, self protocol.DeviceID) bool {
 	return globalFileState(fi, true) == "file" && fi.ModifiedBy == self.Short() &&
-		fi.Size == j.size && !fi.ModTime().Before(j.modTime) && bytes.Equal(fi.BlocksHash, j.blocksHash)
+		fi.Size == it.size && !fi.ModTime().Before(it.modTime) && bytes.Equal(fi.BlocksHash, it.blocksHash)
 }
 
 // restore sets "*" and receive-only, scans, removes the copies and ends the
@@ -1000,19 +1308,15 @@ func (j *changeJob) setType(r *running, typ config.FolderType) error {
 	return r.cfg.Save()
 }
 
-// ignoreLines unignores exactly paths and their parent directories, but
-// nothing else inside those directories. Syncthing applies the first
-// matching line, and a line for a directory also matches its contents.
-func ignoreLines(paths []string) []string {
-	var lines, dirs []string
-	for _, p := range paths {
+// ignoreLines unignores exactly files and dirs, but nothing else inside
+// those directories. Syncthing applies the first matching line, and a line
+// for a directory also matches its contents.
+func ignoreLines(files, dirs []string) []string {
+	var lines []string
+	for _, p := range files {
 		lines = append(lines, "!/"+escapePattern(p))
-		for _, d := range ancestors(p) {
-			if !slices.Contains(dirs, d) {
-				dirs = append(dirs, d)
-			}
-		}
 	}
+	dirs = slices.Clone(dirs)
 	slices.SortStableFunc(dirs, func(a, b string) int { return strings.Count(b, "/") - strings.Count(a, "/") })
 	for _, d := range dirs {
 		lines = append(lines, "/"+escapePattern(d)+"/*", "!/"+escapePattern(d))
