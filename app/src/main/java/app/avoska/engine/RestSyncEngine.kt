@@ -1219,6 +1219,8 @@ internal class RestSyncEngine(
                     .getOrNull()
                 val now = TimeSource.Monotonic.markNow()
                 val folderPeers = config.folders.associate { it.id to it.deviceIds }
+                // Remembered addresses of absent computers lose those whose dial failed since, also when the process is killed later.
+                val failed = if (lastSeen != null && live.value.knownAddresses.keys.any { it !in connected }) failedDials(rest) else null
                 live.update { current ->
                     current.copy(
                         config = config,
@@ -1231,7 +1233,8 @@ internal class RestSyncEngine(
                         indexedFolders = current.indexedFolders intersect (folderPeers.keys + current.removing),
                         syncedAt = current.syncedAt.filterKeys { it in folderPeers },
                         listConfirmed = current.listConfirmed.filterKeys { it in folderPeers },
-                        knownAddresses = (current.knownAddresses + addresses).filterKeys { id -> config.devices.any { it.id == id } },
+                        knownAddresses = (current.knownAddresses + addresses).filterKeys { id -> config.devices.any { it.id == id } }
+                            .let { known -> if (failed != null && lastSeen != null) withoutFailedDials(known, failed, lastSeen) else known },
                     )
                 }
                 saveCache()
@@ -1911,16 +1914,27 @@ internal class RestSyncEngine(
         emptyMap()
     }
 
-    /** Drops remembered addresses whose last dial in this session failed; saved with the cache next. */
+    /** Drops remembered addresses whose dial failed after the computer was last seen, and saves the cache. */
     private fun forgetFailedAddresses(rest: RestApi) {
         if (live.value.knownAddresses.isEmpty()) return
+        val failed = failedDials(rest) ?: return
         try {
-            val failed = parseFailedDials(rest.get("rest", "system", "status"))
-            live.update { it.copy(knownAddresses = withoutFailedDials(it.knownAddresses, failed)) }
+            val lastSeen = parseLastSeen(rest.get("rest", "stats", "device"))
+            live.update { it.copy(knownAddresses = withoutFailedDials(it.knownAddresses, failed, lastSeen)) }
             saveCache()
         } catch (e: Exception) {
-            Log.w(TAG, "read failed dials", e)
+            Log.w(TAG, "read device stats", e)
         }
+    }
+
+    /** The addresses whose last dial in this session failed, with the time; null when unreadable. */
+    private fun failedDials(rest: RestApi): Map<String, Instant>? = try {
+        parseFailedDials(rest.get("rest", "system", "status"))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "read failed dials", e)
+        null
     }
 
     /** Hands Syncthing the remembered addresses of the computers; a failure only costs the head start. */

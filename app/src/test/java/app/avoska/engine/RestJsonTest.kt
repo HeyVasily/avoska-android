@@ -51,8 +51,16 @@ class RestJsonTest {
                                "quic://192.168.1.20:22000":{"when":"2026-12-19T08:00:00Z","error":null}}}
         """)
         val failed = parseFailedDials(status)
-        assertEquals(mapOf(peer to listOf("quic://192.168.1.20:22000")), withoutFailedDials(known, failed))
-        assertEquals(emptyMap<String, List<String>>(), withoutFailedDials(mapOf(phone to listOf("tcp://192.168.1.20:22000")), failed))
+        val failedAt = Instant.parse("2026-12-19T08:00:00Z")
+        assertEquals(mapOf("tcp://192.168.1.20:22000" to failedAt), failed)
+        val seenBefore = mapOf(peer to failedAt.minusSeconds(60), phone to failedAt.minusSeconds(60))
+        assertEquals(mapOf(peer to listOf("quic://192.168.1.20:22000")), withoutFailedDials(known, failed, seenBefore))
+        assertEquals(emptyMap<String, List<String>>(), withoutFailedDials(mapOf(phone to listOf("tcp://192.168.1.20:22000")), failed, emptyMap()))
+
+        // The dial failed while the computer slept; it then connected to the phone on that address,
+        // which Syncthing does not dial again: the newer connection keeps the address.
+        val seenAfter = mapOf(peer to failedAt.plusSeconds(60))
+        assertEquals(known, withoutFailedDials(known, failed, seenAfter))
     }
 
     @Test

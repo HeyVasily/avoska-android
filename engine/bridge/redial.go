@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -60,7 +61,8 @@ func AnnounceKnown(knownJSON string) (err error) {
 			Error *string `json:"error"`
 		} `json:"discoveryStatus"`
 		LastDialStatus map[string]struct {
-			Error *string `json:"error"`
+			When  time.Time `json:"when"`
+			Error *string   `json:"error"`
 		} `json:"lastDialStatus"`
 	}
 	if err := instance.restGet("/rest/system/status", &status); err != nil {
@@ -78,6 +80,14 @@ func AnnounceKnown(knownJSON string) (err error) {
 	if err := instance.restGet("/rest/system/discovery", &discovered); err != nil {
 		return err
 	}
+	// A device is seen when it connects and disconnects: a dial that failed
+	// before its latest connection says nothing about the address now.
+	var stats map[string]struct {
+		LastSeen time.Time `json:"lastSeen"`
+	}
+	if err := instance.restGet("/rest/stats/device", &stats); err != nil {
+		return err
+	}
 	devices := instance.cfg.Devices()
 	var packets [][]byte
 	for text, addresses := range known {
@@ -93,7 +103,7 @@ func AnnounceKnown(knownJSON string) (err error) {
 		}
 		direct := slices.DeleteFunc(directAddresses(addresses), func(address string) bool {
 			dial, ok := status.LastDialStatus[address]
-			return ok && dial.Error != nil
+			return ok && dial.Error != nil && dial.When.After(stats[id.String()].LastSeen)
 		})
 		if len(direct) > 0 {
 			packets = append(packets, localAnnouncement(id, direct))
@@ -292,7 +302,16 @@ func writeFileSync(path string, data []byte) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	// The rename survives a power loss only once the directory is synced.
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 // resumeDialPaused resumes the devices a DialNow of an earlier session paused
@@ -300,9 +319,13 @@ func writeFileSync(path string, data []byte) error {
 func resumeDialPaused(cfg config.Wrapper, home string) error {
 	path := filepath.Join(home, dialPausedFile)
 	listed, err := readDialPaused(path)
-	if err != nil || len(listed) == 0 {
-		_ = os.Remove(path)
-		return err
+	if err != nil {
+		// Kept for the next start: the computers it lists stay paused until it can be read.
+		slog.Warn("read the list of computers a dial paused", "file", dialPausedFile, "error", err)
+		return nil
+	}
+	if len(listed) == 0 {
+		return removeIfExists(path)
 	}
 	if err := modify(cfg, func(c *config.Configuration) {
 		for i := range c.Devices {
@@ -316,7 +339,14 @@ func resumeDialPaused(cfg config.Wrapper, home string) error {
 	if err := cfg.Save(); err != nil {
 		return err
 	}
-	return os.Remove(path)
+	return removeIfExists(path)
+}
+
+func removeIfExists(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // resumeAttempts bounds the retries of DialNow's resume, about a second.

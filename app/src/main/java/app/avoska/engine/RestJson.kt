@@ -190,13 +190,28 @@ private fun hostOf(address: String): String? =
 
 internal const val MAX_KNOWN_ADDRESSES = 4
 
-/** GET /rest/system/status: the addresses whose last dial failed. */
-internal fun parseFailedDials(json: JsonElement): Set<String> =
-    json.jsonObject.obj("lastDialStatus").orEmpty().filterValues { (it as? JsonObject)?.get("error").string() != null }.keys
+/** GET /rest/system/status: when each address whose last dial failed failed. */
+internal fun parseFailedDials(json: JsonElement): Map<String, Instant> =
+    json.jsonObject.obj("lastDialStatus").orEmpty().mapNotNull { (address, value) ->
+        val dial = value as? JsonObject ?: return@mapNotNull null
+        if (dial["error"].string() == null) return@mapNotNull null
+        val failedAt = runCatching { java.time.OffsetDateTime.parse(dial.str("when")).toInstant() }.getOrNull()
+        failedAt?.let { address to it }
+    }.toMap()
 
-/** [known] without the addresses whose last dial failed; a computer left without one is forgotten. */
-internal fun withoutFailedDials(known: Map<String, List<String>>, failed: Set<String>): Map<String, List<String>> =
-    known.mapValues { (_, addresses) -> addresses - failed }.filterValues { it.isNotEmpty() }
+/**
+ * [known] without the addresses whose dial failed after the computer was [lastSeen]: a computer is
+ * seen when it connects and disconnects, so a failure before its latest connection is outdated.
+ * A computer left without an address is forgotten.
+ */
+internal fun withoutFailedDials(
+    known: Map<String, List<String>>,
+    failed: Map<String, Instant>,
+    lastSeen: Map<String, Instant>,
+): Map<String, List<String>> =
+    known.mapValues { (id, addresses) ->
+        addresses.filterNot { address -> failed[address]?.let { at -> lastSeen[id]?.let { at.isAfter(it) } ?: true } ?: false }
+    }.filterValues { it.isNotEmpty() }
 
 /** GET /rest/cluster/pending/devices. */
 internal fun parsePendingDevices(json: JsonElement): List<PendingDevice> =
