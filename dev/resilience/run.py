@@ -281,13 +281,7 @@ class Run:
             return ok, detail
         self.wait(60, "the folder offer is accepted", accepted)
 
-        def folder_ready():
-            cfg, detail = device.phone_json(f"/rest/config/folders/{FOLDER}")
-            ignores, _ = device.phone_json(f"/rest/db/ignores?folder={FOLDER}")
-            if cfg is None or ignores is None:
-                return None, detail
-            return cfg.get("type") == "receiveonly" and cfg.get("paused") is False and ignores.get("ignore") == ["*"], str(cfg)[:200]
-        self.wait(60, "the phone's folder is receive-only, ignores * and runs", folder_ready)
+        self.wait(60, "the phone's folder is receive-only, ignores * and runs", self.folder_ready)
         self.log("paired: folder accepted, receive-only, ignores *")
 
     # ------------------------------------------------------------------ waits on state
@@ -940,6 +934,15 @@ class Run:
             return None
         return [] if queue is None else queue.get("changes", []) if isinstance(queue, dict) else None
 
+    @staticmethod
+    def folder_ready():
+        """The phone's folder as the app keeps it outside a change: receive-only, ignoring *, running."""
+        cfg, detail = device.phone_json(f"/rest/config/folders/{FOLDER}")
+        ignores, _ = device.phone_json(f"/rest/db/ignores?folder={FOLDER}")
+        if cfg is None or ignores is None:
+            return None, detail
+        return cfg.get("type") == "receiveonly" and cfg.get("paused") is False and ignores.get("ignore") == ["*"], str(cfg)[:200]
+
     def switching(self):
         """Whether a change runs in Syncthing now: its journal is in the engine home."""
         journal, read = device.read_json("files/syncthing/phone-change.json")
@@ -963,11 +966,10 @@ class Run:
             nonlocal asked
             on, detail = self.switching()
             if on:
-                ok, text = device.phone_rest("GET", f"/rest/config/folders/{FOLDER}")
-                if ok is not True:
-                    return None, f"{detail}, folder config unread"
-                kind = json.loads(text).get("type")
-                return kind == "sendonly", f"{detail}, folder {kind}"
+                cfg, why = device.phone_json(f"/rest/config/folders/{FOLDER}")
+                if not isinstance(cfg, dict):
+                    return None, f"{detail}, folder config unread ({why})"
+                return cfg.get("type") == "sendonly", f"{detail}, folder {cfg.get('type')}"
             if on is False and time.monotonic() - asked >= 30:
                 asked = time.monotonic()
                 snapshot = self.probe.read()
@@ -1047,6 +1049,13 @@ class Run:
             self.trace(op="phone_changes_wait", attempt=attempt, queue=queue)
         else:
             raise Failure("STUCK", "phone-changes", f"changes from the phone still queued after {CONVERGE_SYNCS} Syncs: {queue}")
+
+        def restored():
+            on, detail = self.switching()
+            if on is not False:
+                return (None if on is None else False), detail
+            return self.folder_ready()
+        self.wait(30, "no switch is left: no journal, the folder receive-only and ignoring *", restored, "INVARIANT")
         self.trace(op="phone_changes", added=added, renamed=[renamed, new_name], deleted=deleted)
         self.checkpoint(label="phone-changes")
 

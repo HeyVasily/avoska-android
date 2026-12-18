@@ -116,8 +116,10 @@ elif [ "$DEVICE_TOOL" = adb ]; then
     # A run that outlasts its budget is recorded, so CI reports a budget failure (replay.py).
     status=0 started=$SECONDS
     timeout --kill-after=10 "$RESILIENCE_ROUND_BUDGET" "${run[@]}" || status=$?
-    # 124: timeout ended the run; 137: it had to kill it after the grace period.
-    if [ "$status" = 124 ] || { [ "$status" = 137 ] && [ $((SECONDS - started)) -ge "$RESILIENCE_ROUND_BUDGET" ]; }; then
+    # 124: timeout ended the run; 137: it had to kill it after the grace period. A run that
+    # wrote its verdict first keeps it.
+    if [ ! -f "$OUT/verdict.json" ] && { [ "$status" = 124 ] ||
+      { [ "$status" = 137 ] && [ $((SECONDS - started)) -ge "$RESILIENCE_ROUND_BUDGET" ]; }; }; then
       printf '{"budget": %s, "exit": %s}\n' "$RESILIENCE_ROUND_BUDGET" "$status" >"$OUT/budget.json"
       printf 'RESILIENCE BUDGET: the run outlasted its %s s budget\n' "$RESILIENCE_ROUND_BUDGET" >&2
     fi

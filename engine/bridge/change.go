@@ -241,7 +241,8 @@ func SetChangeHoldForTest(stage string) (err error) {
 }
 
 // ResumeChangeForTest lets a held change go on. An empty id names the
-// latest change and does nothing when there is none or it is not held.
+// latest change: one that has not reached its hold yet passes it, and one
+// that has ended or has none is left alone.
 func ResumeChangeForTest(id string) (err error) {
 	defer recoverTo(&err)
 	mu.Lock()
@@ -261,6 +262,10 @@ func ResumeChangeForTest(id string) (err error) {
 	defer job.mu.Unlock()
 	if !job.progress.Held {
 		if latest {
+			select {
+			case job.resume <- struct{}{}:
+			default:
+			}
 			return nil
 		}
 		return errors.New("the change is not held")
@@ -523,7 +528,15 @@ func (j *changeJob) hold(ctx context.Context, stage, holdAt string) error {
 	if stage != holdAt {
 		return nil
 	}
+	// Under j.mu, as ResumeChangeForTest checks Held: a release that came
+	// before the hold lets the change pass it without ever reporting held.
 	j.mu.Lock()
+	select {
+	case <-j.resume:
+		j.mu.Unlock()
+		return nil
+	default:
+	}
 	j.progress.Held = true
 	j.mu.Unlock()
 	select {
