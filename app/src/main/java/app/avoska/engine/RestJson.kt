@@ -190,6 +190,14 @@ private fun hostOf(address: String): String? =
 
 internal const val MAX_KNOWN_ADDRESSES = 4
 
+/** GET /rest/system/status: the addresses whose last dial failed. */
+internal fun parseFailedDials(json: JsonElement): Set<String> =
+    json.jsonObject.obj("lastDialStatus").orEmpty().filterValues { (it as? JsonObject)?.get("error").string() != null }.keys
+
+/** [known] without the addresses whose last dial failed; a computer left without one is forgotten. */
+internal fun withoutFailedDials(known: Map<String, List<String>>, failed: Set<String>): Map<String, List<String>> =
+    known.mapValues { (_, addresses) -> addresses - failed }.filterValues { it.isNotEmpty() }
+
 /** GET /rest/cluster/pending/devices. */
 internal fun parsePendingDevices(json: JsonElement): List<PendingDevice> =
     json.jsonObject.map { (id, value) -> PendingDevice(id, value.jsonObject.str("name").ifBlank { id.substringBefore('-') }) }

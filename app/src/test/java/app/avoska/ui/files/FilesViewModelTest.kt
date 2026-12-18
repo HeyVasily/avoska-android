@@ -182,7 +182,8 @@ class FilesViewModelTest {
         assertTrue(viewModel.refreshing.value)
         engine.setDeviceConnected(DemoData.LAPTOP_ID, true)
         runBlocking { withTimeout(TIMEOUT) { viewModel.refreshing.first { !it } } }
-        assertTrue(viewModel.uiState.value.age is FolderAge.Synced)
+        // The state is built on another dispatcher: wait for it rather than read it.
+        runBlocking { withTimeout(TIMEOUT) { viewModel.uiState.first { it.age is FolderAge.Synced } } }
     }
 
     @Test

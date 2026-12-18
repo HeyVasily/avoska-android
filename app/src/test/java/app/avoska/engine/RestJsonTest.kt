@@ -44,6 +44,15 @@ class RestJsonTest {
         """)
         val known = knownAddresses(parseDirectLinks(connections), parseDiscoveryAddresses(discovery))
         assertEquals(mapOf(peer to listOf("tcp://192.168.1.20:22000", "quic://192.168.1.20:22000")), known)
+
+        // A remembered address whose dial failed is dropped, the computer too when it has none left.
+        val status = json("""
+            {"lastDialStatus":{"tcp://192.168.1.20:22000":{"when":"2026-12-19T08:00:00Z","error":"i/o timeout"},
+                               "quic://192.168.1.20:22000":{"when":"2026-12-19T08:00:00Z","error":null}}}
+        """)
+        val failed = parseFailedDials(status)
+        assertEquals(mapOf(peer to listOf("quic://192.168.1.20:22000")), withoutFailedDials(known, failed))
+        assertEquals(emptyMap<String, List<String>>(), withoutFailedDials(mapOf(phone to listOf("tcp://192.168.1.20:22000")), failed))
     }
 
     @Test

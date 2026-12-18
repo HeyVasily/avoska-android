@@ -5,9 +5,14 @@ package bridge
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
+	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -25,12 +30,16 @@ var directSchemes = []string{"tcp", "tcp4", "tcp6", "quic", "quic4", "quic6"}
 // AnnounceKnown hands Syncthing's local discovery the addresses each
 // configured device last connected on, as the device's own announcement would,
 // so the next dial tries them without waiting for an announcement or a global
-// lookup. knownJSON maps device IDs to address URLs. The entry lives in the
-// discovery cache only, for Syncthing's local cache lifetime (90 seconds); the
-// device's configured addresses stay as they are. Unconfigured devices, this
-// device, relay and unparsable addresses are skipped. Nothing is sent while
-// local discovery is off. A wrong address fails its dial, and Syncthing goes on
-// with discovery as before.
+// lookup. knownJSON maps device IDs to address URLs. They only ever add a first
+// candidate: a device discovery already has addresses for is skipped, since an
+// announcement would replace its local entry, and so is a remembered address
+// whose last dial in this session failed. The entry lives in the discovery
+// cache only, for Syncthing's local cache lifetime (90 seconds); the device's
+// configured addresses, `dynamic` included, stay as they are. Unconfigured
+// devices, this device, relay and unparsable remembered addresses are skipped. Nothing is sent unless this Syncthing's IPv4 local
+// discovery runs without an error, so another program that holds the port
+// gets nothing. A wrong address fails its dial, and Syncthing goes on with
+// discovery as before.
 func AnnounceKnown(knownJSON string) (err error) {
 	defer recoverTo(&err)
 	var known map[string][]string
@@ -46,6 +55,29 @@ func AnnounceKnown(knownJSON string) (err error) {
 	if !options.LocalAnnEnabled || options.LocalAnnPort <= 0 {
 		return nil
 	}
+	var status struct {
+		DiscoveryStatus map[string]struct {
+			Error *string `json:"error"`
+		} `json:"discoveryStatus"`
+		LastDialStatus map[string]struct {
+			Error *string `json:"error"`
+		} `json:"lastDialStatus"`
+	}
+	if err := instance.restGet("/rest/system/status", &status); err != nil {
+		return err
+	}
+	// Syncthing's name for its IPv4 local discovery (lib/discover/local.go);
+	// its error says the beacon could not take the port.
+	local, ok := status.DiscoveryStatus["IPv4 local"]
+	if !ok || local.Error != nil {
+		return nil
+	}
+	var discovered map[string]struct {
+		Addresses []string `json:"addresses"`
+	}
+	if err := instance.restGet("/rest/system/discovery", &discovered); err != nil {
+		return err
+	}
 	devices := instance.cfg.Devices()
 	var packets [][]byte
 	for text, addresses := range known {
@@ -56,7 +88,14 @@ func AnnounceKnown(knownJSON string) (err error) {
 		if _, ok := devices[id]; !ok {
 			continue
 		}
-		if direct := directAddresses(addresses); len(direct) > 0 {
+		if len(discovered[id.String()].Addresses) > 0 {
+			continue
+		}
+		direct := slices.DeleteFunc(directAddresses(addresses), func(address string) bool {
+			dial, ok := status.LastDialStatus[address]
+			return ok && dial.Error != nil
+		})
+		if len(direct) > 0 {
 			packets = append(packets, localAnnouncement(id, direct))
 		}
 	}
@@ -76,6 +115,26 @@ func AnnounceKnown(knownJSON string) (err error) {
 	}
 	return nil
 }
+
+// restGet reads this instance's REST API.
+func (r *running) restGet(path string, out any) error {
+	req, err := http.NewRequest(http.MethodGet, "http://"+r.apiAddress()+path, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-API-Key", r.apiKey)
+	resp, err := restClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s: HTTP %d", path, resp.StatusCode)
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+var restClient = &http.Client{Timeout: 10 * time.Second}
 
 // directAddresses keeps the direct addresses with an IP and a port.
 func directAddresses(addresses []string) []string {
@@ -113,11 +172,13 @@ func localAnnouncement(id protocol.DeviceID, addresses []string) []byte {
 // at once, instead of at its next redial, which can be a minute or more away.
 // Syncthing dials a device at once when it is resumed, so DialNow pauses and
 // resumes those devices; a connected or paused device is left alone, so no
-// connection and no transfer is touched. Both changes stay within this call,
-// which holds the bridge lock against Stop, and Syncthing writes the config at
-// the earliest 5 seconds after a change, so config.xml keeps the devices
-// unpaused. Global discovery keeps its own cache: a failed lookup is asked
-// again only after a minute.
+// established connection and no transfer is touched. A connection that
+// finishes its handshake between the check and the pause is closed by the
+// pause and dialed again at once. Both changes stay within this call, which
+// holds the bridge lock against Stop. Syncthing may still save the config
+// between them; the devices DialNow paused are listed in dialPausedFile first,
+// and the next Start resumes them. Global discovery keeps its own cache: a
+// failed lookup is asked again only after a minute.
 func DialNow() (err error) {
 	defer recoverTo(&err)
 	mu.Lock()
@@ -126,12 +187,24 @@ func DialNow() (err error) {
 		return errStopped
 	}
 	in := instance.app.Internals
+	var candidates []protocol.DeviceID
+	for id, d := range instance.cfg.Devices() {
+		if !d.Paused && id.String() != instance.myID && !in.IsConnectedTo(id) {
+			candidates = append(candidates, id)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	if err := recordDialPaused(instance.homeDir, candidates); err != nil {
+		return err
+	}
 	var paused []protocol.DeviceID
 	if err := modify(instance.cfg, func(c *config.Configuration) {
 		paused = nil
 		for i := range c.Devices {
 			d := &c.Devices[i]
-			if d.Paused || d.DeviceID.String() == instance.myID || in.IsConnectedTo(d.DeviceID) {
+			if d.Paused || !slices.Contains(candidates, d.DeviceID) || in.IsConnectedTo(d.DeviceID) {
 				continue
 			}
 			d.Paused = true
@@ -150,7 +223,7 @@ func DialNow() (err error) {
 			}
 		}
 	}
-	// A device left paused would be saved so: retry a refused change.
+	// A refused change would leave them paused until the next Start: retry it.
 	for attempt := 0; ; attempt++ {
 		err := modify(instance.cfg, resume)
 		if err == nil || attempt == resumeAttempts {
@@ -158,6 +231,92 @@ func DialNow() (err error) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// dialPausedFile lists, in the home, the devices DialNow paused in this
+// session. The app never pauses a device itself, so Start resumes them all.
+// The list stays until then: a save made while they were paused can be the
+// last one before the process is killed.
+const dialPausedFile = "dial-now-paused.json"
+
+// recordDialPaused adds ids to dialPausedFile, durably, before they are paused.
+func recordDialPaused(home string, ids []protocol.DeviceID) error {
+	path := filepath.Join(home, dialPausedFile)
+	listed, err := readDialPaused(path)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if !slices.Contains(listed, id.String()) {
+			listed = append(listed, id.String())
+		}
+	}
+	data, err := json.Marshal(listed)
+	if err != nil {
+		return err
+	}
+	return writeFileSync(path, data)
+}
+
+func readDialPaused(path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var listed []string
+	if err := json.Unmarshal(data, &listed); err != nil {
+		// A torn write lists nothing that is not also in the config as paused.
+		return nil, nil
+	}
+	return listed, nil
+}
+
+// writeFileSync replaces path with data through a synced temporary file.
+func writeFileSync(path string, data []byte) error {
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// resumeDialPaused resumes the devices a DialNow of an earlier session paused
+// and did not see saved resumed, then forgets them once config.xml says so.
+func resumeDialPaused(cfg config.Wrapper, home string) error {
+	path := filepath.Join(home, dialPausedFile)
+	listed, err := readDialPaused(path)
+	if err != nil || len(listed) == 0 {
+		_ = os.Remove(path)
+		return err
+	}
+	if err := modify(cfg, func(c *config.Configuration) {
+		for i := range c.Devices {
+			if slices.Contains(listed, c.Devices[i].DeviceID.String()) {
+				c.Devices[i].Paused = false
+			}
+		}
+	}); err != nil {
+		return err
+	}
+	if err := cfg.Save(); err != nil {
+		return err
+	}
+	return os.Remove(path)
 }
 
 // resumeAttempts bounds the retries of DialNow's resume, about a second.

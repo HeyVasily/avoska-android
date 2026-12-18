@@ -1129,6 +1129,7 @@ internal class RestSyncEngine(
                 } catch (e: Exception) {
                     Log.w(TAG, "reconcile before stop", e)
                 }
+                forgetFailedAddresses(rest)
                 confirmLists(emptySet())
                 val apiAddress = session.apiAddress
                 process.stop()
@@ -1908,6 +1909,18 @@ internal class RestSyncEngine(
     } catch (e: Exception) {
         Log.w(TAG, "read connection addresses", e)
         emptyMap()
+    }
+
+    /** Drops remembered addresses whose last dial in this session failed; saved with the cache next. */
+    private fun forgetFailedAddresses(rest: RestApi) {
+        if (live.value.knownAddresses.isEmpty()) return
+        try {
+            val failed = parseFailedDials(rest.get("rest", "system", "status"))
+            live.update { it.copy(knownAddresses = withoutFailedDials(it.knownAddresses, failed)) }
+            saveCache()
+        } catch (e: Exception) {
+            Log.w(TAG, "read failed dials", e)
+        }
     }
 
     /** Hands Syncthing the remembered addresses of the computers; a failure only costs the head start. */

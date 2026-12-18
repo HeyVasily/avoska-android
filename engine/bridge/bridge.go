@@ -237,6 +237,10 @@ func start(home string, network networkOptions, deviceName string) (*running, er
 		r.shutdown()
 		return nil, fmt.Errorf("config: %w", err)
 	}
+	if err := resumeDialPaused(cfg, homeDir); err != nil {
+		r.shutdown()
+		return nil, fmt.Errorf("config: %w", err)
+	}
 	// Folders run only after the app starts, so a change cut short never
 	// runs send-only and its copies are gone before the first scan.
 	if err := recoverChange(cfg, homeDir); err != nil {
