@@ -10,7 +10,7 @@ This applies to Avoska (listed in Google Play as "Avoska: Files Always at Hand")
 
 1. What we hold: only the diagnostics reports you chose to send us by email from Settings > About and licences > Send diagnostics. Avoska has no accounts, and nothing else reaches us.
 2. To have them deleted, send an email to avoska@heyvasily.com from the address that sent the report, with the subject "Delete my data".
-3. The developer reads these emails personally and deletes every report from that address, and the emails that carried them, as soon as possible.
+3. We will do our best to delete every report from that address, and the emails that carried them, as soon as we can.
 4. Data on your phone is yours to remove at any time: Remove from device or Remove folder deletes copies, and uninstalling Avoska deletes everything it stored. The entries that Syncthing's discovery servers keep for your phone's device ID expire on their own within a short time.
 
 ## Data on your phone
@@ -44,7 +44,7 @@ Avoska talks only to your devices and the servers described above.
 
 ## Diagnostics you send
 
-Settings > About and licences > Send diagnostics builds a text report and opens your email app with it attached; nothing is sent until you send that email. The report holds the app and Android versions, the phone's manufacturer and model, the connection and sync state, shortened device IDs, the names of your computers and shared folders, the event log of the last 6 hours, and the last crash trace of the sync engine, if any. Full device IDs, network and server addresses and credentials are removed from it. You can read the report first (View report). We use a report you send only to find and fix the problem, share it with no one, keep it as long as that takes, and delete it when you ask, as soon as possible.
+Settings > About and licences > Send diagnostics builds a text report and opens your email app with it attached; nothing is sent until you send that email. The report holds the app and Android versions, the phone's manufacturer and model, the connection and sync state, shortened device IDs, the names of your computers and shared folders, the event log of the last 6 hours, and the last crash trace of the sync engine, if any. Full device IDs, network and server addresses and credentials are removed from it. You can read the report first (View report). We use a report you send only to find and fix the problem, share it with no one, keep it as long as that takes, and do our best to delete it as soon as we can when you ask.
 
 ## Permissions
 
