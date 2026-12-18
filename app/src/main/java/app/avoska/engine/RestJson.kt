@@ -147,6 +147,49 @@ internal fun parseDiscoveryDeviceIds(json: JsonElement): List<String> =
         id.takeIf { DeviceIds.isValid(id) && entry.arr("addresses").any { !it.string().isNullOrBlank() } }
     }.sorted()
 
+/** GET /rest/system/discovery: the addresses discovery knows for each device. */
+internal fun parseDiscoveryAddresses(json: JsonElement): Map<String, List<String>> =
+    json.jsonObject.mapNotNull { (id, value) ->
+        val entry = value as? JsonObject ?: return@mapNotNull null
+        id to entry.arr("addresses").mapNotNull { it.string()?.takeIf(String::isNotBlank) }
+    }.toMap()
+
+/** A direct link to a connected device: [dialed] when the phone opened it, so [address] is the device's listener. */
+internal data class DirectLink(val scheme: String, val address: String, val dialed: Boolean)
+
+/** GET /rest/system/connections: each connected device's direct links, without relayed ones. */
+internal fun parseDirectLinks(json: JsonElement): Map<String, List<DirectLink>> =
+    json.jsonObject.obj("connections").orEmpty().mapNotNull { (id, value) ->
+        val device = value as? JsonObject
+        if (device == null || !device.bool("connected")) return@mapNotNull null
+        val links = listOf(device.obj("primary") ?: device) + device.arr("secondary").mapNotNull { it as? JsonObject }
+        id to links.mapNotNull { link ->
+            val (scheme, side) = link.str("type").split('-').takeIf { it.size == 2 } ?: return@mapNotNull null
+            val address = link.str("address")
+            if (scheme !in DIRECT_SCHEMES || address.isBlank()) null else DirectLink(scheme, address, side == "client")
+        }
+    }.toMap()
+
+private val DIRECT_SCHEMES = setOf("tcp", "quic")
+
+/**
+ * The addresses to dial each device on next time, at most [MAX_KNOWN_ADDRESSES]: those of links the
+ * phone dialed, and for a link the device opened, the addresses [discovered] for it on the same host,
+ * since its own port is not the device's listener. Devices without one are left out.
+ */
+internal fun knownAddresses(links: Map<String, List<DirectLink>>, discovered: Map<String, List<String>>): Map<String, List<String>> =
+    links.mapValues { (id, deviceLinks) ->
+        deviceLinks.flatMap { link ->
+            if (link.dialed) listOf("${link.scheme}://${link.address}")
+            else discovered[id].orEmpty().filter { hostOf(it) == hostOf("${link.scheme}://${link.address}") }
+        }.distinct().take(MAX_KNOWN_ADDRESSES)
+    }.filterValues { it.isNotEmpty() }
+
+private fun hostOf(address: String): String? =
+    runCatching { java.net.URI(address).host?.removePrefix("[")?.removeSuffix("]") }.getOrNull()
+
+internal const val MAX_KNOWN_ADDRESSES = 4
+
 /** GET /rest/cluster/pending/devices. */
 internal fun parsePendingDevices(json: JsonElement): List<PendingDevice> =
     json.jsonObject.map { (id, value) -> PendingDevice(id, value.jsonObject.str("name").ifBlank { id.substringBefore('-') }) }

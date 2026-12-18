@@ -30,6 +30,23 @@ class RestJsonTest {
     }
 
     @Test
+    fun remembersTheAddressesAComputerListensOn() {
+        val connections = json("""
+            {"connections":{
+              "$peer":{"connected":true,"primary":{"type":"tcp-server","address":"192.168.1.20:51234"},
+                       "secondary":[{"type":"quic-client","address":"192.168.1.20:22000"}]},
+              "$phone":{"connected":true,"primary":{"type":"relay-client","address":"203.0.113.5:22067"}},
+              "OTHER":{"connected":false,"type":"tcp-client","address":"10.0.0.1:22000"}}}
+        """)
+        // The computer opened the TCP link, so its own port comes from discovery, on the same host only.
+        val discovery = json("""
+            {"$peer":{"addresses":["tcp://192.168.1.20:22000","tcp://10.8.0.2:22000","relay://203.0.113.5:22067/?id=X"]}}
+        """)
+        val known = knownAddresses(parseDirectLinks(connections), parseDiscoveryAddresses(discovery))
+        assertEquals(mapOf(peer to listOf("tcp://192.168.1.20:22000", "quic://192.168.1.20:22000")), known)
+    }
+
+    @Test
     fun discoveryReturnsDevicesWithAddresses() {
         val discovery = json("""
             {"$peer":{"addresses":["tcp://192.168.0.1:22000"]},"$phone":{"addresses":[]},"invalid":{}}

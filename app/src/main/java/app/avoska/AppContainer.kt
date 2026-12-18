@@ -27,6 +27,8 @@ import app.avoska.engine.UserHold
 import app.avoska.engine.UserHolds
 import app.avoska.player.PlaybackPositions
 import app.avoska.transfer.AndroidTransferHost
+import app.avoska.transfer.HeldLock
+import app.avoska.transfer.localDiscoveryLock
 import app.avoska.transfer.SyncJobRefresh
 import app.avoska.transfer.TransferNetwork
 import app.avoska.transfer.TransferNotifications
@@ -179,8 +181,17 @@ class AppContainer(context: Context, demo: Boolean) {
         appScope.launch(Dispatchers.Main.immediate) {
             ProcessLifecycleOwner.get().lifecycle.addObserver(
                 object : DefaultLifecycleObserver {
-                    override fun onStart(owner: LifecycleOwner) = engine.setAppVisible(true)
+                    /** Lets Syncthing hear the computers' local announcements while the app is on screen. */
+                    private var discovery: HeldLock? = null
+
+                    override fun onStart(owner: LifecycleOwner) {
+                        discovery = appContext.localDiscoveryLock()
+                        engine.setAppVisible(true)
+                    }
+
                     override fun onStop(owner: LifecycleOwner) {
+                        discovery?.release()
+                        discovery = null
                         engine.setAppVisible(false)
                         noticeWaitingUpdate()
                     }

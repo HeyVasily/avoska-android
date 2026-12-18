@@ -27,6 +27,8 @@ data class CachedStatus(
     val indexedFolders: Set<String> = emptySet(),
     /** When a run last finished a sync, whichever folders it covered; the fallback period counts from it. */
     val lastSyncMillis: Long? = null,
+    /** Direct addresses each computer last connected on, by device ID; dialed first at the next start. */
+    val knownAddresses: Map<String, List<String>> = emptyMap(),
 )
 
 class StatusCache(private val file: File) {
@@ -50,6 +52,9 @@ internal fun encodeStatus(s: CachedStatus): String = buildJsonObject {
     put("thisDeviceName", s.thisDeviceName)
     put("indexedFolders", JsonArray(s.indexedFolders.map(::JsonPrimitive)))
     s.lastSyncMillis?.let { put("lastSync", it) }
+    if (s.knownAddresses.isNotEmpty()) {
+        put("addresses", JsonObject(s.knownAddresses.mapValues { (_, list) -> JsonArray(list.map(::JsonPrimitive)) }))
+    }
     put("devices", JsonArray(s.devices.map { d ->
         buildJsonObject {
             put("id", d.id)
@@ -68,6 +73,7 @@ internal fun encodeStatus(s: CachedStatus): String = buildJsonObject {
             if (f.deviceIds.isNotEmpty()) put("deviceIds", JsonArray(f.deviceIds.map(::JsonPrimitive)))
             if (f.passwordDeviceIds.isNotEmpty()) put("passwordDevices", JsonArray(f.passwordDeviceIds.map(::JsonPrimitive)))
             f.syncedAtMillis?.let { put("syncedAt", it) }
+            f.listConfirmedMillis?.let { put("listedAt", it) }
         } }),
     )
 }.toString()
@@ -82,6 +88,9 @@ internal fun decodeStatus(text: String): CachedStatus {
             (it as? JsonPrimitive)?.contentOrNull
         }.toSet(),
         lastSyncMillis = (root["lastSync"] as? JsonPrimitive)?.longOrNull,
+        knownAddresses = (root["addresses"] as? JsonObject).orEmpty().mapValues { (_, list) ->
+            (list as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+        }.filterValues { it.isNotEmpty() },
         devices = (root["devices"] as? JsonArray).orEmpty().map {
             val o = it.jsonObject
             Device(
@@ -98,6 +107,7 @@ internal fun decodeStatus(text: String): CachedStatus {
                 deviceIds = (o["deviceIds"] as? JsonArray).orEmpty().mapNotNull { id -> (id as? JsonPrimitive)?.contentOrNull },
                 passwordDeviceIds = (o["passwordDevices"] as? JsonArray).orEmpty().mapNotNull { id -> (id as? JsonPrimitive)?.contentOrNull }.toSet(),
                 syncedAtMillis = (o["syncedAt"] as? JsonPrimitive)?.longOrNull,
+                listConfirmedMillis = (o["listedAt"] as? JsonPrimitive)?.longOrNull,
             )
         },
     )

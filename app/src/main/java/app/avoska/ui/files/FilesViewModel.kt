@@ -27,6 +27,8 @@ import app.avoska.engine.TransferPause
 import app.avoska.engine.isAtOrUnder
 import app.avoska.open.MimeTypes
 import app.avoska.open.OpenResult
+import app.avoska.ui.common.FolderAge
+import app.avoska.ui.common.folderAge
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -137,8 +139,8 @@ internal fun EngineStatus.connectionDetails(prefs: Preferences) =
 data class FilesUiState(
     val title: String,
     val connectionDetails: ConnectionDetails,
-    /** When this folder was last synced; null when never. */
-    val syncedAtMillis: Long? = null,
+    /** How old the list is while no computer confirms it, otherwise when this folder was last synced. */
+    val age: FolderAge? = null,
     val tab: FilesTab = FilesTab.ALL,
     val sort: SortOrder = SortOrder.NAME,
     val sortMenu: Boolean = false,
@@ -399,6 +401,13 @@ class FilesViewModel(
 
     fun selectTab(tab: FilesTab) = local.update { it.copy(tab = tab) }
     fun retryEngineStart() = engine.retryEngineStart()
+
+    private val listRefresh = ListRefresh(engine, viewModelScope, folderId)
+
+    /** True from a pull to refresh until a computer of the folder confirmed the list, or a timeout. */
+    val refreshing: StateFlow<Boolean> = listRefresh.refreshing
+
+    fun refresh() = listRefresh.start()
 
     fun selectSort(sort: SortOrder) {
         settings.setSortOrder(sort)
@@ -817,7 +826,7 @@ class FilesViewModel(
         return FilesUiState(
             title = if (dir.isEmpty()) label else dir.substringAfterLast('/'),
             connectionDetails = status.connectionDetails(prefs),
-            syncedAtMillis = status.folders.firstOrNull { it.id == folderId }?.syncedAtMillis,
+            age = folderAge(folder),
             tab = ui.tab,
             sort = sort,
             sortMenu = ui.sortMenu,

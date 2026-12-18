@@ -53,6 +53,7 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.asCoroutineDispatcher
+import app.avoska.ui.common.FolderAge
 import kotlinx.coroutines.cancelAndJoin
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -170,6 +171,18 @@ class FilesViewModelTest {
     private fun row(name: String) = runBlocking {
         withTimeout(TIMEOUT) { viewModel.uiState.first { s -> s.rows.orEmpty().any { it.entry.name == name } } }
             .rows!!.single { it.entry.name == name }
+    }
+
+    @Test
+    fun withoutAComputerTheStoredListShowsItsAgeAndAPullRefreshesUntilOneConnects() {
+        engine.status.value.devices.forEach { engine.setDeviceConnected(it.id, false) }
+        engine.confirmList(DemoData.FOLDER_ID, 1_000)
+        assertEquals(FolderAge.ListFrom(1_000), runBlocking { withTimeout(TIMEOUT) { viewModel.uiState.first { it.age is FolderAge.ListFrom } } }.age)
+        viewModel.refresh()
+        assertTrue(viewModel.refreshing.value)
+        engine.setDeviceConnected(DemoData.LAPTOP_ID, true)
+        runBlocking { withTimeout(TIMEOUT) { viewModel.refreshing.first { !it } } }
+        assertTrue(viewModel.uiState.value.age is FolderAge.Synced)
     }
 
     @Test

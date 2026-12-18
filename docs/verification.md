@@ -144,6 +144,19 @@ scale case is opt-in. Run it with
 `ENGINE_INDEX_SCALE=1 bash dev/test-engine.sh -test.run '^TestBridgeIndexScale$'`.
 [Host setup and scale controls](../engine/README.md#running)
 
+Redial host tests (`TestAnnounceKnownDialsTheRememberedAddress`,
+`TestDialNowRedialsBeforeTheNextAttempt`): a phone that knows the computer only
+as `dynamic` and hears no announcement connects once `AnnounceKnown` hands
+local discovery the remembered address, skipping a relay and an unspecified
+address, and the computer's configured addresses stay `dynamic`. A phone whose
+first dials failed while the computer was down connects within 5 seconds of
+`DialNow`, more than ten seconds before Syncthing's next redial; `DialNow` with
+the computer connected pauses nothing and drops nothing, and config.xml never
+records a paused device. JVM tests cover the remembered addresses read from
+`/rest/system/connections` and discovery, the list confirmation times and their
+cache, "List from … ago" in place of "Synced … ago", and a pull to refresh that
+lasts until a computer of the folder connects.
+
 A host test publishes names with leading and trailing spaces, a newline, a tab,
 a case-only pair, a directory ending in a space, and pattern characters
 byte-for-byte. Bridge tests check `CheckDatabase` on a clean and a damaged

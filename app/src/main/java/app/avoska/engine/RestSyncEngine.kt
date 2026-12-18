@@ -116,6 +116,10 @@ internal class RestSyncEngine(
         val lastSync: Long? = null,
         /** Last index exchange of each connected device ([indexActivityAfterEvents], [monotonicMillis]). */
         val indexActivity: Map<String, Long> = emptyMap(),
+        /** Wall-clock time a computer last confirmed each folder's index ([listConfirmations]). */
+        val listConfirmed: Map<String, Long> = emptyMap(),
+        /** Direct addresses each computer last connected on ([knownAddresses]), dialed first at the next start. */
+        val knownAddresses: Map<String, List<String>> = emptyMap(),
     )
 
     /** One folder's global tree and local copies, as last read. */
@@ -149,6 +153,8 @@ internal class RestSyncEngine(
         indexedFolders = cached?.indexedFolders.orEmpty(),
         syncedAt = cached?.folders.orEmpty().mapNotNull { f -> f.syncedAtMillis?.let { f.id to it } }.toMap(),
         lastSync = cached?.lastSyncMillis,
+        listConfirmed = cached?.folders.orEmpty().mapNotNull { f -> f.listConfirmedMillis?.let { f.id to it } }.toMap(),
+        knownAddresses = cached?.knownAddresses.orEmpty(),
     ))
     private val folders = MutableStateFlow<Map<String, FolderData>>(emptyMap())
     private val sessionHolds = SessionHolds(syncPolicy)
@@ -1054,6 +1060,7 @@ internal class RestSyncEngine(
             return
         }
         Log.i(TAG, "Syncthing started: device ${session.deviceId.take(7)}, REST ${session.apiAddress}, ${millisSince(t0)} ms")
+        announceKnown()
         trace.started(session.deviceId, session::apiAddress)
         val rest = restApi(session)
         val requests = Channel<Set<String>?>(Channel.UNLIMITED)
@@ -1122,6 +1129,7 @@ internal class RestSyncEngine(
                 } catch (e: Exception) {
                     Log.w(TAG, "reconcile before stop", e)
                 }
+                confirmLists(emptySet())
                 val apiAddress = session.apiAddress
                 process.stop()
                 Log.i(TAG, "Syncthing stopped in ${millisSince(t1)} ms")
@@ -1142,6 +1150,7 @@ internal class RestSyncEngine(
             try {
                 val batch = withContext(Dispatchers.IO) { parseEvents(rest.events(since), since) }
                 since = batch.lastId
+                val confirming = live.value.indexActivity.keys
                 if (batch.peerEvents.isNotEmpty() || batch.remoteIndexes.isNotEmpty()) {
                     val now = TimeSource.Monotonic.markNow()
                     val received = monotonicMillis()
@@ -1162,6 +1171,8 @@ internal class RestSyncEngine(
                         )
                     }
                 }
+                // Also after a quiet long poll: a computer still connected keeps the list current.
+                confirmLists(confirming)
                 if (batch.discoveredDevices.isNotEmpty()) {
                     live.update { it.copy(locallyDiscovered = it.locallyDiscovered + batch.discoveredDevices) }
                 }
@@ -1192,9 +1203,13 @@ internal class RestSyncEngine(
             val complete = configLock.withLock {
                 if (live.value.listed == null) reconnect = recoverFolderRemovals(rest)
                 val config = readConfig(rest)
-                val connections = parseConnections(rest.get("rest", "system", "connections"))
+                val connectionsJson = rest.get("rest", "system", "connections")
+                val connections = parseConnections(connectionsJson)
                 val connected = connections.keys
                 peerLinks.value = peerLinksOf(connections)
+                // Read when a computer connects, or is connected without a remembered address.
+                val addresses = live.value.let { l -> connected.any { it !in l.connected || it !in l.knownAddresses } }
+                    .takeIf { it }?.let { readKnownAddresses(rest, connectionsJson) }.orEmpty()
                 val offers = parsePendingFolders(rest.get("rest", "cluster", "pending", "folders"))
                 val pendingDevices = parsePendingDevices(rest.get("rest", "cluster", "pending", "devices"))
                 // Last seen only informs pairing, so a failed read keeps the previous values.
@@ -1214,6 +1229,8 @@ internal class RestSyncEngine(
                         folderConnections = connectedFolderTimes(folderPeers, current.encryption.connected, current.folderConnections, now),
                         indexedFolders = current.indexedFolders intersect (folderPeers.keys + current.removing),
                         syncedAt = current.syncedAt.filterKeys { it in folderPeers },
+                        listConfirmed = current.listConfirmed.filterKeys { it in folderPeers },
+                        knownAddresses = (current.knownAddresses + addresses).filterKeys { id -> config.devices.any { it.id == id } },
                     )
                 }
                 saveCache()
@@ -1865,15 +1882,86 @@ internal class RestSyncEngine(
         }
     }
 
+    /**
+     * Marks the folders of [also] and of the computers whose index exchange is current as confirmed
+     * now, and saves the cache when that changes what it holds.
+     */
+    private fun confirmLists(also: Set<String>) {
+        val confirming = also + live.value.indexActivity.keys
+        if (confirming.isEmpty()) return
+        val now = wallClock()
+        live.update { current ->
+            val peers = current.config?.folders.orEmpty().filterNot { it.id in current.removing }.associate { it.id to it.deviceIds }
+            current.copy(listConfirmed = listConfirmations(current.listConfirmed, peers, confirming, now))
+        }
+        saveCache()
+    }
+
+    /** The addresses to dial the connected computers on next time; empty when they cannot be read. */
+    private fun readKnownAddresses(rest: RestApi, connectionsJson: kotlinx.serialization.json.JsonElement): Map<String, List<String>> = try {
+        val links = parseDirectLinks(connectionsJson)
+        // A link the computer opened says only its host: discovery has the computer's port.
+        val discovered = if (links.values.flatten().any { !it.dialed }) parseDiscoveryAddresses(rest.get("rest", "system", "discovery")) else emptyMap()
+        knownAddresses(links, discovered)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "read connection addresses", e)
+        emptyMap()
+    }
+
+    /** Hands Syncthing the remembered addresses of the computers; a failure only costs the head start. */
+    private fun announceKnown() {
+        val known = live.value.knownAddresses
+        if (known.isEmpty()) return
+        try {
+            process.announceKnown(known)
+        } catch (e: Exception) {
+            Log.w(TAG, "announce known addresses", e)
+        }
+    }
+
+    override suspend fun refreshList(folderId: String?): Boolean = withTimeoutOrNull(LIST_REFRESH_MILLIS) {
+        // Waits for a session that is starting; offline mode or a failed start ends the wait.
+        val session = combine(api, offline, live) { rest, disabled, l -> if (disabled || l.failure != null) false else rest }
+            .first { it != null }
+        if (session !is RestApi) return@withTimeoutOrNull false
+        withContext(Dispatchers.IO) {
+            announceKnown()
+            // The bridge pauses and resumes computers for a moment: no device setting of the app
+            // may read the paused state and write it back.
+            configLock.withLock {
+                try {
+                    process.dialNow()
+                } catch (e: Exception) {
+                    Log.w(TAG, "dial now", e)
+                }
+            }
+        }
+        refreshRequests?.trySend(folderId?.let(::setOf))
+        var settled = false
+        while (!settled) {
+            val l = live.value
+            if (offline.value || l.failure != null) return@withTimeoutOrNull false
+            val peers = l.config?.folders.orEmpty().filter { folderId == null || it.id == folderId }.flatMap { it.deviceIds }
+            settled = listSettled(l.indexActivity, peers, monotonicMillis(), LIST_QUIET_MILLIS)
+            if (!settled) delay(LIST_POLL_MILLIS)
+        }
+        true
+    } ?: false
+
+    @Synchronized
     private fun saveCache(): Boolean {
         val l = live.value
         val next = CachedStatus(
             l.deviceId,
             buildDevices(l).map { it.copy(connected = false) },
-            buildFolders(l),
+            // Whole minutes, which is what the screen shows: a connected computer writes once a minute.
+            buildFolders(l).map { f -> f.copy(listCurrent = false, listConfirmedMillis = f.listConfirmedMillis?.let { it - it % 60_000 }) },
             ownName(l),
             l.indexedFolders,
             l.lastSync,
+            l.knownAddresses,
         )
         if (next == lastCached) return true
         return try {
@@ -1908,7 +1996,13 @@ internal class RestSyncEngine(
         ?.map { f ->
             f.deviceIds.filter { it != l.deviceId }.let { ids -> SharedFolder(f.id, f.label, ids.size, ids, f.passwordDevices) }
         }
-        ?: cached?.folders.orEmpty()).filterNot { it.id in l.removing }.map { it.copy(syncedAtMillis = l.syncedAt[it.id]) }
+        ?: cached?.folders.orEmpty()).filterNot { it.id in l.removing }.map { folder ->
+            folder.copy(
+                syncedAtMillis = l.syncedAt[folder.id],
+                listConfirmedMillis = l.listConfirmed[folder.id],
+                listCurrent = l.running && folder.deviceIds.any { it in l.indexActivity },
+            )
+        }
 
     private fun buildStatus(
         l: Live,
@@ -1969,6 +2063,11 @@ internal class RestSyncEngine(
     private companion object {
         const val TAG = "AvoskaEngine"
         const val SETTLE_MILLIS = 15_000L
+        /** How long a pull to refresh waits for a computer's index. */
+        const val LIST_REFRESH_MILLIS = 30_000L
+        /** A computer's index exchange counts as done for a pull to refresh after this long without news. */
+        const val LIST_QUIET_MILLIS = 1_000L
+        const val LIST_POLL_MILLIS = 250L
         const val REFRESH_DELAY_MILLIS = 250L
         const val RETRY_MILLIS = 1_000L
         const val DATA_USAGE_MILLIS = 10 * 60_000L

@@ -10,6 +10,8 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Files, first selection | `files-first-light.png` | `files-first-dark.png` | none |
 | Files, getting the first list | `files-getting-list-light.png` | `files-getting-list-dark.png` | none |
 | Files, empty folder | `files-empty-light.png` | `files-empty-dark.png` | none |
+| Files, stored list while no computer is connected | `files-stale-list-light.png` | `files-stale-list-dark.png` | none |
+| Files, pull to refresh | `files-refreshing-light.png` | `files-refreshing-dark.png` | none |
 | Files, On device tab grouped by folder | `files-on-device-light.png` | `files-on-device-dark.png` | `files.html` |
 | Tap to open, downloading | `files-tap-download-light.png` | `files-tap-download-dark.png` | none |
 | Tap to open, metered confirmation | `files-metered-download-light.png` | `files-metered-download-dark.png` | none |
