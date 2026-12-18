@@ -108,6 +108,8 @@ internal class FolderView(
             state = state,
             localBytes = content.sumOf(::localBytes),
             hasLocalCopy = content.any { localOf(it) != LocalCopy.NONE },
+            namesSafe = content.all { PhoneChanges.ignoreSafe(it.path) } &&
+                directories.none { it.path.startsWith("${d.path}/") && !PhoneChanges.ignoreSafe(it.path) },
         )
     }
 

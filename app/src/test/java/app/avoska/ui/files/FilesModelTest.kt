@@ -63,6 +63,8 @@ class FilesModelTest {
         // A folder whose every file is on the phone takes them too; one with a file only on a computer does not.
         assertEquals(changes, rows.getValue("Series").copy(changes = true).menuActions.filter { it in changes })
         assertEquals(emptyList<MenuAction>(), rows.getValue("Courses").copy(changes = true).menuActions.filter { it in changes })
+        val series = rows.getValue("Series")
+        assertEquals(emptyList<MenuAction>(), series.copy(entry = series.entry.copy(namesSafe = false), changes = true).menuActions.filter { it in changes })
 
         engine.startSync()
         val downloading = rootRows().single { it.entry.name == "Family archive 1998.mkv" }

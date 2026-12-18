@@ -32,8 +32,9 @@ data class FileRow(
             if (entry.state != EntryState.OnDevice && entry.state !is EntryState.Downloading) add(MenuAction.DOWNLOAD_NOW)
             // An ignore line cannot hold a name with control characters or spaces at its ends. The
             // copy must be the current version: an outdated one is refused by the computers. A
-            // folder is On device when every file in it is, so it holds nothing only a computer has.
-            if (entry.state == EntryState.OnDevice && changes && !pending && PhoneChanges.ignoreSafe(entry.ref.path)) {
+            // folder is On device when every file in it is, so it holds nothing only a computer has;
+            // every name inside must fit an ignore line too.
+            if (entry.state == EntryState.OnDevice && changes && !pending && PhoneChanges.ignoreSafe(entry.ref.path) && entry.namesSafe) {
                 add(MenuAction.RENAME)
                 add(MenuAction.MOVE)
                 add(MenuAction.DELETE)

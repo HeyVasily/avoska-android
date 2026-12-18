@@ -234,6 +234,8 @@ data class Entry(
     /** A published local copy exists, including an empty copy while an update downloads. */
     val hasLocalCopy: Boolean,
     val selectedBytes: Long = if (keep) sizeBytes else 0L,
+    /** Folders: every path inside is one an ignore line can hold, so a change from the phone can name it. */
+    val namesSafe: Boolean = true,
 ) {
     val name: String get() = ref.name
     val isFolder: Boolean get() = kind == FileKind.FOLDER
