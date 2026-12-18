@@ -63,8 +63,10 @@ A successful empty browse shows "This folder is empty" after an index arrives or
 
 Row menu actions are Download now, Open, Open with, Save to Downloads, Rename…, Move…, Delete… and Details.
 Open, Open with and Save to Downloads appear for files with a copy on the device. Rename…, Move… and
-Delete… appear for such files in a folder that takes changes from the phone, unless the file has a
-change no computer has confirmed or its name has control characters or spaces at its ends. The
+Delete… appear for such files, and for folders shown On device, in a folder that takes changes from
+the phone, unless the file or something in the folder has a change no computer has confirmed or its
+name has control characters or spaces at its ends. A folder's Delete… says that the folder and
+everything in it are deleted; its Move… does not list the folder itself. The
 switch removes a copy from the device; the On device group keeps its Remove.
 
 Changes from the phone that no computer has confirmed show in a banner on Files: up to three

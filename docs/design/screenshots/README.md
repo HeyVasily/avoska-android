@@ -22,6 +22,8 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Offline mode, opened on On device | `files-offline-light.png` | `files-offline-dark.png` | `files-states.html` |
 | Delete everywhere confirmation | `files-delete-light.png` | `files-delete-dark.png` | none |
 | Rename dialog | `files-rename-light.png` | `files-rename-dark.png` | none |
+| Folder menu, folder on the phone | `files-folder-menu-light.png` | `files-folder-menu-dark.png` | none |
+| Delete everywhere confirmation, folder | `files-folder-delete-light.png` | `files-folder-delete-dark.png` | none |
 | Changes from the phone waiting for a computer | `files-changes-light.png` | `files-changes-dark.png` | none |
 | Adding a file from another app | `share-light.png` | `share-dark.png` | none |
 | No player for a video | `files-no-player-light.png` | `files-no-player-dark.png` | none |
