@@ -60,6 +60,9 @@ class FilesModelTest {
         assertEquals(emptyList<MenuAction>(), rows.getValue("Conference talk.mp4").copy(changes = true).menuActions.filter { it in changes })
         val spaced = notes.entry.copy(ref = notes.entry.ref.copy(path = "Notes.pdf "))
         assertEquals(emptyList<MenuAction>(), FileRow(spaced, changes = true).menuActions.filter { it in changes })
+        // A folder whose every file is on the phone takes them too; one with a file only on a computer does not.
+        assertEquals(changes, rows.getValue("Series").copy(changes = true).menuActions.filter { it in changes })
+        assertEquals(emptyList<MenuAction>(), rows.getValue("Courses").copy(changes = true).menuActions.filter { it in changes })
 
         engine.startSync()
         val downloading = rootRows().single { it.entry.name == "Family archive 1998.mkv" }

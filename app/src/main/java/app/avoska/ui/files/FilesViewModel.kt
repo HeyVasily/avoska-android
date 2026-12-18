@@ -171,9 +171,9 @@ data class FilesUiState(
     val introducerOffer: IntroducerOffer? = null,
     /** Matches of an open search with text; the screen shows them instead of [list]. */
     val search: SearchResults? = null,
-    /** Delete…: the file to delete from the phone and the computers, once confirmed. */
+    /** Delete…: the file or folder to delete from the phone and the computers, once confirmed. */
     val confirmDelete: FileRow? = null,
-    /** Rename… or Move… of a file on the phone. */
+    /** Rename… or Move… of a file or folder on the phone. */
     val change: ChangeDialog? = null,
     /** Reset changes asks first: it drops the changes no computer has. */
     val confirmReset: Boolean = false,
@@ -646,12 +646,13 @@ class FilesViewModel(
 
     /** The directories in the Move… dialog's directory. */
     @OptIn(ExperimentalCoroutinesApi::class)
-    val moveDirs: StateFlow<List<String>> = local.map { ui -> ui.change?.takeIf { it.move }?.let { it.ref.folderId to it.dir } }
+    val moveDirs: StateFlow<List<String>> = local.map { ui -> ui.change?.takeIf { it.move }?.let { it.ref to it.dir } }
         .distinctUntilChanged()
         .flatMapLatest { target ->
             if (target == null) flow { emit(emptyList()) }
-            else engine.fileList(target.first, target.second).map { list ->
-                list.entries.filter { it.isFolder }.map { it.name }.sortedWith(String.CASE_INSENSITIVE_ORDER)
+            else engine.fileList(target.first.folderId, target.second).map { list ->
+                // A folder cannot move into itself.
+                list.entries.filter { it.isFolder && it.ref != target.first }.map { it.name }.sortedWith(String.CASE_INSENSITIVE_ORDER)
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
 

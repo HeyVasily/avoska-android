@@ -572,6 +572,7 @@
     <string name="action_delete">Delete…</string>
     <string name="delete_title">Delete “%1$s”?</string>
     <string name="delete_text">The file is deleted from this phone and from your computers with the next Sync.</string>
+    <string name="delete_folder_text">The folder and everything in it are deleted from this phone and from your computers with the next Sync.</string>
     <string name="delete_confirm">Delete</string>
     <string name="rename_title">Rename</string>
     <string name="rename_confirm">Rename</string>
