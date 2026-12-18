@@ -193,7 +193,7 @@ class ReplayTest(unittest.TestCase):
                 root = Path(output)
                 replay.atomic_json(root / "progress.json", dict(trace=full_trace(7), phase=phase, wait=wait,
                                                                  replay="replay command"))
-                replay.atomic_json(root / "budget.json", dict(budget=1380, exit=124))
+                replay.atomic_json(root / "budget.json", dict(budget=1680, exit=124))
                 replay.recover_interrupted(root, 36, "revision", 19)
                 verdict = json.loads((root / "verdict.json").read_text())
                 self.assertEqual((verdict["kind"], verdict["result"]), ("BUDGET", "fail"))
