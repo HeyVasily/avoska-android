@@ -227,6 +227,8 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools \
               "platforms;android-$API" "system-images;android-$API;$TARGET;x86_64" < <(yes) > /dev/null && exit 0
             echo "::warning::sdkmanager failed (attempt $attempt of 3)"
+            # A broken download stays in sdkmanager's temporary directory and fails the retry too.
+            find "$ANDROID_HOME" -mindepth 1 -maxdepth 1 -name .temp -exec rm -rf {} +
             sleep 10
           done
           exit 1
