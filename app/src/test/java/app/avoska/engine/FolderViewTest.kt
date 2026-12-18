@@ -27,6 +27,16 @@ class FolderViewTest {
     }
 
     @Test
+    fun aFolderSaysWhetherEveryNameInsideFitsAnIgnoreLine() {
+        assertEquals(true, view().entriesAt("").byPath().getValue("Series").namesSafe)
+        for (odd in listOf(RemoteEntry("Series/trailing.mkv ", false, 1, 1), RemoteEntry("Series/Extras ", true, 0, 1))) {
+            val rows = FolderView("media", tree + odd, emptyMap(), emptyMap()).entriesAt("").byPath()
+            assertEquals(odd.path, false, rows.getValue("Series").namesSafe)
+            assertEquals(true, rows.getValue("Empty").namesSafe)
+        }
+    }
+
+    @Test
     fun rootListsDirectFilesAndFolders() {
         val rows = view().entriesAt("").byPath()
         assertEquals(setOf("Notes.pdf", "Series", "Empty"), rows.keys)

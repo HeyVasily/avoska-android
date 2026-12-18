@@ -103,6 +103,58 @@ class PhoneChangeFinishTest {
     }
 
     @Test
+    fun aConfirmedFolderChangeMovesOrDeletesItsCopiesAndRulesAlsoWhenRepeated() {
+        val selection = selection()
+        val catalogue = catalogue()
+        val changes = changes()
+        // Trip is kept by its parent, with a rule inside; Old has its own rule.
+        selection.set(FOLDER, "Photos", true)
+        selection.set(FOLDER, "Photos/Trip/Day 2/skip.jpg", false)
+        selection.set(FOLDER, "Old", true)
+        for (name in listOf("Photos/Trip/a.jpg", "Photos/Trip/Day 2/b.jpg", "Old/c.jpg", "Old/d/e.jpg")) publish(catalogue, name)
+        val renamed = changes.add(PhoneChange("", FOLDER, PhoneChange.Kind.RENAME, from = "Photos/Trip", to = "Trip", directory = true,
+            files = listOf("a.jpg", "Day 2/b.jpg"), dirs = listOf("Day 2"))).getOrThrow()
+        val results = listOf("Trip/a.jpg", "Trip/Day 2/b.jpg").map { FileIdentity(it, 4, "2026-12-16T10:00:00Z", "v-phone", "hash-$it") }
+        assertTrue(changes.update(renamed.id) { it.copy(state = PhoneChange.State.CONFIRMED, results = results) })
+        // Stopped after its rules moved, before the copies did.
+        selection.moveTree(FOLDER, "Photos/Trip", "Trip")
+        val deleted = changes.add(PhoneChange("", FOLDER, PhoneChange.Kind.DELETE, from = "Old", directory = true,
+            files = listOf("c.jpg", "d/e.jpg"), dirs = listOf("d"))).getOrThrow()
+        assertTrue(changes.update(deleted.id) { it.copy(state = PhoneChange.State.CONFIRMED) })
+
+        val restarted = changes()
+        engine(selection(), catalogue(), restarted)
+        awaitEmpty(restarted)
+
+        assertEquals(setOf("Trip/a.jpg", "Trip/Day 2/b.jpg"), catalogue().entries(FOLDER).keys)
+        val after = catalogue()
+        assertTrue(listOf("Trip/a.jpg", "Trip/Day 2/b.jpg").all { checkNotNull(after.localPath(FileRef(FOLDER, it))).isFile })
+        assertFalse(listOf("Photos/Trip/a.jpg", "Old/c.jpg", "Old/d/e.jpg").any { checkNotNull(after.localPath(FileRef(FOLDER, it))).exists() })
+        val rules = SelectionStore(File(tmp.root, "selection.json")).snapshot(FOLDER)
+        assertEquals(mapOf("Photos" to true, "Trip" to true, "Trip/Day 2/skip.jpg" to false), rules)
+    }
+
+    @Test
+    fun aFolderRenameWhoseNewNamesAComputerTookSendsThoseFilesUnderConflictNames() {
+        val selection = selection()
+        val catalogue = catalogue()
+        val changes = changes()
+        selection.set(FOLDER, "Trip", true)
+        for (name in listOf("Trip/a.jpg", "Trip/b.jpg")) publish(catalogue, name)
+        val entry = changes.add(PhoneChange("", FOLDER, PhoneChange.Kind.RENAME, from = "Trip", to = "Tour", directory = true,
+            files = listOf("a.jpg", "b.jpg"))).getOrThrow()
+        val engine = engine(selection, catalogue, changes)
+        assertFalse("a file of the folder stays on the phone", engine.setKeep(FileRef(FOLDER, "Trip/a.jpg"), false))
+
+        // Both old names are deleted everywhere; a computer's file took Tour/b.jpg.
+        runBlocking { engine.endChange(entry, ChangeProgress("superseded", mine = listOf("Trip/a.jpg", "Trip/b.jpg", "Tour/a.jpg"))) }
+        val again = changes.changes.value.single()
+        assertEquals(PhoneChange.Kind.RENAME to "Trip/b.jpg", again.kind to again.from)
+        assertTrue(again.to.orEmpty(), again.to.orEmpty().matches(Regex("""Tour/b\.sync-conflict-\d{8}-\d{6}-.*\.jpg""")))
+        assertFalse(again.directory)
+    }
+
+    @Test
     fun anAddedFileKeepsItsEntryUntilItsSelectionIsSaved() {
         val changes = changes()
         val added = confirm(changes, PhoneChange("", FOLDER, PhoneChange.Kind.NEW, to = "clip.mp4"))

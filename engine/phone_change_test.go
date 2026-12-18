@@ -240,6 +240,10 @@ type change struct {
 	Kind string `json:"kind"` // "new", "delete" or "rename"
 	From string `json:"from,omitempty"`
 	To   string `json:"to,omitempty"`
+	// A directory change: its files and subdirectories, relative to From.
+	Directory bool     `json:"directory,omitempty"`
+	Files     []string `json:"files,omitempty"`
+	Dirs      []string `json:"dirs,omitempty"`
 }
 
 func (c change) paths() []string {
@@ -325,9 +329,17 @@ func writeWithTime(t *testing.T, path string, data []byte, mtime time.Time) {
 // changeJSON is StartChange's argument for c.
 func (g *group) changeJSON(c change) string {
 	g.t.Helper()
-	data, err := json.Marshal(map[string]string{
-		"id": "test", "kind": c.Kind, "from": c.From, "to": c.To, "source": g.libPath(c.source()),
-	})
+	req := map[string]any{"id": "test", "kind": c.Kind, "from": c.From, "to": c.To}
+	if c.Directory {
+		var files []map[string]string
+		for _, name := range c.Files {
+			files = append(files, map[string]string{"name": name, "source": g.libPath(c.From + "/" + name)})
+		}
+		req["directory"], req["files"], req["dirs"] = true, files, c.Dirs
+	} else {
+		req["source"] = g.libPath(c.source())
+	}
+	data, err := json.Marshal(req)
 	if err != nil {
 		g.t.Fatal(err)
 	}
@@ -344,6 +356,8 @@ type changeProgress struct {
 	ConfirmedBy string
 	Partial     bool
 	Mine        []string
+	KeptDirs    []string
+	Results     []struct{ Name string }
 	Result      *struct {
 		Size       int64
 		BlocksHash string
@@ -422,10 +436,21 @@ func (g *group) wait() outcome {
 // finishLibrary applies an accepted change to the library, as the app does.
 func (g *group) finishLibrary(c change) {
 	g.t.Helper()
-	switch c.Kind {
-	case "delete":
+	switch {
+	case c.Directory && c.Kind == "delete":
+		if err := os.RemoveAll(g.libPath(c.From)); err != nil {
+			g.t.Fatal(err)
+		}
+	case c.Directory:
+		if err := os.MkdirAll(filepath.Dir(g.libPath(c.To)), 0o700); err != nil {
+			g.t.Fatal(err)
+		}
+		if err := os.Rename(g.libPath(c.From), g.libPath(c.To)); err != nil {
+			g.t.Fatal(err)
+		}
+	case c.Kind == "delete":
 		removeWithEmptyParents(g.t, g.library, c.From)
-	case "rename":
+	case c.Kind == "rename":
 		if err := os.MkdirAll(filepath.Dir(g.libPath(c.To)), 0o700); err != nil {
 			g.t.Fatal(err)
 		}
@@ -1503,4 +1528,202 @@ func TestPhoneChangeOnADeletedName(t *testing.T) {
 			assertRestored(t, g)
 		})
 	}
+}
+
+// isDir reports whether name is a directory in n's folder.
+func isDir(n *node, name string) bool {
+	info, err := os.Lstat(n.path(name))
+	return err == nil && info.IsDir()
+}
+
+// assertNoDirs checks that the phone's Syncthing folder holds no directory
+// but Syncthing's own after a change.
+func assertNoDirs(t *testing.T, n *node) {
+	t.Helper()
+	entries, err := os.ReadDir(n.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() && e.Name() != ".stfolder" {
+			t.Fatalf("phone folder holds directory %s", e.Name())
+		}
+	}
+}
+
+// folderGroup shares a folder with a nested and an empty subdirectory, beside
+// a directory and a file the changes leave alone.
+func folderGroup(t *testing.T) (*group, map[string][]byte) {
+	t.Helper()
+	files := map[string][]byte{
+		"photos/a.bin": randomData(1, 300<<10), "photos/sub/b.bin": randomData(2, 300<<10),
+		"archive/keep.bin": randomData(3, 1000), "other.bin": randomData(4, 1000),
+	}
+	g := newGroup(t, 2, files)
+	if err := os.MkdirAll(g.peers[0].path("photos/empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g.peers[0].scan()
+	g.waitSettled()
+	for _, name := range []string{"photos/a.bin", "photos/sub/b.bin"} {
+		g.hold(name)
+	}
+	return g, files
+}
+
+// A folder moved into another directory and then deleted from the phone:
+// the computers move their own files, with the empty subdirectory, and then
+// delete them with every directory; nothing else in their folders changes.
+func TestPhoneChangeFolder(t *testing.T) {
+	g, files := folderGroup(t)
+	before := snapshots(t, g)
+	move := change{Kind: "rename", From: "photos", To: "archive/photos", Directory: true,
+		Files: []string{"a.bin", "sub/b.bin"}, Dirs: []string{"sub", "empty"}}
+	if got := g.apply(move, stageAll); got != applied {
+		t.Fatalf("move: %s %+v", got, g.last)
+	}
+	if len(g.last.Results) != 2 {
+		t.Fatalf("results %+v", g.last.Results)
+	}
+	g.waitSettled()
+	assertPeers(t, g, before, []string{"photos/a.bin", "photos/sub/b.bin"},
+		map[string][]byte{"archive/photos/a.bin": files["photos/a.bin"], "archive/photos/sub/b.bin": files["photos/sub/b.bin"]})
+	for i, p := range g.peers {
+		now := snapshot(t, p)
+		for _, name := range []string{"a.bin", "sub/b.bin"} {
+			if now["archive/photos/"+name].inode != before[i]["photos/"+name].inode {
+				t.Errorf("%s: photos/%s was not moved", p.name, name)
+			}
+		}
+		if p.has("photos") || !isDir(p, "archive/photos/empty") {
+			t.Errorf("%s: directories not moved", p.name)
+		}
+	}
+	assertRestored(t, g)
+	assertNoDirs(t, g.phone)
+
+	before = snapshots(t, g)
+	del := change{Kind: "delete", From: "archive/photos", Directory: true,
+		Files: []string{"a.bin", "sub/b.bin"}, Dirs: []string{"sub", "empty"}}
+	if got := g.apply(del, stageAll); got != applied {
+		t.Fatalf("delete: %s %+v", got, g.last)
+	}
+	if len(g.last.KeptDirs) != 0 {
+		t.Fatalf("kept %v", g.last.KeptDirs)
+	}
+	g.waitSettled()
+	assertPeers(t, g, before, []string{"archive/photos/a.bin", "archive/photos/sub/b.bin"}, nil)
+	for _, p := range g.peers {
+		if p.has("archive/photos") || !p.has("archive/keep.bin") {
+			t.Errorf("%s: archive/photos not deleted alone", p.name)
+		}
+	}
+	assertRestored(t, g)
+	assertNoDirs(t, g.phone)
+}
+
+// A file a computer added to the folder refuses the folder's change, which
+// then changes nothing on the computers.
+func TestPhoneChangeFolderChanged(t *testing.T) {
+	g, _ := folderGroup(t)
+	g.peers[1].writeFile("photos/new.bin", randomData(5, 1000))
+	g.peers[1].scan()
+	g.waitSettled()
+	before := snapshots(t, g)
+	del := change{Kind: "delete", From: "photos", Directory: true,
+		Files: []string{"a.bin", "sub/b.bin"}, Dirs: []string{"sub", "empty"}}
+	if got := g.apply(del, stageAll); got != refused || g.last.Reason != "folder-changed" {
+		t.Fatalf("delete: %s %+v", got, g.last)
+	}
+	g.waitSettled()
+	assertPeers(t, g, before, nil, nil)
+	for _, p := range g.peers {
+		if !isDir(p, "photos/empty") {
+			t.Errorf("%s lost photos/empty", p.name)
+		}
+	}
+	assertRestored(t, g)
+	assertNoDirs(t, g.phone)
+
+	// A move onto a directory a computer has under another case.
+	if err := os.Remove(g.peers[1].path("photos/new.bin")); err != nil {
+		t.Fatal(err)
+	}
+	g.peers[1].writeFile("archive/pictures/c.bin", randomData(6, 1000))
+	g.peers[1].scan()
+	g.waitSettled()
+	before = snapshots(t, g)
+	move := change{Kind: "rename", From: "photos", To: "archive/Pictures", Directory: true,
+		Files: []string{"a.bin", "sub/b.bin"}, Dirs: []string{"sub", "empty"}}
+	if got := g.apply(move, stageAll); got != refused || g.last.Reason != "folder-changed" {
+		t.Fatalf("move: %s %+v", got, g.last)
+	}
+	g.waitSettled()
+	assertPeers(t, g, before, nil, nil)
+	assertRestored(t, g)
+}
+
+// A kill once the folder's copies are renamed on disk, and once both
+// computers have the change: the next start removes the copies and their
+// directories, and the change run again completes it.
+func TestPhoneChangeFolderKill(t *testing.T) {
+	defer setCloseTimeout(time.Second)()
+	g, files := folderGroup(t)
+	defer g.useT(t)
+	from := "photos"
+	for i, hold := range []stage{stageDisk, stageConfirm} {
+		to := fmt.Sprintf("moved%d", i)
+		c := change{Kind: "rename", From: from, To: to, Directory: true,
+			Files: []string{"a.bin", "sub/b.bin"}, Dirs: []string{"sub", "empty"}}
+		t.Run(string(hold), func(t *testing.T) {
+			g.useT(t)
+			before := snapshots(t, g)
+			g.applyInChild(c, hold)
+			if hold == stageConfirm {
+				g.waitSettled()
+			}
+			g.phone.kill()
+			g.phone.startBridge()
+			assertOnlyIgnore(t, g.phone)
+			assertNoDirs(t, g.phone)
+			g.waitSettled()
+			if got := g.apply(c, stageAll); got != applied {
+				t.Fatalf("run again: %s %+v", got, g.last)
+			}
+			g.waitSettled()
+			assertPeers(t, g, before, []string{from + "/a.bin", from + "/sub/b.bin"},
+				map[string][]byte{to + "/a.bin": files["photos/a.bin"], to + "/sub/b.bin": files["photos/sub/b.bin"]})
+			for _, p := range g.peers {
+				if p.has(from) || !isDir(p, to+"/empty") {
+					t.Errorf("%s: directories not moved", p.name)
+				}
+			}
+			assertRestored(t, g)
+		})
+		from = to
+	}
+}
+
+// A computer keeps a directory that holds a file it ignores: the folder's
+// files are deleted, and the change ends a little later naming the
+// directory it kept.
+func TestPhoneChangeFolderKeptByAnIgnoredFile(t *testing.T) {
+	files := map[string][]byte{"photos/a.bin": randomData(1, 1000)}
+	g := newGroup(t, 1, files)
+	pc := g.peers[0]
+	if err := pc.do("POST", "/rest/db/ignores?folder="+folderID, map[string][]string{"ignore": {"thumbs.db"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	pc.writeFile("photos/thumbs.db", randomData(2, 100))
+	pc.scan()
+	g.waitSettled()
+	g.hold("photos/a.bin")
+	del := change{Kind: "delete", From: "photos", Directory: true, Files: []string{"a.bin"}}
+	if got := g.apply(del, stageAll); got != applied || !slices.Equal(g.last.KeptDirs, []string{"photos"}) {
+		t.Fatalf("delete: %s %+v", got, g.last)
+	}
+	if pc.has("photos/a.bin") || !pc.has("photos/thumbs.db") {
+		t.Fatal("the computer did not delete exactly the folder's file")
+	}
+	assertRestored(t, g)
 }

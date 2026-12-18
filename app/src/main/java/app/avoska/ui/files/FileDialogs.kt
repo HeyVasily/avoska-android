@@ -216,13 +216,19 @@ fun DetailsDialog(row: FileRow, onDismiss: () -> Unit) {
     )
 }
 
-/** Delete…: the file goes from the phone and from every computer. */
+/** Delete…: the file or the folder with its content goes from the phone and from every computer. */
 @Composable
 fun DeleteDialog(row: FileRow, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.delete_title, row.entry.name)) },
-        text = { Text(stringResource(R.string.delete_text), fontSize = 15.sp, lineHeight = 22.sp) },
+        text = {
+            Text(
+                stringResource(if (row.entry.isFolder) R.string.delete_folder_text else R.string.delete_text),
+                fontSize = 15.sp,
+                lineHeight = 22.sp,
+            )
+        },
         confirmButton = { TextButton(onClick = onConfirm) { Text(stringResource(R.string.delete_confirm), fontSize = 15.sp) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), fontSize = 15.sp) } },
     )

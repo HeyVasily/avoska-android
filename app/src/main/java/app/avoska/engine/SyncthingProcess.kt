@@ -47,7 +47,8 @@ internal interface SyncthingProcess : Staging {
      * or the library copy of a renamed or deleted one; returns the job ID. Throws when the bridge
      * refuses it.
      */
-    fun startChange(folderId: String, change: PhoneChange, source: File): String =
+    /** [sources]: each file's content, in the order of [PhoneChange.moves], or the new file's alone. */
+    fun startChange(folderId: String, change: PhoneChange, sources: List<File>): String =
         throw UnsupportedOperationException("changes from the phone")
     fun changeProgress(id: String): ChangeProgress = throw UnsupportedOperationException("changes from the phone")
     fun cancelChange(id: String): Unit = throw UnsupportedOperationException("changes from the phone")
@@ -56,7 +57,7 @@ internal interface SyncthingProcess : Staging {
 /**
  * A change's progress in the bridge. [state]: running, applied, superseded, refused, cancelled
  * or failed; [partial]: a superseded rename whose new name is the phone's; [result]: the
- * destination's index entry when applied.
+ * destination's index entry when applied, [results] each new file's of a directory rename.
  */
 data class ChangeProgress(
     val state: String,
@@ -70,6 +71,9 @@ data class ChangeProgress(
     val bytesDone: Long = 0,
     val bytesTotal: Long = 0,
     val result: FileIdentity? = null,
+    val results: List<FileIdentity> = emptyList(),
+    /** Old directories of an applied directory change that the confirming computer kept. */
+    val keptDirs: List<String> = emptyList(),
 )
 
 /** The real Syncthing, in this process through the gomobile bridge (engine/bridge). */
@@ -137,13 +141,22 @@ internal object BridgeProcess : SyncthingProcess {
 
     override fun stagedBytes(target: File): Long = Bridge.stagedBytes(target.absolutePath).toLong()
 
-    override fun startChange(folderId: String, change: PhoneChange, source: File): String {
+    override fun startChange(folderId: String, change: PhoneChange, sources: List<File>): String {
         val request = JsonObject(buildMap {
             put("id", JsonPrimitive(change.id))
             put("kind", JsonPrimitive(change.kind.name.lowercase(java.util.Locale.ROOT)))
             change.from?.let { put("from", JsonPrimitive(it)) }
             change.to?.let { put("to", JsonPrimitive(it)) }
-            put("source", JsonPrimitive(source.absolutePath))
+            if (change.directory) {
+                require(sources.size == change.files.size)
+                put("directory", JsonPrimitive(true))
+                put("files", JsonArray(change.files.zip(sources) { name, source ->
+                    JsonObject(mapOf("name" to JsonPrimitive(name), "source" to JsonPrimitive(source.absolutePath)))
+                }))
+                put("dirs", JsonArray(change.dirs.map(::JsonPrimitive)))
+            } else {
+                put("source", JsonPrimitive(sources.single().absolutePath))
+            }
         })
         return Bridge.startChange(folderId, request.toString())
     }
@@ -154,6 +167,10 @@ internal object BridgeProcess : SyncthingProcess {
             // The bridge names the destination by the request; the caller fills the name in.
             FileIdentity("", r.number("size"), r.text("modTime"), r.text("version"), r.text("blocksHash"))
         }
+        val results = (item["results"] as? JsonArray)?.map { row ->
+            val r = row.jsonObject
+            FileIdentity(r.text("name"), r.number("size"), r.text("modTime"), r.text("version"), r.text("blocksHash"))
+        }.orEmpty()
         return ChangeProgress(
             state = item.text("state"),
             stage = item.text("stage"),
@@ -164,6 +181,8 @@ internal object BridgeProcess : SyncthingProcess {
             bytesDone = item.number("bytesDone"),
             bytesTotal = item.number("bytesTotal"),
             result = result,
+            results = results,
+            keptDirs = (item["keptDirs"] as? JsonArray)?.map { it.jsonPrimitive.content }.orEmpty(),
         )
     }
 

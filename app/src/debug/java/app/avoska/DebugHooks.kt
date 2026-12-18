@@ -74,7 +74,7 @@ object DebugHooks {
     val scenes = listOf(
         "files-tap-download", "files-metered-download", "files-partly-selected",
         "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-search", "folders-search", "files-sort-menu", "files-remove", "files-offline", "files-no-player",
-        "files-delete", "files-rename", "files-changes", "share",
+        "files-delete", "files-rename", "files-changes", "files-folder-menu", "files-folder-delete", "share",
         "settings", "sync-network", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
         "folder-password", "folder-password-wrong",
     )
@@ -121,6 +121,7 @@ object DebugHooks {
                 filesAction = { it.openFile(FileRow(entry), metered = name == "files-metered-download") }
             }
             "files-menu" -> files.also { filesAction = { it.showMenu(ref("Altai trip 2024.mp4")) } }
+            "files-folder-menu" -> files.also { filesAction = { it.showMenu(ref("Series")) } }
             "files-search" -> files.also {
                 filesAction = {
                     it.search.open()
@@ -132,11 +133,12 @@ object DebugHooks {
             }
             "files-sort-menu" -> files.also { filesAction = { it.showSortMenu() } }
             "files-remove" -> files.also { filesAction = { it.requestRemove(ref("Altai trip 2024.mp4")) } }
-            "files-delete", "files-rename" -> files.also {
+            "files-delete", "files-rename", "files-folder-delete" -> files.also {
+                val target = if (name == "files-folder-delete") "Series" else "Altai trip 2024.mp4"
                 val entry = runBlocking {
-                    engine.fileList(DemoData.FOLDER_ID, "").first().entries.single { it.name == "Altai trip 2024.mp4" }
+                    engine.fileList(DemoData.FOLDER_ID, "").first().entries.single { it.name == target }
                 }
-                val action = if (name == "files-delete") MenuAction.DELETE else MenuAction.RENAME
+                val action = if (name == "files-rename") MenuAction.RENAME else MenuAction.DELETE
                 filesAction = { it.onMenuAction(FileRow(entry, changes = true), action) }
             }
             "files-changes" -> files.also {

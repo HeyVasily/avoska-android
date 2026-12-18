@@ -56,9 +56,17 @@ identical copy takes the global version; anything else is refused. `switch`:
 send-only, a scan of the paths (it queues behind the restart's full scan),
 then each path is checked again, since Syncthing could pull a computer's file
 until the switch. `disk`: the rename, removal or copy. `scan`: the paths.
+A directory change (`"directory": true`) deletes or renames a directory with
+the files and subdirectories it lists, each file with its own source, in one
+switch: every directory is unignored exactly too, the index may hold nothing
+else under the old or the new directory (checked at `adopt` and after
+`switch`, else refused as `folder-changed`), and `disk` also makes the new
+directories and removes the old ones.
 `confirm`: wait until every path's global entry is the phone's result (the
 source deleted; the destination modified by the phone with the source's size,
-modification time and blocks) and one trusted device of the folder has it. If
+modification time and blocks; a new directory present) and one trusted device
+of the folder has it. Old directories are waited for 10 seconds more on that
+device, since a computer keeps one that holds files it ignores. If
 a computer's change won for a path, the paths that are the phone's result
 still reach a computer first. `restore`: `*`, receive-only, full scan, the
 copies removed, the journal deleted. With a journal, `Start` sets the folder

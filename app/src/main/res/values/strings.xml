@@ -572,12 +572,13 @@
     <string name="action_delete">Delete…</string>
     <string name="delete_title">Delete “%1$s”?</string>
     <string name="delete_text">The file is deleted from this phone and from your computers with the next Sync.</string>
+    <string name="delete_folder_text">The folder and everything in it are deleted from this phone and from your computers with the next Sync.</string>
     <string name="delete_confirm">Delete</string>
     <string name="rename_title">Rename</string>
     <string name="rename_confirm">Rename</string>
     <string name="move_title">Move “%1$s”</string>
     <string name="move_confirm">Move here</string>
-    <string name="message_change_pending">This file waits for a computer to confirm its change, so it stays on the phone.</string>
+    <string name="message_change_pending">Files with a change waiting for a computer stay on the phone.</string>
     <string name="changes_unreadable">The list of changes from this phone could not be read. Nothing is removed from the phone until it is reset.</string>
     <string name="reset_changes">Reset changes</string>
     <string name="reset_changes_title">Reset changes?</string>
