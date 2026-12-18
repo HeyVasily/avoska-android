@@ -133,17 +133,27 @@ def recover_interrupted(output, api, revision, run_number):
     attempt = json.loads(progress.read_text(encoding="utf-8"))
     trace, phase = attempt["trace"], attempt["phase"]
     plan_for(trace)
-    kind = "INTERRUPTED"
-    message = f"The emulator workload was interrupted during {phase}"
+    budget = output / "budget.json"
+    if budget.is_file():
+        # dev/resilience.sh ended a run that outlasted its time budget: one failure, wherever it
+        # stopped, and no trace to reduce or replay.
+        kind = "BUDGET"
+        limit = json.loads(budget.read_text(encoding="utf-8"))["budget"]
+        sig = signature(kind, None, "budget", "The rounds run outlasted its time budget")
+        message = f"The rounds run outlasted its {limit} s time budget during {phase}"
+    else:
+        kind = "INTERRUPTED"
+        message = f"The emulator workload was interrupted during {phase}"
     if attempt.get("wait"):
         message += f" while waiting for: {attempt['wait']}"
-    sig = signature(kind, None, phase, message)
-    try:
-        prior = load_trace(output / "replay-plan.json").get("reduction")
-    except (OSError, ValueError, TypeError, KeyError):
-        prior = None
-    evidence = carry_evidence(api, sig, trace, prior, revision, run_number)
-    atomic_json(output / "corpus-candidate.json", evidence)
+    if kind == "INTERRUPTED":
+        sig = signature(kind, None, phase, message)
+        try:
+            prior = load_trace(output / "replay-plan.json").get("reduction")
+        except (OSError, ValueError, TypeError, KeyError):
+            prior = None
+        evidence = carry_evidence(api, sig, trace, prior, revision, run_number)
+        atomic_json(output / "corpus-candidate.json", evidence)
     atomic_json(verdict, dict(result="fail", kind=kind, invariant=None, signature=sig,
                               message=message, api=api, profile="rounds", seed=trace["seed"],
                               rounds=trace["rounds"], round=trace["until"], trace=trace, replay=attempt["replay"]))

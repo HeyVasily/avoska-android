@@ -240,11 +240,19 @@ func SetChangeHoldForTest(stage string) (err error) {
 	return nil
 }
 
-// ResumeChangeForTest lets a held change go on.
+// ResumeChangeForTest lets a held change go on. An empty id names the
+// latest change and does nothing when there is none or it is not held.
 func ResumeChangeForTest(id string) (err error) {
 	defer recoverTo(&err)
 	mu.Lock()
 	defer mu.Unlock()
+	latest := id == ""
+	if latest {
+		if instance == nil || instance.change == nil {
+			return nil
+		}
+		id = instance.change.id
+	}
 	job, err := findChange(id)
 	if err != nil {
 		return err
@@ -252,6 +260,9 @@ func ResumeChangeForTest(id string) (err error) {
 	job.mu.Lock()
 	defer job.mu.Unlock()
 	if !job.progress.Held {
+		if latest {
+			return nil
+		}
 		return errors.New("the change is not held")
 	}
 	job.progress.Held = false

@@ -255,7 +255,7 @@ jobs:
           ROUNDS: ${{ needs.plan.outputs.rounds }}
           PROFILE: ${{ matrix.profile }}
           RESILIENCE_REPLAY: ${{ matrix.trace != null && '1' || '0' }}
-          RESILIENCE_ROUND_BUDGET: ${{ github.event_name == 'schedule' && matrix.profile == 'rounds' && '1380' || '' }}
+          RESILIENCE_ROUND_BUDGET: ${{ matrix.profile == 'rounds' && needs.plan.outputs.rounds == '8' && '1380' || '' }}
           E2E_VLC_APK: ${{ matrix.profile == 'large' && format('{0}/vlc.apk', runner.temp) || '' }}
         with:
           api-level: ${{ matrix.image-api }}
@@ -287,7 +287,7 @@ jobs:
           ROUNDS: ${{ needs.plan.outputs.rounds }}
           PROFILE: ${{ matrix.profile }}
           RESILIENCE_REPLAY: ${{ matrix.trace != null && '1' || '0' }}
-          RESILIENCE_ROUND_BUDGET: ${{ github.event_name == 'schedule' && matrix.profile == 'rounds' && '1380' || '' }}
+          RESILIENCE_ROUND_BUDGET: ${{ matrix.profile == 'rounds' && needs.plan.outputs.rounds == '8' && '1380' || '' }}
           E2E_VLC_APK: ${{ matrix.profile == 'large' && format('{0}/vlc.apk', runner.temp) || '' }}
         with:
           api-level: ${{ matrix.image-api }}
@@ -317,6 +317,10 @@ jobs:
         id: reducible
         if: github.event_name == 'schedule' && (steps.first.outcome == 'failure' || steps.second.outcome == 'failure')
         run: |
+          if [ -f .build/resilience/budget.json ]; then
+            echo 'The run outlasted its time budget: nothing to reduce'
+            exit 0
+          fi
           if [ -f .build/resilience/corpus-candidate.json ] &&
              jq -e '.minimal == false' .build/resilience/corpus-candidate.json >/dev/null; then
             echo "ready=true" >>"$GITHUB_OUTPUT"
@@ -356,6 +360,9 @@ jobs:
           {
             echo "### API $API, seed $SEED"
             echo '```'
+            if [ -f .build/resilience/budget.json ]; then
+              echo "RESILIENCE BUDGET: the run outlasted its $(jq .budget .build/resilience/budget.json) s budget"
+            fi
             if [ -f .build/resilience/result.txt ]; then
               grep -E '^(ROUND|SCALE|RESILIENCE|replay|  [a-z-]+:)' .build/resilience/result.txt || true
             else

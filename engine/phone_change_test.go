@@ -637,8 +637,15 @@ func TestPhoneChangeRestoreKeepsIndex(t *testing.T) {
 		return data
 	}
 	tree, before, seqs := globals(), snapshots(t, g), peerSequences(t, g)
-	if got := g.resume(); got != applied {
+	// The Resilience harness resumes the latest change without its ID.
+	if err := bridge.ResumeChangeForTest(""); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.wait(); got != applied {
 		t.Fatalf("change %s", got)
+	}
+	if err := bridge.ResumeChangeForTest(""); err != nil {
+		t.Fatalf("resume without a held change: %v", err)
 	}
 	g.waitSettled()
 	if after := globals(); after != tree {
