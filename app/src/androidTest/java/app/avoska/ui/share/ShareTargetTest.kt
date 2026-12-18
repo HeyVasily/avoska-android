@@ -12,7 +12,8 @@ import app.avoska.engine.Listing
 import app.avoska.engine.SyncEngine
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.withTimeout
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -76,7 +77,9 @@ class ShareTargetTest {
         // Connected and listed, as the screen needs before Add.
         val engine = object : SyncEngine by rest {
             override val status = MutableStateFlow(rest.status.value.copy(listSource = ListSource.LIVE, connection = Connection.Online(1, 1)))
-            override fun fileList(folderId: String, dir: String): Flow<FileList> = flowOf(FileList(Listing.INDEXED, emptyList(), emptyList()))
+            // After the engine has loaded the folder, as its own listing waits: the name checks read it once.
+            override fun fileList(folderId: String, dir: String): Flow<FileList> =
+                rest.fileList(folderId, dir).take(1).map { FileList(Listing.INDEXED, emptyList(), emptyList()) }
         }
         val share = ViewModelProvider.create(store, viewModelFactory {
             initializer { ShareViewModel(engine) { SharedSources.read(context, intent) } }
