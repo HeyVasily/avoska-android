@@ -23,6 +23,7 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
+import androidx.core.graphics.Insets
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.media3.common.C
@@ -247,18 +248,18 @@ class PlaybackTest {
         waitUntil("the controls and the system bars hide", 30_000) { controls() == false }
     }
 
-    /** True while the controls and both system bars show, false while all are hidden, null in between. */
+    /**
+     * True while the controls and the system bars show, false while all are hidden, null in between. Only
+     * the bars the device has count: the API 34 test image runs without System UI and has none.
+     */
     private fun controls(): Boolean? {
         var shown: Boolean? = null
         instrumentation.runOnMainSync {
             val view = playerView(activity!!.window.decorView)!!
             val insets = WindowInsetsCompat.toWindowInsetsCompat(view.rootWindowInsets, view)
-            val state = listOf(
-                view.isControllerFullyVisible,
-                insets.isVisible(WindowInsetsCompat.Type.statusBars()),
-                insets.isVisible(WindowInsetsCompat.Type.navigationBars()),
-            )
-            shown = state.distinct().singleOrNull()
+            val bars = listOf(WindowInsetsCompat.Type.statusBars(), WindowInsetsCompat.Type.navigationBars())
+                .filter { insets.getInsetsIgnoringVisibility(it) != Insets.NONE }
+            shown = (listOf(view.isControllerFullyVisible) + bars.map(insets::isVisible)).distinct().singleOrNull()
         }
         return shown
     }
