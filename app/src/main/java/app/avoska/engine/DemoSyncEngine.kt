@@ -35,7 +35,8 @@ data class DemoFile(
 }
 
 /** A sync or single-file download: [queue] in order, complete files included. [id] identifies it, paused or not. */
-data class DemoRun(val kind: SyncKind, val queue: List<FileRef>, val paused: Boolean, val id: Long)
+/** [changesLeft]: changes from the phone the run sends before its [queue]. */
+data class DemoRun(val kind: SyncKind, val queue: List<FileRef>, val paused: Boolean, val id: Long, val changesLeft: Int = 0)
 
 data class DemoState(
     val thisDeviceId: String,
@@ -441,7 +442,7 @@ class DemoSyncEngine(
         true
     }
 
-    // Changes from the phone: queued for the screens; the demo never sends them.
+    // Changes from the phone: queued for the screens; the demo never sends them, [sendChanges] only shows it.
     private val changes = MutableStateFlow<List<PhoneChange>>(emptyList())
     private val copying = MutableStateFlow<Map<String, CopyProgress>>(emptyMap())
     private var changeIds = 0
@@ -484,6 +485,11 @@ class DemoSyncEngine(
         changes.value = changes.value.filterNot { it.id == id }
         copying.value = copying.value - id
         return true
+    }
+
+    /** Simulation: a Sync that is sending the queued changes from the phone, before any download. */
+    fun sendChanges() = mutate { s ->
+        s.copy(active = DemoRun(SyncKind.SYNC, emptyList(), paused = false, id = ++lastRunId, changesLeft = changes.value.size))
     }
 
     /** Simulation: the running download receives [bytes]. */
@@ -626,6 +632,7 @@ private fun DemoState.toStatus(): EngineStatus {
                 paused = run.paused || active == null,
                 id = run.id,
                 secondsLeft = (total - done) / DEMO_BYTES_PER_SECOND,
+                changesLeft = run.changesLeft,
             )
         },
         failure = failure,
