@@ -258,11 +258,19 @@ class PlaybackTest {
         }
     }
 
-    /** Waits until the session and its notification are gone, so a leak fails the test that caused it. */
+    /**
+     * Waits until the session and its notification have stayed gone for [PLAYBACK_END_SETTLE_MILLIS], so
+     * a leak fails the test that caused it: a late post can land just after the service removed its
+     * notification.
+     */
     private fun waitForPlaybackEnd(what: String) {
+        var cleanSince: Long? = null
         try {
-            waitUntil(what, 30_000) {
-                sessionState() == null && notifications().none { it.notification.channelId == PlaybackService.CHANNEL }
+            waitUntil("$what, for $PLAYBACK_END_SETTLE_MILLIS ms", 30_000) {
+                val clean = sessionState() == null && notifications().none { it.notification.channelId == PlaybackService.CHANNEL }
+                val now = SystemClock.uptimeMillis()
+                cleanSince = if (clean) cleanSince ?: now else null
+                cleanSince?.let { now - it >= PLAYBACK_END_SETTLE_MILLIS } ?: false
             }
         } catch (e: AssertionError) {
             val left = notifications().filter { it.notification.channelId == PlaybackService.CHANNEL }.joinToString {
@@ -413,5 +421,6 @@ class PlaybackTest {
 
     private companion object {
         const val MODIFIED = 1_790_000_000_123L
+        const val PLAYBACK_END_SETTLE_MILLIS = 2_000L
     }
 }
