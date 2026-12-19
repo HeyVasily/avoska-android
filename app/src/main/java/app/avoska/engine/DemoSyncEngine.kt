@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -59,6 +61,8 @@ data class DemoState(
     val pendingDevices: List<PendingDevice> = emptyList(),
     val discoveryIds: List<String> = emptyList(),
     val pairingDevices: Set<String> = emptySet(),
+    /** When a computer last confirmed each folder's list, while none of its computers is connected. */
+    val listConfirmed: Map<String, Long> = emptyMap(),
 )
 
 /**
@@ -373,6 +377,15 @@ class DemoSyncEngine(
     }
 
     /** Simulation: changes a connection while leaving pending offers available. */
+    /** Says a computer last confirmed [folderId]'s list at [millis], wall-clock time. */
+    fun confirmList(folderId: String, millis: Long) = mutate { s -> s.copy(listConfirmed = s.listConfirmed + (folderId to millis)) }
+
+    /** Waits for a computer of the folder to connect, as the real engine waits for its index. */
+    override suspend fun refreshList(folderId: String?): Boolean = withTimeoutOrNull(REFRESH_TIMEOUT_MILLIS) {
+        status.first { s -> s.folders.any { (folderId == null || it.id == folderId) && it.listCurrent } }
+        true
+    } ?: false
+
     fun setDeviceConnected(deviceId: String, connected: Boolean) = mutate { s ->
         s.copy(devices = s.devices.map { if (it.id == deviceId) it.copy(connected = connected) else it })
     }
@@ -528,6 +541,7 @@ class DemoSyncEngine(
 
     private companion object {
         const val CONNECT_DELAY_MILLIS = 1_500L
+        const val REFRESH_TIMEOUT_MILLIS = 30_000L
         const val PAIRING_DELAY_MILLIS = 3_000L
     }
 }
@@ -592,7 +606,10 @@ private fun DemoState.toStatus(): EngineStatus {
             else -> Connection.Online(connected, devices.size)
         },
         devices = if (offline) devices.map { it.copy(connected = false) } else devices,
-        folders = folders,
+        folders = folders.map { folder ->
+            val current = !offline && !connecting && devices.any { it.connected && it.id in folder.deviceIds }
+            folder.copy(listCurrent = current, listConfirmedMillis = listConfirmed[folder.id])
+        },
         pendingOffers = offers,
         pendingDevices = if (offline) emptyList() else pendingDevices,
         sync = shownRun?.let { run ->

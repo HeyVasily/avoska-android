@@ -30,8 +30,8 @@ turns the motion off. A parent folder keeps its scroll position and list on retu
 
 ## Folder list
 
-With several shared folders, Avoska opens a list with a folder icon, name, "Synced … ago" and
-device count on each row. Its top bar shows the app name, connection state, Search and Settings. The list shares
+With several shared folders, Avoska opens a list with a folder icon, name, "Synced … ago" (or
+"List from … ago", as on Files) and device count on each row. Its top bar shows the app name, connection state, Search and Settings. The list shares
 the offline and offer banners and the global Sync bar with Files.
 
 Search on the folder list opens a search screen of its own: the search field over the "All files"
@@ -43,10 +43,14 @@ the folder list.
 
 From top to bottom:
 
-1. Top bar: folder name, connection status with "Synced … ago" after it, then Search, Sort and Settings. The back arrow appears in a subfolder or when the folder list is beneath Files.
+1. Top bar: folder name, connection status with "Synced … ago" after it, or "List from … ago" while no computer of the folder has confirmed the list on its current connection, then Search, Sort and Settings. The back arrow appears in a subfolder or when the folder list is beneath Files.
 2. Tabs: "All files" and "On device" with the size kept on the device.
 3. File rows: type icon, name, size and state, a "keep on device" switch, a menu button.
 4. Bottom bar: size waiting for download, free space and Sync. With no selection or local copies it says "Turn on what you want on this phone. It downloads by itself." During a sync, started with Sync or by itself, it shows progress, Pause and Stop.
+
+Pulling the list down, on either tab or on a message such as "Connect …", shows Material's pull to
+refresh indicator under the tabs until a computer of the folder sent its list, or for 30 seconds. The
+folder list has the same gesture under its top bar. Search has none.
 
 Sort opens a menu headed "Sort by" with Name, Size and Date; the chosen order has a check mark.
 

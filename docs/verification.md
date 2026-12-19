@@ -144,6 +144,21 @@ scale case is opt-in. Run it with
 `ENGINE_INDEX_SCALE=1 bash dev/test-engine.sh -test.run '^TestBridgeIndexScale$'`.
 [Host setup and scale controls](../engine/README.md#running)
 
+Redial host tests (`TestAnnounceKnown*`,
+`TestDialNowRedialsBeforeTheNextAttempt`): a phone that knows the computer only
+as `dynamic` and hears no announcement connects once `AnnounceKnown` hands
+local discovery the remembered address, skipping a relay and an unspecified
+address, and the computer's configured addresses stay `dynamic`. A remembered
+old address after the computer announced a new one leaves the discovery
+entry with the new one only, and the phone connects there. A phone whose
+first dials failed while the computer was down connects within 5 seconds of
+`DialNow`, more than ten seconds before Syncthing's next redial; `DialNow` with
+the computer connected pauses nothing and drops nothing, and a computer it
+paused that config.xml saved as paused is resumed at the next start, also when its list is torn. JVM tests cover the remembered addresses read from
+`/rest/system/connections` and discovery and dropped after a dial that failed since the computer was last seen, but kept when it connected after the failure, the list confirmation times and their
+cache, "List from … ago" in place of "Synced … ago", and a pull to refresh that
+lasts until a computer of the folder connects.
+
 A host test publishes names with leading and trailing spaces, a newline, a tab,
 a case-only pair, a directory ending in a space, and pattern characters
 byte-for-byte. Bridge tests check `CheckDatabase` on a clean and a damaged
@@ -221,7 +236,7 @@ Each case requires the Test media file list to open automatically once the trust
 
 ### Built-in player
 
-`PlaybackTest` plays a two-minute H.264 and AAC clip from the test APK's assets in airplane mode. It opens the clip as a tap on its row does, checks that the subtitle file in the phone's language shows, closes the player past one minute and checks that the clip resumes there. With the screen off, the position the service saves must keep growing while its notification shows a foreground service, and the picture must return when the screen turns on. A second test covers the player with another screen and returns to it through the notification: the same file plays on, and an update published meanwhile waits at its beginning. A return to a video that the app's engine no longer has empties the session, and Play from the system then starts nothing. A third replaces the open file with a damaged one and seeks back, which must keep playing the open file; then another file of the same size and time must start from the beginning, and a renamed one must resume. The other two expect a pause with the screen when the setting is off, and the clip to play without its missing subtitle file. `PinnedVideoTest` reads past the end of an open file and after it was closed. `PlaybackPositionsTest` covers stored, watched and damaged positions on the host.
+`PlaybackTest` plays a two-minute H.264 and AAC clip from the test APK's assets in airplane mode. It opens the clip as a tap on its row does, checks that the subtitle file in the phone's language shows, closes the player past one minute and checks that the clip resumes there. With the screen off, the position the service saves must keep growing while its notification shows a foreground service, and the picture must return when the screen turns on. A second test covers the player with another screen and returns to it through the notification: the same file plays on, and an update published meanwhile waits at its beginning. A return to a video that the app's engine no longer has empties the session, and Play from the system then starts nothing. A third replaces the open file with a damaged one and seeks back, which must keep playing the open file; then another file of the same size and time must start from the beginning, and a renamed one must resume. The other two expect a pause with the screen when the setting is off, and the clip to play without its missing subtitle file. A video opened while the closed player's service is still bound, by a controller of the test, plays in the foreground. Each close with Back, each swipe of the app and each test's end waits until the session and the playback notification have stayed gone for 2 seconds, so a notification posted late, after the service removed it, fails the test that left it. `PinnedVideoTest` reads past the end of an open file and after it was closed. `PlaybackPositionsTest` covers stored, watched and damaged positions on the host.
 
 ### VLC playback
 

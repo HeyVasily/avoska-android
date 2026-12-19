@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -182,7 +184,7 @@ fun FilesScreen(
                 } else {
                     FilesTopBar(
                         state.title, state.connectionDetails, onBack, onOpenSettings,
-                        viewModel::retryEngineStart, onOpenNetworkServers, state.syncedAtMillis,
+                        viewModel::retryEngineStart, onOpenNetworkServers, state.age,
                     ) {
                         SearchAction(viewModel.search::open)
                         SortMenu(sortMenu)
@@ -243,23 +245,29 @@ fun FilesScreen(
         val search = state.search?.takeIf { query != null }
         if (search != null) {
             SearchList(search, padding) { row, path -> fileRow(row, path) }
-        } else if (!viewModel.searchOnly) when (val list = state.list) {
-            is FilesList.Rows -> LazyColumn(Modifier.fillMaxSize(), rememberListStateHeldAtTop(), contentPadding = padding) {
-                fun rows(entries: List<FileRow>) {
-                    items(entries, key = { it.entry.ref.path }) { row -> fileRow(row) }
-                }
-                val groups = list.groups
-                if (groups == null) rows(list.entries) else groups.forEach { group ->
-                    // File paths never start with "/", so these keys stay apart from the rows' keys.
-                    item(key = "/" + group.path) {
-                        GroupHeader(groupTitle(group.path, state.folderLabel), group.localBytes) {
-                            viewModel.requestRemoveGroup(group)
+        } else if (!viewModel.searchOnly) {
+            val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
+            ListPullToRefresh(refreshing, viewModel::refresh, padding) { inner ->
+                when (val list = state.list) {
+                    is FilesList.Rows -> LazyColumn(Modifier.fillMaxSize(), rememberListStateHeldAtTop(), contentPadding = inner) {
+                        fun rows(entries: List<FileRow>) {
+                            items(entries, key = { it.entry.ref.path }) { row -> fileRow(row) }
+                        }
+                        val groups = list.groups
+                        if (groups == null) rows(list.entries) else groups.forEach { group ->
+                            // File paths never start with "/", so these keys stay apart from the rows' keys.
+                            item(key = "/" + group.path) {
+                                GroupHeader(groupTitle(group.path, state.folderLabel), group.localBytes) {
+                                    viewModel.requestRemoveGroup(group)
+                                }
+                            }
+                            rows(group.rows)
                         }
                     }
-                    rows(group.rows)
+                    // Scrolls, so a pull on the message refreshes too.
+                    else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { ListMessage(list, inner) }
                 }
             }
-            else -> ListMessage(list, padding)
         }
     }
 

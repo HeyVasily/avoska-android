@@ -78,7 +78,7 @@ object DebugHooks {
         "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-search", "folders-search", "files-sort-menu", "files-remove", "files-offline", "files-no-player", "files-allow-installs",
         "files-delete", "files-rename", "files-changes", "files-folder-menu", "files-folder-delete", "share",
         "settings", "sync-network", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
-        "folder-password", "folder-password-wrong",
+        "folder-password", "folder-password-wrong", "files-stale-list", "files-refreshing",
     )
 
     /** Scenes run on the demo engine; without a scene the debug build uses real Syncthing. */
@@ -163,6 +163,12 @@ object DebugHooks {
                         .putExtra(Intent.EXTRA_TEXT, "Tent, stove, two maps")
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
+            }
+            // The computers are not connected yet: the list is the one stored two hours ago.
+            "files-stale-list", "files-refreshing" -> files.also {
+                engine.status.value.devices.forEach { engine.setDeviceConnected(it.id, false) }
+                engine.confirmList(DemoData.FOLDER_ID, System.currentTimeMillis() - 2 * 60 * 60_000L)
+                if (name == "files-refreshing") filesAction = { it.refresh() }
             }
             "files-offline" -> files.also { container.settings.setOfflineMode(true) }
             "files-no-player" -> files.also { filesAction = { it.showNoPlayer(ref("Conference talk.mp4")) } }

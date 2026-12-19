@@ -21,7 +21,10 @@ import app.avoska.R
 import app.avoska.engine.Connection
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.SyncEngine
-import app.avoska.ui.common.syncedAgo
+import app.avoska.ui.common.folderAge
+import app.avoska.ui.common.folderAgeText
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import app.avoska.ui.pairing.OfferAcceptance
 import app.avoska.ui.settings.SettingsRow
 import kotlinx.coroutines.flow.Flow
@@ -73,6 +76,9 @@ class FoldersViewModel(private val engine: SyncEngine, private val settings: App
     }
 
     fun retryEngineStart() = engine.retryEngineStart()
+    private val listRefresh = ListRefresh(engine, viewModelScope, folderId = null)
+    val refreshing = listRefresh.refreshing
+    fun refresh() = listRefresh.start()
     fun turnOffOffline() = settings.setOfflineMode(false)
     fun sync() { engine.startSync() }
     fun pause() { if (!engine.pauseSync()) notChanged.value = true }
@@ -140,19 +146,22 @@ fun FoldersScreen(
         snackbarHost = { SnackbarHost(snackbar) },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
-        LazyColumn(contentPadding = padding) {
-            if (status.connection == Connection.Disabled) item { OfflineBanner(viewModel::turnOffOffline) }
-            items(status.offerItems()) { offer ->
-                PendingFolderBanner(offer, viewModel::accept, viewModel::ignore, onFolderPassword)
-            }
-            items(status.folders, key = { it.id }) { folder ->
-                SettingsRow(
-                    title = folder.label,
-                    icon = R.drawable.ic_folder,
-                    hint = syncedAgo(folder.syncedAtMillis),
-                    value = pluralStringResource(R.plurals.folder_devices, folder.deviceCount, folder.deviceCount),
-                    onClick = { onOpenFolder(folder.id) },
-                )
+        val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
+        ListPullToRefresh(refreshing, viewModel::refresh, padding) { inner ->
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = inner) {
+                if (status.connection == Connection.Disabled) item { OfflineBanner(viewModel::turnOffOffline) }
+                items(status.offerItems()) { offer ->
+                    PendingFolderBanner(offer, viewModel::accept, viewModel::ignore, onFolderPassword)
+                }
+                items(status.folders, key = { it.id }) { folder ->
+                    SettingsRow(
+                        title = folder.label,
+                        icon = R.drawable.ic_folder,
+                        hint = folderAgeText(folderAge(folder)),
+                        value = pluralStringResource(R.plurals.folder_devices, folder.deviceCount, folder.deviceCount),
+                        onClick = { onOpenFolder(folder.id) },
+                    )
+                }
             }
         }
     }

@@ -103,12 +103,35 @@ app_pids() {
     local pids=$DEVICE_OUT
     if [ "$DEVICE_RC" = 1 ] && [ -z "$pids" ]; then return 1; fi
     if [ "$DEVICE_RC" = 0 ] && [[ "$pids" =~ ^[1-9][0-9]*(\ [1-9][0-9]*)*$ ]]; then
+      # Syncthing's time_android.go init() runs getprop: its child keeps the app's name until exec.
+      if [[ "$pids" == *' '* ]]; then app_roots "$pids"; return; fi
       printf '%s\n' "$pids"
       return 0
     fi
   fi
   printf 'pidof status %s: %s\n' "${DEVICE_RC:-unknown}" "$DEVICE_OUT" >&2
   return 2
+}
+# app_roots <pids>: those of <pids> that are alive and whose parent is not one of them.
+app_roots() {
+  local pids=" $1 " line pid ppid rest roots=
+  if ! device_sh "for p in $1; do cat /proc/\$p/stat 2>/dev/null; done; true" || [ "$DEVICE_RC" != 0 ]; then
+    printf 'process stat status %s: %s\n' "${DEVICE_RC:-unknown}" "$DEVICE_OUT" >&2
+    return 2
+  fi
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    pid=${line%% *}
+    rest=${line##*)}
+    read -r _ ppid _ <<<"$rest"
+    if [[ ! "$pid" =~ ^[1-9][0-9]*$ || ! "$ppid" =~ ^[0-9]+$ || "$pids" != *" $pid "* ]]; then
+      printf 'unexpected process stat: %s\n' "${line:0:200}" >&2
+      return 2
+    fi
+    [[ "$pids" == *" $ppid "* ]] || roots+="${roots:+ }$pid"
+  done <<<"$DEVICE_OUT"
+  [ -n "$roots" ] || return 1
+  printf '%s\n' "$roots"
 }
 app_pid() {
   local pid

@@ -74,6 +74,14 @@ interface SyncEngine {
     /** False when the Stop could not be saved: the sync or download then goes on. */
     fun stopSync(): Boolean
 
+    /**
+     * Pull to refresh: dials the computers that are not connected now, without a restart and
+     * without touching a transfer, and reads the list of [folderId] (null: every folder) again.
+     * Returns true once a computer of the folder confirmed its index on its current connection and
+     * has been quiet for a moment, false offline, when Syncthing cannot start, or after a timeout.
+     */
+    suspend fun refreshList(folderId: String?): Boolean = false
+
     /** Offline mode: when true the engine does not connect and uses no network. */
     fun setOffline(offline: Boolean)
 
@@ -266,6 +274,16 @@ data class SharedFolder(
     val passwordDeviceIds: Set<String> = emptySet(),
     /** Wall-clock time a finished run last left nothing selected to fetch here, with a peer connected. */
     val syncedAtMillis: Long? = null,
+    /**
+     * Wall-clock time a computer of this folder last confirmed its index, in this or an earlier
+     * session: when it sent its cluster configuration or an index, and while it stayed connected.
+     */
+    val listConfirmedMillis: Long? = null,
+    /**
+     * A computer of this folder confirmed its index on its current connection, so the list is
+     * current. Unlike [ListSource.LIVE], which says only that the phone's index was read.
+     */
+    val listCurrent: Boolean = false,
 ) {
     /** A trusted computer shares it: an encrypted-only device never confirms a change. */
     val takesChanges: Boolean get() = deviceIds.any { it !in passwordDeviceIds }

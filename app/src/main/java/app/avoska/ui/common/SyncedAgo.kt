@@ -6,9 +6,10 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import app.avoska.R
+import app.avoska.engine.SharedFolder
 import kotlinx.coroutines.delay
 
-/** How long ago a folder was synced, in the largest whole unit up to days. */
+/** How long ago a folder was synced or its list confirmed, in the largest whole unit up to days. */
 internal sealed interface Ago {
     data object JustNow : Ago
     data class Minutes(val count: Int) : Ago
@@ -27,21 +28,48 @@ internal fun ago(elapsedMillis: Long): Ago {
     }
 }
 
+/** What a folder's subtitle says after the connection state. */
+sealed interface FolderAge {
+    /** No computer of the folder has confirmed the list on its current connection: how old it is. */
+    data class ListFrom(val millis: Long) : FolderAge
+
+    data class Synced(val millis: Long) : FolderAge
+}
+
+/** The list's age while no computer confirms it now, otherwise when the folder was last synced. */
+fun folderAge(folder: SharedFolder?): FolderAge? = when {
+    folder == null -> null
+    !folder.listCurrent && folder.listConfirmedMillis != null -> FolderAge.ListFrom(folder.listConfirmedMillis)
+    else -> folder.syncedAtMillis?.let(FolderAge::Synced)
+}
+
 /** "Synced … ago" for a wall-clock time, refreshed while shown; null when never synced. */
 @Composable
-fun syncedAgo(syncedAtMillis: Long?): String? {
-    if (syncedAtMillis == null) return null
+fun syncedAgo(syncedAtMillis: Long?): String? = folderAgeText(syncedAtMillis?.let(FolderAge::Synced))
+
+/** "List from … ago" or "Synced … ago", refreshed while shown. */
+@Composable
+fun folderAgeText(age: FolderAge?): String? {
+    if (age == null) return null
     val now by produceState(System.currentTimeMillis()) {
         while (true) {
             delay(REFRESH_MILLIS)
             value = System.currentTimeMillis()
         }
     }
-    return when (val ago = ago(now - syncedAtMillis)) {
-        Ago.JustNow -> stringResource(R.string.synced_just_now)
-        is Ago.Minutes -> pluralStringResource(R.plurals.synced_minutes_ago, ago.count, ago.count)
-        is Ago.Hours -> pluralStringResource(R.plurals.synced_hours_ago, ago.count, ago.count)
-        is Ago.Days -> pluralStringResource(R.plurals.synced_days_ago, ago.count, ago.count)
+    return when (age) {
+        is FolderAge.Synced -> when (val ago = ago(now - age.millis)) {
+            Ago.JustNow -> stringResource(R.string.synced_just_now)
+            is Ago.Minutes -> pluralStringResource(R.plurals.synced_minutes_ago, ago.count, ago.count)
+            is Ago.Hours -> pluralStringResource(R.plurals.synced_hours_ago, ago.count, ago.count)
+            is Ago.Days -> pluralStringResource(R.plurals.synced_days_ago, ago.count, ago.count)
+        }
+        is FolderAge.ListFrom -> when (val ago = ago(now - age.millis)) {
+            Ago.JustNow -> stringResource(R.string.list_from_just_now)
+            is Ago.Minutes -> pluralStringResource(R.plurals.list_from_minutes_ago, ago.count, ago.count)
+            is Ago.Hours -> pluralStringResource(R.plurals.list_from_hours_ago, ago.count, ago.count)
+            is Ago.Days -> pluralStringResource(R.plurals.list_from_days_ago, ago.count, ago.count)
+        }
     }
 }
 

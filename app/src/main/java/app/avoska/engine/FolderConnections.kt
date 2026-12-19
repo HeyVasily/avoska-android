@@ -63,3 +63,22 @@ internal fun indexActivityAfterEvents(
  */
 internal fun indexesQuiet(activity: Map<String, Long>, now: Long): Boolean =
     activity.values.any { now - it >= INDEX_QUIET_MILLIS }
+
+/**
+ * When a computer last confirmed each folder's index, by wall-clock time: [now] for every folder
+ * shared with one of [confirming], the computers whose index exchange on their current connection
+ * had begun ([indexActivityAfterEvents]) before or after the latest events.
+ */
+internal fun listConfirmations(
+    previous: Map<String, Long>,
+    folderPeers: Map<String, List<String>>,
+    confirming: Set<String>,
+    now: Long,
+): Map<String, Long> = previous + folderPeers.filterValues { peers -> peers.any(confirming::contains) }.mapValues { now }
+
+/**
+ * Whether a refresh of [folderPeers]' list has its answer: a computer of the folder confirmed the
+ * index on its current connection ([activity]) and has sent nothing for [quietMillis].
+ */
+internal fun listSettled(activity: Map<String, Long>, folderPeers: Collection<String>, now: Long, quietMillis: Long): Boolean =
+    activity.any { (device, last) -> device in folderPeers && now - last >= quietMillis }

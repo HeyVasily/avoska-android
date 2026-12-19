@@ -196,6 +196,25 @@ echo "second=$rc"
                 result = run_observer(script, names, call, answers, "restarted_from() { return 1; }")
                 self.assertIn(f"direct={status}", result.stdout, result.stdout + result.stderr)
 
+    def test_a_child_forked_by_the_app_is_not_a_second_app_process(self):
+        parent = "17667 (app.avoska) S 600 600 0 0 -1 1077952832 0 0\n"
+        child = "17710 (app.avoska) R 17667 600 0 0 -1 1077952832 0 0\n"
+        other = "17710 (app.avoska) S 600 600 0 0 -1 1077952832 0 0\n"
+        checks = (
+            ({"for p in 17667 17710": [parent + child, 0]}, "pid=17667 rc=0"),
+            ({"for p in 17667 17710": [parent, 0]}, "pid=17667 rc=0"),
+            ({"for p in 17667 17710": [parent + other, 0]}, "pid= rc=2"),
+            ({"for p in 17667 17710": [parent + child, 0, None, 255]}, "pid= rc=2"),
+        )
+        for answers, expected in checks:
+            with self.subTest(answers=answers):
+                result = run_bash("""
+rc=0
+pid="$(app_pid 2>/dev/null)" || rc=$?
+echo "pid=$pid rc=$rc"
+""", {"ANSWERS": json.dumps({"pidof": ["17667 17710\n", 0], **answers})})
+                self.assertIn(expected, result.stdout, result.stdout + result.stderr)
+
     def test_notification_prefix_followed_by_a_dump_error_is_unknown(self):
         helpers = "notifications app_notification output_has_local"
         error = "Error dumping service info: (Broken pipe) notification"

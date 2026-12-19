@@ -5,6 +5,7 @@ import android.app.Instrumentation.ActivityMonitor
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -24,6 +25,8 @@ import androidx.activity.ComponentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.media3.common.C
 import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import androidx.media3.ui.PlayerView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -88,7 +91,7 @@ class PlaybackTest {
         try {
             turnScreenOn()
             activity?.let { instrumentation.runOnMainSync(it::finish) }
-            waitUntil("playback ends with the player", 30_000) { sessionState() == null }
+            waitForPlaybackEnd("playback and its notification end with the player")
         } finally {
             container.settings.setPlayWithScreenOff(true)
             keys.forEach { container.playbackPositions.set(it, 0, null) }
@@ -243,6 +246,30 @@ class PlaybackTest {
         waitUntil("the picture is back", 30_000) { showsPicture() }
     }
 
+    /**
+     * A video opened while the closed player's service is still ending plays in the foreground. A
+     * controller of the test keeps that service bound, as a player opened at once can find it.
+     */
+    @Test
+    fun aVideoOpenedBeforeTheClosedPlayersServiceEndsPlaysWithItsNotification() {
+        open(clip)
+        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        val controller = MediaController.Builder(context, token).buildAsync().get(30, TimeUnit.SECONDS)
+        try {
+            val closed = activity!!
+            instrumentation.runOnMainSync { closed.onBackPressedDispatcher.onBackPressed() }
+            waitUntil("the closed player is gone", 30_000) { closed.lifecycle.currentState == Lifecycle.State.DESTROYED }
+            open(clip)
+            waitUntil("the reopened video plays in the foreground", 30_000) {
+                notifications().any {
+                    it.notification.channelId == PlaybackService.CHANNEL && it.notification.flags and Notification.FLAG_FOREGROUND_SERVICE != 0
+                }
+            }
+        } finally {
+            instrumentation.runOnMainSync(controller::release)
+        }
+    }
+
     @Test
     fun swipingTheAppAwayEndsPlaybackAndItsNotification() {
         val tasks = context.getSystemService(ActivityManager::class.java)
@@ -254,19 +281,32 @@ class PlaybackTest {
             instrumentation.runOnMainSync { player.startActivity(Intent(player, ComponentActivity::class.java)) }
             waitUntil("the player is covered", 30_000) { player.lifecycle.currentState == Lifecycle.State.CREATED }
             tasks.appTasks.forEach { it.finishAndRemoveTask() }
-            try {
-                waitUntil("playback and its notification end, playing: $playing", 30_000) {
-                    sessionState() == null && notifications().none { it.notification.channelId == PlaybackService.CHANNEL }
-                }
-            } catch (e: AssertionError) {
-                val left = notifications().filter { it.notification.channelId == PlaybackService.CHANNEL }.joinToString {
-                    "ID ${it.id} posted at ${it.postTime} flags 0x${Integer.toHexString(it.notification.flags)}"
-                }
-                throw AssertionError(
-                    "${e.message}\nsession: ${sessionState()}\nnotifications: ${left.ifEmpty { "none" }}, now ${System.currentTimeMillis()}",
-                    e,
-                )
+            waitForPlaybackEnd("playback and its notification end, playing: $playing")
+        }
+    }
+
+    /**
+     * Waits until the session and its notification have stayed gone for [PLAYBACK_END_SETTLE_MILLIS], so
+     * a leak fails the test that caused it: a late post can land just after the service removed its
+     * notification.
+     */
+    private fun waitForPlaybackEnd(what: String) {
+        var cleanSince: Long? = null
+        try {
+            waitUntil("$what, for $PLAYBACK_END_SETTLE_MILLIS ms", 30_000) {
+                val clean = sessionState() == null && notifications().none { it.notification.channelId == PlaybackService.CHANNEL }
+                val now = SystemClock.uptimeMillis()
+                cleanSince = if (clean) cleanSince ?: now else null
+                cleanSince?.let { now - it >= PLAYBACK_END_SETTLE_MILLIS } ?: false
             }
+        } catch (e: AssertionError) {
+            val left = notifications().filter { it.notification.channelId == PlaybackService.CHANNEL }.joinToString {
+                "ID ${it.id} posted at ${it.postTime} flags 0x${Integer.toHexString(it.notification.flags)}"
+            }
+            throw AssertionError(
+                "${e.message}\nsession: ${sessionState()}\nnotifications: ${left.ifEmpty { "none" }}, now ${System.currentTimeMillis()}",
+                e,
+            )
         }
     }
 
@@ -296,7 +336,7 @@ class PlaybackTest {
     private fun close() {
         // Not a key: Android's note about its first full-screen window would take it.
         instrumentation.runOnMainSync { activity!!.onBackPressedDispatcher.onBackPressed() }
-        waitUntil("Back ends playback", 30_000) { sessionState() == null }
+        waitForPlaybackEnd("Back ends playback and its notification")
     }
 
     /** Covers the player, like the browser that Get VLC opens in its task, and comes back, as a rule through the notification. */
@@ -408,5 +448,6 @@ class PlaybackTest {
 
     private companion object {
         const val MODIFIED = 1_790_000_000_123L
+        const val PLAYBACK_END_SETTLE_MILLIS = 2_000L
     }
 }

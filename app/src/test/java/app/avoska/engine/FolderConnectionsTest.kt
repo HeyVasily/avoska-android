@@ -43,4 +43,17 @@ class FolderConnectionsTest {
         assertEquals(false, indexesQuiet(again, 9_000 + quiet))
         assertEquals(true, indexesQuiet(indexActivityAfterEvents(again, listOf(configured("A")), 10_000), 10_000 + quiet))
     }
+
+    @Test
+    fun aFolderListIsConfirmedWhileOneOfItsComputersExchangesIndexes() {
+        val peers = mapOf("media" to listOf("A", "B"), "books" to listOf("C"))
+        val confirmed = listConfirmations(mapOf("books" to 500L), peers, setOf("B"), 2_000)
+        assertEquals(mapOf("books" to 500L, "media" to 2_000L), confirmed)
+        assertEquals(confirmed, listConfirmations(confirmed, peers, emptySet(), 3_000))
+
+        val activity = mapOf("B" to 2_000L)
+        assertEquals(false, listSettled(activity, peers.getValue("media"), 2_999, 1_000))
+        assertEquals(true, listSettled(activity, peers.getValue("media"), 3_000, 1_000))
+        assertEquals(false, listSettled(activity, peers.getValue("books"), 9_000, 1_000))
+    }
 }

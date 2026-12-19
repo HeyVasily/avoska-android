@@ -300,6 +300,20 @@
         <item quantity="one">Synced %1$d day ago</item>
         <item quantity="other">Synced %1$d days ago</item>
     </plurals>
+    <!-- In place of "Synced … ago" while no computer of the folder has confirmed its file list on the current connection: when a computer last did. Keep under 25 characters. -->
+    <string name="list_from_just_now">List from a moment ago</string>
+    <plurals name="list_from_minutes_ago">
+        <item quantity="one">List from %1$d min ago</item>
+        <item quantity="other">List from %1$d min ago</item>
+    </plurals>
+    <plurals name="list_from_hours_ago">
+        <item quantity="one">List from %1$d h ago</item>
+        <item quantity="other">List from %1$d h ago</item>
+    </plurals>
+    <plurals name="list_from_days_ago">
+        <item quantity="one">List from %1$d day ago</item>
+        <item quantity="other">List from %1$d days ago</item>
+    </plurals>
 
     <!-- Text under "Sync paused" when the current network is not one the "Sync network" setting allows. The download continues by itself on an allowed network; the user has nothing to do. -->
     <string name="update_waiting_network">Waiting for an allowed network</string>

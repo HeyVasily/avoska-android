@@ -52,6 +52,15 @@ internal interface SyncthingProcess : Staging {
         throw UnsupportedOperationException("changes from the phone")
     fun changeProgress(id: String): ChangeProgress = throw UnsupportedOperationException("changes from the phone")
     fun cancelChange(id: String): Unit = throw UnsupportedOperationException("changes from the phone")
+
+    /**
+     * Hands local discovery the direct addresses each computer last connected on, by device ID, so
+     * the next dial tries them; the computers' configured addresses stay as they are.
+     */
+    fun announceKnown(addresses: Map<String, List<String>>) = Unit
+
+    /** Dials every computer that is not connected now; a connected one is left alone. */
+    fun dialNow() = Unit
 }
 
 /**
@@ -187,6 +196,11 @@ internal object BridgeProcess : SyncthingProcess {
     }
 
     override fun cancelChange(id: String) = Bridge.cancelChange(id)
+
+    override fun announceKnown(addresses: Map<String, List<String>>) =
+        Bridge.announceKnown(JsonObject(addresses.mapValues { (_, list) -> JsonArray(list.map(::JsonPrimitive)) }).toString())
+
+    override fun dialNow() = Bridge.dialNow()
 
     override fun stagedFiles(target: File): List<StagedFile> =
         Json.parseToJsonElement(Bridge.stagedFiles(target.absolutePath)).jsonArray.map { row ->

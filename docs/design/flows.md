@@ -104,7 +104,9 @@ introduced device, the name of its introducer.
 2. When at least one device connects, the list refreshes and the status shows how many devices are connected.
 3. With no device connected the status is "No computer connected". Downloaded files stay usable, selection stays editable, and Sync and Download are disabled.
 4. In offline mode the app does not connect. The status is "Offline mode" with an action to turn it off, and the screen behaves as in step 3.
-5. For an empty listing still waiting for its first index, Files asks the user to connect a computer that shares the folder. With a folder peer connected, it shows progress for up to 30 seconds. After that it shows an empty folder if a browse succeeded, or "The file list is unavailable" if it could not read the list. A failed start or first refresh also shows the unavailable message when there is no listing to show.
+5. Until a computer of the folder confirms the list on its current connection, the status says how old the stored list is, "List from 2 h ago", in place of "Synced … ago": when a computer of the folder last confirmed it. The app holds a Wi-Fi multicast lock while it is visible, so it hears the computers' announcements, and Syncthing dials the addresses each computer last connected on first.
+6. Pulling the list down in Files or the folder list dials the computers that are not connected now, without restarting Syncthing or touching a running transfer, and reads the list again. The indicator stays until a computer of the folder sent its list, or for 30 seconds.
+7. For an empty listing still waiting for its first index, Files asks the user to connect a computer that shares the folder. With a folder peer connected, it shows progress for up to 30 seconds. After that it shows an empty folder if a browse succeeded, or "The file list is unavailable" if it could not read the list. A failed start or first refresh also shows the unavailable message when there is no listing to show.
 
 A folder offered later by any device appears as a banner on Files and on the folder list.
 Accept opens that folder once it is configured.

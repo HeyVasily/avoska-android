@@ -30,6 +30,40 @@ class RestJsonTest {
     }
 
     @Test
+    fun remembersTheAddressesAComputerListensOn() {
+        val connections = json("""
+            {"connections":{
+              "$peer":{"connected":true,"primary":{"type":"tcp-server","address":"192.168.1.20:51234"},
+                       "secondary":[{"type":"quic-client","address":"192.168.1.20:22000"}]},
+              "$phone":{"connected":true,"primary":{"type":"relay-client","address":"203.0.113.5:22067"}},
+              "OTHER":{"connected":false,"type":"tcp-client","address":"10.0.0.1:22000"}}}
+        """)
+        // The computer opened the TCP link, so its own port comes from discovery, on the same host only.
+        val discovery = json("""
+            {"$peer":{"addresses":["tcp://192.168.1.20:22000","tcp://10.8.0.2:22000","relay://203.0.113.5:22067/?id=X"]}}
+        """)
+        val known = knownAddresses(parseDirectLinks(connections), parseDiscoveryAddresses(discovery))
+        assertEquals(mapOf(peer to listOf("tcp://192.168.1.20:22000", "quic://192.168.1.20:22000")), known)
+
+        // A remembered address whose dial failed is dropped, the computer too when it has none left.
+        val status = json("""
+            {"lastDialStatus":{"tcp://192.168.1.20:22000":{"when":"2026-12-19T08:00:00Z","error":"i/o timeout"},
+                               "quic://192.168.1.20:22000":{"when":"2026-12-19T08:00:00Z","error":null}}}
+        """)
+        val failed = parseFailedDials(status)
+        val failedAt = Instant.parse("2026-12-19T08:00:00Z")
+        assertEquals(mapOf("tcp://192.168.1.20:22000" to failedAt), failed)
+        val seenBefore = mapOf(peer to failedAt.minusSeconds(60), phone to failedAt.minusSeconds(60))
+        assertEquals(mapOf(peer to listOf("quic://192.168.1.20:22000")), withoutFailedDials(known, failed, seenBefore))
+        assertEquals(emptyMap<String, List<String>>(), withoutFailedDials(mapOf(phone to listOf("tcp://192.168.1.20:22000")), failed, emptyMap()))
+
+        // The dial failed while the computer slept; it then connected to the phone on that address,
+        // which Syncthing does not dial again: the newer connection keeps the address.
+        val seenAfter = mapOf(peer to failedAt.plusSeconds(60))
+        assertEquals(known, withoutFailedDials(known, failed, seenAfter))
+    }
+
+    @Test
     fun discoveryReturnsDevicesWithAddresses() {
         val discovery = json("""
             {"$peer":{"addresses":["tcp://192.168.0.1:22000"]},"$phone":{"addresses":[]},"invalid":{}}
