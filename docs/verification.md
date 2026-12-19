@@ -42,27 +42,45 @@ and stacked actions in offline and offer banners at 360 dp and 280 dp.
 - Go 1.26.12, as specified in `engine/go.mod`. With an older `go` installed, `GOTOOLCHAIN=auto` fetches it.
 - gomobile and gobind `v0.0.0-20261011034528-197770444867`, pinned by `tool` directives in `engine/go.mod` and built into `.build/bridge/bin/` by `dev/build-bridge.sh`.
 
-## Release APK
+## Release APK and App Bundle
 
-The Release workflow builds `app-release-unsigned.apk` twice on the same runner
-from the same commit, in different checkout paths with separate empty Gradle
+The Release workflow builds `app-release-unsigned.apk` and the unsigned `app-release.aab` twice
+on the same runner from the same commit, in different checkout paths with separate empty Gradle
 user homes, Go module caches and Go build caches. Gradle's build cache is disabled
-and dependency verification is strict for both builds. SHA-256 and a byte-for-byte
-comparison are logged before signing. The pinned gomobile tool is patched at build time to use relative
+and dependency verification is strict for both builds. The release APK is reproducible: SHA-256
+and a byte-for-byte comparison of the two APKs are logged before signing, and after the checks,
+which run Gradle again in the first checkout, the APK is compared with the second build once
+more, so the APK signed is the APK compared. The App Bundle is built and signed as the Android
+Gradle Plugin and Google design it and is not byte-identical across build paths: AGP 9 keeps
+the source file names of resource values in `base/resources.pb`, numbered by the order of the
+build's resource directories by absolute path. The APKs that bundletool generates from it are
+identical, which the release check verifies at the same two points: `dev/compare-bundle-apks.sh`
+runs `bundletool build-apks` (the split APK set) on both bundles with one throwaway key and
+requires every generated APK and the table of contents to be byte-identical. The pinned gomobile tool is patched at build time to use relative
 paths for local Go module replacements, which Go records in the bridge library.
 The release build also omits Android Gradle Plugin VCS metadata, which otherwise
 depends on how the source was checked out. The bridge build needs GNU `patch`. See [CI](ci.md#github-releases) for dispatch
 and operator setup.
 
-The workflow runs `dev/check.sh` and the F-Droid tracked-source scan. It also checks
-the actual release APK for 16 KB alignment and the absence of the debug probe and
-commands. After signing, it verifies the signature with `apksigner`, checks 16 KB
-alignment again and generates the signed APK checksum. To check a downloaded
-release or dry-run APK, run these commands next to its checksum file.
+The workflow runs `dev/check.sh`, which checks the App Bundle (bundletool validation, 16 KB
+alignment of the APKs generated from it, no debug probe), and the F-Droid tracked-source scan. It
+also checks the actual release APK for 16 KB alignment and the absence of the debug probe and
+commands. `apksigner` signs with `--alignment-preserved true`: from Build Tools 35 it otherwise
+pads the already aligned entries again, and F-Droid's reproducible-build check, which copies the
+GitHub APK's signature onto its own unsigned build with apksigcopier, then fails to verify
+([apksigcopier issue 105](https://github.com/obfusk/apksigcopier/issues/105)). After signing, it
+verifies the APK signature with `apksigner` and checks 16 KB alignment again. Both signatures must carry only the certificate whose SHA-256 is
+`RELEASE_CERT_SHA256`. The App Bundle's JAR signature (SHA-256 with RSA) is then verified with
+`jarsigner -verify -strict` against a trust store holding only that certificate, since the
+self-signed certificate is otherwise reported as an untrusted chain. Then it generates the
+checksums. To check a downloaded release or dry-run APK and App Bundle, run these commands next
+to their checksum files and compare the printed certificate SHA-256 with the release
+certificate's.
 
 ```sh
-sha256sum --check avoska-v0.1.0.apk.sha256
+sha256sum --check avoska-v0.1.0.apk.sha256 avoska-v0.1.0.aab.sha256
 "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose --print-certs -Werr avoska-v0.1.0.apk
+jarsigner -verify avoska-v0.1.0.aab && keytool -printcert -jarfile avoska-v0.1.0.aab
 ```
 
 ## Host engine checks
