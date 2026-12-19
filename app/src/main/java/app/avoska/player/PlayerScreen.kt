@@ -135,8 +135,10 @@ internal fun PlayerScreen(
     LaunchedEffect(player, problem) {
         if (problem == Problem.CANNOT_PLAY) player?.pause()
     }
+    // A message until it is closed; one that nothing plays without has no Close.
+    val message = problem?.takeUnless { it == dismissed }
     // Back and the name show with the controls or a message, and Android's navigation with them.
-    val bars = controls || problem != null
+    val bars = controls || message != null
     LaunchedEffect(bars) { onSystemBars(bars) }
     // Where the system bars are whether they show or not, so nothing moves as they appear. The video stays
     // where it is; only the controls keep clear of the bars.
@@ -180,7 +182,7 @@ internal fun PlayerScreen(
             tapSeek?.let { SeekOverlay(it) }
         }
         Column(Modifier.fillMaxWidth()) {
-            if (controls || problem != null) {
+            if (bars) {
                 Row(
                     // The shade goes under the status bar, its content below it.
                     Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.6f))
@@ -193,7 +195,7 @@ internal fun PlayerScreen(
                     Text(target.name, color = Color.White, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            problem?.takeUnless { it == dismissed }?.let {
+            message?.let {
                 ProblemCard(
                     it,
                     Modifier.windowInsetsPadding(clear.only(WindowInsetsSides.Horizontal)),
