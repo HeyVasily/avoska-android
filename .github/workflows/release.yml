@@ -17,6 +17,13 @@ permissions:
 concurrency:
   group: release-${{ github.ref }}
 
+env:
+  # Google Play track of every release (docs/ci.md#google-play): alpha is closed testing.
+  PLAY_TRACK: alpha
+  PLAY_PACKAGE: app.avoska
+  PLAY_WORKLOAD_IDENTITY_PROVIDER: projects/6946756009/locations/global/workloadIdentityPools/github/providers/github
+  PLAY_SERVICE_ACCOUNT: avoska-publisher@heyvasily-studio.iam.gserviceaccount.com
+
 jobs:
   verify:
     name: Release checks and reproducibility
@@ -119,6 +126,8 @@ jobs:
     environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      aab_sha256: ${{ steps.sign.outputs.aab_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -134,15 +143,19 @@ jobs:
       - name: Install Android Build Tools
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;37.0.0" < <(yes)'
       - name: Sign and verify APK and App Bundle
+        id: sign
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
           RELEASE_CERT_SHA256: ${{ vars.RELEASE_CERT_SHA256 }}
+          TAG: ${{ needs.verify.outputs.tag }}
         run: |
           bash dev/sign-release.sh release "$RUNNER_TEMP/unsigned/apk/release/app-release-unsigned.apk" \
             "$RUNNER_TEMP/unsigned/bundle/release/app-release.aab" "$RUNNER_TEMP/signed"
+          # The Play job uploads only the App Bundle with this digest.
+          printf 'aab_sha256=%s\n' "$(cut -d' ' -f1 "$RUNNER_TEMP/signed/avoska-$TAG.aab.sha256")" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: avoska-release-signed
@@ -178,3 +191,104 @@ jobs:
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Avoska ${TAG#v}" --notes-file "$notes" \
             "avoska-$TAG.apk" "avoska-$TAG.apk.sha256" "avoska-$TAG.aab" "avoska-$TAG.aab.sha256"
+
+  play:
+    name: Publish to Google Play
+    # After the GitHub Release, so a Play failure leaves it published; the run still fails.
+    if: github.ref_type == 'tag' && !inputs.dry_run
+    needs: [verify, sign, publish]
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check the Google Play gate
+        id: gate
+        env:
+          PLAY_PUBLISH: ${{ vars.PLAY_PUBLISH }}
+        run: |
+          if [[ "$PLAY_PUBLISH" == true ]]; then
+            printf 'enabled=true\n' >> "$GITHUB_OUTPUT"
+          else
+            message='Google Play publishing is off until the variable PLAY_PUBLISH is true (docs/ci.md, Google Play); the GitHub Release is published.'
+            printf '::notice title=Google Play skipped::%s\n' "$message"
+            printf '%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - if: steps.gate.outputs.enabled == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the App Bundle of the GitHub Release and write the Play release notes
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          AAB_SHA256: ${{ needs.sign.outputs.aab_sha256 }}
+        run: |
+          mkdir "$RUNNER_TEMP/play"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/play" \
+            --pattern "avoska-$TAG.aab"
+          [[ "$AAB_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$AAB_SHA256" "$RUNNER_TEMP/play/avoska-$TAG.aab" | sha256sum --check
+          python3 -I dev/play-notes.py "docs/releases/$TAG.md" \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG" > "$RUNNER_TEMP/play-notes.txt"
+          { printf 'Google Play release notes (%s):\n\n```\n' "$PLAY_TRACK"; cat "$RUNNER_TEMP/play-notes.txt"; printf '```\n'; } >> "$GITHUB_STEP_SUMMARY"
+      - id: auth
+        if: steps.gate.outputs.enabled == 'true'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ env.PLAY_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.PLAY_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+          access_token_lifetime: 1800s
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Upload the App Bundle to the Play track and commit
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          PLAY_TOKEN: ${{ steps.auth.outputs.access_token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        # pipefail: the step fails when the script does, not only when tee does.
+        shell: bash
+        run: |
+          PLAY_RELEASE_NAME="${TAG#v}" bash dev/play-publish.sh publish \
+            "$RUNNER_TEMP/play/avoska-$TAG.aab" "$RUNNER_TEMP/play-notes.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  play-check:
+    name: Check Google Play access
+    # The provider accepts only tokens of the release environment, which deploys only from tags.
+    if: github.ref_type == 'tag' && inputs.dry_run
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Write the Play release notes
+        run: |
+          tag="$(bash dev/release-version.sh "$GITHUB_REF_NAME")"
+          { printf 'Google Play release notes (%s):\n\n```\n' "$PLAY_TRACK"
+            python3 -I dev/play-notes.py "docs/releases/$tag.md" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag"
+            printf '```\n'; } >> "$GITHUB_STEP_SUMMARY"
+      - id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ env.PLAY_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.PLAY_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+          access_token_lifetime: 300s
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Open and delete an edit, read the track
+        env:
+          PLAY_TOKEN: ${{ steps.auth.outputs.access_token }}
+        shell: bash
+        run: bash dev/play-publish.sh check | tee -a "$GITHUB_STEP_SUMMARY"

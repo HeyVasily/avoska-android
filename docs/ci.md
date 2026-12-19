@@ -192,7 +192,7 @@ The workflow is optional for merging. A red run is a defect to fix at its root c
 
 ## Secrets and release signing
 
-The Release workflow reads the signing secrets only in its signing job, which uses the protected `release` environment. Configure its protection in repository settings. `dev/lint-workflows.sh` enforces the part in the files. It reads the workflows as YAML with the pinned `yq`, so quoted keys, anchors and multiline expressions are seen as GitHub sees them, and looks for the word `secrets` in any case across each string containing `${{` and every job and step `if` condition. This includes occurrences inside string literals. A value or condition consisting solely of `secrets.GITHUB_TOKEN` or `secrets['GITHUB_TOKEN']` is exempt. A workflow that is not one readable YAML document, or zizmor output that cannot be read, is an error of its own; the other rules still run.
+The Release workflow reads the signing secrets only in its signing job, which uses the protected `release` environment. The Google Play jobs use the same environment for its OIDC token and read no secret. Configure its protection in repository settings. `dev/lint-workflows.sh` enforces the part in the files. It reads the workflows as YAML with the pinned `yq`, so quoted keys, anchors and multiline expressions are seen as GitHub sees them, and looks for the word `secrets` in any case across each string containing `${{` and every job and step `if` condition. This includes occurrences inside string literals. A value or condition consisting solely of `secrets.GITHUB_TOKEN` or `secrets['GITHUB_TOKEN']` is exempt. A workflow that is not one readable YAML document, or zizmor output that cannot be read, is an error of its own; the other rules still run.
 
 - A secret is used only inside a job that names its `environment` as a non-empty literal, in the string form or as `name:`; an expression could resolve to an empty name, and the job would then read repository secrets. Not in workflow-level `env` or any other workflow-level key.
 - No job passes secrets to a called workflow, neither `secrets: inherit` nor a `secrets` mapping (a calling job cannot name an environment).
@@ -220,7 +220,8 @@ Open the run's **Summary** and read **F-Droid source scan** for the findings and
 
 Set the literal `versionName` and increment the integer `versionCode` in
 [`app/build.gradle.kts`](../app/build.gradle.kts). Add notes in
-`docs/releases/vN.N.N.md`. F-Droid reads those two Gradle fields from the tag,
+`docs/releases/vN.N.N.md`; Google Play shows them too, up to 500 characters
+([Google Play](#google-play)). F-Droid reads those two Gradle fields from the tag,
 builds independently, and signs with its own key. The Git tag encodes the version name.
 The workflow checks the name against the tag and checks that the version code is positive.
 
@@ -237,8 +238,8 @@ Only the publish job has write access to repository contents.
 
 The App Bundle is the Google Play upload. The release key is also the Play upload key, and Play
 App Signing uses the same key, which the operator uploads with Play's PEPK tool when enrolling
-the app, so the APKs Play delivers carry the same certificate as the GitHub APK. Download the
-App Bundle from the GitHub Release for a manual upload in Play Console.
+the app, so the APKs Play delivers carry the same certificate as the GitHub APK. The `play` job uploads
+the App Bundle of the GitHub Release to Google Play ([Google Play](#google-play)).
 
 Avoska [v0.1.0](https://github.com/HeyVasily/avoska-android/releases/tag/v0.1.0)
 is published with version code 3. The preceding
@@ -275,3 +276,68 @@ with a throwaway key and uploads both, with their checksums, as `avoska-release-
    | `RELEASE_CERT_SHA256` | variable | Certificate SHA-256 printed by `keytool -exportcert` above |
 
    The signing job accepts the signed APK and App Bundle only when every signature carries the certificate with this SHA-256.
+
+## Google Play
+
+Every release tag publishes the App Bundle of its GitHub Release to Google Play, in the `play`
+job of `.github/workflows/release.yml`. The job runs after the GitHub Release is published, so a
+Play failure leaves that release and its assets in place and fails the run; **Re-run failed
+jobs** repeats only the Play upload. A re-run helps only while the edit was not committed: once
+`edits:commit` reached Play, the version code is used and the re-run fails on the upload. Before
+a re-run, read the track with a dry run (below) and re-run only when the version is not on it.
+
+- **Authentication:** Workload Identity Federation, without any service account key. In the
+  `release` environment, `google-github-actions/auth` exchanges the job's GitHub OIDC token
+  (`id-token: write`, only in the two Play jobs) at the provider
+  `projects/6946756009/locations/global/workloadIdentityPools/github/providers/github` of the
+  Google Cloud project `heyvasily-studio` for a 30-minute access token of
+  `avoska-publisher@heyvasily-studio.iam.gserviceaccount.com` with the `androidpublisher`
+  scope. The provider accepts only tokens of the `release` environment of repositories of the
+  account (`repository_owner_id`); the service account accepts only this repository's
+  `release` environment (`attribute.repo_env` `1442402419:release`). In Play Console the service
+  account has release rights for testing tracks and store presence on Avoska only. The action
+  writes no credentials file.
+- **Upload:** `dev/play-publish.sh` calls the Android Publisher API v3 with `curl`: it opens an
+  edit, uploads the bundle, which the job downloads from the GitHub Release and checks against
+  the SHA-256 the signing job computed, and requires Play's SHA-256 of the received bundle to
+  match. It then sets the track's release to that version code with status `completed`, named
+  after the version, with the `en-US` notes, and commits the edit. An edit left uncommitted
+  after a failure is deleted. In some managed-publishing states Play rejects a commit without
+  `changesNotSentForReview`; the job then fails, deletes the edit, and that version goes out
+  from Play Console.
+- **Release notes:** `dev/play-notes.py` takes `docs/releases/vN.N.N.md` without its title.
+  Notes over 500 characters keep the leading items that fit and end with `Full notes:` and the
+  GitHub Release link; the job fails when not even the first item fits. The job summary shows
+  the text Play gets.
+- **Track:** `PLAY_TRACK` at the top of the workflow, now `alpha` (closed testing). Once Play
+  grants production access, set it to `production`, and give the service account release
+  rights for production in Play Console. That is the only change.
+- **Gate:** the job publishes only when the `release` environment variable `PLAY_PUBLISH` is
+  `true`; otherwise it shows a notice that Google Play was skipped and passes. The Play API
+  accepts uploads only for an app that already has one, and the first release on a track goes
+  out from Play Console, so the operator uploads the first App Bundle by hand, rolls it out to
+  closed testing, and then sets `PLAY_PUBLISH`.
+- **Dry run:** **Actions → Release → Run workflow** on a release tag with **dry_run** enabled
+  also runs `play-check`, in the `release` environment, since the provider accepts only that
+  environment's tokens and the environment deploys only from tags. It authenticates, opens an
+  edit, reads the track's releases into the job summary and deletes the edit, so it publishes
+  nothing and works before `PLAY_PUBLISH` is set; the summary also shows the release notes Play
+  would get. On a branch the job is skipped.
+
+### App signing key
+
+Google Play signs the APKs it delivers with our release key, so the
+signatures match the GitHub Release and F-Droid. Hand the key to Play App Signing once, on a
+trusted machine with a JDK and `curl`:
+
+1. In Play Console, open **Play app signing** (or **Change app signing key** on the first
+   release), choose **Use a different key → Export and upload a key from Java keystore** and
+   download `encryption_public_key.pem`.
+2. Run `bash dev/play-export-signing-key.sh ~/Downloads/encryption_public_key.pem` from a
+   checkout. It downloads Google's `pepk.jar` and checks its pinned SHA-256, prompts for the
+   values of `RELEASE_KEYSTORE_BASE64` (paste, then an empty line), `RELEASE_KEYSTORE_PASSWORD`,
+   `RELEASE_KEY_ALIAS` and `RELEASE_KEY_PASSWORD`, and stops unless the certificate's SHA-256
+   is `RELEASE_CERT_SHA256`. The keystore is decoded only in a private temporary directory,
+   which is deleted on every exit. It writes `avoska-play-signing-key.zip` to the current directory.
+3. Back in Play Console, **Upload generated ZIP**, select that file and save. Keep the upload
+   key as it is: the Release workflow signs the App Bundle with the same key.
