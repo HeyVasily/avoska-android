@@ -1,6 +1,8 @@
 package app.avoska.player
 
 import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageButton
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -11,11 +13,15 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,10 +45,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -58,6 +66,7 @@ import app.avoska.ui.common.TextAndActions
 import app.avoska.ui.files.NoPlayerDialog
 import kotlinx.coroutines.delay
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** What keeps the video from playing in full. Only a missing file cannot open in another app either. */
 private enum class Problem(val text: Int) {
@@ -83,8 +92,16 @@ private fun problem(player: Player, target: OpenTarget): Problem? {
 
 @OptIn(UnstableApi::class)
 @Composable
-internal fun PlayerScreen(target: OpenTarget, missing: Boolean, player: Player?, onBack: () -> Unit, onOpenWith: () -> OpenResult) {
+internal fun PlayerScreen(
+    target: OpenTarget,
+    missing: Boolean,
+    player: Player?,
+    onBack: () -> Unit,
+    onOpenWith: () -> OpenResult,
+    onSystemBars: (show: Boolean) -> Unit,
+) {
     val context = LocalContext.current
+    // The view shows its controls as it is created, and reports every change.
     var controls by remember { mutableStateOf(true) }
     var playing by remember { mutableStateOf(false) }
     var playback by remember(target) { mutableStateOf<Problem?>(null) }
@@ -118,6 +135,18 @@ internal fun PlayerScreen(target: OpenTarget, missing: Boolean, player: Player?,
     LaunchedEffect(player, problem) {
         if (problem == Problem.CANNOT_PLAY) player?.pause()
     }
+    // A message until it is closed; one that nothing plays without has no Close.
+    val message = problem?.takeUnless { it == dismissed }
+    // Back and the name show with the controls or a message, and Android's navigation with them.
+    val bars = controls || message != null
+    LaunchedEffect(bars) { onSystemBars(bars) }
+    // Where the system bars are whether they show or not, so nothing moves as they appear. The video stays
+    // where it is; only the controls keep clear of the bars.
+    val clear = WindowInsets.systemBarsIgnoringVisibility
+    val density = LocalDensity.current
+    val controlsInsets = clear.exclude(WindowInsets.displayCutout).let {
+        Insets(it.getLeft(density, LayoutDirection.Ltr), it.getTop(density), it.getRight(density, LayoutDirection.Ltr), it.getBottom(density))
+    }
 
     Box(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.displayCutout)) {
         // Controls and subtitles would do nothing for a video that cannot play.
@@ -134,11 +163,18 @@ internal fun PlayerScreen(target: OpenTarget, missing: Boolean, player: Player?,
                         setControllerVisibilityListener(
                             PlayerView.ControllerVisibilityListener { visibility -> controls = visibility == View.VISIBLE },
                         )
+                        // The shade behind the controls still covers the whole video, under the bars too.
+                        findViewById<ViewGroup>(androidx.media3.ui.R.id.exo_controller)?.clipToPadding = false
+                        enlargePlayPause()
+                        // So the controls and the bars show together whenever the screen opens.
+                        showController()
                     }
                 },
                 update = {
                     it.player = player
                     it.keepScreenOn = playing
+                    it.findViewById<View>(androidx.media3.ui.R.id.exo_controller)
+                        ?.setPadding(controlsInsets.left, controlsInsets.top, controlsInsets.right, controlsInsets.bottom)
                 },
                 onRelease = { it.player = null },
                 modifier = Modifier.fillMaxSize(),
@@ -146,9 +182,11 @@ internal fun PlayerScreen(target: OpenTarget, missing: Boolean, player: Player?,
             tapSeek?.let { SeekOverlay(it) }
         }
         Column(Modifier.fillMaxWidth()) {
-            if (controls || problem != null) {
+            if (bars) {
                 Row(
-                    Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.6f)),
+                    // The shade goes under the status bar, its content below it.
+                    Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.6f))
+                        .windowInsetsPadding(clear.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onClick = onBack) {
@@ -157,9 +195,10 @@ internal fun PlayerScreen(target: OpenTarget, missing: Boolean, player: Player?,
                     Text(target.name, color = Color.White, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            problem?.takeUnless { it == dismissed }?.let {
+            message?.let {
                 ProblemCard(
                     it,
+                    Modifier.windowInsetsPadding(clear.only(WindowInsetsSides.Horizontal)),
                     onOpenWith = { if (onOpenWith() == OpenResult.NO_APP) noPlayer = false },
                     onClose = { dismissed = it },
                 )
@@ -174,6 +213,29 @@ internal fun PlayerScreen(target: OpenTarget, missing: Boolean, player: Player?,
         )
     }
 }
+
+/** Padding in pixels. */
+private data class Insets(val left: Int, val top: Int, val right: Int, val bottom: Int)
+
+/**
+ * Media3's play and pause as a large round button that a thumb finds without looking: an 84 dp circle in a
+ * 104 dp touch target, which still fits in the middle third, where taps do not seek.
+ */
+@OptIn(UnstableApi::class)
+private fun PlayerView.enlargePlayPause() {
+    val button = findViewById<ImageButton>(androidx.media3.ui.R.id.exo_play_pause) ?: return
+    fun px(dp: Int) = (dp * resources.displayMetrics.density).roundToInt()
+    button.layoutParams = button.layoutParams.apply {
+        width = px(PLAY_PAUSE_DP)
+        height = px(PLAY_PAUSE_DP)
+    }
+    button.setBackgroundResource(R.drawable.player_play_pause_background)
+    val padding = px((PLAY_PAUSE_DP - PLAY_PAUSE_ICON_DP) / 2)
+    button.setPadding(padding, padding, padding, padding)
+}
+
+private const val PLAY_PAUSE_DP = 104
+private const val PLAY_PAUSE_ICON_DP = 56
 
 /** The feedback of a [TapSeek] series: its side, signed amount so far, and the latest tap. */
 private data class SeekFeedback(val forward: Boolean, val total: Long, val tap: Offset, val taps: Int)
@@ -218,9 +280,9 @@ private fun SeekOverlay(feedback: SeekFeedback) {
 private const val RIPPLE_MS = 400
 
 @Composable
-private fun ProblemCard(problem: Problem, onOpenWith: () -> Unit, onClose: () -> Unit) {
+private fun ProblemCard(problem: Problem, modifier: Modifier, onOpenWith: () -> Unit, onClose: () -> Unit) {
     Surface(
-        Modifier.fillMaxWidth().padding(16.dp),
+        modifier.fillMaxWidth().padding(16.dp),
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
