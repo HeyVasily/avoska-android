@@ -79,6 +79,7 @@ import app.avoska.engine.Entry
 import app.avoska.engine.EntryState
 import app.avoska.engine.FileKind
 import app.avoska.engine.FolderOffer
+import app.avoska.engine.RunStage
 import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.TransferPause

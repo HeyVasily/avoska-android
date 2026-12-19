@@ -21,7 +21,9 @@ import app.avoska.engine.OpenTarget
 import app.avoska.engine.PasswordCheck
 import app.avoska.engine.SyncEngine
 import app.avoska.engine.SyncFailure
+import app.avoska.engine.RunStage
 import app.avoska.engine.SyncKind
+import app.avoska.engine.runStage
 import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.TransferPause
 import app.avoska.engine.isAtOrUnder
@@ -89,17 +91,9 @@ sealed interface SyncBar {
         /** Changes from the phone this run is sending now; files download after them. */
         val changesLeft: Int = 0,
     ) : SyncBar {
-        /** What the bar says: files and bytes only once the run has files to download. */
-        val stage: RunStage get() = when {
-            starting -> RunStage.STARTING
-            changesLeft > 0 -> RunStage.SENDING_CHANGES
-            fileCount == 0 -> RunStage.PREPARING
-            else -> RunStage.DOWNLOADING
-        }
+        val stage: RunStage get() = runStage(starting, changesLeft, fileCount)
     }
 }
-
-enum class RunStage { STARTING, SENDING_CHANGES, PREPARING, DOWNLOADING }
 
 sealed interface FilesMessage {
     data object FileMissing : FilesMessage
@@ -122,21 +116,17 @@ sealed interface FilesMessage {
 /** A change from the phone not yet confirmed; [copy] while an added file is copied in. */
 data class PendingChangeRow(val change: app.avoska.engine.PhoneChange, val copy: app.avoska.engine.CopyProgress?)
 
-/** The one line of a folded banner of changes: how many, and the state that matters most. */
-data class ChangesSummary(val count: Int, val state: State, val failedCopies: Int = 0) {
-    enum class State { COPY_FAILED, COPYING, WAITING, SENT }
+/** The one line of a folded banner of changes: how many are in each state. */
+data class ChangesSummary(val failedCopies: Int = 0, val copying: Int = 0, val sent: Int = 0, val waiting: Int = 0) {
+    val count: Int get() = failedCopies + copying + sent + waiting
 }
 
-internal fun changesSummary(rows: List<PendingChangeRow>): ChangesSummary {
-    val failed = rows.count { it.copy?.failed == true }
-    val state = when {
-        failed > 0 -> ChangesSummary.State.COPY_FAILED
-        rows.any { it.copy != null } -> ChangesSummary.State.COPYING
-        rows.all { it.change.state == app.avoska.engine.PhoneChange.State.CONFIRMED } -> ChangesSummary.State.SENT
-        else -> ChangesSummary.State.WAITING
-    }
-    return ChangesSummary(rows.size, state, failed)
-}
+internal fun changesSummary(rows: List<PendingChangeRow>): ChangesSummary = ChangesSummary(
+    failedCopies = rows.count { it.copy?.failed == true },
+    copying = rows.count { it.copy?.failed != true && (it.copy != null || it.change.state == app.avoska.engine.PhoneChange.State.COPYING) },
+    sent = rows.count { it.copy == null && it.change.state == app.avoska.engine.PhoneChange.State.CONFIRMED },
+    waiting = rows.count { it.copy == null && it.change.state == app.avoska.engine.PhoneChange.State.QUEUED },
+)
 
 /** A folder offer; one that [needsPassword] opens the Folder password screen before it is accepted. */
 data class OfferItem(val offer: FolderOffer, val deviceName: String, val needsPassword: Boolean)
@@ -382,9 +372,11 @@ class FilesViewModel(
         viewModelScope.launch { withTimeoutOrNull(FIRST_LISTING_WAIT_MILLIS) { uiState.first { lastListing.value != null } } }
     }
 
+    private val expandedChanges = MutableStateFlow(false)
+
     /**
      * Changes from the phone at or under this directory that no computer has confirmed yet, with
-     * the copy of an added file while it runs.
+     * the copy of an added file while it runs. Down to one change, its banner folds again.
      */
     val changes: StateFlow<List<PendingChangeRow>> =
         combine(engine.phoneChanges, engine.copies) { queue, copies ->
@@ -395,9 +387,8 @@ class FilesViewModel(
             val queued = queue.mapTo(mutableSetOf()) { it.id }
             copies.filter { (id, copy) -> copy.failed && id !in queued && copy.folderId == folderId && here(copy.path) }
                 .map { (id, copy) -> PendingChangeRow(app.avoska.engine.PhoneChange(id, copy.folderId, app.avoska.engine.PhoneChange.Kind.NEW, to = copy.path), copy) } + pending
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(stopTimeoutMillis), emptyList())
-
-    private val expandedChanges = MutableStateFlow(false)
+        }.onEach { rows -> if (rows.size <= 1) expandedChanges.value = false }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(stopTimeoutMillis), emptyList())
 
     /** The banner of [changes] lists every change; folded to one line by default, for this screen. */
     val changesExpanded: StateFlow<Boolean> = expandedChanges.asStateFlow()

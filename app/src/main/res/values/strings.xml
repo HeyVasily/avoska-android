@@ -260,7 +260,7 @@
     <!-- Title in the sync bar and in the notification from the moment the user presses Sync or Download now until the first progress is known. Ends with the ellipsis character, like "Connecting…". One line: keep under 30 characters. -->
     <string name="sync_starting">Starting sync…</string>
 
-    <!-- Title in the sync bar and in the notification while a sync sends the changes made on the phone (renames, deletes, added files) to the computers, before any download. One line: keep under 30 characters. -->
+    <!-- Title in the sync bar and in the notification while a sync sends the changes made on the phone (renames, deletes, added files) to the computers, before any download. One line: keep within 30 characters. -->
     <string name="sending_changes">Sending changes from the phone</string>
 
     <!-- Under sending_changes: how many changes from the phone this sync still sends, the current one included. -->
@@ -606,6 +606,27 @@
         <item quantity="one">%1$d could not copy</item>
         <item quantity="other">%1$d could not copy</item>
     </plurals>
+    <!-- Folded banner of changes in several states, joined by " · ", as in "1 sent · 1 waits for the next Sync": changes being copied into the app. -->
+    <plurals name="changes_copying">
+        <item quantity="one">%1$d copying…</item>
+        <item quantity="other">%1$d copying…</item>
+    </plurals>
+    <!-- Part of the folded banner, as above: changes a computer has. -->
+    <plurals name="changes_sent">
+        <item quantity="one">%1$d sent</item>
+        <item quantity="other">%1$d sent</item>
+    </plurals>
+    <!-- Part of the folded banner, as above: changes that wait for the next Sync. -->
+    <plurals name="changes_part_waiting">
+        <item quantity="one">%1$d waits for the next Sync</item>
+        <item quantity="other">%1$d wait for the next Sync</item>
+    </plurals>
+    <!-- Accessibility state of the Show / Hide button of the banner of changes. -->
+    <string name="changes_expanded">Expanded</string>
+    <string name="changes_collapsed">Collapsed</string>
+    <!-- Accessibility label of Cancel and Dismiss in the banner of changes. %1$s is the change, as in "Deleting Notes.pdf". -->
+    <string name="change_cancel_description">Cancel %1$s</string>
+    <string name="change_dismiss_description">Dismiss %1$s</string>
     <!-- Buttons of the banner of changes from the phone: list every change, and fold the list back into one line. One short word. -->
     <string name="changes_show">Show</string>
     <string name="changes_hide">Hide</string>

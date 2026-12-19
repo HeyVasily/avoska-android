@@ -75,9 +75,10 @@ switch removes a copy from the device; the On device group keeps its Remove.
 
 Changes from the phone that no computer has confirmed show in a banner on Files. One change shows
 as its row: the change on one line, cut in the middle when the names are long, its state under
-it, and Cancel. Several fold into one line, such as "2 changes wait for the next Sync" or
-"3 changes · 1 could not copy", with Show; Show lists every row in the banner, which scrolls
-beyond about five rows, and Hide folds it again. The choice lasts while the screen is open. A
+it, and Cancel. Several fold into one line with Show: "2 changes wait for the next Sync" when all are in one
+state, or a count per state, such as "1 sent · 1 waits for the next Sync". Show lists every row
+in the banner, which scrolls beyond about five rows or a third of the window, and Hide folds it
+again. The choice lasts while the screen is open and two or more changes wait. A
 failed copy of an added file comes first, with Dismiss. An unreadable queue of changes shows a banner with Reset
 changes, which asks first. The top bar, banners and tabs share the screen background, so the list
 never shows between them.

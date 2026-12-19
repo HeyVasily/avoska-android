@@ -11,6 +11,7 @@ import android.content.Intent
 import android.widget.Toast
 import app.avoska.AvoskaApp
 import app.avoska.R
+import app.avoska.engine.RunStage
 import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncStatus
@@ -56,8 +57,9 @@ internal class TransferNotifications(private val context: Context) {
         val waiting = status?.waitingForDevice == true
         val starting = !waiting && (status == null || status.starting)
         // Changes from the phone go first; before them and before a plan there are no files to count.
-        val sending = status?.changesLeft?.takeIf { it > 0 && !starting }
-        val preparing = !starting && sending == null && status?.fileCount == 0
+        val stage = status?.stage
+        val sending = status?.changesLeft?.takeIf { !starting && stage == RunStage.SENDING_CHANGES }
+        val preparing = !starting && stage == RunStage.PREPARING
         val title = when {
             starting || preparing -> context.getString(R.string.sync_starting)
             sending != null -> context.getString(R.string.sending_changes)

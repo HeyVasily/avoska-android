@@ -10,6 +10,7 @@ import app.avoska.engine.EntryState
 import app.avoska.engine.FileRef
 import app.avoska.engine.MB
 import app.avoska.engine.PhoneChange
+import app.avoska.engine.RunStage
 import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncStatus
 import app.avoska.engine.TransferPause
@@ -168,7 +169,7 @@ class FilesModelTest {
     }
 
     @Test
-    fun foldedChangesSayWhatMattersMost() {
+    fun foldedChangesCountEachState() {
         fun row(state: PhoneChange.State = PhoneChange.State.QUEUED, copy: CopyProgress? = null) =
             PendingChangeRow(PhoneChange("id", DemoData.FOLDER_ID, PhoneChange.Kind.DELETE, from = "a", state = state), copy)
         val waiting = row()
@@ -176,9 +177,8 @@ class FilesModelTest {
         val copying = row(PhoneChange.State.COPYING, CopyProgress(1, 2))
         val failed = row(copy = CopyProgress(1, 2, failed = true))
 
-        assertEquals(ChangesSummary(2, ChangesSummary.State.WAITING), changesSummary(listOf(waiting, sent)))
-        assertEquals(ChangesSummary(2, ChangesSummary.State.SENT), changesSummary(listOf(sent, sent)))
-        assertEquals(ChangesSummary(2, ChangesSummary.State.COPYING), changesSummary(listOf(waiting, copying)))
-        assertEquals(ChangesSummary(3, ChangesSummary.State.COPY_FAILED, failedCopies = 1), changesSummary(listOf(failed, copying, waiting)))
+        assertEquals(ChangesSummary(sent = 1, waiting = 1), changesSummary(listOf(waiting, sent)))
+        assertEquals(ChangesSummary(failedCopies = 1, copying = 1, waiting = 1), changesSummary(listOf(failed, copying, waiting)))
+        assertEquals(3, changesSummary(listOf(failed, copying, waiting)).count)
     }
 }
