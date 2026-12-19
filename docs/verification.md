@@ -59,8 +59,11 @@ and operator setup.
 The workflow runs `dev/check.sh`, which checks the App Bundle (bundletool validation, 16 KB
 alignment of the APKs generated from it, no debug probe), and the F-Droid tracked-source scan. It
 also checks the actual release APK for 16 KB alignment and the absence of the debug probe and
-commands. After signing, it verifies the APK signature with `apksigner` and checks 16 KB
-alignment again. Both signatures must carry only the certificate whose SHA-256 is
+commands. `apksigner` signs with `--alignment-preserved true`: from Build Tools 35 it otherwise
+pads the already aligned entries again, and F-Droid's reproducible-build check, which copies the
+GitHub APK's signature onto its own unsigned build with apksigcopier, then fails to verify
+([apksigcopier issue 105](https://github.com/obfusk/apksigcopier/issues/105)). After signing, it
+verifies the APK signature with `apksigner` and checks 16 KB alignment again. Both signatures must carry only the certificate whose SHA-256 is
 `RELEASE_CERT_SHA256`. The App Bundle's JAR signature (SHA-256 with RSA) is then verified with
 `jarsigner -verify -strict` against a trust store holding only that certificate, since the
 self-signed certificate is otherwise reported as an untrusted chain. Then it generates the

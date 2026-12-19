@@ -39,7 +39,10 @@ esac
 mkdir -p "$output"
 apk="avoska-$tag.apk"
 aab="avoska-$tag.aab"
-"$apksigner" sign --v4-signing-enabled false --ks "$keystore" --ks-key-alias "${RELEASE_KEY_ALIAS:?}" \
+# Keep the entries as the build wrote them, so F-Droid can copy this signature onto its own build
+# of the same source (apksigner 35 and later re-pad aligned entries by default).
+"$apksigner" sign --alignment-preserved true --v4-signing-enabled false \
+  --ks "$keystore" --ks-key-alias "${RELEASE_KEY_ALIAS:?}" \
   --ks-pass env:RELEASE_KEYSTORE_PASSWORD --key-pass env:RELEASE_KEY_PASSWORD \
   --out "$output/$apk" "$apk_input"
 # An App Bundle carries a JAR signature; Play reads the upload key from it.
