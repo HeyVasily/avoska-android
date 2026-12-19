@@ -46,7 +46,7 @@ From top to bottom:
 1. Top bar: folder name, connection status with "Synced … ago" after it, or "List from … ago" while no computer of the folder has confirmed the list on its current connection, then Search, Sort and Settings. The back arrow appears in a subfolder or when the folder list is beneath Files.
 2. Tabs: "All files" and "On device" with the size kept on the device.
 3. File rows: type icon, name, size and state, a "keep on device" switch, a menu button.
-4. Bottom bar: size waiting for download, free space and Sync. With no selection or local copies it says "Turn on what you want on this phone. It downloads by itself." During a sync, started with Sync or by itself, it shows progress, Pause and Stop.
+4. Bottom bar: size waiting for download, free space and Sync. With no selection or local copies it says "Turn on what you want on this phone. It downloads by itself." During a sync, started with Sync or by itself, it shows progress, Pause and Stop. While the sync sends changes from the phone, it says "Sending changes from the phone" over the number of changes left; until it has files to download, "Starting sync…".
 
 Pulling the list down, on either tab or on a message such as "Connect …", shows Material's pull to
 refresh indicator under the tabs until a computer of the folder sent its list, or for 30 seconds. The
@@ -73,9 +73,14 @@ name has control characters or spaces at its ends. A folder's Delete… says tha
 everything in it are deleted; its Move… does not list the folder itself. The
 switch removes a copy from the device; the On device group keeps its Remove.
 
-Changes from the phone that no computer has confirmed show in a banner on Files: up to three
-lines, each with its state and Cancel; a failed copy of an added file comes first, with Dismiss. An unreadable queue of changes shows a banner with Reset
-changes, which asks first.
+Changes from the phone that no computer has confirmed show in a banner on Files. One change shows
+as its row: the change on one line, cut in the middle when the names are long, its state under
+it, and Cancel. Several fold into one line, such as "2 changes wait for the next Sync" or
+"3 changes · 1 could not copy", with Show; Show lists every row in the banner, which scrolls
+beyond about five rows, and Hide folds it again. The choice lasts while the screen is open. A
+failed copy of an added file comes first, with Dismiss. An unreadable queue of changes shows a banner with Reset
+changes, which asks first. The top bar, banners and tabs share the screen background, so the list
+never shows between them.
 
 Folder rows show the full size. A partly selected folder shows “2.9 of 8.4 GB selected”.
 Files with an older local copy show “Update available” in the row and details.
@@ -86,7 +91,7 @@ Tapping a row opens the file, a video in the built-in player, or downloads and t
 
 “Sync finished” shows for about 3 seconds when Avoska is on screen. A background completion disappears after 30 seconds or when Avoska opens. Tapping the notification opens Avoska.
 
-An automatic sync's notification reads “Syncing · N%” over “3 of 12 files · 120 of 800 MB”, with Stop. “Update waiting” says “Android limits Avoska in the background. Tap Sync now to download the selected files.” with Sync now; opening Avoska removes it.
+An automatic sync's notification reads “Syncing · N%” over “3 of 12 files · 120 of 800 MB”, with Stop. While a sync sends changes from the phone, its notification reads “Sending changes from the phone” over “2 changes left”. “Update waiting” says “Android limits Avoska in the background. Tap Sync now to download the selected files.” with Sync now; opening Avoska removes it.
 
 ## Other screens
 

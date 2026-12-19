@@ -1,6 +1,7 @@
 package app.avoska.ui.files
 
 import android.content.ActivityNotFoundException
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -177,7 +179,8 @@ fun FilesScreen(
 
     Scaffold(
         topBar = {
-            Column {
+            // Opaque: nothing behind the bar shows around or between its banners.
+            Column(Modifier.background(MaterialTheme.colorScheme.background)) {
                 val typed = query
                 if (typed != null) {
                     SearchTopBar(typed, viewModel.search::type, closeSearch, sortMenu)
@@ -196,7 +199,8 @@ fun FilesScreen(
                         viewModel::acceptOffer, viewModel::ignoreOffer, onFolderPassword,
                     )
                     val changes by viewModel.changes.collectAsStateWithLifecycle()
-                    PhoneChangesBanner(changes, viewModel::cancelChange)
+                    val changesExpanded by viewModel.changesExpanded.collectAsStateWithLifecycle()
+                    PhoneChangesBanner(changes, changesExpanded, viewModel::toggleChanges, viewModel::cancelChange)
                     if (!state.changesReadable) ChangesUnreadableBanner(viewModel::requestResetChanges)
                     state.introducerOffer?.let { offer ->
                         IntroducerBanner(offer) { accept -> viewModel.answerIntroducerOffer(offer.deviceId, accept) }
@@ -629,9 +633,12 @@ private fun RunningBar(
 ) {
     val autoNetworkPause = bar.pauseReason == TransferPause.NETWORK
     val networkBlocked = bar.resumeBlock.isNetworkBlock()
+    val stage = bar.stage
     val title = when {
         bar.starting -> stringResource(R.string.sync_starting)
         bar.paused -> stringResource(R.string.sync_paused)
+        stage == RunStage.SENDING_CHANGES -> stringResource(R.string.sending_changes)
+        stage == RunStage.PREPARING -> stringResource(R.string.sync_starting)
         else -> stringResource(R.string.syncing_percent, percent(bar.doneBytes, bar.totalBytes))
     }
     val detail = when {
@@ -639,6 +646,8 @@ private fun RunningBar(
         bar.resumeBlock != null -> blockText(bar.resumeBlock, bar.networkBlock)
         autoNetworkPause -> stringResource(R.string.update_waiting_network)
         bar.waitingForDevice && !bar.paused -> stringResource(R.string.sync_waiting_for_device)
+        stage == RunStage.SENDING_CHANGES -> pluralStringResource(R.plurals.changes_left, bar.changesLeft, bar.changesLeft)
+        stage == RunStage.PREPARING -> bar.totalBytes.takeIf { it > 0 }?.let { stringResource(R.string.to_download, formatSize(it)) }
         else -> stringResource(
             R.string.sync_file_progress,
             progressSizes(bar.doneBytes, bar.totalBytes),
@@ -646,7 +655,7 @@ private fun RunningBar(
             bar.fileCount,
         )
     }
-    SyncBarRow(title, detail, bar.secondsLeft) {
+    SyncBarRow(title, detail, bar.secondsLeft.takeIf { stage == RunStage.DOWNLOADING }) {
         if (!bar.starting && (networkBlocked || !autoNetworkPause)) {
             AccentOutlinedButton(
                 onClick = when {
@@ -679,12 +688,12 @@ private fun RunningBar(
 }
 
 @Composable
-private fun SyncBarRow(title: String, detail: String, secondsLeft: Long? = null, actions: @Composable () -> Unit) {
+private fun SyncBarRow(title: String, detail: String?, secondsLeft: Long? = null, actions: @Composable () -> Unit) {
     TextAndActions(
         text = {
             Text(title, fontSize = 16.sp)
             val color = MaterialTheme.colorScheme.onSurfaceVariant
-            Text(detail, fontSize = 13.sp, lineHeight = 18.sp, color = color)
+            detail?.let { Text(it, fontSize = 13.sp, lineHeight = 18.sp, color = color) }
             secondsLeft?.let {
                 Text(timeLeftText(LocalResources.current, it), fontSize = 13.sp, lineHeight = 18.sp, color = color)
             }

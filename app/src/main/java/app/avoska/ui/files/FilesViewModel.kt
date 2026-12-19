@@ -38,6 +38,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -85,8 +86,20 @@ sealed interface SyncBar {
         val networkBlock: SyncNetworkBlock? = null,
         /** Seconds left at the recent download rate, null while the rate is not known. */
         val secondsLeft: Long? = null,
-    ) : SyncBar
+        /** Changes from the phone this run is sending now; files download after them. */
+        val changesLeft: Int = 0,
+    ) : SyncBar {
+        /** What the bar says: files and bytes only once the run has files to download. */
+        val stage: RunStage get() = when {
+            starting -> RunStage.STARTING
+            changesLeft > 0 -> RunStage.SENDING_CHANGES
+            fileCount == 0 -> RunStage.PREPARING
+            else -> RunStage.DOWNLOADING
+        }
+    }
 }
+
+enum class RunStage { STARTING, SENDING_CHANGES, PREPARING, DOWNLOADING }
 
 sealed interface FilesMessage {
     data object FileMissing : FilesMessage
@@ -108,6 +121,22 @@ sealed interface FilesMessage {
 
 /** A change from the phone not yet confirmed; [copy] while an added file is copied in. */
 data class PendingChangeRow(val change: app.avoska.engine.PhoneChange, val copy: app.avoska.engine.CopyProgress?)
+
+/** The one line of a folded banner of changes: how many, and the state that matters most. */
+data class ChangesSummary(val count: Int, val state: State, val failedCopies: Int = 0) {
+    enum class State { COPY_FAILED, COPYING, WAITING, SENT }
+}
+
+internal fun changesSummary(rows: List<PendingChangeRow>): ChangesSummary {
+    val failed = rows.count { it.copy?.failed == true }
+    val state = when {
+        failed > 0 -> ChangesSummary.State.COPY_FAILED
+        rows.any { it.copy != null } -> ChangesSummary.State.COPYING
+        rows.all { it.change.state == app.avoska.engine.PhoneChange.State.CONFIRMED } -> ChangesSummary.State.SENT
+        else -> ChangesSummary.State.WAITING
+    }
+    return ChangesSummary(rows.size, state, failed)
+}
 
 /** A folder offer; one that [needsPassword] opens the Folder password screen before it is accepted. */
 data class OfferItem(val offer: FolderOffer, val deviceName: String, val needsPassword: Boolean)
@@ -367,6 +396,13 @@ class FilesViewModel(
             copies.filter { (id, copy) -> copy.failed && id !in queued && copy.folderId == folderId && here(copy.path) }
                 .map { (id, copy) -> PendingChangeRow(app.avoska.engine.PhoneChange(id, copy.folderId, app.avoska.engine.PhoneChange.Kind.NEW, to = copy.path), copy) } + pending
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(stopTimeoutMillis), emptyList())
+
+    private val expandedChanges = MutableStateFlow(false)
+
+    /** The banner of [changes] lists every change; folded to one line by default, for this screen. */
+    val changesExpanded: StateFlow<Boolean> = expandedChanges.asStateFlow()
+
+    fun toggleChanges() = expandedChanges.update { !it }
 
     /** Cancels a change that has not run; one that ran stays when the index may show it. */
     fun cancelChange(id: String) {
@@ -932,6 +968,7 @@ internal fun syncBar(status: EngineStatus, prefs: Preferences): SyncBar {
             waitingForDevice = run.waitingForDevice,
             networkBlock = status.networkBlock,
             secondsLeft = run.secondsLeft.takeUnless { run.paused || run.starting || run.waitingForDevice },
+            changesLeft = run.changesLeft,
         )
     }
     val block = when {

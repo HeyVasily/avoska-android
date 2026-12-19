@@ -260,6 +260,15 @@
     <!-- Title in the sync bar and in the notification from the moment the user presses Sync or Download now until the first progress is known. Ends with the ellipsis character, like "Connecting…". One line: keep under 30 characters. -->
     <string name="sync_starting">Starting sync…</string>
 
+    <!-- Title in the sync bar and in the notification while a sync sends the changes made on the phone (renames, deletes, added files) to the computers, before any download. One line: keep under 30 characters. -->
+    <string name="sending_changes">Sending changes from the phone</string>
+
+    <!-- Under sending_changes: how many changes from the phone this sync still sends, the current one included. -->
+    <plurals name="changes_left">
+        <item quantity="one">%1$d change left</item>
+        <item quantity="other">%1$d changes left</item>
+    </plurals>
+
     <!-- Downloaded amount out of the total, for example "2.3 of 6.8 GB". %1$s is a number already formatted for the locale ("2.3"), in the unit of the total. %2$s is the total with its unit ("6.8 GB"). Used in the sync bar, in a downloading file row and as the notification text. -->
     <string name="progress_sizes">%1$s of %2$s</string>
 
@@ -582,10 +591,24 @@
     <string name="share_open_failed">A shared file could not be opened. Share it again from its app.</string>
     <string name="change_waiting">sent with the next Sync</string>
     <string name="change_confirmed">sent</string>
-    <plurals name="changes_more">
-        <item quantity="one">and %1$d more change</item>
-        <item quantity="other">and %1$d more changes</item>
+    <!-- Collapsed banner of changes from the phone on Files: all of them wait for the next Sync. -->
+    <plurals name="changes_waiting">
+        <item quantity="one">%1$d change waits for the next Sync</item>
+        <item quantity="other">%1$d changes wait for the next Sync</item>
     </plurals>
+    <!-- Collapsed banner of changes from the phone, before the state of some of them, as in "3 changes · copying…". -->
+    <plurals name="changes_count">
+        <item quantity="one">%1$d change</item>
+        <item quantity="other">%1$d changes</item>
+    </plurals>
+    <!-- After changes_count in the collapsed banner: added files whose copy into the app failed. -->
+    <plurals name="changes_copy_failed">
+        <item quantity="one">%1$d could not copy</item>
+        <item quantity="other">%1$d could not copy</item>
+    </plurals>
+    <!-- Buttons of the banner of changes from the phone: list every change, and fold the list back into one line. One short word. -->
+    <string name="changes_show">Show</string>
+    <string name="changes_hide">Hide</string>
     <string name="message_change_not_cancelled">A computer may already have this change; it is finished with the next Sync.</string>
     <string name="action_rename">Rename…</string>
     <string name="action_move">Move…</string>

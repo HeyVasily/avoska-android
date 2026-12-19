@@ -342,6 +342,8 @@ data class SyncStatus(
     val secondsLeft: Long? = null,
     /** Files this transfer has finished; [fileNumber] is the one in progress. */
     val filesDone: Int = 0,
+    /** Changes from the phone this transfer is sending now, the one in progress included. */
+    val changesLeft: Int = 0,
 )
 
 /** Flow 7: why the last sync ended without finishing. */
