@@ -223,11 +223,17 @@ builds independently, and signs with its own key. The Git tag encodes the versio
 The workflow checks the name against the tag and checks that the version code is positive.
 
 Pushing a tag such as `v0.1.0` runs the Release workflow. It compares two clean
-unsigned APKs and runs the repository, Android and F-Droid source checks
-([verification](verification.md#release-apk)). The signing job then signs and
-verifies the APK. The publish job attaches the APK
-and its SHA-256 file to a GitHub Release using the notes from the tagged commit.
+builds of the unsigned APK and App Bundle and runs the repository, Android and F-Droid source checks
+([verification](verification.md#release-apk-and-app-bundle)). The signing job then signs
+the APK with `apksigner` and the App Bundle with `jarsigner`, both with the release key, and
+verifies both. The publish job attaches `avoska-vN.N.N.apk`, `avoska-vN.N.N.aab` and their
+SHA-256 files to a GitHub Release using the notes from the tagged commit.
 Only the publish job has write access to repository contents.
+
+The App Bundle is the Google Play upload. The release key is also the Play upload key, and Play
+App Signing uses the same key, which the operator uploads with Play's PEPK tool when enrolling
+the app, so the APKs Play delivers carry the same certificate as the GitHub APK. Download the
+App Bundle from the GitHub Release for a manual upload in Play Console.
 
 Avoska [v0.1.0](https://github.com/HeyVasily/avoska-android/releases/tag/v0.1.0)
 is published with version code 3. The preceding
@@ -236,9 +242,9 @@ produced byte-identical unsigned APKs and a throwaway-key APK whose signature
 and checksum were verified after download.
 
 Once the workflow is available in Actions, open **Actions → Release → Run workflow**,
-select a branch or tag, and keep **dry_run** enabled. The run uses a throwaway key and uploads
-`avoska-release-dry-run` for 7 days. A manual publication requires a release tag
-and **dry_run** disabled.
+select a branch or tag, and keep **dry_run** enabled. The run signs the APK and the App Bundle
+with a throwaway key and uploads both, with their checksums, as `avoska-release-dry-run` for
+7 days. A manual publication requires a release tag and **dry_run** disabled.
 
 ### One-time operator setup
 
@@ -263,4 +269,4 @@ and **dry_run** disabled.
    | `RELEASE_KEY_PASSWORD` | secret | The keystore password: PKCS12 uses one password |
    | `RELEASE_CERT_SHA256` | variable | Certificate SHA-256 printed by `keytool -exportcert` above |
 
-   The signing job accepts the signed APK only when every signature carries the certificate with this SHA-256.
+   The signing job accepts the signed APK and App Bundle only when every signature carries the certificate with this SHA-256.

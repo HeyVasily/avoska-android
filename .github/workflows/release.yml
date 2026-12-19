@@ -24,6 +24,8 @@ jobs:
     timeout-minutes: 60
     env:
       AVOSKA_CI_MAVEN_MIRROR: 'true'
+      APK: app/build/outputs/apk/release/app-release-unsigned.apk
+      AAB: app/build/outputs/bundle/release/app-release.aab
       GRADLE_OPTS: -Dorg.gradle.internal.repository.max.tentatives=4 -Dorg.gradle.internal.repository.initial.backoff=5000
     outputs:
       tag: ${{ steps.version.outputs.tag }}
@@ -59,34 +61,39 @@ jobs:
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-37.2' 'build-tools;37.0.0' < <(yes)
           bash dev/install-ndk.sh
-      - name: Build twice with clean caches and compare unsigned APKs
+      - name: Build twice with clean caches and compare unsigned APKs and App Bundles
         run: |
           work="$(mktemp -d "$RUNNER_TEMP/avoska-repro.XXXXXX")"
           git worktree add --detach "$work/independent-checkout" HEAD
-          apk=app/build/outputs/apk/release/app-release-unsigned.apk
           build() (
             cd "$1"
             export GRADLE_USER_HOME="$2/gradle" GOCACHE="$2/go-build" GOMODCACHE="$2/go-mod"
-            bash gradlew --no-daemon --no-build-cache --dependency-verification strict assembleRelease
+            bash gradlew --no-daemon --no-build-cache --dependency-verification strict assembleRelease bundleRelease
           )
           build "$GITHUB_WORKSPACE" "$work/first"
           build "$work/independent-checkout" "$work/second"
-          sha256sum "$apk" "$work/independent-checkout/$apk"
-          cmp "$apk" "$work/independent-checkout/$apk"
-          printf 'The two clean builds produced byte-identical unsigned APKs.\n' >> "$GITHUB_STEP_SUMMARY"
-          printf 'GRADLE_USER_HOME=%s\nGOCACHE=%s\nGOMODCACHE=%s\n' \
-            "$work/first/gradle" "$work/first/go-build" "$work/first/go-mod" >> "$GITHUB_ENV"
+          for output in "$APK" "$AAB"; do
+            sha256sum "$output" "$work/independent-checkout/$output"
+            cmp "$output" "$work/independent-checkout/$output"
+          done
+          printf 'The two clean builds produced byte-identical unsigned APKs and App Bundles.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'GRADLE_USER_HOME=%s\nGOCACHE=%s\nGOMODCACHE=%s\nINDEPENDENT_CHECKOUT=%s\n' \
+            "$work/first/gradle" "$work/first/go-build" "$work/first/go-mod" \
+            "$work/independent-checkout" >> "$GITHUB_ENV"
       - name: Run repository and Android checks
         run: |
           bash dev/check.sh
-          apk=app/build/outputs/apk/release/app-release-unsigned.apk
-          bash dev/check-16kb.sh "$apk"
-          bash dev/check-debug-probe.sh app/build/outputs/apk/debug/app-debug.apk "$apk"
+          # dev/check.sh checks the App Bundle at $AAB; these check the release APK.
+          bash dev/check-16kb.sh "$APK"
+          bash dev/check-debug-probe.sh app/build/outputs/apk/debug/app-debug.apk "$APK"
+          # The checked outputs, which signing takes, are still the ones the second build matched.
+          cmp "$APK" "$INDEPENDENT_CHECKOUT/$APK"
+          cmp "$AAB" "$INDEPENDENT_CHECKOUT/$AAB"
       - name: Scan tracked source for F-Droid
         run: bash dev/scan-fdroid.sh
       - name: Dry-run signing and signature verification
         if: inputs.dry_run
-        run: bash dev/sign-release.sh dry-run app/build/outputs/apk/release/app-release-unsigned.apk "${RUNNER_TEMP}/signed"
+        run: bash dev/sign-release.sh dry-run "$APK" "$AAB" "${RUNNER_TEMP}/signed"
       - name: Upload dry-run assets
         if: inputs.dry_run
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -95,17 +102,19 @@ jobs:
           path: ${{ runner.temp }}/signed/
           if-no-files-found: error
           retention-days: 7
-      - name: Upload checked unsigned APK
+      - name: Upload checked unsigned APK and App Bundle
         if: github.ref_type == 'tag' && !inputs.dry_run
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: avoska-release-unsigned
-          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          path: |
+            app/build/outputs/apk/release/app-release-unsigned.apk
+            app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error
           retention-days: 7
 
   sign:
-    name: Sign release APK
+    name: Sign release APK and App Bundle
     if: github.ref_type == 'tag' && !inputs.dry_run
     needs: verify
     environment: release
@@ -125,14 +134,16 @@ jobs:
           java-version: '21'
       - name: Install Android Build Tools
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;37.0.0" < <(yes)'
-      - name: Sign and verify APK
+      - name: Sign and verify APK and App Bundle
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
           RELEASE_CERT_SHA256: ${{ vars.RELEASE_CERT_SHA256 }}
-        run: bash dev/sign-release.sh release "$RUNNER_TEMP/unsigned/app-release-unsigned.apk" "$RUNNER_TEMP/signed"
+        run: |
+          bash dev/sign-release.sh release "$RUNNER_TEMP/unsigned/apk/release/app-release-unsigned.apk" \
+            "$RUNNER_TEMP/unsigned/bundle/release/app-release.aab" "$RUNNER_TEMP/signed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: avoska-release-signed
@@ -156,7 +167,7 @@ jobs:
         with:
           name: avoska-release-signed
           path: ${{ runner.temp }}/signed
-      - name: Publish APK, checksum and notes
+      - name: Publish APK, App Bundle, checksums and notes
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.verify.outputs.tag }}
@@ -164,7 +175,7 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$(git rev-parse HEAD)"
           notes="$GITHUB_WORKSPACE/docs/releases/$TAG.md"
           cd "$RUNNER_TEMP/signed"
-          sha256sum --check "avoska-$TAG.apk.sha256"
+          sha256sum --check "avoska-$TAG.apk.sha256" "avoska-$TAG.aab.sha256"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Avoska ${TAG#v}" --notes-file "$notes" \
-            "avoska-$TAG.apk" "avoska-$TAG.apk.sha256"
+            "avoska-$TAG.apk" "avoska-$TAG.apk.sha256" "avoska-$TAG.aab" "avoska-$TAG.aab.sha256"
