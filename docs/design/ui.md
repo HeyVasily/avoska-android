@@ -48,6 +48,12 @@ From top to bottom:
 3. File rows: type icon, name, size and state, a "keep on device" switch, a menu button.
 4. Bottom bar: size waiting for download, free space and Sync. With no selection or local copies it says "Turn on what you want on this phone. It downloads by itself." During a sync, started with Sync or by itself, it shows progress, Pause and Stop. While the sync sends changes from the phone, it says "Sending changes from the phone" over the number of changes left; until it has files to download, "Starting sync…".
 
+The top bar, banners and tabs form one header that scrolls away as the file list scrolls down
+and comes back as soon as it scrolls up; a fling takes it fully away or back. A drag on the
+header moves it too, so a long header, such as an expanded banner in landscape, can be pushed
+away. The status bar area stays covered. The header stays while the list is too short to
+scroll, in search, and over a message.
+
 Pulling the list down, on either tab or on a message such as "Connect …", shows Material's pull to
 refresh indicator under the tabs until a computer of the folder sent its list, or for 30 seconds. The
 folder list has the same gesture under its top bar. Search has none.

@@ -1,7 +1,6 @@
 package app.avoska.ui.files
 
 import android.content.ActivityNotFoundException
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -57,6 +56,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
@@ -178,10 +178,15 @@ fun FilesScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { leftScreen() }
     DisposableEffect(viewModel) { onDispose { leftScreen() } }
 
+    // The header scrolls away with the list; it comes back for search and for a message.
+    val header = rememberHeaderScroll()
+    val showsRows = query == null && state.list is FilesList.Rows
+    LaunchedEffect(showsRows) { if (!showsRows) header.show() }
+
     Scaffold(
         topBar = {
-            // Opaque: nothing behind the bar shows around or between its banners.
-            Column(Modifier.background(MaterialTheme.colorScheme.background)) {
+            // Opaque: nothing behind the header shows around or between its banners.
+            CollapsingHeader(header) {
                 val typed = query
                 if (typed != null) {
                     SearchTopBar(typed, viewModel.search::type, closeSearch, sortMenu)
@@ -254,19 +259,23 @@ fun FilesScreen(
             val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
             ListPullToRefresh(refreshing, viewModel::refresh, padding) { inner ->
                 when (val list = state.list) {
-                    is FilesList.Rows -> LazyColumn(Modifier.fillMaxSize(), rememberListStateHeldAtTop(), contentPadding = inner) {
-                        fun rows(entries: List<FileRow>) {
-                            items(entries, key = { it.entry.ref.path }) { row -> fileRow(row) }
-                        }
-                        val groups = list.groups
-                        if (groups == null) rows(list.entries) else groups.forEach { group ->
-                            // File paths never start with "/", so these keys stay apart from the rows' keys.
-                            item(key = "/" + group.path) {
-                                GroupHeader(groupTitle(group.path, state.folderLabel), group.localBytes) {
-                                    viewModel.requestRemoveGroup(group)
-                                }
+                    is FilesList.Rows -> {
+                        val listState = rememberListStateHeldAtTop()
+                        val headerScroll = remember(listState) { header.connection { listState.canScrollForward } }
+                        LazyColumn(Modifier.fillMaxSize().nestedScroll(headerScroll), listState, contentPadding = inner) {
+                            fun rows(entries: List<FileRow>) {
+                                items(entries, key = { it.entry.ref.path }) { row -> fileRow(row) }
                             }
-                            rows(group.rows)
+                            val groups = list.groups
+                            if (groups == null) rows(list.entries) else groups.forEach { group ->
+                                // File paths never start with "/", so these keys stay apart from the rows' keys.
+                                item(key = "/" + group.path) {
+                                    GroupHeader(groupTitle(group.path, state.folderLabel), group.localBytes) {
+                                        viewModel.requestRemoveGroup(group)
+                                    }
+                                }
+                                rows(group.rows)
+                            }
                         }
                     }
                     // Scrolls, so a pull on the message refreshes too.
