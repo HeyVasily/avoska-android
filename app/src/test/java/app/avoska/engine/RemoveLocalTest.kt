@@ -5,6 +5,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -43,6 +46,8 @@ class RemoveLocalTest {
         val photos = listOf("Album/a.jpg", "Album/b.jpg").map { publish(catalogue, it) }
         val other = publish(catalogue, "Album/c.jpg")
         val engine = engine(selection, catalogue)
+        // The start's recovery would finish the journal written below; the file list shows once it ended.
+        runBlocking { withTimeout(10_000) { engine.fileList(FOLDER, "").first() } }
         val group = listOf("Album/a.jpg", "Album/b.jpg")
 
         failJournal = true
