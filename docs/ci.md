@@ -318,3 +318,21 @@ jobs** repeats only the Play upload.
   edit, reads the track's releases into the job summary and deletes the edit, so it publishes
   nothing and works before `PLAY_PUBLISH` is set; the summary also shows the release notes Play
   would get. On a branch the job is skipped.
+
+### App signing key
+
+Google Play signs the APKs it delivers with our release key, so the
+signatures match the GitHub Release and F-Droid. Hand the key to Play App Signing once, on a
+trusted machine with a JDK and `curl`:
+
+1. In Play Console, open **Play app signing** (or **Change app signing key** on the first
+   release), choose **Use a different key → Export and upload a key from Java keystore** and
+   download `encryption_public_key.pem`.
+2. Run `bash dev/play-export-signing-key.sh ~/Downloads/encryption_public_key.pem` from a
+   checkout. It downloads Google's `pepk.jar` and checks its pinned SHA-256, prompts for the
+   values of `RELEASE_KEYSTORE_BASE64` (paste, then an empty line), `RELEASE_KEYSTORE_PASSWORD`,
+   `RELEASE_KEY_ALIAS` and `RELEASE_KEY_PASSWORD`, and stops unless the certificate's SHA-256
+   is `RELEASE_CERT_SHA256`. The keystore is decoded only in a private temporary directory,
+   which is deleted on every exit. It writes `avoska-play-signing-key.zip` to the current directory.
+3. Back in Play Console, **Upload generated ZIP**, select that file and save. Keep the upload
+   key as it is: the Release workflow signs the App Bundle with the same key.
