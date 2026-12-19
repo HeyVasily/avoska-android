@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import android.webkit.MimeTypeMap
 import androidx.annotation.VisibleForTesting
 import androidx.core.content.FileProvider
@@ -16,7 +17,8 @@ import app.avoska.engine.OpenTarget
 import app.avoska.player.PlayerActivity
 import java.io.File
 
-enum class OpenResult { OPENED, NO_APP, MISSING }
+/** [INSTALL_NOT_ALLOWED]: an app package, and the user has not allowed Avoska to install apps. */
+enum class OpenResult { OPENED, NO_APP, MISSING, INSTALL_NOT_ALLOWED }
 
 /**
  * Flow 8: opens a video on the device in the built-in player, and any other file, or a video with
@@ -63,6 +65,8 @@ object FileOpener {
     @VisibleForTesting
     internal fun open(context: Context, target: OpenTarget?, mime: String?, chooseApp: Boolean = false): OpenResult {
         if (target == null || mime == null || !target.file.isFile) return OpenResult.MISSING
+        // The installer silently refuses a package from an app the user has not allowed.
+        if (mime == MimeTypes.PACKAGE && !context.packageManager.canRequestPackageInstalls()) return OpenResult.INSTALL_NOT_ALLOWED
         val view = try {
             viewIntent(context, target, mime)
         } catch (_: IllegalArgumentException) {
@@ -85,6 +89,10 @@ object FileOpener {
             OpenResult.NO_APP
         }
     }
+
+    /** The system screen where the user allows Avoska to install apps ("Install unknown apps"). */
+    fun allowInstallsIntent(context: Context): Intent =
+        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:${context.packageName}".toUri())
 
     /** Opens VLC's store page, in any store app, or else VideoLAN's page. False if neither opens. */
     fun getVlc(context: Context): Boolean = listOf("market://details?id=$VLC_PACKAGE", VLC_PAGE).any { address ->

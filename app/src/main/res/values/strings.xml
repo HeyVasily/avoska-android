@@ -111,6 +111,12 @@
     <string name="no_player_get_vlc">Get VLC</string>
     <!-- Shown above a web address when neither an app store nor a browser could open it. -->
     <string name="no_player_address">No app store or browser could open the page. Install VLC from this address:</string>
+    <!-- Dialog when the user opens an app package (APK) before allowing Avoska to install apps. -->
+    <string name="allow_installs_title">Allow Avoska to install apps</string>
+    <!-- "Allow from this source": use the switch's name in Android's "Install unknown apps" screen in your language. -->
+    <string name="allow_installs_text">To install this app, turn on Allow from this source in Settings, then come back to Avoska.</string>
+    <!-- Button: opens Android's "Install unknown apps" screen for Avoska. -->
+    <string name="allow_installs_open_settings">Open Settings</string>
 
     <!-- Built-in video player. The messages show over the video, most with an "Open with" button. -->
     <string name="player_cannot_play">This phone can\u2019t play this video here. Another app may play it.</string>

@@ -19,6 +19,7 @@ import app.avoska.engine.ServerList
 import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferResult
+import app.avoska.open.OpenResult
 import app.avoska.probe.EngineProbe
 import app.avoska.ui.Screen
 import app.avoska.ui.startStack
@@ -26,6 +27,7 @@ import app.avoska.ui.files.FileRow
 import app.avoska.ui.files.FilesTab
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.files.MenuAction
+import app.avoska.ui.files.OpenRequest
 import app.avoska.ui.settings.NetworkServersViewModel
 import app.avoska.ui.share.ShareActivity
 import app.avoska.ui.share.ShareViewModel
@@ -73,7 +75,7 @@ object DebugHooks {
 
     val scenes = listOf(
         "files-tap-download", "files-metered-download", "files-partly-selected",
-        "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-search", "folders-search", "files-sort-menu", "files-remove", "files-offline", "files-no-player",
+        "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-search", "folders-search", "files-sort-menu", "files-remove", "files-offline", "files-no-player", "files-allow-installs",
         "files-delete", "files-rename", "files-changes", "files-folder-menu", "files-folder-delete", "share",
         "settings", "sync-network", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
         "folder-password", "folder-password-wrong",
@@ -164,6 +166,9 @@ object DebugHooks {
             }
             "files-offline" -> files.also { container.settings.setOfflineMode(true) }
             "files-no-player" -> files.also { filesAction = { it.showNoPlayer(ref("Conference talk.mp4")) } }
+            "files-allow-installs" -> files.also {
+                filesAction = { it.opened(OpenRequest(ref("Tools/Avoska.apk"), null), OpenResult.INSTALL_NOT_ALLOWED) }
+            }
             "settings" -> settings
             "sync-network" -> settings + Screen.SyncNetwork
             "data-used" -> (settings + Screen.DataUsed).also {

@@ -19,6 +19,9 @@ object MimeTypes {
         "vtt" to "text/vtt", "sub" to "text/x-microdvd",
     )
 
+    /** An Android app package; the system's package installer opens it. */
+    const val PACKAGE = "application/vnd.android.package-archive"
+
     private const val FALLBACK = "application/octet-stream"
 
     fun extension(name: String): String = name.substringAfterLast('/').substringAfterLast('.', "").lowercase()
@@ -41,7 +44,7 @@ object MimeTypes {
     /** [platform] is the system's table, such as `MimeTypeMap.getMimeTypeFromExtension`. */
     fun of(name: String, platform: (String) -> String?): String {
         val extension = extension(name)
-        return VIDEO[extension] ?: SUBTITLES[extension]
+        return VIDEO[extension] ?: SUBTITLES[extension] ?: PACKAGE.takeIf { extension == "apk" }
             ?: extension.takeIf { it.isNotEmpty() }?.let(platform)?.takeIf { '/' in it } ?: FALLBACK
     }
 }

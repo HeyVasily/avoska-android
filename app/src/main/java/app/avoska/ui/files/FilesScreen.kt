@@ -1,5 +1,6 @@
 package app.avoska.ui.files
 
+import android.content.ActivityNotFoundException
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +44,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -159,7 +162,10 @@ fun FilesScreen(
         // Nothing suspends from here on, so the consumed state cannot cancel the open. Started from
         // the current activity, so Back in the other app returns here.
         viewModel.openConsumed()
-        viewModel.opened(request.ref, FileOpener.open(activity ?: context, request.target, request.chooseApp))
+        viewModel.opened(request, FileOpener.open(activity ?: context, request.target, request.chooseApp))
+    }
+    val allowInstallsSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        viewModel.allowInstallsReturned(context.packageManager.canRequestPackageInstalls())
     }
     fun leftScreen() {
         if (activity?.isChangingConfigurations != true) viewModel.cancelPendingOpen()
@@ -295,6 +301,19 @@ fun FilesScreen(
             showAddress = noPlayer.showAddress,
             onGetVlc = { viewModel.vlcPageOpened(FileOpener.getVlc(activity ?: context)) },
             onDismiss = viewModel::dismissNoPlayer,
+        )
+    }
+    state.allowInstalls?.takeIf { !it.inSettings }?.let {
+        AllowInstallsDialog(
+            onOpenSettings = {
+                try {
+                    allowInstallsSettings.launch(FileOpener.allowInstallsIntent(context))
+                    viewModel.allowInstallsInSettings()
+                } catch (_: ActivityNotFoundException) {
+                    viewModel.dismissAllowInstalls()
+                }
+            },
+            onDismiss = viewModel::dismissAllowInstalls,
         )
     }
 }
