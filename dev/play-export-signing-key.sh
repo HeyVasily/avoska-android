@@ -37,7 +37,7 @@ done
 if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
   die "this script handles the private release key and runs only on the operator's machine, not in CI"
 fi
-[ -r /dev/tty ] || die "needs a terminal for the password prompts"
+{ : </dev/tty; } 2>/dev/null || die "needs a terminal for the password prompts"
 for tool in java keytool curl base64 od; do
   command -v "$tool" >/dev/null || die "$tool not found"
 done
