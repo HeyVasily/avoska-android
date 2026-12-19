@@ -1,13 +1,5 @@
-import com.android.aapt.Resources
-import com.android.build.api.artifact.SingleArtifact
-import com.google.protobuf.Descriptors.FieldDescriptor.JavaType
-import com.google.protobuf.Message
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.process.ExecOperations
-import java.util.zip.CRC32
-import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
-import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 
 plugins {
@@ -215,54 +207,6 @@ abstract class CheckOpenSourceLicenses @Inject constructor(
     }
 }
 
-// The Android Gradle Plugin links the bundle's resource table (base/resources.pb) with the source
-// file of every value, named by its position among the build's resource directories sorted by
-// absolute path, so the Gradle user home and the checkout location change the bundle. bundletool,
-// and so Play, ignores these sources: the APKs it generates are the same with and without them.
-// This copies the bundle without them (docs/verification.md#release-apk-and-app-bundle).
-abstract class StripBundleResourceSources : DefaultTask() {
-    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val bundle: RegularFileProperty
-    @get:OutputFile abstract val strippedBundle: RegularFileProperty
-
-    @TaskAction
-    fun strip() {
-        ZipFile(bundle.get().asFile).use { input ->
-            ZipOutputStream(strippedBundle.get().asFile.outputStream().buffered()).use { output ->
-                for (entry in input.entries()) {
-                    var bytes = input.getInputStream(entry).use { it.readBytes() }
-                    // Keeps the name, time, method and extra fields of the entry.
-                    val copy = ZipEntry(entry)
-                    if (entry.name.endsWith("/resources.pb")) {
-                        bytes = withoutSources(Resources.ResourceTable.parseFrom(bytes)).toByteArray()
-                        copy.size = bytes.size.toLong()
-                        copy.crc = CRC32().apply { update(bytes) }.value
-                    }
-                    if (copy.method == ZipEntry.DEFLATED) copy.compressedSize = -1
-                    output.putNextEntry(copy)
-                    output.write(bytes)
-                    output.closeEntry()
-                }
-            }
-        }
-    }
-
-    private fun withoutSources(message: Message): Message {
-        val builder = message.toBuilder()
-        for ((field, value) in message.allFields) {
-            when {
-                field.name == "source" || field.name == "source_pool" -> builder.clearField(field)
-                field.javaType != JavaType.MESSAGE -> Unit
-                field.isRepeated -> {
-                    builder.clearField(field)
-                    for (item in value as List<*>) builder.addRepeatedField(field, withoutSources(item as Message))
-                }
-                else -> builder.setField(field, withoutSources(value as Message))
-            }
-        }
-        return builder.build()
-    }
-}
-
 androidComponents.onVariants { variant ->
     val root = rootProject.layout.projectDirectory
     val buildDirectory = layout.buildDirectory
@@ -301,12 +245,6 @@ androidComponents.onVariants { variant ->
     variant.sources.assets!!.addGeneratedSourceDirectory(generateLicenses, GenerateOpenSourceLicenses::assets)
 
     val release = variant.name == "release"
-    if (release) {
-        val strip = tasks.register<StripBundleResourceSources>("strip${variantTitle}BundleResourceSources")
-        variant.artifacts.use(strip)
-            .wiredWithFiles(StripBundleResourceSources::bundle, StripBundleResourceSources::strippedBundle)
-            .toTransform(SingleArtifact.BUNDLE)
-    }
     tasks.register<CheckOpenSourceLicenses>("check${variantTitle}OpenSourceLicenses") {
         dependsOn(if (release) "bundle$variantTitle" else "assemble$variantTitle")
         checker.set(root.file("dev/check-licenses.py"))
