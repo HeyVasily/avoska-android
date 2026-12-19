@@ -61,7 +61,7 @@ jobs:
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-37.2' 'build-tools;37.0.0' < <(yes)
           bash dev/install-ndk.sh
-      - name: Build twice with clean caches and compare unsigned APKs and App Bundles
+      - name: Build twice with clean caches and compare unsigned APKs and the APKs from the App Bundles
         run: |
           work="$(mktemp -d "$RUNNER_TEMP/avoska-repro.XXXXXX")"
           git worktree add --detach "$work/independent-checkout" HEAD
@@ -72,11 +72,10 @@ jobs:
           )
           build "$GITHUB_WORKSPACE" "$work/first"
           build "$work/independent-checkout" "$work/second"
-          for output in "$APK" "$AAB"; do
-            sha256sum "$output" "$work/independent-checkout/$output"
-            cmp "$output" "$work/independent-checkout/$output"
-          done
-          printf 'The two clean builds produced byte-identical unsigned APKs and App Bundles.\n' >> "$GITHUB_STEP_SUMMARY"
+          sha256sum "$APK" "$work/independent-checkout/$APK"
+          cmp "$APK" "$work/independent-checkout/$APK"
+          bash dev/compare-bundle-apks.sh "$AAB" "$work/independent-checkout/$AAB"
+          printf 'The two clean builds produced byte-identical unsigned APKs, and App Bundles from which bundletool generates byte-identical APKs.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'GRADLE_USER_HOME=%s\nGOCACHE=%s\nGOMODCACHE=%s\nINDEPENDENT_CHECKOUT=%s\n' \
             "$work/first/gradle" "$work/first/go-build" "$work/first/go-mod" \
             "$work/independent-checkout" >> "$GITHUB_ENV"
@@ -86,9 +85,9 @@ jobs:
           # dev/check.sh checks the App Bundle at $AAB; these check the release APK.
           bash dev/check-16kb.sh "$APK"
           bash dev/check-debug-probe.sh app/build/outputs/apk/debug/app-debug.apk "$APK"
-          # The checked outputs, which signing takes, are still the ones the second build matched.
+          # The checked outputs, which signing takes, still match the second build.
           cmp "$APK" "$INDEPENDENT_CHECKOUT/$APK"
-          cmp "$AAB" "$INDEPENDENT_CHECKOUT/$AAB"
+          bash dev/compare-bundle-apks.sh "$AAB" "$INDEPENDENT_CHECKOUT/$AAB"
       - name: Scan tracked source for F-Droid
         run: bash dev/scan-fdroid.sh
       - name: Dry-run signing and signature verification

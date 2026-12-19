@@ -47,10 +47,16 @@ and stacked actions in offline and offer banners at 360 dp and 280 dp.
 The Release workflow builds `app-release-unsigned.apk` and the unsigned `app-release.aab` twice
 on the same runner from the same commit, in different checkout paths with separate empty Gradle
 user homes, Go module caches and Go build caches. Gradle's build cache is disabled
-and dependency verification is strict for both builds. SHA-256 and a byte-for-byte
-comparison of each output are logged before signing. After the checks, which run Gradle again
-in the first checkout, both outputs are compared with the second build once more, so the files
-signed are the files compared. The pinned gomobile tool is patched at build time to use relative
+and dependency verification is strict for both builds. The release APK is reproducible: SHA-256
+and a byte-for-byte comparison of the two APKs are logged before signing, and after the checks,
+which run Gradle again in the first checkout, the APK is compared with the second build once
+more, so the APK signed is the APK compared. The App Bundle is built and signed as the Android
+Gradle Plugin and Google design it and is not byte-identical across build paths: AGP 9 keeps
+the source file names of resource values in `base/resources.pb`, numbered by the order of the
+build's resource directories by absolute path. The APKs that bundletool generates from it are
+identical, which the release check verifies at the same two points: `dev/compare-bundle-apks.sh`
+runs `bundletool build-apks` (the split APK set) on both bundles with one throwaway key and
+requires every generated APK and the table of contents to be byte-identical. The pinned gomobile tool is patched at build time to use relative
 paths for local Go module replacements, which Go records in the bridge library.
 The release build also omits Android Gradle Plugin VCS metadata, which otherwise
 depends on how the source was checked out. The bridge build needs GNU `patch`. See [CI](ci.md#github-releases) for dispatch

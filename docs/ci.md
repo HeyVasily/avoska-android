@@ -222,9 +222,12 @@ Set the literal `versionName` and increment the integer `versionCode` in
 builds independently, and signs with its own key. The Git tag encodes the version name.
 The workflow checks the name against the tag and checks that the version code is positive.
 
-Pushing a tag such as `v0.1.0` runs the Release workflow. It compares two clean
-builds of the unsigned APK and App Bundle and runs the repository, Android and F-Droid source checks
-([verification](verification.md#release-apk-and-app-bundle)). The signing job then signs
+Pushing a tag such as `v0.1.0` runs the Release workflow. It compares the unsigned APKs of two
+clean builds, so the release APK is reproducible, and runs the repository, Android and F-Droid
+source checks ([verification](verification.md#release-apk-and-app-bundle)). The App Bundle is built
+and signed as the Android Gradle Plugin and Google design it and is not byte-identical across
+build paths; the workflow checks that the APKs bundletool generates from the two bundles are
+byte-identical. The signing job then signs
 the APK with `apksigner` and the App Bundle with `jarsigner`, both with the release key, and
 verifies both. The publish job attaches `avoska-vN.N.N.apk`, `avoska-vN.N.N.aab` and their
 SHA-256 files to a GitHub Release using the notes from the tagged commit.
