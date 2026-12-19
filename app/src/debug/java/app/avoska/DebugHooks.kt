@@ -14,12 +14,15 @@ import app.avoska.engine.MB
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.NetworkServers
 import app.avoska.engine.NewFile
+import app.avoska.engine.OpenTarget
 import app.avoska.engine.PasswordCheck
 import app.avoska.engine.ServerList
 import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferResult
 import app.avoska.open.OpenResult
+import app.avoska.player.PlayerActivity
+import app.avoska.player.putTarget
 import app.avoska.probe.EngineProbe
 import app.avoska.ui.Screen
 import app.avoska.ui.startStack
@@ -78,7 +81,7 @@ object DebugHooks {
         "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-search", "folders-search", "files-sort-menu", "files-remove", "files-offline", "files-no-player", "files-allow-installs",
         "files-delete", "files-rename", "files-changes", "files-changes-expanded", "files-folder-menu", "files-folder-delete", "share",
         "settings", "sync-network", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
-        "folder-password", "folder-password-wrong", "files-stale-list", "files-refreshing",
+        "folder-password", "folder-password-wrong", "files-stale-list", "files-refreshing", "player",
     )
 
     /** Scenes run on the demo engine; without a scene the debug build uses real Syncthing. */
@@ -181,6 +184,14 @@ object DebugHooks {
             }
             "files-offline" -> files.also { container.settings.setOfflineMode(true) }
             "files-no-player" -> files.also { filesAction = { it.showNoPlayer(ref("Conference talk.mp4")) } }
+            // The built-in player over Files, paused at the start of the debug app's clip, with its controls.
+            "player" -> files.also {
+                val context = container.appContext
+                val video = File(context.filesDir, "scenes/Altai trip 2024.mp4").apply { parentFile!!.mkdirs() }
+                context.assets.open("clip.mp4").use { input -> video.outputStream().use(input::copyTo) }
+                val extras = Intent().putTarget(OpenTarget(video, video.name)).extras!!
+                context.startActivity(PlayerActivity.returnIntent(context, extras))
+            }
             "files-allow-installs" -> files.also {
                 filesAction = { it.opened(OpenRequest(ref("Tools/Avoska.apk"), null), OpenResult.INSTALL_NOT_ALLOWED) }
             }

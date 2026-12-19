@@ -59,13 +59,14 @@ class PlayerActivity : ComponentActivity() {
             return
         }
         playNow = savedInstanceState == null && !intent.hasExtra(RETURN)
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            hide(WindowInsetsCompat.Type.systemBars())
-        }
+        // Full screen while the controls are hidden; a swipe from an edge shows the bars for a moment.
+        WindowCompat.getInsetsController(window, window.decorView).systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         setContent {
             AvoskaTheme {
-                target?.let { PlayerScreen(it, missing, player, onBack = ::finish, onOpenWith = ::openWith) }
+                target?.let {
+                    PlayerScreen(it, missing, player, onBack = ::finish, onOpenWith = ::openWith, onSystemBars = ::showSystemBars)
+                }
             }
         }
         // Kept until the screen goes, so a return shows the paused picture and controls at once.
@@ -97,6 +98,11 @@ class PlayerActivity : ComponentActivity() {
         container.visibleActivities++
         visiblePlayers++
         player?.let(::load)
+    }
+
+    /** The status and navigation bars show with the player's controls, so Back, Home and Recents can be reached. */
+    private fun showSystemBars(show: Boolean) = WindowCompat.getInsetsController(window, window.decorView).run {
+        if (show) show(WindowInsetsCompat.Type.systemBars()) else hide(WindowInsetsCompat.Type.systemBars())
     }
 
     private fun load(player: MediaController) {

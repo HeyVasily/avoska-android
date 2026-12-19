@@ -29,6 +29,7 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Changes from the phone, folded, while a Sync sends them | `files-changes-light.png` | `files-changes-dark.png` | none |
 | Changes from the phone, listed | `files-changes-expanded-light.png` | `files-changes-expanded-dark.png` | none |
 | Adding a file from another app | `share-light.png` | `share-dark.png` | none |
+| Built-in player, paused with the controls and system bars | `player-light.png` | `player-dark.png` | none |
 | No player for a video | `files-no-player-light.png` | `files-no-player-dark.png` | none |
 | Opening an APK before installs are allowed | `files-allow-installs-light.png` | `files-allow-installs-dark.png` | none |
 | Settings | `settings-light.png` | `settings-dark.png` | `settings.html` |
@@ -76,6 +77,7 @@ Run `bash dev/screenshots.sh` (or `bash dev/screenshots.sh <scene>...` for some 
 - Emulator: `android-broker` phone profile, API 36 `google_apis` x86_64 image (build `BE2A.250530.026.F3`), 1080 x 1920 at 420 dpi, software GLES.
 - Status bar in SystemUI demo mode: clock 12:00, full battery and Wi-Fi.
 - A scene is a fixed demo state opened by a debug-only intent extra, after a force stop so the demo data starts fresh: `adb shell am start -n app.avoska/.MainActivity --es scene files-syncing`. Scene names are the file names without the theme suffix. They live in `app/src/debug/java/app/avoska/DebugHooks.kt`; release builds contain a no-op instead.
+- The `player` scene opens the built-in player over Files on the debug app's two-minute test clip (`app/src/debug/assets/clip.mp4`, also used by `PlaybackTest`), paused at its start.
 
 ## Differences from the mockups
 
