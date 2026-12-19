@@ -234,7 +234,9 @@ class FilesScreenTest {
 
         compose.onNodeWithText(text(R.string.ignore)).performClick()
         compose.onNodeWithText(text(R.string.accept)).assertDoesNotExist()
-        compose.waitUntil(10_000) { compose.onAllNodesWithText(scenario.failure).fetchSemanticsNodes().isNotEmpty() }
+        // The notifications message is a Short (4 s) snackbar; pass its timeout on the test clock.
+        compose.mainClock.advanceTimeBy(5_000)
+        compose.onNodeWithText(scenario.failure).assertIsDisplayed()
         compose.onNodeWithText(text(R.string.retry)).performClick()
         compose.waitForIdle()
         assertEquals(1, scenario.attempts.get())
