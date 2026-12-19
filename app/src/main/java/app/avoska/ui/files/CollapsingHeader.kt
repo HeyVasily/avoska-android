@@ -19,12 +19,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -33,7 +39,10 @@ import kotlin.math.roundToInt
  * a scroll up brings it back before the list moves, and a fling takes it fully away or back.
  */
 @Stable
-internal class HeaderScroll {
+internal class HeaderScroll(
+    /** Pixels per second above which a fling decides the way the header settles. */
+    private val flingVelocity: Float,
+) {
     /** Pixels the header is moved up, from 0 (shown) to its height (hidden). */
     var hidden by mutableFloatStateOf(0f)
         private set
@@ -42,8 +51,12 @@ internal class HeaderScroll {
     internal var height = 0
         private set
 
+    /** The running settle animation; new input stops it. */
+    private var settling: Job? = null
+
     /** Moves the header by [dy] (negative hides it); returns the part it took. */
     fun scrollBy(dy: Float): Float {
+        settling?.cancel()
         val next = (hidden - dy).coerceIn(0f, height.toFloat())
         val used = hidden - next
         hidden = next
@@ -51,6 +64,7 @@ internal class HeaderScroll {
     }
 
     fun show() {
+        settling?.cancel()
         hidden = 0f
     }
 
@@ -59,8 +73,12 @@ internal class HeaderScroll {
      * header where it is, so a header taller than the screen can be moved part of the way.
      */
     suspend fun settle(velocity: Float) {
-        if (hidden <= 0f || hidden >= height || abs(velocity) < FLING_VELOCITY) return
-        animate(hidden, if (velocity < 0) height.toFloat() else 0f) { value, _ -> hidden = value }
+        if (hidden <= 0f || hidden >= height || abs(velocity) < flingVelocity) return
+        coroutineScope {
+            val job = launch { animate(hidden, if (velocity < 0) height.toFloat() else 0f) { value, _ -> hidden = value } }
+            settling = job
+            job.join()
+        }
     }
 
     /** For a list: it hides the header only while it can scroll on, so a short list keeps it. */
@@ -76,19 +94,22 @@ internal class HeaderScroll {
         }
     }
 
+    /** A header that grows while fully hidden stays fully hidden; one that shrinks never hides further than its height. */
     internal fun measured(height: Int) {
+        val wasHidden = hidden > 0f && hidden >= this.height
         this.height = height
-        if (hidden > height) hidden = height.toFloat()
+        if (wasHidden || hidden > height) hidden = height.toFloat()
     }
 }
 
 /**
  * The opaque header of Files: [content] slides up under the status bar by [scroll], and takes
- * only its visible height, so a Scaffold's list follows it without a gap. A drag on the header
- * moves it too, so a header taller than the screen can be pushed away.
+ * only its visible height, so a Scaffold's list follows it without a gap. While [movable], a
+ * drag on the header moves it too, so a header taller than the screen can be pushed away; focus
+ * on one of its controls brings it back.
  */
 @Composable
-internal fun CollapsingHeader(scroll: HeaderScroll, content: @Composable ColumnScope.() -> Unit) {
+internal fun CollapsingHeader(scroll: HeaderScroll, movable: Boolean, content: @Composable ColumnScope.() -> Unit) {
     val drag = rememberDraggableState { scroll.scrollBy(it) }
     Column(
         Modifier
@@ -100,7 +121,8 @@ internal fun CollapsingHeader(scroll: HeaderScroll, content: @Composable ColumnS
             content = { Column(Modifier.background(MaterialTheme.colorScheme.background), content = content) },
             modifier = Modifier
                 .clipToBounds()
-                .draggable(drag, Orientation.Vertical, onDragStopped = { scroll.settle(it) }),
+                .onFocusChanged { if (it.hasFocus) scroll.show() }
+                .draggable(drag, Orientation.Vertical, enabled = movable, onDragStopped = { scroll.settle(it) }),
         ) { measurables, constraints ->
             val header = measurables.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
             scroll.measured(header.height)
@@ -110,8 +132,11 @@ internal fun CollapsingHeader(scroll: HeaderScroll, content: @Composable ColumnS
     }
 }
 
-/** Pixels per second above which a fling decides the way the header settles. */
-private const val FLING_VELOCITY = 300f
+/** Speed above which a release counts as a fling. */
+private val FLING_VELOCITY = 100.dp
 
 @Composable
-internal fun rememberHeaderScroll(): HeaderScroll = remember { HeaderScroll() }
+internal fun rememberHeaderScroll(): HeaderScroll {
+    val velocity = with(LocalDensity.current) { FLING_VELOCITY.toPx() }
+    return remember(velocity) { HeaderScroll(velocity) }
+}

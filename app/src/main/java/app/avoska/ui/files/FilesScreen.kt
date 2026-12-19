@@ -178,15 +178,15 @@ fun FilesScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { leftScreen() }
     DisposableEffect(viewModel) { onDispose { leftScreen() } }
 
-    // The header scrolls away with the list; it comes back for search and for a message.
+    // The header scrolls away with the list; it stays for search and over a message.
     val header = rememberHeaderScroll()
-    val showsRows = query == null && state.list is FilesList.Rows
-    LaunchedEffect(showsRows) { if (!showsRows) header.show() }
+    val showsRows = query == null && !viewModel.searchOnly && state.list is FilesList.Rows
+    SideEffect { if (!showsRows) header.show() }
 
     Scaffold(
         topBar = {
             // Opaque: nothing behind the header shows around or between its banners.
-            CollapsingHeader(header) {
+            CollapsingHeader(header, movable = showsRows) {
                 val typed = query
                 if (typed != null) {
                     SearchTopBar(typed, viewModel.search::type, closeSearch, sortMenu)
