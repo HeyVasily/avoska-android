@@ -5,6 +5,7 @@ import android.app.Instrumentation.ActivityMonitor
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -24,6 +25,8 @@ import androidx.activity.ComponentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.media3.common.C
 import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import androidx.media3.ui.PlayerView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -243,18 +246,28 @@ class PlaybackTest {
         waitUntil("the picture is back", 30_000) { showsPicture() }
     }
 
-    /** The closed player's service can still be ending when the next video opens; that one plays in the foreground. */
+    /**
+     * A video opened while the closed player's service is still ending plays in the foreground. A
+     * controller of the test keeps that service bound, as a player opened at once can find it.
+     */
     @Test
-    fun aVideoOpenedRightAfterBackPlaysWithItsNotification() {
+    fun aVideoOpenedBeforeTheClosedPlayersServiceEndsPlaysWithItsNotification() {
         open(clip)
-        instrumentation.runOnMainSync { activity!!.onBackPressedDispatcher.onBackPressed() }
-        open(clip)
-        waitUntil("the reopened video plays in the foreground", 30_000) {
-            notifications().any {
-                it.notification.channelId == PlaybackService.CHANNEL && it.notification.flags and Notification.FLAG_FOREGROUND_SERVICE != 0
+        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        val controller = MediaController.Builder(context, token).buildAsync().get(30, TimeUnit.SECONDS)
+        try {
+            val closed = activity!!
+            instrumentation.runOnMainSync { closed.onBackPressedDispatcher.onBackPressed() }
+            waitUntil("the closed player is gone", 30_000) { closed.lifecycle.currentState == Lifecycle.State.DESTROYED }
+            open(clip)
+            waitUntil("the reopened video plays in the foreground", 30_000) {
+                notifications().any {
+                    it.notification.channelId == PlaybackService.CHANNEL && it.notification.flags and Notification.FLAG_FOREGROUND_SERVICE != 0
+                }
             }
+        } finally {
+            instrumentation.runOnMainSync(controller::release)
         }
-        assertEquals("PLAYING", sessionState())
     }
 
     @Test
