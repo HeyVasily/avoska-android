@@ -88,7 +88,7 @@ class PlaybackTest {
         try {
             turnScreenOn()
             activity?.let { instrumentation.runOnMainSync(it::finish) }
-            waitUntil("playback ends with the player", 30_000) { sessionState() == null }
+            waitForPlaybackEnd("playback and its notification end with the player")
         } finally {
             container.settings.setPlayWithScreenOff(true)
             keys.forEach { container.playbackPositions.set(it, 0, null) }
@@ -254,19 +254,24 @@ class PlaybackTest {
             instrumentation.runOnMainSync { player.startActivity(Intent(player, ComponentActivity::class.java)) }
             waitUntil("the player is covered", 30_000) { player.lifecycle.currentState == Lifecycle.State.CREATED }
             tasks.appTasks.forEach { it.finishAndRemoveTask() }
-            try {
-                waitUntil("playback and its notification end, playing: $playing", 30_000) {
-                    sessionState() == null && notifications().none { it.notification.channelId == PlaybackService.CHANNEL }
-                }
-            } catch (e: AssertionError) {
-                val left = notifications().filter { it.notification.channelId == PlaybackService.CHANNEL }.joinToString {
-                    "ID ${it.id} posted at ${it.postTime} flags 0x${Integer.toHexString(it.notification.flags)}"
-                }
-                throw AssertionError(
-                    "${e.message}\nsession: ${sessionState()}\nnotifications: ${left.ifEmpty { "none" }}, now ${System.currentTimeMillis()}",
-                    e,
-                )
+            waitForPlaybackEnd("playback and its notification end, playing: $playing")
+        }
+    }
+
+    /** Waits until the session and its notification are gone, so a leak fails the test that caused it. */
+    private fun waitForPlaybackEnd(what: String) {
+        try {
+            waitUntil(what, 30_000) {
+                sessionState() == null && notifications().none { it.notification.channelId == PlaybackService.CHANNEL }
             }
+        } catch (e: AssertionError) {
+            val left = notifications().filter { it.notification.channelId == PlaybackService.CHANNEL }.joinToString {
+                "ID ${it.id} posted at ${it.postTime} flags 0x${Integer.toHexString(it.notification.flags)}"
+            }
+            throw AssertionError(
+                "${e.message}\nsession: ${sessionState()}\nnotifications: ${left.ifEmpty { "none" }}, now ${System.currentTimeMillis()}",
+                e,
+            )
         }
     }
 
@@ -296,7 +301,7 @@ class PlaybackTest {
     private fun close() {
         // Not a key: Android's note about its first full-screen window would take it.
         instrumentation.runOnMainSync { activity!!.onBackPressedDispatcher.onBackPressed() }
-        waitUntil("Back ends playback", 30_000) { sessionState() == null }
+        waitForPlaybackEnd("Back ends playback and its notification")
     }
 
     /** Covers the player, like the browser that Get VLC opens in its task, and comes back, as a rule through the notification. */

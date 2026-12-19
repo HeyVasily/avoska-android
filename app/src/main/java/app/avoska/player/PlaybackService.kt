@@ -85,19 +85,23 @@ class PlaybackService : MediaSessionService() {
         player.addListener(listener)
         session = MediaSession.Builder(this, player).setCallback(callback).build()
         container.openVideo = ::open
-        container.stopPlayback = ::pauseAllPlayersAndStopSelf
+        container.stopPlayback = ::end
         registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession = session
 
+    /** The user swiped the app away. */
+    override fun onTaskRemoved(rootIntent: Intent?) = end()
+
     /**
-     * The user swiped the app away. Android posts the notification of a foreground service on its own
-     * thread, so a post Media3 asked for while the video played can come after Media3 removed the
-     * notification at the service's end. Leaving the foreground with the notification removes it after
-     * any such post.
+     * Playback ends: the player was closed or the app swiped away. Android posts the notification of a
+     * foreground service on its own thread, so a post Media3 asked for while the video played can come
+     * after Media3 removed the notification at the service's end. Leaving the foreground with the
+     * notification removes it after any such post. A video opened before the service is destroyed
+     * lets Media3 post again ([open]).
      */
-    override fun onTaskRemoved(rootIntent: Intent?) {
+    private fun end() {
         ending = true
         stopForeground(STOP_FOREGROUND_REMOVE)
         pauseAllPlayersAndStopSelf()
@@ -136,6 +140,8 @@ class PlaybackService : MediaSessionService() {
                 clear()
                 return false
             }
+            // A player opened again before the closed one's service was destroyed plays on this one.
+            ending = false
             if (player.playbackState != Player.STATE_IDLE && player.currentMediaItem?.mediaId == opened.key) return true
             player.pause()
             savePosition()
