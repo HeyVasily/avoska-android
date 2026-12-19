@@ -9,6 +9,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Rect
 import android.net.ConnectivityManager
 import android.os.Handler
 import android.os.Looper
@@ -22,6 +23,7 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.media3.common.C
 import androidx.media3.common.Player
@@ -47,8 +49,8 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 /**
- * The built-in player with a local video and no network. assets/clip.mp4 is two minutes of plain
- * colours and a quiet tone (H.264 and AAC, 2 frames per second), made with MediaCodec and MediaMuxer.
+ * The built-in player with a local video and no network. The debug app's assets/clip.mp4 is two minutes of
+ * plain colours and a quiet tone (H.264 and AAC, 2 frames per second), made with MediaCodec and MediaMuxer.
  */
 @RunWith(AndroidJUnit4::class)
 class PlaybackTest {
@@ -75,7 +77,7 @@ class PlaybackTest {
         // A screen left off or locked would keep the player from starting.
         turnScreenOn()
         dir.mkdirs()
-        instrumentation.context.assets.open("clip.mp4").use { input -> clip.file.outputStream().use(input::copyTo) }
+        context.assets.open("clip.mp4").use { input -> clip.file.outputStream().use(input::copyTo) }
         foreign.writeText("1\n00:00:00,000 --> 00:02:00,000\nNot the phone's language\n")
         subtitles.writeText("1\n00:00:00,000 --> 00:02:00,000\nHello from the file\n")
         hadNetwork = connectivity.activeNetwork != null
@@ -218,6 +220,55 @@ class PlaybackTest {
         tapThreeTimes(forward = false)
         waitUntil("and on the left as far back", 30_000) { player { it.currentPosition == 60_000L } }
         assertTrue("the video stays paused", player { !it.playWhenReady })
+    }
+
+    @Test
+    fun theSystemBarsShowWithTheControlsAndNoControlIsUnderThem() {
+        open(clip)
+        player { it.pause() }
+        // A paused video keeps its controls.
+        waitUntil("the controls and the system bars show", 30_000) { controls() == true }
+        val outside = mutableListOf<String>()
+        instrumentation.runOnMainSync {
+            val view = playerView(activity!!.window.decorView)!!
+            val root = view.rootView
+            val clear = WindowInsetsCompat.toWindowInsetsCompat(root.rootWindowInsets, root)
+                .getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val safe = Rect(clear.left, clear.top, root.width - clear.right, root.height - clear.bottom)
+            controlViews(view.findViewById(androidx.media3.ui.R.id.exo_controller)).forEach {
+                val at = IntArray(2).also(it::getLocationInWindow)
+                val bounds = Rect(at[0], at[1], at[0] + it.width, at[1] + it.height)
+                if (!safe.contains(bounds)) outside += "${it.resources.getResourceEntryName(it.id)} at $bounds outside $safe"
+            }
+        }
+        assertTrue(outside.joinToString("\n"), outside.isEmpty())
+
+        player { it.play() }
+        waitUntil("the controls and the system bars hide", 30_000) { controls() == false }
+    }
+
+    /** True while the controls and both system bars show, false while all are hidden, null in between. */
+    private fun controls(): Boolean? {
+        var shown: Boolean? = null
+        instrumentation.runOnMainSync {
+            val view = playerView(activity!!.window.decorView)!!
+            val insets = WindowInsetsCompat.toWindowInsetsCompat(view.rootWindowInsets, view)
+            val state = listOf(
+                view.isControllerFullyVisible,
+                insets.isVisible(WindowInsetsCompat.Type.statusBars()),
+                insets.isVisible(WindowInsetsCompat.Type.navigationBars()),
+            )
+            shown = state.distinct().singleOrNull()
+        }
+        return shown
+    }
+
+    /** The buttons and the time bar that show. */
+    private fun controlViews(view: View): List<View> = when {
+        !view.isShown -> emptyList()
+        view is ViewGroup -> (0 until view.childCount).flatMap { controlViews(view.getChildAt(it)) }
+        view.isClickable || view.isFocusable -> listOf(view)
+        else -> emptyList()
     }
 
     private var activity: PlayerActivity? = null
