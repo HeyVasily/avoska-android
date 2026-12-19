@@ -282,7 +282,9 @@ with a throwaway key and uploads both, with their checksums, as `avoska-release-
 Every release tag publishes the App Bundle of its GitHub Release to Google Play, in the `play`
 job of `.github/workflows/release.yml`. The job runs after the GitHub Release is published, so a
 Play failure leaves that release and its assets in place and fails the run; **Re-run failed
-jobs** repeats only the Play upload.
+jobs** repeats only the Play upload. A re-run helps only while the edit was not committed: once
+`edits:commit` reached Play, the version code is used and the re-run fails on the upload. Before
+a re-run, read the track with a dry run (below) and re-run only when the version is not on it.
 
 - **Authentication:** Workload Identity Federation, without any service account key. In the
   `release` environment, `google-github-actions/auth` exchanges the job's GitHub OIDC token
@@ -297,9 +299,12 @@ jobs** repeats only the Play upload.
   writes no credentials file.
 - **Upload:** `dev/play-publish.sh` calls the Android Publisher API v3 with `curl`: it opens an
   edit, uploads the bundle, which the job downloads from the GitHub Release and checks against
-  its `.sha256`, and requires Play's SHA-256 of the received bundle to match. It then sets the
-  track's release to that version code with status `completed`, named after the version, with
-  the `en-US` notes, and commits the edit. An edit left uncommitted after a failure is deleted.
+  the SHA-256 the signing job computed, and requires Play's SHA-256 of the received bundle to
+  match. It then sets the track's release to that version code with status `completed`, named
+  after the version, with the `en-US` notes, and commits the edit. An edit left uncommitted
+  after a failure is deleted. In some managed-publishing states Play rejects a commit without
+  `changesNotSentForReview`; the job then fails, deletes the edit, and that version goes out
+  from Play Console.
 - **Release notes:** `dev/play-notes.py` takes `docs/releases/vN.N.N.md` without its title.
   Notes over 500 characters keep the leading items that fit and end with `Full notes:` and the
   GitHub Release link; the job fails when not even the first item fits. The job summary shows

@@ -126,6 +126,8 @@ jobs:
     environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      aab_sha256: ${{ steps.sign.outputs.aab_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -141,15 +143,19 @@ jobs:
       - name: Install Android Build Tools
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;37.0.0" < <(yes)'
       - name: Sign and verify APK and App Bundle
+        id: sign
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
           RELEASE_CERT_SHA256: ${{ vars.RELEASE_CERT_SHA256 }}
+          TAG: ${{ needs.verify.outputs.tag }}
         run: |
           bash dev/sign-release.sh release "$RUNNER_TEMP/unsigned/apk/release/app-release-unsigned.apk" \
             "$RUNNER_TEMP/unsigned/bundle/release/app-release.aab" "$RUNNER_TEMP/signed"
+          # The Play job uploads only the App Bundle with this digest.
+          printf 'aab_sha256=%s\n' "$(cut -d' ' -f1 "$RUNNER_TEMP/signed/avoska-$TAG.aab.sha256")" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: avoska-release-signed
@@ -190,7 +196,7 @@ jobs:
     name: Publish to Google Play
     # After the GitHub Release, so a Play failure leaves it published; the run still fails.
     if: github.ref_type == 'tag' && !inputs.dry_run
-    needs: [verify, publish]
+    needs: [verify, sign, publish]
     environment: release
     permissions:
       contents: read
@@ -219,11 +225,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.verify.outputs.tag }}
+          AAB_SHA256: ${{ needs.sign.outputs.aab_sha256 }}
         run: |
           mkdir "$RUNNER_TEMP/play"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/play" \
-            --pattern "avoska-$TAG.aab" --pattern "avoska-$TAG.aab.sha256"
-          (cd "$RUNNER_TEMP/play" && sha256sum --check "avoska-$TAG.aab.sha256")
+            --pattern "avoska-$TAG.aab"
+          [[ "$AAB_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$AAB_SHA256" "$RUNNER_TEMP/play/avoska-$TAG.aab" | sha256sum --check
           python3 -I dev/play-notes.py "docs/releases/$TAG.md" \
             "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG" > "$RUNNER_TEMP/play-notes.txt"
           { printf 'Google Play release notes (%s):\n\n```\n' "$PLAY_TRACK"; cat "$RUNNER_TEMP/play-notes.txt"; printf '```\n'; } >> "$GITHUB_STEP_SUMMARY"
@@ -243,6 +251,8 @@ jobs:
         env:
           PLAY_TOKEN: ${{ steps.auth.outputs.access_token }}
           TAG: ${{ needs.verify.outputs.tag }}
+        # pipefail: the step fails when the script does, not only when tee does.
+        shell: bash
         run: |
           PLAY_RELEASE_NAME="${TAG#v}" bash dev/play-publish.sh publish \
             "$RUNNER_TEMP/play/avoska-$TAG.aab" "$RUNNER_TEMP/play-notes.txt" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -280,4 +290,5 @@ jobs:
       - name: Open and delete an edit, read the track
         env:
           PLAY_TOKEN: ${{ steps.auth.outputs.access_token }}
+        shell: bash
         run: bash dev/play-publish.sh check | tee -a "$GITHUB_STEP_SUMMARY"
