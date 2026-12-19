@@ -50,7 +50,11 @@ user homes, Go module caches and Go build caches. Gradle's build cache is disabl
 and dependency verification is strict for both builds. SHA-256 and a byte-for-byte
 comparison of each output are logged before signing. After the checks, which run Gradle again
 in the first checkout, both outputs are compared with the second build once more, so the files
-signed are the files compared. The pinned gomobile tool is patched at build time to use relative
+signed are the files compared. The Android Gradle Plugin names the source file of every value in
+the bundle's resource table by its position among the build's resource directories sorted by
+absolute path, so where the Gradle user home sorts against the checkout changes the bundle. The
+`stripReleaseBundleResourceSources` task removes these sources from the release bundle; the APKs
+that bundletool generates from it are byte-identical with and without them. The pinned gomobile tool is patched at build time to use relative
 paths for local Go module replacements, which Go records in the bridge library.
 The release build also omits Android Gradle Plugin VCS metadata, which otherwise
 depends on how the source was checked out. The bridge build needs GNU `patch`. See [CI](ci.md#github-releases) for dispatch
