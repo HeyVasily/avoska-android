@@ -243,6 +243,20 @@ class PlaybackTest {
         waitUntil("the picture is back", 30_000) { showsPicture() }
     }
 
+    /** The closed player's service can still be ending when the next video opens; that one plays in the foreground. */
+    @Test
+    fun aVideoOpenedRightAfterBackPlaysWithItsNotification() {
+        open(clip)
+        instrumentation.runOnMainSync { activity!!.onBackPressedDispatcher.onBackPressed() }
+        open(clip)
+        waitUntil("the reopened video plays in the foreground", 30_000) {
+            notifications().any {
+                it.notification.channelId == PlaybackService.CHANNEL && it.notification.flags and Notification.FLAG_FOREGROUND_SERVICE != 0
+            }
+        }
+        assertEquals("PLAYING", sessionState())
+    }
+
     @Test
     fun swipingTheAppAwayEndsPlaybackAndItsNotification() {
         val tasks = context.getSystemService(ActivityManager::class.java)
