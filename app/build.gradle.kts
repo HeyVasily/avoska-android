@@ -4,10 +4,10 @@ import com.google.protobuf.Descriptors.FieldDescriptor.JavaType
 import com.google.protobuf.Message
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.process.ExecOperations
-import org.apache.commons.compress.archivers.zip.ZipArchiveEntry
-import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream
-import org.apache.commons.compress.archivers.zip.ZipFile
 import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 
 plugins {
@@ -219,34 +219,28 @@ abstract class CheckOpenSourceLicenses @Inject constructor(
 // file of every value, named by its position among the build's resource directories sorted by
 // absolute path, so the Gradle user home and the checkout location change the bundle. bundletool,
 // and so Play, ignores these sources: the APKs it generates are the same with and without them.
-// This copies the bundle without them (docs/verification.md#release-apk-and-app-bundle): every
-// other entry as its compressed bytes, and each module's table stored uncompressed, so the bundle
-// does not depend on the JDK's deflate implementation either.
+// This copies the bundle without them (docs/verification.md#release-apk-and-app-bundle).
 abstract class StripBundleResourceSources : DefaultTask() {
     @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val bundle: RegularFileProperty
     @get:OutputFile abstract val strippedBundle: RegularFileProperty
 
     @TaskAction
     fun strip() {
-        // A module's resource table, such as base/resources.pb; not assets or Java resources of that name.
-        val moduleTable = Regex("[^/]+/resources\\.pb")
-        ZipFile.builder().setFile(bundle.get().asFile).get().use { input ->
-            ZipArchiveOutputStream(strippedBundle.get().asFile).use { output ->
-                for (entry in input.entriesInPhysicalOrder) {
-                    if (!moduleTable.matches(entry.name)) {
-                        input.getRawInputStream(entry).use { output.addRawArchiveEntry(entry, it) }
-                        continue
+        ZipFile(bundle.get().asFile).use { input ->
+            ZipOutputStream(strippedBundle.get().asFile.outputStream().buffered()).use { output ->
+                for (entry in input.entries()) {
+                    var bytes = input.getInputStream(entry).use { it.readBytes() }
+                    // Keeps the name, time, method and extra fields of the entry.
+                    val copy = ZipEntry(entry)
+                    if (entry.name.endsWith("/resources.pb")) {
+                        bytes = withoutSources(Resources.ResourceTable.parseFrom(bytes)).toByteArray()
+                        copy.size = bytes.size.toLong()
+                        copy.crc = CRC32().apply { update(bytes) }.value
                     }
-                    val table = input.getInputStream(entry).use { it.readBytes() }
-                    val bytes = withoutSources(Resources.ResourceTable.parseFrom(table)).toByteArray()
-                    val copy = ZipArchiveEntry(entry.name)
-                    copy.time = entry.time
-                    copy.method = ZipArchiveEntry.STORED
-                    copy.size = bytes.size.toLong()
-                    copy.crc = CRC32().apply { update(bytes) }.value
-                    output.putArchiveEntry(copy)
+                    if (copy.method == ZipEntry.DEFLATED) copy.compressedSize = -1
+                    output.putNextEntry(copy)
                     output.write(bytes)
-                    output.closeArchiveEntry()
+                    output.closeEntry()
                 }
             }
         }
