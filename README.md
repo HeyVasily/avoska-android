@@ -4,6 +4,18 @@
 
 Avoska brings files from the [Syncthing](https://syncthing.net) folders on your computers to your phone. Browse everything they share, switch on what you want with you, and open it offline. An *avoska* is a string bag: light, always at hand, filled with exactly what you choose.
 
+## Install
+
+<a href="https://play.google.com/apps/testing/app.avoska"><img src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png" height="80" alt="Get it on Google Play"></a>
+
+Avoska is in a closed test on Google Play that anyone can join:
+
+1. Join the [Avoska testers](https://groups.google.com/g/avoska-testers) group.
+2. Open the [test page](https://play.google.com/apps/testing/app.avoska) with the same Google account and tap *Become a tester*.
+3. Install [Avoska from Google Play](https://play.google.com/store/apps/details?id=app.avoska).
+
+Or download the APK of the [latest release](https://github.com/HeyVasily/avoska-android/releases/latest) from GitHub. For Android 14 and newer. Feedback goes to [Issues](https://github.com/HeyVasily/avoska-android/issues).
+
 | Choose what to keep | It syncs by itself | On the networks you allow |
 |:---:|:---:|:---:|
 | <img src="docs/design/screenshots/files-light.png" width="250" alt="File list with a switch on every file and folder"> | <img src="docs/design/screenshots/files-syncing-dark.png" width="250" alt="Sync in progress with Pause and Stop, dark theme"> | <img src="docs/design/screenshots/sync-network-light.png" width="250" alt="Sync network setting with Wi-Fi selected"> |
@@ -14,18 +26,6 @@ Avoska brings files from the [Syncthing](https://syncthing.net) folders on your 
 - **Syncs what you choose.** The whole folder is there to browse. The files and folders you switch on download to the phone by themselves, and so do new versions of them, with the app open or closed. Sync starts a download at once.
 - **Video, offline.** Videos kept on the phone play in Avoska wherever you are, with the screen on or off, or open in another player, such as VLC.
 - **Respects your phone.** A sync is a short Android job that finishes and leaves. It runs on the networks you allow (Wi-Fi by default), background sync runs mostly while the phone charges on Wi-Fi, and the notification offers Pause and Stop.
-
-## Install
-
-For Android 14 and newer.
-
-- **GitHub:** the APK of every version is on [Releases](https://github.com/HeyVasily/avoska-android/releases).
-- **Google Play, closed test:** open to anyone.
-  1. Join the [Avoska testers](https://groups.google.com/g/avoska-testers) group.
-  2. Open the [test page](https://play.google.com/apps/testing/app.avoska) with the same Google account and tap *Become a tester*.
-  3. Install [Avoska from Google Play](https://play.google.com/store/apps/details?id=app.avoska).
-
-  Feedback goes to [Issues](https://github.com/HeyVasily/avoska-android/issues).
 
 **Next:** F-Droid.
 
