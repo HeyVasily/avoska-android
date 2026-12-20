@@ -1,6 +1,7 @@
 package app.avoska
 
 import android.util.Log
+import app.avoska.backup.BackupSettings
 import app.avoska.engine.DataUsed
 import app.avoska.engine.FileRef
 import app.avoska.engine.NetworkMode
@@ -48,6 +49,10 @@ data class Preferences(
     val userHold: UserHold? = null,
     /** Approximate data used by syncing, per month. */
     val dataUsed: Map<YearMonth, DataUsed> = emptyMap(),
+    /** Settings, computers and folders go to Android's backup while it is encrypted. */
+    val backupToGoogle: Boolean = true,
+    /** A restore or import added computers, which each have to accept the phone once; until the user saw it. */
+    val restoreNotice: Boolean = false,
 ) {
     /** The bridge's network options; unreadable settings give options the bridge refuses. */
     fun networkJson(): String = if (networkUnreadable) UNREADABLE_NETWORK else networkServers.toJson()
@@ -88,6 +93,12 @@ class AppSettings(private val file: File? = null) {
 
     fun answerIntroducerOffer() = update { it.copy(introducerOfferAnswered = true) }
 
+    fun setBackupToGoogle(enabled: Boolean) = update { it.copy(backupToGoogle = enabled) }
+    fun setRestoreNotice(shown: Boolean) = update { it.copy(restoreNotice = shown) }
+
+    /** Replaces the settings a backup carries with [restored]; the phone's own state stays. */
+    fun restore(restored: BackupSettings) = update(restored::applyTo)
+
     fun addDataUsed(month: YearMonth, used: DataUsed) = update {
         it.copy(dataUsed = it.dataUsed + (month to (it.dataUsed[month] ?: DataUsed()) + used))
     }
@@ -117,6 +128,8 @@ class AppSettings(private val file: File? = null) {
                     setProperty(KEY_INTRODUCER_OFFER, p.introducerOfferAnswered.toString())
                     setProperty(KEY_SORT, p.sortOrder.name)
                     setProperty(KEY_PLAY_SCREEN_OFF, p.playWithScreenOff.toString())
+                    setProperty(KEY_BACKUP, p.backupToGoogle.toString())
+                    setProperty(KEY_RESTORE_NOTICE, p.restoreNotice.toString())
                     setProperty(KEY_HOLD, p.userHold?.let(::holdJson).orEmpty())
                     // Unreadable settings stay unreadable until the user chooses again.
                     setProperty(KEY_NETWORK_MODE, if (p.networkUnreadable) UNREADABLE else p.networkServers.mode.name)
@@ -147,6 +160,8 @@ class AppSettings(private val file: File? = null) {
         const val KEY_NOTIFICATION = "notificationPermissionAsked"
         const val KEY_SORT = "sortOrder"
         const val KEY_PLAY_SCREEN_OFF = "playWithScreenOff"
+        const val KEY_BACKUP = "backupToGoogle"
+        const val KEY_RESTORE_NOTICE = "restoreNotice"
         const val KEY_HOLD = "userHold"
         const val KEY_NETWORK_MODE = "networkServers"
         const val KEY_DISCOVERY = "discoveryServers"
@@ -206,6 +221,8 @@ class AppSettings(private val file: File? = null) {
                 sortOrder = props.getProperty(KEY_SORT)
                     ?.let { name -> SortOrder.entries.firstOrNull { it.name == name } } ?: defaults.sortOrder,
                 playWithScreenOff = props.getProperty(KEY_PLAY_SCREEN_OFF)?.toBooleanStrictOrNull() ?: defaults.playWithScreenOff,
+                backupToGoogle = props.getProperty(KEY_BACKUP)?.toBooleanStrictOrNull() ?: defaults.backupToGoogle,
+                restoreNotice = props.getProperty(KEY_RESTORE_NOTICE).toBoolean(),
                 userHold = props.getProperty(KEY_HOLD)?.let(::hold),
                 dataUsed = dataUsed(props.getProperty(KEY_DATA_USED).orEmpty()),
                 networkServers = NetworkServers(

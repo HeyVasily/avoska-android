@@ -31,6 +31,7 @@ import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.diagnostics.Diagnostics
 import app.avoska.diagnostics.DiagnosticsReport
 import app.avoska.AppSettings
+import app.avoska.backup.SettingsBackup
 import app.avoska.DebugHooks
 import app.avoska.R
 import app.avoska.engine.Connection
@@ -67,6 +68,7 @@ import app.avoska.ui.settings.LicenseDetailScreen
 import app.avoska.ui.settings.OpenSourceLicensesScreen
 import app.avoska.ui.settings.NetworkServersScreen
 import app.avoska.ui.settings.NetworkServersViewModel
+import app.avoska.ui.settings.RestoreNoticeDialog
 import app.avoska.ui.settings.SettingsScreen
 import app.avoska.ui.settings.SettingsViewModel
 import app.avoska.ui.settings.DataUsedScreen
@@ -226,6 +228,7 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
     AppNavigation(
         container.engine, container.settings, startStack, onExit, container.notificationDenials, container::isNetworkMetered,
         appScope = container.appScope,
+        backup = container.backup,
     )
 }
 
@@ -242,6 +245,7 @@ internal fun AppNavigation(
     },
     /** Work that outlives the screens, such as Save to Downloads. */
     appScope: CoroutineScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Default) },
+    backup: SettingsBackup = remember(engine, settings) { SettingsBackup(settings, engine) },
 ) {
     val status by engine.status.collectAsStateWithLifecycle()
     // Keep the entry key stable for the form's SavedStateHandle. Store its target separately
@@ -460,7 +464,7 @@ internal fun AppNavigation(
                                     notificationDenials = notificationDenials,
                                 )
                                 Screen.Settings -> SettingsScreen(
-                                    viewModel = viewModel { SettingsViewModel(engine, settings) },
+                                    viewModel = viewModel { SettingsViewModel(engine, settings, backup).also(DebugHooks::onSettingsViewModel) },
                                     onBack = { pop() },
                                     onOpenFolder = ::openFolder,
                                     onAddDevice = { push(Screen.AddDevice()) },
@@ -574,5 +578,14 @@ internal fun AppNavigation(
                 },
             )
         }
+    }
+    if (preferences.restoreNotice) {
+        RestoreNoticeDialog(
+            onShowDeviceId = {
+                settings.setRestoreNotice(false)
+                push(Screen.DeviceId())
+            },
+            onDismiss = { settings.setRestoreNotice(false) },
+        )
     }
 }

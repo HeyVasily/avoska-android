@@ -34,6 +34,9 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | No player for a video | `files-no-player-light.png` | `files-no-player-dark.png` | none |
 | Opening an APK before installs are allowed | `files-allow-installs-light.png` | `files-allow-installs-dark.png` | none |
 | Settings | `settings-light.png` | `settings-dark.png` | `settings.html` |
+| Settings, Backup section | `settings-backup-light.png` | `settings-backup-dark.png` | none |
+| Import settings confirmation | `settings-import-light.png` | `settings-import-dark.png` | none |
+| Notice after a restore | `restore-notice-light.png` | `restore-notice-dark.png` | none |
 | Sync network | `sync-network-light.png` | `sync-network-dark.png` | `settings.html` |
 | Data used | `data-used-light.png` | `data-used-dark.png` | none |
 | View log | `view-log-light.png` | `view-log-dark.png` | none |

@@ -1,12 +1,20 @@
 package app.avoska
 
 import android.app.ActivityManager
+import android.app.KeyguardManager
+import android.app.backup.BackupManager
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import app.avoska.backup.BackupRecord
+import app.avoska.backup.BackupSource
+import app.avoska.backup.PendingRestore
+import app.avoska.backup.RECORD_FILE
+import app.avoska.backup.SettingsBackup
+import app.avoska.backup.applyLocalRestore
 import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.diagnostics.DiagnosticRedactor
 import app.avoska.engine.BridgeProcess
@@ -123,9 +131,46 @@ class AppContainer(context: Context, demo: Boolean) {
     ) {
         context.mainExecutor.execute { requestNotificationPermission() }
     }
+    private val selection = if (demo) null else SelectionStore(File(context.filesDir, "selection.json"))
+    private val pendingRestore = if (demo) null else PendingRestore(File(context.filesDir, BackupSource.RESTORE_FILE))
+
+    init {
+        if (selection != null && pendingRestore != null) applyRestoreLocally(File(context.filesDir, "status.json"), selection, pendingRestore)
+    }
+
     private val real = if (demo) null else realEngine(context)
     val engine: SyncEngine = real ?: DemoSyncEngine(appScope)
     internal val transfers get() = real?.transfers
+
+    /** Export, import and the state of Google's backup, for Settings. */
+    internal val backup = SettingsBackup(
+        settings, engine, selection, pendingRestore,
+        record = if (demo) null else BackupRecord(File(context.filesDir, RECORD_FILE)),
+        // Demo scenes show a phone with a screen lock.
+        deviceSecure = { demo || appContext.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true },
+        restorePending = { real?.restoreSaved() },
+    )
+
+    /**
+     * Applies the local part of a restore that Android saved: the settings, the selection and the
+     * status seed, before the engine reads them. An unreadable one is dropped, so it never holds
+     * back the next backup.
+     */
+    private fun applyRestoreLocally(statusFile: File, selection: SelectionStore, pending: PendingRestore) {
+        if (!pending.exists()) return
+        val restore = pending.read() ?: return pending.clear()
+        if (restore.localApplied) return
+        val cache = StatusCache(statusFile)
+        val cached = cache.load()
+        applyLocalRestore(
+            restore.document, settings, selection,
+            hasFolder = { id -> cached?.folders.orEmpty().any { it.id == id } },
+            hasComputer = { id -> id == cached?.thisDeviceId || cached?.devices.orEmpty().any { it.id == id } },
+            cache = cache,
+        )
+        runCatching { pending.write(restore.document, localApplied = true) }
+            .onFailure { android.util.Log.w("AvoskaBackup", "restore: not saved", it) }
+    }
 
     init {
         DiagnosticLog.redactor = {
@@ -194,6 +239,8 @@ class AppContainer(context: Context, demo: Boolean) {
                         discovery = null
                         engine.setAppVisible(false)
                         noticeWaitingUpdate()
+                        // Android then asks the backup agent, which writes only what changed.
+                        if (!demo) BackupManager(appContext).dataChanged()
                     }
                 },
             )
@@ -266,7 +313,7 @@ class AppContainer(context: Context, demo: Boolean) {
             process = BridgeProcess,
             home = File(files, "syncthing"),
             dataRoot = File(files, "folders"),
-            selection = SelectionStore(File(files, "selection.json")),
+            selection = checkNotNull(selection),
             cache = StatusCache(File(files, "status.json")),
             catalogue = Catalogue(File(files, "catalogue.json"), File(files, "library"), onReadError = {
                 android.util.Log.w("AvoskaEngine", "Could not read the file catalogue", it)
@@ -281,6 +328,7 @@ class AppContainer(context: Context, demo: Boolean) {
             peerLinks = peerLinks,
             syncPolicy = ::syncPolicy,
             policyChanges = if (network == null) networkBlock else combine(network, settings.preferences, peerLinks) { a, b, c -> Triple(a, b, c) },
+            pendingRestore = pendingRestore,
             deviceName = preferredDeviceName(
                 Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME),
                 Build.MODEL,

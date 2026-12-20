@@ -22,7 +22,7 @@ Avoska keeps in its private app storage on your phone:
 - the positions where you stopped your videos;
 - a diagnostic event log of about the last 7 days (sync, connection and pairing events), which can include the names of files being synced.
 
-This data stays out of Android backups and device-to-device transfers. Remove from device and Remove folder delete copies at any time; uninstalling Avoska deletes everything it stored. Save to Downloads copies a file to your phone's Download/Avoska folder at your request; that copy is yours to keep or delete.
+Your paired computers (device ID and name), your shared folders, which files you keep and your settings go to Android's backup with Google, encrypted on the phone with your screen lock, and move to a new phone in Android's device-to-device transfer. Settings > Back up to Google turns this off and removes the copy at the next backup. Settings > Export settings… writes the same data to a file you choose. Everything else on this list stays on the phone, including the Syncthing identity. Remove from device and Remove folder delete copies at any time; uninstalling Avoska deletes everything it stored. Save to Downloads copies a file to your phone's Download/Avoska folder at your request; that copy is yours to keep or delete.
 
 ## Data that travels between your devices
 

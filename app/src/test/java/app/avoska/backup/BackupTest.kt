@@ -1,0 +1,156 @@
+package app.avoska.backup
+
+import app.avoska.AppSettings
+import app.avoska.SyncNetwork
+import app.avoska.engine.CachedStatus
+import app.avoska.engine.DataUsed
+import app.avoska.engine.DemoData
+import app.avoska.engine.Device
+import app.avoska.engine.SelectionStore
+import app.avoska.engine.SharedFolder
+import app.avoska.engine.StatusCache
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.time.YearMonth
+
+class BackupTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    private val own = DemoData.THIS_DEVICE_ID
+    private val laptop = DemoData.LAPTOP_ID
+    private val nas = DemoData.NAS_ID
+
+    /** A phone with a laptop sharing Movies, and a NAS that holds Books only under a folder password. */
+    private fun phone(files: File) {
+        AppSettings(File(files, "settings.properties")).apply {
+            setSyncNetwork(SyncNetwork.ANY)
+            setPlayWithScreenOff(false)
+            addDataUsed(YearMonth.of(2026, 12), DataUsed(local = 5, internet = 7))
+        }
+        StatusCache(File(files, "status.json")).save(CachedStatus(
+            thisDeviceId = own,
+            devices = listOf(Device(laptop, "Laptop", connected = false), Device(nas, "NAS", connected = false)),
+            folders = listOf(
+                SharedFolder("movies", "Movies", 2, deviceIds = listOf(laptop, nas), passwordDeviceIds = setOf(nas)),
+                SharedFolder("books", "Books", 1, deviceIds = listOf(nas), passwordDeviceIds = setOf(nas)),
+            ),
+            knownAddresses = mapOf(laptop to listOf("tcp://192.0.2.10:22000")),
+        ))
+        SelectionStore(File(files, "selection.json")).set("movies", "Trips", keep = true)
+        File(files, "syncthing").mkdirs()
+        File(files, "syncthing/key.pem").writeText("PRIVATE KEY")
+    }
+
+    @Test
+    fun theDocumentRoundTripsWithoutIdentityAddressesOrPasswordShares() {
+        phone(tmp.root)
+        val document = checkNotNull(BackupSource(tmp.root).read())
+        val text = document.encode().toString(Charsets.UTF_8)
+
+        assertEquals(document, BackupDocument.decode(document.encode()))
+        assertEquals(listOf(laptop, nas), document.computers.map { it.id })
+        assertEquals(listOf(BackupFolder("movies", "Movies", listOf(laptop), mapOf("Trips" to true))), document.folders)
+        assertEquals(SyncNetwork.ANY, document.settings.syncNetwork)
+        for (absent in listOf(own, "192.0.2.10", "PRIVATE KEY", "dataUsed", "books")) {
+            assertFalse("the backup holds $absent", text.contains(absent))
+        }
+    }
+
+    @Test
+    fun aRestoreReplacesTheSettingsAndAddsOnlyWhatIsMissing() {
+        phone(tmp.root)
+        val document = checkNotNull(BackupSource(tmp.root).read())
+        val target = tmp.newFolder("other")
+        val settings = AppSettings(File(target, "settings.properties")).apply {
+            addDataUsed(YearMonth.of(2026, 11), DataUsed(local = 1, internet = 1))
+        }
+        val selection = SelectionStore(File(target, "selection.json")).apply { set("movies", "Series", keep = true) }
+
+        val added = applyLocalRestore(document, settings, selection, hasFolder = { it == "movies" }, hasComputer = { it == laptop })
+
+        assertTrue(added)
+        val prefs = settings.preferences.value
+        assertEquals(SyncNetwork.ANY, prefs.syncNetwork)
+        assertFalse(prefs.playWithScreenOff)
+        assertTrue(prefs.restoreNotice)
+        assertEquals("the phone's own data used stays", 1, prefs.dataUsed.size)
+        assertEquals("the folder the phone has keeps its selection", mapOf("Series" to true), selection.snapshot("movies"))
+    }
+
+    @Test
+    fun aGoogleRestoreSeedsTheStatusAndTheSelectionOfAnEmptyInstall() {
+        phone(tmp.root)
+        val document = checkNotNull(BackupSource(tmp.root).read())
+        val target = tmp.newFolder("new")
+        val cache = StatusCache(File(target, "status.json"))
+        val selection = SelectionStore(File(target, "selection.json"))
+
+        applyLocalRestore(document, AppSettings(), selection, { false }, { false }, cache)
+
+        assertEquals(mapOf("Trips" to true), selection.snapshot("movies"))
+        val seeded = checkNotNull(cache.load())
+        assertEquals("", seeded.thisDeviceId)
+        assertEquals(listOf("movies"), seeded.folders.map { it.id })
+    }
+
+    @Test
+    fun aBadFileIsRefusedWhole() {
+        phone(tmp.root)
+        val good = checkNotNull(BackupSource(tmp.root).read()).encode().toString(Charsets.UTF_8)
+        val bad = listOf(
+            "not json",
+            good.replace("avoska-settings", "other-app"),
+            good.replace("\"version\":1", "\"version\":2"),
+            good.replace(laptop, laptop.dropLast(1) + "B"),
+            good.replace("\"syncNetwork\":\"ANY\"", "\"syncNetwork\":\"SOMETIMES\""),
+            good.replace("\"keep\":{\"Trips\":true}", "\"keep\":{\"Trips\":\"yes\"}"),
+            good + " ".repeat(BackupDocument.MAX_BYTES),
+        )
+        for (text in bad) assertNull(text.take(80), BackupDocument.decode(text.toByteArray()))
+    }
+
+    @Test
+    fun aBackupRunWritesOnlyAChangedDocumentOverAnEncryptedTransport() {
+        phone(tmp.root)
+        val source = BackupSource(tmp.root)
+
+        assertEquals(BackupStep.Keep("", current = false), backupStep(enabled = true, protected = false, oldState = "", document = source::read))
+        val write = backupStep(enabled = true, protected = true, oldState = "", document = source::read) as BackupStep.Write
+        assertEquals(BackupStep.Keep(write.state, current = true), backupStep(true, true, write.state, source::read))
+        assertEquals(BackupStep.Keep(write.state, current = false), backupStep(true, true, write.state) { null })
+        assertEquals(BackupStep.Delete, backupStep(enabled = false, protected = true, oldState = write.state, document = source::read))
+        val off = BackupStep.Delete.state
+        assertEquals(BackupStep.Keep(off, current = true), backupStep(enabled = false, protected = true, oldState = off, document = source::read))
+
+        // Switched off, Google holds no copy: Settings shows no date when it is turned on again.
+        val dated = BackupRecord.State(1_000, unencrypted = false)
+        assertEquals(BackupRecord.State(null, false), nextRecord(dated, enabled = false, BackupStep.Delete, encrypted = true, transfer = false, now = 2_000))
+        assertEquals(BackupRecord.State(2_000, false), nextRecord(dated, enabled = true, write, encrypted = true, transfer = false, now = 2_000))
+        assertNull(nextRecord(dated, enabled = true, write, encrypted = false, transfer = true, now = 2_000))
+    }
+
+    @Test
+    fun aBackupDuringAPendingRestoreKeepsWhatTheRestoreStillAdds() {
+        phone(tmp.root)
+        val source = BackupSource(tmp.root)
+        val current = checkNotNull(source.read())
+        val desktop = DemoData.SCANNED_DEVICE_ID
+        val restore = current.copy(
+            computers = current.computers + BackupComputer(desktop, "Desktop") + BackupComputer(own, "This phone"),
+            folders = current.folders + BackupFolder("music", "Music", listOf(desktop, own), mapOf("" to true)),
+        )
+        source.pending.write(restore, localApplied = true)
+
+        val merged = checkNotNull(source.read())
+
+        assertEquals(listOf(laptop, nas, desktop), merged.computers.map { it.id })
+        assertEquals(BackupFolder("music", "Music", listOf(desktop), mapOf("" to true)), merged.folders.last())
+        assertEquals(merged, BackupDocument.decode(merged.encode()))
+    }
+}

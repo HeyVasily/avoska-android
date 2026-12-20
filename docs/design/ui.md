@@ -117,6 +117,11 @@ An automatic sync's notification reads “Syncing · N%” over “3 of 12 files
 
 Settings puts the value below its title when the two would exceed the row width.
 Background sync and Offline mode are switch rows with a hint, under Sync network.
+The Backup section, before About, has the Back up to Google switch with the date of the last
+backup under it, or the reason there is none (no screen lock, backup not encrypted, off), then
+Export settings… and Import settings…. Import checks the file first and confirms with the computers
+it adds by name and the number of folders. After a restore or import that added computers, a
+one-time dialog says each computer has to accept the phone once, with Show my device ID.
 Tapping a device or folder in Settings opens a bottom sheet with the item name, icon, ID and
 state. The device ID is selectable. Folder sheets show how much data is on the phone and
 have an Open action. Remove opens a confirmation dialog. For a folder, the dialog gives the

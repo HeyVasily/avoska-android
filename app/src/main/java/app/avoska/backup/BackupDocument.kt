@@ -1,0 +1,193 @@
+package app.avoska.backup
+
+import app.avoska.Preferences
+import app.avoska.SortOrder
+import app.avoska.SyncNetwork
+import app.avoska.engine.DeviceIds
+import app.avoska.engine.Device
+import app.avoska.engine.NetworkMode
+import app.avoska.engine.NetworkServers
+import app.avoska.engine.NetworkValidation
+import app.avoska.engine.SharedFolder
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.put
+
+/** The settings a backup carries; every other preference is the phone's own state. */
+data class BackupSettings(
+    val syncNetwork: SyncNetwork,
+    val backgroundSync: Boolean,
+    val offlineMode: Boolean,
+    val networkServers: NetworkServers,
+    val sortOrder: SortOrder,
+    val playWithScreenOff: Boolean,
+    val backupToGoogle: Boolean,
+) {
+    /** [p] with these settings in place of its own. */
+    fun applyTo(p: Preferences): Preferences = p.copy(
+        syncNetwork = syncNetwork,
+        backgroundSync = backgroundSync,
+        offlineMode = offlineMode,
+        networkServers = networkServers,
+        networkUnreadable = false,
+        sortOrder = sortOrder,
+        playWithScreenOff = playWithScreenOff,
+        backupToGoogle = backupToGoogle,
+    )
+
+    companion object {
+        fun of(p: Preferences) = BackupSettings(
+            p.syncNetwork, p.backgroundSync, p.offlineMode, p.networkServers, p.sortOrder, p.playWithScreenOff, p.backupToGoogle,
+        )
+    }
+}
+
+data class BackupComputer(val id: String, val name: String)
+
+/** A shared folder: the computers that share it without a folder password, and what the phone keeps. */
+data class BackupFolder(val id: String, val label: String, val computers: List<String>, val keep: Map<String, Boolean>)
+
+/**
+ * The one document of both backups, Google's and the exported file. It never holds the phone's
+ * identity, addresses, folder passwords or any state of the phone's own.
+ */
+data class BackupDocument(
+    val settings: BackupSettings,
+    val computers: List<BackupComputer>,
+    val folders: List<BackupFolder>,
+) {
+    fun toJson(): JsonObject = buildJsonObject {
+        put("format", FORMAT)
+        put("version", VERSION)
+        put("settings", buildJsonObject {
+            put("syncNetwork", settings.syncNetwork.name)
+            put("backgroundSync", settings.backgroundSync)
+            put("offlineMode", settings.offlineMode)
+            put("networkServers", settings.networkServers.mode.name)
+            put("discoveryServers", strings(settings.networkServers.discovery))
+            put("relayServers", strings(settings.networkServers.relays))
+            put("stunServers", strings(settings.networkServers.stun))
+            put("sortOrder", settings.sortOrder.name)
+            put("playWithScreenOff", settings.playWithScreenOff)
+            put("backupToGoogle", settings.backupToGoogle)
+        })
+        put("computers", JsonArray(computers.map { c -> buildJsonObject { put("id", c.id); put("name", c.name) } }))
+        put("folders", JsonArray(folders.map { f ->
+            buildJsonObject {
+                put("id", f.id)
+                put("label", f.label)
+                put("computers", strings(f.computers))
+                put("keep", JsonObject(f.keep.toSortedMap().mapValues { JsonPrimitive(it.value) }))
+            }
+        }))
+    }
+
+    fun encode(): ByteArray = toJson().toString().toByteArray(Charsets.UTF_8)
+
+    companion object {
+        const val FORMAT = "avoska-settings"
+        const val VERSION = 1
+
+        /** Far above any real phone's computers, folders and selection. */
+        const val MAX_BYTES = 1 shl 20
+        private const val MAX_TEXT = 1024
+        private const val MAX_PATH = 4096
+
+        /**
+         * The document built from the phone's stores, without [ownId] and without shares that
+         * need a folder password; null when the settings could not be read. Folders that are
+         * being removed, and folders no computer shares without a password, are left out.
+         */
+        fun of(
+            prefs: Preferences,
+            ownId: String,
+            devices: List<Device>,
+            folders: List<SharedFolder>,
+            rules: (String) -> Map<String, Boolean>,
+            removing: Set<String> = emptySet(),
+        ): BackupDocument? {
+            if (prefs.networkUnreadable) return null
+            val computers = devices.filter { it.id != ownId }.map { BackupComputer(it.id, it.name.orEmpty()) }
+            val ids = computers.map { it.id }.toSet()
+            return BackupDocument(
+                BackupSettings.of(prefs),
+                computers,
+                folders.filter { it.id !in removing }.mapNotNull { f ->
+                    val shared = f.deviceIds.filter { it in ids && it !in f.passwordDeviceIds }
+                    if (shared.isEmpty()) null else BackupFolder(f.id, f.label, shared, rules(f.id))
+                },
+            )
+        }
+
+        /** The document in [bytes], checked whole; null when anything in it is not valid. */
+        fun decode(bytes: ByteArray): BackupDocument? {
+            if (bytes.size > MAX_BYTES) return null
+            val root = runCatching { Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)) }.getOrNull() ?: return null
+            return runCatching { parse(root) }.getOrNull()
+        }
+
+        /** [decode] of an already parsed document. */
+        fun parse(root: JsonElement): BackupDocument? = runCatching {
+            val doc = root as JsonObject
+            require(doc.text("format") == FORMAT)
+            val version = requireNotNull((doc["version"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull)
+            require(version in 1..VERSION)
+            val s = doc["settings"] as JsonObject
+            val servers = NetworkServers(
+                enumOf<NetworkMode>(s.text("networkServers")),
+                s.list("discoveryServers"), s.list("relayServers"), s.list("stunServers"),
+            )
+            require(NetworkValidation.check(servers).isEmpty())
+            val settings = BackupSettings(
+                syncNetwork = enumOf(s.text("syncNetwork")),
+                backgroundSync = s.flag("backgroundSync"),
+                offlineMode = s.flag("offlineMode"),
+                networkServers = servers,
+                sortOrder = enumOf(s.text("sortOrder")),
+                playWithScreenOff = s.flag("playWithScreenOff"),
+                backupToGoogle = s.flag("backupToGoogle"),
+            )
+            val computers = (doc["computers"] as JsonArray).map { item ->
+                val o = item as JsonObject
+                BackupComputer(requireNotNull(DeviceIds.normalize(o.text("id"))), o.text("name").also { require(it.length <= MAX_TEXT) })
+            }
+            require(computers.map { it.id }.toSet().size == computers.size)
+            val ids = computers.map { it.id }.toSet()
+            val folders = (doc["folders"] as JsonArray).map { item ->
+                val o = item as JsonObject
+                val id = o.text("id")
+                require(id.isNotEmpty() && id.length <= MAX_TEXT && id.none { it.isISOControl() })
+                val label = o.text("label").also { require(it.length <= MAX_TEXT) }
+                val shared = o.list("computers").map { requireNotNull(DeviceIds.normalize(it)) }
+                require(shared.isNotEmpty() && shared.all { it in ids })
+                val keep = (o["keep"] as JsonObject).mapValues { (path, value) ->
+                    require(path.length <= MAX_PATH && !path.startsWith("/") && path.none { it == '\u0000' })
+                    requireNotNull((value as JsonPrimitive).takeIf { !it.isString }?.booleanOrNull)
+                }
+                BackupFolder(id, label, shared.distinct(), keep)
+            }
+            require(folders.map { it.id }.toSet().size == folders.size)
+            BackupDocument(settings, computers, folders)
+        }.getOrNull()
+
+        private fun strings(values: List<String>) = JsonArray(values.map(::JsonPrimitive))
+
+        private fun JsonObject.text(key: String): String =
+            (this[key] as JsonPrimitive).also { require(it.isString) }.content
+
+        private fun JsonObject.flag(key: String): Boolean =
+            requireNotNull((this[key] as JsonPrimitive).takeIf { !it.isString }?.booleanOrNull)
+
+        private fun JsonObject.list(key: String): List<String> = (this[key] as JsonArray).map {
+            (it as JsonPrimitive).also { p -> require(p.isString && p.content.length <= MAX_TEXT) }.content
+        }
+
+        private inline fun <reified E : Enum<E>> enumOf(name: String): E = enumValues<E>().first { it.name == name }
+    }
+}
