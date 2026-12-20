@@ -317,17 +317,7 @@ a re-run, read the track with a dry run (below) and re-run only when the version
   `production`, and give the service account release rights for production in Play Console.
   That is the only change.
 - **Gate:** the job publishes only when the `release` environment variable `PLAY_PUBLISH` is
-  `true`; otherwise it shows a notice that Google Play was skipped and passes. The Play API
-  accepts uploads only for an app that already has one, and the first release on a track goes
-  out from Play Console, so the operator uploads the first App Bundle by hand, with the
-  [app signing key](#app-signing-key) export, rolls it out to closed testing, and files the
-  declarations Play asks for once a bundle declares them (foreground service `mediaPlayback` and
-  `REQUEST_INSTALL_PACKAGES`, answers in [listing.md](store/listing.md#app-content-declarations)).
-  Set `PLAY_PUBLISH` only after Google approved that first release and the app's status is no
-  longer "Draft": until then the API creates only draft releases ("Only releases with status
-  draft may be created on draft app"), and the job fails after the GitHub Release is already
-  published. A dry run (below) on the latest tag first shows that access works and what the track
-  holds.
+  `true`; otherwise it shows a notice that Google Play was skipped and passes.
 - **Dry run:** **Actions → Release → Run workflow** on a release tag with **dry_run** enabled
   also runs `play-check`, in the `release` environment, since the provider accepts only that
   environment's tokens and the environment deploys only from tags. It authenticates, opens an

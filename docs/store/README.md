@@ -1,11 +1,10 @@
 # Google Play listing
 
-Texts and images for the Avoska store listing in Google Play. Everything here is generated from
+Images for the Avoska store listing in Google Play. Everything here is generated from
 the app's own sources, so it can be retaken after a UI change.
 
 | File | What it is | Play's requirement it meets |
 |---|---|---|
-| `listing.md` | App name, short and full description, category, tags, contact fields, App content declarations | Name up to 30 characters, short description up to 80, full description up to 4000 |
 | `icon-512.png` | Hi-res icon: the adaptive launcher icon at full bleed on its background `#ECE7FF` | 512 × 512, 32-bit PNG with alpha, up to 1 MB; Play rounds the corners itself |
 | `feature-graphic.png` | Feature graphic: icon, name, the tagline "Files from your computers, always at hand" and the On device tab with mixed files | 1024 × 500, PNG without alpha, up to 15 MB |
 | `screenshots/<scene>-light.png` | Phone screenshots, light theme, plain | 2 to 8 per set, 24-bit PNG without alpha, 1080 × 1920 (9:16), each side 320 to 3840 px |
