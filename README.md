@@ -15,9 +15,19 @@ Avoska brings files from the [Syncthing](https://syncthing.net) folders on your 
 - **Video, offline.** Videos kept on the phone play in Avoska wherever you are, with the screen on or off, or open in another player, such as VLC.
 - **Respects your phone.** A sync is a short Android job that finishes and leaves. It runs on the networks you allow (Wi-Fi by default), background sync runs mostly while the phone charges on Wi-Fi, and the notification offers Pause and Stop.
 
-**Next:** F-Droid and Google Play.
+## Install
 
-**Status:** in active development toward the first release on GitHub Releases; this page describes that release. For Android 14 and newer.
+For Android 14 and newer.
+
+- **GitHub:** the APK of every version is on [Releases](https://github.com/HeyVasily/avoska-android/releases).
+- **Google Play, closed test:** open to anyone.
+  1. Join the [Avoska testers](https://groups.google.com/g/avoska-testers) group.
+  2. Open the [test page](https://play.google.com/apps/testing/app.avoska) with the same Google account and tap *Become a tester*.
+  3. Install [Avoska from Google Play](https://play.google.com/store/apps/details?id=app.avoska).
+
+  Feedback goes to [Issues](https://github.com/HeyVasily/avoska-android/issues).
+
+**Next:** F-Droid.
 
 ## Build
 
