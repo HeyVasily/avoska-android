@@ -233,7 +233,9 @@ build paths; the workflow checks that the APKs bundletool generates from the two
 byte-identical. The signing job then signs
 the APK with `apksigner` and the App Bundle with `jarsigner`, both with the release key, and
 verifies both. The publish job attaches `avoska-vN.N.N.apk`, `avoska-vN.N.N.aab` and their
-SHA-256 files to a GitHub Release using the notes from the tagged commit.
+SHA-256 files to a GitHub Release. Its notes are the notes file of the tagged commit followed by
+Changes: `dev/release-github-notes.sh` lists the title of every pull request merged since the
+previous release tag, without the `Prepare release` ones.
 Only the publish job has write access to repository contents.
 
 The App Bundle is the Google Play upload. The release key is also the Play upload key, and Play
