@@ -817,7 +817,8 @@ class FilesViewModel(
         }
         // Files added on the phone show in their directory before any index has them.
         val added = byFolder?.get(folderId).orEmpty().takeUnless { searchOnly }.orEmpty()
-        val listed = listing?.let { (it.entries + it.onDevice).map { entry -> entry.ref } }.orEmpty()
+        // An added file's own row gives way only to a row this tab shows, which then carries its change.
+        val listed = (if (ui.tab == FilesTab.ALL) listing?.entries else onDevice).orEmpty().map { it.ref }
         val rows = if (ui.tab == FilesTab.ALL) listing?.entries?.map { row(it, false) }?.plus(addedRows(folderId, dir, under = false, added, listed))
             else onDevice?.map { row(it, true) }?.plus(addedRows(folderId, dir, under = true, added, listed))
         val list = if (listing?.acceptFailed == true && ui.tab == FilesTab.ALL && status.listSource != ListSource.OFFLINE) {

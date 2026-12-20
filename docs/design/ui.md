@@ -86,7 +86,7 @@ the state follows in the accent colour: "sent with the next Sync", "sent", "copy
 not copy" in the error colour. A file inside a folder with such a change says "Deleting with Series",
 "Renaming with Series" or "Moving with Series". A file added from another app is a row of its
 directory before any computer has it, with the switch on and greyed and "Adding from this phone";
-a tap opens its menu. Once the folder's list has that name, its listed row shows the change. On the
+a tap opens its menu. Once the tab lists that name, also in another case, its listed row shows the change. On the
 On device tab, a group of added files alone has no Remove. The menu has Cancel deletion, Cancel rename, Cancel move or Cancel adding
 where Rename…, Move… and Delete… were, Dismiss for a failed copy, and none once a computer has
 the change; a file inside a changed folder cancels the folder's change.

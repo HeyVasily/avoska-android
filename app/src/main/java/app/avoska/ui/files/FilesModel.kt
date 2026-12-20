@@ -68,12 +68,14 @@ data class RowChange(val pending: PendingChangeRow, val inside: Boolean = false)
 
 /**
  * The change of [ref] itself or of a folder above it, among one folder's queued [changes]; a new
- * file that the index already lists, as after a computer received it, keeps its change in that row.
+ * file that the index already lists, as after a computer received it, keeps its change in that row,
+ * also under a name that differs only in case, as [addedRows] leaves it out then.
  */
 internal fun rowChange(ref: FileRef, changes: List<PendingChangeRow>): RowChange? =
     changes.firstOrNull { row -> row.change.from?.let { ref.path.isAtOrUnder(it) && it.isNotEmpty() } == true }
         ?.let { RowChange(it, inside = it.change.from != ref.path) }
-        ?: changes.firstOrNull { it.change.kind == PhoneChange.Kind.NEW && it.change.to == ref.path }?.let { RowChange(it) }
+        ?: changes.firstOrNull { it.change.kind == PhoneChange.Kind.NEW && it.change.to?.lowercase() == ref.path.lowercase() }
+            ?.let { RowChange(it) }
 
 /**
  * Rows for files added on the phone that no index has yet, from their changes: each at

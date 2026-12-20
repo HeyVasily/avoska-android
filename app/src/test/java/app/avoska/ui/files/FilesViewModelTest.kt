@@ -862,7 +862,7 @@ class FilesViewModelTest {
             viewModel.uiState.first { s -> s.rows?.any { it.change?.kind == ChangeKind.ADD } == true }
         }.rows!!
         assertEquals(rows.map { it.entry.ref }.distinct(), rows.map { it.entry.ref })
-        assertEquals(listOf("Drone footage raw.mov"), rows.filter { it.change?.kind == ChangeKind.ADD }.map { it.entry.name })
+        assertEquals(listOf("Drone footage raw.mov", "Notes.pdf"), rows.filter { it.change?.kind == ChangeKind.ADD }.map { it.entry.name }.sorted())
         assertTrue(rows.none { it.added || it.entry.name == "notes.PDF" })
         collector.cancel()
     }
