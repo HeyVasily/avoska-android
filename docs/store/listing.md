@@ -80,7 +80,7 @@ Avoska is free and open source under the MIT license, built on Syncthing, which 
 For the operator to fill in Play Console.
 
 - Email: required, shown on the listing.
-- Website: https://github.com/HeyVasily/avoska-android
+- Website: https://heyvasily.com/#avoska
 - Phone: optional.
 - Privacy policy URL: https://github.com/HeyVasily/avoska-android/blob/master/docs/privacy.md (also the Settings row Privacy policy in the app).
 
