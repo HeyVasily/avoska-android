@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -63,6 +64,7 @@ internal fun SettingsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val sheet by viewModel.sheet.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     LaunchedEffect(viewModel, context) {
         viewModel.removalMessages.collect { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
     }
@@ -160,6 +162,18 @@ internal fun SettingsScreen(
                 onClick = onOpenSourceLicenses,
             )
             SettingsRow(title = stringResource(R.string.about), chevron = true, onClick = { showAbout = true })
+            val noBrowser = stringResource(R.string.privacy_policy_no_browser, PRIVACY_POLICY_URL)
+            SettingsRow(
+                title = stringResource(R.string.privacy_policy),
+                chevron = true,
+                onClick = {
+                    try {
+                        uriHandler.openUri(PRIVACY_POLICY_URL)
+                    } catch (_: IllegalArgumentException) {
+                        Toast.makeText(context, noBrowser, Toast.LENGTH_LONG).show()
+                    }
+                },
+            )
         }
     }
     sheet?.let {
@@ -178,6 +192,9 @@ internal fun SettingsScreen(
         )
     }
 }
+
+/** The privacy policy page in the public repository (docs/privacy.md). */
+const val PRIVACY_POLICY_URL = "https://github.com/HeyVasily/avoska-android/blob/master/docs/privacy.md"
 
 fun networkTitle(network: SyncNetwork): Int = when (network) {
     SyncNetwork.OFF -> R.string.network_off
