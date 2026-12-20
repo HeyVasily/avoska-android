@@ -657,4 +657,21 @@ class AppNavigationTest {
         }
         compose.onNodeWithText(label(R.string.computers_title)).assertIsDisplayed()
     }
+
+    @Test
+    fun theStripOfChangesOpensThePendingChangesWhereACancelDropsTheChange() {
+        val engine = DemoSyncEngine(CoroutineScope(Dispatchers.Main), autoAdvance = false).apply { connectPendingDevices() }
+        engine.deleteEverywhere(DemoData.FOLDER_ID, "Notes.pdf")
+        engine.renameFile(DemoData.FOLDER_ID, "Altai trip 2024.mp4", "Altai 2024.mp4")
+        compose.setContent { AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.Folders), onExit = {}) } }
+        val strip = compose.onNodeWithText("2 changes wait for the next Sync")
+        strip.assertIsDisplayed().performClick()
+        compose.onNodeWithText(label(R.string.pending_changes_title)).assertIsDisplayed()
+        compose.onNodeWithText("Renaming Altai trip 2024.mp4 to Altai 2024.mp4").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Cancel Deleting Notes.pdf").performClick()
+        compose.waitUntil(5_000) { engine.phoneChanges.value.size == 1 }
+        compose.onNodeWithText("Deleting Notes.pdf").assertDoesNotExist()
+        compose.onNodeWithContentDescription(label(R.string.back)).performClick()
+        compose.onNodeWithText("1 change waits for the next Sync").assertIsDisplayed()
+    }
 }

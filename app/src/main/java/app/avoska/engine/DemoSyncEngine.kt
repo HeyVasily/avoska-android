@@ -457,10 +457,13 @@ class DemoSyncEngine(
     }
 
     override fun renameFile(folderId: String, from: String, to: String): ChangeRefusal? =
-        queue(PhoneChange("", folderId, PhoneChange.Kind.RENAME, from = from, to = to))
+        queue(PhoneChange("", folderId, PhoneChange.Kind.RENAME, from = from, to = to, directory = isDirectory(folderId, from)))
 
     override fun deleteEverywhere(folderId: String, path: String): ChangeRefusal? =
-        queue(PhoneChange("", folderId, PhoneChange.Kind.DELETE, from = path))
+        queue(PhoneChange("", folderId, PhoneChange.Kind.DELETE, from = path, directory = isDirectory(folderId, path)))
+
+    private fun isDirectory(folderId: String, path: String) =
+        state.value.files.keys.any { it.folderId == folderId && it.path.startsWith("$path/") }
 
     override fun newFileRefusal(folderId: String, path: String): ChangeRefusal? =
         PhoneChanges.destinationProblem(path)
@@ -485,6 +488,13 @@ class DemoSyncEngine(
         changes.value = changes.value.filterNot { it.id == id }
         copying.value = copying.value - id
         return true
+    }
+
+    /** Simulation: the copy of the added file [id] failed; it leaves the queue and stays listed until dismissed. */
+    fun failCopy(id: String) {
+        val change = changes.value.firstOrNull { it.id == id } ?: return
+        changes.value = changes.value - change
+        copying.value = copying.value + (id to CopyProgress(0, change.size, failed = true, folderId = change.folderId, path = change.to.orEmpty()))
     }
 
     /** Simulation: a Sync that is sending the queued changes from the phone, before any download. */

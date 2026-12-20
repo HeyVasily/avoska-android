@@ -112,6 +112,8 @@ fun FilesScreen(
     onAccepted: (FolderOffer) -> Unit = {},
     active: Boolean = true,
     onOpenNetworkServers: () -> Unit = {},
+    /** Opens the Pending changes screen from the strip of changes. */
+    onOpenChanges: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val query by viewModel.search.query.collectAsStateWithLifecycle()
@@ -204,15 +206,16 @@ fun FilesScreen(
                         viewModel.folderId, state.connection, state.offers, state.passwordProblem, viewModel::turnOffOfflineMode,
                         viewModel::acceptOffer, viewModel::ignoreOffer, onFolderPassword,
                     )
-                    val changes by viewModel.changes.collectAsStateWithLifecycle()
-                    val changesExpanded by viewModel.changesExpanded.collectAsStateWithLifecycle()
-                    PhoneChangesBanner(changes, changesExpanded, viewModel::toggleChanges, viewModel::cancelChange)
                     if (!state.changesReadable) ChangesUnreadableBanner(viewModel::requestResetChanges)
                     state.introducerOffer?.let { offer ->
                         IntroducerBanner(offer) { accept -> viewModel.answerIntroducerOffer(offer.deviceId, accept) }
                     }
                 }
                 Tabs(state, viewModel::selectTab)
+                if (!viewModel.searchOnly) {
+                    val changes by viewModel.changesSummary.collectAsStateWithLifecycle()
+                    PendingChangesStrip(changes, onOpenChanges)
+                }
             }
         },
         bottomBar = {
@@ -247,10 +250,18 @@ fun FilesScreen(
         @Composable
         fun fileRow(row: FileRow, path: String? = null) = FileRowItem(
             row = row,
-            onClick = { if (row.entry.isFolder) onOpenFolder(row.entry.ref.folderId, row.entry.ref.path) else viewModel.openFile(row) },
+            onClick = {
+                when {
+                    // A file added on the phone is not in the folder yet: only its menu applies.
+                    row.added -> viewModel.showMenu(row.entry.ref)
+                    row.entry.isFolder -> onOpenFolder(row.entry.ref.folderId, row.entry.ref.path)
+                    else -> viewModel.openFile(row)
+                }
+            },
             onToggle = { viewModel.toggleKeep(row, it) },
             onMenu = { viewModel.showMenu(row.entry.ref) },
             path = path,
+            folderLabel = path?.let { state.search?.labels?.get(row.entry.ref.folderId) } ?: state.folderLabel,
         )
         val search = state.search?.takeIf { query != null }
         if (search != null) {
@@ -491,6 +502,8 @@ private fun FileRowItem(
     onMenu: () -> Unit,
     /** A search result's folder, shown under its name. */
     path: String? = null,
+    /** The shared folder's label, for a move to its root. */
+    folderLabel: String = "",
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -516,7 +529,26 @@ private fun FileRowItem(
                 )
             }
             val state = entry.state
-            if (state is EntryState.Downloading) {
+            val change = row.change
+            if (change != null) {
+                // What the change does, then its state, in place of the size and state.
+                Text(
+                    rowChangeText(change, folderLabel),
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.MiddleEllipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    changeStateText(change.pending),
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = changeStateColor(change.pending),
+                )
+            } else if (state is EntryState.Downloading) {
                 ThinProgress(
                     progress = state.doneBytes.toFloat() / state.totalBytes.coerceAtLeast(1),
                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp).heightIn(max = 4.dp),
@@ -537,7 +569,7 @@ private fun FileRowItem(
             checked = entry.keep,
             onCheckedChange = onToggle,
             // Until a computer has confirmed its change, the file stays on the phone.
-            enabled = !(row.pending && entry.keep),
+            enabled = !(row.pending && entry.keep) && row.change == null,
             modifier = Modifier.semantics { contentDescription = keepLabel },
         )
         IconButton(onClick = onMenu) {

@@ -1,28 +1,121 @@
 package app.avoska.ui.files
 
 import app.avoska.SortOrder
+import app.avoska.engine.CopyProgress
 import app.avoska.engine.Entry
 import app.avoska.engine.EntryState
+import app.avoska.engine.FileKind
+import app.avoska.engine.FileRef
+import app.avoska.engine.PhoneChange
 import app.avoska.engine.PhoneChanges
+import app.avoska.engine.isAtOrUnder
+import app.avoska.open.MimeTypes
 
 enum class FilesTab { ALL, ON_DEVICE }
 
-enum class MenuAction { DOWNLOAD_NOW, OPEN, OPEN_WITH, SAVE_TO_DOWNLOADS, RENAME, MOVE, DELETE, DETAILS }
+enum class MenuAction { DOWNLOAD_NOW, OPEN, OPEN_WITH, SAVE_TO_DOWNLOADS, RENAME, MOVE, DELETE, CANCEL_CHANGE, DETAILS }
+
+/** What a change from the phone does, as the user sees it: a new name in another directory is a move. */
+enum class ChangeKind { ADD, DELETE, RENAME, MOVE }
+
+val PhoneChange.shownKind: ChangeKind
+    get() = when (kind) {
+        PhoneChange.Kind.NEW -> ChangeKind.ADD
+        PhoneChange.Kind.DELETE -> ChangeKind.DELETE
+        PhoneChange.Kind.RENAME ->
+            if (from.orEmpty().substringBeforeLast('/', "") == to.orEmpty().substringBeforeLast('/', "")) ChangeKind.RENAME
+            else ChangeKind.MOVE
+    }
+
+/** A change from the phone not yet confirmed; [copy] while an added file is copied in, or after its copy failed. */
+data class PendingChangeRow(val change: PhoneChange, val copy: CopyProgress?) {
+    val failed: Boolean get() = copy?.failed == true
+
+    /** Cancel, or Dismiss for a failed copy; nothing once a computer has the change. */
+    val cancellable: Boolean get() = failed || change.state != PhoneChange.State.CONFIRMED
+}
+
+/**
+ * Every change no computer has confirmed, with its copy: failed copies first, which have left
+ * the queue and stay until dismissed, then the queue in the order it is sent.
+ */
+fun pendingChangeRows(queue: List<PhoneChange>, copies: Map<String, CopyProgress>): List<PendingChangeRow> {
+    val queued = queue.mapTo(mutableSetOf()) { it.id }
+    val failed = copies.filter { (id, copy) -> copy.failed && id !in queued }
+        .map { (id, copy) -> PendingChangeRow(PhoneChange(id, copy.folderId, PhoneChange.Kind.NEW, to = copy.path), copy) }
+    return failed + queue.map { PendingChangeRow(it, copies[it.id]) }
+}
+
+/** How many changes are in each state, for the one line of the strip of changes. */
+data class ChangesSummary(val failedCopies: Int = 0, val copying: Int = 0, val sent: Int = 0, val waiting: Int = 0) {
+    val count: Int get() = failedCopies + copying + sent + waiting
+}
+
+internal fun changesSummary(rows: List<PendingChangeRow>): ChangesSummary = ChangesSummary(
+    failedCopies = rows.count { it.failed },
+    copying = rows.count { !it.failed && (it.copy != null || it.change.state == PhoneChange.State.COPYING) },
+    sent = rows.count { it.copy == null && it.change.state == PhoneChange.State.CONFIRMED },
+    waiting = rows.count { it.copy == null && it.change.state == PhoneChange.State.QUEUED },
+)
+
+/**
+ * The change a row carries: one of its own, or of a folder above it ([inside]), whose cancel
+ * cancels the folder's change.
+ */
+data class RowChange(val pending: PendingChangeRow, val inside: Boolean = false) {
+    val kind: ChangeKind get() = pending.change.shownKind
+}
+
+/** The change of [ref] itself or of a folder above it, among one folder's queued [changes]. */
+internal fun rowChange(ref: FileRef, changes: List<PendingChangeRow>): RowChange? =
+    changes.firstOrNull { row -> row.change.from?.let { ref.path.isAtOrUnder(it) && it.isNotEmpty() } == true }
+        ?.let { RowChange(it, inside = it.change.from != ref.path) }
+
+/**
+ * Rows for files added on the phone that no index has yet, from their changes: each at
+ * [dir] itself, or anywhere under it with [under]. On the phone and selected, as they will be.
+ */
+internal fun addedRows(folderId: String, dir: String, under: Boolean, changes: List<PendingChangeRow>): List<FileRow> =
+    changes.mapNotNull { row ->
+        val path = row.change.to?.takeIf { row.change.kind == PhoneChange.Kind.NEW && row.change.folderId == folderId } ?: return@mapNotNull null
+        val ref = FileRef(folderId, path)
+        if (if (under) dir.isNotEmpty() && !path.startsWith("$dir/") else ref.parent != dir) return@mapNotNull null
+        val entry = Entry(
+            ref = ref,
+            kind = if (MimeTypes.isVideo(path)) FileKind.VIDEO else FileKind.DOCUMENT,
+            sizeBytes = row.copy?.totalBytes ?: row.change.size,
+            // The newest file of its directory.
+            modifiedMillis = Long.MAX_VALUE,
+            keep = true,
+            state = EntryState.OnDevice,
+            localBytes = 0,
+            hasLocalCopy = false,
+        )
+        FileRow(entry, onDeviceTab = under, changes = true, pending = true, change = RowChange(row))
+    }
 
 /**
  * An engine entry as a row. [onDeviceTab] rows sit under an [OnDeviceGroup] that names their folder.
- * [changes]: its folder takes changes from the phone. [pending]: a change of it that no computer has
- * confirmed, which keeps it on the phone.
+ * [changes]: its folder takes changes from the phone. [pending]: a change of it or inside it that no
+ * computer has confirmed, which keeps it on the phone. [change]: the change the row shows.
  */
 data class FileRow(
     val entry: Entry,
     val onDeviceTab: Boolean = false,
     val changes: Boolean = false,
     val pending: Boolean = false,
+    val change: RowChange? = null,
 ) {
+    /** A file added on the phone that no index has yet: only its change applies. */
+    val added: Boolean get() = change?.kind == ChangeKind.ADD
+
     /** Only the actions that apply to the entry's state (ui.md, flow 3). */
     val menuActions: List<MenuAction>
         get() = buildList {
+            if (added) {
+                if (change!!.pending.cancellable) add(MenuAction.CANCEL_CHANGE)
+                return@buildList
+            }
             val onDevice = entry.hasLocalCopy
             if (onDevice && !entry.isFolder) {
                 add(MenuAction.OPEN)
@@ -39,6 +132,7 @@ data class FileRow(
                 add(MenuAction.MOVE)
                 add(MenuAction.DELETE)
             }
+            if (change?.pending?.cancellable == true) add(MenuAction.CANCEL_CHANGE)
             add(MenuAction.DETAILS)
         }
 }

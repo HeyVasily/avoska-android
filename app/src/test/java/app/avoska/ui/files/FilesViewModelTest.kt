@@ -22,6 +22,8 @@ import app.avoska.engine.Entry
 import app.avoska.engine.FileList
 import app.avoska.engine.Listing
 import app.avoska.engine.MB
+import app.avoska.engine.AddFilesResult
+import app.avoska.engine.NewFile
 import app.avoska.engine.OpenTarget
 import app.avoska.engine.SyncEngine
 import app.avoska.open.OpenResult
@@ -805,6 +807,46 @@ class FilesViewModelTest {
             .rows!!.single { it.entry.ref == drone }
         model.toggleKeep(row, true)
         assertEquals(FilesMessage.SelectionNotSaved, withTimeout(TIMEOUT) { model.uiState.first { it.message != null } }.message)
+        collector.cancel()
+    }
+
+    @Test
+    fun changedRowsStayWithTheirCancelAndAddedFilesShowInTheirDirectory() = runBlocking {
+        val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
+        engine.deleteEverywhere(DemoData.FOLDER_ID, "Notes.pdf")
+        engine.renameFile(DemoData.FOLDER_ID, "Altai trip 2024.mp4", "Courses/Altai trip 2024.mp4")
+        engine.deleteEverywhere(DemoData.FOLDER_ID, "Series")
+        val added = engine.addFiles(
+            DemoData.FOLDER_ID,
+            listOf(NewFile("Boarding pass.pdf", 2 * MB) { "".byteInputStream() }, NewFile("Series/Extra.mkv", MB) { "".byteInputStream() }),
+        ) as AddFilesResult.Queued
+        engine.failCopy(added.ids[1])
+        fun rows() = runBlocking { withTimeout(TIMEOUT) { viewModel.uiState.first { s -> s.rows?.any { it.added } == true } } }.rows!!
+            .associateBy { it.entry.name }
+
+        val root = rows()
+        val notes = root.getValue("Notes.pdf")
+        assertEquals(ChangeKind.DELETE, notes.change?.kind)
+        assertTrue(MenuAction.CANCEL_CHANGE in notes.menuActions && MenuAction.DELETE !in notes.menuActions)
+        assertEquals(ChangeKind.MOVE, root.getValue("Altai trip 2024.mp4").change?.kind)
+        // Added on the phone and in no index yet: a row of its own directory, with only its cancel.
+        val pass = root.getValue("Boarding pass.pdf")
+        assertTrue(pass.entry.keep)
+        assertEquals(listOf(MenuAction.CANCEL_CHANGE), pass.menuActions)
+        assertFalse("Extra.mkv" in root)
+
+        // Inside a deleted folder every file carries the folder's change; a failed copy offers Dismiss.
+        val series = modelFor(engine, AppSettings(), DemoData.FOLDER_ID, dir = "Series")
+        val inside = withTimeout(TIMEOUT) { series.uiState.first { s -> s.rows?.any { it.added } == true } }.rows!!
+        assertTrue(inside.filterNot { it.added }.all { it.change?.inside == true && it.change?.kind == ChangeKind.DELETE })
+        assertTrue(inside.single { it.added }.change!!.pending.failed)
+
+        viewModel.onMenuAction(notes, MenuAction.CANCEL_CHANGE)
+        viewModel.onMenuAction(pass, MenuAction.CANCEL_CHANGE)
+        withTimeout(TIMEOUT) {
+            viewModel.uiState.first { s -> s.rows?.none { it.added } == true && s.rows?.single { it.entry.name == "Notes.pdf" }?.change == null }
+        }
+        assertTrue(engine.phoneChanges.value.none { it.from == "Notes.pdf" || it.to == "Boarding pass.pdf" })
         collector.cancel()
     }
 

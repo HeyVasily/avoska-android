@@ -44,13 +44,13 @@ the folder list.
 From top to bottom:
 
 1. Top bar: folder name, connection status with "Synced … ago" after it, or "List from … ago" while no computer of the folder has confirmed the list on its current connection, then Search, Sort and Settings. The back arrow appears in a subfolder or when the folder list is beneath Files.
-2. Tabs: "All files" and "On device" with the size kept on the device.
+2. Tabs: "All files" and "On device" with the size kept on the device, then the line of pending changes while any waits.
 3. File rows: type icon, name, size and state, a "keep on device" switch, a menu button.
 4. Bottom bar: size waiting for download, free space and Sync. With no selection or local copies it says "Turn on what you want on this phone. It downloads by itself." During a sync, started with Sync or by itself, it shows progress, Pause and Stop. While the sync sends changes from the phone, it says "Sending changes from the phone" over the number of changes left; until it has files to download, "Starting sync…".
 
 The top bar, banners and tabs form one header that scrolls away as the file list scrolls down
 and comes back as soon as it scrolls up; a fling takes it fully away or back. A drag on the
-header moves it too, so a long header, such as an expanded banner in landscape, can be pushed
+header moves it too, so a long header, such as several banners in landscape, can be pushed
 away. The status bar area stays covered. The header stays while the list is too short to
 scroll, in search, and over a message.
 
@@ -71,7 +71,7 @@ first index is due. Without a connected folder peer, it asks the user to connect
 Offline mode, an unavailable list and a removed folder each have their own message.
 A successful empty browse shows "This folder is empty" after an index arrives or 30 seconds with a connected folder peer.
 
-Row menu actions are Download now, Open, Open with, Save to Downloads, Rename…, Move…, Delete… and Details.
+Row menu actions are Download now, Open, Open with, Save to Downloads, Rename…, Move…, Delete…, the cancel of a change and Details.
 Open, Open with and Save to Downloads appear for files with a copy on the device. Rename…, Move… and
 Delete… appear for such files, and for folders shown On device, in a folder that takes changes from
 the phone, unless the file or something in the folder has a change no computer has confirmed or its
@@ -79,15 +79,26 @@ name has control characters or spaces at its ends. A folder's Delete… says tha
 everything in it are deleted; its Move… does not list the folder itself. The
 switch removes a copy from the device; the On device group keeps its Remove.
 
-Changes from the phone that no computer has confirmed show in a banner on Files. One change shows
-as its row: the change on one line, cut in the middle when the names are long, its state under
-it, and Cancel. Several fold into one line with Show: "2 changes wait for the next Sync" when all are in one
-state, or a count per state, such as "1 sent · 1 waits for the next Sync". Show lists every row
-in the banner, which scrolls beyond about five rows or a third of the window, and Hide folds it
-again. The choice lasts while the screen is open and two or more changes wait. A
-failed copy of an added file comes first, with Dismiss. An unreadable queue of changes shows a banner with Reset
-changes, which asks first. The top bar, banners and tabs share the screen background, so the list
-never shows between them.
+A change from the phone that no computer has confirmed shows in its row. The row keeps its name
+and its switch is greyed; under the name, what happens takes the place of the size, cut in the middle
+when the names are long ("Deleting everywhere", "Renaming to …", "Moving to Movies / Courses"), and
+the state follows in the accent colour: "sent with the next Sync", "sent", "copying… 40%", or "could
+not copy" in the error colour. A file inside a folder with such a change says "Deleting with Series",
+"Renaming with Series" or "Moving with Series". A file added from another app is a row of its
+directory before any computer has it, with the switch on and greyed and "Adding from this phone";
+a tap opens its menu. The menu has Cancel deletion, Cancel rename, Cancel move or Cancel adding
+where Rename…, Move… and Delete… were, Dismiss for a failed copy, and none once a computer has
+the change; a file inside a changed folder cancels the folder's change.
+
+While any change waits, a single line under the tabs, and at the top of the folder list, counts
+every folder's changes: "3 changes wait for the next Sync" when all are in one state, or a count
+per state, such as "1 sent · 1 waits for the next Sync", with a chevron. Tapping it opens Pending
+changes in a container transform: the line grows into the screen, and Back, also the predictive
+gesture, shrinks the screen into the line. Pending changes lists every change, a failed copy first:
+the change on up to two lines ("Renaming A to B"), its folder and directory ("Movies · Series"), its
+state, and Cancel or Dismiss. An unreadable queue of changes shows a banner with Reset changes,
+which asks first, in place of the line. The top bar, banners, tabs and the line share the screen
+background, so the list never shows between them.
 
 Folder rows show the full size. A partly selected folder shows “2.9 of 8.4 GB selected”.
 Files with an older local copy show “Update available” in the row and details.

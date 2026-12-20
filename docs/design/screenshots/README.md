@@ -26,8 +26,9 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Rename dialog | `files-rename-light.png` | `files-rename-dark.png` | none |
 | Folder menu, folder on the phone | `files-folder-menu-light.png` | `files-folder-menu-dark.png` | none |
 | Delete everywhere confirmation, folder | `files-folder-delete-light.png` | `files-folder-delete-dark.png` | none |
-| Changes from the phone, folded, while a Sync sends them | `files-changes-light.png` | `files-changes-dark.png` | none |
-| Changes from the phone, listed | `files-changes-expanded-light.png` | `files-changes-expanded-dark.png` | none |
+| Changes from the phone in their rows, with the line of pending changes | `files-changes-light.png` | `files-changes-dark.png` | none |
+| Menu of a folder with a waiting delete | `files-changes-menu-light.png` | `files-changes-menu-dark.png` | none |
+| Pending changes | `pending-changes-light.png` | `pending-changes-dark.png` | none |
 | Adding a file from another app | `share-light.png` | `share-dark.png` | none |
 | Built-in player, paused with the controls and system bars | `player-light.png` | `player-dark.png` | none |
 | No player for a video | `files-no-player-light.png` | `files-no-player-dark.png` | none |

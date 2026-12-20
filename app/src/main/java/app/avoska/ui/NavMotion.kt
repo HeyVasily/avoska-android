@@ -2,6 +2,8 @@ package app.avoska.ui
 
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -11,7 +13,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Shape
 import androidx.navigation3.scene.Scene
+import androidx.navigation3.ui.LocalNavAnimatedContentScope
+import androidx.navigation3.ui.NavDisplay
 
 /*
  * Material's shared axis Z, shortened: going deeper the new screen grows from 92 % as the old one
@@ -53,4 +61,44 @@ internal fun <T : Any> predictiveZoomOut(): AnimatedContentTransitionScope<Scene
         // The leaving screen stays on top.
         targetContentZIndex = -1f,
     )
+}
+
+/** The layout around the screens, for elements that move from one screen into the next; null outside it. */
+internal val LocalSharedTransitionScope = staticCompositionLocalOf<SharedTransitionScope?> { null }
+
+private const val PENDING_CHANGES_KEY = "pending-changes"
+private const val CONTAINER_MILLIS = 300
+
+/**
+ * Material's container transform between the strip of changes and the Pending changes screen:
+ * the strip's bounds grow into the screen, the strip fading out as the screen fades in; Back is
+ * the mirror. Without the screens' layout (previews, tests), nothing moves.
+ */
+@Composable
+internal fun Modifier.pendingChangesBounds(shape: Shape): Modifier {
+    val layout = LocalSharedTransitionScope.current ?: return this
+    val screen = LocalNavAnimatedContentScope.current
+    return with(layout) {
+        this@pendingChangesBounds.sharedBounds(
+            rememberSharedContentState(PENDING_CHANGES_KEY),
+            screen,
+            enter = fadeIn(tween(CONTAINER_MILLIS / 2, CONTAINER_MILLIS / 6, LinearOutSlowInEasing)),
+            exit = fadeOut(tween(CONTAINER_MILLIS / 4, easing = FastOutLinearInEasing)),
+            boundsTransform = { _, _ -> tween(CONTAINER_MILLIS, easing = FastOutSlowInEasing) },
+            resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
+            clipInOverlayDuringTransition = OverlayClip(shape),
+        )
+    }
+}
+
+/**
+ * The Pending changes screen's own transitions: the screen beneath stays as it is while the shared
+ * bounds above move, both ways and under the predictive back gesture.
+ */
+internal fun containerTransformMetadata(): Map<String, Any> {
+    // A fade to full opacity: the screen beneath stays until the bounds have moved.
+    val keep = ContentTransform(EnterTransition.None, fadeOut(tween(CONTAINER_MILLIS), targetAlpha = 1f))
+    return NavDisplay.transitionSpec { keep } +
+        NavDisplay.popTransitionSpec { keep } +
+        NavDisplay.predictivePopTransitionSpec { keep }
 }
