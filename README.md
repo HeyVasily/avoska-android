@@ -4,6 +4,21 @@
 
 Avoska brings files from the [Syncthing](https://syncthing.net) folders on your computers to your phone. Browse everything they share, switch on what you want with you, and open it offline. An *avoska* is a string bag: light, always at hand, filled with exactly what you choose.
 
+## Install
+
+<p>
+  <a href="https://github.com/HeyVasily/avoska-android/releases/latest"><img src="https://raw.githubusercontent.com/Kunzisoft/Github-badge/main/get-it-on-github.png" height="80" alt="Get it on GitHub"></a>
+  <a href="https://play.google.com/apps/testing/app.avoska"><img src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png" height="80" alt="Get it on Google Play"></a>
+</p>
+
+The GitHub badge opens the latest release with its APK. On Google Play, Avoska is in a closed test that anyone can join:
+
+1. Join the [Avoska testers](https://groups.google.com/g/avoska-testers) group.
+2. Open the [test page](https://play.google.com/apps/testing/app.avoska) with the same Google account and tap *Become a tester*.
+3. Install [Avoska from Google Play](https://play.google.com/store/apps/details?id=app.avoska).
+
+For Android 14 and newer. Feedback goes to [Issues](https://github.com/HeyVasily/avoska-android/issues).
+
 | Choose what to keep | It syncs by itself | On the networks you allow |
 |:---:|:---:|:---:|
 | <img src="docs/design/screenshots/files-light.png" width="250" alt="File list with a switch on every file and folder"> | <img src="docs/design/screenshots/files-syncing-dark.png" width="250" alt="Sync in progress with Pause and Stop, dark theme"> | <img src="docs/design/screenshots/sync-network-light.png" width="250" alt="Sync network setting with Wi-Fi selected"> |
@@ -15,9 +30,7 @@ Avoska brings files from the [Syncthing](https://syncthing.net) folders on your 
 - **Video, offline.** Videos kept on the phone play in Avoska wherever you are, with the screen on or off, or open in another player, such as VLC.
 - **Respects your phone.** A sync is a short Android job that finishes and leaves. It runs on the networks you allow (Wi-Fi by default), background sync runs mostly while the phone charges on Wi-Fi, and the notification offers Pause and Stop.
 
-**Next:** F-Droid and Google Play.
-
-**Status:** in active development toward the first release on GitHub Releases; this page describes that release. For Android 14 and newer.
+**Next:** F-Droid.
 
 ## Build
 
