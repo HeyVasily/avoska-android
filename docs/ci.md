@@ -311,16 +311,21 @@ a re-run, read the track with a dry run (below) and re-run only when the version
   the text Play gets.
 - **Track:** `PLAY_TRACK` at the top of the workflow, now `alpha` (closed testing). Play grants
   production access to this personal developer account after at least 12 testers stayed opted in
-  to the closed test for 14 days in a row and the operator applied for it. Then set it to `production`, and give the service account release
-  rights for production in Play Console. That is the only change.
+  to the closed test for 14 days in a row and the operator applied for it. Then set it to
+  `production`, and give the service account release rights for production in Play Console.
+  That is the only change.
 - **Gate:** the job publishes only when the `release` environment variable `PLAY_PUBLISH` is
   `true`; otherwise it shows a notice that Google Play was skipped and passes. The Play API
   accepts uploads only for an app that already has one, and the first release on a track goes
   out from Play Console, so the operator uploads the first App Bundle by hand, with the
-  [app signing key](#app-signing-key) export, rolls it out to closed testing, files the
+  [app signing key](#app-signing-key) export, rolls it out to closed testing, and files the
   declarations Play asks for once a bundle declares them (foreground service `mediaPlayback` and
-  `REQUEST_INSTALL_PACKAGES`, answers in [listing.md](store/listing.md#app-content-declarations)),
-  and then sets `PLAY_PUBLISH`.
+  `REQUEST_INSTALL_PACKAGES`, answers in [listing.md](store/listing.md#app-content-declarations)).
+  Set `PLAY_PUBLISH` only after Google approved that first release and the app's status is no
+  longer "Draft": until then the API creates only draft releases ("Only releases with status
+  draft may be created on draft app"), and the job fails after the GitHub Release is already
+  published. A dry run (below) on the latest tag first shows that access works and what the track
+  holds.
 - **Dry run:** **Actions → Release → Run workflow** on a release tag with **dry_run** enabled
   also runs `play-check`, in the `release` environment, since the provider accepts only that
   environment's tokens and the environment deploys only from tags. It authenticates, opens an
@@ -331,17 +336,34 @@ a re-run, read the track with a dry run (below) and re-run only when the version
 ### App signing key
 
 Google Play signs the APKs it delivers with our release key, so the
-signatures match the GitHub Release and F-Droid. Hand the key to Play App Signing once, on a
-trusted machine with a JDK and `curl`:
+signatures match the GitHub Release and F-Droid. Hand the key to Play App Signing once, with the
+first App Bundle, on a trusted machine with JDK 11 or newer and `curl`; no checkout is needed:
 
-1. In Play Console, open **Play app signing** (or **Change app signing key** on the first
-   release), choose **Use a different key → Export and upload a key from Java keystore** and
-   download `encryption_public_key.pem`.
-2. Run `bash dev/play-export-signing-key.sh ~/Downloads/encryption_public_key.pem` from a
-   checkout. It downloads Google's `pepk.jar` and checks its pinned SHA-256, prompts for the
-   values of `RELEASE_KEYSTORE_BASE64` (paste, then an empty line), `RELEASE_KEYSTORE_PASSWORD`,
-   `RELEASE_KEY_ALIAS` and `RELEASE_KEY_PASSWORD`, and stops unless the certificate's SHA-256
-   is `RELEASE_CERT_SHA256`. The keystore is decoded only in a private temporary directory,
-   which is deleted on every exit. It writes `avoska-play-signing-key.zip` to the current directory.
-3. Back in Play Console, **Upload generated ZIP**, select that file and save. Keep the upload
-   key as it is: the Release workflow signs the App Bundle with the same key.
+1. In Play Console, on the first release, open **App signing preferences → Provide a copy of
+   your app signing key** and, in its step 2, download `encryption_public_key.pem`.
+2. Download `dev/play-export-signing-key.sh` at a pinned master commit, check its SHA-256 and
+   run it; take the commit and the script's SHA-256 from the repository you trust (for example
+   the commit page on GitHub and `sha256sum` of the file there):
+
+   ```sh
+   commit=FULL_COMMIT_SHA
+   curl -fsSL -o play-export-signing-key.sh \
+     "https://raw.githubusercontent.com/HeyVasily/avoska-android/$commit/dev/play-export-signing-key.sh"
+   echo "SCRIPT_SHA256  play-export-signing-key.sh" | shasum -a 256 -c
+   bash play-export-signing-key.sh ~/Downloads/encryption_public_key.pem
+   ```
+
+   The script stops without a working Java 11 or newer, as on macOS without a JDK, where
+   `/usr/bin/java` is a stub. It downloads Google's `pepk.jar` and checks its pinned SHA-256,
+   prompts for the values of `RELEASE_KEYSTORE_BASE64` (paste, then an empty line),
+   `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS` and `RELEASE_KEY_PASSWORD`, and stops unless
+   the certificate's SHA-256 is `RELEASE_CERT_SHA256`. The keystore is decoded only in a private
+   temporary directory, which is deleted on every exit. It writes `avoska-play-signing-key.zip`
+   to the current directory.
+3. Back in Play Console, in step 4, **Upload your encrypted private key**: select that file.
+   Skip step 5, the optional new upload key: the Release workflow signs the App Bundle with the
+   same key. Save.
+4. In **App integrity → Play app signing**, check that the app signing key certificate and the
+   upload key certificate both show the SHA-256 of the release certificate,
+   `D9:3A:83:92:1E:15:53:93:DC:13:FE:6A:5F:56:A0:44:52:F0:4A:E1:07:19:3C:C0:1F:88:AC:A3:9F:06:8E:2E`,
+   then delete the ZIP.
