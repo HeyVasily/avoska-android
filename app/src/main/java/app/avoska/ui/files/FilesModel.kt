@@ -66,20 +66,33 @@ data class RowChange(val pending: PendingChangeRow, val inside: Boolean = false)
     val kind: ChangeKind get() = pending.change.shownKind
 }
 
-/** The change of [ref] itself or of a folder above it, among one folder's queued [changes]. */
+/**
+ * The change of [ref] itself or of a folder above it, among one folder's queued [changes]; a new
+ * file that the index already lists, as after a computer received it, keeps its change in that row.
+ */
 internal fun rowChange(ref: FileRef, changes: List<PendingChangeRow>): RowChange? =
     changes.firstOrNull { row -> row.change.from?.let { ref.path.isAtOrUnder(it) && it.isNotEmpty() } == true }
         ?.let { RowChange(it, inside = it.change.from != ref.path) }
+        ?: changes.firstOrNull { it.change.kind == PhoneChange.Kind.NEW && it.change.to == ref.path }?.let { RowChange(it) }
 
 /**
  * Rows for files added on the phone that no index has yet, from their changes: each at
  * [dir] itself, or anywhere under it with [under]. On the phone and selected, as they will be.
+ * A path the shown [listed] rows already have, ignoring case, keeps its own row.
  */
-internal fun addedRows(folderId: String, dir: String, under: Boolean, changes: List<PendingChangeRow>): List<FileRow> =
-    changes.mapNotNull { row ->
+internal fun addedRows(
+    folderId: String,
+    dir: String,
+    under: Boolean,
+    changes: List<PendingChangeRow>,
+    listed: Collection<FileRef>,
+): List<FileRow> {
+    val taken = listed.filter { it.folderId == folderId }.mapTo(mutableSetOf()) { it.path.lowercase() }
+    return changes.mapNotNull { row ->
         val path = row.change.to?.takeIf { row.change.kind == PhoneChange.Kind.NEW && row.change.folderId == folderId } ?: return@mapNotNull null
         val ref = FileRef(folderId, path)
         if (if (under) dir.isNotEmpty() && !path.startsWith("$dir/") else ref.parent != dir) return@mapNotNull null
+        if (path.lowercase() in taken) return@mapNotNull null
         val entry = Entry(
             ref = ref,
             kind = if (MimeTypes.isVideo(path)) FileKind.VIDEO else FileKind.DOCUMENT,
@@ -91,8 +104,9 @@ internal fun addedRows(folderId: String, dir: String, under: Boolean, changes: L
             localBytes = 0,
             hasLocalCopy = false,
         )
-        FileRow(entry, onDeviceTab = under, changes = true, pending = true, change = RowChange(row))
+        FileRow(entry, onDeviceTab = under, changes = true, pending = true, change = RowChange(row), added = true)
     }
+}
 
 /**
  * An engine entry as a row. [onDeviceTab] rows sit under an [OnDeviceGroup] that names their folder.
@@ -105,10 +119,9 @@ data class FileRow(
     val changes: Boolean = false,
     val pending: Boolean = false,
     val change: RowChange? = null,
-) {
     /** A file added on the phone that no index has yet: only its change applies. */
-    val added: Boolean get() = change?.kind == ChangeKind.ADD
-
+    val added: Boolean = false,
+) {
     /** Only the actions that apply to the entry's state (ui.md, flow 3). */
     val menuActions: List<MenuAction>
         get() = buildList {
@@ -163,6 +176,9 @@ fun sizeLabel(entry: Entry): SizeLabel = if (entry.state == EntryState.SomeSelec
 /** On device files with one parent folder: [path] inside the shared folder, "" for its root. */
 data class OnDeviceGroup(val path: String, val rows: List<FileRow>) {
     val localBytes: Long get() = rows.sumOf { it.entry.localBytes }
+
+    /** Only files added on the phone, which no Remove can take: the heading offers none. */
+    val removable: Boolean get() = rows.any { !it.added }
 }
 
 /**

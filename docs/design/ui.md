@@ -86,7 +86,8 @@ the state follows in the accent colour: "sent with the next Sync", "sent", "copy
 not copy" in the error colour. A file inside a folder with such a change says "Deleting with Series",
 "Renaming with Series" or "Moving with Series". A file added from another app is a row of its
 directory before any computer has it, with the switch on and greyed and "Adding from this phone";
-a tap opens its menu. The menu has Cancel deletion, Cancel rename, Cancel move or Cancel adding
+a tap opens its menu. Once the folder's list has that name, its listed row shows the change. On the
+On device tab, a group of added files alone has no Remove. The menu has Cancel deletion, Cancel rename, Cancel move or Cancel adding
 where Rename…, Move… and Delete… were, Dismiss for a failed copy, and none once a computer has
 the change; a file inside a changed folder cancels the folder's change.
 
@@ -96,8 +97,9 @@ per state, such as "1 sent · 1 waits for the next Sync", with a chevron. Tappin
 changes in a container transform: the line grows into the screen, and Back, also the predictive
 gesture, shrinks the screen into the line. Pending changes lists every change, a failed copy first:
 the change on up to two lines ("Renaming A to B"), its folder and directory ("Movies · Series"), its
-state, and Cancel or Dismiss. An unreadable queue of changes shows a banner with Reset changes,
-which asks first, in place of the line. The top bar, banners, tabs and the line share the screen
+state, and Cancel or Dismiss. With nothing left it says "No change from this phone waits for a
+computer."; while the queue cannot be read it says so instead of listing. An unreadable queue of
+changes shows a banner with Reset changes on Files, which asks first, in place of the line. The top bar, banners, tabs and the line share the screen
 background, so the list never shows between them.
 
 Folder rows show the full size. A partly selected folder shows “2.9 of 8.4 GB selected”.

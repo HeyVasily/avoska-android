@@ -72,6 +72,9 @@ class PendingChangesViewModel(private val engine: SyncEngine) : ViewModel() {
     val labels: StateFlow<Map<String, String>> = engine.status.map { status -> status.folders.associate { it.id to it.label } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), engine.status.value.folders.associate { it.id to it.label })
 
+    /** False while the queue cannot be read: the screen says so, as Files does with Reset changes. */
+    val readable: StateFlow<Boolean> = engine.changeQueueReadable
+
     private val notCancelled = MutableStateFlow(false)
 
     /** A cancel came too late: a computer may have the change. */
@@ -126,6 +129,7 @@ fun PendingChangesScreen(viewModel: PendingChangesViewModel, onBack: () -> Unit)
     val rows by viewModel.rows.collectAsStateWithLifecycle()
     val labels by viewModel.labels.collectAsStateWithLifecycle()
     val cancelFailed by viewModel.cancelFailed.collectAsStateWithLifecycle()
+    val readable by viewModel.readable.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val notCancelled = stringResource(R.string.message_change_not_cancelled)
     LaunchedEffect(cancelFailed) {
@@ -141,9 +145,9 @@ fun PendingChangesScreen(viewModel: PendingChangesViewModel, onBack: () -> Unit)
             snackbarHost = { SnackbarHost(snackbar) },
             containerColor = MaterialTheme.colorScheme.background,
         ) { padding ->
-            if (rows.isEmpty()) {
+            if (rows.isEmpty() || !readable) {
                 Text(
-                    stringResource(R.string.pending_changes_empty),
+                    stringResource(if (readable) R.string.pending_changes_empty else R.string.changes_unreadable),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(padding).padding(24.dp),
                 )

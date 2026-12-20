@@ -401,169 +401,174 @@ internal fun AppNavigation(
                         val deviceRequests: @Composable () -> Unit = {
                             DeviceRequests(requests, active, key.route)
                         }
-                        when (key) {
-                            Screen.Folders, Screen.StorageFolders -> FoldersScreen(
-                                viewModel = viewModel { FoldersViewModel(engine, settings) },
-                                onOpenFolder = { push(Screen.Files(it, fromStorage = key == Screen.StorageFolders)) },
-                                onSearch = { push(Screen.Search(onDevice = key == Screen.StorageFolders)) },
-                                onBack = if (key == Screen.StorageFolders) { { pop() } } else null,
-                                onOpenSettings = ::openSettings,
-                                onOpenNetworkServers = { push(Screen.NetworkServers()) },
-                                onSyncNetwork = { push(Screen.SyncNetwork) },
-                                onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
-                                onFolderPassword = { folder, device, offer -> push(Screen.FolderPassword(folder, device, offer)) },
-                                onOpenChanges = { push(Screen.PendingChanges) },
-                                active = active,
-                                notificationDenials = notificationDenials,
-                            )
-                            is Screen.Files -> FilesScreen(
-                                viewModel = viewModel {
-                                    FilesViewModel(
-                                        engine, settings, key.folderId, key.dir, isNetworkMetered, fromStorage = key.fromStorage,
-                                        saveToDownloads = saveToDownloads,
-                                    ).also(DebugHooks::onFilesViewModel)
-                                },
-                                onBack = if (key.dir.isEmpty() && backStack.firstOrNull() == key) null else { { pop() } },
-                                onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
-                                active = active,
-                                onOpenFolder = { folderId, dir ->
-                                    if (engine.status.value.folders.any { it.id == folderId }) push(key.copy(folderId = folderId, dir = dir))
-                                },
-                                onOpenSettings = ::openSettings,
-                                onOpenNetworkServers = { push(Screen.NetworkServers()) },
-                                onSyncNetwork = { push(Screen.SyncNetwork) },
-                                notificationDenials = notificationDenials,
-                                onFolderPassword = { folderId, deviceId, forOffer -> push(Screen.FolderPassword(folderId, deviceId, forOffer)) },
-                                onOpenChanges = { push(Screen.PendingChanges) },
-                            )
-                            is Screen.Search -> FilesScreen(
-                                viewModel = viewModel {
-                                    FilesViewModel(
-                                        engine, settings, folderId = "", dir = "", isNetworkMetered,
-                                        fromStorage = key.onDevice, searchOnly = true, saveToDownloads = saveToDownloads,
-                                    ).also(DebugHooks::onFilesViewModel)
-                                },
-                                onBack = { pop() },
-                                active = active,
-                                onOpenFolder = { folderId, dir ->
-                                    if (engine.status.value.folders.any { it.id == folderId }) {
-                                        push(Screen.Files(folderId, dir, fromStorage = key.onDevice))
-                                    }
-                                },
-                                onOpenSettings = ::openSettings,
-                                onOpenNetworkServers = { push(Screen.NetworkServers()) },
-                                onSyncNetwork = { push(Screen.SyncNetwork) },
-                                notificationDenials = notificationDenials,
-                            )
-                            Screen.Settings -> SettingsScreen(
-                                viewModel = viewModel { SettingsViewModel(engine, settings) },
-                                onBack = { pop() },
-                                onOpenFolder = ::openFolder,
-                                onAddDevice = { push(Screen.AddDevice()) },
-                                deviceRequests = deviceRequests,
-                                onSyncNetwork = { push(Screen.SyncNetwork) },
-                                onStorage = { storageScreen(engine.status.value)?.let(::push) },
-                                onDataUsed = { push(Screen.DataUsed) },
-                                onNetworkServers = { push(Screen.NetworkServers()) },
-                                onShowDeviceId = { push(Screen.DeviceId()) },
-                                onOpenSourceLicenses = { push(Screen.OpenSourceLicenses) },
-                                onViewLog = { push(Screen.ViewLog) },
-                                collectDiagnostics = {
-                                    val snapshot = engine.status.value
-                                    Diagnostics.collect(
-                                        context, engine, snapshot, settings.preferences.value,
-                                        UiLog.stack(reconcile(backStack, snapshot)), isNetworkMetered(),
-                                    )
-                                },
-                                shareDiagnostics = { report -> shareDiagnostics(context, report) },
-                                onFolderPassword = { deviceId -> push(Screen.FolderPassword("", deviceId, forOffer = false)) },
-                            )
-                            Screen.ViewLog -> ViewLogScreen(
-                                loadEvents = { Diagnostics.recentEvents(engine.status.value, settings.preferences.value) },
-                                onBack = { pop() },
-                            )
-                            Screen.OpenSourceLicenses -> OpenSourceLicensesScreen(
-                                onBack = { pop() },
-                                onOpenLicense = { push(Screen.LicenseDetail(it)) },
-                            )
-                            is Screen.LicenseDetail -> LicenseDetailScreen(key.componentId, onBack = { pop() })
-                            is Screen.FolderPassword -> FolderPasswordScreen(
-                                viewModel = viewModel {
-                                    FolderPasswordViewModel(engine, key.folderId, key.deviceId, key.forOffer, createSavedStateHandle())
-                                },
-                                onBack = { pop() },
-                                // During pairing the configured folder itself opens Files.
-                                onAccepted = { if (!firstLaunch && backStack.lastOrNull() == key) openWhenConfigured(it) },
-                                active = active,
-                                onTurnOffOffline = turnOffOffline,
-                                onRetryStart = engine::retryEngineStart,
-                                onOpenDiscovery = if (preferences.networkUnreadable) ({ push(Screen.NetworkServers(firstLaunch)) }) else null,
-                                onFolderSelected = { id -> passwordSelection = listOf(key.route, id) },
-                                onSubmitted = { submittedForms = (submittedForms + key.route).distinct() },
-                                onOpenSettings = pairingSettings,
-                            )
-                            Screen.SyncNetwork -> SyncNetworkScreen(viewModel { SyncNetworkViewModel(settings) }, onBack = { pop() })
-                            Screen.DataUsed -> DataUsedScreen(viewModel { DataUsedViewModel(settings) }, onBack = { pop() })
-                            Screen.PendingChanges -> PendingChangesScreen(viewModel { PendingChangesViewModel(engine) }, onBack = { pop() })
-                            is Screen.NetworkServers -> NetworkServersScreen(
-                                viewModel {
-                                    NetworkServersViewModel(settings, engine::validateNetwork, engine.status.map { it.networkPending })
-                                        .also(DebugHooks::onNetworkServersViewModel)
-                                },
-                                onBack = { pop() },
-                                onOpenSettings = pairingSettings,
-                            )
-                            is Screen.DeviceId -> DeviceIdScreen(
-                                viewModel { DeviceIdViewModel(engine) },
-                                onBack = { pop() },
-                                firstLaunch = firstLaunch,
-                                active = active,
-                                deviceRequests = deviceRequests,
-                                onOpenSettings = pairingSettings,
-                            )
-                            Screen.Computers -> ComputersScreen(
-                                status = status,
-                                active = active,
-                                onAddComputer = { push(Screen.AddDevice(firstRun = true)) },
-                                onOpenSettings = ::openSettings,
-                                deviceRequests = deviceRequests,
-                                onTurnOffOffline = turnOffOffline.takeIf { preferences.offlineMode },
-                                onRetryStart = retryStart,
-                                onOpenDiscovery = openDiscovery,
-                            )
-                            is Screen.AddDevice -> AddDeviceScreen(
-                                viewModel = viewModel { AddDeviceViewModel(engine) },
-                                firstLaunch = firstLaunch,
-                                onBack = { pop() }.takeUnless { home },
-                                onAdded = {
-                                    requests.clearFailure(it)
-                                    (backStack.lastOrNull() == key).also { onTop -> if (onTop) requestWait(it, key) }
-                                },
-                                deviceRequests = { untrusted -> DeviceRequests(requests, active, key.route, untrusted) },
-                                onOpenSettings = pairingSettings,
-                                active = active,
-                                onShowDeviceId = { push(Screen.DeviceId(firstLaunch)) },
-                                onTurnOffOffline = turnOffOffline.takeIf { firstLaunch && preferences.offlineMode },
-                                onRetryStart = retryStart,
-                                onOpenDiscovery = openDiscovery,
-                            )
-                            is Screen.ConnectFolder -> ConnectFolderScreen(
-                                viewModel = viewModel { ConnectFolderViewModel(engine, key.deviceId, firstLaunch) },
-                                firstLaunch = firstLaunch,
-                                // The first-run wait screen is the home screen while its computer offers a folder.
-                                onBack = { pop() }.takeUnless { home },
-                                onUseAnotherId = { replaceStack(reconcile(backStack)) },
-                                onOpenSettings = pairingSettings,
-                                active = active,
-                                onDone = {
-                                    val settingsIndex = backStack.indexOfLast { it == Screen.Settings }
-                                    if (settingsIndex >= 0) replaceStack(backStack.take(settingsIndex + 1)) else pop()
-                                },
-                                onOfferPassword = { push(Screen.FolderPassword(it.folderId, it.deviceId, forOffer = true, firstRun = firstLaunch)) },
-                                onTurnOffOffline = turnOffOffline.takeIf { firstLaunch && preferences.offlineMode },
-                                onRetryStart = retryStart,
-                                onOpenDiscovery = openDiscovery,
-                            )
+                        // The strip of changes and the Pending changes screen above it share their bounds, no other
+                        // pair. Kept from the first composition, so the key outlasts the entry while Back animates.
+                        val changesKey = remember { pendingChangesKey(key, backStack.toList()) }
+                        CompositionLocalProvider(LocalPendingChangesKey provides changesKey) {
+                            when (key) {
+                                Screen.Folders, Screen.StorageFolders -> FoldersScreen(
+                                    viewModel = viewModel { FoldersViewModel(engine, settings) },
+                                    onOpenFolder = { push(Screen.Files(it, fromStorage = key == Screen.StorageFolders)) },
+                                    onSearch = { push(Screen.Search(onDevice = key == Screen.StorageFolders)) },
+                                    onBack = if (key == Screen.StorageFolders) { { pop() } } else null,
+                                    onOpenSettings = ::openSettings,
+                                    onOpenNetworkServers = { push(Screen.NetworkServers()) },
+                                    onSyncNetwork = { push(Screen.SyncNetwork) },
+                                    onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
+                                    onFolderPassword = { folder, device, offer -> push(Screen.FolderPassword(folder, device, offer)) },
+                                    onOpenChanges = { push(Screen.PendingChanges) },
+                                    active = active,
+                                    notificationDenials = notificationDenials,
+                                )
+                                is Screen.Files -> FilesScreen(
+                                    viewModel = viewModel {
+                                        FilesViewModel(
+                                            engine, settings, key.folderId, key.dir, isNetworkMetered, fromStorage = key.fromStorage,
+                                            saveToDownloads = saveToDownloads,
+                                        ).also(DebugHooks::onFilesViewModel)
+                                    },
+                                    onBack = if (key.dir.isEmpty() && backStack.firstOrNull() == key) null else { { pop() } },
+                                    onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
+                                    active = active,
+                                    onOpenFolder = { folderId, dir ->
+                                        if (engine.status.value.folders.any { it.id == folderId }) push(key.copy(folderId = folderId, dir = dir))
+                                    },
+                                    onOpenSettings = ::openSettings,
+                                    onOpenNetworkServers = { push(Screen.NetworkServers()) },
+                                    onSyncNetwork = { push(Screen.SyncNetwork) },
+                                    notificationDenials = notificationDenials,
+                                    onFolderPassword = { folderId, deviceId, forOffer -> push(Screen.FolderPassword(folderId, deviceId, forOffer)) },
+                                    onOpenChanges = { push(Screen.PendingChanges) },
+                                )
+                                is Screen.Search -> FilesScreen(
+                                    viewModel = viewModel {
+                                        FilesViewModel(
+                                            engine, settings, folderId = "", dir = "", isNetworkMetered,
+                                            fromStorage = key.onDevice, searchOnly = true, saveToDownloads = saveToDownloads,
+                                        ).also(DebugHooks::onFilesViewModel)
+                                    },
+                                    onBack = { pop() },
+                                    active = active,
+                                    onOpenFolder = { folderId, dir ->
+                                        if (engine.status.value.folders.any { it.id == folderId }) {
+                                            push(Screen.Files(folderId, dir, fromStorage = key.onDevice))
+                                        }
+                                    },
+                                    onOpenSettings = ::openSettings,
+                                    onOpenNetworkServers = { push(Screen.NetworkServers()) },
+                                    onSyncNetwork = { push(Screen.SyncNetwork) },
+                                    notificationDenials = notificationDenials,
+                                )
+                                Screen.Settings -> SettingsScreen(
+                                    viewModel = viewModel { SettingsViewModel(engine, settings) },
+                                    onBack = { pop() },
+                                    onOpenFolder = ::openFolder,
+                                    onAddDevice = { push(Screen.AddDevice()) },
+                                    deviceRequests = deviceRequests,
+                                    onSyncNetwork = { push(Screen.SyncNetwork) },
+                                    onStorage = { storageScreen(engine.status.value)?.let(::push) },
+                                    onDataUsed = { push(Screen.DataUsed) },
+                                    onNetworkServers = { push(Screen.NetworkServers()) },
+                                    onShowDeviceId = { push(Screen.DeviceId()) },
+                                    onOpenSourceLicenses = { push(Screen.OpenSourceLicenses) },
+                                    onViewLog = { push(Screen.ViewLog) },
+                                    collectDiagnostics = {
+                                        val snapshot = engine.status.value
+                                        Diagnostics.collect(
+                                            context, engine, snapshot, settings.preferences.value,
+                                            UiLog.stack(reconcile(backStack, snapshot)), isNetworkMetered(),
+                                        )
+                                    },
+                                    shareDiagnostics = { report -> shareDiagnostics(context, report) },
+                                    onFolderPassword = { deviceId -> push(Screen.FolderPassword("", deviceId, forOffer = false)) },
+                                )
+                                Screen.ViewLog -> ViewLogScreen(
+                                    loadEvents = { Diagnostics.recentEvents(engine.status.value, settings.preferences.value) },
+                                    onBack = { pop() },
+                                )
+                                Screen.OpenSourceLicenses -> OpenSourceLicensesScreen(
+                                    onBack = { pop() },
+                                    onOpenLicense = { push(Screen.LicenseDetail(it)) },
+                                )
+                                is Screen.LicenseDetail -> LicenseDetailScreen(key.componentId, onBack = { pop() })
+                                is Screen.FolderPassword -> FolderPasswordScreen(
+                                    viewModel = viewModel {
+                                        FolderPasswordViewModel(engine, key.folderId, key.deviceId, key.forOffer, createSavedStateHandle())
+                                    },
+                                    onBack = { pop() },
+                                    // During pairing the configured folder itself opens Files.
+                                    onAccepted = { if (!firstLaunch && backStack.lastOrNull() == key) openWhenConfigured(it) },
+                                    active = active,
+                                    onTurnOffOffline = turnOffOffline,
+                                    onRetryStart = engine::retryEngineStart,
+                                    onOpenDiscovery = if (preferences.networkUnreadable) ({ push(Screen.NetworkServers(firstLaunch)) }) else null,
+                                    onFolderSelected = { id -> passwordSelection = listOf(key.route, id) },
+                                    onSubmitted = { submittedForms = (submittedForms + key.route).distinct() },
+                                    onOpenSettings = pairingSettings,
+                                )
+                                Screen.SyncNetwork -> SyncNetworkScreen(viewModel { SyncNetworkViewModel(settings) }, onBack = { pop() })
+                                Screen.DataUsed -> DataUsedScreen(viewModel { DataUsedViewModel(settings) }, onBack = { pop() })
+                                Screen.PendingChanges -> PendingChangesScreen(viewModel { PendingChangesViewModel(engine) }, onBack = { pop() })
+                                is Screen.NetworkServers -> NetworkServersScreen(
+                                    viewModel {
+                                        NetworkServersViewModel(settings, engine::validateNetwork, engine.status.map { it.networkPending })
+                                            .also(DebugHooks::onNetworkServersViewModel)
+                                    },
+                                    onBack = { pop() },
+                                    onOpenSettings = pairingSettings,
+                                )
+                                is Screen.DeviceId -> DeviceIdScreen(
+                                    viewModel { DeviceIdViewModel(engine) },
+                                    onBack = { pop() },
+                                    firstLaunch = firstLaunch,
+                                    active = active,
+                                    deviceRequests = deviceRequests,
+                                    onOpenSettings = pairingSettings,
+                                )
+                                Screen.Computers -> ComputersScreen(
+                                    status = status,
+                                    active = active,
+                                    onAddComputer = { push(Screen.AddDevice(firstRun = true)) },
+                                    onOpenSettings = ::openSettings,
+                                    deviceRequests = deviceRequests,
+                                    onTurnOffOffline = turnOffOffline.takeIf { preferences.offlineMode },
+                                    onRetryStart = retryStart,
+                                    onOpenDiscovery = openDiscovery,
+                                )
+                                is Screen.AddDevice -> AddDeviceScreen(
+                                    viewModel = viewModel { AddDeviceViewModel(engine) },
+                                    firstLaunch = firstLaunch,
+                                    onBack = { pop() }.takeUnless { home },
+                                    onAdded = {
+                                        requests.clearFailure(it)
+                                        (backStack.lastOrNull() == key).also { onTop -> if (onTop) requestWait(it, key) }
+                                    },
+                                    deviceRequests = { untrusted -> DeviceRequests(requests, active, key.route, untrusted) },
+                                    onOpenSettings = pairingSettings,
+                                    active = active,
+                                    onShowDeviceId = { push(Screen.DeviceId(firstLaunch)) },
+                                    onTurnOffOffline = turnOffOffline.takeIf { firstLaunch && preferences.offlineMode },
+                                    onRetryStart = retryStart,
+                                    onOpenDiscovery = openDiscovery,
+                                )
+                                is Screen.ConnectFolder -> ConnectFolderScreen(
+                                    viewModel = viewModel { ConnectFolderViewModel(engine, key.deviceId, firstLaunch) },
+                                    firstLaunch = firstLaunch,
+                                    // The first-run wait screen is the home screen while its computer offers a folder.
+                                    onBack = { pop() }.takeUnless { home },
+                                    onUseAnotherId = { replaceStack(reconcile(backStack)) },
+                                    onOpenSettings = pairingSettings,
+                                    active = active,
+                                    onDone = {
+                                        val settingsIndex = backStack.indexOfLast { it == Screen.Settings }
+                                        if (settingsIndex >= 0) replaceStack(backStack.take(settingsIndex + 1)) else pop()
+                                    },
+                                    onOfferPassword = { push(Screen.FolderPassword(it.folderId, it.deviceId, forOffer = true, firstRun = firstLaunch)) },
+                                    onTurnOffOffline = turnOffOffline.takeIf { firstLaunch && preferences.offlineMode },
+                                    onRetryStart = retryStart,
+                                    onOpenDiscovery = openDiscovery,
+                                )
+                            }
                         }
                     }
                 },

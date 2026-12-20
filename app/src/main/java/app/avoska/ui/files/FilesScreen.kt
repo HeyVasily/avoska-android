@@ -281,9 +281,10 @@ fun FilesScreen(
                             if (groups == null) rows(list.entries) else groups.forEach { group ->
                                 // File paths never start with "/", so these keys stay apart from the rows' keys.
                                 item(key = "/" + group.path) {
-                                    GroupHeader(groupTitle(group.path, state.folderLabel), group.localBytes) {
-                                        viewModel.requestRemoveGroup(group)
-                                    }
+                                    GroupHeader(
+                                        groupTitle(group.path, state.folderLabel), group.localBytes,
+                                        onRemove = { viewModel.requestRemoveGroup(group) }.takeIf { group.removable },
+                                    )
                                 }
                                 rows(group.rows)
                             }
@@ -476,7 +477,7 @@ private fun ListMessage(list: FilesList, padding: PaddingValues) {
 
 /** An On device group's heading: its folder and "Remove (14.2 GB)". */
 @Composable
-private fun GroupHeader(title: String, localBytes: Long, onRemove: () -> Unit) {
+private fun GroupHeader(title: String, localBytes: Long, onRemove: (() -> Unit)?) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp),
@@ -488,8 +489,13 @@ private fun GroupHeader(title: String, localBytes: Long, onRemove: () -> Unit) {
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.weight(1f),
         )
-        TextButton(onClick = onRemove) {
-            Text(stringResource(R.string.remove_group, formatSize(localBytes)), fontSize = 14.sp)
+        if (onRemove != null) {
+            TextButton(onClick = onRemove) {
+                Text(stringResource(R.string.remove_group, formatSize(localBytes)), fontSize = 14.sp)
+            }
+        } else {
+            // Keeps the heading's height without the button.
+            Spacer(Modifier.heightIn(min = 40.dp))
         }
     }
 }

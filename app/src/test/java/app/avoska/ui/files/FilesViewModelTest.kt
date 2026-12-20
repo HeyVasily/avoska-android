@@ -851,6 +851,23 @@ class FilesViewModelTest {
     }
 
     @Test
+    fun anAddedFileTheListAlreadyHasStaysOneRowWithItsChange() = runBlocking {
+        val collector = launch(Dispatchers.Default) { viewModel.uiState.collect {} }
+        // A computer has the file, or one of a name that differs only in case, before the phone recorded it.
+        engine.addFiles(
+            DemoData.FOLDER_ID,
+            listOf(NewFile("Drone footage raw.mov", MB) { "".byteInputStream() }, NewFile("notes.PDF", MB) { "".byteInputStream() }),
+        )
+        val rows = withTimeout(TIMEOUT) {
+            viewModel.uiState.first { s -> s.rows?.any { it.change?.kind == ChangeKind.ADD } == true }
+        }.rows!!
+        assertEquals(rows.map { it.entry.ref }.distinct(), rows.map { it.entry.ref })
+        assertEquals(listOf("Drone footage raw.mov"), rows.filter { it.change?.kind == ChangeKind.ADD }.map { it.entry.name })
+        assertTrue(rows.none { it.added || it.entry.name == "notes.PDF" })
+        collector.cancel()
+    }
+
+    @Test
     fun rowsAreNullUntilLoaded() {
         // The model starts reading at once, so the listing here never answers.
         val unanswered = object : SyncEngine by engine {

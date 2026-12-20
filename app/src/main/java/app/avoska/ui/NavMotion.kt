@@ -72,15 +72,18 @@ private const val CONTAINER_MILLIS = 300
 /**
  * Material's container transform between the strip of changes and the Pending changes screen:
  * the strip's bounds grow into the screen, the strip fading out as the screen fades in; Back is
- * the mirror. Without the screens' layout (previews, tests), nothing moves.
+ * the mirror. Only a strip and the Pending changes screen opened from it share a key, so a strip
+ * never moves between two screens that both show one. Without the screens' layout (previews,
+ * tests), nothing moves.
  */
 @Composable
 internal fun Modifier.pendingChangesBounds(shape: Shape): Modifier {
     val layout = LocalSharedTransitionScope.current ?: return this
+    val key = LocalPendingChangesKey.current ?: return this
     val screen = LocalNavAnimatedContentScope.current
     return with(layout) {
         this@pendingChangesBounds.sharedBounds(
-            rememberSharedContentState(PENDING_CHANGES_KEY),
+            rememberSharedContentState(PENDING_CHANGES_KEY + "\n" + key),
             screen,
             enter = fadeIn(tween(CONTAINER_MILLIS / 2, CONTAINER_MILLIS / 6, LinearOutSlowInEasing)),
             exit = fadeOut(tween(CONTAINER_MILLIS / 4, easing = FastOutLinearInEasing)),
@@ -102,3 +105,10 @@ internal fun containerTransformMetadata(): Map<String, Any> {
         NavDisplay.popTransitionSpec { keep } +
         NavDisplay.predictivePopTransitionSpec { keep }
 }
+
+/** The shared bounds' key of a screen's strip of changes, or of the Pending changes screen opened from it. */
+internal val LocalPendingChangesKey = staticCompositionLocalOf<String?> { null }
+
+/** A screen's own route, or for Pending changes the route of the screen beneath it. */
+internal fun pendingChangesKey(screen: Screen, stack: List<Screen>): String? =
+    if (screen == Screen.PendingChanges) stack.getOrNull(stack.indexOf(screen) - 1)?.route else screen.route
