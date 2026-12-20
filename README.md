@@ -1,5 +1,5 @@
 <p align="center"><img src="docs/design/logo/avoska-store-512.png" width="120" alt="Avoska logo: a string bag with a folder, a photo, a document and a cloud"></p>
-<h1 align="center">Avoska</h1>
+<h1 align="center"><a href="https://heyvasily.com/#avoska">Avoska</a></h1>
 <p align="center"><b>A Syncthing client for Android that carries just the files you pick.</b></p>
 
 Avoska brings files from the [Syncthing](https://syncthing.net) folders on your computers to your phone. Browse everything they share, switch on what you want with you, and open it offline. An *avoska* is a string bag: light, always at hand, filled with exactly what you choose.
