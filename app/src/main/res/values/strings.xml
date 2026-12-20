@@ -595,45 +595,59 @@
     <string name="share_open_failed">A shared file could not be opened. Share it again from its app.</string>
     <string name="change_waiting">sent with the next Sync</string>
     <string name="change_confirmed">sent</string>
-    <!-- Collapsed banner of changes from the phone on Files: all of them wait for the next Sync. -->
+    <!-- Strip of changes from the phone on Files and the folder list: all of them wait for the next Sync. One line. -->
     <plurals name="changes_waiting">
         <item quantity="one">%1$d change waits for the next Sync</item>
         <item quantity="other">%1$d changes wait for the next Sync</item>
     </plurals>
-    <!-- Collapsed banner of changes from the phone, before the state of some of them, as in "3 changes · copying…". -->
+    <!-- Strip of changes from the phone, before the state of all of them, as in "3 changes · copying…". -->
     <plurals name="changes_count">
         <item quantity="one">%1$d change</item>
         <item quantity="other">%1$d changes</item>
     </plurals>
-    <!-- After changes_count in the collapsed banner: added files whose copy into the app failed. -->
+    <!-- After changes_count in the strip of changes: added files whose copy into the app failed. -->
     <plurals name="changes_copy_failed">
         <item quantity="one">%1$d could not copy</item>
         <item quantity="other">%1$d could not copy</item>
     </plurals>
-    <!-- Folded banner of changes in several states, joined by " · ", as in "1 sent · 1 waits for the next Sync": changes being copied into the app. -->
+    <!-- Strip of changes in several states, joined by " · ", as in "1 sent · 1 waits for the next Sync": changes being copied into the app. -->
     <plurals name="changes_copying">
         <item quantity="one">%1$d copying…</item>
         <item quantity="other">%1$d copying…</item>
     </plurals>
-    <!-- Part of the folded banner, as above: changes a computer has. -->
+    <!-- Part of the strip of changes, as above: changes a computer has. -->
     <plurals name="changes_sent">
         <item quantity="one">%1$d sent</item>
         <item quantity="other">%1$d sent</item>
     </plurals>
-    <!-- Part of the folded banner, as above: changes that wait for the next Sync. -->
+    <!-- Part of the strip of changes, as above: changes that wait for the next Sync. -->
     <plurals name="changes_part_waiting">
         <item quantity="one">%1$d waits for the next Sync</item>
         <item quantity="other">%1$d wait for the next Sync</item>
     </plurals>
-    <!-- Accessibility state of the Show / Hide button of the banner of changes. -->
-    <string name="changes_expanded">Expanded</string>
-    <string name="changes_collapsed">Collapsed</string>
-    <!-- Accessibility label of Cancel and Dismiss in the banner of changes. %1$s is the change, as in "Deleting Notes.pdf". -->
+    <!-- Accessibility label of Cancel and Dismiss on the Pending changes screen. %1$s is the change, as in "Deleting Notes.pdf". -->
     <string name="change_cancel_description">Cancel %1$s</string>
     <string name="change_dismiss_description">Dismiss %1$s</string>
-    <!-- Buttons of the banner of changes from the phone: list every change, and fold the list back into one line. One short word. -->
-    <string name="changes_show">Show</string>
-    <string name="changes_hide">Hide</string>
+    <!-- Accessibility action of the strip of changes: it opens the Pending changes screen. -->
+    <string name="pending_changes_open">Show the changes</string>
+    <!-- Title of the screen that lists every change from the phone no computer has confirmed. -->
+    <string name="pending_changes_title">Pending changes</string>
+    <string name="pending_changes_empty">No change from this phone waits for a computer.</string>
+    <!-- Under a file's name in Files while its change from the phone waits for a computer; the state follows on the next line, as in "sent with the next Sync". -->
+    <string name="row_change_delete">Deleting everywhere</string>
+    <string name="row_change_rename">Renaming to %1$s</string>
+    <!-- %1$s is the destination directory, as in "Movies / Courses". -->
+    <string name="row_change_move">Moving to %1$s</string>
+    <string name="row_change_add">Adding from this phone</string>
+    <!-- A file inside a folder whose change waits; %1$s is the folder's name. -->
+    <string name="row_change_inside_delete">Deleting with %1$s</string>
+    <string name="row_change_inside_rename">Renaming with %1$s</string>
+    <string name="row_change_inside_move">Moving with %1$s</string>
+    <!-- File menu lines in place of Delete…, Rename… and Move… while that change waits; Cancel adding drops a file added on the phone. -->
+    <string name="action_cancel_delete">Cancel deletion</string>
+    <string name="action_cancel_rename">Cancel rename</string>
+    <string name="action_cancel_move">Cancel move</string>
+    <string name="action_cancel_add">Cancel adding</string>
     <string name="message_change_not_cancelled">A computer may already have this change; it is finished with the next Sync.</string>
     <string name="action_rename">Rename…</string>
     <string name="action_move">Move…</string>

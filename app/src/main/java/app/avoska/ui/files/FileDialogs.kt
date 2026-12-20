@@ -89,6 +89,9 @@ fun FileMenuSheet(
                     MenuAction.RENAME -> MenuLine(R.drawable.ic_doc, stringResource(R.string.action_rename)) { onAction(action) }
                     MenuAction.MOVE -> MenuLine(R.drawable.ic_folder, stringResource(R.string.action_move)) { onAction(action) }
                     MenuAction.DELETE -> MenuLine(R.drawable.ic_trash, stringResource(R.string.action_delete)) { onAction(action) }
+                    MenuAction.CANCEL_CHANGE -> row.change?.let { change ->
+                        MenuLine(R.drawable.ic_close, stringResource(cancelLabel(change))) { onAction(action) }
+                    }
                     MenuAction.DETAILS -> MenuLine(R.drawable.ic_info, stringResource(R.string.action_details)) { onAction(action) }
                 }
             }

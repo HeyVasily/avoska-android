@@ -5,6 +5,7 @@ import android.content.Intent
 import android.provider.Settings
 import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.diagnostics.DiagnosticText
+import app.avoska.engine.AddFilesResult
 import app.avoska.engine.DataUsed
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
@@ -79,7 +80,7 @@ object DebugHooks {
     val scenes = listOf(
         "files-tap-download", "files-metered-download", "files-partly-selected",
         "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-search", "folders-search", "files-sort-menu", "files-remove", "files-offline", "files-no-player", "files-allow-installs",
-        "files-delete", "files-rename", "files-changes", "files-changes-expanded", "files-folder-menu", "files-folder-delete", "share",
+        "files-delete", "files-rename", "files-changes", "files-changes-menu", "pending-changes", "files-folder-menu", "files-folder-delete", "share",
         "settings", "sync-network", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
         "folder-password", "folder-password-wrong", "files-stale-list", "files-refreshing", "player",
         // Google Play screenshots (docs/store/) on StoreDemoData's mixed files.
@@ -149,21 +150,24 @@ object DebugHooks {
                 val action = if (name == "files-rename") MenuAction.RENAME else MenuAction.DELETE
                 filesAction = { it.onMenuAction(FileRow(entry, changes = true), action) }
             }
-            // Folded while a Sync sends the changes; listed, with a copy in progress, when expanded.
-            "files-changes", "files-changes-expanded" -> files.also {
+            // Every kind of change in its row, with the strip under the tabs; its menu; the Pending changes screen.
+            "files-changes", "files-changes-menu", "pending-changes" -> {
                 engine.renameFile(
                     DemoData.FOLDER_ID, "Altai trip 2024.mp4",
                     "Altai trip, August 2024 - Chuya highway, Aktru glacier and the Katun valley.mp4",
                 )
-                engine.deleteEverywhere(DemoData.FOLDER_ID, "Notes.pdf")
-                if (name == "files-changes") {
-                    engine.sendChanges()
-                } else {
-                    runBlocking {
-                        engine.addFiles(DemoData.FOLDER_ID, listOf(NewFile("Boarding pass.pdf", 2 * MB) { "".byteInputStream() }))
-                    }
-                    filesAction = { it.toggleChanges() }
+                engine.renameFile(DemoData.FOLDER_ID, "Notes.pdf", "Courses/Notes.pdf")
+                engine.deleteEverywhere(DemoData.FOLDER_ID, "Series")
+                runBlocking {
+                    engine.addFiles(DemoData.FOLDER_ID, listOf(NewFile("Boarding pass.pdf", 2 * MB) { "".byteInputStream() }))
+                    val failed = engine.addFiles(DemoData.FOLDER_ID, listOf(NewFile("Receipt.pdf", 1 * MB) { "".byteInputStream() }))
+                    (failed as? AddFilesResult.Queued)?.ids?.forEach(engine::failCopy)
                 }
+                when (name) {
+                    "files-changes-menu" -> filesAction = { it.showMenu(ref("Series")) }
+                    "pending-changes" -> return files + Screen.PendingChanges
+                }
+                files
             }
             // The share target, opened over the Files screen as another app would open it.
             "share" -> files.also {

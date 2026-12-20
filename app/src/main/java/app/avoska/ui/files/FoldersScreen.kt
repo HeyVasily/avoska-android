@@ -76,6 +76,9 @@ class FoldersViewModel(private val engine: SyncEngine, private val settings: App
     }
 
     fun retryEngineStart() = engine.retryEngineStart()
+
+    /** Every folder's changes from the phone that no computer has confirmed, for the strip that opens them. */
+    val changesSummary = pendingChangesSummary(engine, viewModelScope)
     private val listRefresh = ListRefresh(engine, viewModelScope, folderId = null)
     val refreshing = listRefresh.refreshing
     fun refresh() = listRefresh.start()
@@ -101,6 +104,8 @@ fun FoldersScreen(
     onOpenNetworkServers: () -> Unit,
     /** Opens the search of every shared folder. */
     onSearch: () -> Unit = {},
+    /** Opens the Pending changes screen from the strip of changes. */
+    onOpenChanges: () -> Unit = {},
 ) {
     val status by viewModel.status.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
@@ -149,6 +154,10 @@ fun FoldersScreen(
         val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
         ListPullToRefresh(refreshing, viewModel::refresh, padding) { inner ->
             LazyColumn(Modifier.fillMaxSize(), contentPadding = inner) {
+                item(key = "/changes") {
+                    val changes by viewModel.changesSummary.collectAsStateWithLifecycle()
+                    PendingChangesStrip(changes, onOpenChanges)
+                }
                 if (status.connection == Connection.Disabled) item { OfflineBanner(viewModel::turnOffOffline) }
                 items(status.offerItems()) { offer ->
                     PendingFolderBanner(offer, viewModel::accept, viewModel::ignore, onFolderPassword)

@@ -40,7 +40,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -112,21 +111,6 @@ sealed interface FilesMessage {
     data object SaveFailed : FilesMessage
     class FolderAcceptFailed(val offer: FolderOffer) : FilesMessage
 }
-
-/** A change from the phone not yet confirmed; [copy] while an added file is copied in. */
-data class PendingChangeRow(val change: app.avoska.engine.PhoneChange, val copy: app.avoska.engine.CopyProgress?)
-
-/** The one line of a folded banner of changes: how many are in each state. */
-data class ChangesSummary(val failedCopies: Int = 0, val copying: Int = 0, val sent: Int = 0, val waiting: Int = 0) {
-    val count: Int get() = failedCopies + copying + sent + waiting
-}
-
-internal fun changesSummary(rows: List<PendingChangeRow>): ChangesSummary = ChangesSummary(
-    failedCopies = rows.count { it.copy?.failed == true },
-    copying = rows.count { it.copy?.failed != true && (it.copy != null || it.change.state == app.avoska.engine.PhoneChange.State.COPYING) },
-    sent = rows.count { it.copy == null && it.change.state == app.avoska.engine.PhoneChange.State.CONFIRMED },
-    waiting = rows.count { it.copy == null && it.change.state == app.avoska.engine.PhoneChange.State.QUEUED },
-)
 
 /** A folder offer; one that [needsPassword] opens the Folder password screen before it is accepted. */
 data class OfferItem(val offer: FolderOffer, val deviceName: String, val needsPassword: Boolean)
@@ -338,8 +322,10 @@ class FilesViewModel(
                 ::Pair,
             ),
             local,
-            // The unconfirmed changes; null while the queue cannot be read.
-            combine(indexDeadline, engine.phoneChanges, engine.changeQueueReadable) { _, changes, readable -> changes.takeIf { readable } },
+            // The unconfirmed changes with their copies; null while the queue cannot be read.
+            combine(indexDeadline, engine.phoneChanges, engine.copies, engine.changeQueueReadable) { _, changes, copies, readable ->
+                pendingChangeRows(changes, copies).takeIf { readable }
+            },
         ) { status, prefs, (listing, matches), _, queue ->
             // combine can still hold the state from before the last change, such as an expired request.
             val ui = local.value
@@ -363,7 +349,10 @@ class FilesViewModel(
             .stateIn(
                 viewModelScope,
                 SharingStarted.WhileSubscribed(stopTimeoutMillis),
-                build(engine.status.value, settings.preferences.value, null, local.value, queue = engine.phoneChanges.value.takeIf { engine.changeQueueReadable.value }),
+                build(
+                    engine.status.value, settings.preferences.value, null, local.value,
+                    queue = pendingChangeRows(engine.phoneChanges.value, engine.copies.value).takeIf { engine.changeQueueReadable.value },
+                ),
             )
 
     init {
@@ -372,28 +361,8 @@ class FilesViewModel(
         viewModelScope.launch { withTimeoutOrNull(FIRST_LISTING_WAIT_MILLIS) { uiState.first { lastListing.value != null } } }
     }
 
-    private val expandedChanges = MutableStateFlow(false)
-
-    /**
-     * Changes from the phone at or under this directory that no computer has confirmed yet, with
-     * the copy of an added file while it runs. Down to one change, its banner folds again.
-     */
-    val changes: StateFlow<List<PendingChangeRow>> =
-        combine(engine.phoneChanges, engine.copies) { queue, copies ->
-            fun here(path: String) = dir.isEmpty() || path.isAtOrUnder(dir)
-            val pending = queue.filter { change -> change.folderId == folderId && change.paths.any(::here) }
-                .map { PendingChangeRow(it, copies[it.id]) }
-            // A failed copy has left the queue; it shows first until it is dismissed.
-            val queued = queue.mapTo(mutableSetOf()) { it.id }
-            copies.filter { (id, copy) -> copy.failed && id !in queued && copy.folderId == folderId && here(copy.path) }
-                .map { (id, copy) -> PendingChangeRow(app.avoska.engine.PhoneChange(id, copy.folderId, app.avoska.engine.PhoneChange.Kind.NEW, to = copy.path), copy) } + pending
-        }.onEach { rows -> if (rows.size <= 1) expandedChanges.value = false }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(stopTimeoutMillis), emptyList())
-
-    /** The banner of [changes] lists every change; folded to one line by default, for this screen. */
-    val changesExpanded: StateFlow<Boolean> = expandedChanges.asStateFlow()
-
-    fun toggleChanges() = expandedChanges.update { !it }
+    /** Every folder's changes from the phone that no computer has confirmed, for the strip that opens them. */
+    val changesSummary: StateFlow<ChangesSummary> = pendingChangesSummary(engine, viewModelScope)
 
     /** Cancels a change that has not run; one that ran stays when the index may show it. */
     fun cancelChange(id: String) {
@@ -639,6 +608,7 @@ class FilesViewModel(
             MenuAction.DELETE -> local.update { it.copy(delete = row.entry.ref) }
             MenuAction.RENAME -> local.update { it.copy(change = ChangeDialog(row.entry.ref, move = false)) }
             MenuAction.MOVE -> local.update { it.copy(change = ChangeDialog(row.entry.ref, move = true)) }
+            MenuAction.CANCEL_CHANGE -> row.change?.let { cancelChange(it.pending.change.id) }
             MenuAction.DETAILS -> local.update { it.copy(details = row.entry.ref) }
         }
     }
@@ -822,7 +792,7 @@ class FilesViewModel(
         listing: FileList?,
         ui: LocalUi,
         matches: SearchMatches? = null,
-        queue: List<app.avoska.engine.PhoneChange>?,
+        queue: List<PendingChangeRow>?,
     ): FilesUiState {
         val folder = status.folders.firstOrNull { it.id == folderId }
         val label = folder?.label ?: folderId
@@ -835,14 +805,22 @@ class FilesViewModel(
         fun shown(entry: Entry) = ui.keeps[entry.ref]?.let { entry.copy(keep = it.keep) } ?: entry
         // Search results can come from every folder: each row takes its own folder's rules.
         val takesChanges = status.folders.filter { it.takesChanges }.mapTo(mutableSetOf()) { it.id }
-        // Paths of unconfirmed changes by folder; all of them while the queue cannot be read.
-        val guarded = queue?.groupBy({ it.folderId }, { it.paths })
-        fun row(entry: Entry, onDeviceTab: Boolean) = FileRow(
-            shown(entry), onDeviceTab, changes = entry.ref.folderId in takesChanges,
-            pending = guarded == null || guarded[entry.ref.folderId].orEmpty().any { paths -> paths.any { it.isAtOrUnder(entry.ref.path) } },
-        )
-        val rows = if (ui.tab == FilesTab.ALL) listing?.entries?.map { row(it, false) }
-            else onDevice?.map { row(it, true) }
+        // Unconfirmed changes by folder; while the queue cannot be read, every path counts as guarded.
+        val byFolder = queue?.groupBy { it.change.folderId }
+        fun row(entry: Entry, onDeviceTab: Boolean): FileRow {
+            val changes = byFolder?.get(entry.ref.folderId).orEmpty()
+            return FileRow(
+                shown(entry), onDeviceTab, changes = entry.ref.folderId in takesChanges,
+                pending = byFolder == null || changes.any { row -> row.change.paths.any { it.isAtOrUnder(entry.ref.path) } },
+                change = rowChange(entry.ref, changes),
+            )
+        }
+        // Files added on the phone show in their directory before any index has them.
+        val added = byFolder?.get(folderId).orEmpty().takeUnless { searchOnly }.orEmpty()
+        // An added file's own row gives way only to a row this tab shows, which then carries its change.
+        val listed = (if (ui.tab == FilesTab.ALL) listing?.entries else onDevice).orEmpty().map { it.ref }
+        val rows = if (ui.tab == FilesTab.ALL) listing?.entries?.map { row(it, false) }?.plus(addedRows(folderId, dir, under = false, added, listed))
+            else onDevice?.map { row(it, true) }?.plus(addedRows(folderId, dir, under = true, added, listed))
         val list = if (listing?.acceptFailed == true && ui.tab == FilesTab.ALL && status.listSource != ListSource.OFFLINE) {
             FilesList.Unavailable
         } else filesList(
@@ -905,7 +883,7 @@ class FilesViewModel(
             confirmDelete = ui.delete?.let(byRef::get),
             change = ui.change,
             confirmReset = ui.confirmReset,
-            changesReadable = guarded != null,
+            changesReadable = byFolder != null,
         )
     }
 
