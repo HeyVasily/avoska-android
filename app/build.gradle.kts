@@ -21,8 +21,8 @@ android {
         applicationId = "app.avoska"
         minSdk = 34
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.6.2"
+        versionCode = 12
+        versionName = "0.6.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // The Syncthing bridge is available for these ABIs.
         ndk.abiFilters += setOf("arm64-v8a", "x86_64")
