@@ -309,14 +309,18 @@ a re-run, read the track with a dry run (below) and re-run only when the version
   Notes over 500 characters keep the leading items that fit and end with `Full notes:` and the
   GitHub Release link; the job fails when not even the first item fits. The job summary shows
   the text Play gets.
-- **Track:** `PLAY_TRACK` at the top of the workflow, now `alpha` (closed testing). Once Play
-  grants production access, set it to `production`, and give the service account release
+- **Track:** `PLAY_TRACK` at the top of the workflow, now `alpha` (closed testing). Play grants
+  production access to this personal developer account after at least 12 testers stayed opted in
+  to the closed test for 14 days in a row and the operator applied for it. Then set it to `production`, and give the service account release
   rights for production in Play Console. That is the only change.
 - **Gate:** the job publishes only when the `release` environment variable `PLAY_PUBLISH` is
   `true`; otherwise it shows a notice that Google Play was skipped and passes. The Play API
   accepts uploads only for an app that already has one, and the first release on a track goes
-  out from Play Console, so the operator uploads the first App Bundle by hand, rolls it out to
-  closed testing, and then sets `PLAY_PUBLISH`.
+  out from Play Console, so the operator uploads the first App Bundle by hand, with the
+  [app signing key](#app-signing-key) export, rolls it out to closed testing, files the
+  declarations Play asks for once a bundle declares them (foreground service `mediaPlayback` and
+  `REQUEST_INSTALL_PACKAGES`, answers in [listing.md](store/listing.md#app-content-declarations)),
+  and then sets `PLAY_PUBLISH`.
 - **Dry run:** **Actions → Release → Run workflow** on a release tag with **dry_run** enabled
   also runs `play-check`, in the `release` environment, since the provider accepts only that
   environment's tokens and the environment deploys only from tags. It authenticates, opens an

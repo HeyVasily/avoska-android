@@ -82,6 +82,8 @@ object DebugHooks {
         "files-delete", "files-rename", "files-changes", "files-changes-expanded", "files-folder-menu", "files-folder-delete", "share",
         "settings", "sync-network", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
         "folder-password", "folder-password-wrong", "files-stale-list", "files-refreshing", "player",
+        // Google Play screenshots (docs/store/) on StoreDemoData's mixed files.
+        "store-files", "store-files-syncing", "store-files-on-device", "store-files-menu", "store-files-search", "store-share",
     )
 
     /** Scenes run on the demo engine; without a scene the debug build uses real Syncthing. */
@@ -95,6 +97,7 @@ object DebugHooks {
             engine.status.value.folders.forEach { engine.removeFolder(it.id) }
         }
         engine.connectPendingDevices()
+        if (name.startsWith("store-")) return storeStack(container, engine, name)
         val files = listOf(Screen.Files(DemoData.FOLDER_ID))
         val settings = files + Screen.Settings
         fun ref(path: String) = FileRef(DemoData.FOLDER_ID, path)
@@ -247,6 +250,43 @@ object DebugHooks {
                 runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID, untrusted = name == "folder-offer") }
                 if (name == "folder-offer") engine.connectPendingDevices()
                 listOf(Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID, firstRun = true))
+            }
+            else -> files
+        }
+    }
+
+    /** The store scenes: the design scenes' screens over [StoreDemoData]. */
+    private fun storeStack(container: AppContainer, engine: DemoSyncEngine, name: String): List<Screen> {
+        engine.reset(StoreDemoData.initialState())
+        val files = listOf(Screen.Files(StoreDemoData.FOLDER_ID))
+        return when (name) {
+            "store-files-syncing" -> files.also {
+                engine.startSync()
+                engine.advance(320 * MB)
+            }
+            "store-files-on-device" -> files.also { filesAction = { it.selectTab(FilesTab.ON_DEVICE) } }
+            "store-files-menu" -> (files + Screen.Files(StoreDemoData.FOLDER_ID, "Tickets")).also {
+                filesAction = { it.showMenu(FileRef(StoreDemoData.FOLDER_ID, StoreDemoData.MENU_FILE)) }
+            }
+            "store-files-search" -> files.also {
+                filesAction = {
+                    it.search.open()
+                    it.search.type(StoreDemoData.SEARCH)
+                }
+            }
+            // The share target over Files, as another app would open it.
+            "store-share" -> files.also {
+                shareAction = {
+                    it.selectFolder(StoreDemoData.FOLDER_ID)
+                    it.openDir("Tickets")
+                }
+                container.appContext.startActivity(
+                    Intent(container.appContext, ShareActivity::class.java)
+                        .setAction(Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(Intent.EXTRA_SUBJECT, "Hotel booking")
+                        .putExtra(Intent.EXTRA_TEXT, "Room 214, check-in from 15:00")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
             }
             else -> files
         }
