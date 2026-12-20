@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Encrypt the release signing key for Play App Signing with Google's PEPK tool, on the operator's
-# trusted machine. Prompts for the base64 keystore, keystore password, key alias and key password;
-# none of them reaches the command line, the shell history or a file outside a private temp dir.
+# trusted machine. Prompts for the base64 keystore, keystore password, key alias and key password.
+# The keystore and the passwords reach no command line, the shell history or a file outside a
+# private temp dir; the key alias, which is not secret, is passed to keytool and pepk as an argument.
 # Usage: play-export-signing-key.sh [--cert-sha256 HEX] [--pepk PATH] [--keystore-base64-file PATH]
 #          [--output PATH] <encryption_public_key.pem from Play Console>
 # The keystore base64 is read from --keystore-base64-file, else from stdin when it is not a
@@ -41,6 +42,18 @@ fi
 for tool in java keytool curl base64 od; do
   command -v "$tool" >/dev/null || die "$tool not found"
 done
+# pepk.jar needs Java 11 or newer (class file version 55). On macOS without a JDK, /usr/bin/java
+# and /usr/bin/keytool are stubs that only print an error.
+no_jdk="install a JDK 11 or newer (for example Temurin) and put its bin directory on PATH"
+java_version="$(java -version 2>&1)" || die "java does not run: $no_jdk"
+java_major="$(printf '%s\n' "$java_version" | sed -n 's/.*version "\([0-9][0-9]*\)\.*\([0-9]*\).*/\1 \2/p' | head -n 1)"
+case "$java_major" in
+  "1 "*) java_major="${java_major#1 }" ;;
+  *) java_major="${java_major%% *}" ;;
+esac
+[[ "$java_major" =~ ^[0-9]+$ ]] || die "cannot read the Java version from java -version: $no_jdk"
+[ "$java_major" -ge 11 ] || die "Java $java_major found, pepk.jar needs 11 or newer: $no_jdk"
+keytool -help >/dev/null 2>&1 || die "keytool does not run: $no_jdk"
 if command -v sha256sum >/dev/null; then
   sha256() { sha256sum | cut -d' ' -f1; }
 elif command -v shasum >/dev/null; then
@@ -158,13 +171,17 @@ fi
 [ -s "$work/key.zip" ] || die "pepk wrote no output"
 mv -- "$work/key.zip" "$output"
 
+cert_colons="$(printf '%s' "$cert_sha256" | tr '[:lower:]' '[:upper:]' | sed 's/../&:/g; s/:$//')"
 cat <<EOF
 
 Wrote $output (encrypted for Google Play; the key can be read only by Google).
-Next step in Play Console:
-  Avoska → Test and release → App integrity → Play app signing (on the first release:
-  App signing → Change app signing key) → Use a different key → Export and upload a key from
-  Java keystore → Upload generated ZIP → select $output → Save.
-Keep the upload key as it is: the Release workflow signs App Bundles with this same key.
-Delete $output once Play shows the app signing certificate SHA-256 $cert_sha256.
+Next steps in Play Console, on the release you are creating:
+  App signing preferences → Provide a copy of your app signing key.
+  Step 4, Upload your encrypted private key: select $output.
+  Skip step 5 (a new upload key is optional; the Release workflow signs App Bundles with this
+  same key) → Save.
+Then check App integrity → Play app signing: the app signing key certificate and the upload key
+certificate both show the SHA-256
+  $cert_colons
+Delete $output once they do.
 EOF

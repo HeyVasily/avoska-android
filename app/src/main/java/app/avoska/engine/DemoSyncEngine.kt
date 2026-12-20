@@ -391,6 +391,9 @@ class DemoSyncEngine(
         s.copy(devices = s.devices.map { if (it.id == deviceId) it.copy(connected = connected) else it })
     }
 
+    /** Simulation: starts over from [initial], as a new engine would (debug store scenes). */
+    fun reset(initial: DemoState) = mutate { initial }
+
     /** Simulation: an index arrives, with any entries supplied by the peer. */
     fun receiveIndex(folderId: String, files: List<DemoFile> = emptyList()) = mutate { s ->
         check(s.folders.any { it.id == folderId })

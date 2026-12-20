@@ -162,6 +162,10 @@
     <!-- Data used over the internet, including relays; on mobile data this counts toward the plan. -->
     <string name="data_used_internet">Internet</string>
     <string name="about">About and licences</string>
+    <!-- Settings row in About: opens the privacy policy web page in the browser. -->
+    <string name="privacy_policy">Privacy policy</string>
+    <!-- Shown when no browser can open the privacy policy; %1$s is its web address. -->
+    <string name="privacy_policy_no_browser">Open %1$s in a browser to read the privacy policy.</string>
     <string name="about_text">Avoska %1$s, prototype build. A Syncthing client that runs Syncthing (MPL-2.0) inside the app. Open-source licences of Syncthing, OkHttp, kotlinx.serialization, AndroidX and QR Code generator will be listed here.</string>
     <string name="send_diagnostics">Send diagnostics</string>
     <string name="view_diagnostics">View report</string>
