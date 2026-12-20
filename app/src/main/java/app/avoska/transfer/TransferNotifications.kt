@@ -11,6 +11,7 @@ import android.content.Intent
 import android.widget.Toast
 import app.avoska.AvoskaApp
 import app.avoska.R
+import app.avoska.engine.RunStage
 import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncStatus
@@ -55,23 +56,28 @@ internal class TransferNotifications(private val context: Context) {
     fun running(request: TransferRequest, status: SyncStatus? = null): Notification {
         val waiting = status?.waitingForDevice == true
         val starting = !waiting && (status == null || status.starting)
+        // Changes from the phone go first; before them and before a plan there are no files to count.
+        val stage = status?.stage
+        val sending = status?.changesLeft?.takeIf { !starting && stage == RunStage.SENDING_CHANGES }
+        val preparing = !starting && stage == RunStage.PREPARING
         val title = when {
-            starting -> context.getString(R.string.sync_starting)
+            starting || preparing -> context.getString(R.string.sync_starting)
+            sending != null -> context.getString(R.string.sending_changes)
             else -> context.getString(R.string.syncing_percent, status.progressPercent())
         }
         val automatic = request.kind == SyncKind.UPDATE
         return builder(title).apply {
             setOngoing(!automatic)
             setOnlyAlertOnce(true)
-            setProgress(100, status.progressPercent(), starting)
+            setProgress(100, status.progressPercent(), starting || preparing || sending != null)
             if (!starting) {
-                setContentText(
-                    when {
-                        waiting -> context.getString(R.string.sync_waiting_for_device)
-                        automatic -> status.filesText()
-                        else -> status.progressText()
-                    },
-                )
+                when {
+                    waiting -> context.getString(R.string.sync_waiting_for_device)
+                    sending != null -> context.resources.getQuantityString(R.plurals.changes_left, sending, sending)
+                    preparing -> null
+                    automatic -> status.filesText()
+                    else -> status.progressText()
+                }?.let(::setContentText)
                 // An automatic run only stops: it runs again with the next period.
                 if (!automatic) addAction(action(R.string.pause, broadcast(PAUSE, request.kind)))
             }

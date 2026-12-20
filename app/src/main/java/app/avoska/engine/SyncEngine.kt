@@ -342,7 +342,21 @@ data class SyncStatus(
     val secondsLeft: Long? = null,
     /** Files this transfer has finished; [fileNumber] is the one in progress. */
     val filesDone: Int = 0,
-)
+    /** Changes from the phone this transfer is sending now, the one in progress included. */
+    val changesLeft: Int = 0,
+) {
+    val stage: RunStage get() = runStage(starting, changesLeft, fileCount)
+}
+
+/** What a running transfer shows: files and bytes only once it has files to download. */
+enum class RunStage { STARTING, SENDING_CHANGES, PREPARING, DOWNLOADING }
+
+fun runStage(starting: Boolean, changesLeft: Int, fileCount: Int): RunStage = when {
+    starting -> RunStage.STARTING
+    changesLeft > 0 -> RunStage.SENDING_CHANGES
+    fileCount == 0 -> RunStage.PREPARING
+    else -> RunStage.DOWNLOADING
+}
 
 /** Flow 7: why the last sync ended without finishing. */
 enum class SyncFailure { CONNECTION_LOST, OUT_OF_SPACE, OTHER }

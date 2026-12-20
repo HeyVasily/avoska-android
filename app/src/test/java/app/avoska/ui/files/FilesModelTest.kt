@@ -3,12 +3,16 @@ package app.avoska.ui.files
 import app.avoska.SortOrder
 import app.avoska.Preferences
 import app.avoska.SyncNetwork
+import app.avoska.engine.CopyProgress
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.EntryState
 import app.avoska.engine.FileRef
 import app.avoska.engine.MB
+import app.avoska.engine.PhoneChange
+import app.avoska.engine.RunStage
 import app.avoska.engine.SyncKind
+import app.avoska.engine.SyncStatus
 import app.avoska.engine.TransferPause
 import app.avoska.ui.Screen
 import kotlinx.coroutines.CoroutineScope
@@ -147,5 +151,34 @@ class FilesModelTest {
         assertEquals(null, recovered.block)
         val blocked = syncBar(status.copy(sync = paused, syncNetworkAllowed = false), prefs) as SyncBar.Running
         assertEquals(SyncBlock.NETWORK_NOT_ALLOWED, blocked.resumeBlock)
+    }
+
+    @Test
+    fun barNamesTheSendingOfChangesAndCountsNoFilesBeforeThePlan() {
+        engine.startSync()
+        val sync = requireNotNull(engine.status.value.sync)
+        val nothingPlanned = sync.copy(doneBytes = 0, totalBytes = 0, fileNumber = 0, fileCount = 0)
+        fun stage(run: SyncStatus) = (syncBar(engine.status.value.copy(sync = run), Preferences()) as SyncBar.Running).stage
+
+        val sending = syncBar(engine.status.value.copy(sync = nothingPlanned.copy(changesLeft = 2)), Preferences()) as SyncBar.Running
+        assertEquals(RunStage.SENDING_CHANGES, sending.stage)
+        assertEquals(2, sending.changesLeft)
+        assertEquals(RunStage.PREPARING, stage(nothingPlanned))
+        assertEquals(RunStage.STARTING, stage(nothingPlanned.copy(starting = true)))
+        assertEquals(RunStage.DOWNLOADING, stage(sync))
+    }
+
+    @Test
+    fun foldedChangesCountEachState() {
+        fun row(state: PhoneChange.State = PhoneChange.State.QUEUED, copy: CopyProgress? = null) =
+            PendingChangeRow(PhoneChange("id", DemoData.FOLDER_ID, PhoneChange.Kind.DELETE, from = "a", state = state), copy)
+        val waiting = row()
+        val sent = row(PhoneChange.State.CONFIRMED)
+        val copying = row(PhoneChange.State.COPYING, CopyProgress(1, 2))
+        val failed = row(copy = CopyProgress(1, 2, failed = true))
+
+        assertEquals(ChangesSummary(sent = 1, waiting = 1), changesSummary(listOf(waiting, sent)))
+        assertEquals(ChangesSummary(failedCopies = 1, copying = 1, waiting = 1), changesSummary(listOf(failed, copying, waiting)))
+        assertEquals(3, changesSummary(listOf(failed, copying, waiting)).count)
     }
 }

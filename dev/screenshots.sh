@@ -8,7 +8,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # Keep in sync with DebugHooks.scenes.
 all_scenes=(files-tap-download files-metered-download files-partly-selected folders files files-first files-getting-list files-empty files-on-device files-syncing files-menu files-search folders-search files-sort-menu files-remove files-offline files-no-player files-allow-installs
-  files-delete files-rename files-changes files-folder-menu files-folder-delete share
+  files-delete files-rename files-changes files-changes-expanded files-folder-menu files-folder-delete share
   settings sync-network data-used view-log network-servers network-servers-addresses network-servers-custom device-id add-device pairing-waiting folder-offer settings-folder-offer
   folder-password folder-password-wrong files-stale-list files-refreshing player)
 

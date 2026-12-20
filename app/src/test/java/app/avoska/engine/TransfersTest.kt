@@ -2024,11 +2024,21 @@ class TransfersTest {
     @Test
     fun aSyncSendsTheQueuedChangesBeforeItsDownloads() = runTest {
         val f = fixture(ONE)
-        f.backend.changes += change("a", ONE.folderId)
-        f.backend.onPlan = { assertEquals("changes go first", listOf("a" to "applied"), f.backend.changeEnds) }
+        f.backend.changes += listOf(change("a", ONE.folderId), change("b", ONE.folderId))
+        // The status counts the changes left to send, the one in progress included.
+        val left = mutableListOf<Int?>()
+        f.backend.changeAnswer = {
+            left += f.transfers.state.value.status?.changesLeft
+            ChangeProgress("applied")
+        }
+        f.backend.onPlan = {
+            assertEquals("changes go first", listOf("a" to "applied", "b" to "applied"), f.backend.changeEnds)
+            assertEquals(0, f.transfers.state.value.status?.changesLeft)
+        }
         assertTrue(f.transfers.request(SYNC))
         assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
-        assertEquals(listOf("a"), f.backend.changeStarts)
+        assertEquals(listOf("a", "b"), f.backend.changeStarts)
+        assertEquals(listOf<Int?>(2, 1), left)
         assertEquals(emptyList<PhoneChange>(), f.backend.changes)
         assertEquals(listOf(listOf(ONE)), f.backend.starts)
     }

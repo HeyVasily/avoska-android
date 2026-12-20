@@ -967,6 +967,15 @@ internal class Transfers(
 
     private fun windowEnded(run: Run): Boolean = nowMillis() >= run.connectBy
 
+    /** The status of [run] counts the changes from the phone it has [left] to send. */
+    private fun showChangesLeft(run: Run, left: Int) = synchronized(lock) {
+        val current = mutable.value
+        val status = current.status ?: return@synchronized
+        if (current.phase == TransferPhase.RUNNING && status.id == run.id && status.changesLeft != left) {
+            mutable.value = current.copy(status = status.copy(changesLeft = left))
+        }
+    }
+
     /**
      * Sends the queued changes from the phone before any download: a Sync and an automatic
      * update, which carry the sync network setting; never a Download now. Each change is tried
@@ -982,10 +991,12 @@ internal class Transfers(
         while (true) {
             interruption(run)?.let { return it }
             val reachable = backend.reachable()
-            val change = backend.pendingChanges().firstOrNull { c ->
+            val left = backend.pendingChanges().filter { c ->
                 c.id !in tried && c.folderId !in skipped && c.folderId in reachable &&
                     (run.request.kind != SyncKind.UPDATE || c.failures < MAX_CHANGE_FAILURES)
-            } ?: return null
+            }
+            showChangesLeft(run, left.size)
+            val change = left.firstOrNull() ?: return null
             tried += change.id
             val label = DiagnosticText.transfer(run.request.kind)
             val id = try {

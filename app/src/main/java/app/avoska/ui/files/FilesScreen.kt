@@ -56,9 +56,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -77,6 +79,7 @@ import app.avoska.engine.Entry
 import app.avoska.engine.EntryState
 import app.avoska.engine.FileKind
 import app.avoska.engine.FolderOffer
+import app.avoska.engine.RunStage
 import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.TransferPause
@@ -175,9 +178,15 @@ fun FilesScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { leftScreen() }
     DisposableEffect(viewModel) { onDispose { leftScreen() } }
 
+    // The header scrolls away with the list; it stays for search and over a message.
+    val header = rememberHeaderScroll()
+    val showsRows = query == null && !viewModel.searchOnly && state.list is FilesList.Rows
+    SideEffect { if (!showsRows) header.show() }
+
     Scaffold(
         topBar = {
-            Column {
+            // Opaque: nothing behind the header shows around or between its banners.
+            CollapsingHeader(header, movable = showsRows) {
                 val typed = query
                 if (typed != null) {
                     SearchTopBar(typed, viewModel.search::type, closeSearch, sortMenu)
@@ -196,7 +205,8 @@ fun FilesScreen(
                         viewModel::acceptOffer, viewModel::ignoreOffer, onFolderPassword,
                     )
                     val changes by viewModel.changes.collectAsStateWithLifecycle()
-                    PhoneChangesBanner(changes, viewModel::cancelChange)
+                    val changesExpanded by viewModel.changesExpanded.collectAsStateWithLifecycle()
+                    PhoneChangesBanner(changes, changesExpanded, viewModel::toggleChanges, viewModel::cancelChange)
                     if (!state.changesReadable) ChangesUnreadableBanner(viewModel::requestResetChanges)
                     state.introducerOffer?.let { offer ->
                         IntroducerBanner(offer) { accept -> viewModel.answerIntroducerOffer(offer.deviceId, accept) }
@@ -249,19 +259,23 @@ fun FilesScreen(
             val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
             ListPullToRefresh(refreshing, viewModel::refresh, padding) { inner ->
                 when (val list = state.list) {
-                    is FilesList.Rows -> LazyColumn(Modifier.fillMaxSize(), rememberListStateHeldAtTop(), contentPadding = inner) {
-                        fun rows(entries: List<FileRow>) {
-                            items(entries, key = { it.entry.ref.path }) { row -> fileRow(row) }
-                        }
-                        val groups = list.groups
-                        if (groups == null) rows(list.entries) else groups.forEach { group ->
-                            // File paths never start with "/", so these keys stay apart from the rows' keys.
-                            item(key = "/" + group.path) {
-                                GroupHeader(groupTitle(group.path, state.folderLabel), group.localBytes) {
-                                    viewModel.requestRemoveGroup(group)
-                                }
+                    is FilesList.Rows -> {
+                        val listState = rememberListStateHeldAtTop()
+                        val headerScroll = remember(listState) { header.connection { listState.canScrollForward } }
+                        LazyColumn(Modifier.fillMaxSize().nestedScroll(headerScroll), listState, contentPadding = inner) {
+                            fun rows(entries: List<FileRow>) {
+                                items(entries, key = { it.entry.ref.path }) { row -> fileRow(row) }
                             }
-                            rows(group.rows)
+                            val groups = list.groups
+                            if (groups == null) rows(list.entries) else groups.forEach { group ->
+                                // File paths never start with "/", so these keys stay apart from the rows' keys.
+                                item(key = "/" + group.path) {
+                                    GroupHeader(groupTitle(group.path, state.folderLabel), group.localBytes) {
+                                        viewModel.requestRemoveGroup(group)
+                                    }
+                                }
+                                rows(group.rows)
+                            }
                         }
                     }
                     // Scrolls, so a pull on the message refreshes too.
@@ -629,9 +643,12 @@ private fun RunningBar(
 ) {
     val autoNetworkPause = bar.pauseReason == TransferPause.NETWORK
     val networkBlocked = bar.resumeBlock.isNetworkBlock()
+    val stage = bar.stage
     val title = when {
         bar.starting -> stringResource(R.string.sync_starting)
         bar.paused -> stringResource(R.string.sync_paused)
+        stage == RunStage.SENDING_CHANGES -> stringResource(R.string.sending_changes)
+        stage == RunStage.PREPARING -> stringResource(R.string.sync_starting)
         else -> stringResource(R.string.syncing_percent, percent(bar.doneBytes, bar.totalBytes))
     }
     val detail = when {
@@ -639,6 +656,8 @@ private fun RunningBar(
         bar.resumeBlock != null -> blockText(bar.resumeBlock, bar.networkBlock)
         autoNetworkPause -> stringResource(R.string.update_waiting_network)
         bar.waitingForDevice && !bar.paused -> stringResource(R.string.sync_waiting_for_device)
+        stage == RunStage.SENDING_CHANGES -> pluralStringResource(R.plurals.changes_left, bar.changesLeft, bar.changesLeft)
+        stage == RunStage.PREPARING -> bar.totalBytes.takeIf { it > 0 }?.let { stringResource(R.string.to_download, formatSize(it)) }
         else -> stringResource(
             R.string.sync_file_progress,
             progressSizes(bar.doneBytes, bar.totalBytes),
@@ -646,7 +665,7 @@ private fun RunningBar(
             bar.fileCount,
         )
     }
-    SyncBarRow(title, detail, bar.secondsLeft) {
+    SyncBarRow(title, detail, bar.secondsLeft.takeIf { stage == RunStage.DOWNLOADING }) {
         if (!bar.starting && (networkBlocked || !autoNetworkPause)) {
             AccentOutlinedButton(
                 onClick = when {
@@ -679,12 +698,12 @@ private fun RunningBar(
 }
 
 @Composable
-private fun SyncBarRow(title: String, detail: String, secondsLeft: Long? = null, actions: @Composable () -> Unit) {
+private fun SyncBarRow(title: String, detail: String?, secondsLeft: Long? = null, actions: @Composable () -> Unit) {
     TextAndActions(
         text = {
             Text(title, fontSize = 16.sp)
             val color = MaterialTheme.colorScheme.onSurfaceVariant
-            Text(detail, fontSize = 13.sp, lineHeight = 18.sp, color = color)
+            detail?.let { Text(it, fontSize = 13.sp, lineHeight = 18.sp, color = color) }
             secondsLeft?.let {
                 Text(timeLeftText(LocalResources.current, it), fontSize = 13.sp, lineHeight = 18.sp, color = color)
             }
