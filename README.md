@@ -6,15 +6,18 @@ Avoska brings files from the [Syncthing](https://syncthing.net) folders on your 
 
 ## Install
 
-<a href="https://play.google.com/apps/testing/app.avoska"><img src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png" height="80" alt="Get it on Google Play"></a>
+<p>
+  <a href="https://github.com/HeyVasily/avoska-android/releases/latest"><img src="https://raw.githubusercontent.com/Kunzisoft/Github-badge/main/get-it-on-github.png" height="80" alt="Get it on GitHub"></a>
+  <a href="https://play.google.com/apps/testing/app.avoska"><img src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png" height="80" alt="Get it on Google Play"></a>
+</p>
 
-Avoska is in a closed test on Google Play that anyone can join:
+The GitHub badge opens the latest release with its APK. On Google Play, Avoska is in a closed test that anyone can join:
 
 1. Join the [Avoska testers](https://groups.google.com/g/avoska-testers) group.
 2. Open the [test page](https://play.google.com/apps/testing/app.avoska) with the same Google account and tap *Become a tester*.
 3. Install [Avoska from Google Play](https://play.google.com/store/apps/details?id=app.avoska).
 
-Or download the APK of the [latest release](https://github.com/HeyVasily/avoska-android/releases/latest) from GitHub. For Android 14 and newer. Feedback goes to [Issues](https://github.com/HeyVasily/avoska-android/issues).
+For Android 14 and newer. Feedback goes to [Issues](https://github.com/HeyVasily/avoska-android/issues).
 
 | Choose what to keep | It syncs by itself | On the networks you allow |
 |:---:|:---:|:---:|
