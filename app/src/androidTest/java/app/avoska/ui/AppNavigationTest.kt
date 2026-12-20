@@ -18,7 +18,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
@@ -73,7 +73,8 @@ class AppNavigationTest {
         val top = compose.onNodeWithContentDescription(label(R.string.settings))
         top.assertIsDisplayed()
         books.assertDoesNotExist()
-        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Books"))
+        // By key: the list brings the row fully above the Sync bar, where a tap reaches it.
+        compose.onNode(hasScrollAction()).performScrollToKey(DemoData.BOOKS_ID)
         top.assertIsDisplayed()
         books.assertIsDisplayed().performClick()
         compose.onNodeWithContentDescription(label(R.string.back)).assertIsDisplayed()

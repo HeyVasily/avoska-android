@@ -127,7 +127,8 @@ internal fun CollapsingHeader(scroll: HeaderScroll, movable: Boolean, content: @
             val header = measurables.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
             scroll.measured(header.height)
             val hidden = scroll.hidden.roundToInt().coerceIn(0, header.height)
-            layout(header.width, header.height - hidden) { header.place(0, -hidden) }
+            // Within the constraints: a taller layout would be centred by its parent, pushing its top off the screen.
+            layout(header.width, (header.height - hidden).coerceAtMost(constraints.maxHeight)) { header.place(0, -hidden) }
         }
     }
 }
