@@ -47,6 +47,13 @@ fun NetworkState.level(): NetworkLevel = when {
     else -> NetworkLevel.EVERYWHERE
 }
 
+/**
+ * A probe heard a paired computer on the default network [networkKey], on the phone's [subnets].
+ * Before Syncthing runs it says whether a computer is local; a local pass then admits only these
+ * subnets, so the phone's own hotspot serves while mobile data stays unused.
+ */
+data class LocalFound(val networkKey: String, val subnets: List<String>)
+
 /** A Syncthing session's reach: local networks only, or the internet too. */
 enum class SessionMode { LOCAL, INTERNET }
 

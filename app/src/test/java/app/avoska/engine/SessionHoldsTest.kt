@@ -16,7 +16,7 @@ class SessionHoldsTest {
     @Test
     fun theHoldAndTheDispatchGateReadTheDecisionWhenTheyDecide() = runTest {
         var decision = open
-        val holds = SessionHolds { decision }
+        val holds = SessionHolds({ decision })
         decision = roaming("roaming")
         holds.take(sync, SessionMode.LOCAL)
         assertEquals(HeldSession(sync, SessionMode.LOCAL, "roaming"), holds.held.value)
@@ -31,7 +31,7 @@ class SessionHoldsTest {
     @Test
     fun aLocalOnlyRunEndsWhenTheDefaultNetworkOrItsLinksChange() = runTest {
         var decision = roaming("roaming")
-        val holds = SessionHolds { decision }
+        val holds = SessionHolds({ decision })
         holds.take(sync, SessionMode.LOCAL)
         decision = roaming("roaming with a new prefix")
         assertEquals(TransferPause.NETWORK, holds.gate(sync, offline = false))
@@ -41,10 +41,23 @@ class SessionHoldsTest {
         assertNull(holds.gate(sync, offline = false))
     }
 
+    @Test
+    fun aLocalPassKeepsToTheSubnetsTheProbeHeardOnItsNetwork() = runTest {
+        var found: LocalFound? = LocalFound("roaming", listOf("192.168.43.0/24"))
+        val holds = SessionHolds({ roaming("roaming") }) { found }
+        holds.take(sync, SessionMode.LOCAL)
+        assertEquals(listOf("192.168.43.0/24"), holds.held.value?.subnets)
+        holds.drop()
+        // Heard on another network: every local network.
+        found = LocalFound("home wifi", listOf("192.168.1.0/24"))
+        holds.take(sync, SessionMode.LOCAL)
+        assertNull(holds.held.value?.subnets)
+    }
+
     // A drop without a hold leaves the count at zero, so the next Sync still picks its session.
     @Test
     fun anUnbalancedDropNeverLetsTheNextSyncSkipItsSession() = runTest {
-        val holds = SessionHolds { roaming("roaming") }
+        val holds = SessionHolds({ roaming("roaming") })
         holds.drop()
         assertEquals(0, holds.holds.value)
         var counted = 0

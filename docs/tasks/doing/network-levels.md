@@ -41,7 +41,7 @@ touches: [app/src/main/java/app/avoska/**, app/src/main/res/**, app/src/test/**,
       partly downloaded file, job constraints and quotas, migration of the old setting.
 - [x] Settings model, migration, Settings screens.
 - [x] Changes and large files split in the transfer engine.
-- [ ] Local discovery probe.
+- [x] Local discovery probe.
 - [ ] Scheduler: plug-in, 4 h, 12 h one-time, 24 h expedited, 72 h notification.
 - [ ] Manual sync: pull to refresh, bar states, one-time confirmation, folder Download now.
 - [ ] Docs, screenshots, focused tests; Emulator workflow on the PR head.
@@ -173,11 +173,19 @@ Emulator CI on the head: instrumentation suite, and the e2e scenario "Wi-Fi off"
   `SessionHolds` keeps the pass's session mode and network; `SyncPolicy` is gone; without a hold the
   visible app runs `Decision.session` (Q98). Tests in `TransfersTest`, `NetworkSettingsTest`,
   `SessionHoldsTest`, `EngineRunTest`.
+- Probe: `ProbeLocal` in `engine/bridge/probe.go` on Syncthing's `lib/beacon` (IPv4 broadcast and
+  IPv6 multicast on 21027), one announcement under a random device and instance ID with no
+  addresses; refuses while Syncthing or another probe runs, and `Start` ends a running probe.
+  Host tests in `probe_test.go` over a loopback pair (paired, unpaired and old-magic answers, the
+  random announcement, ending by `Start`). A real Syncthing node is not used: on one host it would
+  need the same UDP port, and loopback carries no broadcast.
+- Before a run picks its passes the engine probes while no session runs (`TransferBackend.probe`,
+  10 s); what it heard (`LocalFound`) makes `local` true on that network until a session starts. A
+  local pass after a probe admits only the subnets the computer was heard on, so the phone's own
+  hotspot serves again while mobile data stays unused (`EngineRunTest`, `SessionHoldsTest`).
 
 ## Next
-Stage 3, local discovery probe: `local` is `PeerLinks.LOCAL` until then, so Local only schedules no
-automatic runs, and the phone's hotspot is no longer detected (`localOnlyOptions` keeps its
-`subnets` parameter for the probe). Stage 4 replaces the job set; jobs take the Changes level's
-constraint meanwhile (`syncConstraint` maps Local only to Wi-Fi). Stage 5: the bar does not yet say
-that large files wait. Stage 6 must rewrite `docs/decisions.md` (Background sync, Sync networks),
-the `background_sync_hint` text and the `sync-network` store scene, and take the new scenes' PNGs.
+Stage 4, scheduler: until then Local only schedules no automatic runs (`updateConstraint`).
+Stage 5: the bar does not yet say that large files wait; `syncConstraint` maps Local only to Wi-Fi.
+Stage 6 must rewrite `docs/decisions.md` (Background sync, Sync networks), the
+`background_sync_hint` text and the `sync-network` store scene, and take the new scenes' PNGs.

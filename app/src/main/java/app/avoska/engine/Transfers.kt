@@ -103,6 +103,12 @@ internal interface TransferBackend {
     fun alive(): Boolean = true
 
     /**
+     * Before a run of [request] picks its passes: listens for a computer on the local network while
+     * no session runs, so the decision knows whether a local pass can reach one.
+     */
+    suspend fun probe(request: TransferRequest) = Unit
+
+    /**
      * The passes a run of [request] makes, in order, as the network decision gives them now;
      * empty when none may run. Download now has one internet pass for everything.
      */
@@ -842,6 +848,8 @@ internal class Transfers(
         var cancelled = false
         var reachable = emptySet<String>()
         try {
+            // Before the gate: a computer the probe hears gives a run without an internet pass its local one.
+            backend.probe(request)
             result = interruption(run, starting = true) ?: runPasses(run)
         } catch (e: CancellationException) {
             cancelled = true

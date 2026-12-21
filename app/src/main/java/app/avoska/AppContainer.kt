@@ -24,6 +24,7 @@ import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.GoCrashLog
 import app.avoska.engine.OpenTarget
 import app.avoska.engine.NetworkLevel
+import app.avoska.engine.LocalFound
 import app.avoska.engine.PeerLinks
 import app.avoska.engine.RestSyncEngine
 import app.avoska.engine.SelectionStore
@@ -95,12 +96,24 @@ class AppContainer(context: Context, demo: Boolean) {
     private val network = transferNetwork?.state
     /** How the running Syncthing reaches its connected devices; the engine publishes it. */
     private val peerLinks = MutableStateFlow(PeerLinks.UNKNOWN)
+    /** What the engine's last probe heard while no session ran. */
+    private val localFound = MutableStateFlow<LocalFound?>(null)
+
+    /**
+     * A computer is local: by the running session's links, or before one runs by the probe on this
+     * network.
+     */
+    private fun local(): Boolean = when (peerLinks.value) {
+        PeerLinks.UNKNOWN -> localFound.value?.let { it.networkKey == network?.value?.key } == true
+        else -> peerLinks.value == PeerLinks.LOCAL
+    }
+
     /** What may transfer now, read from the current levels, network and links at each call. */
     private fun decision(): Decision = if (network == null) Decision.ANYWHERE else decide(
-        settings.preferences.value.levels, network.value, local = peerLinks.value == PeerLinks.LOCAL,
+        settings.preferences.value.levels, network.value, local = local(),
     )
     internal val decisions: StateFlow<Decision> = if (network == null) MutableStateFlow(Decision.ANYWHERE) else {
-        combine(network, settings.preferences, peerLinks) { _, _, _ -> decision() }
+        combine(network, settings.preferences, peerLinks, localFound) { _, _, _, _ -> decision() }
             .stateIn(appScope, SharingStarted.Eagerly, decision())
     }
     /** The network the Sync job requires now. */
@@ -305,6 +318,7 @@ class AppContainer(context: Context, demo: Boolean) {
             trace = DebugHooks.engineTrace,
             dataUsed = { settings.addDataUsed(YearMonth.now(), it) },
             peerLinks = peerLinks,
+            localFound = localFound,
             decide = ::decision,
             pendingRestore = pendingRestore,
             deviceName = preferredDeviceName(

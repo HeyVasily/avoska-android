@@ -61,6 +61,13 @@ internal interface SyncthingProcess : Staging {
 
     /** Dials every computer that is not connected now; a connected one is left alone. */
     fun dialNow() = Unit
+
+    /**
+     * With Syncthing stopped, listens for local discovery of the computers [deviceIds] for up to
+     * [timeoutMillis] and returns each one heard with the phone's subnets it was heard on. Throws
+     * while Syncthing runs; a start ends it early.
+     */
+    fun probeLocal(deviceIds: List<String>, timeoutMillis: Long): Map<String, List<String>> = emptyMap()
 }
 
 /**
@@ -201,6 +208,10 @@ internal object BridgeProcess : SyncthingProcess {
         Bridge.announceKnown(JsonObject(addresses.mapValues { (_, list) -> JsonArray(list.map(::JsonPrimitive)) }).toString())
 
     override fun dialNow() = Bridge.dialNow()
+
+    override fun probeLocal(deviceIds: List<String>, timeoutMillis: Long): Map<String, List<String>> =
+        Json.parseToJsonElement(Bridge.probeLocal(namesJson(deviceIds), timeoutMillis)).jsonObject
+            .mapValues { (_, list) -> list.jsonArray.map { it.jsonPrimitive.content } }
 
     override fun stagedFiles(target: File): List<StagedFile> =
         Json.parseToJsonElement(Bridge.stagedFiles(target.absolutePath)).jsonArray.map { row ->

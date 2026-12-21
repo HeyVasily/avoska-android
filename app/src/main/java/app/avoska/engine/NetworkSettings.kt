@@ -102,13 +102,19 @@ internal fun localOnlyOptions(options: String, subnets: List<String>? = null): S
  * while the visible app's [mode] ([Decision.session]) does.
  */
 internal fun sessionNetworkOptions(applied: String, held: HeldSession?, mode: SessionMode = SessionMode.INTERNET): String =
-    if ((held?.mode ?: mode) == SessionMode.LOCAL) localOnlyOptions(applied) else applied
+    if ((held?.mode ?: mode) == SessionMode.LOCAL) localOnlyOptions(applied, held?.subnets) else applied
 
 /**
  * The run that took the first hold, and the session its pass chose: an internet one, or a
- * local-only one bound to the default network [networkKey] it started on.
+ * local-only one bound to the default network [networkKey] it started on, admitting only
+ * [subnets] when the probe heard the computer there (null: every local network).
  */
-internal data class HeldSession(val kind: SyncKind, val mode: SessionMode = SessionMode.INTERNET, val networkKey: String? = null)
+internal data class HeldSession(
+    val kind: SyncKind,
+    val mode: SessionMode = SessionMode.INTERNET,
+    val networkKey: String? = null,
+    val subnets: List<String>? = null,
+)
 
 /**
  * Whether a run of [kind] may transfer under [decision]. Download now ignores the levels. The run

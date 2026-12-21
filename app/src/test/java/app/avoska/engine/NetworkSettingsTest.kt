@@ -134,6 +134,9 @@ class NetworkSettingsTest {
         assertEquals(localOnlyOptions(off), sessionNetworkOptions(off, null, SessionMode.LOCAL))
         assertEquals(off, sessionNetworkOptions(off, HeldSession(SyncKind.SYNC), SessionMode.LOCAL))
         assertEquals(localOnlyOptions(off), sessionNetworkOptions(off, HeldSession(SyncKind.SYNC, SessionMode.LOCAL, "wifi")))
+        // A local pass after a probe admits only the subnets the computer was heard on.
+        val hotspot = listOf("192.168.43.0/24")
+        assertEquals(localOnlyOptions(off, hotspot), sessionNetworkOptions(off, HeldSession(SyncKind.UPDATE, SessionMode.LOCAL, "wifi", hotspot)))
     }
 
     @Test

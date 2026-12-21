@@ -78,6 +78,11 @@ internal class RestSyncEngine(
     private val dataUsed: (DataUsed) -> Unit = {},
     /** The engine publishes here how Syncthing reaches its connected devices. */
     private val peerLinks: MutableStateFlow<PeerLinks> = MutableStateFlow(PeerLinks.UNKNOWN),
+    /**
+     * The engine publishes here what its last probe heard before a run, while no session ran;
+     * cleared when a session starts, whose links then tell.
+     */
+    private val localFound: MutableStateFlow<LocalFound?> = MutableStateFlow(null),
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val monotonicMillis: () -> Long = { System.nanoTime() / 1_000_000 },
     /** The queue of changes from the phone and its outbox, beside the library. */
@@ -156,7 +161,7 @@ internal class RestSyncEngine(
         knownAddresses = cached?.knownAddresses.orEmpty(),
     ))
     private val folders = MutableStateFlow<Map<String, FolderData>>(emptyMap())
-    private val sessionHolds = SessionHolds(decide)
+    private val sessionHolds = SessionHolds(decide) { localFound.value }
     private val holds = sessionHolds.holds
     private val ready = MutableStateFlow(false)
 
@@ -1052,6 +1057,7 @@ internal class RestSyncEngine(
         ready.value = false
         sessionNetwork.value = networkJson
         live.update { it.copy(failure = null, listed = null, encryption = EncryptionWatch(), removedThisSession = emptyMap()) }
+        localFound.value = null
         val session = try {
             process.start(home, networkJson, deviceName)
         } catch (e: Exception) {
@@ -1455,6 +1461,32 @@ internal class RestSyncEngine(
         override fun estimate(request: TransferRequest): Long {
             val data = folders.value
             return if (ready.value) neededBytes(plannedFiles(request, data), data) else 0L
+        }
+
+        override suspend fun probe(request: TransferRequest) {
+            if (request.kind == SyncKind.SINGLE_DOWNLOAD || offline.value) return
+            // A session's own links tell while it runs, and the probe needs Syncthing's port.
+            if (!sessionIdle.value || holds.value > 0 || visible.value) return
+            val key = decide().networkKey
+            val l = live.value
+            val ids = (l.config?.devices?.map { it.id } ?: cached?.devices.orEmpty().map { it.id }).filter { it != l.deviceId }
+            if (key == null || ids.isEmpty()) {
+                localFound.value = null
+                return
+            }
+            val t0 = monotonicMillis()
+            val heard = withContext(Dispatchers.IO) {
+                try {
+                    process.probeLocal(ids, PROBE_MILLIS)
+                } catch (e: Exception) {
+                    // A session started meanwhile, or the port is taken: the run goes on per levels.
+                    DiagnosticLog.info("Local probe: ${e.message ?: e}")
+                    null
+                }
+            } ?: return
+            val subnets = heard.values.flatten().distinct()
+            localFound.value = if (subnets.isEmpty()) null else LocalFound(key, subnets)
+            DiagnosticLog.info("Local probe: ${heard.size} of ${ids.size} computers in ${monotonicMillis() - t0} ms")
         }
 
         override fun passes(request: TransferRequest): List<Pass> =
@@ -2144,6 +2176,11 @@ internal class RestSyncEngine(
     private companion object {
         const val TAG = "AvoskaEngine"
         const val SETTLE_MILLIS = 15_000L
+        /**
+         * How long a probe listens: a computer that hears its announcement answers at once, one that
+         * misses it announces itself every 30 s.
+         */
+        const val PROBE_MILLIS = 10_000L
         /** How long a pull to refresh waits for a computer's index. */
         const val LIST_REFRESH_MILLIS = 30_000L
         /** A computer's index exchange counts as done for a pull to refresh after this long without news. */
