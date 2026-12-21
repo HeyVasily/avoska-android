@@ -858,8 +858,9 @@ class FilesViewModelTest {
             DemoData.FOLDER_ID,
             listOf(NewFile("Drone footage raw.mov", MB) { "".byteInputStream() }, NewFile("notes.PDF", MB) { "".byteInputStream() }),
         )
+        // The engine queues the files one by one: the first state that shows both changes.
         val rows = withTimeout(TIMEOUT) {
-            viewModel.uiState.first { s -> s.rows?.any { it.change?.kind == ChangeKind.ADD } == true }
+            viewModel.uiState.first { s -> s.rows.orEmpty().count { it.change?.kind == ChangeKind.ADD } >= 2 }
         }.rows!!
         assertEquals(rows.map { it.entry.ref }.distinct(), rows.map { it.entry.ref })
         assertEquals(listOf("Drone footage raw.mov", "Notes.pdf"), rows.filter { it.change?.kind == ChangeKind.ADD }.map { it.entry.name }.sorted())
