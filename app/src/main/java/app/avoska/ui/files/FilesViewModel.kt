@@ -24,6 +24,7 @@ import app.avoska.engine.RunStage
 import app.avoska.engine.SyncKind
 import app.avoska.engine.runStage
 import app.avoska.engine.NetworkWait
+import app.avoska.engine.TransferClass
 import app.avoska.engine.TransferPause
 import app.avoska.engine.isAtOrUnder
 import app.avoska.open.MimeTypes
@@ -71,6 +72,14 @@ sealed interface SyncBar {
         /** What changes wait for on this network. */
         val networkWait: NetworkWait? = null,
         val showSelectionHint: Boolean = false,
+        /** The button; null when there is no work, and then no bar. */
+        val action: BarAction? = null,
+        /** The one-time permission the button asks for first, when the work waits for its network. */
+        val confirm: OnceConfirm? = null,
+        /** What large files wait for while changes may go. */
+        val largeWait: NetworkWait? = null,
+        /** Changes from the phone waiting to be sent. */
+        val changes: Int = 0,
     ) : SyncBar
     data class Running(
         val doneBytes: Long,
@@ -187,6 +196,8 @@ data class FilesUiState(
     val confirmReset: Boolean = false,
     /** False when the queue of changes from the phone could not be read; Reset changes then shows. */
     val changesReadable: Boolean = true,
+    /** The question before something runs once on a network its levels do not allow. */
+    val once: OnceConfirm? = null,
 ) {
     val connection: Connection get() = connectionDetails.connection
     val rows: List<FileRow>? get() = (list as? FilesList.Rows)?.entries
@@ -240,6 +251,7 @@ private data class LocalUi(
     val delete: FileRef? = null,
     val change: ChangeDialog? = null,
     val confirmReset: Boolean = false,
+    val once: OnceConfirm? = null,
     /**
      * Keep choices shown before the listing has them. A saved one is dropped once the listing shows
      * it or no longer lists the file, or when a later Download now of it or a folder above it ran;
@@ -410,7 +422,40 @@ class FilesViewModel(
     /** True from a pull to refresh until a computer of the folder confirmed the list, or a timeout. */
     val refreshing: StateFlow<Boolean> = listRefresh.refreshing
 
-    fun refresh() = listRefresh.start()
+    /**
+     * Pull to refresh: the list, and where the levels keep changes off this network a Sync of the
+     * changes once, asked first only while roaming.
+     */
+    fun refresh() {
+        val status = engine.status.value
+        refreshConfirm(status)?.let { confirm ->
+            local.update { it.copy(once = confirm) }
+            return
+        }
+        if (status.changesWait != null && status.network != null) engine.syncOnce(setOf(TransferClass.CHANGES))
+        listRefresh.start()
+    }
+
+    /** The bar's button: asks first when its work waits for its network. */
+    fun barAction() {
+        val confirm = (uiState.value.bar as? SyncBar.Idle)?.confirm
+        if (confirm != null) local.update { it.copy(once = confirm) } else sync()
+    }
+
+    fun dismissOnce() = local.update { it.copy(once = null) }
+
+    fun confirmOnce() {
+        val confirm = local.value.once ?: return
+        dismissOnce()
+        when (val target = confirm.target) {
+            OnceTarget.Sync -> if (!engine.syncOnce(confirm.classes)) local.update { it.copy(message = FilesMessage.SyncNotStarted) }
+            OnceTarget.Refresh -> {
+                engine.syncOnce(confirm.classes)
+                listRefresh.start()
+            }
+            is OnceTarget.Download -> queue { if (downloadNow(target.ref) == null) downloadFailed(target.ref) }
+        }
+    }
 
     fun selectSort(sort: SortOrder) {
         settings.setSortOrder(sort)
@@ -600,8 +645,12 @@ class FilesViewModel(
     fun onMenuAction(row: FileRow, action: MenuAction) {
         local.update { it.copy(menu = null) }
         when (action) {
-            MenuAction.DOWNLOAD_NOW -> queue {
-                if (downloadNow(row.entry.ref) == null) downloadFailed(row.entry.ref)
+            MenuAction.DOWNLOAD_NOW -> {
+                val entry = row.entry
+                val largeBytes = settings.preferences.value.levels.largeBytes
+                val confirm = downloadConfirm(engine.status.value, entry.ref, entry.sizeBytes, entry.isFolder, largeBytes)
+                if (confirm != null) local.update { it.copy(once = confirm) }
+                else queue { if (downloadNow(entry.ref) == null) downloadFailed(entry.ref) }
             }
             MenuAction.OPEN -> openFile(row)
             MenuAction.OPEN_WITH -> openFile(row.entry, chooseApp = true)
@@ -885,6 +934,7 @@ class FilesViewModel(
             change = ui.change,
             confirmReset = ui.confirmReset,
             changesReadable = byFolder != null,
+            once = ui.once,
         )
     }
 
@@ -939,10 +989,12 @@ internal fun syncBar(status: EngineStatus): SyncBar {
             changesLeft = run.changesLeft,
         )
     }
+    val confirm = syncConfirm(status)
     val block = when {
         status.connection == Connection.Disabled -> SyncBlock.OFFLINE_MODE
-        !allowed -> SyncBlock.NETWORK_NOT_ALLOWED
-        connectionBlock(status) != null -> connectionBlock(status)
+        // A network the levels do not allow asks for a one-time permission; no network blocks.
+        !allowed && confirm == null -> SyncBlock.NETWORK_NOT_ALLOWED
+        connectionBlock(status) != null && allowed -> connectionBlock(status)
         !status.hasPendingFiles && status.queuedChanges == 0 -> SyncBlock.NOTHING_TO_DOWNLOAD
         status.spaceRequired > status.freeBytes -> SyncBlock.NOT_ENOUGH_SPACE
         else -> null
@@ -950,6 +1002,10 @@ internal fun syncBar(status: EngineStatus): SyncBar {
     return SyncBar.Idle(
         status.pendingBytes, status.freeBytes, block, status.failure, status.spaceRequired, status.changesWait,
         showSelectionHint = !status.hasSelectionOrCopies,
+        action = barAction(status),
+        confirm = confirm.takeIf { block == null },
+        largeWait = status.networkWaits[TransferClass.LARGE].takeIf { allowed && status.waitingBytes > 0 },
+        changes = status.queuedChanges,
     )
 }
 

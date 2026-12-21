@@ -65,6 +65,12 @@ interface SyncEngine {
 
     // User-initiated transfer lifecycle.
     fun startSync(): Boolean
+
+    /**
+     * A Sync that may also carry [classes] on the current network once, whatever the levels say:
+     * the permission ends with the Sync, on another network or with a change of the levels.
+     */
+    fun syncOnce(classes: Set<TransferClass>): Boolean = startSync()
     /** False when the pause could not be saved: the sync or download then goes on. */
     fun pauseSync(): Boolean
 
@@ -400,6 +406,10 @@ data class EngineStatus(
     val offersRead: Boolean = listSource == ListSource.LIVE,
     /** Changes from the phone waiting to be sent: a Sync sends them even with nothing to download. */
     val queuedChanges: Int = 0,
+    /** Bytes of the selected files whose class waits for its network ([networkWaits]). */
+    val waitingBytes: Long = 0,
+    /** The level the default network needs, null without one: what a one-time permission covers. */
+    val network: NetworkLevel? = null,
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
 

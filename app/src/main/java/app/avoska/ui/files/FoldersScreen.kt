@@ -21,6 +21,7 @@ import app.avoska.R
 import app.avoska.engine.Connection
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.SyncEngine
+import app.avoska.engine.TransferClass
 import app.avoska.ui.common.folderAge
 import app.avoska.ui.common.folderAgeText
 import androidx.compose.foundation.layout.fillMaxSize
@@ -81,7 +82,31 @@ class FoldersViewModel(private val engine: SyncEngine, private val settings: App
     val changesSummary = pendingChangesSummary(engine, viewModelScope)
     private val listRefresh = ListRefresh(engine, viewModelScope, folderId = null)
     val refreshing = listRefresh.refreshing
-    fun refresh() = listRefresh.start()
+    private val onceState = MutableStateFlow<OnceConfirm?>(null)
+    /** The question before something runs once on a network its levels do not allow. */
+    val once = onceState.asStateFlow()
+
+    /** Pull to refresh, as on a folder's files. */
+    fun refresh() {
+        val status = engine.status.value
+        refreshConfirm(status)?.let { onceState.value = it; return }
+        if (status.changesWait != null && status.network != null) engine.syncOnce(setOf(TransferClass.CHANGES))
+        listRefresh.start()
+    }
+
+    fun barAction() {
+        val confirm = (syncBar(engine.status.value) as? SyncBar.Idle)?.confirm
+        if (confirm != null) onceState.value = confirm else sync()
+    }
+
+    fun dismissOnce() { onceState.value = null }
+
+    fun confirmOnce() {
+        val confirm = onceState.value ?: return
+        onceState.value = null
+        engine.syncOnce(confirm.classes)
+        if (confirm.target == OnceTarget.Refresh) listRefresh.start()
+    }
     fun turnOffOffline() = settings.setOfflineMode(false)
     fun sync() { engine.startSync() }
     fun pause() { if (!engine.pauseSync()) notChanged.value = true }
@@ -97,6 +122,8 @@ fun FoldersScreen(
     onOpenSettings: () -> Unit,
     onSyncNetwork: () -> Unit,
     onAccepted: (FolderOffer) -> Unit,
+    /** Opens "Download large files on". */
+    onLargeNetwork: () -> Unit = onSyncNetwork,
     onFolderPassword: (String, String, Boolean) -> Unit,
     active: Boolean,
     notificationDenials: Flow<Unit> = emptyFlow(),
@@ -132,6 +159,18 @@ fun FoldersScreen(
             }
         }
     }
+    val once by viewModel.once.collectAsStateWithLifecycle()
+    once?.let { confirm ->
+        OnceDialog(
+            confirm,
+            onChangeSetting = {
+                viewModel.dismissOnce()
+                if (TransferClass.CHANGES in confirm.classes) onSyncNetwork() else onLargeNetwork()
+            },
+            onDismiss = viewModel::dismissOnce,
+            onConfirm = viewModel::confirmOnce,
+        )
+    }
     LaunchedEffect(acceptance.accepted, active) {
         if (active && acceptance.accepted != null) viewModel.consumeAccepted()?.let(onAccepted)
     }
@@ -144,7 +183,7 @@ fun FoldersScreen(
         },
         bottomBar = {
             SyncBottomBar(
-                syncBar(status), viewModel::sync, viewModel::pause, viewModel::resume, viewModel::stop,
+                syncBar(status), viewModel::barAction, viewModel::pause, viewModel::resume, viewModel::stop,
                 onSyncNetwork,
             )
         },

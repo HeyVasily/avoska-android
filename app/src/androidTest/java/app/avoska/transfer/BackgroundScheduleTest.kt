@@ -46,7 +46,7 @@ class BackgroundScheduleTest {
 
     private var setting = NetworkLevel.WIFI
     private val host = AndroidTransferHost(
-        context, syncNetwork = { setting }, updateNetwork = { updateConstraint(SyncLevels(setting, NetworkLevel.LOCAL)) },
+        context, updateNetwork = { updateConstraint(SyncLevels(setting, NetworkLevel.LOCAL)) },
     ) { permissionRequests++ }
 
     private var permissionRequests = 0
@@ -132,7 +132,7 @@ class BackgroundScheduleTest {
         assertEquals(first.constraints, second.constraints)
 
         // The process ends and the run starts the next one, which first installs it again, once.
-        val next = AndroidTransferHost(context, syncNetwork = { setting }, updateNetwork = { setting })
+        val next = AndroidTransferHost(context, updateNetwork = { setting })
         assertFalse(next.adopt(second.id, second.tags))
         assertFalse(next.adopt(second.id, second.tags))
         val third = infos(UPDATES_CHARGE).single()

@@ -1,7 +1,6 @@
 package app.avoska.engine
 
 import app.avoska.diagnostics.DiagnosticLog
-import app.avoska.transfer.SyncJobService
 import app.avoska.transfer.UPDATE_BUDGET_MILLIS
 import app.avoska.transfer.UpdateRun
 import app.avoska.transfer.UpdateTier
@@ -182,26 +181,21 @@ class TransfersTest {
     }
 
     @Test
-    fun queuedConnectivityStopKeepsRetryAfterTheRunFinishesUnlessTheUserCancelled() = runTest {
-        val commands = listOf<((Transfers) -> Unit)?>(null, { it.pause() }, { it.stop() })
-        for (command in commands) {
-            val f = fixture(ONE)
-            f.backend.allowCompletion = false
-            assertTrue(f.transfers.request(SYNC))
-            val job = SyncJobService.RunningJob(SYNC, f.transfers, "WIFI", discovery = null)
-            val sync = async { f.transfers.run(SYNC) }
-            runCurrent()
-
-            f.backend.networkAllowed = false
-            f.transfers.wake()
-            assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
-            command?.invoke(f.transfers)
-
-            // The run has settled, and Android handles the stop before the queued finish reply.
-            assertFalse(job.connectivityStoppedAfterFinish(SYNC, "ANY"))
-            assertEquals(command == null, job.connectivityStoppedAfterFinish(SYNC, "WIFI"))
-            assertEquals(command == null, f.host.hasScheduledSync())
-        }
+    fun aSyncWhoseJobEndedAfterANetworkPauseNoLongerWaits() = runTest {
+        val f = fixture(ONE)
+        f.backend.allowCompletion = false
+        assertTrue(f.transfers.request(SYNC))
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        f.backend.networkAllowed = false
+        f.transfers.wake()
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
+        f.transfers.syncEnded()
+        assertEquals(null, f.transfers.syncWaitingForNetwork.value)
+        assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
+        // The bar's next Download now, allowed once on this network, starts it again.
+        f.backend.networkAllowed = true
+        assertTrue(f.transfers.request(SYNC))
     }
 
     @Test

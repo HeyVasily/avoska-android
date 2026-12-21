@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -24,7 +25,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -82,6 +84,7 @@ import app.avoska.engine.FolderOffer
 import app.avoska.engine.RunStage
 import app.avoska.engine.SyncFailure
 import app.avoska.engine.NetworkWait
+import app.avoska.engine.TransferClass
 import app.avoska.engine.TransferPause
 import app.avoska.open.FileOpener
 import app.avoska.ui.common.AppIcon
@@ -106,6 +109,8 @@ fun FilesScreen(
     onOpenFolder: (folderId: String, path: String) -> Unit,
     onOpenSettings: () -> Unit,
     onSyncNetwork: () -> Unit = {},
+    /** Opens "Download large files on". */
+    onLargeNetwork: () -> Unit = onSyncNetwork,
     notificationDenials: Flow<Unit> = emptyFlow(),
     /** Opens the Folder password screen for a folder and device; true to accept the device's offer. */
     onFolderPassword: (folderId: String, deviceId: String, forOffer: Boolean) -> Unit = { _, _, _ -> },
@@ -223,7 +228,7 @@ fun FilesScreen(
                 bar = (state.bar as? SyncBar.Idle)?.let { idle ->
                     idle.copy(showSelectionHint = (state.list as? FilesList.Rows)?.selectHint ?: idle.showSelectionHint)
                 } ?: state.bar,
-                onSync = viewModel::sync,
+                onSync = viewModel::barAction,
                 onPause = viewModel::pause,
                 onResume = viewModel::resume,
                 onSyncNetwork = onSyncNetwork,
@@ -307,6 +312,17 @@ fun FilesScreen(
     }
     state.confirmDownload?.let {
         MeteredDownloadDialog(it, { viewModel.confirmDownload(it) }, viewModel::dismissDownload)
+    }
+    state.once?.let { confirm ->
+        OnceDialog(
+            confirm,
+            onChangeSetting = {
+                viewModel.dismissOnce()
+                if (TransferClass.CHANGES in confirm.classes) onSyncNetwork() else onLargeNetwork()
+            },
+            onDismiss = viewModel::dismissOnce,
+            onConfirm = viewModel::confirmOnce,
+        )
     }
     state.confirmRemove?.let { RemoveDialog(it, onConfirm = viewModel::confirmRemove, onDismiss = viewModel::dismissRemove) }
     state.confirmRemoveGroup?.let { group ->
@@ -629,6 +645,8 @@ internal fun SyncBottomBar(
     onStop: () -> Unit,
     onSyncNetwork: () -> Unit,
 ) {
+    // Only when there is work, or as the first hint while nothing is chosen.
+    if (bar is SyncBar.Idle && bar.action == null && !bar.showSelectionHint) return
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)) {
         Column(
             Modifier
@@ -636,38 +654,50 @@ internal fun SyncBottomBar(
                 .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
         ) {
             when (bar) {
-                is SyncBar.Idle -> IdleBar(bar, onSync, onSyncNetwork)
+                is SyncBar.Idle -> IdleBar(bar, onSync)
                 is SyncBar.Running -> RunningBar(bar, onPause, onResume, onStop, onSyncNetwork)
             }
         }
     }
 }
 
+/**
+ * The bar while nothing runs, shown only when there is work: what waits, why, and a small tonal
+ * button (36 dp, 48 dp to touch). Download now and Send now ask first where the work waits for its
+ * network; the answer runs once on this network.
+ */
 @Composable
-private fun IdleBar(bar: SyncBar.Idle, onSync: () -> Unit, onSyncNetwork: () -> Unit) {
-    val networkBlocked = bar.block.isNetworkBlock()
+private fun IdleBar(bar: SyncBar.Idle, onAction: () -> Unit) {
+    val action = bar.action ?: return SyncBarRow(stringResource(R.string.select_before_sync), null) {}
     val title = when {
         bar.pendingBytes > 0 -> stringResource(R.string.to_download, formatSize(bar.pendingBytes))
-        bar.showSelectionHint -> stringResource(R.string.select_before_sync)
-        else -> stringResource(R.string.nothing_to_download)
+        else -> pluralStringResource(R.plurals.changes_to_send, bar.changes, bar.changes)
     }
     val detail = when {
         bar.block == SyncBlock.NOT_ENOUGH_SPACE ->
             stringResource(R.string.block_not_enough_space, formatSize(bar.spaceRequired - bar.freeBytes))
+        bar.block != null && bar.block != SyncBlock.NOTHING_TO_DOWNLOAD -> blockText(bar.block, bar.networkWait)
+        bar.networkWait != null -> blockText(SyncBlock.NETWORK_NOT_ALLOWED, bar.networkWait)
         bar.failure == SyncFailure.CONNECTION_LOST -> stringResource(R.string.failure_connection_lost)
         bar.failure == SyncFailure.OUT_OF_SPACE -> stringResource(R.string.failure_out_of_space)
         bar.failure == SyncFailure.OTHER -> stringResource(R.string.failure_other)
-        bar.block == null || bar.block == SyncBlock.NOTHING_TO_DOWNLOAD ->
-            stringResource(R.string.free_on_device, formatSize(bar.freeBytes))
-        else -> blockText(bar.block, bar.networkWait)
+        bar.largeWait != null -> largeWaitText(bar.largeWait)
+        else -> stringResource(R.string.free_on_device, formatSize(bar.freeBytes))
     }
     SyncBarRow(title, detail) {
-        Button(
-            onClick = if (networkBlocked) onSyncNetwork else onSync,
-            enabled = bar.block == null || networkBlocked,
-            modifier = Modifier.heightIn(min = 48.dp),
-            contentPadding = PaddingValues(horizontal = 24.dp),
-        ) { Text(stringResource(if (networkBlocked) R.string.change else R.string.sync), fontSize = 15.sp) }
+        FilledTonalButton(
+            onClick = onAction,
+            enabled = bar.block == null,
+            modifier = Modifier.height(36.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp),
+        ) {
+            val label = when (action) {
+                BarAction.DOWNLOAD_NOW -> R.string.action_download_now
+                BarAction.SEND_NOW -> R.string.send_now
+                BarAction.TRY_AGAIN -> R.string.try_again
+            }
+            Text(stringResource(label), fontSize = 14.sp)
+        }
     }
 }
 
@@ -784,7 +814,6 @@ private fun blockText(block: SyncBlock, network: NetworkWait?): String = when (b
     SyncBlock.NOTHING_TO_DOWNLOAD -> stringResource(R.string.nothing_to_download)
     SyncBlock.NOT_ENOUGH_SPACE -> stringResource(R.string.block_not_enough_space_short)
 }
-
 
 @Composable
 internal fun NotificationDenialSnackbar(denials: Flow<Unit>, snackbar: SnackbarHostState, active: Boolean) {

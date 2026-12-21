@@ -9,6 +9,9 @@ import java.io.File
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FileRef
+import app.avoska.engine.NetworkLevel
+import app.avoska.engine.NetworkWait
+import app.avoska.engine.TransferClass
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.StateFlow
 import app.avoska.engine.SyncStatus
@@ -186,6 +189,37 @@ class FilesViewModelTest {
         runBlocking { withTimeout(TIMEOUT) { viewModel.refreshing.first { !it } } }
         // The state is built on another dispatcher: wait for it rather than read it.
         runBlocking { withTimeout(TIMEOUT) { viewModel.uiState.first { it.age is FolderAge.Synced } } }
+    }
+
+    @Test
+    fun pullToRefreshSendsChangesOnceAndAsksOnlyWhileRoamingAndDownloadNowAsksForWaitingFiles() {
+        val waits = mapOf(TransferClass.CHANGES to NetworkWait.WIFI, TransferClass.LARGE to NetworkWait.WIFI)
+        val wrapped = object : SyncEngine by engine {
+            override val status = MutableStateFlow(engine.status.value.copy(networkWaits = waits, network = NetworkLevel.WIFI_MOBILE))
+            val once = mutableListOf<Set<TransferClass>>()
+            override fun syncOnce(classes: Set<TransferClass>): Boolean = once.add(classes)
+        }
+        val model = modelFor(wrapped, AppSettings(), DemoData.FOLDER_ID, "")
+        fun shows(once: OnceConfirm?) = runBlocking { withTimeout(TIMEOUT) { model.uiState.first { it.once == once } } }
+        // On mobile data: no question, the changes go once.
+        model.refresh()
+        shows(null)
+        assertEquals(listOf(setOf(TransferClass.CHANGES)), wrapped.once)
+        // Roaming: asked first; Cancel does nothing.
+        wrapped.status.value = wrapped.status.value.copy(network = NetworkLevel.EVERYWHERE)
+        model.refresh()
+        shows(OnceConfirm(OnceTarget.Refresh, setOf(TransferClass.CHANGES), 0, 0, NetworkLevel.EVERYWHERE))
+        model.dismissOnce()
+        assertEquals(1, wrapped.once.size)
+        model.refresh()
+        model.confirmOnce()
+        assertEquals(2, wrapped.once.size)
+        shows(null)
+
+        // Download now of a file whose class waits asks first.
+        val file = row("Drone footage raw.mov")
+        model.onMenuAction(file, MenuAction.DOWNLOAD_NOW)
+        shows(OnceConfirm(OnceTarget.Download(file.entry.ref), waits.keys, file.entry.sizeBytes, 0, NetworkLevel.EVERYWHERE))
     }
 
     @Test

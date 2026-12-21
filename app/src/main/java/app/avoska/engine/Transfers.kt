@@ -644,6 +644,18 @@ internal class Transfers(
      * Android refused the job the scheduled or waiting Sync needs: its job is cancelled, and the
      * Sync stays paused for the user to resume.
      */
+    /**
+     * The Sync's job ended after a network pause and nothing retries it: the Sync no longer waits,
+     * and the automatic runs take its work.
+     */
+    fun syncEnded() = synchronized(lock) {
+        val waiting = waitingSync.value ?: return@synchronized
+        if (running?.request == SYNC || scheduled == SYNC) return@synchronized
+        waitingSync.value = null
+        val current = mutable.value
+        if (current.request == SYNC && current.status == waiting) mutable.value = TransferState(failure = current.failure)
+    }
+
     fun syncNotRescheduled() = synchronized(lock) {
         if (running?.request == SYNC) return@synchronized
         val pending = scheduled == SYNC

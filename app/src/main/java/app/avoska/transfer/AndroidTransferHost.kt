@@ -34,8 +34,6 @@ internal const val TRANSFER_LOG_TAG = "AvoskaTransfers"
 
 internal class AndroidTransferHost(
     context: Context,
-    /** The network a Sync requires now. */
-    private val syncNetwork: () -> NetworkLevel,
     /** The network an automatic run requires now: the Changes level's. */
     private val updateNetwork: () -> NetworkLevel,
     private val requestNotificationPermission: () -> Unit = {},
@@ -49,8 +47,8 @@ internal class AndroidTransferHost(
 
     override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?): Boolean {
         require(request.kind != SyncKind.UPDATE)
-        val network = if (request.kind == SyncKind.SYNC) syncNetwork() else NetworkLevel.EVERYWHERE
-        val scheduled = scheduleJob(request, estimatedBytes, network, attempt)
+        // Any network: the transfer's gate decides what may go on it.
+        val scheduled = scheduleJob(request, estimatedBytes, NetworkLevel.EVERYWHERE, attempt)
         if (scheduled) requestNotificationPermission()
         return scheduled
     }
@@ -90,20 +88,6 @@ internal class AndroidTransferHost(
         notifications.result(
             TransferRequest(SyncKind.SYNC), TransferResult.Paused(checkNotNull(status.pauseReason)), status,
         )
-    }
-
-    /**
-     * Gives the installed Sync job [network] while a Sync waits for it ([waiting]). The installed
-     * job's own constraint is what Android accepted.
-     */
-    fun refreshSyncConstraint(network: NetworkLevel, waiting: Boolean): SyncJobRefresh {
-        val pending = jobs.getPendingJob(SyncJobService.JOB_ID) ?: return SyncJobRefresh.KEPT
-        val replacement = syncJobReplacement(pending.extras.getString(SYNC_CONSTRAINT), network, waiting)
-            ?: return SyncJobRefresh.KEPT
-        val request = TransferIntents.decode(pending.extras) ?: return SyncJobRefresh.KEPT
-        if (scheduleJob(request, pending.estimatedNetworkDownloadBytes, replacement)) return SyncJobRefresh.REPLACED
-        Log.i(TRANSFER_LOG_TAG, "Sync job keeps its network constraint: Android refused $replacement")
-        return syncJobRefusal(replacement)
     }
 
     /** The app's offer comes after each list refresh: a run that is there stays, also one that waits to retry. */
@@ -255,29 +239,6 @@ private const val RETRY_SECONDS = 30L
 
 internal const val SYNC_CONSTRAINT = "syncConstraint"
 internal const val DOWNLOAD_ATTEMPT = "downloadAttempt"
-
-/** What became of the installed Sync job; a refusal names the constraint Android refused. */
-internal enum class SyncJobRefresh { KEPT, REPLACED, REFUSED_ANY, REFUSED_RESTRICTED }
-
-/** The refusal of the [attempted] constraint, classified by that constraint alone. */
-internal fun syncJobRefusal(attempted: NetworkLevel): SyncJobRefresh =
-    if (attempted == NetworkLevel.EVERYWHERE) SyncJobRefresh.REFUSED_ANY else SyncJobRefresh.REFUSED_RESTRICTED
-
-/**
- * Whether Android's refusal cancels the Sync's job. A refused restriction leaves no job that could
- * run on a network the setting does not allow; a refused loosening (to any network) keeps the
- * stricter job, which still runs on its network. The constraint the refresh attempted decides,
- * not the one the setting asks for when the caller looks again.
- */
-internal fun refusalCancelsSyncJob(refresh: SyncJobRefresh): Boolean =
-    refresh == SyncJobRefresh.REFUSED_RESTRICTED
-
-/**
- * The constraint to install on the Sync job, or null to keep the [installed] one: only a Sync
- * that waits for its network gets another, so a finished Sync is never scheduled again.
- */
-internal fun syncJobReplacement(installed: String?, intended: NetworkLevel, waiting: Boolean): NetworkLevel? =
-    intended.takeIf { installed != null && waiting && installed != intended.name }
 
 internal fun buildTransferJob(
     context: Context,

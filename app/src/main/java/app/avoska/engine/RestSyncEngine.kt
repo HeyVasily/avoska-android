@@ -67,6 +67,8 @@ internal class RestSyncEngine(
     private val decisions: StateFlow<Decision> = MutableStateFlow(Decision.ANYWHERE),
     /** The decision from the current levels, network and links, read at the moment of each call. */
     private val decide: () -> Decision = { decisions.value },
+    /** Allows [classes] once on the current network, for the Sync that starts next. Empty: none. */
+    private val allowOnce: (Set<TransferClass>) -> Unit = {},
     transferHost: TransferHost,
     userHolds: UserHolds = UserHoldInMemory(),
     /** The bridge's network options as saved; a session starts with them once no transfer holds it. */
@@ -237,19 +239,19 @@ internal class RestSyncEngine(
     )
 
     private val availability = combine(offline, decisions, removalFailed, network, appliedNetwork) { o, d, r, wanted, applied ->
-        Availability(o, d.waits, r, wanted != applied)
+        Availability(o, d, r, wanted != applied)
     }.combine(changes.changes) { a, queue -> a.copy(queuedChanges = queue.count { it.state == PhoneChange.State.QUEUED }) }
     override val status: StateFlow<EngineStatus> =
         combine(live, folders, selection.rules, transfers.state, availability, ::buildStatus)
             .flowOn(Dispatchers.Default)
             .stateIn(scope, SharingStarted.Eagerly, buildStatus(
                 live.value, folders.value, selection.rules.value, transfers.state.value,
-                Availability(offline.value, decisions.value.waits, removalFailed.value, false),
+                Availability(offline.value, decisions.value, removalFailed.value, false),
             ))
 
     private data class Availability(
         val offline: Boolean,
-        val waits: Map<TransferClass, NetworkWait>,
+        val decision: Decision,
         val removalFailed: Boolean,
         val networkPending: Boolean,
         val queuedChanges: Int = 0,
@@ -565,6 +567,11 @@ internal class RestSyncEngine(
     }
 
     override fun startSync(): Boolean = transfers.request(TransferRequest(SyncKind.SYNC))
+
+    override fun syncOnce(classes: Set<TransferClass>): Boolean {
+        allowOnce(classes)
+        return startSync().also { if (!it) allowOnce(emptySet()) }
+    }
     override fun pauseSync(): Boolean = transfers.pause()
     override fun resumeSync(): Boolean = transfers.resume()
     override fun stopSync(): Boolean = transfers.stop()
@@ -2125,7 +2132,8 @@ internal class RestSyncEngine(
         state: TransferState,
         availability: Availability,
     ): EngineStatus {
-        val (offline, waits, removalFailed, networkPending) = availability
+        val (offline, decision, removalFailed, networkPending) = availability
+        val waits = decision.waits
         val data = allData - l.removing
         val devices = buildDevices(l)
         val connected = devices.count { it.connected }
@@ -2170,6 +2178,8 @@ internal class RestSyncEngine(
             networkPending = networkPending,
             lastSyncMillis = l.lastSync,
             queuedChanges = availability.queuedChanges,
+            waitingBytes = pending.filter { decision.classOf(it.size) in waits }.sumOf { it.size },
+            network = decision.network,
         )
     }
 

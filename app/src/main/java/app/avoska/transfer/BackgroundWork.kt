@@ -1,6 +1,7 @@
 package app.avoska.transfer
 
 import android.content.Context
+import androidx.core.content.edit
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ListenableWorker
@@ -227,7 +228,7 @@ internal class BackgroundState(context: Context) {
             null -> LAST_TICK
             else -> return
         }
-        prefs.edit().putLong(key, now).commit()
+        prefs.edit { putLong(key, now) }
         changes.value = checks()
     }
 
@@ -235,7 +236,7 @@ internal class BackgroundState(context: Context) {
 
     var chargeTimedOut: Boolean
         get() = prefs.getBoolean(CHARGE_TIMED_OUT, false)
-        set(value) { prefs.edit().putBoolean(CHARGE_TIMED_OUT, value).apply() }
+        set(value) { prefs.edit { putBoolean(CHARGE_TIMED_OUT, value) } }
 
     private companion object {
         const val LAST_PROBE = "lastProbe"

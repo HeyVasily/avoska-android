@@ -25,6 +25,10 @@ import app.avoska.engine.GoCrashLog
 import app.avoska.engine.OpenTarget
 import app.avoska.engine.NetworkLevel
 import app.avoska.engine.LocalFound
+import app.avoska.engine.Override
+import app.avoska.engine.SyncKind
+import app.avoska.engine.TransferClass
+import app.avoska.engine.TransferPhase
 import app.avoska.engine.PeerLinks
 import app.avoska.engine.RestSyncEngine
 import app.avoska.engine.SelectionStore
@@ -37,13 +41,10 @@ import app.avoska.player.PlaybackPositions
 import app.avoska.transfer.AndroidTransferHost
 import app.avoska.transfer.HeldLock
 import app.avoska.transfer.localDiscoveryLock
-import app.avoska.transfer.SyncJobRefresh
 import app.avoska.transfer.TransferNetwork
 import app.avoska.transfer.TransferNotifications
 import app.avoska.transfer.UpdateRun
 import app.avoska.transfer.UpdateTier
-import app.avoska.transfer.refusalCancelsSyncJob
-import app.avoska.transfer.syncConstraint
 import app.avoska.transfer.updateAllowed
 import app.avoska.transfer.updateConstraint
 import app.avoska.transfer.BackgroundState
@@ -59,6 +60,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -111,27 +113,31 @@ class AppContainer(context: Context, demo: Boolean) {
         else -> peerLinks.value == PeerLinks.LOCAL
     }
 
-    /** What may transfer now, read from the current levels, network and links at each call. */
+    /** A one-time permission the user gave for the Sync that runs now; never saved. */
+    private val override = MutableStateFlow<Override?>(null)
+    private var overrides = 0L
+
+    /** What may transfer now, read from the current levels, network, links and permission at each call. */
     private fun decision(): Decision = if (network == null) Decision.ANYWHERE else decide(
-        settings.preferences.value.levels, network.value, local = local(),
+        settings.preferences.value.levels, network.value, local = local(), override.value,
     )
     internal val decisions: StateFlow<Decision> = if (network == null) MutableStateFlow(Decision.ANYWHERE) else {
-        combine(network, settings.preferences, peerLinks, localFound) { _, _, _, _ -> decision() }
+        combine(network, settings.preferences, peerLinks, localFound, override) { _, _, _, _, _ -> decision() }
             .stateIn(appScope, SharingStarted.Eagerly, decision())
     }
-    /** The network the Sync job requires now. */
-    internal fun syncConstraint(): NetworkLevel = syncConstraint(settings.preferences.value.levels, decision())
+
+    /** Allows [classes] once on the current network for the next Sync; empty ends the permission. */
+    private fun allowOnce(classes: Set<TransferClass>) {
+        val key = network?.value?.key
+        override.value = if (classes.isEmpty() || key == null) null else Override(classes, key, ++overrides)
+    }
 
     /** The network an automatic run requires now. */
     private fun updateNetwork(): NetworkLevel = updateConstraint(settings.preferences.value.levels)
-
-    /** Gives a waiting Sync job the network it requires now. */
-    internal fun refreshSyncJob(): SyncJobRefresh =
-        host?.refreshSyncConstraint(syncConstraint(), transfers?.syncWaiting() == true) ?: SyncJobRefresh.KEPT
     /** When the background checks last ran, and whether a charging run hit Android's time limit. */
     internal val background = if (demo) null else BackgroundState(context)
     private val host = if (demo) null else AndroidTransferHost(
-        context, ::syncConstraint, ::updateNetwork,
+        context, ::updateNetwork,
     ) {
         context.mainExecutor.execute { requestNotificationPermission() }
     }
@@ -200,14 +206,15 @@ class AppContainer(context: Context, demo: Boolean) {
         if (host != null) appScope.launch(Dispatchers.IO) {
             settings.preferences.map { updateConstraint(it.levels) }.distinctUntilChanged().collect { host.refreshUpdateNetwork() }
         }
-        // A refused loosening keeps the stricter job and is tried again on the next change. A refused
-        // tightening leaves no job that could run on a network the setting does not allow.
-        val waiting = transfers?.syncWaitingForNetwork
-        if (network != null && waiting != null) appScope.launch(Dispatchers.Main.immediate) {
-            combine(network, settings.preferences, peerLinks, waiting) { _, _, _, _ -> }.collect {
-                if (refusalCancelsSyncJob(refreshSyncJob())) {
-                    transfers?.syncNotRescheduled()
-                }
+        // A one-time permission ends with its Sync, on another network and with a change of the levels.
+        if (network != null) appScope.launch(Dispatchers.Main.immediate) {
+            launch {
+                transfers?.state?.map { it.request?.kind == SyncKind.SYNC && it.phase != TransferPhase.IDLE }
+                    ?.distinctUntilChanged()?.drop(1)?.collect { running -> if (!running) override.value = null }
+            }
+            launch { settings.preferences.map { it.levels }.distinctUntilChanged().drop(1).collect { override.value = null } }
+            network.map { it?.key }.distinctUntilChanged().collect { key ->
+                if (override.value?.networkKey != key) override.value = null
             }
         }
         if (transfers != null) appScope.launch(Dispatchers.Main.immediate) {
@@ -347,6 +354,7 @@ class AppContainer(context: Context, demo: Boolean) {
             peerLinks = peerLinks,
             localFound = localFound,
             decide = ::decision,
+            allowOnce = ::allowOnce,
             pendingRestore = pendingRestore,
             deviceName = preferredDeviceName(
                 Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME),

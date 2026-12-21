@@ -7,9 +7,11 @@ import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.EntryState
 import app.avoska.engine.FileRef
 import app.avoska.engine.MB
+import app.avoska.engine.NetworkLevel
 import app.avoska.engine.NetworkWait
 import app.avoska.engine.PhoneChange
 import app.avoska.engine.RunStage
+import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncStatus
 import app.avoska.engine.TransferClass
@@ -117,13 +119,31 @@ class FilesModelTest {
 
     @Test
     fun barExplainsWhySyncAndResumeAreBlocked() {
-        assertEquals(SyncBar.Idle(6_800 * MB, 41_000 * MB, null, null), syncBar(engine.status.value))
+        val idle = syncBar(engine.status.value) as SyncBar.Idle
+        assertEquals(Triple(null, BarAction.DOWNLOAD_NOW, null), Triple(idle.block, idle.action, idle.confirm))
+        // No network: nothing to ask for, the bar says why.
         val wifiOnly = engine.status.value.copy(networkWaits = mapOf(TransferClass.CHANGES to NetworkWait.WIFI))
         val blocked = syncBar(wifiOnly) as SyncBar.Idle
         assertEquals(SyncBlock.NETWORK_NOT_ALLOWED to NetworkWait.WIFI, blocked.block to blocked.networkWait)
-        // Large files waiting do not block a Sync.
-        val largeWait = engine.status.value.copy(networkWaits = mapOf(TransferClass.LARGE to NetworkWait.WIFI))
-        assertEquals(null, (syncBar(largeWait) as SyncBar.Idle).block)
+        // On mobile data Download now asks once for what waits, then runs on this network.
+        val mobile = wifiOnly.copy(network = NetworkLevel.WIFI_MOBILE, waitingBytes = 3_500 * MB)
+        val asks = syncBar(mobile) as SyncBar.Idle
+        assertEquals(null, asks.block)
+        assertEquals(OnceConfirm(OnceTarget.Sync, setOf(TransferClass.CHANGES), 3_500 * MB, 0, NetworkLevel.WIFI_MOBILE), asks.confirm)
+        // Large files waiting do not block a Sync: the changes go, and the bar says what waits.
+        val largeWait = engine.status.value.copy(
+            networkWaits = mapOf(TransferClass.LARGE to NetworkWait.WIFI), network = NetworkLevel.WIFI_MOBILE, waitingBytes = 2_000 * MB,
+        )
+        with(syncBar(largeWait) as SyncBar.Idle) {
+            assertEquals(null, block)
+            assertEquals(NetworkWait.WIFI, this.largeWait)
+            assertEquals(setOf(TransferClass.LARGE), confirm?.classes)
+        }
+        // Without work there is no button, and so no bar; changes alone are sent, a failure tried again.
+        val none = engine.status.value.copy(pendingBytes = 0, hasPendingFiles = false)
+        assertEquals(null, (syncBar(none) as SyncBar.Idle).action)
+        assertEquals(BarAction.SEND_NOW, (syncBar(none.copy(queuedChanges = 2)) as SyncBar.Idle).action)
+        assertEquals(BarAction.TRY_AGAIN, (syncBar(engine.status.value.copy(failure = SyncFailure.OTHER)) as SyncBar.Idle).action)
 
         engine.startSync()
         engine.setOffline(true)

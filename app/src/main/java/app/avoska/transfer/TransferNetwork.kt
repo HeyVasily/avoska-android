@@ -9,10 +9,8 @@ import android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED
 import android.net.NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING
 import android.net.NetworkRequest
 import android.net.wifi.WifiManager
-import app.avoska.engine.Decision
 import app.avoska.engine.NetworkLevel
 import app.avoska.engine.SyncLevels
-import app.avoska.engine.TransferClass
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,18 +29,6 @@ fun NetworkLevel.capability(): Int? = when (this) {
     NetworkLevel.WIFI -> NET_CAPABILITY_NOT_METERED
     NetworkLevel.WIFI_MOBILE -> NET_CAPABILITY_NOT_ROAMING
     NetworkLevel.LOCAL, NetworkLevel.EVERYWHERE -> null
-}
-
-/**
- * The network a Sync job requires under [levels] and [decision]: the Changes level, any network
- * while the Sync can run local-only here, and Wi-Fi for Local only, where a computer is most
- * likely found.
- */
-internal fun syncConstraint(levels: SyncLevels, decision: Decision): NetworkLevel = when {
-    TransferClass.CHANGES in decision.internet -> levels.changes
-    decision.passes.isNotEmpty() -> NetworkLevel.EVERYWHERE
-    levels.changes == NetworkLevel.LOCAL -> NetworkLevel.WIFI
-    else -> levels.changes
 }
 
 /**

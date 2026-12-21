@@ -43,7 +43,7 @@ touches: [app/src/main/java/app/avoska/**, app/src/main/res/**, app/src/test/**,
 - [x] Changes and large files split in the transfer engine.
 - [x] Local discovery probe.
 - [x] Scheduler: plug-in, 4 h, 12 h one-time, 24 h expedited, 72 h notification.
-- [ ] Manual sync: pull to refresh, bar states, one-time confirmation, folder Download now.
+- [x] Manual sync: pull to refresh, bar states, one-time confirmation, folder Download now.
 - [ ] Docs, screenshots, focused tests; Emulator workflow on the PR head.
 
 ## Open questions
@@ -194,7 +194,17 @@ Emulator CI on the head: instrumentation suite, and the e2e scenario "Wi-Fi off"
   `updates-charging` chain are cancelled at every start. Local only now schedules automatic runs
   on any network; the probe and the local pass decide (`BackgroundWorkTest`, `NetworkLevelsTest`,
   `BackgroundScheduleTest`).
+- Manual sync: the Sync job always runs on any network and the transfer's gate decides; a Sync that
+  loses its network ends (no retry), and the automatic runs take its work. The waiting-Sync job
+  refresh is gone. A one-time permission (`SyncEngine.syncOnce`) lets the next Sync carry the
+  waiting classes on the current network; it ends with that Sync, on another network and with a
+  change of the levels, and the setting is untouched. The bar shows only with work (or the
+  first-run selection hint), with a 36 dp tonal button: Download now, Send now, Try again; where
+  the work waits for its network the button asks first ("Download 3.5 GB over mobile data?",
+  Change setting / Cancel / Download). Pull to refresh sends changes once on any network and asks
+  only while roaming. Download now from a file or folder menu asks when its class waits
+  (`FilesModelTest`, `FilesViewModelTest`, `TransferNetworkTest`).
 
 ## Next
-Stage 5, manual sync. Stage 6 must rewrite `docs/decisions.md` (Background sync, Sync networks),
+Stage 6. It must rewrite `docs/decisions.md` (Background sync, Sync networks),
 the `background_sync_hint` text and the `sync-network` store scene, and take the new scenes' PNGs.

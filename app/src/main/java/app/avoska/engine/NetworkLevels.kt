@@ -80,6 +80,8 @@ data class Decision(
     val waits: Map<TransferClass, NetworkWait>,
     val networkKey: String?,
     val largeBytes: Long,
+    /** The level the default network needs, null without one. */
+    val network: NetworkLevel? = null,
 ) {
     fun wait(transferClass: TransferClass): NetworkWait? = waits[transferClass]
 
@@ -120,6 +122,7 @@ fun decide(levels: SyncLevels, network: NetworkState?, local: Boolean, override:
         waits = waits,
         networkKey = network?.key,
         largeBytes = levels.largeBytes,
+        network = level,
     )
 }
 

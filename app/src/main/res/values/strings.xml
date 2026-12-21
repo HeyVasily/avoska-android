@@ -309,6 +309,11 @@
     <string name="sending_changes">Sending changes from the phone</string>
 
     <!-- Under sending_changes: how many changes from the phone this sync still sends, the current one included. -->
+    <!-- Sync bar title when only changes from the phone wait to be sent. -->
+    <plurals name="changes_to_send">
+        <item quantity="one">%1$d change to send</item>
+        <item quantity="other">%1$d changes to send</item>
+    </plurals>
     <plurals name="changes_left">
         <item quantity="one">%1$d change left</item>
         <item quantity="other">%1$d changes left</item>
@@ -331,6 +336,38 @@
 
     <!-- Reason shown in the sync bar when the Sync or Resume button is unavailable: the phone has no network connection at all. -->
     <string name="block_no_network">No network connection</string>
+    <!-- Detail line in the sync bar: files over the "Large file size" wait for Wi-Fi ("Download large files on" is Wi-Fi). As short as possible. -->
+    <string name="large_wait_wifi">Large files wait for Wi-Fi</string>
+    <!-- Same place: "Download large files on" is "Wi-Fi + mobile" and the phone is roaming. -->
+    <string name="large_wait_not_roaming">Large files wait until you are not roaming</string>
+    <!-- Same place: "Download large files on" is "Local only" and no computer is on the same network. -->
+    <string name="large_wait_local">Large files wait for your computer\'s network</string>
+    <!-- Sync bar button: sends the phone's changes to the computers now. Short. -->
+    <string name="send_now">Send now</string>
+    <!-- Sync bar button after a failed sync: starts it again. Short. -->
+    <string name="try_again">Try again</string>
+    <!-- Dialog title before a one-time download over mobile data the setting does not allow. %1$s is a size such as "3.5 GB". -->
+    <string name="once_download_mobile">Download %1$s over mobile data?</string>
+    <!-- Same, while roaming. -->
+    <string name="once_download_roaming">Download %1$s while roaming?</string>
+    <!-- Same, on a network the setting allows only for a computer on it ("Local only"). -->
+    <string name="once_download_internet">Download %1$s over the internet?</string>
+    <!-- Dialog title before sending the phone's changes once over mobile data the setting does not allow. -->
+    <string name="once_send_mobile">Send changes over mobile data?</string>
+    <!-- Same, while roaming. -->
+    <string name="once_send_roaming">Send changes while roaming?</string>
+    <!-- Same, on a network the setting allows only for a computer on it. -->
+    <string name="once_send_internet">Send changes over the internet?</string>
+    <!-- Dialog title on pull to refresh while roaming, when the setting does not allow changes while roaming. -->
+    <string name="once_refresh_roaming">Refresh the list while roaming?</string>
+    <!-- Text of those dialogs. -->
+    <string name="once_text">This runs once on the current network. The setting stays as it is.</string>
+    <!-- Dialog button: opens the network setting instead. -->
+    <string name="once_change_setting">Change setting</string>
+    <!-- Dialog buttons that confirm the one-time download, send or refresh. -->
+    <string name="once_download">Download</string>
+    <string name="once_send">Send</string>
+    <string name="once_refresh">Refresh</string>
 
     <!-- Button in the Sync bar that opens the "Sync changes on" setting. -->
     <string name="change">Change</string>
@@ -447,8 +484,6 @@
     <!-- Text at the top of the "Large file size" screen. "Download large files on" as in the string download_large_on. -->
     <string name="large_file_size_intro">Files over this size transfer only on the networks of Download large files on.</string>
 
-    <!-- The Sync button in the bottom bar of the Files screen; also the name of the feature in other texts. The button sits beside a text: keep it as short as the language allows. -->
-    <string name="sync">Sync</string>
 
     <!-- Title in the sync bar and in the notification while a sync or a single download runs. %1$d is a whole percentage; add the space your language needs before the percent sign. One line: keep under 30 characters. -->
     <string name="syncing_percent">Syncing · %1$d%%</string>

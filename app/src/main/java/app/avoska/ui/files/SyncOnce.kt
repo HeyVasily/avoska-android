@@ -1,0 +1,136 @@
+package app.avoska.ui.files
+
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
+import app.avoska.R
+import app.avoska.engine.EngineStatus
+import app.avoska.engine.FileRef
+import app.avoska.engine.NetworkLevel
+import app.avoska.engine.NetworkWait
+import app.avoska.engine.TransferClass
+import app.avoska.engine.classOf
+import app.avoska.ui.common.formatSize
+
+/** The button of the sync bar, shown only when there is work. */
+enum class BarAction { DOWNLOAD_NOW, SEND_NOW, TRY_AGAIN }
+
+/** What a one-time permission is asked for. */
+sealed interface OnceTarget {
+    /** The bar's Download now or Send now: a Sync. */
+    data object Sync : OnceTarget
+    /** Pull to refresh while roaming: the list, and a Sync of the changes. */
+    data object Refresh : OnceTarget
+    /** Download now of a file or folder from its menu. */
+    data class Download(val ref: FileRef) : OnceTarget
+}
+
+/**
+ * The question before [target] runs once on a network its levels do not allow: [bytes] to fetch
+ * and [changes] to send over [network], for [classes]. The setting stays as it is.
+ */
+data class OnceConfirm(
+    val target: OnceTarget,
+    val classes: Set<TransferClass>,
+    val bytes: Long,
+    val changes: Int,
+    val network: NetworkLevel,
+)
+
+/**
+ * The permission the bar's Sync needs on this network: the waiting classes with the bytes and the
+ * changes they hold back. Null when the levels allow the work, or without a network.
+ */
+internal fun syncConfirm(status: EngineStatus): OnceConfirm? {
+    val network = status.network ?: return null
+    val waits = status.networkWaits.keys
+    if (waits.isEmpty()) return null
+    val changes = if (TransferClass.CHANGES in waits) status.queuedChanges else 0
+    if (status.waitingBytes == 0L && changes == 0) return null
+    return OnceConfirm(OnceTarget.Sync, waits, status.waitingBytes, changes, network)
+}
+
+/** Pull to refresh asks only while roaming; elsewhere it allows the changes at once. */
+internal fun refreshConfirm(status: EngineStatus): OnceConfirm? =
+    if (status.changesWait != null && status.network == NetworkLevel.EVERYWHERE) {
+        OnceConfirm(OnceTarget.Refresh, setOf(TransferClass.CHANGES), 0, 0, NetworkLevel.EVERYWHERE)
+    } else null
+
+/**
+ * Download now of [ref] ([bytes], a folder's total) asks when its class waits on this network.
+ * Download now itself ignores the levels, so the answer only confirms it.
+ */
+internal fun downloadConfirm(status: EngineStatus, ref: FileRef, bytes: Long, folder: Boolean, largeBytes: Long): OnceConfirm? {
+    val network = status.network ?: return null
+    val waits = status.networkWaits.keys
+    val waiting = TransferClass.CHANGES in waits ||
+        (TransferClass.LARGE in waits && (folder || classOf(bytes, largeBytes) == TransferClass.LARGE))
+    return if (waiting) OnceConfirm(OnceTarget.Download(ref), waits, bytes, 0, network) else null
+}
+
+/**
+ * The bar's button: Try again after a failure on a network the levels allow, Download now for
+ * files, Send now for changes alone.
+ */
+internal fun barAction(status: EngineStatus): BarAction? {
+    val downloads = status.hasPendingFiles
+    val sends = status.queuedChanges > 0
+    return when {
+        !downloads && !sends -> null
+        status.failure != null && status.networkWaits.isEmpty() -> BarAction.TRY_AGAIN
+        downloads -> BarAction.DOWNLOAD_NOW
+        else -> BarAction.SEND_NOW
+    }
+}
+
+/** "Download 3.5 GB over mobile data?" and its kin: runs once on the current network, the setting unchanged. */
+@Composable
+internal fun OnceDialog(confirm: OnceConfirm, onChangeSetting: () -> Unit, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    val size = formatSize(confirm.bytes)
+    val title = when {
+        confirm.target == OnceTarget.Refresh -> stringResource(R.string.once_refresh_roaming)
+        confirm.bytes > 0 -> stringResource(
+            when (confirm.network) {
+                NetworkLevel.EVERYWHERE -> R.string.once_download_roaming
+                NetworkLevel.WIFI_MOBILE -> R.string.once_download_mobile
+                else -> R.string.once_download_internet
+            },
+            size,
+        )
+        else -> stringResource(
+            when (confirm.network) {
+                NetworkLevel.EVERYWHERE -> R.string.once_send_roaming
+                NetworkLevel.WIFI_MOBILE -> R.string.once_send_mobile
+                else -> R.string.once_send_internet
+            },
+        )
+    }
+    val action = when {
+        confirm.target == OnceTarget.Refresh -> R.string.once_refresh
+        confirm.bytes > 0 -> R.string.once_download
+        else -> R.string.once_send
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(stringResource(R.string.once_text)) },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(stringResource(action)) } },
+        dismissButton = {
+            TextButton(onClick = onChangeSetting) { Text(stringResource(R.string.once_change_setting)) }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+    )
+}
+
+/** The detail line while only large files wait for their network. */
+@Composable
+internal fun largeWaitText(wait: NetworkWait): String = stringResource(
+    when (wait) {
+        NetworkWait.WIFI -> R.string.large_wait_wifi
+        NetworkWait.NOT_ROAMING -> R.string.large_wait_not_roaming
+        NetworkWait.LOCAL -> R.string.large_wait_local
+        NetworkWait.NO_NETWORK -> R.string.block_no_network
+    },
+)

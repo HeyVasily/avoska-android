@@ -424,6 +424,7 @@ internal fun AppNavigation(
                                     onOpenSettings = ::openSettings,
                                     onOpenNetworkServers = { push(Screen.NetworkServers()) },
                                     onSyncNetwork = { push(Screen.ChangesNetwork) },
+                                    onLargeNetwork = { push(Screen.LargeNetwork) },
                                     onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
                                     onFolderPassword = { folder, device, offer -> push(Screen.FolderPassword(folder, device, offer)) },
                                     onOpenChanges = { push(Screen.PendingChanges) },
@@ -446,6 +447,7 @@ internal fun AppNavigation(
                                     onOpenSettings = ::openSettings,
                                     onOpenNetworkServers = { push(Screen.NetworkServers()) },
                                     onSyncNetwork = { push(Screen.ChangesNetwork) },
+                                    onLargeNetwork = { push(Screen.LargeNetwork) },
                                     notificationDenials = notificationDenials,
                                     onFolderPassword = { folderId, deviceId, forOffer -> push(Screen.FolderPassword(folderId, deviceId, forOffer)) },
                                     onOpenChanges = { push(Screen.PendingChanges) },
@@ -467,6 +469,7 @@ internal fun AppNavigation(
                                     onOpenSettings = ::openSettings,
                                     onOpenNetworkServers = { push(Screen.NetworkServers()) },
                                     onSyncNetwork = { push(Screen.ChangesNetwork) },
+                                    onLargeNetwork = { push(Screen.LargeNetwork) },
                                     notificationDenials = notificationDenials,
                                 )
                                 Screen.Settings -> SettingsScreen(
