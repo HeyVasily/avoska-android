@@ -2138,6 +2138,63 @@ class TransfersTest {
         assertEquals(listOf("a"), f.backend.changeStarts)
     }
 
+    @Test
+    fun aPassCarriesOnlyTheClassesItsNetworkAllowsAndALocalPassTakesTheRest() = runTest {
+        val f = fixture(ONE, TWO)
+        f.backend.largeBytes = 50
+        f.backend.sizes[TWO] = 100
+        f.backend.internet = CHANGES_ONLY
+        f.backend.passes = listOf(Pass(SessionMode.INTERNET, CHANGES_ONLY))
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+        assertEquals(setOf(ONE), f.backend.catalogue)
+        // Large files waiting for their network do not hold back the time of the last sync.
+        assertEquals(1, f.backend.syncs)
+
+        // A local computer: everything goes local first, then changes over the internet.
+        f.backend.passes = listOf(Pass(SessionMode.LOCAL, ALL), Pass(SessionMode.INTERNET, CHANGES_ONLY))
+        f.backend.modes.clear()
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+        assertEquals(setOf(ONE, TWO), f.backend.catalogue)
+        assertEquals(listOf(SessionMode.LOCAL, SessionMode.INTERNET), f.backend.modes)
+        assertEquals(0, f.backend.holds)
+        // With every folder's list read in the local pass, the internet pass is left out.
+        f.backend.confirmed = true
+        f.backend.modes.clear()
+        assertEquals(TransferResult.Finished(0), f.transfers.run(UPDATE))
+        assertEquals(listOf(SessionMode.LOCAL), f.backend.modes)
+    }
+
+    @Test
+    fun aLargeFileThatLosesItsNetworkMidBatchIsCancelledAndTheRunEnds() = runTest {
+        val f = fixture(ONE)
+        f.backend.largeBytes = 5
+        f.backend.allowCompletion = false
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertEquals(listOf(listOf(ONE)), f.backend.starts)
+        f.backend.internet = CHANGES_ONLY
+        f.transfers.wake()
+        assertEquals(TransferResult.Finished(0), sync.await())
+        assertTrue("cancel" in f.backend.cleanup)
+        assertEquals(listOf(listOf(ONE)), f.backend.starts)
+    }
+
+    @Test
+    fun aNewLargeFileFromThePhoneWaitsForItsNetworkWhileOtherChangesGo() = runTest {
+        val f = fixture(ONE)
+        f.backend.largeBytes = 50
+        f.backend.internet = CHANGES_ONLY
+        val big = PhoneChange("big", ONE.folderId, PhoneChange.Kind.NEW, to = "film.mkv", size = 100)
+        f.backend.changes += listOf(big, change("gone", ONE.folderId))
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+        assertEquals(listOf("gone"), f.backend.changeStarts)
+        assertEquals(listOf("big"), f.backend.changes.map { it.id })
+        // On a network for large files it goes.
+        f.backend.internet = ALL
+        f.transfers.run(SYNC)
+        assertEquals(listOf("gone", "big"), f.backend.changeStarts)
+    }
+
     private fun TestScope.fixture(
         vararg refs: FileRef,
         holds: UserHolds = UserHoldInMemory(),
@@ -2289,7 +2346,22 @@ class TransfersTest {
         override fun select(ref: FileRef) { kept += ref }
         override fun isKept(ref: FileRef) = ref in kept
 
-        override suspend fun acquire(request: TransferRequest, taken: () -> Unit) {
+        /** The decision's passes and what an internet pass may carry; files over [largeBytes] are large. */
+        var passes = listOf(Pass(SessionMode.INTERNET, ALL))
+        var internet = ALL
+        var largeBytes = Long.MAX_VALUE
+        val sizes = mutableMapOf<FileRef, Long>()
+        var confirmed = false
+        val modes = mutableListOf<SessionMode>()
+        override fun passes(request: TransferRequest) =
+            if (request.kind == SyncKind.SINGLE_DOWNLOAD) listOf(Pass(SessionMode.INTERNET, ALL)) else passes
+        override fun allowed(request: TransferRequest, mode: SessionMode) =
+            if (request.kind == SyncKind.SINGLE_DOWNLOAD || mode == SessionMode.LOCAL) ALL else internet
+        override fun classOf(size: Long) = classOf(size, largeBytes)
+        override fun allConfirmed() = confirmed
+
+        override suspend fun acquire(request: TransferRequest, mode: SessionMode, taken: () -> Unit) {
+            modes += mode
             acquired += request.kind
             beforeHold?.await()
             holds++
@@ -2319,7 +2391,7 @@ class TransfersTest {
                     SyncKind.SYNC, SyncKind.UPDATE -> it in kept
                     SyncKind.SINGLE_DOWNLOAD -> it in request.refs
                 }
-            }.map { TransferFile(it, 10) }
+            }.map { TransferFile(it, sizes[it] ?: 10) }
             val read = TransferPlan(files, indexRead)
             onPlan?.invoke()
             planGate?.await()
@@ -2449,6 +2521,8 @@ class TransfersTest {
         val TWO = FileRef("second", "two")
         val SYNC = TransferRequest(SyncKind.SYNC)
         val UPDATE = TransferRequest(SyncKind.UPDATE)
+        val ALL = TransferClass.entries.toSet()
+        val CHANGES_ONLY = setOf(TransferClass.CHANGES)
         const val MAX_PLANS = 1_000
     }
 }

@@ -40,7 +40,7 @@ touches: [app/src/main/java/app/avoska/**, app/src/main/res/**, app/src/test/**,
 - [x] Design pass with corner cases: session policy per level, classification of a
       partly downloaded file, job constraints and quotas, migration of the old setting.
 - [x] Settings model, migration, Settings screens.
-- [ ] Changes and large files split in the transfer engine.
+- [x] Changes and large files split in the transfer engine.
 - [ ] Local discovery probe.
 - [ ] Scheduler: plug-in, 4 h, 12 h one-time, 24 h expedited, 72 h notification.
 - [ ] Manual sync: pull to refresh, bar states, one-time confirmation, folder Download now.
@@ -164,7 +164,20 @@ Emulator CI on the head: instrumentation suite, and the e2e scenario "Wi-Fi off"
   `EngineStatus.networkBlock` is `networkWaits`. Jobs take the Changes level's constraint
   (`syncConstraint`, `updateConstraint` in `TransferNetwork.kt`); Local only schedules no
   automatic runs until the probe exists.
+- Engine split: a run makes the decision's passes in order (`Transfers.runPasses`), each in its
+  own session; a pass that is not the last ends at its connect window, and the internet pass is
+  left out when the local pass read every folder's list. `execute`, the batch watch and
+  `sendChanges` keep to the classes the pass may carry now; a file that loses its network mid-batch
+  is cancelled and replanned, a Download now joined into a Sync is exempt. New phone files over the
+  size wait. The time of the last sync moves when a folder has nothing of the Changes class left.
+  `SessionHolds` keeps the pass's session mode and network; `SyncPolicy` is gone; without a hold the
+  visible app runs `Decision.session` (Q98). Tests in `TransfersTest`, `NetworkSettingsTest`,
+  `SessionHoldsTest`, `EngineRunTest`.
 
 ## Next
-Stage 2, engine split: passes per decision, class filters in `sendChanges`/`execute`/`watch`,
-session mode in `SessionHolds`, `lastSync` per the Changes class; then remove `SyncPolicy`.
+Stage 3, local discovery probe: `local` is `PeerLinks.LOCAL` until then, so Local only schedules no
+automatic runs, and the phone's hotspot is no longer detected (`localOnlyOptions` keeps its
+`subnets` parameter for the probe). Stage 4 replaces the job set; jobs take the Changes level's
+constraint meanwhile (`syncConstraint` maps Local only to Wi-Fi). Stage 5: the bar does not yet say
+that large files wait. Stage 6 must rewrite `docs/decisions.md` (Background sync, Sync networks),
+the `background_sync_hint` text and the `sync-network` store scene, and take the new scenes' PNGs.

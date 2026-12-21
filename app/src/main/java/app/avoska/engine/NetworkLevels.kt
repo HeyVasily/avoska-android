@@ -76,6 +76,9 @@ data class Decision(
 ) {
     fun wait(transferClass: TransferClass): NetworkWait? = waits[transferClass]
 
+    /** The classes some pass carries now. */
+    val classes: Set<TransferClass> get() = passes.flatMapTo(mutableSetOf()) { it.classes }
+
     fun classOf(size: Long): TransferClass = classOf(size, largeBytes)
 
     companion object {

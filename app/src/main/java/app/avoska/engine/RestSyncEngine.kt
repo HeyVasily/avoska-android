@@ -65,6 +65,8 @@ internal class RestSyncEngine(
     private val catalogue: Catalogue,
     /** What may transfer on the current network, as it changes. */
     private val decisions: StateFlow<Decision> = MutableStateFlow(Decision.ANYWHERE),
+    /** The decision from the current levels, network and links, read at the moment of each call. */
+    private val decide: () -> Decision = { decisions.value },
     transferHost: TransferHost,
     userHolds: UserHolds = UserHoldInMemory(),
     /** The bridge's network options as saved; a session starts with them once no transfer holds it. */
@@ -76,13 +78,6 @@ internal class RestSyncEngine(
     private val dataUsed: (DataUsed) -> Unit = {},
     /** The engine publishes here how Syncthing reaches its connected devices. */
     private val peerLinks: MutableStateFlow<PeerLinks> = MutableStateFlow(PeerLinks.UNKNOWN),
-    /**
-     * The network setting's demand on a Sync now, read from the current inputs at each decision:
-     * whether it is blocked, and the network a local-only session is bound to.
-     */
-    private val syncPolicy: (SyncKind) -> SyncPolicy = { SyncPolicy(blocked = decisions.value.passes.isEmpty()) },
-    /** Emits when an input of [syncPolicy] changes, so waiting and running transfers check it again. */
-    private val policyChanges: Flow<Any?> = decisions,
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val monotonicMillis: () -> Long = { System.nanoTime() / 1_000_000 },
     /** The queue of changes from the phone and its outbox, beside the library. */
@@ -161,7 +156,7 @@ internal class RestSyncEngine(
         knownAddresses = cached?.knownAddresses.orEmpty(),
     ))
     private val folders = MutableStateFlow<Map<String, FolderData>>(emptyMap())
-    private val sessionHolds = SessionHolds(syncPolicy)
+    private val sessionHolds = SessionHolds(decide)
     private val holds = sessionHolds.holds
     private val ready = MutableStateFlow(false)
 
@@ -290,14 +285,17 @@ internal class RestSyncEngine(
             folders.value = buildFolders(live.value).associate { folder -> folder.id to catalogueData(folder.id) }
             cataloguePublished.value = true
             // A change of network servers or an explicit retry starts a new session.
-            combine(visible, offline, holds, appliedNetwork, held) { _, _, _, a, _ ->
+            // Without a hold the visible app runs the decision's session: local-only where the
+            // levels do not allow changes on this network (Q98: the stored list shows meanwhile).
+            val visibleMode = decisions.map { it.session }.distinctUntilChanged()
+            combine(visible, offline, holds, appliedNetwork, combine(held, visibleMode, ::Pair)) { _, _, _, a, _ ->
                 // Read together: a new hold with the mode from before it would start a normal
                 // session, which reaches out over mobile data, and then restart it local-only.
                 val (count, mode) = sessionHolds.current()
                 // The present values, in this order: combine can pair the app's opening with the
                 // value that offline had before it, which would start a session while offline.
                 val open = visible.value
-                trace.decideSession(open, offline.value, count, sessionNetworkOptions(a, mode))
+                trace.decideSession(open, offline.value, count, sessionNetworkOptions(a, mode, decide().session))
             }
                 .combine(restart) { options, attempt -> options to attempt }
                 .distinctUntilChanged().collectLatest { (options, _) ->
@@ -325,7 +323,6 @@ internal class RestSyncEngine(
         }
         scope.launch { peerLinks.collect { DiagnosticLog.info("Peer links: $it") } }
         scope.launch { decisions.collect { transfers.wake(); offerUpdates() } }
-        scope.launch { policyChanges.collect { transfers.wake() } }
     }
 
     override fun setAppVisible(visible: Boolean) {
@@ -1059,7 +1056,7 @@ internal class RestSyncEngine(
             process.start(home, networkJson, deviceName)
         } catch (e: Exception) {
             Log.e(TAG, "Syncthing did not start", e)
-            DiagnosticLog.error(if (held.value?.subnets == null) "engine start" else "engine start on the phone's hotspot", e)
+            DiagnosticLog.error("engine start", e)
             live.update { it.copy(running = false, failure = e.message ?: e.toString()) }
             return
         }
@@ -1380,11 +1377,16 @@ internal class RestSyncEngine(
     private fun offerUpdates(reachableBefore: Set<String> = emptySet()) {
         val reachable = reachableFolders() + reachableBefore
         if (!offline.value && reachable.isNotEmpty()) {
-            val queued = changes.changes.value.filter { it.state == PhoneChange.State.QUEUED && it.failures < Transfers.MAX_CHANGE_FAILURES }
-                .map { it.folderId }
+            // Only what a run could carry on this network now: a large file waiting for Wi-Fi is no work.
+            val decision = decide()
+            val queued = changes.changes.value.filter {
+                it.state == PhoneChange.State.QUEUED && it.failures < Transfers.MAX_CHANGE_FAILURES &&
+                    classOf(it, decision.largeBytes) in decision.classes
+            }.map { it.folderId }
             transfers.offerUpdates(
-                folders.value.filter { (id, data) -> id in reachable && data.pending.isNotEmpty() }.keys +
-                    queued.filter { it in reachable },
+                folders.value.filter { (id, data) ->
+                    id in reachable && data.pending.any { decision.classOf(it.sizeBytes) in decision.classes }
+                }.keys + queued.filter { it in reachable },
             )
         }
     }
@@ -1455,12 +1457,29 @@ internal class RestSyncEngine(
             return if (ready.value) neededBytes(plannedFiles(request, data), data) else 0L
         }
 
-        override suspend fun acquire(request: TransferRequest, taken: () -> Unit) {
-            sessionHolds.take(request.kind, taken)
+        override fun passes(request: TransferRequest): List<Pass> =
+            if (request.kind == SyncKind.SINGLE_DOWNLOAD) listOf(Pass(SessionMode.INTERNET, TransferClass.entries.toSet()))
+            else decide().passes
+
+        override fun allowed(request: TransferRequest, mode: SessionMode): Set<TransferClass> =
+            if (request.kind == SyncKind.SINGLE_DOWNLOAD || mode == SessionMode.LOCAL) TransferClass.entries.toSet()
+            else decide().internet
+
+        override fun classOf(size: Long): TransferClass = decide().classOf(size)
+
+        override fun allConfirmed(): Boolean {
+            val ids = live.value.config?.folders.orEmpty().map { it.id }
+            val reachable = reachableFolders()
+            return ids.isNotEmpty() && ids.all { it in reachable && it in verified }
+        }
+
+        override suspend fun acquire(request: TransferRequest, mode: SessionMode, taken: () -> Unit) {
+            sessionHolds.take(request.kind, mode, taken)
             // Ready only counts for a session with the applied options and mode: one about to
             // restart for new options is not used.
             combine(ready, live, offline, sessionNetwork, appliedNetwork) { loaded, session, disabled, running, applied ->
-                (loaded && running == sessionNetworkOptions(applied, held.value)) || session.failure != null || disabled
+                (loaded && running == sessionNetworkOptions(applied, held.value, decide().session)) ||
+                    session.failure != null || disabled
             }.first { it }
             check(ready.value) { "Syncthing could not start" }
         }
@@ -1529,12 +1548,13 @@ internal class RestSyncEngine(
 
         override suspend fun finish(request: TransferRequest): Boolean = withContext(Dispatchers.IO) {
             // A folder is synced when a peer of it is connected, its list was read for this run and
-            // nothing selected is left to fetch.
+            // nothing selected is left to fetch; its changes are done with only large files left.
             val now = wallClock()
             val connected = reachableFolders()
-            val synced = folders.value.filter { (id, data) ->
-                id in connected && id in verified && data.listing != null && data.pending.isEmpty()
-            }.keys
+            val decision = decide()
+            val read = folders.value.filter { (id, data) -> id in connected && id in verified && data.listing != null }
+            val synced = read.filter { (_, data) -> data.pending.isEmpty() }.keys
+            val changesDone = read.any { (_, data) -> data.pending.none { decision.classOf(it.sizeBytes) == TransferClass.CHANGES } }
             if (synced.isNotEmpty()) {
                 // The refresh writes the cache under the same lock.
                 configLock.withLock {
@@ -1542,7 +1562,7 @@ internal class RestSyncEngine(
                     saveCache()
                 }
             }
-            synced.isNotEmpty()
+            changesDone
         }
 
         override suspend fun synced() = withContext(Dispatchers.IO) {

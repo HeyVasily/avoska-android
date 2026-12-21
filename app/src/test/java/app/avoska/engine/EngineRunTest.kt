@@ -1,6 +1,7 @@
 package app.avoska.engine
 
 import androidx.work.ListenableWorker
+import app.avoska.transfer.NetworkState
 import app.avoska.transfer.workResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,7 +45,7 @@ class EngineRunTest {
         val selection = SelectionStore(File(tmp.root, "selection.json"))
         listOf(A, B).forEach { selection.set(FOLDER, it, true) }
         var clock = 1_000L
-        var policy = SyncPolicy(blocked = false)
+        var decision = Decision.ANYWHERE
         val engine = RestSyncEngine(
             scope, syncthing, File(tmp.root, "home"), File(tmp.root, "folders"), selection,
             StatusCache(File(tmp.root, "status.json")),
@@ -53,7 +54,7 @@ class EngineRunTest {
             deviceName = "Test phone",
             restApi = { RestApi(it, syncthing.rest) },
             wallClock = { ++clock },
-            syncPolicy = { policy },
+            decide = { decision },
         )
 
         // Download now of one file ends with the app closed, so Syncthing stops with it: the other
@@ -79,15 +80,15 @@ class EngineRunTest {
         assertEquals(TransferResult.Finished(0), engine.transfers.run(sync))
         assertEquals(true, checkNotNull(StatusCache(File(tmp.root, "status.json")).load()?.lastSyncMillis) > synced)
 
-        // Over the phone's hotspot an automatic run takes over from the open app's session with one
-        // restart, which admits only the hotspot: no start in between may reach out over mobile data.
+        // On mobile data with the computer on the local network an automatic run takes over from the
+        // open app's session with one restart into its local pass: no start in between may reach
+        // out over mobile data. With every folder's list read there, the internet pass is left out.
         syncthing.starts.clear()
         engine.setAppVisible(true)
         withTimeout(10_000) { while (syncthing.starts.isEmpty()) delay(10) }
-        val hotspot = listOf("192.168.43.1/24")
-        policy = SyncPolicy(blocked = false, localNetwork = "mobile data", subnets = hotspot)
+        decision = decide(SyncLevels(), NetworkState(metered = true, roaming = false, key = "mobile data"), local = true)
         assertEquals(TransferResult.Finished(0), engine.transfers.run(TransferRequest(SyncKind.UPDATE)))
-        assertEquals(listOf("", localOnlyOptions("", hotspot)), syncthing.starts.take(2))
+        assertEquals(listOf("", localOnlyOptions("")), syncthing.starts.take(2))
     }
 
     private class Host : TransferHost {

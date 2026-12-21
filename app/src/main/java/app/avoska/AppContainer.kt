@@ -29,9 +29,6 @@ import app.avoska.engine.RestSyncEngine
 import app.avoska.engine.SelectionStore
 import app.avoska.engine.StatusCache
 import app.avoska.engine.SyncEngine
-import app.avoska.engine.SyncKind
-import app.avoska.engine.SyncPolicy
-import app.avoska.engine.TransferClass
 import app.avoska.engine.UserHold
 import app.avoska.engine.UserHolds
 import app.avoska.engine.decide
@@ -105,18 +102,6 @@ class AppContainer(context: Context, demo: Boolean) {
     internal val decisions: StateFlow<Decision> = if (network == null) MutableStateFlow(Decision.ANYWHERE) else {
         combine(network, settings.preferences, peerLinks) { _, _, _ -> decision() }
             .stateIn(appScope, SharingStarted.Eagerly, decision())
-    }
-    /**
-     * The decision's demand on a run: blocked without a pass, local-only on this network when the
-     * internet cannot carry changes.
-     */
-    private fun syncPolicy(@Suppress("UNUSED_PARAMETER") kind: SyncKind): SyncPolicy {
-        if (network == null) return SyncPolicy(blocked = false)
-        val decision = decision()
-        return SyncPolicy(
-            blocked = decision.passes.isEmpty(),
-            localNetwork = if (TransferClass.CHANGES in decision.internet) null else network.value?.key ?: "",
-        )
     }
     /** The network the Sync job requires now. */
     internal fun syncConstraint(): NetworkLevel = syncConstraint(settings.preferences.value.levels, decision())
@@ -320,8 +305,7 @@ class AppContainer(context: Context, demo: Boolean) {
             trace = DebugHooks.engineTrace,
             dataUsed = { settings.addDataUsed(YearMonth.now(), it) },
             peerLinks = peerLinks,
-            syncPolicy = ::syncPolicy,
-            policyChanges = decisions,
+            decide = ::decision,
             pendingRestore = pendingRestore,
             deviceName = preferredDeviceName(
                 Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME),
