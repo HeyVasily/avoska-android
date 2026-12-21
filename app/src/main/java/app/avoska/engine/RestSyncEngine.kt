@@ -63,7 +63,8 @@ internal class RestSyncEngine(
     private val selection: SelectionStore,
     private val cache: StatusCache,
     private val catalogue: Catalogue,
-    private val networkBlock: StateFlow<SyncNetworkBlock?>,
+    /** What may transfer on the current network, as it changes. */
+    private val decisions: StateFlow<Decision> = MutableStateFlow(Decision.ANYWHERE),
     transferHost: TransferHost,
     userHolds: UserHolds = UserHoldInMemory(),
     /** The bridge's network options as saved; a session starts with them once no transfer holds it. */
@@ -79,9 +80,9 @@ internal class RestSyncEngine(
      * The network setting's demand on a Sync now, read from the current inputs at each decision:
      * whether it is blocked, and the network a local-only session is bound to.
      */
-    private val syncPolicy: (SyncKind) -> SyncPolicy = { SyncPolicy(blocked = networkBlock.value != null) },
+    private val syncPolicy: (SyncKind) -> SyncPolicy = { SyncPolicy(blocked = decisions.value.passes.isEmpty()) },
     /** Emits when an input of [syncPolicy] changes, so waiting and running transfers check it again. */
-    private val policyChanges: Flow<Any?> = networkBlock,
+    private val policyChanges: Flow<Any?> = decisions,
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val monotonicMillis: () -> Long = { System.nanoTime() / 1_000_000 },
     /** The queue of changes from the phone and its outbox, beside the library. */
@@ -235,20 +236,20 @@ internal class RestSyncEngine(
         transferBackend(), transferHost, userHolds, trace = trace, offerPending = ::offerUpdates,
     )
 
-    private val availability = combine(offline, networkBlock, removalFailed, network, appliedNetwork) { o, b, r, wanted, applied ->
-        Availability(o, b, r, wanted != applied)
+    private val availability = combine(offline, decisions, removalFailed, network, appliedNetwork) { o, d, r, wanted, applied ->
+        Availability(o, d.waits, r, wanted != applied)
     }.combine(changes.changes) { a, queue -> a.copy(queuedChanges = queue.count { it.state == PhoneChange.State.QUEUED }) }
     override val status: StateFlow<EngineStatus> =
         combine(live, folders, selection.rules, transfers.state, availability, ::buildStatus)
             .flowOn(Dispatchers.Default)
             .stateIn(scope, SharingStarted.Eagerly, buildStatus(
                 live.value, folders.value, selection.rules.value, transfers.state.value,
-                Availability(offline.value, networkBlock.value, removalFailed.value, false),
+                Availability(offline.value, decisions.value.waits, removalFailed.value, false),
             ))
 
     private data class Availability(
         val offline: Boolean,
-        val block: SyncNetworkBlock?,
+        val waits: Map<TransferClass, NetworkWait>,
         val removalFailed: Boolean,
         val networkPending: Boolean,
         val queuedChanges: Int = 0,
@@ -323,7 +324,7 @@ internal class RestSyncEngine(
             }
         }
         scope.launch { peerLinks.collect { DiagnosticLog.info("Peer links: $it") } }
-        scope.launch { networkBlock.collect { transfers.wake(); offerUpdates() } }
+        scope.launch { decisions.collect { transfers.wake(); offerUpdates() } }
         scope.launch { policyChanges.collect { transfers.wake() } }
     }
 
@@ -2072,7 +2073,7 @@ internal class RestSyncEngine(
         state: TransferState,
         availability: Availability,
     ): EngineStatus {
-        val (offline, block, removalFailed, networkPending) = availability
+        val (offline, waits, removalFailed, networkPending) = availability
         val data = allData - l.removing
         val devices = buildDevices(l)
         val connected = devices.count { it.connected }
@@ -2110,10 +2111,9 @@ internal class RestSyncEngine(
             pendingBytes = views.sumOf { it.pendingBytes },
             onDeviceBytes = views.sumOf { it.onDeviceBytes },
             freeBytes = freeSpace(),
-            syncNetworkAllowed = block == null,
             spaceRequired = neededBytes(pending, data),
             hasPendingFiles = pending.isNotEmpty(),
-            networkBlock = block,
+            networkWaits = waits,
             removalFailed = removalFailed,
             networkPending = networkPending,
             lastSyncMillis = l.lastSync,

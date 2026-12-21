@@ -296,7 +296,7 @@ class RenamesTest {
                 override fun stagedBytes(target: File) = 0L
             }
             return RestSyncEngine(
-                scope, process, File(dir, "home"), File(dir, "folders"), selection, cache, catalogue, MutableStateFlow(null),
+                scope, process, File(dir, "home"), File(dir, "folders"), selection, cache, catalogue, MutableStateFlow(Decision.ANYWHERE),
                 transferHost = object : TransferHost {
                     override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?) = false
                     override fun enqueueUpdate() = Unit

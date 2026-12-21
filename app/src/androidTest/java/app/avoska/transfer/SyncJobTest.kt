@@ -15,8 +15,8 @@ import androidx.work.WorkManager
 import app.avoska.AvoskaApp
 import app.avoska.MainActivity
 import app.avoska.R
-import app.avoska.SyncNetwork
 import app.avoska.engine.FileRef
+import app.avoska.engine.NetworkLevel
 import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferPause
 import app.avoska.engine.TransferPhase
@@ -64,13 +64,14 @@ class SyncJobTest {
         assertEquals(workIds.last, app.workManagerConfiguration.maxJobSchedulerId)
         assertFalse(SyncJobService.JOB_ID in workIds)
         assertFalse(SyncJobService.DOWNLOAD_JOB_ID in workIds)
-        val previous = container.settings.preferences.value.syncNetwork
-        container.settings.setSyncNetwork(SyncNetwork.ANY)
+        val previous = container.settings.preferences.value.levels
+        container.settings.setChangesLevel(NetworkLevel.EVERYWHERE)
+        container.settings.setLargeLevel(NetworkLevel.EVERYWHERE)
         try {
-            compose.waitUntil(30_000) { container.engine.status.value.syncNetworkAllowed }
+            compose.waitUntil(30_000) { container.engine.status.value.changesWait == null }
             compose.activityRule.scenario.onActivity { resumed ->
                 val request = TransferRequest(SyncKind.SYNC)
-                val job = buildTransferJob(resumed, request, 1_024, SyncNetwork.ANY)
+                val job = buildTransferJob(resumed, request, 1_024, NetworkLevel.EVERYWHERE)
                 assertTrue(job.isUserInitiated)
                 assertEquals(1_024L, job.estimatedNetworkDownloadBytes)
                 assertEquals(request, TransferIntents.decode(job.extras))
@@ -111,7 +112,8 @@ class SyncJobTest {
             scheduler.cancel(SyncJobService.JOB_ID)
             notifications.cancel(syncResultId)
             transfers.stop()
-            container.settings.setSyncNetwork(previous)
+            container.settings.setChangesLevel(previous.changes)
+            container.settings.setLargeLevel(previous.large)
         }
     }
 
@@ -138,10 +140,10 @@ class SyncJobTest {
     fun syncCarriesTheChosenNetworkAndDownloadNowHasItsOwnJob() {
         val activity = compose.activity
         val sync = TransferRequest(SyncKind.SYNC)
-        val wifi = buildTransferJob(activity, sync, 0, SyncNetwork.WIFI)
-        val mobile = buildTransferJob(activity, sync, 0, SyncNetwork.WIFI_AND_MOBILE)
+        val wifi = buildTransferJob(activity, sync, 0, NetworkLevel.WIFI)
+        val mobile = buildTransferJob(activity, sync, 0, NetworkLevel.WIFI_MOBILE)
         val download = TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(FileRef("media", "file.txt")))
-        val any = buildTransferJob(activity, download, 0, SyncNetwork.ANY, "attempt")
+        val any = buildTransferJob(activity, download, 0, NetworkLevel.EVERYWHERE, "attempt")
 
         assertEquals(SyncJobService.JOB_ID, wifi.id)
         assertEquals(wifi.id, mobile.id)

@@ -13,8 +13,9 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequest
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
-import app.avoska.SyncNetwork
 import app.avoska.diagnostics.DiagnosticLog
+import app.avoska.engine.NetworkLevel
+import app.avoska.engine.SyncLevels
 import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncStatus
 import app.avoska.engine.TransferHost
@@ -32,9 +33,9 @@ internal const val TRANSFER_LOG_TAG = "AvoskaTransfers"
 internal class AndroidTransferHost(
     context: Context,
     /** The network a Sync requires now. */
-    private val syncNetwork: () -> SyncNetwork,
-    /** The network an automatic run in [UPDATES] requires now. */
-    private val updateNetwork: () -> SyncNetwork,
+    private val syncNetwork: () -> NetworkLevel,
+    /** The network an automatic run requires now; null when none can start. */
+    private val updateNetwork: () -> NetworkLevel?,
     private val requestNotificationPermission: () -> Unit = {},
 ) : TransferHost {
     private val context = context.applicationContext
@@ -46,14 +47,13 @@ internal class AndroidTransferHost(
 
     override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?): Boolean {
         require(request.kind != SyncKind.UPDATE)
-        val network = if (request.kind == SyncKind.SYNC) syncNetwork() else SyncNetwork.ANY
-        if (network == SyncNetwork.OFF) return false
+        val network = if (request.kind == SyncKind.SYNC) syncNetwork() else NetworkLevel.EVERYWHERE
         val scheduled = scheduleJob(request, estimatedBytes, network, attempt)
         if (scheduled) requestNotificationPermission()
         return scheduled
     }
 
-    private fun scheduleJob(request: TransferRequest, bytes: Long, network: SyncNetwork, attempt: String? = null): Boolean =
+    private fun scheduleJob(request: TransferRequest, bytes: Long, network: NetworkLevel, attempt: String? = null): Boolean =
         try {
             jobs.schedule(buildTransferJob(context, request, bytes, network, attempt)) == JobScheduler.RESULT_SUCCESS
         } catch (e: RuntimeException) {
@@ -94,7 +94,7 @@ internal class AndroidTransferHost(
      * Gives the installed Sync job [network] while a Sync waits for it ([waiting]). The installed
      * job's own constraint is what Android accepted.
      */
-    fun refreshSyncConstraint(network: SyncNetwork, waiting: Boolean): SyncJobRefresh {
+    fun refreshSyncConstraint(network: NetworkLevel, waiting: Boolean): SyncJobRefresh {
         val pending = jobs.getPendingJob(SyncJobService.JOB_ID) ?: return SyncJobRefresh.KEPT
         val replacement = syncJobReplacement(pending.extras.getString(SYNC_CONSTRAINT), network, waiting)
             ?: return SyncJobRefresh.KEPT
@@ -136,7 +136,7 @@ internal class AndroidTransferHost(
      */
     fun adopt(id: UUID, tags: Set<String>, installed: () -> Unit = {}): Boolean {
         val run = UpdateRun.of(tags)
-        if (process in tags && (run.tier.chain != UPDATES || updateNetwork().tag in tags)) return true
+        if (process in tags && (run.tier.chain != UPDATES || updateNetwork()?.tag in tags)) return true
         if (replace(id, run)) installed()
         return false
     }
@@ -175,8 +175,7 @@ internal class AndroidTransferHost(
 
     /** WorkManager works in call order, so under one lock nothing comes between a look and the change it decides. */
     private fun enqueue(run: UpdateRun, policy: ExistingWorkPolicy): Boolean = synchronized(this) {
-        val network = updateNetwork()
-        if (network == SyncNetwork.OFF) return false
+        val network = updateNetwork() ?: return false
         work.enqueueUniqueWork(run.tier.chain, policy, updateRequest(run, network, process))
         true
     }
@@ -186,13 +185,13 @@ internal class AndroidTransferHost(
     }
 
     /**
-     * The network that automatic runs require can have changed, with the setting or tethering: a run
-     * in [UPDATES] that was installed with another one starts again with it, also when it works, and
-     * Off cancels every run. Call it off the main thread.
+     * The network that automatic runs require can have changed with the setting: a run in [UPDATES]
+     * that was installed with another one starts again with it, also when it works, and a setting
+     * without one cancels every run. Call it off the main thread.
      */
     fun refreshUpdateNetwork(): Unit = synchronized(this) {
         val network = updateNetwork()
-        if (network == SyncNetwork.OFF) {
+        if (network == null) {
             cancelUpdates()
             return
         }
@@ -202,25 +201,24 @@ internal class AndroidTransferHost(
     }
 
     /**
-     * Schedules the background periods under [setting]; without [enabled] cancels them with every
+     * Schedules the background periods under [levels]; without [enabled] cancels them with every
      * run they started, waiting, working or continued. Repeating it changes nothing: WorkManager
      * keeps the time a period was first enqueued. The fallback's next run moves to [FALLBACK_HOURS]
      * after [lastSync] while that is ahead. Once it has passed the fallback keeps its own 12 hours:
      * moving it again at each process start would repeat a fruitless run every 15 minutes.
      */
-    fun scheduleBackground(enabled: Boolean, setting: SyncNetwork, lastSync: Long?, now: Long = System.currentTimeMillis()) {
-        if (!backgroundScheduled(enabled, setting)) {
+    fun scheduleBackground(enabled: Boolean, levels: SyncLevels, lastSync: Long?, now: Long = System.currentTimeMillis()) {
+        val network = updateConstraint(levels)
+        if (!backgroundScheduled(enabled, levels) || network == null) {
             synchronized(this) {
                 work.cancelAllWorkByTag(UpdateTier.PERIODIC.tag)
                 work.cancelAllWorkByTag(UpdateTier.FALLBACK.tag)
             }
             return
         }
-        val periodic = backgroundRequest(UpdateTier.PERIODIC, setting, PERIOD_HOURS)
+        val periodic = backgroundRequest(UpdateTier.PERIODIC, network, PERIOD_HOURS)
         work.enqueueUniquePeriodicWork(BACKGROUND_PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, periodic.build())
-        // With Wi-Fi selected it looks on any network whether the phone shares its connection.
-        val anywhere = if (setting == SyncNetwork.WIFI) SyncNetwork.ANY else setting
-        val fallback = backgroundRequest(UpdateTier.FALLBACK, anywhere, FALLBACK_HOURS)
+        val fallback = backgroundRequest(UpdateTier.FALLBACK, network, FALLBACK_HOURS)
         if (lastSync != null) {
             // Without a delay only a fallback that never ran starts at once.
             if (fallbackDue(lastSync, now)) fallback.setInitialDelay(0, TimeUnit.HOURS)
@@ -238,9 +236,9 @@ internal class AndroidTransferHost(
  * The work of [run] on [network], installed by [process]. A run that finds the other chain at
  * work retries after a short, slowly growing delay, so it takes over within minutes once that one ends.
  */
-private fun updateRequest(run: UpdateRun, network: SyncNetwork, process: String): OneTimeWorkRequest =
+private fun updateRequest(run: UpdateRun, network: NetworkLevel, process: String): OneTimeWorkRequest =
     OneTimeWorkRequestBuilder<UpdateWorker>()
-        .setConstraints(updateConstraints(run.tier.network(network), run.tier.charging))
+        .setConstraints(updateConstraints(network, run.tier.charging))
         .setBackoffCriteria(BackoffPolicy.LINEAR, RETRY_SECONDS, TimeUnit.SECONDS)
         .apply {
             run.tags.forEach(::addTag)
@@ -252,10 +250,10 @@ private fun updateRequest(run: UpdateRun, network: SyncNetwork, process: String)
 private const val RETRY_SECONDS = 30L
 
 /** The background period of [tier]: its first run comes one period after it is first scheduled. */
-private fun backgroundRequest(tier: UpdateTier, setting: SyncNetwork, hours: Long): PeriodicWorkRequest.Builder =
+private fun backgroundRequest(tier: UpdateTier, network: NetworkLevel, hours: Long): PeriodicWorkRequest.Builder =
     PeriodicWorkRequestBuilder<BackgroundWorker>(hours, TimeUnit.HOURS)
         .setInitialDelay(hours, TimeUnit.HOURS)
-        .setConstraints(updateConstraints(tier.network(setting), tier.charging))
+        .setConstraints(updateConstraints(network, tier.charging))
         .addTag(tier.tag)
 
 internal const val SYNC_CONSTRAINT = "syncConstraint"
@@ -265,8 +263,8 @@ internal const val DOWNLOAD_ATTEMPT = "downloadAttempt"
 internal enum class SyncJobRefresh { KEPT, REPLACED, REFUSED_ANY, REFUSED_RESTRICTED }
 
 /** The refusal of the [attempted] constraint, classified by that constraint alone. */
-internal fun syncJobRefusal(attempted: SyncNetwork): SyncJobRefresh =
-    if (attempted == SyncNetwork.ANY) SyncJobRefresh.REFUSED_ANY else SyncJobRefresh.REFUSED_RESTRICTED
+internal fun syncJobRefusal(attempted: NetworkLevel): SyncJobRefresh =
+    if (attempted == NetworkLevel.EVERYWHERE) SyncJobRefresh.REFUSED_ANY else SyncJobRefresh.REFUSED_RESTRICTED
 
 /**
  * Whether Android's refusal cancels the Sync's job. A refused restriction leaves no job that could
@@ -281,14 +279,14 @@ internal fun refusalCancelsSyncJob(refresh: SyncJobRefresh): Boolean =
  * The constraint to install on the Sync job, or null to keep the [installed] one: only a Sync
  * that waits for its network gets another, so a finished Sync is never scheduled again.
  */
-internal fun syncJobReplacement(installed: String?, intended: SyncNetwork, waiting: Boolean): SyncNetwork? =
-    intended.takeIf { installed != null && waiting && intended != SyncNetwork.OFF && installed != intended.name }
+internal fun syncJobReplacement(installed: String?, intended: NetworkLevel, waiting: Boolean): NetworkLevel? =
+    intended.takeIf { installed != null && waiting && installed != intended.name }
 
 internal fun buildTransferJob(
     context: Context,
     request: TransferRequest,
     estimatedBytes: Long,
-    network: SyncNetwork,
+    network: NetworkLevel,
     attempt: String? = null,
 ): JobInfo =
     JobInfo.Builder(

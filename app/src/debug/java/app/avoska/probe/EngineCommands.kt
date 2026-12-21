@@ -1,16 +1,17 @@
 package app.avoska.probe
 
 import app.avoska.AppSettings
-import app.avoska.SyncNetwork
 import app.avoska.engine.AddDeviceResult
 import app.avoska.engine.AddFilesResult
 import app.avoska.engine.ChangeRefusal
 import app.avoska.engine.NewFile
 import app.avoska.engine.DeviceIds
 import app.avoska.engine.FileRef
+import app.avoska.engine.NetworkLevel
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.NetworkServers
 import app.avoska.engine.SyncEngine
+import app.avoska.transfer.updateConstraint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -22,7 +23,7 @@ import kotlinx.coroutines.withContext
 internal class EngineCommands(
     private val engine: SyncEngine,
     private val settings: AppSettings,
-    /** Allows or holds automatic runs, as the sync network setting does; for end-to-end cases of the Sync button. */
+    /** Allows or holds automatic runs, as the Changes level does; for end-to-end cases of the Sync button. */
     private val automaticSync: (Boolean) -> Unit = {},
     /** Does what a due background period of the named tier does; true when it started a run. */
     private val backgroundPeriod: suspend (String) -> Boolean = { false },
@@ -44,22 +45,27 @@ internal class EngineCommands(
             // FilesViewModel.toggleKeep and confirmRemove end in the same setKeep call.
             "select" -> saved(withContext(Dispatchers.IO) { engine.setKeep(ref(), true) })
             "deselect" -> saved(withContext(Dispatchers.IO) { engine.setKeep(ref(), false) })
-            // FilesViewModel.sync: no Sync while the sync network setting is Off.
-            "sync" -> when {
-                settings.preferences.value.syncNetwork == SyncNetwork.OFF -> Result(false, "the sync network setting is Off")
-                engine.startSync() -> Result(true)
-                else -> Result(false, "the sync did not start")
-            }
+            // FilesViewModel.sync.
+            "sync" -> if (engine.startSync()) Result(true) else Result(false, "the sync did not start")
             "stop" -> Result(true).also { engine.stopSync() }
             "resume" -> if (engine.resumeSync()) Result(true) else Result(false, "nothing to resume, or it cannot download")
-            // The sync network choice of the settings screen (SettingsViewModels.kt).
-            "syncNetwork" -> when (val network = SyncNetwork.entries.firstOrNull { it.name == arg("network") }) {
-                null -> Result(false, "not one of ${SyncNetwork.entries.joinToString()}")
-                else -> Result(true).also { settings.setSyncNetwork(network) }
+            // The Sync changes on and Download large files on screens (SyncLevelsViewModel).
+            "syncLevels" -> {
+                fun level(name: String) = NetworkLevel.entries.firstOrNull { it.name == arg(name) }
+                val changes = level("changes")
+                val large = level("large")
+                when {
+                    changes == null || large == null -> Result(false, "not one of ${NetworkLevel.entries.joinToString()}")
+                    large > changes -> Result(false, "large files cannot go wider than changes")
+                    else -> Result(true).also {
+                        settings.setChangesLevel(changes)
+                        settings.setLargeLevel(large)
+                    }
+                }
             }
             "automaticSync" -> when {
                 arg("enabled") != "true" -> Result(true).also { automaticSync(false) }
-                settings.preferences.value.syncNetwork == SyncNetwork.OFF -> Result(false, "the sync network setting is Off")
+                updateConstraint(settings.preferences.value.levels) == null -> Result(false, "automatic runs need a network level above Local only")
                 else -> Result(true).also { automaticSync(true) }
             }
             "backgroundPeriod" -> if (backgroundPeriod(arg("tier"))) Result(true)

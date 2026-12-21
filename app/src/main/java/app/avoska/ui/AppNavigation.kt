@@ -37,6 +37,7 @@ import app.avoska.R
 import app.avoska.engine.Connection
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.FolderOffer
+import app.avoska.engine.TransferClass
 import app.avoska.engine.OpenTarget
 import app.avoska.engine.SyncEngine
 import app.avoska.open.DownloadsSaver
@@ -73,8 +74,9 @@ import app.avoska.ui.settings.SettingsScreen
 import app.avoska.ui.settings.SettingsViewModel
 import app.avoska.ui.settings.DataUsedScreen
 import app.avoska.ui.settings.DataUsedViewModel
-import app.avoska.ui.settings.SyncNetworkScreen
-import app.avoska.ui.settings.SyncNetworkViewModel
+import app.avoska.ui.settings.LargeFileSizeScreen
+import app.avoska.ui.settings.NetworkLevelScreen
+import app.avoska.ui.settings.SyncLevelsViewModel
 import app.avoska.ui.settings.ViewLogScreen
 
 /** Navigation keys. Each one is a screen; [route] is its saved form. */
@@ -108,7 +110,9 @@ sealed interface Screen {
         override val route get() = listOf("license-detail", componentId).joinToString(SEPARATOR)
     }
 
-    data object SyncNetwork : Screen { override val route = "sync-network" }
+    data object ChangesNetwork : Screen { override val route = "changes-network" }
+    data object LargeNetwork : Screen { override val route = "large-network" }
+    data object LargeFileSize : Screen { override val route = "large-file-size" }
 
     data class NetworkServers(override val firstRun: Boolean = false) : Screen {
         override val route get() = firstRunRoute(firstRun, "network-servers")
@@ -185,7 +189,9 @@ sealed interface Screen {
                 Folders.route -> Folders
                 StorageFolders.route -> StorageFolders
                 Settings.route -> Settings
-                SyncNetwork.route -> SyncNetwork
+                ChangesNetwork.route -> ChangesNetwork
+                LargeNetwork.route -> LargeNetwork
+                LargeFileSize.route -> LargeFileSize
                 "network-servers" -> NetworkServers()
                 "device-id" -> DeviceId()
                 DataUsed.route -> DataUsed
@@ -417,7 +423,7 @@ internal fun AppNavigation(
                                     onBack = if (key == Screen.StorageFolders) { { pop() } } else null,
                                     onOpenSettings = ::openSettings,
                                     onOpenNetworkServers = { push(Screen.NetworkServers()) },
-                                    onSyncNetwork = { push(Screen.SyncNetwork) },
+                                    onSyncNetwork = { push(Screen.ChangesNetwork) },
                                     onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
                                     onFolderPassword = { folder, device, offer -> push(Screen.FolderPassword(folder, device, offer)) },
                                     onOpenChanges = { push(Screen.PendingChanges) },
@@ -439,7 +445,7 @@ internal fun AppNavigation(
                                     },
                                     onOpenSettings = ::openSettings,
                                     onOpenNetworkServers = { push(Screen.NetworkServers()) },
-                                    onSyncNetwork = { push(Screen.SyncNetwork) },
+                                    onSyncNetwork = { push(Screen.ChangesNetwork) },
                                     notificationDenials = notificationDenials,
                                     onFolderPassword = { folderId, deviceId, forOffer -> push(Screen.FolderPassword(folderId, deviceId, forOffer)) },
                                     onOpenChanges = { push(Screen.PendingChanges) },
@@ -460,7 +466,7 @@ internal fun AppNavigation(
                                     },
                                     onOpenSettings = ::openSettings,
                                     onOpenNetworkServers = { push(Screen.NetworkServers()) },
-                                    onSyncNetwork = { push(Screen.SyncNetwork) },
+                                    onSyncNetwork = { push(Screen.ChangesNetwork) },
                                     notificationDenials = notificationDenials,
                                 )
                                 Screen.Settings -> SettingsScreen(
@@ -469,7 +475,9 @@ internal fun AppNavigation(
                                     onOpenFolder = ::openFolder,
                                     onAddDevice = { push(Screen.AddDevice()) },
                                     deviceRequests = deviceRequests,
-                                    onSyncNetwork = { push(Screen.SyncNetwork) },
+                                    onChangesNetwork = { push(Screen.ChangesNetwork) },
+                                    onLargeNetwork = { push(Screen.LargeNetwork) },
+                                    onLargeFileSize = { push(Screen.LargeFileSize) },
                                     onStorage = { storageScreen(engine.status.value)?.let(::push) },
                                     onDataUsed = { push(Screen.DataUsed) },
                                     onNetworkServers = { push(Screen.NetworkServers()) },
@@ -510,7 +518,13 @@ internal fun AppNavigation(
                                     onSubmitted = { submittedForms = (submittedForms + key.route).distinct() },
                                     onOpenSettings = pairingSettings,
                                 )
-                                Screen.SyncNetwork -> SyncNetworkScreen(viewModel { SyncNetworkViewModel(settings) }, onBack = { pop() })
+                                Screen.ChangesNetwork -> NetworkLevelScreen(
+                                    viewModel { SyncLevelsViewModel(settings) }, TransferClass.CHANGES, onBack = { pop() },
+                                )
+                                Screen.LargeNetwork -> NetworkLevelScreen(
+                                    viewModel { SyncLevelsViewModel(settings) }, TransferClass.LARGE, onBack = { pop() },
+                                )
+                                Screen.LargeFileSize -> LargeFileSizeScreen(viewModel { SyncLevelsViewModel(settings) }, onBack = { pop() })
                                 Screen.DataUsed -> DataUsedScreen(viewModel { DataUsedViewModel(settings) }, onBack = { pop() })
                                 Screen.PendingChanges -> PendingChangesScreen(viewModel { PendingChangesViewModel(engine) }, onBack = { pop() })
                                 is Screen.NetworkServers -> NetworkServersScreen(

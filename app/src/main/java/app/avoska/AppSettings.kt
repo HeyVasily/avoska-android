@@ -4,8 +4,10 @@ import android.util.Log
 import app.avoska.backup.BackupSettings
 import app.avoska.engine.DataUsed
 import app.avoska.engine.FileRef
+import app.avoska.engine.NetworkLevel
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.NetworkServers
+import app.avoska.engine.SyncLevels
 import app.avoska.engine.SyncKind
 import app.avoska.engine.UserHold
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,14 +26,31 @@ import java.io.File
 import java.time.YearMonth
 import java.util.Properties
 
-enum class SyncNetwork { OFF, WIFI, WIFI_AND_MOBILE, ANY }
+/**
+ * The single "Sync network" setting of earlier versions, by its saved name. An upgrade never
+ * widens network use: each value maps to the same level for both classes, Off to Local only with
+ * background sync off.
+ */
+internal object LegacySyncNetwork {
+    /** The levels for a saved name; a missing or unknown one was read as Wi-Fi, the old default. */
+    fun levels(name: String?): SyncLevels = when (name) {
+        "OFF" -> NetworkLevel.LOCAL
+        "WIFI_AND_MOBILE" -> NetworkLevel.WIFI_MOBILE
+        "ANY" -> NetworkLevel.EVERYWHERE
+        else -> NetworkLevel.WIFI
+    }.let { SyncLevels(changes = it, large = it) }
+
+    /** Off also stopped background runs. */
+    fun backgroundOff(name: String?): Boolean = name == "OFF"
+}
 
 /** The order of Files rows in every folder: name A to Z, size largest first, date newest first. */
 enum class SortOrder { NAME, SIZE, DATE }
 
 data class Preferences(
-    val syncNetwork: SyncNetwork = SyncNetwork.WIFI,
-    /** Periodic background runs; the sync network setting still decides whether anything downloads. */
+    /** Where changes and large files may transfer; [SyncLevels.large] is never wider than [SyncLevels.changes]. */
+    val levels: SyncLevels = SyncLevels(),
+    /** Background runs; the levels still decide what transfers on which network. */
     val backgroundSync: Boolean = true,
     val offlineMode: Boolean = false,
     val notificationPermissionAsked: Boolean = false,
@@ -73,7 +92,14 @@ class AppSettings(private val file: File? = null) {
     private val mutable = MutableStateFlow(file?.let(::load) ?: Preferences())
     val preferences: StateFlow<Preferences> = mutable.asStateFlow()
 
-    fun setSyncNetwork(network: SyncNetwork) = update { it.copy(syncNetwork = network) }
+    /** Lowering Changes lowers Large with it. */
+    fun setChangesLevel(level: NetworkLevel) = update { it.copy(levels = it.levels.copy(changes = level).clamped()) }
+
+    /** Never wider than Changes. */
+    fun setLargeLevel(level: NetworkLevel) = update { it.copy(levels = it.levels.copy(large = level).clamped()) }
+
+    /** One of [SyncLevels.LARGE_SIZES]. */
+    fun setLargeBytes(bytes: Long) = update { it.copy(levels = it.levels.copy(largeBytes = bytes).clamped()) }
     fun setBackgroundSync(enabled: Boolean) = update { it.copy(backgroundSync = enabled) }
     fun setOfflineMode(enabled: Boolean) = update { it.copy(offlineMode = enabled) }
     fun setNetworkServers(servers: NetworkServers) =
@@ -109,7 +135,7 @@ class AppSettings(private val file: File? = null) {
      */
     @Synchronized
     private fun update(change: (Preferences) -> Preferences) {
-        mutable.update(change)
+        mutable.update { change(it).let { p -> p.copy(levels = p.levels.clamped()) } }
         save(mutable.value)
     }
 
@@ -121,7 +147,9 @@ class AppSettings(private val file: File? = null) {
             val tmp = File(target.path + ".tmp")
             tmp.outputStream().use { out ->
                 Properties().apply {
-                    setProperty(KEY_NETWORK, p.syncNetwork.name)
+                    setProperty(KEY_CHANGES, p.levels.changes.name)
+                    setProperty(KEY_LARGE, p.levels.large.name)
+                    setProperty(KEY_LARGE_BYTES, p.levels.largeBytes.toString())
                     setProperty(KEY_BACKGROUND, p.backgroundSync.toString())
                     setProperty(KEY_OFFLINE, p.offlineMode.toString())
                     setProperty(KEY_NOTIFICATION, p.notificationPermissionAsked.toString())
@@ -153,7 +181,11 @@ class AppSettings(private val file: File? = null) {
 
     private companion object {
         const val TAG = "AvoskaSettings"
-        const val KEY_NETWORK = "syncNetwork"
+        /** Written by earlier versions only; read once to upgrade. */
+        const val KEY_LEGACY_NETWORK = "syncNetwork"
+        const val KEY_CHANGES = "changesNetwork"
+        const val KEY_LARGE = "largeNetwork"
+        const val KEY_LARGE_BYTES = "largeFileBytes"
         const val KEY_BACKGROUND = "backgroundSync"
         const val KEY_OFFLINE = "offlineMode"
         const val KEY_INTRODUCER_OFFER = "introducerOfferAnswered"
@@ -202,6 +234,17 @@ class AppSettings(private val file: File? = null) {
             month to DataUsed(local, internet)
         }.toMap()
 
+        /** A level that does not read takes the default; Large is clamped to Changes. */
+        fun levels(props: Properties, defaults: SyncLevels): SyncLevels {
+            fun level(key: String, default: NetworkLevel) =
+                props.getProperty(key)?.let { name -> NetworkLevel.entries.firstOrNull { it.name == name } } ?: default
+            return SyncLevels(
+                changes = level(KEY_CHANGES, defaults.changes),
+                large = level(KEY_LARGE, defaults.large),
+                largeBytes = props.getProperty(KEY_LARGE_BYTES)?.toLongOrNull() ?: defaults.largeBytes,
+            ).clamped()
+        }
+
         fun load(file: File): Preferences? = runCatching {
             if (!file.exists()) return null
             val props = Properties().apply { file.inputStream().use(::load) }
@@ -210,10 +253,13 @@ class AppSettings(private val file: File? = null) {
             // (for example truncated): nothing says which servers the user chose.
             val mode = props.getProperty(KEY_NETWORK_MODE)
             val knownMode = mode?.let { name -> NetworkMode.entries.firstOrNull { it.name == name } }
+            // A file without the new keys is an earlier version's: its one setting maps without widening.
+            val upgrade = props.getProperty(KEY_CHANGES) == null
+            val legacy = props.getProperty(KEY_LEGACY_NETWORK)
+            val background = props.getProperty(KEY_BACKGROUND)?.toBooleanStrictOrNull() ?: defaults.backgroundSync
             Preferences(
-                syncNetwork = props.getProperty(KEY_NETWORK)
-                    ?.let { name -> SyncNetwork.entries.firstOrNull { it.name == name } } ?: defaults.syncNetwork,
-                backgroundSync = props.getProperty(KEY_BACKGROUND)?.toBooleanStrictOrNull() ?: defaults.backgroundSync,
+                levels = if (upgrade) LegacySyncNetwork.levels(legacy) else levels(props, defaults.levels),
+                backgroundSync = background && !(upgrade && LegacySyncNetwork.backgroundOff(legacy)),
                 offlineMode = props.getProperty(KEY_OFFLINE)?.toBooleanStrictOrNull() ?: defaults.offlineMode,
                 notificationPermissionAsked = props.getProperty(KEY_NOTIFICATION)?.toBooleanStrictOrNull() ?: false,
                 networkUnreadable = knownMode == null,

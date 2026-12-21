@@ -8,8 +8,9 @@ import androidx.work.NetworkType
 import androidx.work.WorkerParameters
 import app.avoska.AvoskaApp
 import app.avoska.Preferences
-import app.avoska.SyncNetwork
 import app.avoska.diagnostics.DiagnosticLog
+import app.avoska.engine.NetworkLevel
+import app.avoska.engine.SyncLevels
 import app.avoska.engine.SyncFailure
 import app.avoska.engine.TransferPause
 import app.avoska.engine.TransferResult
@@ -26,26 +27,17 @@ internal const val UPDATES_CHARGING = "updates-charging"
  * the same constraints, so a request that finds one there has nothing to add.
  */
 internal enum class UpdateTier(val chain: String, val charging: Boolean) {
-    /** Every 6 hours while charging on an unmetered network. */
+    /** Every 6 hours while charging. */
     PERIODIC(UPDATES_CHARGING, charging = true),
-    /** After 12 hours without a finished sync, on the sync network setting, without charging. */
+    /** After 12 hours without a finished sync, without charging. */
     FALLBACK(UPDATES, charging = false),
     /** As [FALLBACK], but it outlives the background sync switch. */
     AUTOMATIC(UPDATES, charging = false);
-
-    fun network(setting: SyncNetwork): SyncNetwork = if (charging) SyncNetwork.WIFI else setting
 
     val tag: String get() = "tier:$name"
 
     /** The unique work that starts a run in [chain] once more. */
     val again: String get() = "$chain-again"
-
-    /**
-     * What this tier needs of the default [network], which carries the engine's sockets: Android can
-     * give the job another network that meets its constraint.
-     */
-    fun pause(network: NetworkState?): TransferPause? =
-        TransferPause.NETWORK.takeIf { charging && network.block(SyncNetwork.WIFI) != null }
 }
 
 /**
@@ -70,7 +62,7 @@ internal data class UpdateRun(val tier: UpdateTier, val setAside: Set<String> = 
 }
 
 /** Runs in [UPDATES] are tagged with the network they were installed with. */
-internal val SyncNetwork.tag: String get() = "network:$name"
+internal val NetworkLevel.tag: String get() = "network:$name"
 
 /**
  * Whether an automatic run of [tier] may start, work or continue. This is the only rule, read from
@@ -78,15 +70,15 @@ internal val SyncNetwork.tag: String get() = "network:$name"
  * automatic runs nor paused a sync.
  */
 internal fun updateAllowed(prefs: Preferences, tier: UpdateTier): Boolean =
-    !prefs.offlineMode && backgroundScheduled(prefs.backgroundSync || tier == UpdateTier.AUTOMATIC, prefs.syncNetwork) &&
+    !prefs.offlineMode && backgroundScheduled(prefs.backgroundSync || tier == UpdateTier.AUTOMATIC, prefs.levels) &&
         prefs.userHold == null
 
 /** Whether a fallback period has work: no sync finished for [FALLBACK_HOURS]. A time ahead of the clock does not count. */
 internal fun fallbackDue(lastSync: Long?, now: Long): Boolean =
     lastSync == null || now - lastSync !in 0 until FALLBACK_MILLIS
 
-/** Whether background periods are scheduled: the switch is on and the setting allows downloads. */
-internal fun backgroundScheduled(enabled: Boolean, setting: SyncNetwork): Boolean = enabled && setting != SyncNetwork.OFF
+/** Whether background periods are scheduled: the switch is on and automatic runs have a network to wait for. */
+internal fun backgroundScheduled(enabled: Boolean, levels: SyncLevels): Boolean = enabled && updateConstraint(levels) != null
 
 /**
  * Whether leaving the app posts the notice that an update waits: Android restricts the app's
@@ -111,11 +103,11 @@ private val FALLBACK_MILLIS = TimeUnit.HOURS.toMillis(FALLBACK_HOURS)
  */
 internal const val UPDATE_BUDGET_MILLIS = 9 * 60 * 1_000L
 
-internal fun updateConstraints(network: SyncNetwork, charging: Boolean): Constraints =
+internal fun updateConstraints(network: NetworkLevel, charging: Boolean): Constraints =
     Constraints.Builder()
         .setRequiredNetworkRequest(
             transferNetworkRequest(network),
-            if (network == SyncNetwork.WIFI) NetworkType.UNMETERED else NetworkType.CONNECTED,
+            if (network == NetworkLevel.WIFI) NetworkType.UNMETERED else NetworkType.CONNECTED,
         )
         .setRequiresCharging(charging)
         .setRequiresBatteryNotLow(true)

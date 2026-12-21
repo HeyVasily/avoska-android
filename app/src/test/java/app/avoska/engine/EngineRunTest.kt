@@ -48,7 +48,7 @@ class EngineRunTest {
         val engine = RestSyncEngine(
             scope, syncthing, File(tmp.root, "home"), File(tmp.root, "folders"), selection,
             StatusCache(File(tmp.root, "status.json")),
-            Catalogue(File(tmp.root, "catalogue.json"), File(tmp.root, "library")), MutableStateFlow(null),
+            Catalogue(File(tmp.root, "catalogue.json"), File(tmp.root, "library")), MutableStateFlow(Decision.ANYWHERE),
             transferHost = host,
             deviceName = "Test phone",
             restApi = { RestApi(it, syncthing.rest) },

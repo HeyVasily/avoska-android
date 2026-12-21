@@ -1,7 +1,8 @@
 package app.avoska.transfer
 
 import app.avoska.Preferences
-import app.avoska.SyncNetwork
+import app.avoska.engine.NetworkLevel
+import app.avoska.engine.SyncLevels
 import app.avoska.engine.SyncKind
 import app.avoska.engine.UserHold
 import org.junit.Assert.assertEquals
@@ -11,14 +12,14 @@ import org.junit.Test
 
 class BackgroundWorkTest {
     @Test
-    fun anAutomaticRunNeedsANetworkSettingAndNoStopPauseOrOfflineMode() {
+    fun anAutomaticRunNeedsANetworkLevelAndNoStopPauseOrOfflineMode() {
         val on = Preferences()
         val off = on.copy(backgroundSync = false)
         for (tier in UpdateTier.entries) {
             assertTrue(tier.name, updateAllowed(on, tier))
             assertEquals(tier.name, tier == UpdateTier.AUTOMATIC, updateAllowed(off, tier))
             for (held in listOf(
-                on.copy(syncNetwork = SyncNetwork.OFF), on.copy(offlineMode = true),
+                on.copy(levels = SyncLevels(NetworkLevel.LOCAL, NetworkLevel.LOCAL)), on.copy(offlineMode = true),
                 on.copy(userHold = UserHold(SyncKind.UPDATE, paused = false)),
                 on.copy(userHold = UserHold(SyncKind.SINGLE_DOWNLOAD, paused = true)),
             )) assertFalse("$tier $held", updateAllowed(held, tier))

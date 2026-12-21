@@ -1,7 +1,6 @@
 package app.avoska.engine
 
 import app.avoska.diagnostics.DiagnosticLog
-import app.avoska.transfer.NetworkState
 import app.avoska.transfer.SyncJobService
 import app.avoska.transfer.UPDATE_BUDGET_MILLIS
 import app.avoska.transfer.UpdateRun
@@ -1062,23 +1061,6 @@ class TransfersTest {
         tries = 0
         assertEquals(TransferResult.Unreachable, end())
         assertEquals(0, tries)
-    }
-
-    @Test
-    fun aChargingRunPausesOnceTheDefaultNetworkIsMeteredWhateverTheSettingAllows() = runTest {
-        val f = fixture(ONE)
-        f.backend.allowCompletion = false
-        var network = NetworkState(metered = false, roaming = false)
-        val charging = async { f.transfers.run(UPDATE, pause = { UpdateTier.PERIODIC.pause(network) }) }
-        runCurrent()
-        assertEquals(TransferPhase.RUNNING, f.transfers.state.value.phase)
-        network = NetworkState(metered = true, roaming = false)
-        f.transfers.wake()
-        assertEquals(TransferResult.Paused(TransferPause.NETWORK), charging.await())
-        assertEquals(0, f.backend.holds)
-        // A run on the sync network setting may work there.
-        f.backend.allowCompletion = true
-        assertEquals(TransferResult.Finished(1), f.transfers.run(UPDATE, pause = { UpdateTier.FALLBACK.pause(network) }))
     }
 
     @Test

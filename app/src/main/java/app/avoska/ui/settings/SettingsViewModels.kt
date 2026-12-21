@@ -5,10 +5,11 @@ import androidx.lifecycle.viewModelScope
 import app.avoska.AppSettings
 import app.avoska.R
 import app.avoska.Preferences
-import app.avoska.SyncNetwork
 import app.avoska.backup.GoogleBackupState
 import app.avoska.backup.ImportPreview
 import app.avoska.backup.SettingsBackup
+import app.avoska.engine.NetworkLevel
+import app.avoska.engine.SyncLevels
 import app.avoska.engine.DataUsed
 import app.avoska.engine.Device
 import app.avoska.engine.EngineStatus
@@ -40,7 +41,7 @@ private const val STOP_TIMEOUT_MILLIS = 5_000L
 private fun build(status: EngineStatus, prefs: Preferences) = SettingsUiState(
     devices = status.devices,
     folders = status.folders,
-    syncNetwork = prefs.syncNetwork,
+    levels = prefs.levels,
     networkMode = prefs.networkServers.mode.takeUnless { prefs.networkUnreadable },
     offlineMode = prefs.offlineMode,
     playWithScreenOff = prefs.playWithScreenOff,
@@ -54,7 +55,7 @@ private fun build(status: EngineStatus, prefs: Preferences) = SettingsUiState(
 data class SettingsUiState(
     val devices: List<Device>,
     val folders: List<SharedFolder>,
-    val syncNetwork: SyncNetwork,
+    val levels: SyncLevels,
     /** Null when the saved choice could not be read. */
     val networkMode: NetworkMode?,
     val offlineMode: Boolean,
@@ -252,11 +253,14 @@ class SettingsViewModel(
     }
 }
 
-class SyncNetworkViewModel(private val settings: AppSettings) : ViewModel() {
-    val selected: StateFlow<SyncNetwork> = settings.preferences.map { it.syncNetwork }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), settings.preferences.value.syncNetwork)
+/** The "Sync changes on", "Download large files on" and "Large file size" screens. */
+class SyncLevelsViewModel(private val settings: AppSettings) : ViewModel() {
+    val levels: StateFlow<SyncLevels> = settings.preferences.map { it.levels }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), settings.preferences.value.levels)
 
-    fun select(network: SyncNetwork) = settings.setSyncNetwork(network)
+    fun setChanges(level: NetworkLevel) = settings.setChangesLevel(level)
+    fun setLarge(level: NetworkLevel) = settings.setLargeLevel(level)
+    fun setLargeBytes(bytes: Long) = settings.setLargeBytes(bytes)
 }
 
 /** One month of data used, newest first on the Data used screen. */

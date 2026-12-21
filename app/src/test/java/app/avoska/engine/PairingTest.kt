@@ -51,7 +51,7 @@ class PairingTest {
         val engine = RestSyncEngine(
             backgroundScope, BridgeProcess, File(dir.root, "home"), File(dir.root, "folders"),
             SelectionStore(File(dir.root, "selection.json")), StatusCache(File(dir.root, "status.json")),
-            Catalogue(File(dir.root, "catalogue.json"), File(dir.root, "library")), MutableStateFlow(null),
+            Catalogue(File(dir.root, "catalogue.json"), File(dir.root, "library")), MutableStateFlow(Decision.ANYWHERE),
             transferHost = object : TransferHost {
                 override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?) = false
                 override fun enqueueUpdate() = Unit

@@ -255,7 +255,6 @@ internal class Transfers(
         val deadline: Long?,
         val connectBy: Long,
         setAside: Set<String>,
-        val pause: () -> TransferPause?,
     ) {
         val wake = Channel<Unit>(Channel.CONFLATED)
         val ended = CompletableDeferred<Unit>()
@@ -712,8 +711,7 @@ internal class Transfers(
      * a computer's index first, startup included. With [budgetMillis] it ends
      * [TransferResult.Continued] once that time is used, keeping its parts for a continuation; that
      * one gets the folders it must leave as [setAside]. [admitted] decides whether an automatic run
-     * may start; it is asked under the same lock that saves Stop and Pause. [pause] adds what this
-     * run needs beyond the settings, all the time it works. [leftReachable] tells that an automatic
+     * may start; it is asked under the same lock that saves Stop and Pause. [leftReachable] tells that an automatic
      * run left files in a folder whose computer is connected. [attempt] is what the job of a
      * Download now carries, empty for a job of a version without it; null when no job calls.
      */
@@ -724,7 +722,6 @@ internal class Transfers(
         budgetMillis: Long? = null,
         setAside: Set<String> = emptySet(),
         admitted: () -> Boolean = { holds.current == null },
-        pause: () -> TransferPause? = { null },
         leftReachable: () -> Unit = {},
         attempt: String? = null,
     ): TransferResult {
@@ -788,7 +785,7 @@ internal class Transfers(
                     }
                     if (scheduled == request) scheduled = null
                     val now = nowMillis()
-                    started = Run(request, id, budgetMillis?.let { now + it }, now + CONNECT_WINDOW_MILLIS, setAside, pause)
+                    started = Run(request, id, budgetMillis?.let { now + it }, now + CONNECT_WINDOW_MILLIS, setAside)
                         .also { running = it }
                     problem = null
                     deferred = false
@@ -1266,7 +1263,7 @@ internal class Transfers(
         return null
     }
 
-    private fun gate(run: Run): TransferPause? = backend.gate(run.request) ?: run.pause()
+    private fun gate(run: Run): TransferPause? = backend.gate(run.request)
 
     private fun instruction(run: Run): TransferResult? = synchronized(lock) { run.instruction }
 

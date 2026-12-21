@@ -210,11 +210,11 @@ class Run:
             return (True if self.phone_id is not None else None), detail
         self.wait(30, "the phone's Syncthing REST API reports its device ID", identified, "HARNESS")
         self.log(f"phone: device {self.phone_id}")
-        # Sync on any network: the API 34 image keeps cellular as its default network, since it
-        # cannot validate its Wi-Fi, and the default Wi-Fi setting would block every Sync there.
-        ok, detail = self.command("syncNetwork", network="ANY")
+        # Everything on any network: the API 34 image keeps cellular as its default network, since
+        # it cannot validate its Wi-Fi, and the default levels would hold large files back there.
+        ok, detail = self.command("syncLevels", changes="EVERYWHERE", large="EVERYWHERE")
         if not ok:
-            raise Failure("HARNESS", None, f"syncNetwork: {detail}")
+            raise Failure("HARNESS", None, f"syncLevels: {detail}")
 
     def prepare_logs(self):
         if adb("logcat", "-b", "crash", "-G", "1M")[0] != 0:
@@ -874,24 +874,11 @@ class Run:
         positions = device.ui_positions(("Dismiss",))
         return None if positions is None else not positions
 
-    def assert_sync_off(self, path):
+    def assert_held(self, path):
         boot, starts = self.probe.last["boot"], self.probe.last["job"]["starts"]
-        blocked = "Sync is off in Settings"
-
-        def affordance():
-            positions = device.ui_positions((blocked, "Sync", "Change"))
-            if positions is None:
-                return None, "no accessibility tree"
-            return blocked in positions and "Change" in positions and "Sync" not in positions, str(positions)
-
-        self.wait(25, "the Files screen offers Change instead of Sync for pending work", affordance)
-        self.tap_text("Change")
-        self.ui_position("Sync network")
-        self.device_command("input keyevent KEYCODE_BACK")
-        self.wait(25, "Back returns to the blocked Files screen", affordance)
-        self.wait(15, "no Sync job starts from the blocked affordance",
+        self.wait(15, "no Sync job starts while automatic runs are held",
                   self.probe.holds(lambda d: d["boot"] == boot and d["job"]["starts"] == starts))
-        self.require_absent(path, "while ordinary Sync was off")
+        self.require_absent(path, "while automatic runs were held")
 
     def app_actions(self):
         adb("uninstall", device.VIEWER_PKG)
@@ -908,7 +895,7 @@ class Run:
         if label == "Dismiss":
             self.device_command(f"input tap {x} {y}")
             self.wait(25, "the peer invitation is dismissed", self.invitation_dismissed)
-        self.command("syncNetwork", network="OFF")
+        self.command("automaticSync", enabled="false")
         opening = self.model.new_path(self.scenario["opening"])
         try:
             self.step({"op": "download_now", "path": download})
@@ -916,10 +903,10 @@ class Run:
             self.wait(30, "the single-file transfer ends", self.probe.holds(lambda d: d["transfer"]["phase"] == "IDLE"))
             self.step(self.scenario["opening"])
             self.phone_has_index()
-            self.assert_sync_off(opening)
+            self.assert_held(opening)
             self.viewer_unopened()
         finally:
-            self.command("syncNetwork", network="ANY")
+            self.command("automaticSync", enabled="true")
         read_viewer = self.open_downloading(opening)
         self.heal()
         self.converge()

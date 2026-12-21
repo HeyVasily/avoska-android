@@ -81,7 +81,7 @@ import app.avoska.engine.FileKind
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.RunStage
 import app.avoska.engine.SyncFailure
-import app.avoska.engine.SyncNetworkBlock
+import app.avoska.engine.NetworkWait
 import app.avoska.engine.TransferPause
 import app.avoska.open.FileOpener
 import app.avoska.ui.common.AppIcon
@@ -659,7 +659,7 @@ private fun IdleBar(bar: SyncBar.Idle, onSync: () -> Unit, onSyncNetwork: () -> 
         bar.failure == SyncFailure.OTHER -> stringResource(R.string.failure_other)
         bar.block == null || bar.block == SyncBlock.NOTHING_TO_DOWNLOAD ->
             stringResource(R.string.free_on_device, formatSize(bar.freeBytes))
-        else -> blockText(bar.block, bar.networkBlock)
+        else -> blockText(bar.block, bar.networkWait)
     }
     SyncBarRow(title, detail) {
         Button(
@@ -691,7 +691,7 @@ private fun RunningBar(
     }
     val detail = when {
         bar.starting -> stringResource(R.string.to_download, formatSize(bar.totalBytes))
-        bar.resumeBlock != null -> blockText(bar.resumeBlock, bar.networkBlock)
+        bar.resumeBlock != null -> blockText(bar.resumeBlock, bar.networkWait)
         autoNetworkPause -> stringResource(R.string.update_waiting_network)
         bar.waitingForDevice && !bar.paused -> stringResource(R.string.sync_waiting_for_device)
         stage == RunStage.SENDING_CHANGES -> pluralStringResource(R.plurals.changes_left, bar.changesLeft, bar.changesLeft)
@@ -750,7 +750,7 @@ private fun SyncBarRow(title: String, detail: String?, secondsLeft: Long? = null
     )
 }
 
-private fun SyncBlock?.isNetworkBlock() = this == SyncBlock.NETWORK_OFF || this == SyncBlock.NETWORK_NOT_ALLOWED
+private fun SyncBlock?.isNetworkBlock() = this == SyncBlock.NETWORK_NOT_ALLOWED
 
 @Composable
 internal fun sizeText(entry: Entry): String = when (val label = sizeLabel(entry)) {
@@ -768,17 +768,16 @@ private fun progressSizes(doneBytes: Long, totalBytes: Long): String {
 }
 
 @Composable
-private fun blockText(block: SyncBlock, network: SyncNetworkBlock?): String = when (block) {
+private fun blockText(block: SyncBlock, network: NetworkWait?): String = when (block) {
     SyncBlock.OFFLINE_MODE -> stringResource(R.string.block_offline_mode)
     SyncBlock.NO_DEVICE -> stringResource(R.string.block_no_device)
     SyncBlock.ENGINE_FAILED -> stringResource(R.string.status_engine_failed)
-    SyncBlock.NETWORK_OFF -> stringResource(R.string.block_network_off)
     SyncBlock.NETWORK_NOT_ALLOWED -> stringResource(
         when (network) {
-            SyncNetworkBlock.OFF -> R.string.block_network_off
-            SyncNetworkBlock.WIFI_ONLY -> R.string.block_network_wifi_only
-            SyncNetworkBlock.ROAMING -> R.string.block_network_roaming
-            SyncNetworkBlock.NO_NETWORK, null -> R.string.block_no_network
+            NetworkWait.LOCAL -> R.string.block_network_local
+            NetworkWait.WIFI -> R.string.block_network_wifi_only
+            NetworkWait.NOT_ROAMING -> R.string.block_network_roaming
+            NetworkWait.NO_NETWORK, null -> R.string.block_no_network
         },
     )
     SyncBlock.CONNECTING -> stringResource(R.string.status_connecting)

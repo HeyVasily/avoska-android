@@ -1,14 +1,16 @@
 package app.avoska.backup
 
+import app.avoska.LegacySyncNetwork
 import app.avoska.Preferences
 import app.avoska.SortOrder
-import app.avoska.SyncNetwork
 import app.avoska.engine.DeviceIds
 import app.avoska.engine.Device
+import app.avoska.engine.NetworkLevel
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.NetworkServers
 import app.avoska.engine.NetworkValidation
 import app.avoska.engine.SharedFolder
+import app.avoska.engine.SyncLevels
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -21,7 +23,7 @@ import kotlinx.serialization.json.put
 
 /** The settings a backup carries; every other preference is the phone's own state. */
 data class BackupSettings(
-    val syncNetwork: SyncNetwork,
+    val levels: SyncLevels,
     val backgroundSync: Boolean,
     val offlineMode: Boolean,
     val networkServers: NetworkServers,
@@ -31,7 +33,7 @@ data class BackupSettings(
 ) {
     /** [p] with these settings in place of its own. */
     fun applyTo(p: Preferences): Preferences = p.copy(
-        syncNetwork = syncNetwork,
+        levels = levels.clamped(),
         backgroundSync = backgroundSync,
         offlineMode = offlineMode,
         networkServers = networkServers,
@@ -43,7 +45,7 @@ data class BackupSettings(
 
     companion object {
         fun of(p: Preferences) = BackupSettings(
-            p.syncNetwork, p.backgroundSync, p.offlineMode, p.networkServers, p.sortOrder, p.playWithScreenOff, p.backupToGoogle,
+            p.levels, p.backgroundSync, p.offlineMode, p.networkServers, p.sortOrder, p.playWithScreenOff, p.backupToGoogle,
         )
     }
 }
@@ -66,7 +68,9 @@ data class BackupDocument(
         put("format", FORMAT)
         put("version", VERSION)
         put("settings", buildJsonObject {
-            put("syncNetwork", settings.syncNetwork.name)
+            put("changesNetwork", settings.levels.changes.name)
+            put("largeNetwork", settings.levels.large.name)
+            put("largeFileBytes", settings.levels.largeBytes)
             put("backgroundSync", settings.backgroundSync)
             put("offlineMode", settings.offlineMode)
             put("networkServers", settings.networkServers.mode.name)
@@ -92,7 +96,8 @@ data class BackupDocument(
 
     companion object {
         const val FORMAT = "avoska-settings"
-        const val VERSION = 1
+        /** Version 2 has the network levels; version 1 had the single sync network setting. */
+        const val VERSION = 2
 
         /** Far above any real phone's computers, folders and selection. */
         const val MAX_BYTES = 1 shl 20
@@ -144,9 +149,18 @@ data class BackupDocument(
                 s.list("discoveryServers"), s.list("relayServers"), s.list("stunServers"),
             )
             require(NetworkValidation.check(servers).isEmpty())
+            // Version 1 maps as an upgrade of the phone's own settings does, without widening.
+            val legacy = if (version == 1) s.text("syncNetwork").also { name ->
+                require(name in listOf("OFF", "WIFI", "WIFI_AND_MOBILE", "ANY"))
+            } else null
+            val levels = if (legacy != null) LegacySyncNetwork.levels(legacy) else SyncLevels(
+                changes = enumOf<NetworkLevel>(s.text("changesNetwork")),
+                large = enumOf<NetworkLevel>(s.text("largeNetwork")),
+                largeBytes = requireNotNull((s["largeFileBytes"] as JsonPrimitive).takeIf { !it.isString }?.content?.toLongOrNull()),
+            ).also { require(it.large <= it.changes && it.largeBytes in SyncLevels.LARGE_SIZES) }
             val settings = BackupSettings(
-                syncNetwork = enumOf(s.text("syncNetwork")),
-                backgroundSync = s.flag("backgroundSync"),
+                levels = levels,
+                backgroundSync = s.flag("backgroundSync") && !LegacySyncNetwork.backgroundOff(legacy),
                 offlineMode = s.flag("offlineMode"),
                 networkServers = servers,
                 sortOrder = enumOf(s.text("sortOrder")),

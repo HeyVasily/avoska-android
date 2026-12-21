@@ -19,20 +19,22 @@ import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.diagnostics.DiagnosticRedactor
 import app.avoska.engine.BridgeProcess
 import app.avoska.engine.Catalogue
+import app.avoska.engine.Decision
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.GoCrashLog
 import app.avoska.engine.OpenTarget
+import app.avoska.engine.NetworkLevel
 import app.avoska.engine.PeerLinks
 import app.avoska.engine.RestSyncEngine
 import app.avoska.engine.SelectionStore
 import app.avoska.engine.StatusCache
 import app.avoska.engine.SyncEngine
 import app.avoska.engine.SyncKind
-import app.avoska.engine.SyncNetworkBlock
 import app.avoska.engine.SyncPolicy
-import app.avoska.engine.TransferPause
+import app.avoska.engine.TransferClass
 import app.avoska.engine.UserHold
 import app.avoska.engine.UserHolds
+import app.avoska.engine.decide
 import app.avoska.player.PlaybackPositions
 import app.avoska.transfer.AndroidTransferHost
 import app.avoska.transfer.HeldLock
@@ -43,15 +45,11 @@ import app.avoska.transfer.TransferNotifications
 import app.avoska.transfer.UpdateRun
 import app.avoska.transfer.UpdateTier
 import app.avoska.transfer.backgroundScheduled
-import app.avoska.transfer.block
 import app.avoska.transfer.fallbackDue
 import app.avoska.transfer.refusalCancelsSyncJob
 import app.avoska.transfer.syncConstraint
-import app.avoska.transfer.syncPolicy
 import app.avoska.transfer.updateAllowed
 import app.avoska.transfer.updateConstraint
-import app.avoska.transfer.updatePolicy
-import app.avoska.transfer.updateSubnets
 import app.avoska.transfer.updateWaitingNotice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -100,28 +98,31 @@ class AppContainer(context: Context, demo: Boolean) {
     private val network = transferNetwork?.state
     /** How the running Syncthing reaches its connected devices; the engine publishes it. */
     private val peerLinks = MutableStateFlow(PeerLinks.UNKNOWN)
-    internal val networkBlock: StateFlow<SyncNetworkBlock?> = if (network == null) MutableStateFlow(null) else {
-        combine(network, settings.preferences, peerLinks) { state, prefs, links -> state.block(prefs.syncNetwork, links) }
-            .stateIn(appScope, SharingStarted.Eagerly, network.value.block(settings.preferences.value.syncNetwork))
+    /** What may transfer now, read from the current levels, network and links at each call. */
+    private fun decision(): Decision = if (network == null) Decision.ANYWHERE else decide(
+        settings.preferences.value.levels, network.value, local = peerLinks.value == PeerLinks.LOCAL,
+    )
+    internal val decisions: StateFlow<Decision> = if (network == null) MutableStateFlow(Decision.ANYWHERE) else {
+        combine(network, settings.preferences, peerLinks) { _, _, _ -> decision() }
+            .stateIn(appScope, SharingStarted.Eagerly, decision())
     }
-    /** The network setting's demand on a run of [kind], read from the current network, setting and links. */
-    private fun syncPolicy(kind: SyncKind): SyncPolicy {
-        val setting = settings.preferences.value.syncNetwork
-        return when {
-            network == null -> SyncPolicy(blocked = false)
-            kind == SyncKind.UPDATE -> network.value.updatePolicy(setting, updateSubnets())
-            else -> network.value.syncPolicy(setting, peerLinks.value)
-        }
+    /**
+     * The decision's demand on a run: blocked without a pass, local-only on this network when the
+     * internet cannot carry changes.
+     */
+    private fun syncPolicy(@Suppress("UNUSED_PARAMETER") kind: SyncKind): SyncPolicy {
+        if (network == null) return SyncPolicy(blocked = false)
+        val decision = decision()
+        return SyncPolicy(
+            blocked = decision.passes.isEmpty(),
+            localNetwork = if (TransferClass.CHANGES in decision.internet) null else network.value?.key ?: "",
+        )
     }
-    private fun updateSubnets(): List<String> =
-        network?.value.updateSubnets(settings.preferences.value.syncNetwork, peerLinks.value) { transferNetwork?.tethering().orEmpty() }
     /** The network the Sync job requires now. */
-    internal fun syncConstraint(): SyncNetwork =
-        network?.value.syncConstraint(settings.preferences.value.syncNetwork, peerLinks.value)
+    internal fun syncConstraint(): NetworkLevel = syncConstraint(settings.preferences.value.levels, decision())
 
-    /** The network an automatic run requires now, except the charging tier's. */
-    private fun updateNetwork(): SyncNetwork =
-        network?.value.updateConstraint(settings.preferences.value.syncNetwork, updateSubnets())
+    /** The network an automatic run requires now; null when none can start. */
+    private fun updateNetwork(): NetworkLevel? = updateConstraint(settings.preferences.value.levels)
 
     /** Gives a waiting Sync job the network it requires now. */
     internal fun refreshSyncJob(): SyncJobRefresh =
@@ -179,33 +180,28 @@ class AppContainer(context: Context, demo: Boolean) {
         // Offline mode is a preference; the engine only follows it. The stored value is applied
         // before the app can become visible, so Syncthing never starts in offline mode.
         engine.setOffline(settings.preferences.value.offlineMode)
-        transfers?.setUpdatesEnabled(settings.preferences.value.syncNetwork != SyncNetwork.OFF)
-        if (host?.hasScheduledSync() == true && settings.preferences.value.syncNetwork != SyncNetwork.OFF) {
-            transfers?.restoreWaitingSync()
-        }
+        transfers?.setUpdatesEnabled(updateNetwork() != null)
+        if (host?.hasScheduledSync() == true) transfers?.restoreWaitingSync()
         appScope.launch {
             settings.preferences.map { it.offlineMode }.distinctUntilChanged().collect(engine::setOffline)
         }
         appScope.launch(Dispatchers.Main.immediate) {
-            settings.preferences.map { it.syncNetwork }.distinctUntilChanged().collect {
-                transfers?.setUpdatesEnabled(it != SyncNetwork.OFF)
-                if (it == SyncNetwork.OFF) transfers?.stopSync()
+            settings.preferences.map { updateConstraint(it.levels) != null }.distinctUntilChanged().collect {
+                transfers?.setUpdatesEnabled(it)
             }
         }
-        // Background periods follow the switch, the sync network setting and the last finished sync.
+        // Background periods follow the switch, the levels and the last finished sync.
         if (host != null) appScope.launch(Dispatchers.IO) {
             combine(settings.preferences, engine.status) { prefs, status ->
-                Triple(prefs.backgroundSync, prefs.syncNetwork, status.lastSyncMillis)
-            }.distinctUntilChanged().collect { (enabled, network, lastSync) ->
-                host.scheduleBackground(enabled, network, lastSync)
-                if (!backgroundScheduled(enabled, network)) transfers?.backgroundCancelled()
+                Triple(prefs.backgroundSync, prefs.levels, status.lastSyncMillis)
+            }.distinctUntilChanged().collect { (enabled, levels, lastSync) ->
+                host.scheduleBackground(enabled, levels, lastSync)
+                if (!backgroundScheduled(enabled, levels)) transfers?.backgroundCancelled()
             }
         }
-        // Installed automatic runs follow the sync network setting and tethering, which shows here
-        // once a computer connects over it.
-        if (host != null && network != null) appScope.launch(Dispatchers.IO) {
-            combine(network, settings.preferences.map { it.syncNetwork }.distinctUntilChanged(), peerLinks) { _, _, _ -> }
-                .collect { host.refreshUpdateNetwork() }
+        // Installed automatic runs follow the Changes level.
+        if (host != null) appScope.launch(Dispatchers.IO) {
+            settings.preferences.map { updateConstraint(it.levels) }.distinctUntilChanged().collect { host.refreshUpdateNetwork() }
         }
         // A refused loosening keeps the stricter job and is tried again on the next change. A refused
         // tightening leaves no job that could run on a network the setting does not allow.
@@ -274,9 +270,6 @@ class AppContainer(context: Context, demo: Boolean) {
     internal fun adoptUpdate(id: UUID, tags: Set<String>, installed: () -> Unit): Boolean =
         host?.adopt(id, tags, installed) == true
 
-    /** What an automatic run of [tier] needs beyond the settings, read from the current network. */
-    internal fun updatePause(tier: UpdateTier): TransferPause? = tier.pause(network?.value)
-
     /**
      * Puts the continuation [next] in the place of the automatic run [id], which used its time. False
      * when that is not allowed or another run took its place.
@@ -299,7 +292,8 @@ class AppContainer(context: Context, demo: Boolean) {
         val status = engine.status.value
         val restricted = appContext.getSystemService(ActivityManager::class.java)?.isBackgroundRestricted == true
         // Sync now opens Avoska, where the links to computers are not known yet.
-        val allowed = !prefs.offlineMode && network?.value.block(prefs.syncNetwork) == null
+        val allowed = !prefs.offlineMode && network != null &&
+            decide(prefs.levels, network.value, local = false).passes.isNotEmpty()
         if (updateWaitingNotice(restricted, prefs.backgroundSync, allowed, status.hasPendingFiles, status.sync != null)) {
             TransferNotifications(appContext).apply { createChannel() }.updateWaiting()
         }
@@ -318,7 +312,7 @@ class AppContainer(context: Context, demo: Boolean) {
             catalogue = Catalogue(File(files, "catalogue.json"), File(files, "library"), onReadError = {
                 android.util.Log.w("AvoskaEngine", "Could not read the file catalogue", it)
             }),
-            networkBlock = networkBlock,
+            decisions = decisions,
             transferHost = checkNotNull(host),
             userHolds = settings.userHolds(),
             network = settings.preferences.map { it.networkJson() }
@@ -327,7 +321,7 @@ class AppContainer(context: Context, demo: Boolean) {
             dataUsed = { settings.addDataUsed(YearMonth.now(), it) },
             peerLinks = peerLinks,
             syncPolicy = ::syncPolicy,
-            policyChanges = if (network == null) networkBlock else combine(network, settings.preferences, peerLinks) { a, b, c -> Triple(a, b, c) },
+            policyChanges = decisions,
             pendingRestore = pendingRestore,
             deviceName = preferredDeviceName(
                 Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME),

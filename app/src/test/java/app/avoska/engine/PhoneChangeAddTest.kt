@@ -127,7 +127,7 @@ class PhoneChangeAddTest {
         cache.save(CachedStatus(PEER, emptyList(), listOf(SharedFolder(FOLDER, "Photos", 1, listOf(PEER)))))
         return RestSyncEngine(
             scope, NoProcess, File(tmp.root, "home"), File(tmp.root, "folders"), SelectionStore(File(tmp.root, "selection.json")),
-            cache, catalogue, MutableStateFlow(null),
+            cache, catalogue, MutableStateFlow(Decision.ANYWHERE),
             transferHost = object : TransferHost {
                 override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?) = false
                 override fun enqueueUpdate() = Unit

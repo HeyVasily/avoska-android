@@ -7,7 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.avoska.AvoskaApp
 import app.avoska.MainActivity
-import app.avoska.SyncNetwork
+import app.avoska.engine.NetworkLevel
 import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferPhase
 import app.avoska.engine.TransferRequest
@@ -32,16 +32,17 @@ class SyncThenHomeTest {
         val container = app.container()
         val transfers = requireNotNull(container.transfers)
         val scheduler = app.getSystemService(JobScheduler::class.java)
-        val previous = container.settings.preferences.value.syncNetwork
-        container.settings.setSyncNetwork(SyncNetwork.ANY)
+        val previous = container.settings.preferences.value.levels
+        container.settings.setChangesLevel(NetworkLevel.EVERYWHERE)
+        container.settings.setLargeLevel(NetworkLevel.EVERYWHERE)
         deliverPendingBroadcasts()
         try {
             repeat(ROUNDS) { round ->
                 ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                    waitUntil("sync network allowed", 30_000) { container.engine.status.value.syncNetworkAllowed }
+                    waitUntil("sync network allowed", 30_000) { container.engine.status.value.changesWait == null }
                     val stops = probe("job", "stops")
                     scenario.onActivity { resumed ->
-                        val job = buildTransferJob(resumed, TransferRequest(SyncKind.SYNC), 1_024, SyncNetwork.ANY)
+                        val job = buildTransferJob(resumed, TransferRequest(SyncKind.SYNC), 1_024, NetworkLevel.EVERYWHERE)
                         check(scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS)
                     }
                     // Home at once, then the app is in the background.
@@ -64,7 +65,8 @@ class SyncThenHomeTest {
             }
         } finally {
             scheduler.cancel(SyncJobService.JOB_ID)
-            container.settings.setSyncNetwork(previous)
+            container.settings.setChangesLevel(previous.changes)
+            container.settings.setLargeLevel(previous.large)
         }
     }
 

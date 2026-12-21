@@ -144,7 +144,7 @@ fun FoldersScreen(
         },
         bottomBar = {
             SyncBottomBar(
-                syncBar(status, prefs), viewModel::sync, viewModel::pause, viewModel::resume, viewModel::stop,
+                syncBar(status), viewModel::sync, viewModel::pause, viewModel::resume, viewModel::stop,
                 onSyncNetwork,
             )
         },

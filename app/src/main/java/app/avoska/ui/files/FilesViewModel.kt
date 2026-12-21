@@ -8,7 +8,6 @@ import app.avoska.R
 import app.avoska.engine.Device
 import app.avoska.Preferences
 import app.avoska.SortOrder
-import app.avoska.SyncNetwork
 import app.avoska.engine.Connection
 import app.avoska.engine.FileList
 import app.avoska.engine.EngineStatus
@@ -24,7 +23,7 @@ import app.avoska.engine.SyncFailure
 import app.avoska.engine.RunStage
 import app.avoska.engine.SyncKind
 import app.avoska.engine.runStage
-import app.avoska.engine.SyncNetworkBlock
+import app.avoska.engine.NetworkWait
 import app.avoska.engine.TransferPause
 import app.avoska.engine.isAtOrUnder
 import app.avoska.open.MimeTypes
@@ -59,7 +58,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** Why Sync, or Resume, is disabled. */
 enum class SyncBlock {
-    CONNECTING, OFFLINE_MODE, NO_DEVICE, ENGINE_FAILED, NETWORK_OFF, NETWORK_NOT_ALLOWED, NOTHING_TO_DOWNLOAD, NOT_ENOUGH_SPACE,
+    CONNECTING, OFFLINE_MODE, NO_DEVICE, ENGINE_FAILED, NETWORK_NOT_ALLOWED, NOTHING_TO_DOWNLOAD, NOT_ENOUGH_SPACE,
 }
 
 sealed interface SyncBar {
@@ -69,7 +68,8 @@ sealed interface SyncBar {
         val block: SyncBlock?,
         val failure: SyncFailure?,
         val spaceRequired: Long = pendingBytes,
-        val networkBlock: SyncNetworkBlock? = null,
+        /** What changes wait for on this network. */
+        val networkWait: NetworkWait? = null,
         val showSelectionHint: Boolean = false,
     ) : SyncBar
     data class Running(
@@ -84,7 +84,8 @@ sealed interface SyncBar {
         val kind: SyncKind = SyncKind.SYNC,
         val starting: Boolean = false,
         val waitingForDevice: Boolean = false,
-        val networkBlock: SyncNetworkBlock? = null,
+        /** What changes wait for on this network. */
+        val networkWait: NetworkWait? = null,
         /** Seconds left at the recent download rate, null while the rate is not known. */
         val secondsLeft: Long? = null,
         /** Changes from the phone this run is sending now; files download after them. */
@@ -728,7 +729,7 @@ class FilesViewModel(
     fun messageShown() = local.update { it.copy(message = null) }
 
     fun sync() {
-        if (settings.preferences.value.syncNetwork != SyncNetwork.OFF && !engine.startSync()) {
+        if (!engine.startSync()) {
             local.update { it.copy(message = FilesMessage.SyncNotStarted) }
         }
     }
@@ -856,7 +857,7 @@ class FilesViewModel(
             sortMenu = ui.sortMenu,
             list = list,
             onDeviceBytes = onDevice?.takeUnless { searchOnly }?.sumOf { it.localBytes },
-            bar = syncBar(status, prefs),
+            bar = syncBar(status),
             canDownload = status.canDownload,
             offers = status.offerItems(),
             accepted = ui.accepted,
@@ -912,16 +913,14 @@ private fun connectionBlock(status: EngineStatus): SyncBlock? = when (status.con
     is Connection.Online -> null
 }
 
-internal fun syncBar(status: EngineStatus, prefs: Preferences): SyncBar {
-    val networkOff = prefs.syncNetwork == SyncNetwork.OFF
+internal fun syncBar(status: EngineStatus): SyncBar {
+    val allowed = status.changesWait == null
     status.sync?.takeUnless {
-        it.kind == SyncKind.UPDATE && (it.starting ||
-            (it.pauseReason == TransferPause.NETWORK && status.syncNetworkAllowed && !networkOff))
+        it.kind == SyncKind.UPDATE && (it.starting || (it.pauseReason == TransferPause.NETWORK && allowed))
     }?.let { run ->
         val block = when {
             status.connection == Connection.Disabled -> SyncBlock.OFFLINE_MODE
-            run.kind != SyncKind.SINGLE_DOWNLOAD && networkOff -> SyncBlock.NETWORK_OFF
-            run.kind != SyncKind.SINGLE_DOWNLOAD && !status.syncNetworkAllowed -> SyncBlock.NETWORK_NOT_ALLOWED
+            run.kind != SyncKind.SINGLE_DOWNLOAD && !allowed -> SyncBlock.NETWORK_NOT_ALLOWED
             else -> null
         }
         return SyncBar.Running(
@@ -935,22 +934,21 @@ internal fun syncBar(status: EngineStatus, prefs: Preferences): SyncBar {
             kind = run.kind,
             starting = run.starting,
             waitingForDevice = run.waitingForDevice,
-            networkBlock = status.networkBlock,
+            networkWait = status.changesWait,
             secondsLeft = run.secondsLeft.takeUnless { run.paused || run.starting || run.waitingForDevice },
             changesLeft = run.changesLeft,
         )
     }
     val block = when {
         status.connection == Connection.Disabled -> SyncBlock.OFFLINE_MODE
-        networkOff -> SyncBlock.NETWORK_OFF
-        !status.syncNetworkAllowed -> SyncBlock.NETWORK_NOT_ALLOWED
+        !allowed -> SyncBlock.NETWORK_NOT_ALLOWED
         connectionBlock(status) != null -> connectionBlock(status)
         !status.hasPendingFiles && status.queuedChanges == 0 -> SyncBlock.NOTHING_TO_DOWNLOAD
         status.spaceRequired > status.freeBytes -> SyncBlock.NOT_ENOUGH_SPACE
         else -> null
     }
     return SyncBar.Idle(
-        status.pendingBytes, status.freeBytes, block, status.failure, status.spaceRequired, status.networkBlock,
+        status.pendingBytes, status.freeBytes, block, status.failure, status.spaceRequired, status.changesWait,
         showSelectionHint = !status.hasSelectionOrCopies,
     )
 }

@@ -176,7 +176,12 @@
         <item quantity="one">%1$d device</item>
         <item quantity="other">%1$d devices</item>
     </plurals>
-    <string name="sync_network">Sync network</string>
+    <!-- Settings row and screen title: the networks on which file lists, changes from the phone and small files transfer. -->
+    <string name="sync_changes_on">Sync changes on</string>
+    <!-- Settings row and screen title: the networks on which files over the large file size transfer. -->
+    <string name="download_large_on">Download large files on</string>
+    <!-- Settings row and screen title: the size above which a file counts as large. -->
+    <string name="large_file_size">Large file size</string>
     <!-- Settings switch: selected files also download while Avoska is closed. -->
     <string name="background_sync">Background sync</string>
     <!-- Hint under "Background sync": when background runs happen. Keep under 80 characters. -->
@@ -210,13 +215,17 @@
     <string name="view_log_empty">Nothing has been logged yet.</string>
     <string name="view_log_failed">Could not read the log.</string>
 
-    <!-- Sync network -->
-    <string name="network_off">Off</string>
-    <string name="network_wifi">Wi-Fi</string>
-    <string name="network_wifi_mobile">Wi-Fi and mobile data</string>
-    <string name="network_wifi_mobile_hint">Not while roaming</string>
-    <string name="network_any">Any network</string>
-    <string name="network_any_hint">Including roaming</string>
+    <!-- Network levels of the "Sync changes on" and "Download large files on" screens, each with its hint. -->
+    <string name="level_local">Local only</string>
+    <!-- A computer on the same Wi-Fi network, or on the phone's or the computer's hotspot. -->
+    <string name="level_local_hint">Same network or hotspot</string>
+    <string name="level_wifi">Wi-Fi</string>
+    <!-- Also an unmetered network that is not Wi-Fi, such as Ethernet. -->
+    <string name="level_wifi_hint">Or another unlimited network</string>
+    <string name="level_wifi_mobile">Wi-Fi + mobile</string>
+    <string name="level_wifi_mobile_hint">Not while roaming</string>
+    <string name="level_everywhere">Everywhere</string>
+    <string name="level_everywhere_hint">Including roaming</string>
 
     <!-- My device ID -->
     <string name="my_device_id">My device ID</string>
@@ -311,16 +320,19 @@
     <!-- Second line of the sync bar and notification text while a sync is running but no device is connected at the moment. The download continues by itself as soon as a device connects. Ends with the ellipsis character. -->
     <string name="sync_waiting_for_device">Waiting for a device…</string>
 
-    <!-- Reason shown in the sync bar when the Sync or Resume button is unavailable, and notification text under "Sync paused": the "Sync network" setting is "Wi-Fi" and the phone is on another network. "Wi-Fi" as in the string network_wifi. It sits next to buttons: as short as possible. -->
+    <!-- Reason shown in the sync bar when the Sync or Resume button is unavailable, and notification text under "Sync paused": the "Sync changes on" setting is "Wi-Fi" and the phone is on another network. "Wi-Fi" as in the string level_wifi. It sits next to buttons: as short as possible. -->
     <string name="block_network_wifi_only">Sync is set to Wi-Fi only</string>
 
-    <!-- Same places as block_network_wifi_only: the "Sync network" setting is "Wi-Fi and mobile data" and the phone is roaming. As short as possible. -->
+    <!-- Same places as block_network_wifi_only: the "Sync changes on" setting is "Wi-Fi + mobile" and the phone is roaming. As short as possible. -->
     <string name="block_network_roaming">Sync is off while roaming</string>
+
+    <!-- Same places as block_network_wifi_only: the "Sync changes on" setting is "Local only" and no computer is on the same network or hotspot. As short as possible. -->
+    <string name="block_network_local">Sync is set to local only</string>
 
     <!-- Reason shown in the sync bar when the Sync or Resume button is unavailable: the phone has no network connection at all. -->
     <string name="block_no_network">No network connection</string>
 
-    <!-- Button in the Sync bar that opens the Sync network settings. -->
+    <!-- Button in the Sync bar that opens the "Sync changes on" setting. -->
     <string name="change">Change</string>
 
     <!-- Notification text describing an interrupted transfer after the network connection dropped. -->
@@ -360,7 +372,7 @@
         <item quantity="other">List from %1$d days ago</item>
     </plurals>
 
-    <!-- Text under "Sync paused" when the current network is not one the "Sync network" setting allows. The download continues by itself on an allowed network; the user has nothing to do. -->
+    <!-- Text under "Sync paused" when the current network is not one the network settings allow. The download continues by itself on an allowed network; the user has nothing to do. -->
     <string name="update_waiting_network">Waiting for an allowed network</string>
 
     <!-- Sync notification -->
@@ -422,14 +434,14 @@
     <!-- Short message at the bottom of the Files screen after the user declined the system notification permission on the first Sync or Download now. The sync runs anyway. -->
     <string name="message_notifications_off">Notifications are off, so progress is shown only in the app</string>
 
-    <!-- Text at the top of the "Sync network" screen. "Sync" and "Download now" are the names of the button and the menu item (strings sync and action_download_now). "Automatic file updates": new versions of the user's files that download by themselves. Was: "Where the Sync button may download. Downloading one file from its menu works on any network." -->
-    <string name="sync_network_intro">Where Sync and automatic file updates may download. Download now works on any network.</string>
+    <!-- Text at the top of the "Sync changes on" screen. "Download now" is the name of the menu item (string action_download_now). -->
+    <string name="sync_changes_intro">File lists, changes from this phone and files up to the large file size, both ways. A computer on the same network or hotspot is always used. Download now works on any network.</string>
 
-    <!-- Hint under the "Off" option of the "Sync network" screen. Was: "No Sync. Only single-file downloads." -->
-    <string name="network_off_hint">No Sync and no automatic file updates. Download now still works.</string>
+    <!-- Text at the top of the "Download large files on" screen. "Sync changes on" as in the string sync_changes_on. -->
+    <string name="download_large_intro">Files over the large file size, both ways. Never more networks than Sync changes on.</string>
 
-    <!-- Hint under the "Wi-Fi" option of the "Sync network" screen. "Metered": use the word Android's own Wi-Fi settings (Network usage) use in your language. Was: "Default" -->
-    <string name="network_wifi_hint">Default. Metered Wi-Fi counts as mobile data.</string>
+    <!-- Text at the top of the "Large file size" screen. "Download large files on" as in the string download_large_on. -->
+    <string name="large_file_size_intro">Files over this size transfer only on the networks of Download large files on.</string>
 
     <!-- The Sync button in the bottom bar of the Files screen; also the name of the feature in other texts. The button sits beside a text: keep it as short as the language allows. -->
     <string name="sync">Sync</string>
@@ -461,9 +473,6 @@
 
     <!-- Reason in the sync bar, and notification text under "Sync paused", when offline mode is on. -->
     <string name="block_offline_mode">Sync is unavailable in offline mode</string>
-
-    <!-- Reason in the sync bar, and notification text under "Sync paused", when the "Sync network" setting is "Off". -->
-    <string name="block_network_off">Sync is off in Settings</string>
 
     <!-- Reason in the sync bar when the selected files need more space than the phone has. %1$s is the missing amount, for example "1.2 GB". Also the message when Download now does not fit. -->
     <string name="block_not_enough_space">%1$s more free space needed</string>

@@ -1,18 +1,18 @@
 package app.avoska.ui.files
 
 import app.avoska.SortOrder
-import app.avoska.Preferences
-import app.avoska.SyncNetwork
 import app.avoska.engine.CopyProgress
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.EntryState
 import app.avoska.engine.FileRef
 import app.avoska.engine.MB
+import app.avoska.engine.NetworkWait
 import app.avoska.engine.PhoneChange
 import app.avoska.engine.RunStage
 import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncStatus
+import app.avoska.engine.TransferClass
 import app.avoska.engine.TransferPause
 import app.avoska.ui.Screen
 import kotlinx.coroutines.CoroutineScope
@@ -117,23 +117,27 @@ class FilesModelTest {
 
     @Test
     fun barExplainsWhySyncAndResumeAreBlocked() {
-        val prefs = Preferences()
-        assertEquals(SyncBar.Idle(6_800 * MB, 41_000 * MB, null, null), syncBar(engine.status.value, prefs))
-        assertEquals(SyncBlock.NETWORK_OFF, (syncBar(engine.status.value, prefs.copy(syncNetwork = SyncNetwork.OFF)) as SyncBar.Idle).block)
+        assertEquals(SyncBar.Idle(6_800 * MB, 41_000 * MB, null, null), syncBar(engine.status.value))
+        val wifiOnly = engine.status.value.copy(networkWaits = mapOf(TransferClass.CHANGES to NetworkWait.WIFI))
+        val blocked = syncBar(wifiOnly) as SyncBar.Idle
+        assertEquals(SyncBlock.NETWORK_NOT_ALLOWED to NetworkWait.WIFI, blocked.block to blocked.networkWait)
+        // Large files waiting do not block a Sync.
+        val largeWait = engine.status.value.copy(networkWaits = mapOf(TransferClass.LARGE to NetworkWait.WIFI))
+        assertEquals(null, (syncBar(largeWait) as SyncBar.Idle).block)
 
         engine.startSync()
         engine.setOffline(true)
-        val paused = syncBar(engine.status.value, prefs) as SyncBar.Running
+        val paused = syncBar(engine.status.value) as SyncBar.Running
         assertTrue(paused.paused)
         assertEquals(SyncBlock.OFFLINE_MODE, paused.resumeBlock)
 
-        // A single-file download ignores the sync network setting.
+        // A single-file download ignores the network levels.
         engine.stopSync()
         engine.setOffline(false)
         engine.connectPendingDevices()
         engine.downloadNow(FileRef(DemoData.FOLDER_ID, "Drone footage raw.mov"))
         engine.pauseSync()
-        val single = syncBar(engine.status.value, prefs.copy(syncNetwork = SyncNetwork.OFF)) as SyncBar.Running
+        val single = syncBar(wifiOnly.copy(sync = engine.status.value.sync)) as SyncBar.Running
         assertEquals(null, single.resumeBlock)
     }
 
@@ -142,14 +146,14 @@ class FilesModelTest {
         engine.startSync()
         val status = engine.status.value
         val update = requireNotNull(status.sync).copy(kind = SyncKind.UPDATE)
-        val prefs = Preferences()
-        val starting = syncBar(status.copy(sync = update.copy(starting = true)), prefs) as SyncBar.Idle
+        val starting = syncBar(status.copy(sync = update.copy(starting = true))) as SyncBar.Idle
         assertEquals(null, starting.block)
 
         val paused = update.copy(paused = true, pauseReason = TransferPause.NETWORK)
-        val recovered = syncBar(status.copy(sync = paused), prefs) as SyncBar.Idle
+        val recovered = syncBar(status.copy(sync = paused)) as SyncBar.Idle
         assertEquals(null, recovered.block)
-        val blocked = syncBar(status.copy(sync = paused, syncNetworkAllowed = false), prefs) as SyncBar.Running
+        val waits = mapOf(TransferClass.CHANGES to NetworkWait.NOT_ROAMING)
+        val blocked = syncBar(status.copy(sync = paused, networkWaits = waits)) as SyncBar.Running
         assertEquals(SyncBlock.NETWORK_NOT_ALLOWED, blocked.resumeBlock)
     }
 
@@ -158,9 +162,9 @@ class FilesModelTest {
         engine.startSync()
         val sync = requireNotNull(engine.status.value.sync)
         val nothingPlanned = sync.copy(doneBytes = 0, totalBytes = 0, fileNumber = 0, fileCount = 0)
-        fun stage(run: SyncStatus) = (syncBar(engine.status.value.copy(sync = run), Preferences()) as SyncBar.Running).stage
+        fun stage(run: SyncStatus) = (syncBar(engine.status.value.copy(sync = run)) as SyncBar.Running).stage
 
-        val sending = syncBar(engine.status.value.copy(sync = nothingPlanned.copy(changesLeft = 2)), Preferences()) as SyncBar.Running
+        val sending = syncBar(engine.status.value.copy(sync = nothingPlanned.copy(changesLeft = 2))) as SyncBar.Running
         assertEquals(RunStage.SENDING_CHANGES, sending.stage)
         assertEquals(2, sending.changesLeft)
         assertEquals(RunStage.PREPARING, stage(nothingPlanned))

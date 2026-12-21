@@ -8,7 +8,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.avoska.AvoskaApp
 import app.avoska.MainActivity
-import app.avoska.SyncNetwork
+import app.avoska.engine.NetworkLevel
 import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferPhase
 import app.avoska.engine.TransferRequest
@@ -39,10 +39,11 @@ class BackgroundSyncTest {
         val container = (activity.application as AvoskaApp).container()
         val transfers = requireNotNull(container.transfers)
         deliverPendingBroadcasts()
-        container.settings.setSyncNetwork(SyncNetwork.ANY)
-        compose.waitUntil(30_000) { container.engine.status.value.syncNetworkAllowed }
+        container.settings.setChangesLevel(NetworkLevel.EVERYWHERE)
+        container.settings.setLargeLevel(NetworkLevel.EVERYWHERE)
+        compose.waitUntil(30_000) { container.engine.status.value.changesWait == null }
         compose.activityRule.scenario.onActivity { resumed ->
-            val job = buildTransferJob(resumed, TransferRequest(SyncKind.SYNC), 1_024, SyncNetwork.ANY)
+            val job = buildTransferJob(resumed, TransferRequest(SyncKind.SYNC), 1_024, NetworkLevel.EVERYWHERE)
             check(scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS)
         }
         compose.waitUntil(30_000) { transfers.state.value.phase == TransferPhase.RUNNING }

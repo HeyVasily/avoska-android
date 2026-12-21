@@ -1480,7 +1480,7 @@ class PairingRecoveryTest {
             scope, process, home, dataRoot,
             selection, cache,
             Catalogue(File(temporary.root, "catalogue.json"), File(temporary.root, "library")),
-            MutableStateFlow(null),
+            MutableStateFlow(Decision.ANYWHERE),
             transferHost = object : TransferHost {
                 override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?) = false
                 override fun enqueueUpdate() = Unit

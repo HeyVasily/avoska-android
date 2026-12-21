@@ -45,7 +45,7 @@ class RestSyncEngineRequestTest {
             selection = SelectionStore(File(folder.root, "selection.json")),
             cache = StatusCache(File(folder.root, "status.json")),
             catalogue = Catalogue(File(folder.root, "catalogue.json"), File(folder.root, "library")),
-            networkBlock = MutableStateFlow(null),
+            decisions = MutableStateFlow(Decision.ANYWHERE),
             transferHost = host,
             trace = probe,
             deviceName = "Test phone",

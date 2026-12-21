@@ -2,9 +2,11 @@ package app.avoska
 
 import app.avoska.engine.DataUsed
 import app.avoska.engine.FileRef
+import app.avoska.engine.NetworkLevel
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.NetworkServers
 import app.avoska.engine.SyncKind
+import app.avoska.engine.SyncLevels
 import app.avoska.engine.UserHold
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -91,13 +93,13 @@ class AppSettingsTest {
         val hold = UserHold(SyncKind.SINGLE_DOWNLOAD, paused = true, listOf(FileRef("films", "Été/\"a\" = b\\n.mkv")))
         AppSettings(file).apply {
             setOfflineMode(true)
-            setSyncNetwork(SyncNetwork.ANY)
+            setChangesLevel(NetworkLevel.EVERYWHERE)
             setBackgroundSync(false)
             assertTrue(setUserHold(hold))
         }
         assertEquals(
             Preferences(
-                SyncNetwork.ANY, backgroundSync = false, offlineMode = true, userHold = hold,
+                SyncLevels(NetworkLevel.EVERYWHERE, NetworkLevel.WIFI), backgroundSync = false, offlineMode = true, userHold = hold,
             ),
             AppSettings(file).preferences.value,
         )
@@ -108,7 +110,7 @@ class AppSettingsTest {
         )
         AppSettings(file).setNetworkServers(custom)
         assertEquals(custom, AppSettings(file).preferences.value.networkServers)
-        file.writeText("syncNetwork=NOPE\nofflineMode=maybe\nbackgroundSync=maybe\nnetworkServers=OFF\n")
+        file.writeText("changesNetwork=NOPE\nlargeNetwork=NOPE\nlargeFileBytes=7\nofflineMode=maybe\nbackgroundSync=maybe\nnetworkServers=OFF\n")
         assertEquals("invalid values fall back to the defaults", Preferences(networkServers = NetworkServers(NetworkMode.OFF)), AppSettings(file).preferences.value)
         // A truncated file has no network choice: fail closed, never the public servers.
         for (truncated in listOf("", "syncNetwork=WIFI\n")) {
@@ -117,6 +119,46 @@ class AppSettingsTest {
             assertTrue(prefs.networkUnreadable)
             assertEquals(Preferences.UNREADABLE_NETWORK, prefs.networkJson())
         }
+    }
+
+    @Test
+    fun theOldSyncNetworkSettingUpgradesWithoutWidening() {
+        val file = File(tmp.root, "settings.properties")
+        val upgrades = mapOf(
+            "OFF" to (SyncLevels(NetworkLevel.LOCAL, NetworkLevel.LOCAL) to false),
+            "WIFI" to (SyncLevels(NetworkLevel.WIFI, NetworkLevel.WIFI) to true),
+            "WIFI_AND_MOBILE" to (SyncLevels(NetworkLevel.WIFI_MOBILE, NetworkLevel.WIFI_MOBILE) to true),
+            "ANY" to (SyncLevels(NetworkLevel.EVERYWHERE, NetworkLevel.EVERYWHERE) to true),
+        )
+        for ((old, expected) in upgrades) {
+            file.writeText("syncNetwork=$old\nbackgroundSync=true\nnetworkServers=PUBLIC\n")
+            val prefs = AppSettings(file).preferences.value
+            assertEquals(old, expected, prefs.levels to prefs.backgroundSync)
+        }
+        // A file of an earlier version without the key had the old default, Wi-Fi.
+        file.writeText("networkServers=PUBLIC\n")
+        assertEquals(SyncLevels(NetworkLevel.WIFI, NetworkLevel.WIFI), AppSettings(file).preferences.value.levels)
+        // Saved once, the new keys win over the old one.
+        AppSettings(file).setChangesLevel(NetworkLevel.EVERYWHERE)
+        file.appendText("syncNetwork=OFF\n")
+        assertEquals(SyncLevels(NetworkLevel.EVERYWHERE, NetworkLevel.WIFI), AppSettings(file).preferences.value.levels)
+    }
+
+    @Test
+    fun largeFilesNeverGoWiderThanChanges() {
+        val file = File(tmp.root, "settings.properties")
+        val settings = AppSettings(file)
+        settings.setLargeLevel(NetworkLevel.EVERYWHERE)
+        assertEquals(SyncLevels(NetworkLevel.WIFI_MOBILE, NetworkLevel.WIFI_MOBILE), settings.preferences.value.levels)
+        // Lowering Changes lowers Large with it; raising it again leaves Large where it is.
+        settings.setChangesLevel(NetworkLevel.LOCAL)
+        settings.setChangesLevel(NetworkLevel.EVERYWHERE)
+        assertEquals(SyncLevels(NetworkLevel.EVERYWHERE, NetworkLevel.LOCAL), settings.preferences.value.levels)
+        settings.setLargeBytes(3)
+        assertEquals(SyncLevels.DEFAULT_LARGE_BYTES, settings.preferences.value.levels.largeBytes)
+        // A file edited to a wider Large is clamped on load.
+        file.writeText(file.readText().replace("changesNetwork=EVERYWHERE", "changesNetwork=WIFI").replace("largeNetwork=LOCAL", "largeNetwork=EVERYWHERE"))
+        assertEquals(SyncLevels(NetworkLevel.WIFI, NetworkLevel.WIFI), AppSettings(file).preferences.value.levels)
     }
 
     @Test

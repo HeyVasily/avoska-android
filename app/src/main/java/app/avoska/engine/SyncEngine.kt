@@ -313,7 +313,6 @@ sealed interface Connection {
 }
 
 enum class SyncKind { SYNC, SINGLE_DOWNLOAD, UPDATE }
-enum class SyncNetworkBlock { OFF, WIFI_ONLY, ROAMING, NO_NETWORK }
 
 /** How Syncthing reaches the devices it is connected to, by its own `isLocal` classification. */
 enum class PeerLinks {
@@ -375,10 +374,10 @@ data class EngineStatus(
     /** Bytes of local copies, current or outdated, in all folders. */
     val onDeviceBytes: Long,
     val freeBytes: Long,
-    val syncNetworkAllowed: Boolean = true,
     val spaceRequired: Long = pendingBytes,
     val hasPendingFiles: Boolean = pendingBytes > 0,
-    val networkBlock: SyncNetworkBlock? = null,
+    /** Per class that cannot transfer on this network now, what it waits for ([Decision.waits]). */
+    val networkWaits: Map<TransferClass, NetworkWait> = emptyMap(),
     /** A deselected copy could not be deleted; it is retried at the next start. */
     val removalFailed: Boolean = false,
     /** Saved network servers wait for the running transfer to end before Syncthing restarts with them. */
@@ -403,6 +402,9 @@ data class EngineStatus(
     val queuedChanges: Int = 0,
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
+
+    /** What changes wait for, or null when a Sync may run on this network. */
+    val changesWait: NetworkWait? get() = networkWaits[TransferClass.CHANGES]
 }
 
 

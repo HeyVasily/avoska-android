@@ -63,7 +63,7 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
                 transfers.run(
                     request, ::stoppedForConnectivity, budgetMillis = UPDATE_BUDGET_MILLIS,
                     setAside = run.setAside, admitted = { container.updateAllowed(tier) },
-                    pause = { container.updatePause(tier) }, leftReachable = { leftReachable = true },
+                    leftReachable = { leftReachable = true },
                 )
             }
         } catch (e: CancellationException) {
