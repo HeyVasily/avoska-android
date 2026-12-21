@@ -64,6 +64,11 @@ data class DemoState(
     val pairingDevices: Set<String> = emptySet(),
     /** When a computer last confirmed each folder's list, while none of its computers is connected. */
     val listConfirmed: Map<String, Long> = emptyMap(),
+    /** The current network's level and what waits on it, as the network levels decide; scenes set them. */
+    val network: NetworkLevel? = NetworkLevel.WIFI,
+    val networkWaits: Map<TransferClass, NetworkWait> = emptyMap(),
+    /** Changes from the phone waiting to be sent, as a scene shows them. */
+    val queuedChanges: Int = 0,
 )
 
 /**
@@ -394,6 +399,10 @@ class DemoSyncEngine(
     /** Simulation: starts over from [initial], as a new engine would (debug store scenes). */
     fun reset(initial: DemoState) = mutate { initial }
 
+    /** Shows [level] as the current network, with [waits] for the classes the levels keep off it. */
+    fun showNetwork(level: NetworkLevel?, waits: Map<TransferClass, NetworkWait>, queuedChanges: Int = 0, failure: SyncFailure? = null) =
+        mutate { it.copy(network = level, networkWaits = waits, queuedChanges = queuedChanges, failure = failure) }
+
     /** Simulation: an index arrives, with any entries supplied by the peer. */
     fun receiveIndex(folderId: String, files: List<DemoFile> = emptyList()) = mutate { s ->
         check(s.folders.any { it.id == folderId })
@@ -652,6 +661,11 @@ private fun DemoState.toStatus(): EngineStatus {
         pendingBytes = files.values.filter { it.needsDownload }.sumOf { it.sizeBytes - (partial[it.ref] ?: 0L) },
         onDeviceBytes = files.values.filter { it.local != LocalCopy.NONE }.sumOf { it.sizeBytes },
         freeBytes = freeBytes,
+        networkWaits = networkWaits,
+        network = network,
+        queuedChanges = queuedChanges,
+        waitingBytes = files.values.filter { it.needsDownload }
+            .filter { classOf(it.sizeBytes, SyncLevels.DEFAULT_LARGE_BYTES) in networkWaits }.sumOf { it.sizeBytes },
     )
 }
 

@@ -205,6 +205,21 @@ Emulator CI on the head: instrumentation suite, and the e2e scenario "Wi-Fi off"
   only while roaming. Download now from a file or folder menu asks when its class waits
   (`FilesModelTest`, `FilesViewModelTest`, `TransferNetworkTest`).
 
+- Docs: `decisions.md` (Selected content syncs by itself, Background sync, Network levels, Sync
+  networks, Transfer messages, Network for downloads), `design/flows.md`, `design/ui.md`, the
+  privacy note on the probe and the `background_sync_hint` text follow the levels, the schedule and
+  the bar. Scenes: `changes-network` replaces `sync-network` (also on the store list),
+  `files-bar-*` and `files-once*` show the bar states and the one-time questions, through
+  `DemoSyncEngine.showNetwork`.
+
 ## Next
-Stage 6. It must rewrite `docs/decisions.md` (Background sync, Sync networks),
-the `background_sync_hint` text and the `sync-network` store scene, and take the new scenes' PNGs.
+- `dev/e2e/run.py` and `dev/resilience/run.py` still drive the old bar: the "Sync" button, idle
+  "Sync" as the end of a transfer, "Change" to Sync network, and a network-paused Sync that
+  JobScheduler restarts when Wi-Fi returns. They need the new bar (Download now / Send now, no bar
+  without work), the quiet end of a Sync that loses its network, and the "Wi-Fi off: large files
+  wait, small ones arrive, Download now with the dialog" scenario; then the Emulator workflow on
+  the PR head.
+- The pairing and first-run wait screens do not hold a Changes override yet (design §6).
+- `docs/design/mockups/settings.html` still shows the single Sync network setting.
+- `docs/store/screenshots/framed/05-sync-network-*.png` are the old screen: `render.py` (Pillow)
+  must render `05-changes-network-*.png` from the new plain shots.

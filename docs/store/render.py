@@ -53,7 +53,7 @@ SHOTS = [
     ("store-files-on-device", "Everything you keep works offline"),
     ("store-files-menu", "Open any file in the app you choose"),
     ("store-share", "Send files from the phone to your computers"),
-    ("sync-network", "Sync on the networks you choose"),
+    ("changes-network", "Sync on the networks you choose"),
     ("store-files-syncing", "New files arrive by themselves"),
     ("store-files-search", "Find any file in every folder"),
     ("add-device", "Pair a computer with its QR code"),

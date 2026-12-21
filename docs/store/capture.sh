@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 # Keep in sync with SHOTS in docs/store/render.py.
-scenes=(store-files store-files-on-device store-files-menu store-share sync-network store-files-syncing store-files-search add-device)
+scenes=(store-files store-files-on-device store-files-menu store-share changes-network store-files-syncing store-files-search add-device)
 
 for tool in android-broker convert; do
   command -v "$tool" >/dev/null || { printf '%s is required\n' "$tool" >&2; exit 1; }

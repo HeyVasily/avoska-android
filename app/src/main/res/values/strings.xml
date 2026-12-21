@@ -185,7 +185,7 @@
     <!-- Settings switch: selected files also download while Avoska is closed. -->
     <string name="background_sync">Background sync</string>
     <!-- Hint under "Background sync": when background runs happen. Keep under 80 characters. -->
-    <string name="background_sync_hint">Downloads changes with Avoska closed, mostly while charging on Wi-Fi</string>
+    <string name="background_sync_hint">Syncs with Avoska closed: on charge, and every 12 hours otherwise</string>
     <string name="offline_mode">Offline mode</string>
     <string name="offline_mode_hint">The app uses no network</string>
     <string name="show_my_device_id">Show my device ID</string>

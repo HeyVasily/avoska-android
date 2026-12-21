@@ -1,9 +1,14 @@
 package app.avoska.ui.files
 
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import app.avoska.R
 import app.avoska.engine.EngineStatus
@@ -116,10 +121,14 @@ internal fun OnceDialog(confirm: OnceConfirm, onChangeSetting: () -> Unit, onDis
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = { Text(stringResource(R.string.once_text)) },
-        confirmButton = { TextButton(onClick = onConfirm) { Text(stringResource(action)) } },
-        dismissButton = {
-            TextButton(onClick = onChangeSetting) { Text(stringResource(R.string.once_change_setting)) }
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        // One row, Change setting apart at the start: the dialog's own button row wraps three.
+        confirmButton = {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onChangeSetting) { Text(stringResource(R.string.once_change_setting)) }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+                TextButton(onClick = onConfirm) { Text(stringResource(action)) }
+            }
         },
     )
 }

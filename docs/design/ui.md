@@ -111,12 +111,12 @@ Tapping a row opens the file, a video in the built-in player, or downloads and t
 
 “Sync finished” shows for about 3 seconds when Avoska is on screen. A background completion disappears after 30 seconds or when Avoska opens. Tapping the notification opens Avoska.
 
-An automatic sync's notification reads “Syncing · N%” over “3 of 12 files · 120 of 800 MB”, with Stop. While a sync sends changes from the phone, its notification reads “Sending changes from the phone” over “2 changes left”. “Update waiting” says “Android limits Avoska in the background. Tap Sync now to download the selected files.” with Sync now; opening Avoska removes it.
+An automatic sync's notification reads “Syncing · N%” over “3 of 12 files · 120 of 800 MB”, with Stop. While a sync sends changes from the phone, its notification reads “Sending changes from the phone” over “2 changes left”. The sync bar shows only when there is work, with one small tonal button (Download now, Send now, Try again) beside the size or the number of changes and a line on what waits. Where the levels keep the work off the network, the button first asks “Download 3.5 GB over mobile data?” with Change setting, Cancel and Download. “Not synced for 3 days” offers Sync now. “Update waiting” says “Android limits Avoska in the background. Tap Sync now to download the selected files.” with Sync now; opening Avoska removes it.
 
 ## Other screens
 
 Settings puts the value below its title when the two would exceed the row width.
-Background sync and Offline mode are switch rows with a hint, under Sync network.
+Background sync and Offline mode are switch rows with a hint, under Sync changes on, Download large files on and Large file size.
 The Backup section, before About, has the Back up to Google switch with the date of the last
 backup under it, or the reason there is none (no screen lock, backup not encrypted, off), then
 Export settings… and Import settings…. Import checks the file first and confirms with the computers
@@ -146,7 +146,7 @@ A device sheet shows the Introducer switch and the name of the device that intro
 On My device ID, Share sends the device ID with the line “In Syncthing choose Add Remote
 Device and paste this ID”. Copy copies the ID alone.
 
-Screens without a mockup follow the Sync network screen:
+Screens without a mockup follow the Sync changes on screen, the Sync network screen of `settings.html`:
 
 - Discovery and relays: an intro line, three radio rows (Public servers, Off, Your servers) with a hint each. Your servers shows three multi-line fields (Discovery servers, Relays, STUN servers) with "One per line, up to 8" or the problem under each. Save is a filled button, enabled when something changed; under it "Saved" after a successful save, until the next change, and a waiting change says so. With Public servers, a collapsed "Show addresses" row with a chevron follows Save; it expands Syncthing's public discovery, relay pool and STUN addresses, where long-press selects an address, web addresses open in the browser, and each address has a Copy button. Back, from the arrow or the system, with changes not saved asks "Discard changes?" with Discard and Keep editing.
 - Open source software: a Settings row under This phone with the subtitle “Components Avoska uses and their licenses” opens a scrollable list of components with their version and license. Each row opens the full license and notices, with a View source link for Syncthing. View source opens the link in a browser or displays a selectable URL.
