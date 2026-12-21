@@ -1491,11 +1491,11 @@ internal class RestSyncEngine(
 
         override fun passes(request: TransferRequest): List<Pass> =
             if (request.kind == SyncKind.SINGLE_DOWNLOAD) listOf(Pass(SessionMode.INTERNET, TransferClass.entries.toSet()))
-            else decide().passes
+            else requestPasses(decide().passes, request)
 
         override fun allowed(request: TransferRequest, mode: SessionMode): Set<TransferClass> =
-            if (request.kind == SyncKind.SINGLE_DOWNLOAD || mode == SessionMode.LOCAL) TransferClass.entries.toSet()
-            else decide().internet
+            if (request.kind == SyncKind.SINGLE_DOWNLOAD) TransferClass.entries.toSet()
+            else (if (mode == SessionMode.LOCAL) TransferClass.entries.toSet() else decide().internet) intersect request.classes
 
         override fun classOf(size: Long): TransferClass = decide().classOf(size)
 

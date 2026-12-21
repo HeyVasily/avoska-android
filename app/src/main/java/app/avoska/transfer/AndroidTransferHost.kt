@@ -6,16 +6,15 @@ import android.content.ComponentName
 import android.content.Context
 import android.util.Log
 import androidx.work.BackoffPolicy
-import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.PeriodicWorkRequest
-import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.engine.NetworkLevel
-import app.avoska.engine.SyncLevels
 import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncStatus
 import app.avoska.engine.TransferHost
@@ -26,16 +25,19 @@ import app.avoska.engine.Transfers
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-internal const val BACKGROUND_PERIODIC = "background-periodic"
-internal const val BACKGROUND_FALLBACK = "background-fallback"
+internal const val CHECK_CHARGE = "background-charge"
+internal const val CHECK_BATTERY = "background-battery"
+internal const val CHECK_TICK = "background-tick"
+/** Tags the daily tick among the background checks. */
+internal const val TICK_TAG = "check:tick"
 internal const val TRANSFER_LOG_TAG = "AvoskaTransfers"
 
 internal class AndroidTransferHost(
     context: Context,
     /** The network a Sync requires now. */
     private val syncNetwork: () -> NetworkLevel,
-    /** The network an automatic run requires now; null when none can start. */
-    private val updateNetwork: () -> NetworkLevel?,
+    /** The network an automatic run requires now: the Changes level's. */
+    private val updateNetwork: () -> NetworkLevel,
     private val requestNotificationPermission: () -> Unit = {},
 ) : TransferHost {
     private val context = context.applicationContext
@@ -136,7 +138,7 @@ internal class AndroidTransferHost(
      */
     fun adopt(id: UUID, tags: Set<String>, installed: () -> Unit = {}): Boolean {
         val run = UpdateRun.of(tags)
-        if (process in tags && (run.tier.chain != UPDATES || updateNetwork()?.tag in tags)) return true
+        if (process in tags && run.network(updateNetwork()).tag in tags) return true
         if (replace(id, run)) installed()
         return false
     }
@@ -163,7 +165,7 @@ internal class AndroidTransferHost(
         if (!isCurrent(id, run.tier)) return false
         val again = OneTimeWorkRequestBuilder<BackgroundWorker>()
             .setInitialDelay(Transfers.FRUITLESS_MILLIS, TimeUnit.MILLISECONDS)
-            .apply { UpdateRun(run.tier, again = true).tags.forEach(::addTag) }
+            .apply { run.copy(setAside = emptySet(), again = true).tags.forEach(::addTag) }
         work.enqueueUniqueWork(run.tier.again, ExistingWorkPolicy.REPLACE, again.build()).result.get()
         true
     }
@@ -175,8 +177,7 @@ internal class AndroidTransferHost(
 
     /** WorkManager works in call order, so under one lock nothing comes between a look and the change it decides. */
     private fun enqueue(run: UpdateRun, policy: ExistingWorkPolicy): Boolean = synchronized(this) {
-        val network = updateNetwork() ?: return false
-        work.enqueueUniqueWork(run.tier.chain, policy, updateRequest(run, network, process))
+        work.enqueueUniqueWork(run.tier.chain, policy, updateRequest(run, run.network(updateNetwork()), process))
         true
     }
 
@@ -185,46 +186,46 @@ internal class AndroidTransferHost(
     }
 
     /**
-     * The network that automatic runs require can have changed with the setting: a run in [UPDATES]
-     * that was installed with another one starts again with it, also when it works, and a setting
-     * without one cancels every run. Call it off the main thread.
+     * The network that automatic runs require can have changed with the setting: a run installed
+     * with another one starts again with it, also when it works. Call it off the main thread.
      */
     fun refreshUpdateNetwork(): Unit = synchronized(this) {
-        val network = updateNetwork()
-        if (network == null) {
-            cancelUpdates()
-            return
+        val changes = updateNetwork()
+        for (chain in UpdateTier.entries.map { it.chain }.distinct()) {
+            val outdated = work.getWorkInfosForUniqueWork(chain).get()
+                .firstOrNull { !it.state.isFinished && UpdateRun.of(it.tags).network(changes).tag !in it.tags } ?: continue
+            enqueue(UpdateRun.of(outdated.tags), ExistingWorkPolicy.REPLACE)
         }
-        val runs = work.getWorkInfosForUniqueWork(UPDATES).get()
-        val outdated = runs.firstOrNull { !it.state.isFinished && network.tag !in it.tags } ?: return
-        enqueue(UpdateRun.of(outdated.tags), ExistingWorkPolicy.REPLACE)
     }
 
     /**
-     * Schedules the background periods under [levels]; without [enabled] cancels them with every
-     * run they started, waiting, working or continued. Repeating it changes nothing: WorkManager
-     * keeps the time a period was first enqueued. The fallback's next run moves to [FALLBACK_HOURS]
-     * after [lastSync] while that is ahead. Once it has passed the fallback keeps its own 12 hours:
-     * moving it again at each process start would repeat a fruitless run every 15 minutes.
+     * Schedules the background checks of [plan]; without [enabled] cancels them with every run they
+     * started, waiting, working or continued. Works of earlier versions are cancelled every time. A
+     * check at work is left alone and the next one queued after it.
      */
-    fun scheduleBackground(enabled: Boolean, levels: SyncLevels, lastSync: Long?, now: Long = System.currentTimeMillis()) {
-        val network = updateConstraint(levels)
-        if (!backgroundScheduled(enabled, levels) || network == null) {
-            synchronized(this) {
-                work.cancelAllWorkByTag(UpdateTier.PERIODIC.tag)
-                work.cancelAllWorkByTag(UpdateTier.FALLBACK.tag)
-            }
+    fun scheduleBackground(enabled: Boolean, plan: BackgroundPlan, now: Long = System.currentTimeMillis()) = synchronized(this) {
+        OLD_WORKS.forEach(work::cancelUniqueWork)
+        if (!enabled) {
+            listOf(CHECK_CHARGE, CHECK_BATTERY, CHECK_TICK).forEach(work::cancelUniqueWork)
+            for (tier in listOf(UpdateTier.CHARGE, UpdateTier.BATTERY, UpdateTier.URGENT)) work.cancelAllWorkByTag(tier.tag)
             return
         }
-        val periodic = backgroundRequest(UpdateTier.PERIODIC, network, PERIOD_HOURS)
-        work.enqueueUniquePeriodicWork(BACKGROUND_PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, periodic.build())
-        val fallback = backgroundRequest(UpdateTier.FALLBACK, network, FALLBACK_HOURS)
-        if (lastSync != null) {
-            // Without a delay only a fallback that never ran starts at once.
-            if (fallbackDue(lastSync, now)) fallback.setInitialDelay(0, TimeUnit.HOURS)
-            else fallback.setNextScheduleTimeOverride(lastSync + TimeUnit.HOURS.toMillis(FALLBACK_HOURS))
-        }
-        work.enqueueUniquePeriodicWork(BACKGROUND_FALLBACK, ExistingPeriodicWorkPolicy.UPDATE, fallback.build())
+        check(CHECK_CHARGE, plan.charge - now, updateConstraints(network = null, charging = true, batteryNotLow = false), UpdateTier.CHARGE.tag)
+        check(CHECK_BATTERY, plan.battery - now, updateConstraints(NetworkLevel.EVERYWHERE, charging = false), UpdateTier.BATTERY.tag)
+        check(CHECK_TICK, plan.tick - now, Constraints.NONE, TICK_TAG)
+    }
+
+    private fun check(name: String, delayMillis: Long, constraints: Constraints, tag: String) {
+        val infos = work.getWorkInfosForUniqueWork(name).get()
+        val running = infos.any { it.state == WorkInfo.State.RUNNING }
+        // The check at work schedules the next one after itself, once.
+        if (running && infos.any { !it.state.isFinished && it.state != WorkInfo.State.RUNNING }) return
+        val request = OneTimeWorkRequestBuilder<BackgroundWorker>()
+            .setInitialDelay(delayMillis.coerceAtLeast(0), TimeUnit.MILLISECONDS)
+            .setConstraints(constraints)
+            .addTag(tag)
+            .build()
+        work.enqueueUniqueWork(name, if (running) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.REPLACE, request)
     }
 
     override fun clearResult(kind: SyncKind) {
@@ -233,28 +234,24 @@ internal class AndroidTransferHost(
 }
 
 /**
- * The work of [run] on [network], installed by [process]. A run that finds the other chain at
- * work retries after a short, slowly growing delay, so it takes over within minutes once that one ends.
+ * The work of [run] on [network] (null: none), installed by [process]. A run that finds another
+ * chain at work retries after a short, slowly growing delay, so it takes over within minutes once
+ * that one ends. An urgent run is expedited while Android's quota lasts, then ordinary work; it
+ * runs also on a low battery.
  */
-private fun updateRequest(run: UpdateRun, network: NetworkLevel, process: String): OneTimeWorkRequest =
+private fun updateRequest(run: UpdateRun, network: NetworkLevel?, process: String): OneTimeWorkRequest =
     OneTimeWorkRequestBuilder<UpdateWorker>()
-        .setConstraints(updateConstraints(network, run.tier.charging))
+        .setConstraints(updateConstraints(network, run.tier.charging, batteryNotLow = run.tier != UpdateTier.URGENT))
         .setBackoffCriteria(BackoffPolicy.LINEAR, RETRY_SECONDS, TimeUnit.SECONDS)
         .apply {
+            if (run.tier == UpdateTier.URGENT) setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             run.tags.forEach(::addTag)
             addTag(process)
-            if (run.tier.chain == UPDATES) addTag(network.tag)
+            addTag(network.tag)
         }
         .build()
 
 private const val RETRY_SECONDS = 30L
-
-/** The background period of [tier]: its first run comes one period after it is first scheduled. */
-private fun backgroundRequest(tier: UpdateTier, network: NetworkLevel, hours: Long): PeriodicWorkRequest.Builder =
-    PeriodicWorkRequestBuilder<BackgroundWorker>(hours, TimeUnit.HOURS)
-        .setInitialDelay(hours, TimeUnit.HOURS)
-        .setConstraints(updateConstraints(network, tier.charging))
-        .addTag(tier.tag)
 
 internal const val SYNC_CONSTRAINT = "syncConstraint"
 internal const val DOWNLOAD_ATTEMPT = "downloadAttempt"

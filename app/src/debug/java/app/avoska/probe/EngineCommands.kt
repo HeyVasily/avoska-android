@@ -11,7 +11,6 @@ import app.avoska.engine.NetworkLevel
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.NetworkServers
 import app.avoska.engine.SyncEngine
-import app.avoska.transfer.updateConstraint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -63,11 +62,7 @@ internal class EngineCommands(
                     }
                 }
             }
-            "automaticSync" -> when {
-                arg("enabled") != "true" -> Result(true).also { automaticSync(false) }
-                updateConstraint(settings.preferences.value.levels) == null -> Result(false, "automatic runs need a network level above Local only")
-                else -> Result(true).also { automaticSync(true) }
-            }
+            "automaticSync" -> Result(true).also { automaticSync(arg("enabled") == "true") }
             "backgroundPeriod" -> if (backgroundPeriod(arg("tier"))) Result(true)
                 else Result(false, "no run started: background sync off, nothing selected, or no such tier")
             "secondTry" -> if (secondTry(arg("seconds").toLong())) Result(true) else Result(false, "no second try is armed")

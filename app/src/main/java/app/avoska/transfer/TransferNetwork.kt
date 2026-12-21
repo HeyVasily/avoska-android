@@ -46,10 +46,11 @@ internal fun syncConstraint(levels: SyncLevels, decision: Decision): NetworkLeve
 }
 
 /**
- * The network automatic runs require: the Changes level. Null for Local only, which has no
- * network to wait for: no automatic run starts until it can find a local computer by itself.
+ * The network automatic runs require: the Changes level; any network for Local only, where the
+ * run's probe and its local pass decide.
  */
-internal fun updateConstraint(levels: SyncLevels): NetworkLevel? = levels.changes.takeIf { it != NetworkLevel.LOCAL }
+internal fun updateConstraint(levels: SyncLevels): NetworkLevel =
+    if (levels.changes == NetworkLevel.LOCAL) NetworkLevel.EVERYWHERE else levels.changes
 
 internal fun transferNetworkRequest(level: NetworkLevel): NetworkRequest =
     NetworkRequest.Builder().clearCapabilities().apply { level.capability()?.let(::addCapability) }.build()

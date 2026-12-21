@@ -23,6 +23,10 @@ import java.util.UUID
 internal data class TransferRequest(
     val kind: SyncKind,
     val refs: List<FileRef> = emptyList(),
+    /** The classes the run carries: an urgent automatic run carries changes only. */
+    val classes: Set<TransferClass> = TransferClass.entries.toSet(),
+    /** False: local passes only, as a charging run soon after the last sync. */
+    val internet: Boolean = true,
 )
 
 enum class TransferPause { USER, NETWORK, OFFLINE }
@@ -280,6 +284,7 @@ internal class Transfers(
         val deadline: Long?,
         var connectBy: Long,
         setAside: Set<String>,
+        val connectMillis: Long = CONNECT_WINDOW_MILLIS,
     ) {
         /** The pass at work, and whether it is the run's last. */
         var pass = Pass(SessionMode.INTERNET, TransferClass.entries.toSet())
@@ -464,7 +469,7 @@ internal class Transfers(
     private fun liftStop() {
         if (holds.current?.paused == false) liftHold()
         fruitlessUntil = null
-        if (cancelledStart?.first == UPDATE) cancelledStart = null
+        if (cancelledStart?.first?.kind == SyncKind.UPDATE) cancelledStart = null
     }
 
     /** More is selected: an automatic run may be offered at once. */
@@ -480,7 +485,7 @@ internal class Transfers(
     fun backgroundCancelled() {
         synchronized(lock) {
             val current = mutable.value
-            if (running == null && current.phase == TransferPhase.PAUSED && current.request == UPDATE && !pausedByUser()) {
+            if (running == null && current.phase == TransferPhase.PAUSED && current.request?.kind == SyncKind.UPDATE && !pausedByUser()) {
                 setOutcome(UPDATE, TransferResult.Stopped)
                 host.clearResult(SyncKind.UPDATE)
             }
@@ -496,7 +501,7 @@ internal class Transfers(
         val allowed = synchronized(lock) {
             val was = updatesEnabled
             updatesEnabled = enabled
-            if (!enabled && scheduled == UPDATE) {
+            if (!enabled && scheduled?.kind == SyncKind.UPDATE) {
                 scheduled = null
                 if (running == null) setOutcome(UPDATE, TransferResult.Stopped)
             }
@@ -519,7 +524,7 @@ internal class Transfers(
      */
     fun offerUpdates(folders: Set<String>) = synchronized(lock) {
         val current = mutable.value
-        val waitingForWorkManager = current.phase == TransferPhase.PAUSED && current.request == UPDATE && !pausedByUser()
+        val waitingForWorkManager = current.phase == TransferPhase.PAUSED && current.request?.kind == SyncKind.UPDATE && !pausedByUser()
         val fruitless = left.containsAll(folders) && fruitlessUntil?.let { nowMillis() < it } == true
         if (folders.isNotEmpty() && !fruitless && updatesEnabled && holds.current == null && running == null && scheduled == null &&
             (current.phase == TransferPhase.IDLE || waitingForWorkManager) &&
@@ -728,7 +733,7 @@ internal class Transfers(
         val gate = backend.gate(request)
         return when {
             gate == TransferPause.OFFLINE -> TransferResult.Paused(TransferPause.OFFLINE)
-            (request == SYNC && connectivity) || (request == UPDATE && (connectivity || gate == TransferPause.NETWORK)) ->
+            (request == SYNC && connectivity) || (request.kind == SyncKind.UPDATE && (connectivity || gate == TransferPause.NETWORK)) ->
                 NETWORK_PAUSE
             request.kind == SyncKind.UPDATE -> TransferResult.Stopped
             !backend.connected() -> TransferResult.Failed(SyncFailure.CONNECTION_LOST)
@@ -751,6 +756,7 @@ internal class Transfers(
         isStopped: () -> Boolean = { false },
         budgetMillis: Long? = null,
         setAside: Set<String> = emptySet(),
+        connectMillis: Long = CONNECT_WINDOW_MILLIS,
         admitted: () -> Boolean = { holds.current == null },
         leftReachable: () -> Unit = {},
         attempt: String? = null,
@@ -815,7 +821,7 @@ internal class Transfers(
                     }
                     if (scheduled == request) scheduled = null
                     val now = nowMillis()
-                    started = Run(request, id, budgetMillis?.let { now + it }, now + CONNECT_WINDOW_MILLIS, setAside)
+                    started = Run(request, id, budgetMillis?.let { now + it }, now + connectMillis, setAside, connectMillis)
                         .also { running = it }
                     problem = null
                     deferred = false
@@ -968,7 +974,7 @@ internal class Transfers(
             }
         }
         synchronized(lock) { run.closed = false }
-        run.connectBy = nowMillis() + CONNECT_WINDOW_MILLIS
+        run.connectBy = nowMillis() + run.connectMillis
         run.folders = emptySet()
         run.disconnectedAt = null
         run.left = emptySet()

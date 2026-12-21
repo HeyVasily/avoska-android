@@ -1019,7 +1019,7 @@ class TransfersTest {
         val stalled = List(302) { FileRef("%036d".format(it), "file") }
         val g = fixture(*stalled.toTypedArray(), three)
         g.backend.withoutSource += stalled.map { it.folderId }
-        var run = UpdateRun(UpdateTier.PERIODIC, setAside = stalled.take(300).map { it.folderId }.toSet())
+        var run = UpdateRun(UpdateTier.CHARGE, setAside = stalled.take(300).map { it.folderId }.toSet())
         val results = List(2) {
             run = UpdateRun.of(run.tags)
             g.transfers.run(UPDATE, budgetMillis = UPDATE_BUDGET_MILLIS, setAside = run.setAside).also { result ->
@@ -1028,7 +1028,7 @@ class TransfersTest {
         }
         assertEquals(TransferResult.Finished(1), results.last())
         assertEquals(listOf(three), g.backend.fetched)
-        assertEquals(UpdateTier.PERIODIC, run.tier)
+        assertEquals(UpdateTier.CHARGE, run.tier)
     }
 
     @Test

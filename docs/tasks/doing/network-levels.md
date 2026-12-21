@@ -42,7 +42,7 @@ touches: [app/src/main/java/app/avoska/**, app/src/main/res/**, app/src/test/**,
 - [x] Settings model, migration, Settings screens.
 - [x] Changes and large files split in the transfer engine.
 - [x] Local discovery probe.
-- [ ] Scheduler: plug-in, 4 h, 12 h one-time, 24 h expedited, 72 h notification.
+- [x] Scheduler: plug-in, 4 h, 12 h one-time, 24 h expedited, 72 h notification.
 - [ ] Manual sync: pull to refresh, bar states, one-time confirmation, folder Download now.
 - [ ] Docs, screenshots, focused tests; Emulator workflow on the PR head.
 
@@ -183,9 +183,18 @@ Emulator CI on the head: instrumentation suite, and the e2e scenario "Wi-Fi off"
   10 s); what it heard (`LocalFound`) makes `local` true on that network until a session starts. A
   local pass after a probe admits only the subnets the computer was heard on, so the phone's own
   hotspot serves again while mobile data stays unused (`EngineRunTest`, `SessionHoldsTest`).
+- Scheduler: `backgroundPlan` gives the due times of three one-time checks (`background-charge`
+  an hour after the last probe, on charge with no network; `background-battery` 12 h and
+  `background-tick` 24 h after the last sync or their own last run); each check queues the next
+  after itself. On charge the run stays local (no network constraint) until 4 h after the last
+  sync, then takes the Changes level's network; budget 25 min, 9 min after a `STOP_REASON_TIMEOUT`.
+  On battery the run first tries any network, then waits for the Changes level's. The tick starts
+  an expedited changes-only run (`URGENT`, 150 s, 60 s connect window) from 24 h and posts "Not
+  synced for 3 days" from 72 to 96 h. `background-periodic`, `background-fallback` and the
+  `updates-charging` chain are cancelled at every start. Local only now schedules automatic runs
+  on any network; the probe and the local pass decide (`BackgroundWorkTest`, `NetworkLevelsTest`,
+  `BackgroundScheduleTest`).
 
 ## Next
-Stage 4, scheduler: until then Local only schedules no automatic runs (`updateConstraint`).
-Stage 5: the bar does not yet say that large files wait; `syncConstraint` maps Local only to Wi-Fi.
-Stage 6 must rewrite `docs/decisions.md` (Background sync, Sync networks), the
-`background_sync_hint` text and the `sync-network` store scene, and take the new scenes' PNGs.
+Stage 5, manual sync. Stage 6 must rewrite `docs/decisions.md` (Background sync, Sync networks),
+the `background_sync_hint` text and the `sync-network` store scene, and take the new scenes' PNGs.

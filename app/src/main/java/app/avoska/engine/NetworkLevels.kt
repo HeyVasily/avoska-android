@@ -123,6 +123,12 @@ fun decide(levels: SyncLevels, network: NetworkState?, local: Boolean, override:
     )
 }
 
+/** The decision's [passes] as [request] limits them: its classes, and without the internet local ones only. */
+internal fun requestPasses(passes: List<Pass>, request: TransferRequest): List<Pass> = passes
+    .filter { request.internet || it.mode == SessionMode.LOCAL }
+    .map { it.copy(classes = it.classes intersect request.classes) }
+    .filter { it.classes.isNotEmpty() }
+
 private fun NetworkLevel.waitFor(): NetworkWait = when (this) {
     NetworkLevel.LOCAL -> NetworkWait.LOCAL
     NetworkLevel.WIFI -> NetworkWait.WIFI

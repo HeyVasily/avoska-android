@@ -90,4 +90,17 @@ class NetworkLevelsTest {
         assertEquals(SyncLevels(WIFI, WIFI), SyncLevels(WIFI, EVERYWHERE).clamped())
         assertEquals(SyncLevels.DEFAULT_LARGE_BYTES, SyncLevels(largeBytes = 7).clamped().largeBytes)
     }
+
+    @Test
+    fun aRequestLimitsThePassesToItsClassesAndWithoutTheInternetToLocalOnes() {
+        val passes = decide(SyncLevels(), meteredWifi, local = true).passes
+        val changesOnly = TransferRequest(SyncKind.UPDATE, classes = setOf(CHANGES))
+        assertEquals(
+            listOf(Pass(SessionMode.LOCAL, setOf(CHANGES)), Pass(SessionMode.INTERNET, setOf(CHANGES))),
+            requestPasses(passes, changesOnly),
+        )
+        assertEquals(listOf(Pass(SessionMode.LOCAL, all)), requestPasses(passes, TransferRequest(SyncKind.UPDATE, internet = false)))
+        // Large files only where the internet carries changes alone: nothing for the internet pass.
+        assertEquals(listOf(Pass(SessionMode.LOCAL, setOf(LARGE))), requestPasses(passes, TransferRequest(SyncKind.UPDATE, classes = setOf(LARGE))))
+    }
 }

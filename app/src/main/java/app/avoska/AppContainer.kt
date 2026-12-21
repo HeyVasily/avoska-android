@@ -42,12 +42,15 @@ import app.avoska.transfer.TransferNetwork
 import app.avoska.transfer.TransferNotifications
 import app.avoska.transfer.UpdateRun
 import app.avoska.transfer.UpdateTier
-import app.avoska.transfer.backgroundScheduled
-import app.avoska.transfer.fallbackDue
 import app.avoska.transfer.refusalCancelsSyncJob
 import app.avoska.transfer.syncConstraint
 import app.avoska.transfer.updateAllowed
 import app.avoska.transfer.updateConstraint
+import app.avoska.transfer.BackgroundState
+import app.avoska.transfer.CHARGE_INTERNET_MILLIS
+import app.avoska.transfer.backgroundPlan
+import app.avoska.transfer.elapsed
+import app.avoska.transfer.tickAction
 import app.avoska.transfer.updateWaitingNotice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -119,12 +122,14 @@ class AppContainer(context: Context, demo: Boolean) {
     /** The network the Sync job requires now. */
     internal fun syncConstraint(): NetworkLevel = syncConstraint(settings.preferences.value.levels, decision())
 
-    /** The network an automatic run requires now; null when none can start. */
-    private fun updateNetwork(): NetworkLevel? = updateConstraint(settings.preferences.value.levels)
+    /** The network an automatic run requires now. */
+    private fun updateNetwork(): NetworkLevel = updateConstraint(settings.preferences.value.levels)
 
     /** Gives a waiting Sync job the network it requires now. */
     internal fun refreshSyncJob(): SyncJobRefresh =
         host?.refreshSyncConstraint(syncConstraint(), transfers?.syncWaiting() == true) ?: SyncJobRefresh.KEPT
+    /** When the background checks last ran, and whether a charging run hit Android's time limit. */
+    internal val background = if (demo) null else BackgroundState(context)
     private val host = if (demo) null else AndroidTransferHost(
         context, ::syncConstraint, ::updateNetwork,
     ) {
@@ -178,23 +183,17 @@ class AppContainer(context: Context, demo: Boolean) {
         // Offline mode is a preference; the engine only follows it. The stored value is applied
         // before the app can become visible, so Syncthing never starts in offline mode.
         engine.setOffline(settings.preferences.value.offlineMode)
-        transfers?.setUpdatesEnabled(updateNetwork() != null)
         if (host?.hasScheduledSync() == true) transfers?.restoreWaitingSync()
         appScope.launch {
             settings.preferences.map { it.offlineMode }.distinctUntilChanged().collect(engine::setOffline)
         }
-        appScope.launch(Dispatchers.Main.immediate) {
-            settings.preferences.map { updateConstraint(it.levels) != null }.distinctUntilChanged().collect {
-                transfers?.setUpdatesEnabled(it)
-            }
-        }
-        // Background periods follow the switch, the levels and the last finished sync.
-        if (host != null) appScope.launch(Dispatchers.IO) {
-            combine(settings.preferences, engine.status) { prefs, status ->
-                Triple(prefs.backgroundSync, prefs.levels, status.lastSyncMillis)
-            }.distinctUntilChanged().collect { (enabled, levels, lastSync) ->
-                host.scheduleBackground(enabled, levels, lastSync)
-                if (!backgroundScheduled(enabled, levels)) transfers?.backgroundCancelled()
+        // The background checks follow the switch, the last finished sync and their own last runs.
+        if (host != null && background != null) appScope.launch(Dispatchers.IO) {
+            combine(settings.preferences, engine.status, background.changes) { prefs, status, checks ->
+                Triple(prefs.backgroundSync, status.lastSyncMillis, checks)
+            }.distinctUntilChanged().collect { (enabled, lastSync, checks) ->
+                host.scheduleBackground(enabled, backgroundPlan(System.currentTimeMillis(), lastSync, checks))
+                if (!enabled) transfers?.backgroundCancelled()
             }
         }
         // Installed automatic runs follow the Changes level.
@@ -245,23 +244,51 @@ class AppContainer(context: Context, demo: Boolean) {
     internal fun updateAllowed(tier: UpdateTier): Boolean = updateAllowed(settings.preferences.value, tier)
 
     /**
-     * Whether the background period of [tier] has work, so it never starts Syncthing for nothing.
-     * The period lifts a Stop, but not a pause by the user.
+     * Whether a background run of [tier] has work, so it never starts Syncthing for nothing. The
+     * check lifts a Stop, but not a pause by the user.
      */
     private fun periodDue(tier: UpdateTier): Boolean =
         updateAllowed(settings.preferences.value.let { it.copy(userHold = it.userHold?.takeIf(UserHold::paused)) }, tier) &&
-            real?.hasSelection() == true &&
-            (tier != UpdateTier.FALLBACK || fallbackDue(engine.status.value.lastSyncMillis, System.currentTimeMillis()))
+            real?.hasSelection() == true
 
-    /** The background period of [run] came, or its second try: it starts an automatic run if one is due. */
-    internal fun startPeriod(run: UpdateRun): Boolean {
+    /**
+     * The background check of [run] came, or its second try: it starts an automatic run if one is
+     * due. On charge the run uses the internet only [CHARGE_INTERNET_MILLIS] after the last sync,
+     * unless [internet] says otherwise (the debug command); on battery it first tries any network.
+     */
+    internal fun startPeriod(run: UpdateRun, internet: Boolean? = null): Boolean {
         if (host == null) return false
         if (run.again) {
             return updateAllowed(run.tier) && real?.hasSelection() == true && host.startBackgroundUpdate(run)
         }
+        val now = System.currentTimeMillis()
+        background?.ran(run.tier, now)
         if (!periodDue(run.tier)) return false
         transfers?.backgroundRunDue()
-        return host.startBackgroundUpdate(run)
+        val next = when (run.tier) {
+            UpdateTier.CHARGE -> run.copy(internet = internet ?: elapsed(engine.status.value.lastSyncMillis, CHARGE_INTERNET_MILLIS, now))
+            UpdateTier.BATTERY -> run.copy(anyNetwork = true)
+            else -> run
+        }
+        return host.startBackgroundUpdate(next)
+    }
+
+    /**
+     * The daily tick: from 24 hours after the last sync an urgent run for the changes, and from 72
+     * to 96 hours the notice that the phone has not synced, whose Sync now opens Avoska.
+     */
+    internal fun tick() {
+        if (host == null) return
+        val now = System.currentTimeMillis()
+        background?.ran(null, now)
+        val action = tickAction(engine.status.value.lastSyncMillis, now)
+        if (action.urgent && periodDue(UpdateTier.URGENT)) {
+            transfers?.backgroundRunDue()
+            host.startBackgroundUpdate(UpdateRun(UpdateTier.URGENT))
+        }
+        if (action.notify && settings.preferences.value.backgroundSync && real?.hasSelection() == true) {
+            TransferNotifications(appContext).apply { createChannel() }.notSynced()
+        }
     }
 
     /** Whether the run that works as [id] may go on; otherwise it is [installed] again, or gone. */

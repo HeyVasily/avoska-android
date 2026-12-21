@@ -28,9 +28,9 @@ class TransferNetworkTest {
     }
 
     @Test
-    fun automaticRunsWaitForTheChangesLevelAndLocalOnlyHasNone() {
+    fun automaticRunsWaitForTheChangesLevelAndLocalOnlyForAnyNetwork() {
         for (level in NetworkLevel.entries) {
-            val expected = if (level == NetworkLevel.LOCAL) null else level
+            val expected = if (level == NetworkLevel.LOCAL) NetworkLevel.EVERYWHERE else level
             assertEquals(level.name, expected, updateConstraint(SyncLevels(changes = level, large = NetworkLevel.LOCAL)))
         }
         assertNull(NetworkLevel.LOCAL.capability())

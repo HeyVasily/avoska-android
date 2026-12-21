@@ -723,17 +723,17 @@ class Scenario:
         self.edit_on_peer(name, BACKGROUND_BYTES)
         self.hold_transfer()
         before = self.cursor()
-        # What the periodic worker does when its 6 hours are due: WorkManager does not run a
-        # periodic worker before its time, so the period is started through its debug command.
-        self.wait(20, "a due background period starts a run that waits for charging",
-                  lambda: device.command("backgroundPeriod", tier="PERIODIC"))
+        # What the charging check does when it is due: WorkManager runs it only on its own
+        # schedule, so it is started through its debug command, as if 4 h had passed since a sync.
+        self.wait(20, "a due charging check starts a run that waits for charging",
+                  lambda: device.command("backgroundPeriod", tier="CHARGE"))
         self.wait(20, "the app process is killed", self.kill_app_process)
         self.wait(20, "the app process is gone", self.app_process_gone)
         self.battery(charging=True)
         self.wait(180, "charging starts the app process for the run", negate(self.app_process_gone))
         self.wait_probe(60, "the run works in the new process with Avoska closed",
                         lambda d: d["boot"] != before["boot"] and d["worker"]["starts"] == 1
-                        and d["worker"]["tier"] == "PERIODIC" and not d["session"]["visible"])
+                        and d["worker"]["tier"] == "CHARGE" and not d["session"]["visible"])
         self.wait(150, "the background run stages the edited file", device.has_part, (FOLDER, name))
         self.wait(30, "the background notification shows files and sizes",
                   self.notification_matches, "711", r"android\.text=.*0 of 1 file · ")
@@ -754,7 +754,7 @@ class Scenario:
         self.wait(10, "the part remains after the kill", device.has_part, (FOLDER, name))
         self.wait_probe(120, "the interrupted run works again in the new process",
                         lambda d: d["boot"] != before_kill["boot"] and d["worker"]["starts"] == 1
-                        and d["worker"]["tier"] == "PERIODIC" and d["transfer"]["phase"] == "RUNNING"
+                        and d["worker"]["tier"] == "CHARGE" and d["transfer"]["phase"] == "RUNNING"
                         and not d["session"]["visible"])
         self.wait(60, "the run has a connection after the kill", self.peer_connected)
         self.check("a run whose process is killed mid-file starts again by itself and keeps its part")

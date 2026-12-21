@@ -10,28 +10,36 @@ import app.avoska.AvoskaApp
 import app.avoska.Preferences
 import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.engine.NetworkLevel
-import app.avoska.engine.SyncLevels
 import app.avoska.engine.SyncFailure
+import app.avoska.engine.SyncKind
+import app.avoska.engine.TransferClass
 import app.avoska.engine.TransferPause
+import app.avoska.engine.TransferRequest
 import app.avoska.engine.TransferResult
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
-import java.util.concurrent.TimeUnit
 
 internal const val UPDATES = "updates"
-internal const val UPDATES_CHARGING = "updates-charging"
+internal const val UPDATES_CHARGE = "updates-charge"
+internal const val UPDATES_URGENT = "updates-urgent"
+
+/** Unique works of earlier versions, cancelled at every start. */
+internal val OLD_WORKS = listOf("background-periodic", "background-fallback", "updates-charging", "updates-charging-again")
 
 /**
  * Who asked for an automatic run. [AUTOMATIC] is offered by the app while a computer is connected;
- * [PERIODIC] and [FALLBACK] are the background periods. Every run in the unique work [chain] has
- * the same constraints, so a request that finds one there has nothing to add.
+ * [CHARGE], [BATTERY] and [URGENT] are started by the background checks. Every run in the unique
+ * work [chain] has the same constraints, so a request that finds one there has nothing to add.
  */
 internal enum class UpdateTier(val chain: String, val charging: Boolean) {
-    /** Every 6 hours while charging. */
-    PERIODIC(UPDATES_CHARGING, charging = true),
-    /** After 12 hours without a finished sync, without charging. */
-    FALLBACK(UPDATES, charging = false),
-    /** As [FALLBACK], but it outlives the background sync switch. */
+    /** On charge, at most hourly: a probe and a local pass; over the internet only 4 hours after the last sync. */
+    CHARGE(UPDATES_CHARGE, charging = true),
+    /** 12 hours after the last sync, on battery. */
+    BATTERY(UPDATES, charging = false),
+    /** From 24 hours after the last sync, expedited and for the Changes class only. */
+    URGENT(UPDATES_URGENT, charging = false),
+    /** The app's own offer while a computer is connected; it outlives the background sync switch. */
     AUTOMATIC(UPDATES, charging = false);
 
     val tag: String get() = "tier:$name"
@@ -44,25 +52,60 @@ internal enum class UpdateTier(val chain: String, val charging: Boolean) {
  * An automatic run of [tier] as WorkManager keeps it, in tags: unlike input data, they hold any
  * number of folders. [setAside] names the folders that earlier runs of the same chain left for lack
  * of a source. A run that comes [again] for the folders another one left is the last to do so.
+ * [internet]: a charging run may use the internet (4 hours since the last sync); [anyNetwork]: a
+ * run on battery first tries the network it finds, for a local computer, before it waits for the
+ * Changes level's.
  */
-internal data class UpdateRun(val tier: UpdateTier, val setAside: Set<String> = emptySet(), val again: Boolean = false) {
+internal data class UpdateRun(
+    val tier: UpdateTier,
+    val setAside: Set<String> = emptySet(),
+    val again: Boolean = false,
+    val internet: Boolean = true,
+    val anyNetwork: Boolean = false,
+) {
     val tags: Set<String>
-        get() = setAside.mapTo(mutableSetOf(tier.tag)) { ASIDE + it }.apply { if (again) add(AGAIN) }
+        get() = setAside.mapTo(mutableSetOf(tier.tag)) { ASIDE + it }.apply {
+            if (again) add(AGAIN)
+            if (!internet) add(LOCAL_ONLY)
+            if (anyNetwork) add(ANY_NETWORK)
+        }
+
+    /** The run's transfer: changes only for [UpdateTier.URGENT], local passes only without [internet]. */
+    val request: TransferRequest
+        get() = TransferRequest(
+            SyncKind.UPDATE,
+            classes = if (tier == UpdateTier.URGENT) setOf(TransferClass.CHANGES) else TransferClass.entries.toSet(),
+            internet = internet,
+        )
+
+    /**
+     * The network the run waits for: none for a charging run without the internet, any for a first
+     * try on battery, else the Changes level's ([changes]).
+     */
+    fun network(changes: NetworkLevel): NetworkLevel? = when {
+        tier == UpdateTier.CHARGE && !internet -> null
+        anyNetwork -> NetworkLevel.EVERYWHERE
+        else -> changes
+    }
 
     companion object {
         private const val ASIDE = "aside:"
         private const val AGAIN = "again"
+        private const val LOCAL_ONLY = "local-only"
+        private const val ANY_NETWORK = "any-network"
 
         fun of(tags: Set<String>) = UpdateRun(
             tier = UpdateTier.entries.firstOrNull { it.tag in tags } ?: UpdateTier.AUTOMATIC,
             setAside = tags.filter { it.startsWith(ASIDE) }.mapTo(mutableSetOf()) { it.removePrefix(ASIDE) },
             again = AGAIN in tags,
+            internet = LOCAL_ONLY !in tags,
+            anyNetwork = ANY_NETWORK in tags,
         )
     }
 }
 
-/** Runs in [UPDATES] are tagged with the network they were installed with. */
-internal val NetworkLevel.tag: String get() = "network:$name"
+/** Runs are tagged with the network they were installed with. */
+internal val NetworkLevel?.tag: String get() = "network:${this?.name ?: "NONE"}"
 
 /**
  * Whether an automatic run of [tier] may start, work or continue. This is the only rule, read from
@@ -70,15 +113,44 @@ internal val NetworkLevel.tag: String get() = "network:$name"
  * automatic runs nor paused a sync.
  */
 internal fun updateAllowed(prefs: Preferences, tier: UpdateTier): Boolean =
-    !prefs.offlineMode && backgroundScheduled(prefs.backgroundSync || tier == UpdateTier.AUTOMATIC, prefs.levels) &&
-        prefs.userHold == null
+    !prefs.offlineMode && (prefs.backgroundSync || tier == UpdateTier.AUTOMATIC) && prefs.userHold == null
 
-/** Whether a fallback period has work: no sync finished for [FALLBACK_HOURS]. A time ahead of the clock does not count. */
-internal fun fallbackDue(lastSync: Long?, now: Long): Boolean =
-    lastSync == null || now - lastSync !in 0 until FALLBACK_MILLIS
+/** Whether [period] has passed since [last]; never seen, or a time ahead of the clock, counts as passed. */
+internal fun elapsed(last: Long?, period: Long, now: Long): Boolean = last == null || now - last !in 0 until period
 
-/** Whether background periods are scheduled: the switch is on and automatic runs have a network to wait for. */
-internal fun backgroundScheduled(enabled: Boolean, levels: SyncLevels): Boolean = enabled && updateConstraint(levels) != null
+/** When the background checks are due; each re-enqueues itself, and a finished sync moves them. */
+internal data class BackgroundPlan(val charge: Long, val battery: Long, val tick: Long)
+
+/**
+ * The due times: the charging check an hour after the last probe on charge, the battery check 12
+ * hours and the tick 24 hours after the last finished sync or their own last run, whichever is
+ * later. Times ahead of the clock count as passed.
+ */
+internal fun backgroundPlan(now: Long, lastSync: Long?, checks: BackgroundChecks): BackgroundPlan {
+    fun due(period: Long, vararg last: Long?): Long {
+        val latest = last.filterNotNull().filter { it <= now }.maxOrNull()
+        return if (elapsed(latest, period, now)) now else checkNotNull(latest) + period
+    }
+    return BackgroundPlan(
+        charge = due(PROBE_MILLIS, checks.probe),
+        battery = due(BATTERY_MILLIS, lastSync, checks.battery),
+        tick = due(TICK_MILLIS, lastSync, checks.tick),
+    )
+}
+
+/** When each background check last ran. */
+internal data class BackgroundChecks(val probe: Long? = null, val battery: Long? = null, val tick: Long? = null)
+
+/** What the daily tick does after the last sync: an urgent run from 24 hours, and the notice from 72 to 96. */
+internal data class TickAction(val urgent: Boolean, val notify: Boolean)
+
+internal fun tickAction(lastSync: Long?, now: Long): TickAction {
+    val since = if (lastSync == null || lastSync > now) null else now - lastSync
+    return TickAction(
+        urgent = since == null || since >= TICK_MILLIS,
+        notify = since != null && since in NOTICE_FROM_MILLIS until NOTICE_UNTIL_MILLIS,
+    )
+}
 
 /**
  * Whether leaving the app posts the notice that an update waits: Android restricts the app's
@@ -93,26 +165,85 @@ internal fun updateWaitingNotice(
     transferShown: Boolean,
 ): Boolean = restricted && enabled && syncAllowed && pendingFiles && !transferShown
 
-internal const val PERIOD_HOURS = 6L
-internal const val FALLBACK_HOURS = 12L
-private val FALLBACK_MILLIS = TimeUnit.HOURS.toMillis(FALLBACK_HOURS)
+private const val HOUR = 3_600_000L
+internal const val PROBE_MILLIS = HOUR
+/** A charging run uses the internet only this long after the last sync. */
+internal const val CHARGE_INTERNET_MILLIS = 4 * HOUR
+internal const val BATTERY_MILLIS = 12 * HOUR
+internal const val TICK_MILLIS = 24 * HOUR
+private const val NOTICE_FROM_MILLIS = 72 * HOUR
+private const val NOTICE_UNTIL_MILLIS = 96 * HOUR
 
 /**
  * Time an automatic run may work before it hands over to a continuation: Android stops plain
  * WorkManager work after 10 minutes, and the run still flushes and stops Syncthing.
  */
 internal const val UPDATE_BUDGET_MILLIS = 9 * 60 * 1_000L
+/** On charge Android lets a job run longer (AOSP); after a timeout stop the plain budget applies again. */
+internal const val CHARGE_BUDGET_MILLIS = 25 * 60 * 1_000L
+/** An expedited run: Android guarantees it a few minutes. */
+internal const val URGENT_BUDGET_MILLIS = 150 * 1_000L
+/** An expedited run waits this long for a computer, not the usual window. */
+internal const val URGENT_CONNECT_MILLIS = 60 * 1_000L
 
-internal fun updateConstraints(network: NetworkLevel, charging: Boolean): Constraints =
+/** The budget of a run of [tier]; [chargeTimedOut]: Android stopped a charging run at its time limit before. */
+internal fun updateBudget(tier: UpdateTier, chargeTimedOut: Boolean): Long = when (tier) {
+    UpdateTier.CHARGE -> if (chargeTimedOut) UPDATE_BUDGET_MILLIS else CHARGE_BUDGET_MILLIS
+    UpdateTier.URGENT -> URGENT_BUDGET_MILLIS
+    else -> UPDATE_BUDGET_MILLIS
+}
+
+/** A run's constraints: [network] null needs none. */
+internal fun updateConstraints(network: NetworkLevel?, charging: Boolean, batteryNotLow: Boolean = true): Constraints =
     Constraints.Builder()
-        .setRequiredNetworkRequest(
-            transferNetworkRequest(network),
-            if (network == NetworkLevel.WIFI) NetworkType.UNMETERED else NetworkType.CONNECTED,
-        )
+        .apply {
+            if (network == null) setRequiredNetworkType(NetworkType.NOT_REQUIRED)
+            else setRequiredNetworkRequest(
+                transferNetworkRequest(network),
+                if (network == NetworkLevel.WIFI) NetworkType.UNMETERED else NetworkType.CONNECTED,
+            )
+        }
         .setRequiresCharging(charging)
-        .setRequiresBatteryNotLow(true)
+        .setRequiresBatteryNotLow(batteryNotLow)
         .setRequiresStorageNotLow(true)
         .build()
+
+/**
+ * The times of the last probe on charge and whether Android stopped a charging run at its time
+ * limit, kept across processes.
+ */
+internal class BackgroundState(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences("background-state", Context.MODE_PRIVATE)
+    /** Emits the checks whenever one ran, so the next ones are scheduled from it. */
+    val changes = MutableStateFlow(checks())
+
+    fun checks() = BackgroundChecks(time(LAST_PROBE), time(LAST_BATTERY), time(LAST_TICK))
+
+    /** Records that the check of [tier] ([UpdateTier.CHARGE] or [UpdateTier.BATTERY]), or the tick, ran at [now]. */
+    fun ran(tier: UpdateTier?, now: Long) {
+        val key = when (tier) {
+            UpdateTier.CHARGE -> LAST_PROBE
+            UpdateTier.BATTERY -> LAST_BATTERY
+            null -> LAST_TICK
+            else -> return
+        }
+        prefs.edit().putLong(key, now).commit()
+        changes.value = checks()
+    }
+
+    private fun time(key: String) = prefs.getLong(key, -1).takeIf { it >= 0 }
+
+    var chargeTimedOut: Boolean
+        get() = prefs.getBoolean(CHARGE_TIMED_OUT, false)
+        set(value) { prefs.edit().putBoolean(CHARGE_TIMED_OUT, value).apply() }
+
+    private companion object {
+        const val LAST_PROBE = "lastProbe"
+        const val LAST_BATTERY = "lastBattery"
+        const val LAST_TICK = "lastTick"
+        const val CHARGE_TIMED_OUT = "chargeTimedOut"
+    }
+}
 
 /**
  * What WorkManager does after [result]. Every failure is tried again, except a lack of space:
@@ -128,11 +259,14 @@ internal fun workResult(result: TransferResult): ListenableWorker.Result = when 
         ListenableWorker.Result.success()
 }
 
-/** A background period, or the second try for folders a run left: it asks for an automatic run when one is due. */
+/**
+ * A background check (on charge, on battery, the daily tick), or the second try for folders a run
+ * left: it asks for an automatic run when one is due, and schedules the next check.
+ */
 class BackgroundWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result = DiagnosticLog.worker("a background sync check") {
         val container = withContext(Dispatchers.Main.immediate) { (applicationContext as AvoskaApp).container() }
-        container.startPeriod(UpdateRun.of(tags))
+        if (TICK_TAG in tags) container.tick() else container.startPeriod(UpdateRun.of(tags))
         Result.success()
     }
 }

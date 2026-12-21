@@ -53,7 +53,8 @@ class EngineCommandProvider : ContentProvider() {
                         automaticSync = { enabled -> container.transfers?.setUpdatesEnabled(enabled) },
                         backgroundPeriod = { name ->
                             val tier = UpdateTier.entries.firstOrNull { it.name == name && it != UpdateTier.AUTOMATIC }
-                            tier != null && withContext(Dispatchers.Default) { container.startPeriod(UpdateRun(tier)) }
+                            // A charging run as if 4 hours had passed since the last sync: it may use the internet.
+                            tier != null && withContext(Dispatchers.Default) { container.startPeriod(UpdateRun(tier), internet = true) }
                         },
                         secondTry = { seconds -> withContext(Dispatchers.Default) { hastenSecondTry(context, seconds) } },
                         changeHold = { stage ->
@@ -75,7 +76,7 @@ class EngineCommandProvider : ContentProvider() {
     /** The same work with a shorter delay: Android still decides on its own when to run it. */
     private fun hastenSecondTry(context: Context, seconds: Long): Boolean {
         val work = WorkManager.getInstance(context)
-        val name = UpdateTier.PERIODIC.again
+        val name = UpdateTier.CHARGE.again
         val armed = work.getWorkInfosForUniqueWork(name).get().singleOrNull { !it.state.isFinished } ?: return false
         val sooner = OneTimeWorkRequestBuilder<BackgroundWorker>().setInitialDelay(seconds, TimeUnit.SECONDS)
             .apply { armed.tags.forEach(::addTag) }

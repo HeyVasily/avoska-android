@@ -402,6 +402,10 @@
     <string name="update_waiting">Update waiting</string>
     <!-- Text of that notification. "Sync now" must be the same words as the button (string sync_now). -->
     <string name="update_waiting_text">Android limits Avoska in the background. Tap Sync now to download the selected files.</string>
+    <!-- Notification title when the phone has not synced for three days. Keep under 30 characters. -->
+    <string name="not_synced">Not synced for 3 days</string>
+    <!-- Text of that notification. "Sync now" must be the same words as the button (string sync_now). -->
+    <string name="not_synced_text">Tap Sync now to sync the selected folders with your computer.</string>
     <!-- Notification button: opens Avoska and starts a Sync. -->
     <string name="sync_now">Sync now</string>
 
