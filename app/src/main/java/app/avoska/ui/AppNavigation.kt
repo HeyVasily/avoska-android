@@ -3,6 +3,7 @@ package app.avoska.ui
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -414,6 +415,8 @@ internal fun AppNavigation(
                         // The strip of changes and the Pending changes screen above it share their bounds, no other
                         // pair. Kept from the first composition, so the key outlasts the entry while Back animates.
                         val changesKey = remember { pendingChangesKey(key, backStack.toList()) }
+                        // Pairing and the first-run wait need the computers' lists on any network.
+                        if (key is Screen.AddDevice || key is Screen.ConnectFolder) HoldChanges(engine, active)
                         CompositionLocalProvider(LocalPendingChangesKey provides changesKey) {
                             when (key) {
                                 Screen.Folders, Screen.StorageFolders -> FoldersScreen(
@@ -604,5 +607,14 @@ internal fun AppNavigation(
             },
             onDismiss = { settings.setRestoreNotice(false) },
         )
+    }
+}
+
+/** Allows changes on the current network while this screen is shown ([SyncEngine.holdChanges]). */
+@Composable
+private fun HoldChanges(engine: SyncEngine, active: Boolean) {
+    DisposableEffect(engine, active) {
+        val release = if (active) engine.holdChanges() else null
+        onDispose { release?.invoke() }
     }
 }

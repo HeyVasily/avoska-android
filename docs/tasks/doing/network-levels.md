@@ -210,7 +210,9 @@ Emulator CI on the head: instrumentation suite, and the e2e scenario "Wi-Fi off"
   privacy note on the probe and the `background_sync_hint` text follow the levels, the schedule and
   the bar. Scenes: `changes-network` replaces `sync-network` (also on the store list),
   `files-bar-*` and `files-once*` show the bar states and the one-time questions, through
-  `DemoSyncEngine.showNetwork`.
+  `DemoSyncEngine.showNetwork`. The settings mockup and the framed store shot follow the levels.
+- Add a device and the wait for a computer's folder hold changes on the current network while on
+  screen (`SyncEngine.holdChanges`).
 
 ## Next
 - `dev/e2e/run.py` and `dev/resilience/run.py` still drive the old bar: the "Sync" button, idle
@@ -219,7 +221,3 @@ Emulator CI on the head: instrumentation suite, and the e2e scenario "Wi-Fi off"
   without work), the quiet end of a Sync that loses its network, and the "Wi-Fi off: large files
   wait, small ones arrive, Download now with the dialog" scenario; then the Emulator workflow on
   the PR head.
-- The pairing and first-run wait screens do not hold a Changes override yet (design §6).
-- `docs/design/mockups/settings.html` still shows the single Sync network setting.
-- `docs/store/screenshots/framed/05-sync-network-*.png` are the old screen: `render.py` (Pillow)
-  must render `05-changes-network-*.png` from the new plain shots.

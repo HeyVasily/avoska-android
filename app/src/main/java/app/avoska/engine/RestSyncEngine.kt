@@ -69,6 +69,8 @@ internal class RestSyncEngine(
     private val decide: () -> Decision = { decisions.value },
     /** Allows [classes] once on the current network, for the Sync that starts next. Empty: none. */
     private val allowOnce: (Set<TransferClass>) -> Unit = {},
+    /** Allows changes on the current network until the returned release; see [SyncEngine.holdChanges]. */
+    private val changesHold: () -> () -> Unit = { {} },
     transferHost: TransferHost,
     userHolds: UserHolds = UserHoldInMemory(),
     /** The bridge's network options as saved; a session starts with them once no transfer holds it. */
@@ -567,6 +569,8 @@ internal class RestSyncEngine(
     }
 
     override fun startSync(): Boolean = transfers.request(TransferRequest(SyncKind.SYNC))
+
+    override fun holdChanges(): () -> Unit = changesHold()
 
     override fun syncOnce(classes: Set<TransferClass>): Boolean {
         allowOnce(classes)

@@ -66,6 +66,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import java.time.YearMonth
@@ -116,13 +117,25 @@ class AppContainer(context: Context, demo: Boolean) {
     /** A one-time permission the user gave for the Sync that runs now; never saved. */
     private val override = MutableStateFlow<Override?>(null)
     private var overrides = 0L
+    /** Open pairing and first-run wait screens: changes are allowed on whatever network is current. */
+    private val changesHolds = MutableStateFlow(0)
+
+    /** The user's one-time permission, else changes on the current network while a screen holds them. */
+    private fun currentOverride(): Override? = override.value ?: network?.value?.key
+        ?.takeIf { changesHolds.value > 0 }?.let { Override(setOf(TransferClass.CHANGES), it, 0) }
+
+    private fun holdChanges(): () -> Unit {
+        changesHolds.update { it + 1 }
+        var released = false
+        return { if (!released) { released = true; changesHolds.update { it - 1 } } }
+    }
 
     /** What may transfer now, read from the current levels, network, links and permission at each call. */
     private fun decision(): Decision = if (network == null) Decision.ANYWHERE else decide(
-        settings.preferences.value.levels, network.value, local = local(), override.value,
+        settings.preferences.value.levels, network.value, local = local(), currentOverride(),
     )
     internal val decisions: StateFlow<Decision> = if (network == null) MutableStateFlow(Decision.ANYWHERE) else {
-        combine(network, settings.preferences, peerLinks, localFound, override) { _, _, _, _, _ -> decision() }
+        combine(network, settings.preferences, peerLinks, localFound, combine(override, changesHolds, ::Pair)) { _, _, _, _, _ -> decision() }
             .stateIn(appScope, SharingStarted.Eagerly, decision())
     }
 
@@ -355,6 +368,7 @@ class AppContainer(context: Context, demo: Boolean) {
             localFound = localFound,
             decide = ::decision,
             allowOnce = ::allowOnce,
+            changesHold = ::holdChanges,
             pendingRestore = pendingRestore,
             deviceName = preferredDeviceName(
                 Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME),

@@ -71,6 +71,12 @@ interface SyncEngine {
      * the permission ends with the Sync, on another network or with a change of the levels.
      */
     fun syncOnce(classes: Set<TransferClass>): Boolean = startSync()
+
+    /**
+     * Allows changes on the current network while the returned release is not called, whatever the
+     * levels say: pairing and the first-run wait need the computers' lists. Never saved.
+     */
+    fun holdChanges(): () -> Unit = {}
     /** False when the pause could not be saved: the sync or download then goes on. */
     fun pauseSync(): Boolean
 

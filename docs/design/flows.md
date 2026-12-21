@@ -18,7 +18,7 @@ The app follows the Syncthing model. It can be connected to any number of device
 
 ## When Syncthing runs
 
-- App visible: Syncthing runs and connects in the session the Changes level (flow 9) allows on the current network; elsewhere in a local-only session that reaches only computers on a local network, with the stored list. A refresh queues an automatic sync in WorkManager while selected content waits to download.
+- App visible: Syncthing runs and connects in the session the Changes level (flow 9) allows on the current network; elsewhere in a local-only session that reaches only computers on a local network, with the stored list. Add a device and the wait for a computer's folder (flow 1) allow changes on any network while they are on screen. A refresh queues an automatic sync in WorkManager while selected content waits to download.
 - A running transfer job also keeps Syncthing running. On an orderly session stop, after a job or an app visit, the app reconciles once more and removes unmatched tombstoned copies.
 - Downloads run only in a background job: Sync (flow 5), automatic sync (flow 5a) and Download now (flow 6). Sync and automatic sync move changes and large files only on the networks their levels (flow 9) allow, or once after the user confirms.
 - Offline mode on: Syncthing does not run and the app uses no network.
