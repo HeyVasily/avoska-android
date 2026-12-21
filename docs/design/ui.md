@@ -10,7 +10,7 @@ Standalone HTML files in [mockups/](mockups/), each showing three screens in the
 |---|---|
 | `files.html` | All files, On device tab, syncing |
 | `files-states.html` | File menu, remove confirmation, offline mode |
-| `settings.html` | Settings, sync network, my device ID |
+| `settings.html` | Settings, network levels, my device ID |
 | `first-launch.html` | Add device, folder offer, notification states |
 
 ## Style
@@ -146,7 +146,7 @@ A device sheet shows the Introducer switch and the name of the device that intro
 On My device ID, Share sends the device ID with the line “In Syncthing choose Add Remote
 Device and paste this ID”. Copy copies the ID alone.
 
-Screens without a mockup follow the Sync changes on screen, the Sync network screen of `settings.html`:
+Screens without a mockup follow the Sync changes on screen of `settings.html`:
 
 - Discovery and relays: an intro line, three radio rows (Public servers, Off, Your servers) with a hint each. Your servers shows three multi-line fields (Discovery servers, Relays, STUN servers) with "One per line, up to 8" or the problem under each. Save is a filled button, enabled when something changed; under it "Saved" after a successful save, until the next change, and a waiting change says so. With Public servers, a collapsed "Show addresses" row with a chevron follows Save; it expands Syncthing's public discovery, relay pool and STUN addresses, where long-press selects an address, web addresses open in the browser, and each address has a Copy button. Back, from the arrow or the system, with changes not saved asks "Discard changes?" with Discard and Keep editing.
 - Open source software: a Settings row under This phone with the subtitle “Components Avoska uses and their licenses” opens a scrollable list of components with their version and license. Each row opens the full license and notices, with a View source link for Syncthing. View source opens the link in a browser or displays a selectable URL.

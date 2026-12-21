@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Settings, sync network, my device ID</title>
+<title>Settings, network levels, my device ID</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500&family=Roboto+Mono&display=swap">
 <style>
 body{margin:0}
@@ -26,6 +26,8 @@ body{margin:0}
 .sw::after{content:"";position:absolute;inset:-8px 0}
 .ph .sw.off{background:var(--off);border:2px solid var(--out);padding:6px}
 .sw.off i{width:16px;height:16px;border-radius:8px;background:var(--out)}
+.ph .sw.on{background:var(--pri);justify-content:flex-end;padding:4px}
+.sw.on i{width:24px;height:24px;border-radius:12px;background:var(--onpri)}
 .rd{width:20px;height:20px;box-sizing:border-box;border-radius:10px;border:2px solid var(--out);display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .rd.on{border-color:var(--pri)}
 .rd.on i{width:10px;height:10px;border-radius:5px;background:var(--pri)}
@@ -60,7 +62,10 @@ body{margin:0}
 <button class="r"><svg class="ic sub" aria-hidden="true"><use href="#folder"/></svg><span class="g">Movies</span><span class="sub">3 devices</span></button>
 <button class="r"><svg class="ic sub" aria-hidden="true"><use href="#folder"/></svg><span class="g">Books</span><span class="sub">1 device</span></button>
 <div class="sec">Sync</div>
-<button class="r"><span class="g">Sync network</span><span class="sub">Wi-Fi</span><svg class="ic sub" aria-hidden="true"><use href="#next"/></svg></button>
+<div class="r"><div class="g">Background sync<div class="sub">Syncs with Avoska closed: on charge, and every 12 hours otherwise</div></div><button class="sw on" aria-pressed="true" aria-label="Background sync"><i></i></button></div>
+<button class="r"><span class="g">Sync changes on</span><span class="sub">Wi-Fi + mobile</span><svg class="ic sub" aria-hidden="true"><use href="#next"/></svg></button>
+<button class="r"><span class="g">Download large files on</span><span class="sub">Wi-Fi</span><svg class="ic sub" aria-hidden="true"><use href="#next"/></svg></button>
+<button class="r"><span class="g">Large file size</span><span class="sub">5 MB</span><svg class="ic sub" aria-hidden="true"><use href="#next"/></svg></button>
 <div class="r"><div class="g">Offline mode<div class="sub">The app uses no network</div></div><button class="sw off" aria-pressed="false" aria-label="Offline mode"><i></i></button></div>
 <div class="sec">This phone</div>
 <button class="r"><span class="g">Show my device ID</span><svg class="ic sub" aria-hidden="true"><use href="#next"/></svg></button>
@@ -68,14 +73,14 @@ body{margin:0}
 <button class="r"><span class="g">About and licences</span><svg class="ic sub" aria-hidden="true"><use href="#next"/></svg></button>
 </div></div>
 
-<div class="col"><div class="cap">Sync network · light</div>
+<div class="col"><div class="cap">Sync changes on · light</div>
 <div class="ph">
-<div class="top"><button class="ib" aria-label="Back to settings"><svg class="ic" aria-hidden="true"><use href="#back"/></svg></button><div class="ttl">Sync network</div></div>
-<div class="sub" style="padding: 8px 16px 16px 16px">Where the Sync button may download. Downloading one file from its menu works on any network.</div>
-<button class="r" style="min-height: 72px" aria-pressed="false"><span class="rd"><i></i></span><span class="g">Off<span class="sub" style="display: block">No Sync. Only single-file downloads.</span></span></button>
-<button class="r" style="min-height: 72px" aria-pressed="true"><span class="rd on"><i></i></span><span class="g">Wi-Fi<span class="sub" style="display: block">Default</span></span></button>
-<button class="r" style="min-height: 72px" aria-pressed="false"><span class="rd"><i></i></span><span class="g">Wi-Fi and mobile data<span class="sub" style="display: block">Not while roaming</span></span></button>
-<button class="r" style="min-height: 72px" aria-pressed="false"><span class="rd"><i></i></span><span class="g">Any network<span class="sub" style="display: block">Including roaming</span></span></button>
+<div class="top"><button class="ib" aria-label="Back to settings"><svg class="ic" aria-hidden="true"><use href="#back"/></svg></button><div class="ttl">Sync changes on</div></div>
+<div class="sub" style="padding: 8px 16px 16px 16px">File lists, changes from this phone and files up to the large file size, both ways. A computer on the same network or hotspot is always used. Download now works on any network.</div>
+<button class="r" style="min-height: 72px" aria-pressed="false"><span class="rd"><i></i></span><span class="g">Local only<span class="sub" style="display: block">Same network or hotspot</span></span></button>
+<button class="r" style="min-height: 72px" aria-pressed="false"><span class="rd"><i></i></span><span class="g">Wi-Fi<span class="sub" style="display: block">Or another unlimited network</span></span></button>
+<button class="r" style="min-height: 72px" aria-pressed="true"><span class="rd on"><i></i></span><span class="g">Wi-Fi + mobile<span class="sub" style="display: block">Not while roaming</span></span></button>
+<button class="r" style="min-height: 72px" aria-pressed="false"><span class="rd"><i></i></span><span class="g">Everywhere<span class="sub" style="display: block">Including roaming</span></span></button>
 </div></div>
 
 <div class="col"><div class="cap">My device ID · light</div>
@@ -102,7 +107,10 @@ body{margin:0}
 <button class="r"><svg class="ic sub" aria-hidden="true"><use href="#folder"/></svg><span class="g">Movies</span><span class="sub">3 devices</span></button>
 <button class="r"><svg class="ic sub" aria-hidden="true"><use href="#folder"/></svg><span class="g">Books</span><span class="sub">1 device</span></button>
 <div class="sec">Sync</div>
-<button class="r"><span class="g">Sync network</span><span class="sub">Wi-Fi</span><svg class="ic sub" aria-hidden="true"><use href="#next"/></svg></button>
+<div class="r"><div class="g">Background sync<div class="sub">Syncs with Avoska closed: on charge, and every 12 hours otherwise</div></div><button class="sw on" aria-pressed="true" aria-label="Background sync"><i></i></button></div>
+<button class="r"><span class="g">Sync changes on</span><span class="sub">Wi-Fi + mobile</span><svg class="ic sub" aria-hidden="true"><use href="#next"/></svg></button>
+<button class="r"><span class="g">Download large files on</span><span class="sub">Wi-Fi</span><svg class="ic sub" aria-hidden="true"><use href="#next"/></svg></button>
+<button class="r"><span class="g">Large file size</span><span class="sub">5 MB</span><svg class="ic sub" aria-hidden="true"><use href="#next"/></svg></button>
 <div class="r"><div class="g">Offline mode<div class="sub">The app uses no network</div></div><button class="sw off" aria-pressed="false" aria-label="Offline mode"><i></i></button></div>
 <div class="sec">This phone</div>
 <button class="r"><span class="g">Show my device ID</span><svg class="ic sub" aria-hidden="true"><use href="#next"/></svg></button>
@@ -110,14 +118,14 @@ body{margin:0}
 <button class="r"><span class="g">About and licences</span><svg class="ic sub" aria-hidden="true"><use href="#next"/></svg></button>
 </div></div>
 
-<div class="col"><div class="cap">Sync network · dark</div>
+<div class="col"><div class="cap">Sync changes on · dark</div>
 <div class="ph">
-<div class="top"><button class="ib" aria-label="Back to settings"><svg class="ic" aria-hidden="true"><use href="#back"/></svg></button><div class="ttl">Sync network</div></div>
-<div class="sub" style="padding: 8px 16px 16px 16px">Where the Sync button may download. Downloading one file from its menu works on any network.</div>
-<button class="r" style="min-height: 72px" aria-pressed="false"><span class="rd"><i></i></span><span class="g">Off<span class="sub" style="display: block">No Sync. Only single-file downloads.</span></span></button>
-<button class="r" style="min-height: 72px" aria-pressed="true"><span class="rd on"><i></i></span><span class="g">Wi-Fi<span class="sub" style="display: block">Default</span></span></button>
-<button class="r" style="min-height: 72px" aria-pressed="false"><span class="rd"><i></i></span><span class="g">Wi-Fi and mobile data<span class="sub" style="display: block">Not while roaming</span></span></button>
-<button class="r" style="min-height: 72px" aria-pressed="false"><span class="rd"><i></i></span><span class="g">Any network<span class="sub" style="display: block">Including roaming</span></span></button>
+<div class="top"><button class="ib" aria-label="Back to settings"><svg class="ic" aria-hidden="true"><use href="#back"/></svg></button><div class="ttl">Sync changes on</div></div>
+<div class="sub" style="padding: 8px 16px 16px 16px">File lists, changes from this phone and files up to the large file size, both ways. A computer on the same network or hotspot is always used. Download now works on any network.</div>
+<button class="r" style="min-height: 72px" aria-pressed="false"><span class="rd"><i></i></span><span class="g">Local only<span class="sub" style="display: block">Same network or hotspot</span></span></button>
+<button class="r" style="min-height: 72px" aria-pressed="false"><span class="rd"><i></i></span><span class="g">Wi-Fi<span class="sub" style="display: block">Or another unlimited network</span></span></button>
+<button class="r" style="min-height: 72px" aria-pressed="true"><span class="rd on"><i></i></span><span class="g">Wi-Fi + mobile<span class="sub" style="display: block">Not while roaming</span></span></button>
+<button class="r" style="min-height: 72px" aria-pressed="false"><span class="rd"><i></i></span><span class="g">Everywhere<span class="sub" style="display: block">Including roaming</span></span></button>
 </div></div>
 
 <div class="col"><div class="cap">My device ID · dark</div>
