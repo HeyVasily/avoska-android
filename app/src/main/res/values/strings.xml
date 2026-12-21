@@ -139,6 +139,38 @@
     <string name="play_screen_off">Keep playing with the screen off</string>
     <string name="play_screen_off_hint">The sound goes on when the screen turns off</string>
     <string name="section_about">About</string>
+    <string name="section_backup">Backup</string>
+    <!-- Settings switch: computers, folders and settings go to Android's backup with Google. -->
+    <string name="backup_google">Back up to Google</string>
+    <!-- Hints under "Back up to Google". %1$s is the date of the last backup. -->
+    <string name="backup_last">Computers, folders and settings, encrypted. Last backup: %1$s</string>
+    <string name="backup_none_yet">Computers, folders and settings, encrypted. No backup yet</string>
+    <string name="backup_off">Off</string>
+    <string name="backup_no_screen_lock">Set a screen lock: it encrypts the backup</string>
+    <string name="backup_not_encrypted">Waiting for Android to encrypt the backup</string>
+    <string name="export_settings">Export settings…</string>
+    <string name="import_settings">Import settings…</string>
+    <string name="export_done">Settings exported</string>
+    <string name="export_failed">The settings could not be exported</string>
+    <string name="import_invalid">This file is not an Avoska settings file</string>
+    <string name="import_done">Settings imported</string>
+    <string name="import_failed">The settings could not be imported</string>
+    <string name="import_title">Import settings?</string>
+    <!-- %1$s lists what the file adds, such as "2 computers (Laptop, Desktop) and 3 folders". -->
+    <string name="import_text">Replaces the settings and adds %1$s. Folders already on this phone keep their selection.</string>
+    <string name="import_text_nothing_new">Replaces the settings. This phone already has the computers and folders in the file.</string>
+    <string name="import_and">" and "</string>
+    <plurals name="import_computers">
+        <item quantity="one">%1$d computer (%2$s)</item>
+        <item quantity="other">%1$d computers (%2$s)</item>
+    </plurals>
+    <plurals name="import_folders">
+        <item quantity="one">%1$d folder</item>
+        <item quantity="other">%1$d folders</item>
+    </plurals>
+    <string name="import_action">Import</string>
+    <string name="restore_notice_title">Accept this phone on your computers</string>
+    <string name="restore_notice_text">Each computer added from the backup has to accept this phone once: in Syncthing on the computer, add the phone with its device ID, then share each folder with it.</string>
     <string name="add_device">Add device</string>
     <plurals name="folder_devices">
         <item quantity="one">%1$d device</item>

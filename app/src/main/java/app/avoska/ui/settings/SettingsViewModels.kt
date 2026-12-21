@@ -6,6 +6,9 @@ import app.avoska.AppSettings
 import app.avoska.R
 import app.avoska.Preferences
 import app.avoska.SyncNetwork
+import app.avoska.backup.GoogleBackupState
+import app.avoska.backup.ImportPreview
+import app.avoska.backup.SettingsBackup
 import app.avoska.engine.DataUsed
 import app.avoska.engine.Device
 import app.avoska.engine.EngineStatus
@@ -13,6 +16,7 @@ import app.avoska.engine.ListSource
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.SharedFolder
 import app.avoska.engine.SyncEngine
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -44,6 +48,7 @@ private fun build(status: EngineStatus, prefs: Preferences) = SettingsUiState(
     usedBytes = status.onDeviceBytes,
     freeBytes = status.freeBytes,
     canEditDevices = status.listSource == ListSource.LIVE,
+    backupToGoogle = prefs.backupToGoogle,
 )
 
 data class SettingsUiState(
@@ -58,6 +63,7 @@ data class SettingsUiState(
     val freeBytes: Long,
     val canEditDevices: Boolean = false,
     val playWithScreenOff: Boolean = true,
+    val backupToGoogle: Boolean = true,
 )
 
 sealed interface SettingsItem {
@@ -75,7 +81,11 @@ data class ItemSheet(
     val retryIntroducer: Boolean? = null,
 )
 
-class SettingsViewModel(private val engine: SyncEngine, private val settings: AppSettings) : ViewModel() {
+class SettingsViewModel(
+    private val engine: SyncEngine,
+    private val settings: AppSettings,
+    private val backup: SettingsBackup = SettingsBackup(settings, engine),
+) : ViewModel() {
     val uiState: StateFlow<SettingsUiState> = combine(engine.status, settings.preferences, ::build)
         .stateIn(
             viewModelScope,
@@ -192,6 +202,54 @@ class SettingsViewModel(private val engine: SyncEngine, private val settings: Ap
     fun setPlayWithScreenOff(enabled: Boolean) = settings.setPlayWithScreenOff(enabled)
 
     fun setBackgroundSync(enabled: Boolean) = settings.setBackgroundSync(enabled)
+
+    private val backupChecks = MutableStateFlow(0)
+
+    /** Read again on each [checkBackup], since the screen lock and the backup agent change it outside the app. */
+    val googleBackup: StateFlow<GoogleBackupState> = combine(settings.preferences, backupChecks) { prefs, _ -> backup.googleState(prefs) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), backup.googleState(settings.preferences.value))
+
+    fun checkBackup() = backupChecks.update { it + 1 }
+
+    /** Scrolls the Backup section into view once; for screenshot scenes. */
+    internal var revealBackup = false
+
+    fun setBackupToGoogle(enabled: Boolean) = settings.setBackupToGoogle(enabled)
+
+    private val backupMessage = Channel<Int>(Channel.BUFFERED)
+    val backupMessages = backupMessage.receiveAsFlow()
+
+    private val importing = MutableStateFlow<ImportPreview?>(null)
+
+    /** The checked file waiting for the user's confirmation. */
+    val importPreview: StateFlow<ImportPreview?> = importing.asStateFlow()
+
+    /** The file to export; null, with a message, while the settings cannot be read. */
+    fun exportDocument(): ByteArray? = backup.export().also { if (it == null) backupMessage.trySend(R.string.export_failed) }
+
+    fun exported(saved: Boolean) {
+        backupMessage.trySend(if (saved) R.string.export_done else R.string.export_failed)
+    }
+
+    /** [bytes]: the picked file, null when it could not be read. */
+    fun openImport(bytes: ByteArray?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val preview = bytes?.let(backup::preview)
+            if (preview == null) backupMessage.send(R.string.import_invalid) else importing.value = preview
+        }
+    }
+
+    fun confirmImport() {
+        val preview = importing.value ?: return
+        importing.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            backupMessage.send(if (backup.import(preview.document)) R.string.import_done else R.string.import_failed)
+        }
+    }
+
+    fun cancelImport() {
+        importing.value = null
+    }
 }
 
 class SyncNetworkViewModel(private val settings: AppSettings) : ViewModel() {

@@ -6,11 +6,15 @@ import app.avoska.engine.EngineTrace
 import app.avoska.ui.Screen
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.settings.NetworkServersViewModel
+import app.avoska.ui.settings.SettingsViewModel
 import app.avoska.ui.share.ShareViewModel
 
 /** Release builds have no debug scenes. The debug source set has the real implementation. */
 object DebugHooks {
     internal val engineTrace: EngineTrace = EngineTrace.NONE
+
+    /** Only real encryption counts for a backup. */
+    internal const val fakeBackupEncryption = false
 
     @Suppress("UNUSED_PARAMETER")
     fun containerCreated(context: Context) = Unit
@@ -26,6 +30,9 @@ object DebugHooks {
 
     @Suppress("UNUSED_PARAMETER")
     fun onNetworkServersViewModel(viewModel: NetworkServersViewModel) = Unit
+
+    @Suppress("UNUSED_PARAMETER")
+    fun onSettingsViewModel(viewModel: SettingsViewModel) = Unit
 
     @Suppress("UNUSED_PARAMETER")
     fun onFilesViewModel(viewModel: FilesViewModel) = Unit

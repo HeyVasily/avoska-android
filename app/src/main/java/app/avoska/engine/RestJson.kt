@@ -368,10 +368,17 @@ fun newDeviceConfig(defaults: JsonElement, deviceId: String): JsonObject =
  * copies in it.
  */
 fun newFolderConfig(defaults: JsonElement, offer: FolderOffer, path: String, password: String? = null): JsonObject =
+    folderConfig(defaults, offer.folderId, offer.label, path, listOf(folderDevice(offer.deviceId, password)))
+
+/** [newFolderConfig] of a restored folder, shared with each of [deviceIds] without a folder password. */
+fun newFolderConfig(defaults: JsonElement, id: String, label: String, path: String, deviceIds: List<String>): JsonObject =
+    folderConfig(defaults, id, label, path, deviceIds.map { folderDevice(it, null) })
+
+private fun folderConfig(defaults: JsonElement, id: String, label: String, path: String, devices: List<JsonObject>): JsonObject =
     JsonObject(
         defaults.jsonObject + mapOf(
-            "id" to JsonPrimitive(offer.folderId),
-            "label" to JsonPrimitive(offer.label),
+            "id" to JsonPrimitive(id),
+            "label" to JsonPrimitive(label),
             "path" to JsonPrimitive(path),
             "type" to JsonPrimitive("receiveonly"),
             "paused" to JsonPrimitive(true),
@@ -379,7 +386,7 @@ fun newFolderConfig(defaults: JsonElement, offer: FolderOffer, path: String, pas
             "rescanIntervalS" to JsonPrimitive(0),
             "ignorePerms" to JsonPrimitive(true),
             "maxConflicts" to JsonPrimitive(0),
-            "devices" to JsonArray(listOf(folderDevice(offer.deviceId, password))),
+            "devices" to JsonArray(devices),
         ),
     )
 

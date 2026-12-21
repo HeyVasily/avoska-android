@@ -1,6 +1,7 @@
 package app.avoska.engine
 
 import android.util.Log
+import app.avoska.backup.PendingRestore
 import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.diagnostics.DiagnosticText
 import app.avoska.open.MimeTypes
@@ -85,6 +86,8 @@ internal class RestSyncEngine(
     private val monotonicMillis: () -> Long = { System.nanoTime() / 1_000_000 },
     /** The queue of changes from the phone and its outbox, beside the library. */
     private val changes: PhoneChanges = PhoneChanges(File(home.parentFile, "changes.json"), File(home.parentFile, "outbox")),
+    /** A restore or import whose computers and folders a refresh adds once its local part is applied. */
+    private val pendingRestore: PendingRestore? = null,
 ) : SyncEngine {
     private data class Live(
         val running: Boolean = false,
@@ -1070,6 +1073,7 @@ internal class RestSyncEngine(
                 indexActivity = emptyMap())
         }
         verified = emptySet()
+        restoreFailureLogged = false
         refreshRequests = requests
         api.value = rest
         try {
@@ -1203,6 +1207,7 @@ internal class RestSyncEngine(
         try {
             val complete = configLock.withLock {
                 if (live.value.listed == null) reconnect = recoverFolderRemovals(rest)
+                restorePending(rest)
                 val config = readConfig(rest)
                 val connectionsJson = rest.get("rest", "system", "connections")
                 val connections = parseConnections(connectionsJson)
@@ -1276,6 +1281,35 @@ internal class RestSyncEngine(
         } finally {
             if (reconnect) reconnectAfterRemoval()
         }
+    }
+
+    /**
+     * Adds the computers and folders of a pending restore whose local part is applied, then clears
+     * it. A failure keeps it for the next refresh. Called with configLock held.
+     */
+    private fun restorePending(rest: RestApi) {
+        val pending = pendingRestore ?: return
+        try {
+            val result = restorePending(rest, pending, live.value.deviceId, dataRoot, selection.folderRemovals()) ?: return
+            restoreFailureLogged = false
+            Log.i(TAG, "restore: added ${result.computers} computers and ${result.folders} folders")
+            DiagnosticLog.info("Restored ${result.computers} computers and ${result.folders} folders")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "restore: ${e.message}")
+            // Refreshes retry it; the event log gets the first failure of each session.
+            if (!restoreFailureLogged) DiagnosticLog.error("restoring computers and folders", e)
+            restoreFailureLogged = true
+        }
+    }
+
+    /** Under configLock; reset when a session starts. */
+    private var restoreFailureLogged = false
+
+    /** Lets the next refresh add a restore that was just saved. */
+    internal fun restoreSaved() {
+        refreshRequests?.trySend(null)
     }
 
     /** Adds the growth of Syncthing's connection byte counters since the last reading. */

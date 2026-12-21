@@ -154,6 +154,8 @@ internal fun SettingsScreen(
                 onClick = onNetworkServers,
             )
             SettingsRow(title = stringResource(R.string.show_my_device_id), chevron = true, onClick = onShowDeviceId)
+            SectionHeader(stringResource(R.string.section_backup))
+            BackupRows(viewModel, state.backupToGoogle)
             SectionHeader(stringResource(R.string.section_about))
             SettingsRow(
                 title = stringResource(R.string.open_source_software),

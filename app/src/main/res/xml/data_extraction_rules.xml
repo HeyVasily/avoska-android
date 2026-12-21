@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Nothing is backed up or transferred. files/ holds Syncthing's identity (its private key),
-     config and database, the synced folders and the selection: none of it may leave the device.
-     allowBackup="false" in the manifest covers older backup paths. -->
+<!-- No file is backed up or transferred. files/ holds Syncthing's identity (its private key),
+     config and database and the synced folders: none of it may leave the device. Only the
+     key-value backup agent (backup/SettingsBackupAgent) backs up a settings document it builds
+     field by field, without the identity. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="root" path="." />

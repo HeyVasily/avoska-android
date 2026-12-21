@@ -3,6 +3,9 @@ package app.avoska
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import app.avoska.backup.BackupComputer
+import app.avoska.backup.BackupDocument
+import app.avoska.backup.BackupFolder
 import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.diagnostics.DiagnosticText
 import app.avoska.engine.AddFilesResult
@@ -33,6 +36,7 @@ import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.files.MenuAction
 import app.avoska.ui.files.OpenRequest
 import app.avoska.ui.settings.NetworkServersViewModel
+import app.avoska.ui.settings.SettingsViewModel
 import app.avoska.ui.share.ShareActivity
 import app.avoska.ui.share.ShareViewModel
 import java.io.File
@@ -55,6 +59,9 @@ object DebugHooks {
     /** Engine events for the end-to-end test's state probe (app.avoska.probe.EngineProbeProvider). */
     internal val engineTrace: EngineTrace get() = EngineProbe.process
 
+    /** The backup agent also counts the local test transport's fake encryption (SettingsBackupAgentTest). */
+    internal const val fakeBackupEncryption = true
+
     /**
      * Records the device's boot count before the object graph is built, through which every read
      * and repair of stored files goes. The resilience suite's reboot snapshot reads it, so it
@@ -74,6 +81,19 @@ object DebugHooks {
     /** Applied to the next Add to Avoska screen, then cleared. */
     private var shareAction: ((ShareViewModel) -> Unit)? = null
 
+    /** Applied to the next Settings screen, then cleared. */
+    private var settingsAction: ((SettingsViewModel) -> Unit)? = null
+
+    /** A settings file that adds a desktop computer and its folder to the demo's. */
+    private fun demoImport(engine: DemoSyncEngine): ByteArray {
+        val status = engine.status.value
+        val current = checkNotNull(BackupDocument.of(Preferences(), status.thisDeviceId, status.devices, status.folders, { emptyMap() }))
+        return current.copy(
+            computers = current.computers + BackupComputer(DemoData.SCANNED_DEVICE_ID, "Desktop"),
+            folders = current.folders + BackupFolder("music", "Music", listOf(DemoData.SCANNED_DEVICE_ID), emptyMap()),
+        ).encode()
+    }
+
     /** Applied to the next Discovery and relays screen, then cleared. */
     private var networkAction: ((NetworkServersViewModel) -> Unit)? = null
 
@@ -81,7 +101,7 @@ object DebugHooks {
         "files-tap-download", "files-metered-download", "files-partly-selected",
         "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-search", "folders-search", "files-sort-menu", "files-remove", "files-offline", "files-no-player", "files-allow-installs",
         "files-delete", "files-rename", "files-changes", "files-changes-menu", "pending-changes", "files-folder-menu", "files-folder-delete", "share",
-        "settings", "sync-network", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
+        "settings", "settings-backup", "settings-import", "restore-notice", "sync-network", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
         "folder-password", "folder-password-wrong", "files-stale-list", "files-refreshing", "player",
         // Google Play screenshots (docs/store/) on StoreDemoData's mixed files.
         "store-files", "store-files-syncing", "store-files-on-device", "store-files-menu", "store-files-search", "store-share",
@@ -203,6 +223,14 @@ object DebugHooks {
                 filesAction = { it.opened(OpenRequest(ref("Tools/Avoska.apk"), null), OpenResult.INSTALL_NOT_ALLOWED) }
             }
             "settings" -> settings
+            "settings-backup", "settings-import" -> settings.also {
+                settingsAction = { model ->
+                    model.revealBackup = true
+                    if (name == "settings-import") model.openImport(demoImport(engine))
+                }
+            }
+            // After a restore that added computers.
+            "restore-notice" -> files.also { container.settings.setRestoreNotice(true) }
             "sync-network" -> settings + Screen.SyncNetwork
             "data-used" -> (settings + Screen.DataUsed).also {
                 val month = YearMonth.now()
@@ -337,6 +365,11 @@ object DebugHooks {
     fun onShareViewModel(viewModel: ShareViewModel) {
         shareAction?.invoke(viewModel)
         shareAction = null
+    }
+
+    fun onSettingsViewModel(viewModel: SettingsViewModel) {
+        settingsAction?.invoke(viewModel)
+        settingsAction = null
     }
 
     fun onFilesViewModel(viewModel: FilesViewModel) {

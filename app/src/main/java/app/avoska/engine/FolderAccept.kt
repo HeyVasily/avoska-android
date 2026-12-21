@@ -90,7 +90,7 @@ internal fun reconcileAcceptedFolderTrust(api: RestApi, config: ConfigSnapshot, 
     }
 }
 
-private fun prepareFolderDir(dir: File) {
+internal fun prepareFolderDir(dir: File) {
     File(dir, ".stfolder").mkdirs()
     File(dir, ".stignore").writeText("*\n")
 }

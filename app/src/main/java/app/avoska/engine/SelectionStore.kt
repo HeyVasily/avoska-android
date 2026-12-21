@@ -326,6 +326,17 @@ class SelectionStore(
         true
     }
 
+    /**
+     * Restores the [rules] of a folder that has none, durably; a folder with rules of its own, or
+     * one being removed, keeps them. Returns whether the rules were written.
+     */
+    fun restore(folderId: String, rules: Map<String, Boolean>): Boolean = synchronized(lock) {
+        if (folderId in current.removingFolders || !current.rules[folderId].isNullOrEmpty() || rules.isEmpty()) {
+            return@synchronized false
+        }
+        runCatching { update(current.copy(rules = current.rules + (folderId to rules)), strict = true) }.isSuccess
+    }
+
     fun beginFolderRemoval(folderId: String): Boolean = synchronized(lock) {
         if (folderId in current.removingFolders) return@synchronized true
         runCatching {
