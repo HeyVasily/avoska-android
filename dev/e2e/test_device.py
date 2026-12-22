@@ -582,7 +582,8 @@ class FakeDeviceTest(unittest.TestCase):
         scenario.hold_transfer, scenario.pause_peer = Mock(), Mock()
         scenario.wait = lambda seconds, description, predicate, *args: self.assertIs(predicate(*args), True, description)
         scenario.cursor = lambda: {"job": {"ends": 1}, "downloads": {"published": 2}}
-        scenario.device.snapshot = {"job": {"ends": 2, "result": "Finished(files=0)"}, "downloads": {"published": 2}}
+        scenario.device.snapshot = {"job": {"ends": 2, "result": "Finished(files=0)"}, "downloads": {"published": 2},
+                                   "transfer": {"phase": "IDLE"}}
         scenario.device.probe_holds.side_effect = lambda predicate: predicate(scenario.device.snapshot)
         scenario.device.library_has.return_value = False
         scenario.ui.enabled.return_value = scenario.ui.has.return_value = True
