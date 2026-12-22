@@ -59,13 +59,13 @@ internal class OneTimeAllowance(levels: SyncLevels) {
 
     /**
      * The permission for a run of [kind] (null: the visible app's session) on [network]: the
-     * user's, else changes while a screen holds them, Avoska is on screen and the phone is not
-     * roaming. Roaming always asks first, as pull to refresh does.
+     * user's, else changes on any network, roaming included, while a screen holds them and
+     * Avoska is on screen. Large files keep their level.
      */
     fun override(kind: SyncKind?, network: NetworkState?): Override? {
         if (kind == SyncKind.UPDATE || network == null) return null
         val s = state.value
         return s.user ?: Override(setOf(TransferClass.CHANGES), network.key, 0)
-            .takeIf { s.holds > 0 && s.visible && network.level() != NetworkLevel.EVERYWHERE }
+            .takeIf { s.holds > 0 && s.visible }
     }
 }

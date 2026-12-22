@@ -61,23 +61,30 @@ class OneTimeAllowanceTest {
     }
 
     @Test
-    fun aScreensHoldAllowsChangesOnlyWhileAvoskaIsOnScreenAndNotWhenRoaming() {
+    fun aScreensHoldAllowsChangesOnAnyNetworkOnlyWhileAvoskaIsOnScreen() {
         val allowance = OneTimeAllowance(levels)
         val release = allowance.hold()
         assertEquals(emptySet<TransferClass>(), allowance.internet(mobile, kind = null))
         allowance.visible(true)
         assertEquals(setOf(CHANGES), allowance.internet(mobile, kind = null))
         assertEquals(setOf(CHANGES), allowance.internet(mobile))
-        assertEquals(emptySet<TransferClass>(), allowance.internet(roaming, kind = null))
+        // Roaming too, without a question; large files keep their level and automatic runs get nothing.
+        assertEquals(setOf(CHANGES), allowance.internet(roaming, kind = null))
+        assertEquals(setOf(CHANGES), allowance.internet(roaming))
+        assertNull(allowance.override(SyncKind.UPDATE, roaming))
+        // Leaving the foreground ends it, coming back resumes it while the screen is open.
         allowance.visible(false)
         assertEquals(emptySet<TransferClass>(), allowance.internet(mobile, kind = null))
+        assertEquals(emptySet<TransferClass>(), allowance.internet(roaming))
 
         allowance.visible(true)
         val second = allowance.hold()
         release()
         release()
-        assertEquals(setOf(CHANGES), allowance.internet(mobile, kind = null))
+        assertEquals(setOf(CHANGES), allowance.internet(roaming, kind = null))
+        // Closing the last screen ends it.
         second()
         assertEquals(emptySet<TransferClass>(), allowance.internet(mobile, kind = null))
+        assertEquals(emptySet<TransferClass>(), allowance.internet(roaming, kind = null))
     }
 }
