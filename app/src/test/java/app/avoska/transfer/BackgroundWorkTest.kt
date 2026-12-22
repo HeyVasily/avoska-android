@@ -82,12 +82,11 @@ class BackgroundWorkTest {
     }
 
     @Test
-    fun aRunComesAgainOnceForFilesItLeftAndOnBatteryOrDailyForAMissingList() {
-        val forList = setOf(UpdateTier.BATTERY, UpdateTier.URGENT)
+    fun aRunComesAgainOnceForFilesItLeftAndExceptOnChargeForAMissingList() {
         for (tier in UpdateTier.entries) {
             val run = UpdateRun(tier)
             assertTrue(tier.name, run.comesAgain(leftReachable = true, noList = false))
-            assertEquals(tier.name, tier in forList, run.comesAgain(leftReachable = false, noList = true))
+            assertEquals(tier.name, tier != UpdateTier.CHARGE, run.comesAgain(leftReachable = false, noList = true))
             assertFalse(tier.name, run.comesAgain(leftReachable = false, noList = false))
             assertFalse("the second try of $tier is the last", run.copy(again = true).comesAgain(leftReachable = true, noList = true))
         }

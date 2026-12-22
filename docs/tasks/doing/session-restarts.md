@@ -11,7 +11,7 @@ After the phone loses a network abruptly, stock Syncthing on the computer keeps 
 
 ## Steps
 - [x] A run in which no computer confirmed its list does not count as synced: it does not move the last sync time, and no folder shows as synced by it.
-- [x] A battery or daily run that ends without a computer's list runs once more 15 minutes later, through the existing second try (`runAgain`). The second try is the last. Runs on charge keep their hourly check. A stop, a pause and offline mode still win.
+- [x] A battery or daily run that ends without a computer's list runs once more 15 minutes later, through the existing second try (`runAgain`). The second try is the last. The app's own run, which shares the battery run's second try, does the same. Runs on charge keep their hourly check. A stop, a pause and offline mode still win.
 - [x] A Sync or Download now waits 10 minutes, not 5, for a connection before it reports connection lost. Automatic runs keep their limits within their time budget.
 - [x] Remove the 1.5 s settle before a session restart: it has no effect on this stall.
 - [x] Remove the host diagnostics of the investigation; record the cause in decisions.md.

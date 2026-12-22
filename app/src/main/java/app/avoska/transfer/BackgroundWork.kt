@@ -110,10 +110,11 @@ internal data class UpdateRun(
      * Whether the run, at its end, gets its one second try: it left files whose computer is
      * connected ([leftReachable]), or no computer sent its list ([noList]). A computer that holds
      * dead connections of this phone sends one only minutes later. For a missing list a charging run
-     * has its hourly check, and the app's own offer comes with a connection.
+     * has its hourly check. The app's own run shares [UpdateTier.again] with a battery run and must
+     * not drop that one's second try.
      */
     fun comesAgain(leftReachable: Boolean, noList: Boolean): Boolean =
-        !again && (leftReachable || (noList && (tier == UpdateTier.BATTERY || tier == UpdateTier.URGENT)))
+        !again && (leftReachable || (noList && tier != UpdateTier.CHARGE))
 
     companion object {
         private const val ASIDE = "aside:"
