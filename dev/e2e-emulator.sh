@@ -275,8 +275,6 @@ EOF
 ENGINE_HELPER_HOME="$PEER_HOME" "$OUT/peer.test" -test.run='^$' >"$OUT/peer.log" 2>&1 &
 peer_pid=$!
 wait_for 60 "peer REST API" peer_up
-# Diagnostic: only Syncthing's own main reads STTRACE.
-peer POST /rest/system/loglevels '{"connections":"DEBUG","model":"DEBUG","protocol":"DEBUG"}' >/dev/null
 PEER_ID="$(peer GET /rest/system/status | json "d['myID']")"
 peer PATCH "/rest/config/devices/$PEER_ID" '{"name":"Test computer"}' >/dev/null
 peer PUT "/rest/config/folders/$FOLDER_ID" "{\"id\":\"$FOLDER_ID\",\"label\":\"$FOLDER_LABEL\",\"path\":\"$PEER_DIR\",\"type\":\"sendreceive\",\"fsWatcherEnabled\":false}" >/dev/null
