@@ -92,6 +92,8 @@ WINDOW MANAGER WINDOWS (dumpsys window windows)
     mAttrs={(0,0)(fillxfill) ty=BASE_APPLICATION}
     mHasSurface=true isReadyForDisplay()=true
 """
+# The launcher's navigation bar window, recorded on API 36.
+NAVIGATION_BARS = Path(__file__).resolve().parents[1] / "testdata" / "navigation-bar"
 ACTIVITY = "dumpsys activity activities"
 EMPTY_ACTIVITIES = "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\n"
 LIBRARY = "run-as app.avoska find files -path 'files/library/*' -type f"
@@ -152,6 +154,16 @@ class FakeDeviceTest(unittest.TestCase):
         for payload, expected in ((EMPTY_ACTIVITIES, ""), (EMPTY_ACTIVITIES + "Error dumping service", None)):
             with self.fake({ACTIVITY: [payload, 0, ""]}):
                 self.assertEqual(self.device.top_activity(), expected)
+
+    def test_a_navigation_bar_left_at_another_display_size_is_not_ready(self):
+        dumps = {path.stem: CLEAR_WINDOWS + path.read_text() for path in NAVIGATION_BARS.glob("*.txt")}
+        self.assertEqual(set(dumps), {"stale", "three-button", "gesture", "tablet"})
+        for name, dump in {**dumps, "no System UI": ATD_WINDOWS}.items():
+            with self.subTest(name), self.fake({WINDOWS: [dump, 0, ""]}):
+                ready, note = self.device.navigation_bar_ready()
+                self.assertIs(ready, name != "stale", note)
+        with self.fake({WINDOWS: [dumps["three-button"], 0, "cut"]}):
+            self.assertIsNone(self.device.navigation_bar_ready()[0])
 
     def test_startup_requires_a_booted_device_and_a_drawn_status_bar(self):
         for boot, dump, expected in (

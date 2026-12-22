@@ -106,6 +106,7 @@ jobs:
           api-level: 36
           target: ${{ inputs.target }}
           arch: x86_64
+          profile: pixel_2
           cores: ${{ inputs.lane == 'slow' && 1 || 2 }}
           ram-size: ${{ inputs.ram }}
           emulator-options: -no-window -gpu swiftshader_indirect -feature -HardwareDecoder -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-1/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-1/boot-logcat.txt
@@ -113,8 +114,6 @@ jobs:
             touch "$RUNNER_TEMP/emulator-1/booted"
             if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-1"; fi
             bash dev/emulator-attempts.sh expect-page-size "$EXPECT_PAGE_SIZE"
-            adb shell wm size 1080x1920
-            adb shell wm density 360
             bash dev/emulator-attempts.sh capture-adb-transport ".build/emulator-memory/attempt-1/adb-transport-boot.txt"
             python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-1/boot-logcat.txt" ".build/emulator-memory/attempt-1" bash dev/e2e-emulator.sh ${{ inputs.screenshots && '--screenshots' || '' }}
             if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/page-size-compat.sh check; fi
@@ -137,6 +136,7 @@ jobs:
           api-level: 36
           target: ${{ inputs.target }}
           arch: x86_64
+          profile: pixel_2
           cores: ${{ inputs.lane == 'slow' && 1 || 2 }}
           ram-size: ${{ inputs.ram }}
           emulator-options: -no-window -gpu swiftshader_indirect -feature -HardwareDecoder -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ runner.temp }}/emulator-2/emulator.log -logcat '*:I' -logcat-output ${{ runner.temp }}/emulator-2/boot-logcat.txt
@@ -144,8 +144,6 @@ jobs:
             touch "$RUNNER_TEMP/emulator-2/booted"
             if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-2"; fi
             bash dev/emulator-attempts.sh expect-page-size "$EXPECT_PAGE_SIZE"
-            adb shell wm size 1080x1920
-            adb shell wm density 360
             bash dev/emulator-attempts.sh capture-adb-transport ".build/emulator-memory/attempt-2/adb-transport-boot.txt"
             python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-2/boot-logcat.txt" ".build/emulator-memory/attempt-2" bash dev/e2e-emulator.sh ${{ inputs.screenshots && '--screenshots' || '' }}
             if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/page-size-compat.sh check; fi
