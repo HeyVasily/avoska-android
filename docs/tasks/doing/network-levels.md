@@ -214,10 +214,11 @@ Emulator CI on the head: instrumentation suite, and the e2e scenario "Wi-Fi off"
 - Add a device and the wait for a computer's folder hold changes on the current network while on
   screen (`SyncEngine.holdChanges`).
 
+- A Sync without any network waits for one (its job retries, as Android's own connectivity stop
+  does); on a network the levels do not allow it ends. `dev/e2e/run.py` drives the new bar
+  (Download now, Try again, `syncLevels` Wi-Fi for the transfer cases) and adds the mobile data
+  case (scenario 17); `dev/resilience/run.py` uses debug commands and Everywhere levels and needed
+  no change.
+
 ## Next
-- `dev/e2e/run.py` and `dev/resilience/run.py` still drive the old bar: the "Sync" button, idle
-  "Sync" as the end of a transfer, "Change" to Sync network, and a network-paused Sync that
-  JobScheduler restarts when Wi-Fi returns. They need the new bar (Download now / Send now, no bar
-  without work), the quiet end of a Sync that loses its network, and the "Wi-Fi off: large files
-  wait, small ones arrive, Download now with the dialog" scenario; then the Emulator workflow on
-  the PR head.
+- Emulator workflow and resilience on the PR head; review.
