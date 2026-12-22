@@ -804,9 +804,9 @@ private fun blockText(block: SyncBlock, network: NetworkWait?): String = when (b
     SyncBlock.ENGINE_FAILED -> stringResource(R.string.status_engine_failed)
     SyncBlock.NETWORK_NOT_ALLOWED -> stringResource(
         when (network) {
-            NetworkWait.LOCAL -> R.string.block_network_local
-            NetworkWait.WIFI -> R.string.block_network_wifi_only
-            NetworkWait.NOT_ROAMING -> R.string.block_network_roaming
+            NetworkWait.LOCAL -> R.string.changes_wait_local
+            NetworkWait.WIFI -> R.string.changes_wait_wifi
+            NetworkWait.NOT_ROAMING -> R.string.changes_wait_not_roaming
             NetworkWait.NO_NETWORK, null -> R.string.block_no_network
         },
     )

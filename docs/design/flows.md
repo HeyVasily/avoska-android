@@ -157,7 +157,7 @@ The bottom bar shows only when there is work: the size to download or the number
 4. The user may leave the app. Sync continues.
 5. On completion the bar returns to idle. The notification shows “Sync finished” for about 3 seconds while the app is visible. If Sync finishes in the background, the notification disappears after 30 seconds or when Avoska opens.
 
-Without any network Sync pauses with “Waiting for an allowed network” and goes on when a network returns. If the network changes to one the levels do not allow, Sync ends without a message, and the automatic runs (flow 5a) take its work; the bar offers Download now again. Large files that wait while changes may go are left for their network, and the bar says so ("Large files wait for Wi-Fi").
+Without any network Sync pauses with “Waiting for an allowed network” and goes on when a network returns. If the network changes to one the levels do not allow, Sync ends without a message, and the automatic runs (flow 5a) take its work; the bar offers Download now again. Large files that wait while changes may go are left for their network, and the bar names their level ("Large files download on Wi-Fi").
 
 Files that changed on other devices and are selected on the phone are downloaded again in the same sync.
 

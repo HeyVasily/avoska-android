@@ -2,6 +2,7 @@
 
 import asyncio
 import unittest
+from unittest.mock import patch
 
 from dev.e2e.peer_gate import Relay
 
@@ -106,6 +107,33 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
                 finally:
                     writer.close()
                     await writer.wait_closed()
+
+    async def test_the_log_says_which_side_ended_a_connection(self):
+        async def peer(reader, writer):
+            if await reader.read(4) == b"bye!":
+                writer.close()
+            else:
+                await reader.read()
+                writer.close()
+
+        async with await asyncio.start_server(peer, "127.0.0.1", 0) as backend:
+            relay = Relay(backend.sockets[0].getsockname()[1])
+            async with await asyncio.start_server(relay.forward, "127.0.0.1", 0) as server:
+                port = server.sockets[0].getsockname()[1]
+                for message, ended in ((b"bye!", "peer closed first"), (b"stay", "phone closed first")):
+                    with self.subTest(ended=ended), patch("dev.e2e.peer_gate.log") as log:
+                        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                        writer.write(message)
+                        await writer.drain()
+                        if ended == "phone closed first":
+                            writer.close()
+                        await asyncio.wait_for(reader.read(), 3)
+                        writer.close()
+                        for _ in range(100):
+                            if not relay.connections:
+                                break
+                            await asyncio.sleep(0.01)
+                        self.assertTrue(log.call_args.args[0].endswith(f"closed: {ended}"), log.call_args)
 
 
 if __name__ == "__main__":

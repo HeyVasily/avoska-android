@@ -325,23 +325,23 @@
     <!-- Second line of the sync bar and notification text while a sync is running but no device is connected at the moment. The download continues by itself as soon as a device connects. Ends with the ellipsis character. -->
     <string name="sync_waiting_for_device">Waiting for a device…</string>
 
-    <!-- Reason shown in the sync bar when the Sync or Resume button is unavailable, and notification text under "Sync paused": the "Sync changes on" setting is "Wi-Fi" and the phone is on another network. "Wi-Fi" as in the string level_wifi. It sits next to buttons: as short as possible. -->
-    <string name="block_network_wifi_only">Sync is set to Wi-Fi only</string>
+    <!-- Reason in the sync bar while changes wait for their network: the "Sync changes on" setting is "Wi-Fi" and the phone is on another network. "Wi-Fi" as in the string level_wifi. It sits next to buttons: as short as possible. -->
+    <string name="changes_wait_wifi">Changes sync on Wi-Fi</string>
 
-    <!-- Same places as block_network_wifi_only: the "Sync changes on" setting is "Wi-Fi + mobile" and the phone is roaming. As short as possible. -->
-    <string name="block_network_roaming">Sync is off while roaming</string>
+    <!-- Same place: the "Sync changes on" setting is "Wi-Fi + mobile" (as in the string level_wifi_mobile) and the phone is roaming. As short as possible. -->
+    <string name="changes_wait_not_roaming">Changes sync on Wi-Fi + mobile</string>
 
-    <!-- Same places as block_network_wifi_only: the "Sync changes on" setting is "Local only" and no computer is on the same network or hotspot. As short as possible. -->
-    <string name="block_network_local">Sync is set to local only</string>
+    <!-- Same place: the "Sync changes on" setting is "Local only" and no computer is on the same network or hotspot. As short as possible. -->
+    <string name="changes_wait_local">Changes sync on local networks only</string>
 
     <!-- Reason shown in the sync bar when the Sync or Resume button is unavailable: the phone has no network connection at all. -->
     <string name="block_no_network">No network connection</string>
-    <!-- Detail line in the sync bar: files over the "Large file size" wait for Wi-Fi ("Download large files on" is Wi-Fi). As short as possible. -->
-    <string name="large_wait_wifi">Large files wait for Wi-Fi</string>
-    <!-- Same place: "Download large files on" is "Wi-Fi + mobile" and the phone is roaming. -->
-    <string name="large_wait_not_roaming">Large files wait until you are not roaming</string>
+    <!-- Detail line in the sync bar: files over the "Large file size" wait because "Download large files on" is "Wi-Fi" (as in the string level_wifi). As short as possible. -->
+    <string name="large_wait_wifi">Large files download on Wi-Fi</string>
+    <!-- Same place: "Download large files on" is "Wi-Fi + mobile" (as in the string level_wifi_mobile) and the phone is roaming. -->
+    <string name="large_wait_not_roaming">Large files download on Wi-Fi + mobile</string>
     <!-- Same place: "Download large files on" is "Local only" and no computer is on the same network. -->
-    <string name="large_wait_local">Large files wait for your computer\'s network</string>
+    <string name="large_wait_local">Large files download on local networks only</string>
     <!-- Sync bar button: sends the phone's changes to the computers now. Short. -->
     <string name="send_now">Send now</string>
     <!-- Sync bar button after a failed sync: starts it again. Short. -->

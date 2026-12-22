@@ -379,7 +379,7 @@ class Scenario:
 
     def paused_for_network(self):
         def paused():
-            reasons = {"Sync is set to Wi-Fi only", "No network connection"}
+            reasons = {"Changes sync on Wi-Fi", "No network connection"}
             return self.ui.named("Sync paused") is not None and any(
                 reasons.intersection(text.splitlines()) for text in self.ui.texts
             )
@@ -939,7 +939,7 @@ class Scenario:
             for size in sizes:
                 self.wait(120, f"Sizes/{size}.bin arrives over mobile data", self.matches_peer_file, f"Sizes/{size}.bin")
             self.wait_probe(60, "the automatic run has ended", TRANSFER_IDLE)
-            self.wait(30, "the bar says large files wait for Wi-Fi", ui.has, "Large files wait for Wi-Fi")
+            self.wait(30, "the bar says large files wait for Wi-Fi", ui.has, "Large files download on Wi-Fi")
             for name in large:
                 self.wait(10, f"{name} waits for Wi-Fi", negate(device.library_has), name)
             self.check("on mobile data small files arrive by themselves and large files wait for Wi-Fi")
