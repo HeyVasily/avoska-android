@@ -131,7 +131,10 @@ class BackgroundScheduleTest {
 
     @Test
     fun aContinuationReplacesItsRunAndTurningBackgroundSyncOffCancelsBothButNotTheAppsOwn() {
-        host.scheduleBackground(enabled = true, backgroundPlan(System.currentTimeMillis(), null, BackgroundChecks()))
+        // Every check due later: a tick due now has no constraints and would run at once, making the
+        // app's own container, whose schedule then replaces or cancels the runs here.
+        val now = System.currentTimeMillis()
+        host.scheduleBackground(enabled = true, backgroundPlan(now, now, BackgroundChecks(now, now, now)))
         host.startBackgroundUpdate(UpdateRun(UpdateTier.CHARGE))
         val first = infos(UPDATES_CHARGE).single()
         assertTrue(host.adopt(first.id, first.tags))

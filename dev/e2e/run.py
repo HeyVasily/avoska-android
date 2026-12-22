@@ -908,11 +908,12 @@ class Scenario:
     def mobile_data_case(self):
         """
         Wi-Fi off, mobile data on, with the default levels (changes on Wi-Fi + mobile, large files on
-        Wi-Fi): small files arrive by themselves, large ones wait and the bar says so; Download now
-        asks once and then fetches them over mobile data, leaving the setting as it was.
+        Wi-Fi). The peer's address is on the emulator's own network (peer_address_local), so the
+        computer is local and always allowed: small and large files both arrive in a local pass,
+        and the bar asks nothing. Waiting large files and the one-time question need a computer
+        that is not local, which this network cannot give; screenshot scenes cover them.
         """
         ui, device = self.ui, self.device
-        large = [path.split("/", 1)[1] for path in SERIES_FILES]
         sizes = os.environ["E2E_SIZES"].split()
         self.wait_probe(25, "the previous transfer has ended", TRANSFER_IDLE)
         device.shell("svc", "data", "enable")
@@ -926,31 +927,12 @@ class Scenario:
             ui.tap_switch("Sizes")
             ui.tap_switch("Series")
             self.wait(15, "Sizes and Series are selected", lambda: ui.checked("Sizes") and ui.checked("Series"))
-            for size in sizes:
-                self.wait(120, f"Sizes/{size}.bin arrives over mobile data", self.matches_peer_file, f"Sizes/{size}.bin")
+            # An automatic run waits up to its two-minute window for the computer's index.
+            for name in [f"Sizes/{size}.bin" for size in sizes] + SERIES_FILES:
+                self.wait(240, f"{name} arrives from the local computer over mobile data", self.matches_peer_file, name)
             self.wait_probe(60, "the automatic run has ended", TRANSFER_IDLE)
-            self.wait(30, "the bar says large files wait for Wi-Fi", ui.has, "Large files wait for Wi-Fi")
-            for name in large:
-                self.wait(10, f"{name} waits for Wi-Fi", negate(device.library_has), name)
-            self.check("on mobile data small files arrive by themselves and large files wait for Wi-Fi")
-
-            self.automatic_sync(False)
-            ui.tap("Download now")
-
-            def asks():
-                return ui.query(lambda: any(text.startswith("Download ") and text.endswith(" over mobile data?")
-                                            for text in ui.texts))
-            self.wait(15, "Download now asks before using mobile data", asks)
-            self.transfer_screenshot("once-dialog")
-            before = self.cursor()
-            ui.tap("Download")
-            self.wait_probe(30, "the Sync job starts after the answer", lambda d: counter_since(d, before, "job", "starts") == 1)
-            for name in SERIES_FILES:
-                self.wait(240, f"{name} arrives over mobile data", self.matches_peer_file, name)
-            self.wait_probe(30, "the Sync job ends", lambda d: counter_since(d, before, "job", "ends") == 1)
-            self.expect("the one-time Sync fetched the large files",
-                        lambda d: d["job"]["result"] == f"Finished(files={len(SERIES_FILES)})")
-            self.check("Download now asks once and fetches large files over mobile data")
+            self.wait(15, "nothing asks or waits", negate(ui.has), "Download now")
+            self.check("on mobile data a local computer gets small and large files, the levels notwithstanding")
         finally:
             self.automatic_sync(False)
             device.shell("svc", "wifi", "enable")
