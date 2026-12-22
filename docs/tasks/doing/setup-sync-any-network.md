@@ -3,7 +3,7 @@ title: Setup sync on any network
 priority: P1
 assignee: agent
 depends_on: []
-touches: [app/src/main/java/app/avoska/transfer/OneTimeAllowance.kt, app/src/main/java/app/avoska/AppContainer.kt, docs/decisions.md, docs/flows.md, docs/ui.md]
+touches: [app/src/main/java/app/avoska/engine/OneTimeAllowance.kt, app/src/test/java/app/avoska/engine/OneTimeAllowanceTest.kt, docs/decisions.md, docs/design/flows.md, docs/design/ui.md]
 ---
 
 ## Goal
@@ -14,13 +14,17 @@ While the user sets Avoska up, the first file list arrives on whatever network t
 - Background runs never get this exception. It ends when the setup screens close or the app leaves the foreground.
 
 ## Steps
-- [ ] Drop the roaming exclusion from the pairing hold; keep it foreground-only and user-run-only.
-- [ ] Update decisions.md, flows.md and ui.md.
-- [ ] Tests: the hold applies while roaming on setup screens, not to background runs, not to large files, and is released on close and on leaving the foreground.
-- [ ] Unit tests and `bash dev/check.sh` pass; PairingRecoveryTest and AppNavigationTest green in CI.
+- [x] Drop the roaming exclusion from the pairing hold; keep it foreground-only and user-run-only.
+- [x] Update decisions.md, flows.md and ui.md.
+- [x] Tests: the hold applies while roaming on setup screens, not to background runs, not to large files, and is released on close and on leaving the foreground.
+- [x] Unit tests and `bash dev/check.sh` pass.
+- [ ] PairingRecoveryTest and AppNavigationTest green in CI (Emulator workflow on the pushed head).
 
 ## Done
-- Nothing yet.
+- `OneTimeAllowance.override` gives the setup screens' hold Changes on any network, roaming included, while Avoska is visible; automatic runs (`SyncKind.UPDATE`) and large files are unchanged. `AppContainer.kt` needed no change.
+- `OneTimeAllowanceTest.aScreensHoldAllowsChangesOnAnyNetworkOnlyWhileAvoskaIsOnScreen` covers roaming, the automatic run, large files, leaving the foreground and closing the screens.
+- decisions.md (Network levels), design/flows.md and design/ui.md describe the rule.
+- Focused unit tests (OneTimeAllowanceTest, NetworkLevelsTest, TransfersTest) and `bash dev/check.sh` pass locally.
 
 ## Next
-Implement the first step.
+Push the branch, open the PR and run the Emulator workflow for PairingRecoveryTest and AppNavigationTest.
