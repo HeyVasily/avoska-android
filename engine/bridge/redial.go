@@ -3,6 +3,7 @@
 package bridge
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -65,7 +66,7 @@ func AnnounceKnown(knownJSON string) (err error) {
 			Error *string   `json:"error"`
 		} `json:"lastDialStatus"`
 	}
-	if err := instance.restGet("/rest/system/status", &status); err != nil {
+	if err := instance.restGet(context.Background(), "/rest/system/status", &status); err != nil {
 		return err
 	}
 	// Syncthing's name for its IPv4 local discovery (lib/discover/local.go);
@@ -77,7 +78,7 @@ func AnnounceKnown(knownJSON string) (err error) {
 	var discovered map[string]struct {
 		Addresses []string `json:"addresses"`
 	}
-	if err := instance.restGet("/rest/system/discovery", &discovered); err != nil {
+	if err := instance.restGet(context.Background(), "/rest/system/discovery", &discovered); err != nil {
 		return err
 	}
 	// A device is seen when it connects and disconnects: a dial that failed
@@ -85,7 +86,7 @@ func AnnounceKnown(knownJSON string) (err error) {
 	var stats map[string]struct {
 		LastSeen time.Time `json:"lastSeen"`
 	}
-	if err := instance.restGet("/rest/stats/device", &stats); err != nil {
+	if err := instance.restGet(context.Background(), "/rest/stats/device", &stats); err != nil {
 		return err
 	}
 	devices := instance.cfg.Devices()
@@ -127,8 +128,8 @@ func AnnounceKnown(knownJSON string) (err error) {
 }
 
 // restGet reads this instance's REST API.
-func (r *running) restGet(path string, out any) error {
-	req, err := http.NewRequest(http.MethodGet, "http://"+r.apiAddress()+path, nil)
+func (r *running) restGet(ctx context.Context, path string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+r.apiAddress()+path, nil)
 	if err != nil {
 		return err
 	}

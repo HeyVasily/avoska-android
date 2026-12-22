@@ -1017,3 +1017,125 @@ func TestSchedulerUsesOnlyDevicesOfTheLocalOnlySession(t *testing.T) {
 		}
 	})
 }
+
+func (s *schedulerTest) setNearby(peers ...protocol.DeviceID) {
+	nearby := make(map[protocol.DeviceID]bool)
+	for _, peer := range peers {
+		nearby[peer] = true
+	}
+	s.job.session.nearby.Store(&nearby)
+}
+
+// TestSchedulerReadsOnlyFromNearbyPeer: with a copy on a local peer the other
+// one serves nothing, also while the local window is full and files wait. It
+// serves the file only it has.
+func TestSchedulerReadsOnlyFromNearbyPeer(t *testing.T) {
+	files := []fakeFile{{name: "movie", count: 64}, {name: "far", count: 2}}
+	for i := range 40 {
+		files = append(files, fakeFile{name: fmt.Sprintf("photo-%d", i), count: 2})
+	}
+	schedulerFixture(t, files, func(s *schedulerTest) {
+		s.setNearby(peerH)
+		s.providers = func(name string) []protocol.DeviceID {
+			if name == "far" {
+				return []protocol.DeviceID{peerP}
+			}
+			return []protocol.DeviceID{peerP, peerH}
+		}
+		s.reply = func(ctx context.Context, req fakeRequest) ([]byte, error) {
+			return s.serveAfter(ctx, req, 100*time.Millisecond)
+		}
+		s.start()
+		if err := s.finishBy(time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		for _, read := range s.snapshot() {
+			if (read.peer == peerP) != (read.name == "far") {
+				t.Fatalf("read from the wrong peer: %+v", read)
+			}
+		}
+	})
+}
+
+// TestSchedulerMovesToPeerThatComesNearby: a download that began over the
+// internet sends its next reads to a local peer once one connects.
+func TestSchedulerMovesToPeerThatComesNearby(t *testing.T) {
+	const arrival = time.Second
+	schedulerFixture(t, []fakeFile{{name: "movie", count: 200}}, func(s *schedulerTest) {
+		s.providers = func(string) []protocol.DeviceID {
+			if time.Since(s.started) < arrival {
+				return []protocol.DeviceID{peerP}
+			}
+			return []protocol.DeviceID{peerP, peerH}
+		}
+		s.reply = func(ctx context.Context, req fakeRequest) ([]byte, error) {
+			return s.serveAfter(ctx, req, 100*time.Millisecond)
+		}
+		s.start()
+		s.advance(arrival - time.Millisecond)
+		s.setNearby(peerH)
+		if err := s.finishBy(time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		s.assertPublished("movie")
+		before, after := 0, 0
+		for _, read := range s.snapshot() {
+			switch {
+			case read.peer == peerH:
+				after++
+			case read.at > arrival+peerRetryDelay:
+				t.Fatalf("read over the internet after a local peer came: %+v", read)
+			default:
+				before++
+			}
+		}
+		if before == 0 || after == 0 || before+after != 200 {
+			t.Fatalf("unexpected split: %d before, %d after", before, after)
+		}
+	})
+}
+
+// TestSchedulerLeavesNearbyPeerThatFails: another peer takes over when the
+// local one disconnects, serves bad content or goes silent with a full window.
+func TestSchedulerLeavesNearbyPeerThatFails(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reply  func(context.Context, *schedulerTest, fakeRequest) ([]byte, error)
+		gone   bool
+		within time.Duration
+	}{
+		{"disconnects", func(context.Context, *schedulerTest, fakeRequest) ([]byte, error) {
+			return nil, protocol.ErrClosed
+		}, true, 2 * time.Second},
+		{"bad content", func(context.Context, *schedulerTest, fakeRequest) ([]byte, error) {
+			return []byte("wrong"), nil
+		}, false, 20 * time.Second},
+		{"silent", func(ctx context.Context, _ *schedulerTest, _ fakeRequest) ([]byte, error) {
+			return silent(ctx)
+		}, false, 32 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			schedulerFixture(t, []fakeFile{{name: "movie", count: 64}, {name: "photo", count: 2}}, func(s *schedulerTest) {
+				s.setNearby(peerH)
+				s.providers = func(string) []protocol.DeviceID {
+					if tc.gone && time.Since(s.started) >= 500*time.Millisecond {
+						return []protocol.DeviceID{peerP}
+					}
+					return []protocol.DeviceID{peerH, peerP}
+				}
+				s.reply = func(ctx context.Context, req fakeRequest) ([]byte, error) {
+					if req.peer == peerH {
+						return tc.reply(ctx, s, req)
+					}
+					return s.serveAfter(ctx, req, time.Millisecond)
+				}
+				s.start()
+				if err := s.finishBy(tc.within); err != nil {
+					t.Fatal(err)
+				}
+				s.assertPublished("movie")
+				s.assertPublished("photo")
+			})
+		})
+	}
+}
