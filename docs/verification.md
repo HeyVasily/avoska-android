@@ -103,12 +103,16 @@ request, fallback to another peer, and hash rejection.
 Virtual-clock scheduler tests cover available files behind 200 offline files,
 provider startup and reconnects, and replies that take up to 12 minutes.
 They check that silent peers stay within their windows, that hedges preserve
-slow reads, that healthy peers share work without duplicates, and that
+slow reads, that healthy peers share work without duplicates, that a peer on
+the local network serves alone until it fails, and that
 received blocks become durable while another request hangs. The tests also
 cover temporary index gaps, changing queue sizes, the distinction between
 transport and content errors during reconnects, and outstanding reads across
 job cancellation and restart. Disk and index tests cover parking and reopening
 a part, directory sync order, and preserving a checkpoint after disk full.
+With one computer linked directly and one through a relay, a real download
+takes every block from the direct one, and from the relayed one once the direct
+one is gone.
 A real peer supplies an indexed 255-byte basename under `footage.part` and
 files whose names would collide with adjacent staging files. A separate real
 index test checks composed and decomposed spellings of the same file. Real trusted
