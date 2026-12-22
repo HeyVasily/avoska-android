@@ -1235,15 +1235,16 @@ class Scenario:
 
         def file_list():
             last_ui[:] = ui.texts
-            return ui.named(LABEL) is not None and ui.named(PAIRING_FILE) is not None
+            return ui.named(LABEL) is not None and ui.named("Keep on device") is not None
 
         peer_id = self.peer_id if backend is None else backend.device_id
         self.wait(90, "the phone connected after the peer shared the folder", self.peer_connected, backend)
         self.wait(30, "the phone sees the peer's folder offer or has already accepted it", self.phone_sees_share, peer_id)
         try:
-            self.wait(60, f"Files opens automatically and lists {PAIRING_FILE}", ui.query, file_list)
+            self.wait(60, "Files opens automatically and lists the folder", ui.query, file_list)
         except waits.Timeout as error:
             raise Failure(f"{error}. Last complete UI labels: {last_ui!r}") from error
+        ui.scroll("down", PAIRING_FILE)
         self.wait(15, f"{PAIRING_FILE} is absent before it is selected", negate(self.device.library_has), PAIRING_FILE)
         ui.tap_switch(PAIRING_FILE)
         self.wait(60, f"{PAIRING_FILE} downloads by itself with the peer's SHA-256", self.matches_peer_file, PAIRING_FILE)
