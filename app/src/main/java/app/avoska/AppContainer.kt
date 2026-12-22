@@ -100,6 +100,8 @@ class AppContainer(context: Context, demo: Boolean) {
     private val transferNetwork = if (demo) null else TransferNetwork(context)
     internal fun isNetworkMetered(): Boolean? = if (transferNetwork == null) false else transferNetwork.currentState()?.metered
     private val network = transferNetwork?.state
+    /** No default network at all: a Sync paused for its network waits for one. */
+    internal val noNetwork: Boolean get() = network != null && network.value == null
     /** How the running Syncthing reaches its connected devices; the engine publishes it. */
     private val peerLinks = MutableStateFlow(PeerLinks.UNKNOWN)
     /** What the engine's last probe heard while no session ran. */

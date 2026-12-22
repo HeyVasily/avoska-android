@@ -72,7 +72,10 @@ class SyncJobService : JobService() {
                 DebugHooks.engineTrace.jobEnded(result)
                 if (active[params.jobId] === job) {
                     val status = transfers.state.value.takeIf { it.request == request }?.status
-                    end = syncJobEnd(request.kind, result, status != null, transfers.syncStartRefused())
+                    end = syncJobEnd(
+                        request.kind, result, status != null, transfers.syncStartRefused(),
+                        noNetwork = container.noNetwork,
+                    )
                     if (end == SyncJobEnd.REPORT) notifications.result(request, result, status)
                 }
             } finally {
@@ -80,12 +83,11 @@ class SyncJobService : JobService() {
                 job.discovery?.release()
                 if (active[params.jobId] === job) {
                     active.remove(params.jobId)
-                    if (!job.stopped) {
-                        // Nothing retries: a refused Sync shows its pause, and a Sync that lost its
-                        // network ends, so the work returns to the automatic runs.
-                        jobFinished(params, false)
-                        if (end == SyncJobEnd.ENDED) transfers.syncEnded()
-                    }
+                    // A Sync without any network waits for one, as Android's own stop of the job
+                    // does; a Sync on a network the levels do not allow ends, and the automatic
+                    // runs take its work; a refused Sync shows its pause.
+                    if (!job.stopped) jobFinished(params, end == SyncJobEnd.RETRY)
+                    if (end == SyncJobEnd.ENDED) transfers.syncEnded()
                 }
             }
         }
@@ -143,16 +145,19 @@ class SyncJobService : JobService() {
 }
 
 /** How a transfer job ends after its run. */
-internal enum class SyncJobEnd { QUIET, REPORT, REFUSED, ENDED }
+internal enum class SyncJobEnd { QUIET, REPORT, RETRY, REFUSED, ENDED }
 
 /**
- * A Sync whose job Android refused ([refused]) ends without a retry or a notification of its own;
- * a Sync that lost its network ends without either ([SyncJobEnd.ENDED]), and the automatic runs
- * take its work; other results are reported unless a pause is not shown.
+ * A Sync whose job Android refused ([refused]) ends without a retry or a notification of its own.
+ * A Sync paused for its network retries when there is no network at all ([noNetwork]), as
+ * Android's stop of its job for connectivity does; on a network the levels do not allow it ends
+ * without a retry or a notification ([SyncJobEnd.ENDED]) and the automatic runs take its work.
+ * Other results are reported unless a pause is not shown.
  */
-internal fun syncJobEnd(kind: SyncKind, result: TransferResult, shown: Boolean, refused: Boolean): SyncJobEnd = when {
+internal fun syncJobEnd(kind: SyncKind, result: TransferResult, shown: Boolean, refused: Boolean, noNetwork: Boolean = false): SyncJobEnd = when {
     kind == SyncKind.SYNC && refused -> SyncJobEnd.REFUSED
-    kind == SyncKind.SYNC && result == TransferResult.Paused(TransferPause.NETWORK) -> SyncJobEnd.ENDED
+    kind == SyncKind.SYNC && result == TransferResult.Paused(TransferPause.NETWORK) ->
+        if (noNetwork) SyncJobEnd.RETRY else SyncJobEnd.ENDED
     result !is TransferResult.Paused || shown -> SyncJobEnd.REPORT
     else -> SyncJobEnd.QUIET
 }

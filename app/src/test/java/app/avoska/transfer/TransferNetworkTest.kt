@@ -24,8 +24,10 @@ class TransferNetworkTest {
     fun aSyncEndsWithoutARetryAndARefusedOneWithoutANotification() {
         val network = TransferResult.Paused(TransferPause.NETWORK)
         assertEquals(SyncJobEnd.REFUSED, syncJobEnd(SyncKind.SYNC, network, shown = true, refused = true))
-        // A Sync that lost its network ends quietly; the automatic runs take its work.
+        // On a network the levels do not allow a Sync ends quietly; the automatic runs take its work.
         assertEquals(SyncJobEnd.ENDED, syncJobEnd(SyncKind.SYNC, network, shown = true, refused = false))
+        // Without any network it waits for one.
+        assertEquals(SyncJobEnd.RETRY, syncJobEnd(SyncKind.SYNC, network, shown = true, refused = false, noNetwork = true))
         assertEquals(SyncJobEnd.REPORT, syncJobEnd(SyncKind.SYNC, TransferResult.Finished(1), shown = true, refused = false))
         // The refusal concerns the Sync only.
         assertEquals(SyncJobEnd.REPORT, syncJobEnd(SyncKind.SINGLE_DOWNLOAD, TransferResult.Finished(1), shown = false, refused = true))

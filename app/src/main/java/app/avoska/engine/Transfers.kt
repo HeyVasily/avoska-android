@@ -696,10 +696,6 @@ internal class Transfers(
 
     private fun newAttempt(): String = UUID.randomUUID().toString()
 
-    fun waitingSyncConnectivityStopped(): Boolean = synchronized(lock) {
-        waitingSync.value != null && systemStopped(SYNC, connectivity = true)
-    }
-
     fun systemStopped(
         request: TransferRequest,
         connectivity: Boolean = false,
