@@ -196,4 +196,97 @@ class BackupTest {
         assertEquals(BackupFolder("music", "Music", listOf(desktop), mapOf("" to true)), merged.folders.last())
         assertEquals(merged, BackupDocument.decode(merged.encode()))
     }
+
+    private val certificate = checkNotNull(javaClass.getResource("/backup/certificate.txt")).readText()
+    private val certificateId = "RGQ5EWL-HQUESEI-3X5I7MW-4SAFQSZ-XD2UNGT-RJLECAK-DMO4UUH-FGQDGA2"
+
+    /** [phone] with an identity that its status knows. */
+    private fun phoneWithIdentity(files: File): DeviceIdentity {
+        phone(files)
+        val cache = StatusCache(File(files, "status.json"))
+        cache.save(checkNotNull(cache.load()).copy(thisDeviceId = certificateId))
+        File(files, "syncthing/cert.pem").writeText(certificate)
+        return DeviceIdentity(certificate, "PRIVATE KEY")
+    }
+
+    @Test
+    fun theIdentityGoesOnlyToABackupEncryptedOnThePhone() {
+        val entity = "entity".toByteArray()
+        fun step(old: String, enabled: Boolean = true, encrypted: Boolean = true, transfer: Boolean = false, readable: Boolean = true) =
+            identityStep(enabled, encrypted, transfer, old) { entity.takeIf { readable } }
+
+        val written = step("") as IdentityStep.Write
+        assertEquals(entity, written.entity)
+        val stored = written.state
+        assertEquals(IdentityStep.Keep(stored), step(stored))
+        assertTrue("another identity", step("older") is IdentityStep.Write)
+        assertEquals(IdentityStep.Keep(stored), step(stored, readable = false))
+        // A transfer neither carries nor changes it, whatever else its transport says.
+        for (encrypted in listOf(false, true)) for (old in listOf("", stored, "none")) {
+            assertEquals(IdentityStep.Keep(old), step(old, encrypted = encrypted, transfer = true))
+        }
+        // Without encryption or with the switch off the stored copy goes, once.
+        for (old in listOf("", stored)) {
+            assertEquals(IdentityStep.Delete, step(old, encrypted = false))
+            assertEquals(IdentityStep.Delete, step(old, enabled = false))
+        }
+        val gone = IdentityStep.Delete.state
+        assertEquals(IdentityStep.Keep(gone), step(gone, encrypted = false))
+        assertEquals(IdentityStep.Keep(gone), step(gone, enabled = false))
+        assertTrue("on again", step(gone) is IdentityStep.Write)
+    }
+
+    @Test
+    fun theBackupStateReadsWhatEarlierVersionsKept() {
+        val state = BackupState("abc", "none")
+        assertEquals(state, BackupState.decode(state.encode()))
+        assertEquals(BackupState("abc", ""), BackupState.decode("abc"))
+        assertEquals(BackupState("off", ""), BackupState.decode("off"))
+        assertEquals(BackupState(), BackupState.decode(""))
+    }
+
+    @Test
+    fun aRestoreReturnsTheIdentityToThisPhoneOnly() {
+        val identity = phoneWithIdentity(tmp.root)
+        val source = BackupSource(tmp.root)
+        val settings = checkNotNull(source.read()).encode()
+        val entity = checkNotNull(source.identity("this phone"))
+        assertFalse("the document has no identity", settings.toString(Charsets.UTF_8).contains("PRIVATE KEY"))
+        assertFalse("the entity does not name the phone", entity.toString(Charsets.UTF_8).contains("this phone"))
+
+        var installs = 0
+        fun restored(settings: ByteArray?, identity: ByteArray?, androidId: String? = "this phone"): PendingRestore.Pending? {
+            val target = BackupSource(tmp.newFolder("install ${installs++}"))
+            assertEquals(settings != null && BackupDocument.decode(settings) != null, target.restore(settings, identity, androidId))
+            return target.pending.read()
+        }
+        assertEquals(PendingRestore.Pending(checkNotNull(source.read()), false, BackupSecrets(identity)), restored(settings, entity))
+        val alone = PendingRestore.Pending(checkNotNull(source.read()), false)
+        assertEquals("another phone", alone, restored(settings, entity, "another phone"))
+        for (unknown in listOf(null, "")) assertEquals("no ANDROID_ID", alone, restored(settings, entity, unknown))
+        assertEquals(alone, restored(settings, null))
+        val text = entity.toString(Charsets.UTF_8)
+        val bad = listOf(
+            "", "{", text.dropLast(5), text.replace("\"version\":1", "\"version\":2"), text.replace("\"androidId\"", "\"other\""),
+            text.replace("PRIVATE KEY", ""), text.replace("PRIVATE KEY", "k".repeat(DeviceIdentity.MAX_PEM + 1)), text + " ".repeat(IdentityEntity.MAX_BYTES),
+        )
+        for (entry in bad) assertEquals(entry.take(40), alone, restored(settings, entry.toByteArray()))
+        // The identity never comes back alone.
+        assertNull(restored(null, entity))
+        assertNull(restored("{}".toByteArray(), entity))
+    }
+
+    @Test
+    fun onlyTheIdentityThePhoneRunsWithIsBackedUp() {
+        val identity = phoneWithIdentity(tmp.root)
+        val source = BackupSource(tmp.root)
+        assertEquals(identity, IdentityEntity.decode(checkNotNull(source.identity("phone")), "phone"))
+        for (unknown in listOf(null, "", " ")) assertNull(source.identity(unknown))
+        source.pending.write(checkNotNull(source.read()), localApplied = true, secrets = BackupSecrets(DeviceIdentity("next", "next")))
+        assertNull("a restore replaces it", source.identity("phone"))
+        source.pending.clear()
+        val cache = StatusCache(File(tmp.root, "status.json"))
+        cache.save(checkNotNull(cache.load()).copy(thisDeviceId = own))
+        assertNull("Syncthing has not started with it", source.identity("phone"))
+    }
 }

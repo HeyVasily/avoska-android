@@ -1,9 +1,11 @@
 package app.avoska.backup
 
+import android.annotation.SuppressLint
 import android.app.backup.BackupAgent
 import android.app.backup.BackupDataInput
 import android.app.backup.BackupDataOutput
 import android.os.ParcelFileDescriptor
+import android.provider.Settings
 import android.util.Log
 import app.avoska.DebugHooks
 import java.io.ByteArrayOutputStream
@@ -14,10 +16,10 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
 /**
- * Android's key-value backup of the settings document: one gzipped entity. Backup is the only
- * writer of Google's copy, and writes only while Android encrypts it on the device (or moves it
- * straight to a new phone). Restore only saves the document as a pending restore; the app applies
- * it at its next start.
+ * Android's key-value backup: the settings document as one gzipped entity, and the phone's identity as
+ * another ([IdentityEntity]). The settings go only where Android encrypts the backup on the device or
+ * moves it straight to a new phone, the identity only where it encrypts. Restore only saves them as a
+ * pending restore; the app applies it at its next start. Nothing of either reaches the log.
  */
 class SettingsBackupAgent : BackupAgent() {
     override fun onBackup(oldState: ParcelFileDescriptor?, data: BackupDataOutput, newState: ParcelFileDescriptor) {
@@ -26,47 +28,69 @@ class SettingsBackupAgent : BackupAgent() {
         val encrypted = flags and FLAG_CLIENT_SIDE_ENCRYPTION_ENABLED != 0 ||
             DebugHooks.fakeBackupEncryption && flags and FAKE_ENCRYPTION != 0
         val transfer = flags and FLAG_DEVICE_TO_DEVICE_TRANSFER != 0
-        // A transfer to a new phone always carries the whole document, whatever the last state says.
-        val old = oldState?.takeUnless { transfer }
-            ?.let { runCatching { FileInputStream(it.fileDescriptor).readBytes().toString(Charsets.UTF_8) }.getOrNull() }.orEmpty()
+        val old = oldState
+            ?.let { runCatching { FileInputStream(it.fileDescriptor).readBytes().toString(Charsets.UTF_8) }.getOrNull() }
+            .orEmpty().let(BackupState::decode)
         val enabled = source.enabled()
-        val step = backupStep(enabled, transportProtected(encrypted, transfer), old, source::read)
+        // A transfer to a new phone always carries the whole document, whatever the last state says.
+        val step = backupStep(enabled, transportProtected(encrypted, transfer), if (transfer) "" else old.settings, source::read)
         when (step) {
             BackupStep.Delete -> data.writeEntityHeader(KEY, -1)
-            is BackupStep.Write -> {
-                val packed = gzip(step.document)
-                data.writeEntityHeader(KEY, packed.size)
-                data.writeEntityData(packed, packed.size)
-            }
+            is BackupStep.Write -> data.entity(KEY, gzip(step.document))
             is BackupStep.Keep -> Unit
         }
-        FileOutputStream(newState.fileDescriptor).use { it.write(step.state.toByteArray(Charsets.UTF_8)) }
-        Log.i(TAG, "backup: ${step::class.simpleName}, flags $flags")
+        val anyTransfer = flags and (FLAG_DEVICE_TO_DEVICE_TRANSFER or IOS_TRANSFER) != 0
+        val identity = identityStep(enabled, encrypted, anyTransfer, old.identity) { source.identity(androidId()) }
+        when (identity) {
+            IdentityStep.Delete -> data.writeEntityHeader(IDENTITY_KEY, -1)
+            is IdentityStep.Write -> data.entity(IDENTITY_KEY, identity.entity)
+            is IdentityStep.Keep -> Unit
+        }
+        FileOutputStream(newState.fileDescriptor).use {
+            it.write(BackupState(step.state, identity.state).encode().toByteArray(Charsets.UTF_8))
+        }
+        Log.i(TAG, "backup: settings ${step::class.simpleName}, identity ${identity::class.simpleName}, flags $flags")
         val record = BackupRecord(File(filesDir, RECORD_FILE))
         nextRecord(record.read(), enabled, step, encrypted, transfer, System.currentTimeMillis())?.let(record::record)
     }
 
+    /** Never throws: Android would then clear the app's data. */
     override fun onRestore(data: BackupDataInput, appVersionCode: Int, newState: ParcelFileDescriptor) {
-        while (data.readNextHeader()) {
-            if (data.key != KEY || data.dataSize <= 0 || data.dataSize > BackupDocument.MAX_BYTES) {
-                data.skipEntityData()
-                continue
+        val entities = mutableMapOf<String, ByteArray>()
+        runCatching {
+            while (data.readNextHeader()) {
+                val limit = when (data.key) {
+                    KEY -> BackupDocument.MAX_BYTES
+                    IDENTITY_KEY -> IdentityEntity.MAX_BYTES
+                    else -> 0
+                }
+                if (data.dataSize !in 1..limit) data.skipEntityData()
+                else entities[data.key] = ByteArray(data.dataSize).also { data.readEntityData(it, 0, it.size) }
             }
-            val packed = ByteArray(data.dataSize)
-            data.readEntityData(packed, 0, packed.size)
-            val document = runCatching { gunzip(packed) }.getOrNull()?.let(BackupDocument::decode)
-            if (document == null) {
-                Log.w(TAG, "restore: the backup is not valid")
-                continue
-            }
-            runCatching { BackupSource(filesDir).pending.write(document, localApplied = false) }
-                .onFailure { Log.w(TAG, "restore: not saved", it) }
-        }
+        }.onFailure { Log.w(TAG, "restore: not read whole: ${it.javaClass.simpleName}") }
+        runCatching {
+            val settings = entities[KEY]?.let { runCatching { gunzip(it) }.getOrNull() }
+            BackupSource(filesDir).restore(settings, entities[IDENTITY_KEY], androidId())
+        }.onSuccess { saved -> if (!saved) Log.w(TAG, "restore: the backup is not valid") }
+            .onFailure { Log.w(TAG, "restore: not saved: ${it.javaClass.simpleName}") }
     }
+
+    private fun BackupDataOutput.entity(key: String, bytes: ByteArray) {
+        writeEntityHeader(key, bytes.size)
+        writeEntityData(bytes, bytes.size)
+    }
+
+    /** Only its hash leaves the app, in the backup that this phone's own identity is in. */
+    @SuppressLint("HardwareIds")
+    private fun androidId(): String? = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
 
     private companion object {
         const val TAG = "AvoskaBackup"
         const val KEY = "settings"
+        const val IDENTITY_KEY = "identity"
+
+        /** BackupAgent.FLAG_CROSS_PLATFORM_DATA_TRANSFER_IOS, which Android has from version 36.1. */
+        const val IOS_TRANSFER = 1 shl 3
 
         /**
          * BackupAgent.FLAG_FAKE_CLIENT_SIDE_ENCRYPTION_ENABLED (hidden): Android's local test
