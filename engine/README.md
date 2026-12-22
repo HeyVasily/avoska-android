@@ -78,18 +78,20 @@ folder runs; the app then runs the change again, which completes an earlier
 attempt's result or makes the change anew.
 
 One scheduler assigns blocks to current providers and prefers the peer with
-the fewest bytes outstanding. While a peer connected over a local network has
-the file, the others serve only the blocks it cannot: it lacks the file,
+the fewest bytes outstanding. While a peer connected over a local network
+has the file, the others serve only the blocks it cannot: it lacks the file,
 disconnected, failed the block, or owes replies and delivered nothing for 30
-seconds. Errors do not restart that clock. A single block it holds for two
-minutes while it delivers others may also go elsewhere. Every two seconds the
-job reads from Syncthing which links are local. Each peer has a window of eight reads and
-32 MiB. A silent peer fills its own window while other peers keep serving
-files. A read pending for 30 seconds can get another provider. The original
-read continues, and any duplicate reply is discarded after the first verified
+seconds. Errors do not restart that clock. It is void once nobody asked that
+peer for 30 seconds, or for two minutes while it still holds reads and has
+room for a block. A single block it holds for two minutes while it delivers
+others may also go elsewhere. Every two seconds the job reads from Syncthing
+which links are local. Each peer has a window of eight reads and 32 MiB. A
+silent peer fills its own window while other peers keep serving files. A
+read pending for 30 seconds can get another provider. The original read
+continues, and any duplicate reply is discarded after the first verified
 copy. Transport errors allow retry after a 250 ms peer cooldown. Two content
-failures exhaust that peer for the block. A missing index row is retried when
-providers disappear. A tombstone or a confirmed content change ends the
+failures exhaust that peer for the block. A missing index row is retried
+when providers disappear. A tombstone or a confirmed content change ends the
 download. If a job ends with reads still in flight, their slots remain
 charged across jobs in the same engine session until Syncthing returns the
 reply or disconnects. Cancelling a job closes its parts promptly.

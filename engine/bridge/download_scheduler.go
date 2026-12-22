@@ -57,6 +57,7 @@ type peerWindow struct {
 	// starts the clock and only a delivery stops it, so errors do not.
 	unanswered int
 	owesSince  time.Time
+	contactAt  time.Time // The last request or reply.
 }
 
 func (p *peerWindow) allows(size int, now time.Time) bool {
@@ -69,22 +70,35 @@ func (p *peerWindow) allows(size int, now time.Time) bool {
 func (p *peerWindow) stalled(now time.Time) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return !p.owesSince.IsZero() && now.Sub(p.owesSince) >= hedgeAfter
+	return !p.owesSince.IsZero() && now.Sub(p.owesSince) >= hedgeAfter && !p.rested(now)
+}
+
+// rested reports a peer nobody asked for a while: its old silence says nothing
+// about it now. A peer that still holds reads rests longer, and only with room
+// for another block, so that a preferred peer can always be asked.
+func (p *peerWindow) rested(now time.Time) bool {
+	quiet := now.Sub(p.contactAt)
+	if p.unanswered == 0 {
+		return quiet >= hedgeAfter
+	}
+	return quiet >= lostAfter && p.requests < peerRequests && p.bytes+protocol.MaxBlockSize <= peerBytes
 }
 
 func (p *peerWindow) asked(now time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.unanswered++
-	if p.owesSince.IsZero() {
+	if p.owesSince.IsZero() || p.rested(now) {
 		p.owesSince = now
 	}
+	p.unanswered++
+	p.contactAt = now
 }
 
 func (p *peerWindow) answered(delivered bool, now time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.unanswered--
+	p.contactAt = now
 	if !delivered {
 		return
 	}
@@ -680,8 +694,8 @@ func (s *downloadScheduler) request(index, i int, peer protocol.DeviceID, now ti
 	req := &blockRead{file: index, block: i, peer: peer, sentAt: now}
 	f.reads[i] = append(f.reads[i], req)
 	p := s.peers[peer]
-	p.add(1, block.Size)
 	p.asked(now)
+	p.add(1, block.Size)
 	s.releaseLocal(f)
 	// BEP has no cancellation message. Read on the session context so an
 	// abandoned request stays charged until the reply or connection closes.

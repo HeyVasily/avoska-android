@@ -1228,6 +1228,117 @@ func TestSchedulerReplacesLostReplyOfNearbyPeer(t *testing.T) {
 	})
 }
 
+// TestSchedulerReturnsToNearbyPeerAfterRest: a local peer that dropped its
+// link or lost a reply serves alone again in later jobs of the session.
+func TestSchedulerReturnsToNearbyPeerAfterRest(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lost=%v", lost), func(t *testing.T) {
+			files := []fakeFile{{name: "first", count: 32}, {name: "photo", count: 1}, {name: "movie", count: 100}}
+			schedulerFixture(t, files, func(s *schedulerTest) {
+				all := s.files
+				s.setNearby(peerH)
+				var dropped atomic.Bool
+				s.providers = func(string) []protocol.DeviceID {
+					if dropped.Load() {
+						return []protocol.DeviceID{peerP}
+					}
+					return []protocol.DeviceID{peerP, peerH}
+				}
+				s.reply = func(ctx context.Context, req fakeRequest) ([]byte, error) {
+					if req.name == "first" && req.peer == peerH {
+						if lost && req.block == 24 {
+							return silent(ctx)
+						}
+						if !lost && req.block >= 24 {
+							dropped.Store(true)
+							return nil, protocol.ErrClosed
+						}
+					}
+					return s.serveAfter(ctx, req, 10*time.Millisecond)
+				}
+				for i, file := range all {
+					s.files = all[i : i+1]
+					s.job = downloadJob{session: s.job.session, progress: downloadProgress{Files: []fileProgress{{Name: file.Name}}}}
+					s.done = make(chan struct{})
+					before := len(s.snapshot())
+					s.start()
+					if err := s.finishBy(5 * time.Minute); err != nil {
+						t.Fatal(err)
+					}
+					s.cancel()
+					for _, read := range s.snapshot()[before:] {
+						if i > 0 && read.peer != peerH {
+							t.Fatalf("later job read over the internet: %+v", read)
+						}
+					}
+					dropped.Store(false)
+					time.Sleep(10 * time.Minute)
+				}
+			})
+		})
+	}
+}
+
+// TestSchedulerReturnsToNearbyPeerInFile: a local peer that was away for a
+// minute serves alone again from its return, in the same file.
+func TestSchedulerReturnsToNearbyPeerInFile(t *testing.T) {
+	schedulerFixture(t, []fakeFile{{name: "movie", count: 400}}, func(s *schedulerTest) {
+		const gone, back = 5 * time.Second, 65 * time.Second
+		away := func() bool { d := time.Since(s.started); return d >= gone && d < back }
+		s.setNearby(peerH)
+		s.providers = func(string) []protocol.DeviceID {
+			if away() {
+				return []protocol.DeviceID{peerP}
+			}
+			return []protocol.DeviceID{peerP, peerH}
+		}
+		s.reply = func(ctx context.Context, req fakeRequest) ([]byte, error) {
+			if req.peer == peerP {
+				return s.serveAfter(ctx, req, 3*time.Second)
+			}
+			data, err := s.serveAfter(ctx, req, time.Second)
+			if away() {
+				return nil, protocol.ErrClosed
+			}
+			return data, err
+		}
+		s.start()
+		if err := s.finishBy(10 * time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		for _, read := range s.snapshot() {
+			if read.peer == peerP && read.at > back+peerRetryDelay {
+				t.Fatalf("read over the internet after the local peer returned: %+v", read)
+			}
+		}
+	})
+}
+
+// TestSchedulerLeavesSilentNearbyPeerWithLargeBlocks: two silent reads of the
+// largest block fill the local window; it never counts as rested.
+func TestSchedulerLeavesSilentNearbyPeerWithLargeBlocks(t *testing.T) {
+	sizes := make([]int, 6)
+	for i := range sizes {
+		sizes[i] = protocol.MaxBlockSize
+	}
+	schedulerFixture(t, []fakeFile{{name: "movie", sizes: sizes}}, func(s *schedulerTest) {
+		s.setNearby(peerH)
+		s.providers = func(string) []protocol.DeviceID { return []protocol.DeviceID{peerH, peerP} }
+		s.reply = func(ctx context.Context, req fakeRequest) ([]byte, error) {
+			if req.peer == peerH {
+				return silent(ctx)
+			}
+			return s.serveAfter(ctx, req, 25*time.Second)
+		}
+		s.start()
+		// Six blocks, two at a time, after the hedge delay.
+		if err := s.finishBy(hedgeAfter + 3*25*time.Second + 2*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		s.assertPublished("movie")
+	})
+}
+
 func TestNearbyNeedsEveryLinkLocal(t *testing.T) {
 	local, relay := deviceLink{IsLocal: true}, deviceLink{}
 	for _, tc := range []struct {
