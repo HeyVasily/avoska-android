@@ -7,6 +7,8 @@
 # Usage: bash dev/emulator-attempts.sh ready-16kb ATTEMPT_DIR
 #          waits until the device reports BOOT_COMPLETED received (ro.runtime.firstboot, read as
 #          root) and guest memory pressure settles; ATTEMPT_DIR/boot-logcat.txt stays a diagnostic
+#        bash dev/emulator-attempts.sh expect-display WIDTHxHEIGHT DPI
+#          fails unless the emulator booted with this display
 #        bash dev/emulator-attempts.sh capture-adb-transport LOG_FILE
 #          records a read-only host and guest ADB snapshot
 #        bash dev/emulator-attempts.sh diagnose ATTEMPT_DIR OUT_DIR
@@ -146,6 +148,16 @@ expect_page_size() {
   fi
 }
 
+# expect_display <width>x<height> <dpi>: the emulator booted with this display and nothing overrides it.
+expect_display() {
+  local display
+  display="$(device_read "wm size && wm density")" || return 1
+  if [ "$display" != "Physical size: $1"$'\n'"Physical density: $2" ]; then
+    printf '::error::Expected a %s display at %s dpi, found %s\n' "$1" "$2" "${display//$'\n'/, }" >&2
+    return 1
+  fi
+}
+
 capture_adb_transport() {
   local log=$1 sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}} config
   if ! mkdir -p -- "$(dirname -- "$log")"; then
@@ -265,8 +277,9 @@ fi
 case "${1:-}" in
   ready-16kb) ready_16kb "${2:?attempt directory}" ;;
   expect-page-size) expect_page_size "${2:?expected page size in bytes}" ;;
+  expect-display) expect_display "${2:?width x height in pixels}" "${3:?density in dpi}" ;;
   capture-adb-transport) capture_adb_transport "${2:?log file}" ;;
   diagnose) diagnose "${2:?attempt directory}" "${3:?output directory}" ;;
   verdict) verdict "${2:?job name}" ;;
-  *) printf 'usage: emulator-attempts.sh ready-16kb ATTEMPT_DIR | expect-page-size BYTES | capture-adb-transport LOG_FILE | diagnose ATTEMPT_DIR OUT_DIR | verdict NAME\n' >&2; exit 2 ;;
+  *) printf 'usage: emulator-attempts.sh ready-16kb ATTEMPT_DIR | expect-page-size BYTES | expect-display WIDTHxHEIGHT DPI | capture-adb-transport LOG_FILE | diagnose ATTEMPT_DIR OUT_DIR | verdict NAME\n' >&2; exit 2 ;;
 esac
