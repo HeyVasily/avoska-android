@@ -669,9 +669,12 @@ internal fun SyncBottomBar(
 @Composable
 private fun IdleBar(bar: SyncBar.Idle, onAction: () -> Unit) {
     val action = bar.action ?: return SyncBarRow(stringResource(R.string.select_before_sync), null) {}
+    val sends = pluralStringResource(R.plurals.changes_to_send, bar.changes, bar.changes)
     val title = when {
+        bar.pendingBytes > 0 && bar.changes > 0 ->
+            stringResource(R.string.to_download_and_send, formatSize(bar.pendingBytes), sends)
         bar.pendingBytes > 0 -> stringResource(R.string.to_download, formatSize(bar.pendingBytes))
-        else -> pluralStringResource(R.plurals.changes_to_send, bar.changes, bar.changes)
+        else -> sends
     }
     val detail = when {
         bar.block == SyncBlock.NOT_ENOUGH_SPACE ->

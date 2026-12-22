@@ -117,6 +117,7 @@ internal fun OnceDialog(confirm: OnceConfirm, onChangeSetting: () -> Unit, onDis
     val title = onceTitle(confirm).let { (res, sizes) -> stringResource(res, *sizes.map { formatSize(it) }.toTypedArray()) }
     val action = when {
         confirm.target == OnceTarget.Refresh -> R.string.once_refresh
+        confirm.bytes > 0 && confirm.sendBytes > 0 -> R.string.once_sync
         confirm.bytes > 0 -> R.string.once_download
         else -> R.string.once_send
     }

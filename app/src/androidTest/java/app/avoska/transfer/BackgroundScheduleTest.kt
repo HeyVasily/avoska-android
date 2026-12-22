@@ -17,6 +17,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -127,6 +128,19 @@ class BackgroundScheduleTest {
         assertTrue(tries.id != waits.id && !tries.needs(NET_CAPABILITY_NOT_ROAMING))
         assertTrue(host.startBackgroundUpdate(UpdateRun(UpdateTier.BATTERY, anyNetwork = true)))
         assertEquals(tries.id, waiting(UPDATES).single().id)
+
+        // A local-only charging run that waits out an outage stays for another local-only run and
+        // gives way to one that may use the internet, which then stays.
+        assertTrue(host.replace(charge.id, UpdateRun(UpdateTier.CHARGE, internet = false, needsNetwork = true)))
+        val outage = waiting(UPDATES_CHARGE).single()
+        assertNotNull(outage.constraints.requiredNetworkRequest)
+        assertTrue(host.startBackgroundUpdate(UpdateRun(UpdateTier.CHARGE, internet = false)))
+        assertEquals(outage.id, waiting(UPDATES_CHARGE).single().id)
+        assertTrue(host.startBackgroundUpdate(UpdateRun(UpdateTier.CHARGE, anyNetwork = true)))
+        val internet = waiting(UPDATES_CHARGE).single()
+        assertTrue(internet.id != outage.id && UpdateRun.of(internet.tags).internet)
+        assertTrue(host.startBackgroundUpdate(UpdateRun(UpdateTier.CHARGE, anyNetwork = true)))
+        assertEquals(internet.id, waiting(UPDATES_CHARGE).single().id)
     }
 
     @Test

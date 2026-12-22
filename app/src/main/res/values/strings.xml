@@ -63,6 +63,8 @@
 
     <!-- Files: bottom bar -->
     <string name="to_download">%1$s to download</string>
+    <!-- Sync bar title when files wait to download and changes from the phone wait to be sent: "6.8 GB to download · 1 change to send". %1$s is a size; %2$s is the changes_to_send text. -->
+    <string name="to_download_and_send">%1$s to download · %2$s</string>
     <string name="nothing_to_download">Everything is on the device</string>
     <string name="free_on_device">%1$s free on device</string>
     <string name="block_no_device">No device connected</string>
@@ -378,6 +380,8 @@
     <string name="once_change_setting">Change setting</string>
     <!-- Dialog buttons that confirm the one-time download, send or refresh. -->
     <string name="once_download">Download</string>
+    <!-- Same, when the dialog asks to download and send (once_both_mobile and its kin). -->
+    <string name="once_sync">Sync</string>
     <string name="once_send">Send</string>
     <string name="once_refresh">Refresh</string>
 
