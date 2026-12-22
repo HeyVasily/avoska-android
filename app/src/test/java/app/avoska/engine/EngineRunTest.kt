@@ -40,15 +40,21 @@ class EngineRunTest {
         withTimeout(60_000) { runs() }
     }
 
-    private suspend fun runs() {
-        val syncthing = FakeSyncthing()
-        val host = Host()
+    @Test
+    fun aRunWithoutAComputersListDownloadsWhatItKnowsAndCountsAsNoSync() = runBlocking {
+        withTimeout(60_000) { runsWithoutAList() }
+    }
+
+    private val syncthing = FakeSyncthing()
+    private val host = Host()
+    private var decision: () -> Decision = { Decision.ANYWHERE }
+    private val found = MutableStateFlow<LocalFound?>(null)
+
+    private fun engine(): RestSyncEngine {
         val selection = SelectionStore(File(tmp.root, "selection.json"))
         listOf(A, B).forEach { selection.set(FOLDER, it, true) }
         var clock = 1_000L
-        var decision: () -> Decision = { Decision.ANYWHERE }
-        val found = MutableStateFlow<LocalFound?>(null)
-        val engine = RestSyncEngine(
+        return RestSyncEngine(
             scope, syncthing, File(tmp.root, "home"), File(tmp.root, "folders"), selection,
             StatusCache(File(tmp.root, "status.json")),
             Catalogue(File(tmp.root, "catalogue.json"), File(tmp.root, "library")), MutableStateFlow(Decision.ANYWHERE),
@@ -59,6 +65,40 @@ class EngineRunTest {
             decide = { decision() },
             localFound = found,
         )
+    }
+
+    /** The saved times of the last sync and of the folder's. */
+    private fun syncTimes(): Pair<Long?, Long?> =
+        checkNotNull(StatusCache(File(tmp.root, "status.json")).load()).let { it.lastSyncMillis to it.folders.single().syncedAtMillis }
+
+    private suspend fun runsWithoutAList() {
+        val engine = engine()
+        val update = TransferRequest(SyncKind.UPDATE)
+        val sync = TransferRequest(SyncKind.SYNC)
+        // The computer holds dead connections of the phone: it accepts a new one and sends no list.
+        syncthing.sendsList = false
+        assertEquals(TransferResult.Finished(2), engine.transfers.run(update, connectMillis = 1_000))
+        assertEquals(null to null, syncTimes())
+        assertEquals(TransferResult.Finished(0), engine.transfers.run(sync))
+        assertEquals(null to null, syncTimes())
+
+        // A local pass without the list does not stand in for the internet pass.
+        val metered = decide(SyncLevels(), NetworkState(metered = true, roaming = false, key = "mobile data"), local = true)
+        decision = { metered }
+        syncthing.starts.clear()
+        assertEquals(TransferResult.Finished(0), engine.transfers.run(update, connectMillis = 1_000))
+        assertEquals(listOf(localOnlyOptions(""), ""), syncthing.starts)
+        assertEquals(null to null, syncTimes())
+        decision = { Decision.ANYWHERE }
+
+        syncthing.sendsList = true
+        assertEquals(TransferResult.Finished(0), engine.transfers.run(sync))
+        val (last, folder) = syncTimes()
+        assertEquals(true, last != null && folder != null)
+    }
+
+    private suspend fun runs() {
+        val engine = engine()
 
         // Download now of one file ends with the app closed, so Syncthing stops with it: the other
         // selected file is offered to an automatic run all the same.
@@ -121,6 +161,7 @@ class EngineRunTest {
 
     private class FakeSyncthing : SyncthingProcess {
         @Volatile var readable = true
+        @Volatile var sendsList = true
         val starts = CopyOnWriteArrayList<String>()
         @Volatile private var running = false
         @Volatile private var batch = emptyList<String>()
@@ -134,8 +175,8 @@ class EngineRunTest {
                     "folders":[{"id":"$FOLDER","path":"/elsewhere","devices":[{"deviceID":"$PEER"}]}]}"""
                 "/rest/system/connections" -> """{"connections":{"$PEER":{"connected":true,"isLocal":true}}}"""
                 "/rest/events" -> if (url.queryParameter("since") == "0") {
-                    """[{"id":1,"type":"DeviceConnected","data":{"id":"$PEER"}},
-                        {"id":2,"type":"ClusterConfigReceived","data":{"device":"$PEER"}}]"""
+                    val list = """,{"id":2,"type":"ClusterConfigReceived","data":{"device":"$PEER"}}"""
+                    """[{"id":1,"type":"DeviceConnected","data":{"id":"$PEER"}}${if (sendsList) list else ""}]"""
                 } else "[]".also { Thread.sleep(100) }
                 else -> "{}"
             }

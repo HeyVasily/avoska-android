@@ -124,7 +124,7 @@ internal interface TransferBackend {
     /** A file's class by its full indexed size. */
     fun classOf(size: Long): TransferClass = TransferClass.CHANGES
 
-    /** Every folder has a connected computer whose list was read in this session. */
+    /** Every folder has a connected computer that confirmed its list, and the list was read in this session. */
     fun allConfirmed(): Boolean = false
 
     /**
@@ -148,13 +148,13 @@ internal interface TransferBackend {
     suspend fun flush()
 
     /**
-     * Records which folders this run leaves synced, with nothing selected left to fetch. True when
-     * some connected folder has nothing of the Changes class left: large files waiting for their
-     * network do not hold back the time of the last sync.
+     * Records which folders this run leaves synced: a computer confirmed the list and nothing
+     * selected is left to fetch. True when some folder with a confirmed list has nothing of the
+     * Changes class left: large files waiting for their network do not hold back the time of the last sync.
      */
     suspend fun finish(request: TransferRequest): Boolean
 
-    /** A pass finished the Changes class of a connected folder: the time of the last sync. */
+    /** A pass finished the Changes class of a folder whose list a computer confirmed: the time of the last sync. */
     suspend fun synced() = Unit
     fun report(error: Exception) = Unit
 

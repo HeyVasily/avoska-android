@@ -1439,6 +1439,14 @@ internal class RestSyncEngine(
         return live.value.config?.folders.orEmpty().filter { it.deviceIds.any(connected::contains) }.map { it.id }.toSet()
     }
 
+    /**
+     * The folders a connected computer confirmed its list of, on its current connection. A computer
+     * that still holds dead connections of this phone accepts a new one without sending its list.
+     */
+    private fun confirmedFolders(): Set<String> = live.value.let { l ->
+        l.config?.folders.orEmpty().filter { folder -> folder.deviceIds.any { it in l.indexActivity } }.map { it.id }.toSet()
+    }
+
     private fun plannedFiles(request: TransferRequest, data: Map<String, FolderData>): List<TransferFile> =
         data.flatMap { (id, folder) ->
             val paths = when (request.kind) {
@@ -1538,8 +1546,8 @@ internal class RestSyncEngine(
 
         override fun allConfirmed(): Boolean {
             val ids = live.value.config?.folders.orEmpty().map { it.id }
-            val reachable = reachableFolders()
-            return ids.isNotEmpty() && ids.all { it in reachable && it in verified }
+            val confirmed = confirmedFolders()
+            return ids.isNotEmpty() && ids.all { it in confirmed && it in verified }
         }
 
         override suspend fun acquire(request: TransferRequest, mode: SessionMode, taken: () -> Unit) {
@@ -1616,12 +1624,12 @@ internal class RestSyncEngine(
         override suspend fun flush() = withContext(Dispatchers.IO) { catalogueLock.withLock { catalogue.flush() } }
 
         override suspend fun finish(request: TransferRequest): Boolean = withContext(Dispatchers.IO) {
-            // A folder is synced when a peer of it is connected, its list was read for this run and
-            // nothing selected is left to fetch; its changes are done with only large files left.
+            // A folder is synced when a connected peer of it confirmed its list, the list was read for
+            // this run and nothing selected is left to fetch; its changes are done with only large files left.
             val now = wallClock()
-            val connected = reachableFolders()
+            val confirmed = confirmedFolders()
             val decision = decide(request.kind)
-            val read = folders.value.filter { (id, data) -> id in connected && id in verified && data.listing != null }
+            val read = folders.value.filter { (id, data) -> id in confirmed && id in verified && data.listing != null }
             val synced = read.filter { (_, data) -> data.pending.isEmpty() }.keys
             val changesDone = read.any { (_, data) -> data.pending.none { decision.classOf(it.sizeBytes) == TransferClass.CHANGES } }
             if (synced.isNotEmpty()) {
