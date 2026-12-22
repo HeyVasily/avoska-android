@@ -1,10 +1,12 @@
 ---
 title: Set up several computers on one live screen
-priority: P2
+priority: P0
 assignee: agent
 depends_on: [keep-device-id]
 touches: [app/src/main/java/app/avoska/ui/pairing, app/src/main/java/app/avoska/ui/files, app/src/main/java/app/avoska/engine, app/src/main/res/values/strings.xml, docs/design, docs/decisions.md, dev/e2e/run.py]
 ---
+
+Blocks the next release.
 
 ## Goal
 A user with several computers sets up the phone in one pass. With three saved IDs it takes 2 taps on the phone, 4 with a password folder, instead of 15 taps and three trips to the notes. Setup with one computer gets no longer. Your computers is the only setup screen; the other side is stock Syncthing.
