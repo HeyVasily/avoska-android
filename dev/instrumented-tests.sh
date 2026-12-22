@@ -12,6 +12,8 @@
 #        bash dev/instrumented-tests.sh --device    runs the built APKs on the connected device
 #                                                   (ANDROID_SERIAL); CI uses this
 # Env: EXPECT_PAGE_SIZE  fail unless the device's page size is this (4096 or 16384).
+#      CAMERA_SHOWS_QR   1: the emulator runs with -camera-back imagefile: and
+#                        dev/testdata/scanner/device-id-qr.png, so the QR scanner test runs too.
 # Results: .build/instrumented/ (am instrument output, package dump, logcat).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -122,7 +124,9 @@ UIDT_HOME_TEST=app.avoska.transfer.SyncThenHomeTest
 SCHEDULE_TEST=app.avoska.transfer.BackgroundScheduleTest
 # SettingsBackupAgentTest writes the app's stores, so no engine of a test may run in its process.
 BACKUP_TEST=app.avoska.backup.SettingsBackupAgentTest
-SEPARATE="$BACKUP_TEST,app.avoska.engine.EngineDatabaseTest,app.avoska.engine.GoCrashTest,app.avoska.transfer.BackgroundSyncTest,$SCHEDULE_TEST,$UIDT_FIXTURE,$UIDT_JOB_TEST,$UIDT_HOME_TEST"
+# QrScannerCameraTest needs the camera permission and a camera that shows the test code.
+SCANNER_TEST=app.avoska.ui.QrScannerCameraTest
+SEPARATE="$BACKUP_TEST,$SCANNER_TEST,app.avoska.engine.EngineDatabaseTest,app.avoska.engine.GoCrashTest,app.avoska.transfer.BackgroundSyncTest,$SCHEDULE_TEST,$UIDT_FIXTURE,$UIDT_JOB_TEST,$UIDT_HOME_TEST"
 start=$(date +%s)
 adb shell am instrument -w -e pageSize "$expected" -e gojniRange "$range" -e notClass "$SEPARATE" \
   "$RUNNER" | tr -d '\r' | tee "$OUT/instrument.txt"
@@ -176,6 +180,13 @@ check_crashes "in the background schedule tests" schedule
 adb shell am instrument -w -e class "$BACKUP_TEST" "$RUNNER" | tr -d '\r' | tee "$OUT/instrument-backup.txt"
 grep -qxF 'OK (1 test)' "$OUT/instrument-backup.txt" || fail "the settings backup test failed (see above)"
 check_crashes "in the settings backup test" backup
+if [ "${CAMERA_SHOWS_QR:-}" = 1 ]; then
+  adb shell am instrument -w -e class "$SCANNER_TEST" "$RUNNER" | tr -d '\r' | tee "$OUT/instrument-scanner.txt"
+  grep -qxF 'OK (1 test)' "$OUT/instrument-scanner.txt" || fail "the QR scanner test failed (see above)"
+  check_crashes "in the QR scanner test" scanner
+else
+  printf 'QR scanner test skipped: CAMERA_SHOWS_QR is not 1\n'
+fi
 
 # probe_until <seconds> <expression>: waits until the debug app's state probe
 # (app.avoska.probe.EngineProbeProvider, docs/verification.md#state-probe) answers a snapshot for

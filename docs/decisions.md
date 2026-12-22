@@ -135,6 +135,8 @@ All decided on 2026-11-02.
   for QR decoding on the phone. Android asks for permission when the user taps Scan. CameraX
   1.5.3 avoids the MIT-licensed Checker Framework annotations pulled in by later CameraX
   versions. About includes the BSD-3-Clause notice for libyuv bundled in Camera Core.
+  The preview uses `camera-compose`: `camera-view` depends on `fragment` 1.1.0, which Google
+  Play reports as outdated.
   Paste covers cameras that may struggle to focus on a nearby code because they support
   only continuous-video autofocus or single-shot autofocus without focus regions.
 
