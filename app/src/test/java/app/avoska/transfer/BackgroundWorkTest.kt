@@ -82,6 +82,20 @@ class BackgroundWorkTest {
     }
 
     @Test
+    fun aRunComesAgainOnceForFilesItLeftAndExceptOnChargeForAMissingList() {
+        for (switch in listOf(true, false)) for (tier in UpdateTier.entries) {
+            val background = updateAllowed(Preferences(backgroundSync = switch), UpdateTier.BATTERY)
+            val run = UpdateRun(tier)
+            val case = "$tier, Background sync $switch"
+            assertTrue(case, run.comesAgain(leftReachable = true, noList = false, background))
+            // With the switch off a missing list starts nothing later, when the app may be closed.
+            assertEquals(case, switch && tier != UpdateTier.CHARGE, run.comesAgain(leftReachable = false, noList = true, background))
+            assertFalse(case, run.comesAgain(leftReachable = false, noList = false, background))
+            assertFalse("the second try is the last: $case", run.copy(again = true).comesAgain(leftReachable = true, noList = true, background))
+        }
+    }
+
+    @Test
     fun aNetworkPauseWaitsRetriesOrEndsByWhereTheRunStopped() {
         val battery = UpdateRun(UpdateTier.BATTERY, anyNetwork = true)
         val continued = battery.copy(anyNetwork = false)

@@ -104,6 +104,8 @@ internal interface TransferBackend {
      * has gone quiet, so a plan reads files changed while the app was closed.
      */
     fun indexesCurrent(): Boolean = connected()
+    /** A connected computer confirmed its list on its current connection. */
+    fun listConfirmed(): Boolean = connected()
     fun alive(): Boolean = true
 
     /**
@@ -124,7 +126,7 @@ internal interface TransferBackend {
     /** A file's class by its full indexed size. */
     fun classOf(size: Long): TransferClass = TransferClass.CHANGES
 
-    /** Every folder has a connected computer whose list was read in this session. */
+    /** Every folder has a connected computer that confirmed its list, and the list was read in this session. */
     fun allConfirmed(): Boolean = false
 
     /**
@@ -148,13 +150,13 @@ internal interface TransferBackend {
     suspend fun flush()
 
     /**
-     * Records which folders this run leaves synced, with nothing selected left to fetch. True when
-     * some connected folder has nothing of the Changes class left: large files waiting for their
-     * network do not hold back the time of the last sync.
+     * Records which folders this run leaves synced: a computer confirmed the list and nothing
+     * selected is left to fetch. True when some folder with a confirmed list has nothing of the
+     * Changes class left: large files waiting for their network do not hold back the time of the last sync.
      */
     suspend fun finish(request: TransferRequest): Boolean
 
-    /** A pass finished the Changes class of a connected folder: the time of the last sync. */
+    /** A pass finished the Changes class of a folder whose list a computer confirmed: the time of the last sync. */
     suspend fun synced() = Unit
     fun report(error: Exception) = Unit
 
@@ -315,6 +317,8 @@ internal class Transfers(
         var synced = false
         /** An earlier pass did so; it counts whatever the last pass ends with. */
         var syncedEarly = false
+        /** A computer confirmed its list during this run. */
+        var listed = false
         val remaining = RemainingTime()
     }
 
@@ -758,7 +762,8 @@ internal class Transfers(
      * one gets the folders it must leave as [setAside]. [admitted] decides whether an automatic run
      * may start; it is asked under the same lock that saves Stop and Pause. [leftReachable] tells that an automatic
      * run left files in a folder whose computer is connected. [noPass] tells that it ended with a
-     * network pause before any pass began. [attempt] is what the job of a
+     * network pause before any pass began. [noList] tells that it finished, or found no computer,
+     * without any computer confirming its list. [attempt] is what the job of a
      * Download now carries, empty for a job of a version without it; null when no job calls.
      */
     suspend fun run(
@@ -772,6 +777,7 @@ internal class Transfers(
         leftReachable: () -> Unit = {},
         attempt: String? = null,
         noPass: () -> Unit = {},
+        noList: () -> Unit = {},
     ): TransferResult {
         var started: Run? = null
         while (true) {
@@ -896,6 +902,7 @@ internal class Transfers(
                     try {
                         clearActiveBatch()
                         reachable = backend.reachable()
+                        if (run.holdTaken && backend.listConfirmed()) run.listed = true
                         if (run.holdTaken) backend.release()
                     } catch (e: Exception) {
                         backend.report(e)
@@ -940,6 +947,7 @@ internal class Transfers(
                         run.wake.close()
                         run.ended.complete(Unit)
                         if (run.left.any(reachable::contains)) leftReachable()
+                        if (!run.listed && (result is TransferResult.Finished || result == TransferResult.Unreachable)) noList()
                         // A cancelled automatic run leaves its files to the app's own offer, while it is open.
                         if (request.kind != SyncKind.UPDATE) offerPendingWork(reachable)
                         else if (cancelled) offerPendingWork()
@@ -1118,6 +1126,7 @@ internal class Transfers(
             var bytes = -1L
             var progressAt = nowMillis()
             var awayAt: Long? = null
+            var checkedAt = progressAt
             var progress: ChangeProgress
             while (true) {
                 interruption(run)?.let { result ->
@@ -1132,13 +1141,16 @@ internal class Transfers(
                 progress = backend.changeProgress(id)
                 if (progress.state != "running") break
                 val now = nowMillis()
+                // Without its computer the change waits for the connection, not for progress.
+                if (awayAt != null) progressAt += now - checkedAt
+                checkedAt = now
                 // The copies and scans before the confirmation are the phone's own work.
                 if (progress.stage != "confirm" || progress.bytesDone != bytes) {
                     bytes = progress.bytesDone
                     progressAt = now
                 }
                 awayAt = if (change.folderId in backend.reachable()) null else awayAt ?: now
-                val away = awayAt?.let { now - it >= CONNECTION_TIMEOUT_MILLIS } == true
+                val away = awayAt?.let { now - it >= connectionTimeout(run) } == true
                 if (away || now - progressAt >= CHANGE_STALL_MILLIS) {
                     DiagnosticLog.info("$label gave up waiting for a computer to confirm a change from the phone")
                     val ended = cancelChange(run, timedOut = true)
@@ -1358,6 +1370,7 @@ internal class Transfers(
             return TransferResult.Failed(SyncFailure.OTHER)
         }
         if (!starting && run.deadline != null && nowMillis() >= run.deadline) return TransferResult.Continued(run.stalled.toSet())
+        if (!starting && backend.listConfirmed()) run.listed = true
         val connected = if (run.folders.isEmpty()) backend.connected() else backend.reachable().any(run.folders::contains)
         synchronized(lock) {
             val current = mutable.value
@@ -1371,12 +1384,15 @@ internal class Transfers(
         } else {
             val now = nowMillis()
             val disconnected = run.disconnectedAt ?: now.also { run.disconnectedAt = it }
-            if (now - disconnected >= CONNECTION_TIMEOUT_MILLIS) {
+            if (now - disconnected >= connectionTimeout(run)) {
                 return TransferResult.Failed(SyncFailure.CONNECTION_LOST)
             }
         }
         return null
     }
+
+    private fun connectionTimeout(run: Run): Long =
+        if (run.request.kind == SyncKind.UPDATE) CONNECTION_TIMEOUT_MILLIS else USER_CONNECTION_TIMEOUT_MILLIS
 
     private fun gate(run: Run): TransferPause? = backend.gate(run.request)
 
@@ -1518,7 +1534,13 @@ internal class Transfers(
     companion object {
         /** An automatic run waits so long for a computer, and so long for one with nothing to send. */
         const val CONNECT_WINDOW_MILLIS = 2 * 60 * 1_000L
+        /** An automatic run waits so long for a lost computer, and for files from a connected one. */
         const val CONNECTION_TIMEOUT_MILLIS = 5 * 60 * 1_000L
+        /**
+         * A Sync or Download now outlasts the up to 7.5 minutes a computer's Syncthing holds dead
+         * connections of this phone and can refuse new ones.
+         */
+        const val USER_CONNECTION_TIMEOUT_MILLIS = 10 * 60 * 1_000L
         const val FRUITLESS_MILLIS = 15 * 60 * 1_000L
 
         private const val MAX_BATCH = 500

@@ -59,6 +59,7 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
         var result: TransferResult? = null
         var leftReachable = false
         var noPass = false
+        var noList = false
         try {
             // A stop releases the lock at once, while the run still flushes and releases Syncthing.
             result = holdingUntilStopped(discovery) {
@@ -67,6 +68,7 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
                     setAside = run.setAside, admitted = { container.updateAllowed(tier) },
                     leftReachable = { leftReachable = true },
                     noPass = { noPass = true },
+                    noList = { noList = true },
                     connectMillis = if (tier == UpdateTier.URGENT) URGENT_CONNECT_MILLIS else Transfers.CONNECT_WINDOW_MILLIS,
                 )
             }
@@ -90,8 +92,9 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
             // Cancels this work, whose result then no longer matters.
             result is TransferResult.Continued ->
                 replaced = container.continueUpdate(id, run.copy(setAside = result.setAside))
-            leftReachable && !run.again -> if (container.runAgain(id, run)) {
-                DiagnosticLog.info("Automatic sync looks for the files it left again in 15 minutes")
+            run.comesAgain(leftReachable, noList, background = container.updateAllowed(UpdateTier.BATTERY)) -> if (container.runAgain(id, run)) {
+                val reason = if (leftReachable) "looks for the files it left again" else "got no file list from a computer and tries again"
+                DiagnosticLog.info("Automatic sync $reason in 15 minutes")
             }
             afterPause == AfterNetworkPause.WAIT -> replaced = container.continueUpdate(id, run.waiting(container.updateNetwork()))
             else -> container.forgetAgain(id, tier)
