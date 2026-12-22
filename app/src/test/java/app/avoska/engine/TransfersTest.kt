@@ -2197,6 +2197,7 @@ class TransfersTest {
         advanceTimeBy(110_000)
         assertTrue("the time away does not count", f.backend.changeCancels.isEmpty())
         advanceTimeBy(20_000)
+        assertEquals("the time before each absence does", listOf("job-a"), f.backend.changeCancels)
         assertEquals(TransferResult.Finished(1), sync.await())
         assertEquals(listOf("a" to "failed"), f.backend.changeEnds)
         assertEquals(1, f.backend.changes.single().failures)
