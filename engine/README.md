@@ -190,9 +190,6 @@ Heavier runs:
 | `ENGINE_INDEX_SCALE` | unset | `1` runs the cold, warm and delta refreshes for a synthetic 20 GB index |
 | `ENGINE_INDEX_SCALE_BIG` and `ENGINE_INDEX_SCALE_SMALL` | 200 and 9800 | sparse 100 MiB files and 1 KiB files for the index scale test |
 | `ENGINE_LOG` | unset | `1` sends Syncthing's debug log to stderr |
-| `ENGINE_DIAGNOSTICS` | unset | `1` runs the diagnostics of dead links (`TestDeadLink`, `TestDeadLinkBlockRequest`, `TestDeadNetwork`) and of options changed live (`TestLive...`). They report `RESULT` lines and assert little; `TestDeadNetwork` waits up to 12 minutes a case |
-| `ENGINE_DEAD_LINK_SECONDS` | 40 | how long `TestDeadLink` waits for a cluster configuration |
-| `ENGINE_TRACE` | unset | `1` also prints the computer's connection decisions in the dead link diagnostics |
 | `ENGINE_NETNS` | 1 | `0` runs without the network namespace |
 
 Run the index scale test with
