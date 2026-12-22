@@ -112,17 +112,28 @@ internal data class UpdateRun(
 internal enum class AfterNetworkPause {
     /** Waits for the Changes level's network: a first try on any network found no computer here. */
     WAIT,
-    /** Tries again: something may go on this network now. */
+    /** Tries again once its network allows: it lost the network it was working on. */
     RETRY,
-    /** Ends: nothing may go on this network, which already meets the run's constraints. */
+    /** Ends until the next check: it found nothing to do on a network that meets its constraints. */
     DONE,
 }
 
-/** What [run] does after a network pause, with [changes] the Changes level's network and [passes] whether it could carry something now. */
-internal fun afterNetworkPause(run: UpdateRun, changes: NetworkLevel, passes: Boolean): AfterNetworkPause = when {
+/**
+ * What [run] does after a network pause, with [changes] the Changes level's network. [noPass]: the
+ * run ended before any pass began; [meets]: whether the current default network meets the network
+ * a level requires (true without one). A run that lost its network mid-pass tries again, so it goes
+ * on when the network returns; one that never started a pass on a network its constraints accept
+ * would only probe again.
+ */
+internal fun afterNetworkPause(
+    run: UpdateRun,
+    changes: NetworkLevel,
+    noPass: Boolean,
+    meets: (NetworkLevel?) -> Boolean,
+): AfterNetworkPause = when {
     run.anyNetwork && !run.copy(anyNetwork = false).triesNow(changes) -> AfterNetworkPause.WAIT
-    passes -> AfterNetworkPause.RETRY
-    else -> AfterNetworkPause.DONE
+    noPass && meets(run.network(changes)) -> AfterNetworkPause.DONE
+    else -> AfterNetworkPause.RETRY
 }
 
 /** Runs are tagged with the network they were installed with. */

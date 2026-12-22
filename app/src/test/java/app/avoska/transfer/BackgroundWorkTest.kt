@@ -82,22 +82,30 @@ class BackgroundWorkTest {
     }
 
     @Test
-    fun aNetworkPauseWaitsForTheChangesNetworkOnceAndOtherwiseEndsUntilTheNextCheck() {
+    fun aNetworkPauseWaitsRetriesOrEndsByWhereTheRunStopped() {
         val battery = UpdateRun(UpdateTier.BATTERY, anyNetwork = true)
+        val continued = battery.copy(anyNetwork = false)
         val charge = UpdateRun(UpdateTier.CHARGE, anyNetwork = true)
-        assertEquals(AfterNetworkPause.WAIT, afterNetworkPause(battery, NetworkLevel.WIFI, passes = false))
-        assertEquals(AfterNetworkPause.WAIT, afterNetworkPause(charge, NetworkLevel.WIFI_MOBILE, passes = false))
-        // Local only: the run already ran on any network and no computer is near; no retries until the next check.
-        for (run in listOf(battery, battery.copy(anyNetwork = false), UpdateRun(UpdateTier.URGENT), UpdateRun(UpdateTier.CHARGE, internet = false))) {
-            assertEquals(AfterNetworkPause.DONE, afterNetworkPause(run, NetworkLevel.EVERYWHERE, passes = false))
+        val anyNetwork: (NetworkLevel?) -> Boolean = { true }
+        val noNetwork: (NetworkLevel?) -> Boolean = { it == null }
+        // A first try on any network found no computer: the run waits for the Changes level's network.
+        assertEquals(AfterNetworkPause.WAIT, afterNetworkPause(battery, NetworkLevel.WIFI, noPass = true, anyNetwork))
+        assertEquals(AfterNetworkPause.WAIT, afterNetworkPause(charge, NetworkLevel.WIFI_MOBILE, noPass = true, anyNetwork))
+        // Local only, no computer near, on a network the run accepts: no retries until the next check.
+        for (run in listOf(battery, continued, UpdateRun(UpdateTier.URGENT), UpdateRun(UpdateTier.CHARGE, internet = false))) {
+            assertEquals(AfterNetworkPause.DONE, afterNetworkPause(run, NetworkLevel.EVERYWHERE, noPass = true, anyNetwork))
         }
-        assertEquals(AfterNetworkPause.DONE, afterNetworkPause(battery.copy(anyNetwork = false), NetworkLevel.WIFI, passes = false))
-        // The network changed to one that carries something: the run tries again.
-        assertEquals(AfterNetworkPause.RETRY, afterNetworkPause(battery.copy(anyNetwork = false), NetworkLevel.WIFI, passes = true))
+        // The network went away or the phone began roaming in the middle of a pass: the run goes on when it returns.
+        assertEquals(AfterNetworkPause.RETRY, afterNetworkPause(continued, NetworkLevel.WIFI_MOBILE, noPass = false, noNetwork))
+        assertEquals(AfterNetworkPause.RETRY, afterNetworkPause(continued, NetworkLevel.WIFI_MOBILE, noPass = false, anyNetwork))
+        // Gone before its first pass: it waits for a network its constraint accepts.
+        assertEquals(AfterNetworkPause.RETRY, afterNetworkPause(continued, NetworkLevel.WIFI_MOBILE, noPass = true, noNetwork))
+        // A local-only run whose default network changed mid-pass looks again on the new one.
+        assertEquals(AfterNetworkPause.RETRY, afterNetworkPause(continued, NetworkLevel.EVERYWHERE, noPass = false, anyNetwork))
         // A run that tries now lets a check displace one that waits for a network; a waiting one does not.
         assertTrue(charge.triesNow(NetworkLevel.WIFI))
         assertTrue(UpdateRun(UpdateTier.CHARGE, internet = false).triesNow(NetworkLevel.WIFI))
-        assertFalse(battery.copy(anyNetwork = false).triesNow(NetworkLevel.WIFI))
+        assertFalse(continued.triesNow(NetworkLevel.WIFI))
     }
 
     @Test

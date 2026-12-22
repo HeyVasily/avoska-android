@@ -190,8 +190,8 @@ Emulator CI on the head: instrumentation suite, and the e2e scenario "Wi-Fi off"
   sync, then takes the Changes level's network; budget 25 min, 9 min after a `STOP_REASON_TIMEOUT`.
   A check's run that may use the internet first tries any network, then waits for the Changes
   level's; a check replaces a run of its chain that waits for a network and is not at work. A
-  network pause with no pass on the current network ends the run until the next check
-  (`afterNetworkPause`). The tick starts
+  network pause before the run's first pass, on a network that meets its constraint, ends the run
+  until the next check; one during a pass retries (`afterNetworkPause`, `noPass`). The tick starts
   an expedited changes-only run (`URGENT`, 150 s, 60 s connect window) from 24 h and posts "Not
   synced for 3 days" from 72 to 96 h. `background-periodic`, `background-fallback` and the
   `updates-charging` chain are cancelled at every start. Local only now schedules automatic runs

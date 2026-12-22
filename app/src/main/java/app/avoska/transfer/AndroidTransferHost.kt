@@ -99,7 +99,10 @@ internal class AndroidTransferHost(
     /**
      * Starts [run] for a background period, unless its chain already has one at work. A run there
      * that waits for the Changes level's network gives way when [run] tries the current network
-     * first, so each check still probes and syncs with a local computer. Call it off the main thread.
+     * first, so each check still probes and syncs with a local computer. The look and the REPLACE
+     * are not atomic with WorkManager's scheduler: a waiting run that starts between them is
+     * cancelled. Its parts stay and the new run starts at once, so that costs one wasted start, and
+     * the folders it had set aside are tried again. Call it off the main thread.
      */
     fun startBackgroundUpdate(run: UpdateRun): Boolean = synchronized(this) {
         refreshUpdateNetwork()

@@ -74,6 +74,39 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
                     await control_writer.wait_closed()
                     await writer.wait_closed()
 
+    async def test_refuse_turns_new_connections_away_until_open(self):
+        async def peer(reader, writer):
+            writer.write(b"hello")
+            await writer.drain()
+            await reader.read()
+            writer.close()
+
+        async def command(port, line):
+            control_reader, control_writer = await asyncio.open_connection("127.0.0.1", port)
+            control_writer.write(line)
+            await control_writer.drain()
+            self.assertEqual(await asyncio.wait_for(control_reader.readline(), 3), b"ok\n")
+            control_writer.close()
+            await control_writer.wait_closed()
+
+        async with await asyncio.start_server(peer, "127.0.0.1", 0) as backend:
+            relay = Relay(backend.sockets[0].getsockname()[1])
+            async with (await asyncio.start_server(relay.forward, "127.0.0.1", 0) as data,
+                        await asyncio.start_server(relay.control, "127.0.0.1", 0) as control):
+                data_port = data.sockets[0].getsockname()[1]
+                control_port = control.sockets[0].getsockname()[1]
+                await command(control_port, b"refuse\n")
+                reader, writer = await asyncio.open_connection("127.0.0.1", data_port)
+                self.assertEqual(await asyncio.wait_for(reader.read(), 3), b"")
+                writer.close()
+                await command(control_port, b"open\n")
+                reader, writer = await asyncio.open_connection("127.0.0.1", data_port)
+                try:
+                    self.assertEqual(await asyncio.wait_for(reader.readexactly(5), 3), b"hello")
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+
 
 if __name__ == "__main__":
     unittest.main()

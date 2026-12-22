@@ -276,6 +276,27 @@ class TransfersTest {
     }
 
     @Test
+    fun aNetworkPauseSaysWhetherAPassHadBegun() = runTest {
+        val before = fixture(ONE)
+        before.transfers.submit(SYNC)
+        before.backend.networkAllowed = false
+        var noPass = false
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), before.transfers.run(SYNC, noPass = { noPass = true }))
+        assertTrue(noPass)
+
+        val during = fixture(ONE)
+        during.backend.allowCompletion = false
+        during.transfers.submit(SYNC)
+        noPass = false
+        val sync = async { during.transfers.run(SYNC, noPass = { noPass = true }) }
+        runCurrent()
+        during.backend.networkAllowed = false
+        during.transfers.wake()
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
+        assertFalse(noPass)
+    }
+
+    @Test
     fun refusedSyncJobLeavesTheSyncPausedForTheUser() = runTest {
         val f = fixture(ONE)
         val id = f.transfers.submit(SYNC)

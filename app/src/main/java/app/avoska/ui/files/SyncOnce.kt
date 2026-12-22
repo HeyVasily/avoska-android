@@ -33,8 +33,9 @@ sealed interface OnceTarget {
 }
 
 /**
- * The question before [target] runs once on a network its levels do not allow: [bytes] to fetch
- * and [changes] to send over [network], for [classes]. The setting stays as it is.
+ * The question before [target] runs once on a network its levels do not allow: [bytes] to fetch,
+ * and [changes] to send with [sendBytes] of new files, over [network], for [classes]. The setting
+ * stays as it is.
  */
 data class OnceConfirm(
     val target: OnceTarget,
@@ -42,6 +43,7 @@ data class OnceConfirm(
     val bytes: Long,
     val changes: Int,
     val network: NetworkLevel,
+    val sendBytes: Long = 0,
 )
 
 /**
@@ -54,7 +56,7 @@ internal fun syncConfirm(status: EngineStatus): OnceConfirm? {
     if (waits.isEmpty()) return null
     val changes = status.waitingChanges
     if (status.waitingBytes == 0L && changes == 0) return null
-    return OnceConfirm(OnceTarget.Sync, waits, status.waitingBytes, changes, network)
+    return OnceConfirm(OnceTarget.Sync, waits, status.waitingBytes, changes, network, status.waitingSendBytes)
 }
 
 /** Pull to refresh asks only while roaming; elsewhere it allows the changes at once. */
@@ -103,6 +105,14 @@ internal fun OnceDialog(confirm: OnceConfirm, onChangeSetting: () -> Unit, onDis
                 else -> R.string.once_download_internet
             },
             size,
+        )
+        confirm.sendBytes > 0 -> stringResource(
+            when (confirm.network) {
+                NetworkLevel.EVERYWHERE -> R.string.once_send_size_roaming
+                NetworkLevel.WIFI_MOBILE -> R.string.once_send_size_mobile
+                else -> R.string.once_send_size_internet
+            },
+            formatSize(confirm.sendBytes),
         )
         else -> stringResource(
             when (confirm.network) {

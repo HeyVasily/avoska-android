@@ -58,6 +58,7 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
         val discovery = applicationContext.localDiscoveryLock()
         var result: TransferResult? = null
         var leftReachable = false
+        var noPass = false
         try {
             // A stop releases the lock at once, while the run still flushes and releases Syncthing.
             result = holdingUntilStopped(discovery) {
@@ -65,6 +66,7 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
                     request, ::stoppedForConnectivity, budgetMillis = updateBudget(tier, state?.chargeTimedOut == true),
                     setAside = run.setAside, admitted = { container.updateAllowed(tier) },
                     leftReachable = { leftReachable = true },
+                    noPass = { noPass = true },
                     connectMillis = if (tier == UpdateTier.URGENT) URGENT_CONNECT_MILLIS else Transfers.CONNECT_WINDOW_MILLIS,
                 )
             }
@@ -82,7 +84,7 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
         trace.workerEnded(result)
         notifications.result(request, result, transfers.state.value.takeIf { it.request == request }?.status)
         val afterPause = if (result == TransferResult.Paused(TransferPause.NETWORK)) {
-            afterNetworkPause(run, container.updateNetwork(), container.updatePasses(request))
+            afterNetworkPause(run, container.updateNetwork(), noPass, container::networkMeets)
         } else null
         when {
             // Cancels this work, whose result then no longer matters.

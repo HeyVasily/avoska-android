@@ -66,7 +66,7 @@ class PhoneChangeAddTest {
             ))
         }
         awaitTrue { engine.status.value.queuedChanges == 2 }
-        assertEquals(1, engine.status.value.waitingChanges)
+        assertEquals(1 to video.size.toLong(), engine.status.value.let { it.waitingChanges to it.waitingSendBytes })
     }
 
     @Test

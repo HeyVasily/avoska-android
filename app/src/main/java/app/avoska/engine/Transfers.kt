@@ -289,6 +289,8 @@ internal class Transfers(
         /** The pass at work, and whether it is the run's last. */
         var pass = Pass(SessionMode.INTERNET, TransferClass.entries.toSet())
         var lastPass = true
+        /** A pass began: a network pause after it is one the network's return ends. */
+        var passStarted = false
         val wake = Channel<Unit>(Channel.CONFLATED)
         val ended = CompletableDeferred<Unit>()
         var instruction: TransferResult? = null
@@ -755,7 +757,8 @@ internal class Transfers(
      * [TransferResult.Continued] once that time is used, keeping its parts for a continuation; that
      * one gets the folders it must leave as [setAside]. [admitted] decides whether an automatic run
      * may start; it is asked under the same lock that saves Stop and Pause. [leftReachable] tells that an automatic
-     * run left files in a folder whose computer is connected. [attempt] is what the job of a
+     * run left files in a folder whose computer is connected. [noPass] tells that it ended with a
+     * network pause before any pass began. [attempt] is what the job of a
      * Download now carries, empty for a job of a version without it; null when no job calls.
      */
     suspend fun run(
@@ -768,6 +771,7 @@ internal class Transfers(
         admitted: () -> Boolean = { holds.current == null },
         leftReachable: () -> Unit = {},
         attempt: String? = null,
+        noPass: () -> Unit = {},
     ): TransferResult {
         var started: Run? = null
         while (true) {
@@ -865,6 +869,7 @@ internal class Transfers(
             // Before the gate: a computer the probe hears gives a run without an internet pass its local one.
             backend.probe(request)
             result = interruption(run, starting = true) ?: runPasses(run)
+            if (result == NETWORK_PAUSE && !run.passStarted) noPass()
         } catch (e: CancellationException) {
             cancelled = true
             result = instruction(run) ?: systemResult(request, stoppedForConnectivity())
@@ -957,6 +962,7 @@ internal class Transfers(
         for ((index, pass) in passes.withIndex()) {
             if (index > 0) nextPass(run)
             run.pass = pass
+            run.passStarted = true
             run.lastPass = index == passes.lastIndex
             result = awaitStartup(run)
                 ?: (if (run.request.kind == SyncKind.UPDATE) awaitComputer(run) else null) ?: sendChanges(run) ?: execute(run)

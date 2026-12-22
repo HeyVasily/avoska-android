@@ -26,8 +26,7 @@ import app.avoska.engine.OpenTarget
 import app.avoska.engine.NetworkLevel
 import app.avoska.engine.LocalFound
 import app.avoska.engine.OneTimeAllowance
-import app.avoska.engine.TransferRequest
-import app.avoska.engine.requestPasses
+import app.avoska.engine.level
 import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferClass
 import app.avoska.engine.PeerLinks
@@ -133,9 +132,15 @@ class AppContainer(context: Context, demo: Boolean) {
     /** Allows [classes] once on the current network for the next Sync; empty ends the permission. */
     private fun allowOnce(classes: Set<TransferClass>) = allowance.allow(classes, network?.value?.key)
 
-    /** Whether an automatic run of [request] has a pass on the current network now. */
-    internal fun updatePasses(request: TransferRequest): Boolean =
-        requestPasses(decision(SyncKind.UPDATE).passes, request).isNotEmpty()
+    /**
+     * Whether the default network meets [level], a job's network constraint (null: none): any
+     * network for Everywhere, else one whose own level is within it. True without network watching.
+     */
+    internal fun networkMeets(level: NetworkLevel?): Boolean {
+        if (level == null || network == null) return true
+        val current = network.value ?: return false
+        return level == NetworkLevel.EVERYWHERE || current.level() <= level
+    }
 
     /** The network an automatic run requires now. */
     internal fun updateNetwork(): NetworkLevel = updateConstraint(settings.preferences.value.levels)

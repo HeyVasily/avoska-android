@@ -41,6 +41,12 @@ def direct_local(connection):
     return bool(links) and all(link["isLocal"] and not link["type"].startswith("relay-") for link in links)
 
 
+def not_local(connection):
+    """A connected peer none of whose links Syncthing marks local."""
+    links = [connection["primary"], *connection.get("secondary", [])] if connection["connected"] else []
+    return bool(links) and not any(link["isLocal"] for link in links)
+
+
 def counter_since(snapshot, before, group, counter):
     baseline = before[group][counter] if snapshot["boot"] == before["boot"] else 0
     return snapshot[group][counter] - baseline
@@ -204,9 +210,9 @@ class Scenario:
         self.wait_disconnected()
         self.set_peer_gate("disconnect")
 
-    def set_peer_gate(self, command):
+    def set_peer_gate(self, command, port=None):
         status, _ = waits.run(["python3", "-I", str(DEV / "e2e/peer_gate.py"), "set",
-                               os.environ["GATE_PORT"], str(command)], timeout=5)
+                               port or os.environ["GATE_PORT"], str(command)], timeout=5)
         if status != 0:
             raise Failure(f"peer gate command failed: {command}")
 
@@ -908,12 +914,12 @@ class Scenario:
     def mobile_data_case(self):
         """
         Wi-Fi off, mobile data on, with the default levels (changes on Wi-Fi + mobile, large files on
-        Wi-Fi). The peer's address is on the emulator's own network (peer_address_local), so the
-        computer is local and always allowed: small and large files both arrive in a local pass,
-        and the bar asks nothing. Waiting large files and the one-time question need a computer
-        that is not local, which this network cannot give; screenshot scenes cover them.
+        Wi-Fi), and the computer reached on a routed address the phone does not count as local:
+        small files arrive by themselves, large ones wait and the bar says so; Download now asks
+        once and then fetches them over mobile data, leaving the setting as it was.
         """
         ui, device = self.ui, self.device
+        large = [path.split("/", 1)[1] for path in SERIES_FILES]
         sizes = os.environ["E2E_SIZES"].split()
         self.wait_probe(25, "the previous transfer has ended", TRANSFER_IDLE)
         device.shell("svc", "data", "enable")
@@ -921,20 +927,43 @@ class Scenario:
         self.wait(15, "Wi-Fi is off", negate(self.wifi_on))
         self.wait(60, "mobile data is the default network", self.metered_default)
         try:
+            self.peer_not_local()
             self.set_levels("WIFI_MOBILE", "WIFI")
             self.wait(120, "a connection to the peer over mobile data", self.peer_connected)
+            self.wait(30, "the phone's link to the peer is not local", device.phone_holds,
+                      "/rest/system/connections", lambda d: not_local(d["connections"][self.peer_id]))
             self.automatic_sync(True)
             ui.tap_switch("Sizes")
             ui.tap_switch("Series")
             self.wait(15, "Sizes and Series are selected", lambda: ui.checked("Sizes") and ui.checked("Series"))
-            # An automatic run waits up to its two-minute window for the computer's index.
-            for name in [f"Sizes/{size}.bin" for size in sizes] + SERIES_FILES:
-                self.wait(240, f"{name} arrives from the local computer over mobile data", self.matches_peer_file, name)
+            for size in sizes:
+                self.wait(120, f"Sizes/{size}.bin arrives over mobile data", self.matches_peer_file, f"Sizes/{size}.bin")
             self.wait_probe(60, "the automatic run has ended", TRANSFER_IDLE)
-            self.wait(15, "nothing asks or waits", negate(ui.has), "Download now")
-            self.check("on mobile data a local computer gets small and large files, the levels notwithstanding")
+            self.wait(30, "the bar says large files wait for Wi-Fi", ui.has, "Large files wait for Wi-Fi")
+            for name in large:
+                self.wait(10, f"{name} waits for Wi-Fi", negate(device.library_has), name)
+            self.check("on mobile data small files arrive by themselves and large files wait for Wi-Fi")
+
+            self.automatic_sync(False)
+            ui.tap("Download now")
+
+            def asks():
+                return ui.query(lambda: any(text.startswith("Download ") and text.endswith(" over mobile data?")
+                                            for text in ui.texts))
+            self.wait(15, "Download now asks before using mobile data", asks)
+            self.transfer_screenshot("once-dialog")
+            before = self.cursor()
+            ui.tap("Download")
+            self.wait_probe(30, "the Sync job starts after the answer", lambda d: counter_since(d, before, "job", "starts") == 1)
+            for name in SERIES_FILES:
+                self.wait(240, f"{name} arrives over mobile data", self.matches_peer_file, name)
+            self.wait_probe(30, "the Sync job ends", lambda d: counter_since(d, before, "job", "ends") == 1)
+            self.expect("the one-time Sync fetched the large files",
+                        lambda d: d["job"]["result"] == f"Finished(files={len(SERIES_FILES)})")
+            self.check("Download now asks once and fetches large files over mobile data")
         finally:
             self.automatic_sync(False)
+            self.peer_local_again()
             device.shell("svc", "wifi", "enable")
             self.wait(30, "Wi-Fi is on", self.wifi_on)
             device.shell("svc", "data", "disable")
@@ -944,6 +973,33 @@ class Scenario:
         self.deselect_with_dialog("Sizes")
         ui.tap("Remove")
         self.wait(30, "an empty library, catalogue and removal journal after the mobile data case", self.removal_settled)
+
+    def peer_not_local(self):
+        """
+        The phone reaches the peer only on its routed address: the on-link gate turns the phone
+        away, and in broker mode the routed address leaves alwaysLocalNets for the case.
+        """
+        address = f"tcp://{os.environ['PEER_WAN_BEP']}"
+        if os.environ["PEER_ON_LINK"] == "1":
+            self.set_peer_gate("open", port=os.environ["WAN_GATE_PORT"])
+            self.set_peer_gate("refuse")
+        else:
+            self.wait(30, "the routed peer address is no longer listed as local", self.patch_phone_config,
+                      "/rest/config/options", "alwaysLocalNets", [])
+        self.wait(30, f"the phone holds the routed peer address {address}", self.patch_phone_config,
+                  f"/rest/config/devices/{self.peer_id}", "addresses", [address])
+
+    def peer_local_again(self):
+        """
+        Undoes peer_not_local: the on-link static address, alwaysLocalNets and an open gate. The
+        routed gate turns the phone away from then on, so later cases see only local links.
+        """
+        self.set_static_peer_address()
+        if os.environ["PEER_ON_LINK"] == "1":
+            self.set_peer_gate("refuse", port=os.environ["WAN_GATE_PORT"])
+            self.set_peer_gate("open")
+        else:
+            self.peer_address_local()
 
     def file_names(self):
         names = {path.split("/", 1)[0] for path in os.environ["E2E_PEER_NAMES"].splitlines()

@@ -358,6 +358,12 @@
     <string name="once_send_roaming">Send changes while roaming?</string>
     <!-- Same, on a network the setting allows only for a computer on it. -->
     <string name="once_send_internet">Send changes over the internet?</string>
+    <!-- Dialog title before sending files added on the phone once over mobile data the setting does not allow. %1$s is a size such as "50 MB". -->
+    <string name="once_send_size_mobile">Send %1$s over mobile data?</string>
+    <!-- Same, while roaming. -->
+    <string name="once_send_size_roaming">Send %1$s while roaming?</string>
+    <!-- Same, on a network the setting allows only for a computer on it. -->
+    <string name="once_send_size_internet">Send %1$s over the internet?</string>
     <!-- Dialog title on pull to refresh while roaming, when the setting does not allow changes while roaming. -->
     <string name="once_refresh_roaming">Refresh the list while roaming?</string>
     <!-- Text of those dialogs. -->

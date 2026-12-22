@@ -146,11 +146,11 @@ class FilesModelTest {
         // A large file from the phone alone: Send now asks to send it once, and the bar says why it waits.
         val largeSend = none.copy(
             networkWaits = mapOf(TransferClass.LARGE to NetworkWait.WIFI), network = NetworkLevel.WIFI_MOBILE,
-            queuedChanges = 1, waitingChanges = 1,
+            queuedChanges = 1, waitingChanges = 1, waitingSendBytes = 50 * MB,
         )
         with(syncBar(largeSend) as SyncBar.Idle) {
             assertEquals(BarAction.SEND_NOW, action)
-            assertEquals(OnceConfirm(OnceTarget.Sync, setOf(TransferClass.LARGE), 0, 1, NetworkLevel.WIFI_MOBILE), confirm)
+            assertEquals(OnceConfirm(OnceTarget.Sync, setOf(TransferClass.LARGE), 0, 1, NetworkLevel.WIFI_MOBILE, 50 * MB), confirm)
             assertEquals(NetworkWait.WIFI, this.largeWait)
         }
         assertEquals(BarAction.TRY_AGAIN, (syncBar(engine.status.value.copy(failure = SyncFailure.OTHER)) as SyncBar.Idle).action)

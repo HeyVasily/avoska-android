@@ -170,6 +170,8 @@ internal class RestSyncEngine(
     ))
     private val folders = MutableStateFlow<Map<String, FolderData>>(emptyMap())
     private val sessionHolds = SessionHolds(decide) { localFound.value }
+    /** A session ran or waits to start: the next options are a restart, which settles first. */
+    @Volatile private var sessionRestarting = false
     /** Counts session starts, so a probe that a start interrupted leaves no result. */
     private val sessionStarts = AtomicInteger()
     private val holds = sessionHolds.holds
@@ -316,6 +318,10 @@ internal class RestSyncEngine(
                 .distinctUntilChanged().collectLatest { (options, _) ->
                     // collectLatest starts this only once the previous session has fully stopped.
                     if (options != null) {
+                        // Changes in a burst (a network switch, then the levels, then a run's
+                        // hold) make one restart: a newer value cancels this wait.
+                        if (sessionRestarting) delay(RESTART_SETTLE_MILLIS)
+                        sessionRestarting = true
                         sessionIdle.value = false
                         try {
                             runSession(options)
@@ -323,6 +329,8 @@ internal class RestSyncEngine(
                             // After runSession's own cleanup, which stops Syncthing.
                             sessionIdle.value = true
                         }
+                    } else {
+                        sessionRestarting = false
                     }
                 }
         }
@@ -337,6 +345,14 @@ internal class RestSyncEngine(
             }
         }
         scope.launch { peerLinks.collect { DiagnosticLog.info("Peer links: $it") } }
+        // When each computer's cluster configuration arrived on its connection: a run waits for it.
+        scope.launch {
+            var previous = emptySet<String>()
+            live.map { it.indexActivity.keys }.distinctUntilChanged().collect { sent ->
+                (sent - previous).forEach { DiagnosticLog.info("Computer ${DiagnosticText.field(DiagnosticText.shortId(it))} sent its cluster configuration") }
+                previous = sent
+            }
+        }
         scope.launch { decisions.collect { transfers.wake(); offerUpdates() } }
     }
 
@@ -2194,6 +2210,8 @@ internal class RestSyncEngine(
             queuedChanges = availability.queued.size,
             waitingBytes = pending.filter { decision.classOf(it.size) in waits }.sumOf { it.size },
             waitingChanges = availability.queued.count { classOf(it, decision.largeBytes) in waits },
+            waitingSendBytes = availability.queued
+                .filter { it.kind == PhoneChange.Kind.NEW && classOf(it, decision.largeBytes) in waits }.sumOf { it.size },
             network = decision.network,
         )
     }
@@ -2201,6 +2219,8 @@ internal class RestSyncEngine(
     private companion object {
         const val TAG = "AvoskaEngine"
         const val SETTLE_MILLIS = 15_000L
+        /** How long a restart waits for more changes of the session's options. */
+        const val RESTART_SETTLE_MILLIS = 1_500L
         /**
          * How long a probe listens: a computer that hears its announcement answers at once, one that
          * misses it announces itself every 30 s.
