@@ -1006,6 +1006,39 @@ class TransfersTest {
     }
 
     @Test
+    fun anAutomaticRunTellsWhenItEndsWithoutAComputersList() = runTest {
+        val f = fixture(ONE)
+        var told = 0
+        suspend fun run(budget: Long? = null) = f.transfers.run(UPDATE, budgetMillis = budget, noList = { told++ })
+        // Refused: no computer connects.
+        f.backend.online = false
+        assertEquals(TransferResult.Unreachable, run())
+        assertEquals(1, told)
+        // Accepted without a list: known files still download.
+        f.backend.online = true
+        f.backend.indexes = false
+        f.backend.listed = false
+        assertEquals(TransferResult.Finished(1), run())
+        assertEquals(setOf(ONE), f.backend.catalogue)
+        assertEquals(2, told)
+        // A run that goes on or waits for its network has not ended without a list.
+        assertEquals(TransferResult.Continued(), run(budget = 60_000))
+        f.backend.networkAllowed = false
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), run())
+        f.backend.networkAllowed = true
+        // A list still arriving when the window ends counts.
+        f.backend.listed = true
+        assertEquals(TransferResult.Finished(0), run())
+        // So does one from the local pass when the internet pass finds no computer.
+        f.backend.indexes = true
+        f.backend.passes = listOf(Pass(SessionMode.LOCAL, ALL), Pass(SessionMode.INTERNET, ALL))
+        f.backend.stopsOnRelease = true
+        assertEquals(TransferResult.Unreachable, run())
+        assertEquals(listOf(SessionMode.LOCAL, SessionMode.INTERNET), f.backend.modes.takeLast(2))
+        assertEquals(2, told)
+    }
+
+    @Test
     fun automaticRunHandsOverAtItsBudgetKeepingItsPartsAndTheContinuationFinishes() = runTest {
         val f = fixture(ONE, TWO)
         // ONE completes; TWO then downloads until the budget ends the run.
@@ -2386,6 +2419,9 @@ class TransfersTest {
         /** Whether the connected computer's index exchange went quiet. */
         var indexes = true
         override fun indexesCurrent() = online && indexes
+        /** Whether the connected computer confirmed its list. */
+        var listed = true
+        override fun listConfirmed() = online && listed
         override fun alive() = running
         override fun select(ref: FileRef) { kept += ref }
         override fun isKept(ref: FileRef) = ref in kept

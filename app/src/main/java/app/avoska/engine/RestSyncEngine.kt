@@ -1495,6 +1495,7 @@ internal class RestSyncEngine(
         override fun connected() = connectedDevices().isNotEmpty()
         override fun reachable(): Set<String> = reachableFolders()
         override fun indexesCurrent(): Boolean = indexesQuiet(live.value.indexActivity, monotonicMillis())
+        override fun listConfirmed(): Boolean = live.value.indexActivity.isNotEmpty()
         override fun alive() = process.isRunning()
         override fun report(error: Exception) {
             Log.w(TAG, "transfer operation", error)

@@ -77,7 +77,9 @@ class EngineRunTest {
         val sync = TransferRequest(SyncKind.SYNC)
         // The computer holds dead connections of the phone: it accepts a new one and sends no list.
         syncthing.sendsList = false
-        assertEquals(TransferResult.Finished(2), engine.transfers.run(update, connectMillis = 1_000))
+        var withoutList = 0
+        assertEquals(TransferResult.Finished(2), engine.transfers.run(update, connectMillis = 1_000, noList = { withoutList++ }))
+        assertEquals(1, withoutList)
         assertEquals(null to null, syncTimes())
         assertEquals(TransferResult.Finished(0), engine.transfers.run(sync))
         assertEquals(null to null, syncTimes())
@@ -93,6 +95,8 @@ class EngineRunTest {
 
         syncthing.sendsList = true
         assertEquals(TransferResult.Finished(0), engine.transfers.run(sync))
+        assertEquals(TransferResult.Finished(0), engine.transfers.run(update, noList = { withoutList++ }))
+        assertEquals(1, withoutList)
         val (last, folder) = syncTimes()
         assertEquals(true, last != null && folder != null)
     }

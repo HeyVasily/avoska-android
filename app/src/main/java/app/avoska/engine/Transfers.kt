@@ -104,6 +104,8 @@ internal interface TransferBackend {
      * has gone quiet, so a plan reads files changed while the app was closed.
      */
     fun indexesCurrent(): Boolean = connected()
+    /** A connected computer confirmed its list on its current connection. */
+    fun listConfirmed(): Boolean = connected()
     fun alive(): Boolean = true
 
     /**
@@ -315,6 +317,8 @@ internal class Transfers(
         var synced = false
         /** An earlier pass did so; it counts whatever the last pass ends with. */
         var syncedEarly = false
+        /** A computer confirmed its list during this run. */
+        var listed = false
         val remaining = RemainingTime()
     }
 
@@ -758,7 +762,8 @@ internal class Transfers(
      * one gets the folders it must leave as [setAside]. [admitted] decides whether an automatic run
      * may start; it is asked under the same lock that saves Stop and Pause. [leftReachable] tells that an automatic
      * run left files in a folder whose computer is connected. [noPass] tells that it ended with a
-     * network pause before any pass began. [attempt] is what the job of a
+     * network pause before any pass began. [noList] tells that it finished, or found no computer,
+     * without any computer confirming its list. [attempt] is what the job of a
      * Download now carries, empty for a job of a version without it; null when no job calls.
      */
     suspend fun run(
@@ -772,6 +777,7 @@ internal class Transfers(
         leftReachable: () -> Unit = {},
         attempt: String? = null,
         noPass: () -> Unit = {},
+        noList: () -> Unit = {},
     ): TransferResult {
         var started: Run? = null
         while (true) {
@@ -896,6 +902,7 @@ internal class Transfers(
                     try {
                         clearActiveBatch()
                         reachable = backend.reachable()
+                        if (run.holdTaken && backend.listConfirmed()) run.listed = true
                         if (run.holdTaken) backend.release()
                     } catch (e: Exception) {
                         backend.report(e)
@@ -940,6 +947,7 @@ internal class Transfers(
                         run.wake.close()
                         run.ended.complete(Unit)
                         if (run.left.any(reachable::contains)) leftReachable()
+                        if (!run.listed && (result is TransferResult.Finished || result == TransferResult.Unreachable)) noList()
                         // A cancelled automatic run leaves its files to the app's own offer, while it is open.
                         if (request.kind != SyncKind.UPDATE) offerPendingWork(reachable)
                         else if (cancelled) offerPendingWork()
@@ -1358,6 +1366,7 @@ internal class Transfers(
             return TransferResult.Failed(SyncFailure.OTHER)
         }
         if (!starting && run.deadline != null && nowMillis() >= run.deadline) return TransferResult.Continued(run.stalled.toSet())
+        if (!starting && backend.listConfirmed()) run.listed = true
         val connected = if (run.folders.isEmpty()) backend.connected() else backend.reachable().any(run.folders::contains)
         synchronized(lock) {
             val current = mutable.value

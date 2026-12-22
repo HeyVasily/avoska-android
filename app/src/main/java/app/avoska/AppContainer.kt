@@ -320,8 +320,8 @@ class AppContainer(context: Context, demo: Boolean) {
         updateAllowed(next.tier) && host?.replace(id, next) == true
 
     /**
-     * Tries [run], at work as [id], once more in a while: for files it left with their computer
-     * connected, or if its process dies. False when that is not allowed or another run took its place.
+     * Tries [run], at work as [id], once more in a while: when it [UpdateRun.comesAgain], or if its
+     * process dies. False when that is not allowed or another run took its place.
      */
     internal fun runAgain(id: UUID, run: UpdateRun): Boolean = updateAllowed(run.tier) && host?.runAgain(id, run) == true
 

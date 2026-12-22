@@ -52,7 +52,7 @@ internal enum class UpdateTier(val chain: String, val charging: Boolean) {
 /**
  * An automatic run of [tier] as WorkManager keeps it, in tags: unlike input data, they hold any
  * number of folders. [setAside] names the folders that earlier runs of the same chain left for lack
- * of a source. A run that comes [again] for the folders another one left is the last to do so.
+ * of a source. A run that comes [again] ([comesAgain]) is the last to do so.
  * [internet]: a charging run may use the internet (4 hours since the last sync); [anyNetwork]: a
  * first try on the network it finds, for a local computer, before it waits for the Changes level's;
  * [needsNetwork]: a local-only charging run that found no network at all waits for any.
@@ -105,6 +105,15 @@ internal data class UpdateRun(
 
     /** Whether the run starts on the current network, whatever it is, rather than waiting for one. */
     fun triesNow(changes: NetworkLevel): Boolean = network(changes).let { it == null || it == NetworkLevel.EVERYWHERE }
+
+    /**
+     * Whether the run, at its end, gets its one second try: it left files whose computer is
+     * connected ([leftReachable]), or no computer sent its list ([noList]). A computer that holds
+     * dead connections of this phone sends one only minutes later. For a missing list a charging run
+     * has its hourly check, and the app's own offer comes with a connection.
+     */
+    fun comesAgain(leftReachable: Boolean, noList: Boolean): Boolean =
+        !again && (leftReachable || (noList && (tier == UpdateTier.BATTERY || tier == UpdateTier.URGENT)))
 
     companion object {
         private const val ASIDE = "aside:"
@@ -312,8 +321,8 @@ internal fun workResult(result: TransferResult): ListenableWorker.Result = when 
 }
 
 /**
- * A background check (on charge, on battery, the daily tick), or the second try for folders a run
- * left: it asks for an automatic run when one is due, and schedules the next check.
+ * A background check (on charge, on battery, the daily tick), or the second try of a run
+ * ([UpdateRun.comesAgain]): it asks for an automatic run when one is due, and schedules the next check.
  */
 class BackgroundWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result = DiagnosticLog.worker("a background sync check") {
