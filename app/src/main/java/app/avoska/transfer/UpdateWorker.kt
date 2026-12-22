@@ -92,7 +92,7 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
             // Cancels this work, whose result then no longer matters.
             result is TransferResult.Continued ->
                 replaced = container.continueUpdate(id, run.copy(setAside = result.setAside))
-            run.comesAgain(leftReachable, noList) -> if (container.runAgain(id, run)) {
+            run.comesAgain(leftReachable, noList, background = container.updateAllowed(UpdateTier.BATTERY)) -> if (container.runAgain(id, run)) {
                 val reason = if (leftReachable) "looks for the files it left again" else "got no file list from a computer and tries again"
                 DiagnosticLog.info("Automatic sync $reason in 15 minutes")
             }
