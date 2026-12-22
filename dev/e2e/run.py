@@ -927,6 +927,7 @@ class Scenario:
         self.wait(15, "Wi-Fi is off", negate(self.wifi_on))
         self.wait(60, "mobile data is the default network", self.metered_default)
         try:
+            self.observe_dead_link()
             self.peer_not_local()
             self.set_levels("WIFI_MOBILE", "WIFI")
             self.wait(120, "a connection to the peer over mobile data", self.peer_connected)
@@ -973,6 +974,27 @@ class Scenario:
         self.deselect_with_dialog("Sizes")
         ui.tap("Remove")
         self.wait(30, "an empty library, catalogue and removal journal after the mobile data case", self.removal_settled)
+
+    def observe_dead_link(self):
+        """
+        Diagnostic: the same peer address answers over mobile data and nothing cleans up the links
+        the Wi-Fi left behind; logs how both sides see each other for four minutes.
+        """
+        def links(answer, device):
+            try:
+                entry = (answer if isinstance(answer, dict) else json.loads(answer))["connections"].get(device, {})
+            except (TypeError, ValueError, KeyError):
+                return "no answer"
+            if not entry.get("connected"):
+                return "0"
+            return str(1 + len(entry.get("secondary") or []))
+        started = monotonic()
+        while (elapsed := monotonic() - started) < 240:
+            _, phone = self.device.phone("GET", "/rest/system/connections")
+            peer = self.peer("GET", "/rest/system/connections")
+            self.log(f"DEAD LINK {elapsed:.0f} s: links on the phone {links(phone, self.peer_id)}, on the peer {links(peer, self.phone_id)}")
+            waits.delay_between_actions(5)
+        self.log("DEAD LINK observed; the gate now drops the links left behind")
 
     def peer_not_local(self):
         """
