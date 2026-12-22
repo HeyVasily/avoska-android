@@ -12,6 +12,7 @@ import shlex
 import urllib.parse
 from time import monotonic
 
+from dev.e2e.backup import BackupCases
 from dev.e2e.device import DEV, PKG, REFUSED, Device, Failure, evaluate, negate, waits
 from dev.e2e.ui import UI
 from dev.resilience.peer import Peer, PeerExited, free_ports, http_request
@@ -525,6 +526,16 @@ class Scenario:
         status, _ = waits.run(["python3", "-I", str(DEV / "crash-coverage.py"), "mark", self.marker], timeout=30)
         if status != 0:
             raise Failure("could not mark the crash buffer")
+
+    # The device log since the start of the run and the app's own log files.
+    def log_texts(self):
+        self.log_access()
+        stream = (self.out / "logcat-stream.txt").read_text(errors="replace")
+        names = self.device.app_read("find", "files", "-maxdepth", "1", "-name", "*.log", "-type", "f")
+        texts = [self.device.app_read("cat", name) for name in (names or "").splitlines()]
+        if "Avoska" not in stream or not texts or None in texts:
+            raise Failure("could not read the logs")
+        return [stream, *texts]
 
     def verify_crash_buffer(self):
         self.log_access()
@@ -1354,6 +1365,10 @@ class Scenario:
             ("two computers (cold start with the second sharing)", lambda: self.two_computers(cold_start=True)),
             ("two computers (both offline, then the second starts)", lambda: self.two_computers(cold_start=False)),
         )
+        return self.run_cases("Interrupted pairing", "case", cases)
+
+    def run_cases(self, title, prefix, cases):
+        """Runs every case on its own, whatever became of the one before. Returns the names of the failed ones."""
         start = monotonic()
         failed = []
         for number, (name, confirm) in enumerate(cases, start=1):
@@ -1364,11 +1379,14 @@ class Scenario:
             except (Failure, PeerExited, waits.Timeout) as error:
                 failed.append(name)
                 self.log(f"CHECK FAILED: {name}: {error}")
-                self.capture_pairing_failure(f"case-{number}")
+                self.capture_pairing_failure(f"{prefix}-{number}")
             result = "failed" if name in failed else "passed"
             self.log(f"SCENARIO {result}: {name} ({monotonic() - case_start:.1f} s)")
-        self.log(f"Interrupted pairing added {monotonic() - start:.1f} s")
+        self.log(f"{title} added {monotonic() - start:.1f} s")
         return failed
+
+    def backup_cases(self):
+        return self.run_cases("Backup and restore", "backup", BackupCases(self, PAIRING_FILE).cases())
 
     def verify_selective_sync(self):
         ui, device = self.ui, self.device
@@ -1515,12 +1533,12 @@ class Scenario:
             self.verify_idle_sessions()
         self.verify_direct_history()
         self.log("SCENARIO passed: " + ("VLC playback" if apk else "existing Syncthing checks"))
-        failed = [] if apk else self.interrupted_pairing_cases()
+        failed = [] if apk else self.interrupted_pairing_cases() + self.backup_cases()
         self.verify_crash_buffer()
         self.check("no crash in the crash buffer")
         device.shell(*demo, "exit")
         if failed:
-            raise Failure(f"interrupted pairing scenarios failed: {', '.join(failed)}")
+            raise Failure(f"scenarios failed: {', '.join(failed)}")
 
 
 def main():
