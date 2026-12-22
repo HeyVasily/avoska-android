@@ -44,7 +44,11 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Opening an APK before installs are allowed | `files-allow-installs-light.png` | `files-allow-installs-dark.png` | none |
 | Settings | `settings-light.png` | `settings-dark.png` | `settings.html` |
 | Settings, Backup section | `settings-backup-light.png` | `settings-backup-dark.png` | none |
-| Import settings confirmation | `settings-import-light.png` | `settings-import-dark.png` | none |
+| Save backup | `backup-save-light.png` | `backup-save-dark.png` | none |
+| Save backup with the phone's ID and changes not sent | `backup-save-id-light.png` | `backup-save-id-dark.png` | none |
+| Password of a backup, refused | `backup-password-light.png` | `backup-password-dark.png` | none |
+| Restore from backup in Settings | `backup-restore-light.png` | `backup-restore-dark.png` | none |
+| Restore from backup on the first screen | `backup-restore-first-light.png` | `backup-restore-first-dark.png` | none |
 | Notice after a restore | `restore-notice-light.png` | `restore-notice-dark.png` | none |
 | Sync changes on | `changes-network-light.png` | `changes-network-dark.png` | `settings.html` |
 | Download large files on | `large-network-light.png` | `large-network-dark.png` | none |

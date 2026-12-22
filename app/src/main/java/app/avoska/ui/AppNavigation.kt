@@ -73,6 +73,8 @@ import app.avoska.ui.settings.NetworkServersViewModel
 import app.avoska.ui.settings.RestoreNoticeDialog
 import app.avoska.ui.settings.SettingsScreen
 import app.avoska.ui.settings.SettingsViewModel
+import app.avoska.ui.settings.BackupFlow
+import app.avoska.ui.settings.BackupFlowViewModel
 import app.avoska.ui.settings.DataUsedScreen
 import app.avoska.ui.settings.DataUsedViewModel
 import app.avoska.ui.settings.LargeFileSizeScreen
@@ -475,31 +477,37 @@ internal fun AppNavigation(
                                     onLargeNetwork = { push(Screen.LargeNetwork) },
                                     notificationDenials = notificationDenials,
                                 )
-                                Screen.Settings -> SettingsScreen(
-                                    viewModel = viewModel { SettingsViewModel(engine, settings, backup).also(DebugHooks::onSettingsViewModel) },
-                                    onBack = { pop() },
-                                    onOpenFolder = ::openFolder,
-                                    onAddDevice = { push(Screen.AddDevice()) },
-                                    deviceRequests = deviceRequests,
-                                    onChangesNetwork = { push(Screen.ChangesNetwork) },
-                                    onLargeNetwork = { push(Screen.LargeNetwork) },
-                                    onLargeFileSize = { push(Screen.LargeFileSize) },
-                                    onStorage = { storageScreen(engine.status.value)?.let(::push) },
-                                    onDataUsed = { push(Screen.DataUsed) },
-                                    onNetworkServers = { push(Screen.NetworkServers()) },
-                                    onShowDeviceId = { push(Screen.DeviceId()) },
-                                    onOpenSourceLicenses = { push(Screen.OpenSourceLicenses) },
-                                    onViewLog = { push(Screen.ViewLog) },
-                                    collectDiagnostics = {
-                                        val snapshot = engine.status.value
-                                        Diagnostics.collect(
-                                            context, engine, snapshot, settings.preferences.value,
-                                            UiLog.stack(reconcile(backStack, snapshot)), isNetworkMetered(),
-                                        )
-                                    },
-                                    shareDiagnostics = { report -> shareDiagnostics(context, report) },
-                                    onFolderPassword = { deviceId -> push(Screen.FolderPassword("", deviceId, forOffer = false)) },
-                                )
+                                Screen.Settings -> {
+                                    val backupFlow = viewModel { BackupFlowViewModel(backup).also(DebugHooks::onBackupFlowViewModel) }
+                                    BackupFlow(backupFlow)
+                                    SettingsScreen(
+                                        viewModel = viewModel { SettingsViewModel(engine, settings, backup).also(DebugHooks::onSettingsViewModel) },
+                                        onBack = { pop() },
+                                        onOpenFolder = ::openFolder,
+                                        onAddDevice = { push(Screen.AddDevice()) },
+                                        deviceRequests = deviceRequests,
+                                        onChangesNetwork = { push(Screen.ChangesNetwork) },
+                                        onLargeNetwork = { push(Screen.LargeNetwork) },
+                                        onLargeFileSize = { push(Screen.LargeFileSize) },
+                                        onStorage = { storageScreen(engine.status.value)?.let(::push) },
+                                        onDataUsed = { push(Screen.DataUsed) },
+                                        onNetworkServers = { push(Screen.NetworkServers()) },
+                                        onShowDeviceId = { push(Screen.DeviceId()) },
+                                        onOpenSourceLicenses = { push(Screen.OpenSourceLicenses) },
+                                        onViewLog = { push(Screen.ViewLog) },
+                                        collectDiagnostics = {
+                                            val snapshot = engine.status.value
+                                            Diagnostics.collect(
+                                                context, engine, snapshot, settings.preferences.value,
+                                                UiLog.stack(reconcile(backStack, snapshot)), isNetworkMetered(),
+                                            )
+                                        },
+                                        shareDiagnostics = { report -> shareDiagnostics(context, report) },
+                                        onSaveBackup = backupFlow::startSave,
+                                        onRestoreBackup = backupFlow::startRestore,
+                                        onFolderPassword = { deviceId -> push(Screen.FolderPassword("", deviceId, forOffer = false)) },
+                                    )
+                                }
                                 Screen.ViewLog -> ViewLogScreen(
                                     loadEvents = { Diagnostics.recentEvents(engine.status.value, settings.preferences.value) },
                                     onBack = { pop() },
@@ -559,22 +567,27 @@ internal fun AppNavigation(
                                     onRetryStart = retryStart,
                                     onOpenDiscovery = openDiscovery,
                                 )
-                                is Screen.AddDevice -> AddDeviceScreen(
-                                    viewModel = viewModel { AddDeviceViewModel(engine) },
-                                    firstLaunch = firstLaunch,
-                                    onBack = { pop() }.takeUnless { home },
-                                    onAdded = {
-                                        requests.clearFailure(it)
-                                        (backStack.lastOrNull() == key).also { onTop -> if (onTop) requestWait(it, key) }
-                                    },
-                                    deviceRequests = { untrusted -> DeviceRequests(requests, active, key.route, untrusted) },
-                                    onOpenSettings = pairingSettings,
-                                    active = active,
-                                    onShowDeviceId = { push(Screen.DeviceId(firstLaunch)) },
-                                    onTurnOffOffline = turnOffOffline.takeIf { firstLaunch && preferences.offlineMode },
-                                    onRetryStart = retryStart,
-                                    onOpenDiscovery = openDiscovery,
-                                )
+                                is Screen.AddDevice -> {
+                                    val backupFlow = viewModel { BackupFlowViewModel(backup).also(DebugHooks::onBackupFlowViewModel) }
+                                    if (firstLaunch) BackupFlow(backupFlow, firstRun = true)
+                                    AddDeviceScreen(
+                                        viewModel = viewModel { AddDeviceViewModel(engine) },
+                                        firstLaunch = firstLaunch,
+                                        onBack = { pop() }.takeUnless { home },
+                                        onAdded = {
+                                            requests.clearFailure(it)
+                                            (backStack.lastOrNull() == key).also { onTop -> if (onTop) requestWait(it, key) }
+                                        },
+                                        deviceRequests = { untrusted -> DeviceRequests(requests, active, key.route, untrusted) },
+                                        onOpenSettings = pairingSettings,
+                                        onRestoreBackup = (backupFlow::startRestore).takeIf { firstLaunch },
+                                        active = active,
+                                        onShowDeviceId = { push(Screen.DeviceId(firstLaunch)) },
+                                        onTurnOffOffline = turnOffOffline.takeIf { firstLaunch && preferences.offlineMode },
+                                        onRetryStart = retryStart,
+                                        onOpenDiscovery = openDiscovery,
+                                    )
+                                }
                                 is Screen.ConnectFolder -> ConnectFolderScreen(
                                     viewModel = viewModel { ConnectFolderViewModel(engine, key.deviceId, firstLaunch) },
                                     firstLaunch = firstLaunch,

@@ -11,6 +11,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import app.avoska.backup.BackupRecord
 import app.avoska.backup.BackupSource
+import app.avoska.backup.IdentityStore
 import app.avoska.backup.PendingRestore
 import app.avoska.backup.RECORD_FILE
 import app.avoska.backup.SettingsBackup
@@ -162,12 +163,14 @@ class AppContainer(context: Context, demo: Boolean) {
     val engine: SyncEngine = real ?: DemoSyncEngine(appScope)
     internal val transfers get() = real?.transfers
 
-    /** Export, import and the state of Google's backup, for Settings. */
+    /** Backup files and the state of Google's backup, for the screens. */
     internal val backup = SettingsBackup(
         settings, engine, selection, pendingRestore,
         record = if (demo) null else BackupRecord(File(context.filesDir, RECORD_FILE)),
         // Demo scenes show a phone with a screen lock.
         deviceSecure = { demo || appContext.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true },
+        identity = pendingRestore?.let { IdentityStore(File(context.filesDir, "syncthing"), it) },
+        identityId = BridgeProcess::identityId,
         restorePending = { real?.restoreSaved() },
     )
 

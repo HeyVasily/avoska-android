@@ -60,6 +60,8 @@ internal fun SettingsScreen(
     /** Opens the Folder password screen for a device, which lets the user pick the folder. */
     onFolderPassword: (deviceId: String) -> Unit = {},
     onOpenFolder: (folderId: String) -> Unit = {},
+    onSaveBackup: () -> Unit = {},
+    onRestoreBackup: () -> Unit = {},
     deviceRequests: @Composable () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -168,7 +170,7 @@ internal fun SettingsScreen(
             )
             SettingsRow(title = stringResource(R.string.show_my_device_id), chevron = true, onClick = onShowDeviceId)
             SectionHeader(stringResource(R.string.section_backup))
-            BackupRows(viewModel, state.backupToGoogle)
+            BackupRows(viewModel, state.backupToGoogle, onSaveBackup, onRestoreBackup)
             SectionHeader(stringResource(R.string.section_about))
             SettingsRow(
                 title = stringResource(R.string.open_source_software),
