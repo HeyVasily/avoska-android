@@ -132,6 +132,7 @@ with a reminder to leave the screen open while the computers connect. "No offer 
 appears while the list is empty. Manual offer cards name their source. A single eligible offer
 from the awaited computer opens Files automatically. Use another ID removes the computer; with
 no other computer configured, Add a device follows. Both screens offer Turn off when Offline mode is on.
+Neither asks about the network: while they are open, the file list comes on any network, roaming included.
 
 When opened from Settings, the wait screen shows the new computer's offers above Done.
 During pairing, every screen has the Settings gear at the end of the top bar, and the screen
