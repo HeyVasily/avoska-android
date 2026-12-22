@@ -6,8 +6,9 @@ import app.avoska.transfer.workResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -25,6 +26,8 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Transfer runs through the real engine with the app closed, on a fake Syncthing with one connected computer. */
 class EngineRunTest {
@@ -50,6 +53,9 @@ class EngineRunTest {
     private var decision: () -> Decision = { Decision.ANYWHERE }
     private val found = MutableStateFlow<LocalFound?>(null)
 
+    /** Moves the engine's clock ahead of real time. */
+    @Volatile private var ahead = 0L
+
     private fun engine(): RestSyncEngine {
         val selection = SelectionStore(File(tmp.root, "selection.json"))
         listOf(A, B).forEach { selection.set(FOLDER, it, true) }
@@ -62,6 +68,7 @@ class EngineRunTest {
             deviceName = "Test phone",
             restApi = { RestApi(it, syncthing.rest) },
             wallClock = { ++clock },
+            monotonicMillis = { System.nanoTime() / 1_000_000 + ahead },
             decide = { decision() },
             localFound = found,
         )
@@ -71,14 +78,24 @@ class EngineRunTest {
     private fun syncTimes(): Pair<Long?, Long?> =
         checkNotNull(StatusCache(File(tmp.root, "status.json")).load()).let { it.lastSyncMillis to it.folders.single().syncedAtMillis }
 
+    /** An automatic run whose connect window ends in each of its [passes] once the computer is connected. */
+    private suspend fun RestSyncEngine.updatePastItsWindow(passes: Int = 1, noList: () -> Unit = {}): TransferResult = coroutineScope {
+        val before = syncthing.connections.value
+        val run = async { transfers.run(TransferRequest(SyncKind.UPDATE), noList = noList) }
+        for (pass in 1..passes) {
+            syncthing.connections.first { it >= before + pass }
+            ahead += Transfers.CONNECT_WINDOW_MILLIS
+        }
+        run.await()
+    }
+
     private suspend fun runsWithoutAList() {
         val engine = engine()
-        val update = TransferRequest(SyncKind.UPDATE)
         val sync = TransferRequest(SyncKind.SYNC)
         // The computer holds dead connections of the phone: it accepts a new one and sends no list.
         syncthing.sendsList = false
         var withoutList = 0
-        assertEquals(TransferResult.Finished(2), engine.transfers.run(update, connectMillis = 1_000, noList = { withoutList++ }))
+        assertEquals(TransferResult.Finished(2), engine.updatePastItsWindow { withoutList++ })
         assertEquals(1, withoutList)
         assertEquals(null to null, syncTimes())
         assertEquals(TransferResult.Finished(0), engine.transfers.run(sync))
@@ -88,14 +105,14 @@ class EngineRunTest {
         val metered = decide(SyncLevels(), NetworkState(metered = true, roaming = false, key = "mobile data"), local = true)
         decision = { metered }
         syncthing.starts.clear()
-        assertEquals(TransferResult.Finished(0), engine.transfers.run(update, connectMillis = 1_000))
+        assertEquals(TransferResult.Finished(0), engine.updatePastItsWindow(passes = 2))
         assertEquals(listOf(localOnlyOptions(""), ""), syncthing.starts)
         assertEquals(null to null, syncTimes())
         decision = { Decision.ANYWHERE }
 
         syncthing.sendsList = true
         assertEquals(TransferResult.Finished(0), engine.transfers.run(sync))
-        assertEquals(TransferResult.Finished(0), engine.transfers.run(update, noList = { withoutList++ }))
+        assertEquals(TransferResult.Finished(0), engine.updatePastItsWindow { withoutList++ })
         assertEquals(1, withoutList)
         val (last, folder) = syncTimes()
         assertEquals(true, last != null && folder != null)
@@ -148,8 +165,9 @@ class EngineRunTest {
         // open app's session with one restart into its local pass: no start in between may reach
         // out over mobile data. With every folder's list read there, the internet pass is left out.
         syncthing.starts.clear()
+        val before = syncthing.connections.value
         engine.setAppVisible(true)
-        withTimeout(10_000) { while (syncthing.starts.isEmpty()) delay(10) }
+        syncthing.connections.first { it > before }
         val metered = decide(SyncLevels(), NetworkState(metered = true, roaming = false, key = "mobile data"), local = true)
         decision = { metered }
         assertEquals(TransferResult.Finished(0), engine.transfers.run(TransferRequest(SyncKind.UPDATE)))
@@ -167,6 +185,9 @@ class EngineRunTest {
         @Volatile var readable = true
         @Volatile var sendsList = true
         val starts = CopyOnWriteArrayList<String>()
+        /** Sessions whose first events the engine handled: the connection, and the list if one came. */
+        val connections = MutableStateFlow(0)
+        @Volatile private var connected = CountDownLatch(1)
         @Volatile private var running = false
         @Volatile private var batch = emptyList<String>()
 
@@ -174,6 +195,8 @@ class EngineRunTest {
 
         val rest: OkHttpClient = OkHttpClient.Builder().addInterceptor { chain ->
             val url = chain.request().url
+            // The first refresh waits for the events, so no run plans or ends before them.
+            if (url.encodedPath == "/rest/config") check(connected.await(30, TimeUnit.SECONDS)) { "no events were handled" }
             val body = when (url.encodedPath) {
                 "/rest/config" -> """{"devices":[{"deviceID":"$PEER"}],
                     "folders":[{"id":"$FOLDER","path":"/elsewhere","devices":[{"deviceID":"$PEER"}]}]}"""
@@ -181,7 +204,15 @@ class EngineRunTest {
                 "/rest/events" -> if (url.queryParameter("since") == "0") {
                     val list = """,{"id":2,"type":"ClusterConfigReceived","data":{"device":"$PEER"}}"""
                     """[{"id":1,"type":"DeviceConnected","data":{"id":"$PEER"}}${if (sendsList) list else ""}]"""
-                } else "[]".also { Thread.sleep(100) }
+                } else {
+                    // The engine asks for more once it handled the first ones.
+                    if (connected.count > 0) {
+                        connected.countDown()
+                        connections.value++
+                    }
+                    Thread.sleep(100)
+                    "[]"
+                }
                 else -> "{}"
             }
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
@@ -190,6 +221,7 @@ class EngineRunTest {
 
         override fun start(home: File, networkJson: String, deviceName: String): SyncthingSession {
             running = true
+            connected = CountDownLatch(1)
             starts += networkJson
             return SyncthingSession("127.0.0.1:1", "key", "PHONE")
         }

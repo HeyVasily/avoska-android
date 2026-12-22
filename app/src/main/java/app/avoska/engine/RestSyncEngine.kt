@@ -243,7 +243,7 @@ internal class RestSyncEngine(
     @Volatile private var refreshRequests: Channel<Set<String>?>? = null
 
     val transfers: Transfers = Transfers(
-        transferBackend(), transferHost, userHolds, trace = trace, offerPending = ::offerUpdates,
+        transferBackend(), transferHost, userHolds, trace = trace, nowMillis = monotonicMillis, offerPending = ::offerUpdates,
     )
 
     private val availability = combine(offline, decisions, removalFailed, network, appliedNetwork) { o, d, r, wanted, applied ->
