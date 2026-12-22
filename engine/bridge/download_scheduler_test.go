@@ -1139,3 +1139,109 @@ func TestSchedulerLeavesNearbyPeerThatFails(t *testing.T) {
 		})
 	}
 }
+
+// TestSchedulerKeepsSlowNearbyPeerAlone: a local peer whose replies take longer
+// than the hedge delay, but keep coming, still serves alone.
+func TestSchedulerKeepsSlowNearbyPeerAlone(t *testing.T) {
+	schedulerFixture(t, []fakeFile{{name: "movie", count: 100}}, func(s *schedulerTest) {
+		s.setNearby(peerH)
+		s.providers = func(string) []protocol.DeviceID { return []protocol.DeviceID{peerP, peerH} }
+		var mu sync.Mutex
+		var free time.Time
+		s.reply = func(ctx context.Context, req fakeRequest) ([]byte, error) {
+			if req.peer == peerP {
+				return s.serveAfter(ctx, req, time.Millisecond)
+			}
+			// One link: a reply every 5 seconds, 40 seconds behind its request.
+			mu.Lock()
+			if now := time.Now(); free.Before(now) {
+				free = now
+			}
+			free = free.Add(5 * time.Second)
+			wait := time.Until(free)
+			mu.Unlock()
+			return s.serveAfter(ctx, req, wait)
+		}
+		s.start()
+		if err := s.finishBy(10 * time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		for _, read := range s.snapshot() {
+			if read.peer != peerH {
+				t.Fatalf("read over the internet while the local peer delivers: %+v", read)
+			}
+		}
+	})
+}
+
+// TestSchedulerLeavesNearbyPeerThatStaysListed: a local peer that stays a
+// provider while its requests end in connection errors, at once or late, holds
+// the download back only for the hedge delay.
+func TestSchedulerLeavesNearbyPeerThatStaysListed(t *testing.T) {
+	for _, delay := range []time.Duration{0, 20 * time.Second} {
+		t.Run(delay.String(), func(t *testing.T) {
+			schedulerFixture(t, []fakeFile{{name: "movie", count: 64}}, func(s *schedulerTest) {
+				s.setNearby(peerH)
+				s.providers = func(string) []protocol.DeviceID { return []protocol.DeviceID{peerH, peerP} }
+				s.reply = func(ctx context.Context, req fakeRequest) ([]byte, error) {
+					if req.peer == peerP {
+						return s.serveAfter(ctx, req, time.Millisecond)
+					}
+					select {
+					case <-time.After(delay):
+						return nil, protocol.ErrClosed
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+				s.start()
+				if err := s.finishBy(hedgeAfter + 2*delay + 5*time.Second); err != nil {
+					t.Fatal(err)
+				}
+				s.assertPublished("movie")
+			})
+		})
+	}
+}
+
+// TestSchedulerReplacesLostReplyOfNearbyPeer: a block whose reply never comes
+// goes to another peer although the local one keeps delivering others.
+func TestSchedulerReplacesLostReplyOfNearbyPeer(t *testing.T) {
+	schedulerFixture(t, []fakeFile{{name: "movie", count: 300}}, func(s *schedulerTest) {
+		s.setNearby(peerH)
+		s.providers = func(string) []protocol.DeviceID { return []protocol.DeviceID{peerP, peerH} }
+		s.reply = func(ctx context.Context, req fakeRequest) ([]byte, error) {
+			if req.peer == peerH && req.block == 0 {
+				return silent(ctx)
+			}
+			return s.serveAfter(ctx, req, 7*time.Second)
+		}
+		s.start()
+		if err := s.finishBy(10 * time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		for _, read := range s.snapshot() {
+			if read.peer == peerP && (read.block != 0 || read.at < lostAfter) {
+				t.Fatalf("unexpected read over the internet: %+v", read)
+			}
+		}
+	})
+}
+
+func TestNearbyNeedsEveryLinkLocal(t *testing.T) {
+	local, relay := deviceLink{IsLocal: true}, deviceLink{}
+	for _, tc := range []struct {
+		links deviceLinks
+		want  bool
+	}{
+		{deviceLinks{Connected: true, Primary: local}, true},
+		{deviceLinks{Connected: true, Primary: local, Secondary: []deviceLink{local}}, true},
+		{deviceLinks{Connected: true, Primary: local, Secondary: []deviceLink{relay}}, false},
+		{deviceLinks{Connected: true, Primary: relay, Secondary: []deviceLink{local}}, false},
+		{deviceLinks{Primary: local}, false},
+	} {
+		if got := tc.links.nearby(); got != tc.want {
+			t.Errorf("%+v: nearby %v, want %v", tc.links, got, tc.want)
+		}
+	}
+}

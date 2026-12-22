@@ -80,8 +80,10 @@ attempt's result or makes the change anew.
 One scheduler assigns blocks to current providers and prefers the peer with
 the fewest bytes outstanding. While a peer connected over a local network has
 the file, the others serve only the blocks it cannot: it lacks the file,
-disconnected, failed the block, or delivered nothing for 30 seconds. Every two
-seconds the job reads from Syncthing which links are local. Each peer has a window of eight reads and
+disconnected, failed the block, or owes replies and delivered nothing for 30
+seconds. Errors do not restart that clock. A single block it holds for two
+minutes while it delivers others may also go elsewhere. Every two seconds the
+job reads from Syncthing which links are local. Each peer has a window of eight reads and
 32 MiB. A silent peer fills its own window while other peers keep serving
 files. A read pending for 30 seconds can get another provider. The original
 read continues, and any duplicate reply is discarded after the first verified
