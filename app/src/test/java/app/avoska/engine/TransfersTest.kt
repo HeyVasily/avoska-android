@@ -1245,22 +1245,38 @@ class TransfersTest {
     }
 
     @Test
-    fun userJobWaitsFiveMinutesWithoutADevice() = runTest {
+    fun userJobWaitsTenMinutesWithoutADevice() = runTest {
+        for (request in listOf(SYNC, TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ONE)))) {
+            val f = fixture(ONE)
+            f.backend.online = false
+            val ready = CompletableDeferred<Unit>()
+            f.backend.ready = ready
+            val job = async { f.transfers.run(request) }
+            runCurrent()
+            assertEquals(true, f.transfers.state.value.status?.waitingForDevice)
+            advanceTimeBy(120_000)
+            ready.complete(Unit)
+            advanceTimeBy(479_999)
+            assertFalse(job.isCompleted)
+            advanceTimeBy(1)
+            runCurrent()
+            assertEquals(TransferResult.Failed(SyncFailure.CONNECTION_LOST), job.await())
+            assertEquals(0, f.backend.holds)
+        }
+    }
+
+    @Test
+    fun anAutomaticRunWaitsFiveMinutesForALostComputer() = runTest {
         val f = fixture(ONE)
+        f.backend.allowCompletion = false
+        val run = async { f.transfers.run(UPDATE, budgetMillis = UPDATE_BUDGET_MILLIS) }
+        runCurrent()
+        assertEquals(listOf(listOf(ONE)), f.backend.starts)
         f.backend.online = false
-        val ready = CompletableDeferred<Unit>()
-        f.backend.ready = ready
-        val job = async { f.transfers.run(SYNC) }
-        runCurrent()
-        assertEquals(true, f.transfers.state.value.status?.waitingForDevice)
-        advanceTimeBy(120_000)
-        ready.complete(Unit)
-        advanceTimeBy(179_999)
-        assertFalse(job.isCompleted)
-        advanceTimeBy(1)
-        runCurrent()
-        assertEquals(TransferResult.Failed(SyncFailure.CONNECTION_LOST), job.await())
-        assertEquals(0, f.backend.holds)
+        advanceTimeBy(Transfers.CONNECTION_TIMEOUT_MILLIS - 1_000)
+        assertFalse(run.isCompleted)
+        advanceTimeBy(3_000)
+        assertEquals(TransferResult.Failed(SyncFailure.CONNECTION_LOST), run.await())
     }
 
     @Test
@@ -1704,7 +1720,7 @@ class TransfersTest {
                 assertTrue(sync.isCompleted)
                 assertEquals(TransferResult.Finished(0), sync.await())
             } else {
-                advanceTimeBy(299_999)
+                advanceTimeBy(599_999)
                 assertFalse(sync.isCompleted)
                 advanceTimeBy(1)
                 runCurrent()
@@ -2135,6 +2151,34 @@ class TransfersTest {
         assertEquals(listOf("job-a"), f.backend.changeCancels)
         assertEquals(listOf("a" to "failed"), f.backend.changeEnds)
         assertEquals(1, f.backend.changes.single().failures)
+    }
+
+    @Test
+    fun aChangeWaitsForALostComputerAsLongAsItsSyncAndThatIsNoFailure() = runTest {
+        for (returns in listOf(true, false)) {
+            val f = fixture(ONE)
+            f.backend.changes += change("a", ONE.folderId)
+            var state = "running"
+            f.backend.changeAnswer = { ChangeProgress(state, stage = "confirm") }
+            val sync = async { f.transfers.run(SYNC) }
+            // It waited for its confirmation a while before the computer went away.
+            advanceTimeBy(120_000)
+            f.backend.online = false
+            advanceTimeBy(Transfers.USER_CONNECTION_TIMEOUT_MILLIS - 5_000)
+            assertFalse(sync.isCompleted)
+            assertTrue(f.backend.changeCancels.isEmpty())
+            if (returns) {
+                f.backend.online = true
+                advanceTimeBy(2_000)
+                state = "applied"
+                assertEquals(TransferResult.Finished(1), sync.await())
+                assertEquals(listOf("a" to "applied"), f.backend.changeEnds)
+            } else {
+                assertEquals(TransferResult.Failed(SyncFailure.CONNECTION_LOST), sync.await())
+                assertEquals(listOf("a" to "cancelled"), f.backend.changeEnds)
+                assertEquals(0, f.backend.changes.single().failures)
+            }
+        }
     }
 
     @Test

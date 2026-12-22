@@ -1146,7 +1146,9 @@ internal class Transfers(
                     progressAt = now
                 }
                 awayAt = if (change.folderId in backend.reachable()) null else awayAt ?: now
-                val away = awayAt?.let { now - it >= CONNECTION_TIMEOUT_MILLIS } == true
+                // Without its computer the change waits for the connection, not for progress.
+                if (awayAt != null) progressAt = now
+                val away = awayAt?.let { now - it >= connectionTimeout(run) } == true
                 if (away || now - progressAt >= CHANGE_STALL_MILLIS) {
                     DiagnosticLog.info("$label gave up waiting for a computer to confirm a change from the phone")
                     val ended = cancelChange(run, timedOut = true)
@@ -1380,12 +1382,15 @@ internal class Transfers(
         } else {
             val now = nowMillis()
             val disconnected = run.disconnectedAt ?: now.also { run.disconnectedAt = it }
-            if (now - disconnected >= CONNECTION_TIMEOUT_MILLIS) {
+            if (now - disconnected >= connectionTimeout(run)) {
                 return TransferResult.Failed(SyncFailure.CONNECTION_LOST)
             }
         }
         return null
     }
+
+    private fun connectionTimeout(run: Run): Long =
+        if (run.request.kind == SyncKind.UPDATE) CONNECTION_TIMEOUT_MILLIS else USER_CONNECTION_TIMEOUT_MILLIS
 
     private fun gate(run: Run): TransferPause? = backend.gate(run.request)
 
@@ -1527,7 +1532,13 @@ internal class Transfers(
     companion object {
         /** An automatic run waits so long for a computer, and so long for one with nothing to send. */
         const val CONNECT_WINDOW_MILLIS = 2 * 60 * 1_000L
+        /** An automatic run waits so long for a lost computer, and for files from a connected one. */
         const val CONNECTION_TIMEOUT_MILLIS = 5 * 60 * 1_000L
+        /**
+         * A Sync or Download now outlasts the up to 7.5 minutes a computer's Syncthing holds dead
+         * connections of this phone and can refuse new ones.
+         */
+        const val USER_CONNECTION_TIMEOUT_MILLIS = 10 * 60 * 1_000L
         const val FRUITLESS_MILLIS = 15 * 60 * 1_000L
 
         private const val MAX_BATCH = 500
