@@ -73,6 +73,19 @@ func newGroup(t *testing.T, peers int, files map[string][]byte, tweaks ...func(*
 		cfg.SetDevice(phone)
 		p.writeConfig(cfg)
 	}
+	g.configurePhone(tweaks...)
+
+	for _, p := range g.peers {
+		p.startSubprocess()
+	}
+	g.peers[0].scan()
+	g.startPhone()
+	return g
+}
+
+// configurePhone writes the phone's config with the computers and the folder, paused.
+func (g *group) configurePhone(tweaks ...func(*config.FolderConfiguration)) {
+	g.t.Helper()
 	cfg := g.phone.baseConfig(g.peers...)
 	f := g.phone.folderConfig(&cfg, config.FolderTypeReceiveOnly, g.peers...)
 	appFolderSettings(f)
@@ -85,16 +98,16 @@ func newGroup(t *testing.T, peers int, files map[string][]byte, tweaks ...func(*
 		cfg.SetDevice(d)
 	}
 	g.phone.writeConfig(cfg)
+}
 
-	for _, p := range g.peers {
-		p.startSubprocess()
-	}
-	g.peers[0].scan()
+// startPhone starts a configured phone, finishes its folder as an accept does
+// and waits until it has settled with the running computers.
+func (g *group) startPhone() {
+	g.t.Helper()
 	g.phone.startBridge()
 	g.phone.setIgnoreAll()
 	g.phone.patchFolder(map[string]any{"paused": false})
 	g.waitSettled()
-	return g
 }
 
 // appFolderSettings sets what the app's accepted folder (newFolderConfig in

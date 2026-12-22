@@ -213,6 +213,9 @@ func start(home string, network networkOptions, deviceName string) (*running, er
 			return nil, err
 		}
 	}
+	if err := removeIdentityLeftovers(home); err != nil {
+		return nil, fmt.Errorf("certificate: %w", err)
+	}
 	cert, err := syncthing.LoadOrGenerateCertificate(locations.Get(locations.CertFile), locations.Get(locations.KeyFile))
 	if err != nil {
 		return nil, fmt.Errorf("certificate: %w", err)

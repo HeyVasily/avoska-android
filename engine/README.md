@@ -13,7 +13,8 @@ turns off usage and crash reporting and upgrades, and sets the protocol close
 timeout to one second. Every folder gets no watcher, no periodic rescans,
 `ignorePerms` and no conflict copies. With a change journal in the home,
 `Start` first recovers the folder (see Changes from the phone); a journal it
-cannot read fails the start. `Stop` waits for downloads, a change and
+cannot read fails the start. `Start` also deletes what an `InstallIdentity`
+cut short left beside the pair. `Stop` waits for downloads, a change and
 Syncthing to stop.
 `Running`, `Failure`, `APIAddress`, `APIKey` and `DeviceID` expose the
 instance status. Exported calls use strings for data, bools for lifecycle status,
@@ -26,6 +27,8 @@ and errors. Calls that return data encode it as JSON or a single string.
 | `GlobalFiles(folder, namesJSON)` | JSON array in requested name order. Each row has `name`, `state` (`file`, `deleted`, `absent` or `other`), `size`, `modTime`, `blocksHash` and `version`. Only a valid tombstone is reported as `deleted`. Lookups use the index currently available, one name at a time. |
 | `StagedBytes(targetDir)` | Decimal string with disk blocks allocated to the target’s staging files, including bitmaps. Missing staging is zero. Works while Syncthing is stopped. |
 | `StagedFiles(targetDir)` | JSON array of staged files whose bitmap names them, with `folder`, `name`, `bytes` (allocated by the part and its bitmap) and `busy` (written by the running job). Works while Syncthing is stopped. |
+| `IdentityID(certPEM, keyPEM)` | The device ID of a certificate and its private key. Fails, without detail, when Syncthing could not load the pair. Needs no running instance. |
+| `InstallIdentity(home, certPEM, keyPEM)` | Gives the stopped Syncthing in the home another device ID and returns it. Fails while Syncthing runs; a pair that is not valid changes nothing. Removes the previous own device from `config.xml`, then replaces `key.pem` and `cert.pem`; the database, the computers, the folders and their passwords stay. After a failure or a kill midway the caller repeats it before the next `Start`, which would replace a half-installed pair with a new identity. Repeating a finished install changes nothing. |
 | `ValidateNetwork(networkJSON)` | Nil when `Start` would accept the network options, otherwise the reason. Needs no running instance. |
 | `DiscardStaged(targetDir, folder, namesJSON, orphans)` | Removes the part, bitmap and bitmap temp file of each named file. Names of the running job are skipped. With `orphans`, also removes staged files that no bitmap names. Returns JSON with `freedBytes` and `busy`, the skipped names. Works while Syncthing is stopped. |
 | `StartDownload(folder, namesJSON, targetDir)` | A job ID. Pass a nonempty JSON array of folder-relative file names and an absolute output path inside the app-private directory that contains the engine home (`filesDir` on Android). The output must be disjoint from the shared folders and the engine home. All names must already resolve to regular files in the local index. Duplicate names are downloaded once. In a local-only session, jobs download only from devices configured when the session started. |
