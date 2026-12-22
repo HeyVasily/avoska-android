@@ -343,6 +343,11 @@ class DemoSyncEngine(
         return CompletableDeferred(shared)
     }
 
+    override suspend fun folderPasswords(): Map<String, Map<String, String>>? = status.value
+        .takeUnless { it.connection == Connection.Disabled }
+        ?.folders?.filter { it.passwordDeviceIds.isNotEmpty() }
+        ?.associate { f -> f.id to f.passwordDeviceIds.associateWith { "demo" } }
+
     /** Like the real engine, a saved password leaves the device's trust as it is. */
     private fun DemoState.withPassword(folderId: String, deviceId: String) = copy(
         folders = folders.map { if (it.id == folderId) it.copy(passwordDeviceIds = it.passwordDeviceIds + deviceId) else it },

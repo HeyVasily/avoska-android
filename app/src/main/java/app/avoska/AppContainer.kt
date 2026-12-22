@@ -187,9 +187,11 @@ class AppContainer(context: Context, demo: Boolean) {
             hasFolder = { id -> cached?.folders.orEmpty().any { it.id == id } },
             hasComputer = { id -> id == cached?.thisDeviceId || cached?.devices.orEmpty().any { it.id == id } },
             cache = cache,
+            secrets = restore.secrets,
+            hadComputers = cached?.devices.orEmpty().isNotEmpty(),
         )
-        runCatching { pending.write(restore.document, localApplied = true) }
-            .onFailure { android.util.Log.w("AvoskaBackup", "restore: not saved", it) }
+        runCatching { pending.localApplied(restore.document) }
+            .onFailure { android.util.Log.w("AvoskaBackup", "restore: not saved: ${it.javaClass.simpleName}") }
     }
 
     init {
@@ -367,6 +369,7 @@ class AppContainer(context: Context, demo: Boolean) {
             allowOnce = ::allowOnce,
             changesHold = allowance::hold,
             pendingRestore = pendingRestore,
+            identityRefused = { settings.setRestoreNotice(true) },
             deviceName = preferredDeviceName(
                 Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME),
                 Build.MODEL,

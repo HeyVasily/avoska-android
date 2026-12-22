@@ -16,44 +16,73 @@ import kotlinx.serialization.json.put
 import java.io.File
 
 /**
- * A restore or import that has not finished: the document, and whether its local part (settings
- * and selection) is applied. The engine adds its computers and folders once it is, then clears it.
- * Reads and writes take one lock, so a clear never removes a newer restore.
+ * A restore that has not finished: the document, the [secrets] of an encrypted file or Google's copy
+ * of the identity, and whether the local part (settings and selection) is applied. The engine
+ * installs the identity before it starts Syncthing, then adds the computers and folders once the
+ * local part is applied, and clears the restore. Reads and writes take one lock, also between
+ * the app and its backup agent, so finishing a step never removes a newer restore.
  */
 class PendingRestore(private val file: File) {
-    data class Pending(val document: BackupDocument, val localApplied: Boolean)
+    data class Pending(val document: BackupDocument, val localApplied: Boolean, val secrets: BackupSecrets? = null)
 
-    @Synchronized
-    fun read(): Pending? = runCatching {
-        if (!file.exists() || file.length() > BackupDocument.MAX_BYTES * 2L) return null
-        val root = Json.parseToJsonElement(file.readText()) as JsonObject
-        val document = BackupDocument.parse(root.getValue("document")) ?: return null
-        Pending(document, (root["local"] as? JsonPrimitive)?.booleanOrNull == true)
-    }.getOrNull()
+    fun read(): Pending? = synchronized(LOCK) {
+        runCatching {
+            if (!file.exists() || file.length() > BackupDocument.MAX_BYTES * 2L) return null
+            val root = Json.parseToJsonElement(file.readText()) as JsonObject
+            val document = BackupDocument.parse(root.getValue("document")) ?: return null
+            val secrets = root["secrets"]?.let { BackupSecrets.parse(it as JsonObject, document) }
+            Pending(document, (root["local"] as? JsonPrimitive)?.booleanOrNull == true, secrets)
+        }.getOrNull()
+    }
 
     fun exists(): Boolean = file.exists()
 
-    @Synchronized
-    fun write(document: BackupDocument, localApplied: Boolean) = writeAtomicJson(file, buildJsonObject {
-        put("local", localApplied)
-        put("document", document.toJson())
-    })
+    fun write(document: BackupDocument, localApplied: Boolean, secrets: BackupSecrets? = null) =
+        write(Pending(document, localApplied, secrets))
 
-    @Synchronized
-    fun clear() {
+    private fun write(restore: Pending) = synchronized(LOCK) {
+        writeAtomicJson(file, buildJsonObject {
+            put("local", restore.localApplied)
+            put("document", restore.document.toJson())
+            restore.secrets?.let { put("secrets", it.toJson()) }
+        })
+    }
+
+    /** The local part of [document] is applied; a restore saved meanwhile stays as it is. */
+    fun localApplied(document: BackupDocument) = synchronized(LOCK) {
+        read()?.takeIf { it.document == document }?.let { write(it.copy(localApplied = true)) }
+    }
+
+    /** [identity] is installed or refused; a restore saved meanwhile with another one stays as it is. */
+    fun identityDone(identity: DeviceIdentity) = synchronized(LOCK) {
+        read()?.takeIf { it.secrets?.identity == identity }?.let { restore ->
+            val rest = restore.secrets?.copy(identity = null)?.takeIf { it.passwordFolders.isNotEmpty() }
+            write(restore.copy(secrets = rest))
+        }
+    }
+
+    fun clear() = synchronized(LOCK) {
         file.delete()
+        // What a write cut short left; it can hold secrets.
+        File(file.path + ".tmp").delete()
+        Unit
     }
 
     /** Clears the restore only while it is still [applied]; a restore saved meanwhile stays. */
-    @Synchronized
-    fun clearIf(applied: Pending): Boolean = (read() == applied).also { if (it) file.delete() }
+    fun clearIf(applied: Pending): Boolean = synchronized(LOCK) { (read() == applied).also { if (it) clear() } }
+
+    private companion object {
+        val LOCK = Any()
+    }
 }
 
 /**
  * Applies the local part of [document]: replaces the settings and restores the selection of each
- * folder the phone does not have ([hasFolder]). Without a [cache] file, it seeds one with the
- * computers and folders, so the app opens on Files before Syncthing adds them. Returns whether
- * the document adds a computer the phone does not have ([hasComputer]); the restore notice then shows.
+ * folder the phone does not have ([hasFolder]), those of [secrets] included. Without a [cache] file,
+ * it seeds one with the computers and folders, so the app opens on Files before Syncthing adds
+ * them. The restore notice then shows if a computer has to accept the phone: with a new ID each one
+ * the document adds ([hasComputer]), with the previous one those the phone had before
+ * ([hadComputers]), which know it under the ID it gives up. Returns whether it shows.
  */
 internal fun applyLocalRestore(
     document: BackupDocument,
@@ -62,10 +91,13 @@ internal fun applyLocalRestore(
     hasFolder: (String) -> Boolean,
     hasComputer: (String) -> Boolean,
     cache: StatusCache? = null,
+    secrets: BackupSecrets? = null,
+    hadComputers: Boolean = false,
 ): Boolean {
     settings.restore(document.settings)
-    for (folder in document.folders) {
-        if (!hasFolder(folder.id)) selection.restore(folder.id, folder.keep)
+    val keeps = document.folders.associate { it.id to it.keep } + secrets?.passwordFolders.orEmpty().associate { it.id to it.keep }
+    for ((id, keep) in keeps) {
+        if (!hasFolder(id)) selection.restore(id, keep)
     }
     if (cache != null && cache.load() == null) {
         runCatching {
@@ -76,7 +108,7 @@ internal fun applyLocalRestore(
             ))
         }
     }
-    val added = document.computers.any { !hasComputer(it.id) }
-    if (added) settings.setRestoreNotice(true)
-    return added
+    val notice = if (secrets?.identity != null) hadComputers else document.computers.any { !hasComputer(it.id) }
+    if (notice) settings.setRestoreNotice(true)
+    return notice
 }

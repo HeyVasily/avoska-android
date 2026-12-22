@@ -77,6 +77,13 @@ fun parseConfig(json: JsonElement): ConfigSnapshot {
     )
 }
 
+/** GET /rest/config: the folder passwords, by folder and device ID. Kept out of [ConfigSnapshot], which the app holds on to. */
+internal fun parseFolderPasswords(json: JsonElement): Map<String, Map<String, String>> =
+    json.jsonObject.arr("folders").map { it.jsonObject }.associate { f ->
+        f.str("id") to f.arr("devices").map { it.jsonObject }
+            .associate { it.str("deviceID") to it.str("encryptionPassword") }.filterValues { it.isNotEmpty() }
+    }.filterValues { it.isNotEmpty() }
+
 /** GET /rest/system/connections: the IDs of connected devices. */
 fun parseConnectedDevices(json: JsonElement): Set<String> = parseConnections(json).keys
 

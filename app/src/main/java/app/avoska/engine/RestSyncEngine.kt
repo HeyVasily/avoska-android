@@ -1,6 +1,7 @@
 package app.avoska.engine
 
 import android.util.Log
+import app.avoska.backup.IdentityStore
 import app.avoska.backup.PendingRestore
 import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.diagnostics.DiagnosticText
@@ -95,8 +96,13 @@ internal class RestSyncEngine(
     private val monotonicMillis: () -> Long = { System.nanoTime() / 1_000_000 },
     /** The queue of changes from the phone and its outbox, beside the library. */
     private val changes: PhoneChanges = PhoneChanges(File(home.parentFile, "changes.json"), File(home.parentFile, "outbox")),
-    /** A restore or import whose computers and folders a refresh adds once its local part is applied. */
+    /**
+     * A restore: its identity goes in before Syncthing starts, and a refresh adds its computers and
+     * folders once its local part is applied.
+     */
     private val pendingRestore: PendingRestore? = null,
+    /** The identity of a restore was not valid, so the phone keeps its own. */
+    private val identityRefused: () -> Unit = {},
 ) : SyncEngine {
     private data class Live(
         val running: Boolean = false,
@@ -214,7 +220,8 @@ internal class RestSyncEngine(
     private val holdLock = sessionHolds.lock
     private var reconnectPending = false
 
-    private fun reconnectAfterRemoval() = synchronized(holdLock) {
+    /** A new session once no transfer holds this one. */
+    private fun restartWhenIdle() = synchronized(holdLock) {
         reconnectPending = true
         reconnectIfIdle()
     }
@@ -314,8 +321,9 @@ internal class RestSyncEngine(
             }
                 .combine(restart) { options, attempt -> options to attempt }
                 .distinctUntilChanged().collectLatest { (options, _) ->
-                    // collectLatest starts this only once the previous session has fully stopped.
-                    if (options != null) {
+                    // collectLatest starts this only once the previous session has fully stopped, so
+                    // here, and only here, no Syncthing runs or starts: also when none is to start.
+                    if (installPendingIdentity() && options != null) {
                         sessionIdle.value = false
                         try {
                             runSession(options)
@@ -643,7 +651,7 @@ internal class RestSyncEngine(
             val reconnect = configLock.withLock {
                 removeJournalledFolder(folderId, api.value.takeUnless { offline.value })
             }
-            if (reconnect) reconnectAfterRemoval()
+            if (reconnect) restartWhenIdle()
         }
         return true
     }
@@ -897,7 +905,7 @@ internal class RestSyncEngine(
                     val boundary = current.latestEventId()
                     live.update { it.copy(removedThisSession = it.removedThisSession + (offer.folderId to boundary)) }
                 }
-                if (share == null) addShare(current, before, offer, password)
+                if (share == null) addFolderShare(current, offer, dataRoot, password) { readConfig(current) }
                 else acceptExistingShare(current, before, share, acceptInterrupted(share, offer.deviceId))
                 val config = readConfig(current)
                 val accepted = config.folders.any {
@@ -918,7 +926,7 @@ internal class RestSyncEngine(
                 refreshRequests?.trySend(null)
             }
         }
-        if (reconnect) reconnectAfterRemoval()
+        if (reconnect) restartWhenIdle()
         result
     }
 
@@ -928,37 +936,6 @@ internal class RestSyncEngine(
         if (offer.deviceId !in parseConnectedDevices(api.get("rest", "system", "connections"))) return false
         val offers = parsePendingFolders(api.get("rest", "cluster", "pending", "folders"))
         return !offer.remoteEncrypted && !offer.receiveEncrypted && offers.singleOrNull { it.deviceId == offer.deviceId } == offer
-    }
-
-    /** Creates the folder, or adds the offering computer to a folder that others share. */
-    private fun addShare(api: RestApi, configBefore: ConfigSnapshot, offer: FolderOffer, password: String?) {
-        var before = configBefore
-        before.folders.firstOrNull { it.id == offer.folderId && needsAcceptRecovery(it) }?.let {
-            finishFolderAccept(api, before, it)
-            before = readConfig(api)
-        }
-        val existing = before.folders.firstOrNull { it.id == offer.folderId }
-        if (existing == null) {
-            val dir = File(dataRoot, folderDirName(offer.folderId))
-            acceptNewFolder(api, offer, dir, password)
-            return
-        }
-
-        // The target share gets its password in this write. A saved pause lets recovery
-        // finish the trust change if the response or the process is lost.
-        val pauseForTrust = !password.isNullOrEmpty() && !existing.paused &&
-            isManagedFolder(existing) &&
-            canMarkUntrusted(before.copy(folders = before.folders - existing), offer.deviceId)
-        if (pauseForTrust) savePendingFolderAccept(File(existing.path), offer.deviceId)
-        writeFolderDevice(api, offer.folderId, offer.deviceId, password, pauseForTrust)
-        val config = readConfig(api)
-        val folder = config.folders.firstOrNull { it.id == offer.folderId && offer.deviceId in it.deviceIds }
-            ?: throw IOException("the accepted folder is missing from the config")
-        if (folder.paused && isManagedFolder(folder)) {
-            finishFolderAccept(api, config, folder)
-        } else {
-            reconcileAcceptedFolderTrust(api, config, folder, offer.deviceId)
-        }
     }
 
     override fun setFolderPassword(folderId: String, deviceId: String, password: String): Deferred<Boolean> {
@@ -976,6 +953,20 @@ internal class RestSyncEngine(
         }
         write.start()
         return write
+    }
+
+    override suspend fun folderPasswords(): Map<String, Map<String, String>>? = withContext(Dispatchers.IO) {
+        val rest = api.value?.takeUnless { offline.value } ?: return@withContext null
+        configLock.withLock {
+            try {
+                parseFolderPasswords(rest.get("rest", "config")) - selection.folderRemovals()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "read folder passwords: ${DiagnosticText.reason(e)}")
+                null
+            }
+        }
     }
 
     override fun activeFolderPasswordWrite(folderId: String, deviceId: String): Deferred<Boolean>? =
@@ -1015,28 +1006,6 @@ internal class RestSyncEngine(
             }
         }
 
-    /**
-     * Shares [folderId] with [deviceId], with [password] in the same write. The device's trust is
-     * left as it is, as in stock Syncthing: a password on the folder's device entry is enough to
-     * receive from a device that holds the folder encrypted.
-     */
-    private fun writeFolderDevice(
-        api: RestApi,
-        folderId: String,
-        deviceId: String,
-        password: String?,
-        pauseForTrust: Boolean = false,
-        requireExistingShare: Boolean = false,
-    ): Boolean {
-        val folder = api.get("rest", "config", "folders", folderId)
-        val patch = folderDevicesPatch(folder, deviceId, password, requireExistingShare)
-        val changed = patch["devices"] != folder.jsonObject["devices"]
-        if (!changed && !pauseForTrust) return false
-        val body = if (pauseForTrust) JsonObject(patch + ("paused" to JsonPrimitive(true))) else patch
-        api.patch("rest", "config", "folders", folderId, body = body)
-        return true
-    }
-
     override fun ignoreFolder(offer: FolderOffer) = command("ignore folder") { api ->
         val device = api.get("rest", "config", "devices", offer.deviceId)
         api.patch("rest", "config", "devices", offer.deviceId, body = ignoreFolderPatch(device, offer, Instant.now()))
@@ -1074,6 +1043,42 @@ internal class RestSyncEngine(
             }
         }
         true
+    }
+
+    /** Between sessions: gives Syncthing the identity of a restore. False when it must not start without it. */
+    private fun installPendingIdentity(): Boolean {
+        val restore = pendingRestore ?: return true
+        return try {
+            IdentityStore(home, restore).installPending(process) { id ->
+                if (id == null) {
+                    DiagnosticLog.info("The device ID in the backup is not valid; the phone keeps its own")
+                    identityRefused()
+                } else {
+                    DiagnosticLog.info("The device ID from the backup is installed")
+                    live.update { it.withOwnId(id) }
+                    if (!saveCache()) throw IOException("the status was not saved")
+                }
+                live.update { it.copy(failure = null) }
+            }
+            true
+        } catch (e: Exception) {
+            // Neither the log nor the status says more: the record holds a private key.
+            Log.e(TAG, "the device ID was not installed: ${DiagnosticText.reason(e)}")
+            DiagnosticLog.error("installing the device ID", e)
+            live.update { it.copy(running = false, failure = "the device ID was not installed") }
+            false
+        }
+    }
+
+    /** The phone under another [id]: the previous one is nobody's computer. */
+    private fun Live.withOwnId(id: String): Live {
+        val others = setOf(deviceId, id)
+        return copy(deviceId = id, config = config?.let { c ->
+            c.copy(
+                devices = c.devices.filterNot { it.id in others },
+                folders = c.folders.map { it.copy(deviceIds = it.deviceIds - others, passwordDevices = it.passwordDevices - others) },
+            )
+        })
     }
 
     /** One Syncthing run, from start until the coroutine is cancelled (app hidden or offline mode). */
@@ -1309,13 +1314,13 @@ internal class RestSyncEngine(
             DiagnosticLog.error("refresh", e)
             false
         } finally {
-            if (reconnect) reconnectAfterRemoval()
+            if (reconnect) restartWhenIdle()
         }
     }
 
     /**
-     * Adds the computers and folders of a pending restore whose local part is applied, then clears
-     * it. A failure keeps it for the next refresh. Called with configLock held.
+     * Adds the computers and folders of a pending restore whose identity is installed and whose local
+     * part is applied, then clears it. A failure keeps it for the next refresh. Called with configLock held.
      */
     private fun restorePending(rest: RestApi) {
         val pending = pendingRestore ?: return
@@ -1327,7 +1332,8 @@ internal class RestSyncEngine(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "restore: ${e.message}")
+            // Syncthing's answer can quote what it was sent, a folder password included.
+            Log.w(TAG, "restore: ${DiagnosticText.reason(e)}")
             // Refreshes retry it; the event log gets the first failure of each session.
             if (!restoreFailureLogged) DiagnosticLog.error("restoring computers and folders", e)
             restoreFailureLogged = true
@@ -1337,9 +1343,9 @@ internal class RestSyncEngine(
     /** Under configLock; reset when a session starts. */
     private var restoreFailureLogged = false
 
-    /** Lets the next refresh add a restore that was just saved. */
+    /** Takes up a restore that was just saved: its identity in a new session, the rest in a refresh. */
     internal fun restoreSaved() {
-        refreshRequests?.trySend(null)
+        if (pendingRestore?.read()?.secrets?.identity != null) restartWhenIdle() else refreshRequests?.trySend(null)
     }
 
     /** Adds the growth of Syncthing's connection byte counters since the last reading. */
@@ -1355,7 +1361,7 @@ internal class RestSyncEngine(
 
     /** Finishes interrupted accepts and reports which folders need another recovery attempt. */
     private fun resumeInterruptedAccepts(rest: RestApi, config: ConfigSnapshot): Set<String> = buildSet {
-        config.folders.filter { it.id !in selection.folderRemovals() && needsAcceptRecovery(it) }.forEach { f ->
+        config.folders.filter { it.id !in selection.folderRemovals() && needsAcceptRecovery(it, dataRoot) }.forEach { f ->
             Log.i(TAG, "folder ${f.id}: finishing an interrupted accept")
             try {
                 finishFolderAccept(rest, config, f)
@@ -1366,14 +1372,8 @@ internal class RestSyncEngine(
         }
     }
 
-    private fun needsAcceptRecovery(folder: ConfigFolder): Boolean =
-        isManagedFolder(folder) && (folder.paused || hasPendingFolderAccept(folder))
-
     private fun acceptInterrupted(folder: ConfigFolder, deviceId: String): Boolean =
-        isManagedFolder(folder) && isAcceptInterrupted(folder, deviceId)
-
-    private fun isManagedFolder(folder: ConfigFolder): Boolean =
-        File(folder.path).absoluteFile.parentFile == dataRoot.absoluteFile
+        isManagedFolder(folder, dataRoot) && isAcceptInterrupted(folder, deviceId)
 
     /** Called with catalogueLock held. Index errors leave held copies intact. */
     private fun readFolder(folder: ConfigFolder, cleanup: Boolean = false): FolderData? = try {

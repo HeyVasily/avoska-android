@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.io.File
 import java.io.FileOutputStream
@@ -48,6 +49,67 @@ internal fun acceptNewFolder(
     } ?: throw (putError ?: IOException("the accepted folder is missing from the config"))
     finishFolderAccept(api, config, folder)
 }
+
+/**
+ * Creates the folder of [offer] under [dataRoot], or adds the offering computer to a folder that
+ * others share. [read] reads Syncthing's config without the folders being removed.
+ */
+internal fun addFolderShare(api: RestApi, offer: FolderOffer, dataRoot: File, password: String?, read: () -> ConfigSnapshot) {
+    var before = read()
+    before.folders.firstOrNull { it.id == offer.folderId && needsAcceptRecovery(it, dataRoot) }?.let {
+        finishFolderAccept(api, before, it)
+        before = read()
+    }
+    val existing = before.folders.firstOrNull { it.id == offer.folderId }
+    if (existing == null) {
+        acceptNewFolder(api, offer, File(dataRoot, folderDirName(offer.folderId)), password)
+        return
+    }
+
+    // The target share gets its password in this write. A saved pause lets recovery
+    // finish the trust change if the response or the process is lost.
+    val pauseForTrust = !password.isNullOrEmpty() && !existing.paused &&
+        isManagedFolder(existing, dataRoot) &&
+        canMarkUntrusted(before.copy(folders = before.folders - existing), offer.deviceId)
+    if (pauseForTrust) savePendingFolderAccept(File(existing.path), offer.deviceId)
+    writeFolderDevice(api, offer.folderId, offer.deviceId, password, pauseForTrust)
+    val config = read()
+    val folder = config.folders.firstOrNull { it.id == offer.folderId && offer.deviceId in it.deviceIds }
+        ?: throw IOException("the accepted folder is missing from the config")
+    if (folder.paused && isManagedFolder(folder, dataRoot)) {
+        finishFolderAccept(api, config, folder)
+    } else {
+        reconcileAcceptedFolderTrust(api, config, folder, offer.deviceId)
+    }
+}
+
+/**
+ * Shares [folderId] with [deviceId], with [password] in the same write. The device's trust is
+ * left as it is, as in stock Syncthing: a password on the folder's device entry is enough to
+ * receive from a device that holds the folder encrypted.
+ */
+internal fun writeFolderDevice(
+    api: RestApi,
+    folderId: String,
+    deviceId: String,
+    password: String?,
+    pauseForTrust: Boolean = false,
+    requireExistingShare: Boolean = false,
+): Boolean {
+    val folder = api.get("rest", "config", "folders", folderId)
+    val patch = folderDevicesPatch(folder, deviceId, password, requireExistingShare)
+    val changed = patch["devices"] != folder.jsonObject["devices"]
+    if (!changed && !pauseForTrust) return false
+    val body = if (pauseForTrust) JsonObject(patch + ("paused" to JsonPrimitive(true))) else patch
+    api.patch("rest", "config", "folders", folderId, body = body)
+    return true
+}
+
+internal fun needsAcceptRecovery(folder: ConfigFolder, dataRoot: File): Boolean =
+    isManagedFolder(folder, dataRoot) && (folder.paused || hasPendingFolderAccept(folder))
+
+internal fun isManagedFolder(folder: ConfigFolder, dataRoot: File): Boolean =
+    File(folder.path).absoluteFile.parentFile == dataRoot.absoluteFile
 
 /** Reconciles trust from a committed accept, then finishes the folder setup. */
 internal fun finishFolderAccept(api: RestApi, config: ConfigSnapshot, folder: ConfigFolder) {

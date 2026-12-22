@@ -1,6 +1,7 @@
 package app.avoska.engine
 
 import androidx.work.ListenableWorker
+import app.avoska.backup.DeviceIdentity
 import app.avoska.transfer.NetworkState
 import app.avoska.transfer.workResult
 import kotlinx.coroutines.CoroutineScope
@@ -174,14 +175,31 @@ class EngineRunTest {
         assertEquals(listOf("", localOnlyOptions("")), syncthing.starts.take(2))
     }
 
-    private class Host : TransferHost {
+    internal class Host : TransferHost {
         @Volatile var updates = 0
         override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?) = true
         override fun enqueueUpdate() { updates++ }
         override fun resumeUpdate() = true
     }
 
-    private class FakeSyncthing : SyncthingProcess {
+    internal class FakeSyncthing : SyncthingProcess {
+        /** Starts, stops and installs in order, with the device ID each one used. */
+        val journal = CopyOnWriteArrayList<String>()
+        @Volatile var deviceId = "PHONE"
+        @Volatile var installFails = false
+        /** Set: downloads stay running until it opens. */
+        @Volatile var download: CountDownLatch? = null
+
+        override fun identityId(identity: DeviceIdentity) = identity.cert.takeIf { identity.key == "key of $it" }
+
+        override fun installIdentity(home: File, identity: DeviceIdentity): String {
+            check(!running) { "Syncthing runs" }
+            if (installFails) throw IOException("no space")
+            deviceId = identity.cert
+            journal += "install $deviceId"
+            return deviceId
+        }
+
         @Volatile var readable = true
         @Volatile var sendsList = true
         val starts = CopyOnWriteArrayList<String>()
@@ -223,7 +241,8 @@ class EngineRunTest {
             running = true
             connected = CountDownLatch(1)
             starts += networkJson
-            return SyncthingSession("127.0.0.1:1", "key", "PHONE")
+            journal += "start $deviceId"
+            return SyncthingSession("127.0.0.1:1", "key", deviceId)
         }
 
         @Volatile var heard = emptyMap<String, List<String>>()
@@ -234,7 +253,10 @@ class EngineRunTest {
             return heard.filterKeys { it in deviceIds }
         }
 
-        override fun stop() { running = false }
+        override fun stop() {
+            running = false
+            journal += "stop $deviceId"
+        }
         override fun isRunning() = running
         override fun failure() = ""
         override fun validateNetwork(networkJson: String): String? = null
@@ -252,7 +274,7 @@ class EngineRunTest {
             return "batch"
         }
 
-        override fun downloadProgress(id: String) = TransferProgress("completed", files = batch.map { name ->
+        override fun downloadProgress(id: String) = TransferProgress(if (download.let { it == null || it.count == 0L }) "completed" else "running", files = batch.map { name ->
             with(identity(name)) { TransferFileProgress(name, size, size, true, blocksHash, modTime, version) }
         })
 
@@ -262,7 +284,7 @@ class EngineRunTest {
         override fun discardStaged(target: File, folderId: String, names: List<String>, orphans: Boolean) = emptyList<String>()
     }
 
-    private companion object {
+    internal companion object {
         const val FOLDER = "films"
         const val A = "a.mkv"
         const val B = "b.mkv"

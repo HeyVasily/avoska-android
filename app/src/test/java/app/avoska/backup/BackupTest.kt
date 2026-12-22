@@ -102,6 +102,26 @@ class BackupTest {
     }
 
     @Test
+    fun aKeptIdentityAsksOnlyForComputersThatKnewTheReplacedOne() {
+        phone(tmp.root)
+        val document = checkNotNull(BackupSource(tmp.root).read())
+        val books = PasswordFolder("books", "Books", mapOf("Novels" to true), listOf(PasswordShare(nas, "secret")))
+        fun notice(name: String, secrets: BackupSecrets?, had: Boolean): Boolean {
+            val target = tmp.newFolder(name)
+            val settings = AppSettings()
+            val selection = SelectionStore(File(target, "selection.json"))
+            applyLocalRestore(document, settings, selection, { false }, { false }, secrets = secrets, hadComputers = had)
+            assertEquals(if (secrets == null) emptyMap() else mapOf("Novels" to true), selection.snapshot("books"))
+            return settings.preferences.value.restoreNotice
+        }
+        val identity = DeviceIdentity("certificate", "key")
+        assertFalse(notice("first screen", BackupSecrets(identity, listOf(books)), had = false))
+        assertTrue(notice("in use", BackupSecrets(identity, listOf(books)), had = true))
+        assertTrue(notice("new ID", BackupSecrets(null, listOf(books)), had = false))
+        assertTrue(notice("plain", null, had = false))
+    }
+
+    @Test
     fun aBadFileIsRefusedWhole() {
         phone(tmp.root)
         val good = checkNotNull(BackupSource(tmp.root).read()).encode().toString(Charsets.UTF_8)
@@ -166,9 +186,11 @@ class BackupTest {
             computers = current.computers + BackupComputer(desktop, "Desktop") + BackupComputer(own, "This phone"),
             folders = current.folders + BackupFolder("music", "Music", listOf(desktop, own), mapOf("" to true)),
         )
-        source.pending.write(restore, localApplied = true)
+        val secrets = BackupSecrets(DeviceIdentity("certificate", "PRIVATE KEY"), listOf(PasswordFolder("safe", "Safe", emptyMap(), listOf(PasswordShare(nas, "secret")))))
+        source.pending.write(restore, localApplied = true, secrets = secrets)
 
         val merged = checkNotNull(source.read())
+        for (absent in listOf("PRIVATE KEY", "certificate", "secret", "safe")) assertFalse(merged.encode().toString(Charsets.UTF_8).contains(absent))
 
         assertEquals(listOf(laptop, nas, desktop), merged.computers.map { it.id })
         assertEquals(BackupFolder("music", "Music", listOf(desktop), mapOf("" to true)), merged.folders.last())
