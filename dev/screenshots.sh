@@ -9,7 +9,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # Keep in sync with DebugHooks.scenes, except the store-* scenes that docs/store/capture.sh takes.
 all_scenes=(files-tap-download files-metered-download files-partly-selected folders files files-first files-getting-list files-empty files-on-device files-syncing files-menu files-search folders-search files-sort-menu files-remove files-offline files-no-player files-allow-installs
   files-delete files-rename files-changes files-changes-menu pending-changes files-folder-menu files-folder-download files-folder-delete share
-  files-bar-mobile files-bar-large-wait files-bar-send files-bar-failed files-once files-once-send files-once-roaming
+  files-bar-mobile files-bar-large-wait files-bar-send files-bar-failed files-once files-once-both files-once-send files-once-roaming
   settings settings-backup settings-import restore-notice changes-network large-network large-file-size data-used view-log network-servers network-servers-addresses network-servers-custom device-id add-device pairing-waiting folder-offer settings-folder-offer
   folder-password folder-password-wrong files-stale-list files-refreshing player)
 

@@ -54,8 +54,8 @@ internal enum class UpdateTier(val chain: String, val charging: Boolean) {
  * number of folders. [setAside] names the folders that earlier runs of the same chain left for lack
  * of a source. A run that comes [again] for the folders another one left is the last to do so.
  * [internet]: a charging run may use the internet (4 hours since the last sync); [anyNetwork]: a
- * run on battery first tries the network it finds, for a local computer, before it waits for the
- * Changes level's.
+ * first try on the network it finds, for a local computer, before it waits for the Changes level's;
+ * [needsNetwork]: a local-only charging run that found no network at all waits for any.
  */
 internal data class UpdateRun(
     val tier: UpdateTier,
@@ -63,12 +63,14 @@ internal data class UpdateRun(
     val again: Boolean = false,
     val internet: Boolean = true,
     val anyNetwork: Boolean = false,
+    val needsNetwork: Boolean = false,
 ) {
     val tags: Set<String>
         get() = setAside.mapTo(mutableSetOf(tier.tag)) { ASIDE + it }.apply {
             if (again) add(AGAIN)
             if (!internet) add(LOCAL_ONLY)
             if (anyNetwork) add(ANY_NETWORK)
+            if (needsNetwork) add(NEEDS_NETWORK)
         }
 
     /** The run's transfer: changes only for [UpdateTier.URGENT], local passes only without [internet]. */
@@ -80,19 +82,26 @@ internal data class UpdateRun(
         )
 
     /**
-     * The network the run waits for: any for a first try on battery or a local-only charging run that
-     * lost its network, none for another charging run without the internet, else the Changes level's
-     * ([changes]).
+     * The network the run waits for: any for a first try or a run that [needsNetwork], none for
+     * another charging run without the internet, else the Changes level's ([changes]).
      */
     fun network(changes: NetworkLevel): NetworkLevel? = when {
-        anyNetwork -> NetworkLevel.EVERYWHERE
+        anyNetwork || needsNetwork -> NetworkLevel.EVERYWHERE
         tier == UpdateTier.CHARGE && !internet -> null
         else -> changes
     }
 
     /** The run that continues after [AfterNetworkPause.WAIT]: on any network if it had no constraint, else the Changes level's. */
     fun waiting(changes: NetworkLevel): UpdateRun =
-        if (copy(anyNetwork = false).network(changes) == null) copy(anyNetwork = true) else copy(anyNetwork = false)
+        if (network(changes) == null) copy(needsNetwork = true) else copy(anyNetwork = false)
+
+    /**
+     * Whether this unfinished, not working run gives way to [next], a run that tries the network it
+     * finds: when it waits for the Changes level's network, or waits for any network without the
+     * internet while [next] may use it.
+     */
+    fun givesWayTo(next: UpdateRun, changes: NetworkLevel): Boolean =
+        !triesNow(changes) || (needsNetwork && next.internet)
 
     /** Whether the run starts on the current network, whatever it is, rather than waiting for one. */
     fun triesNow(changes: NetworkLevel): Boolean = network(changes).let { it == null || it == NetworkLevel.EVERYWHERE }
@@ -102,6 +111,7 @@ internal data class UpdateRun(
         private const val AGAIN = "again"
         private const val LOCAL_ONLY = "local-only"
         private const val ANY_NETWORK = "any-network"
+        private const val NEEDS_NETWORK = "needs-network"
 
         fun of(tags: Set<String>) = UpdateRun(
             tier = UpdateTier.entries.firstOrNull { it.tag in tags } ?: UpdateTier.AUTOMATIC,
@@ -109,6 +119,7 @@ internal data class UpdateRun(
             again = AGAIN in tags,
             internet = LOCAL_ONLY !in tags,
             anyNetwork = ANY_NETWORK in tags,
+            needsNetwork = NEEDS_NETWORK in tags,
         )
     }
 }

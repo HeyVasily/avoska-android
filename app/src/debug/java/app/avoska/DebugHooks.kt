@@ -104,7 +104,7 @@ object DebugHooks {
         "files-tap-download", "files-metered-download", "files-partly-selected",
         "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-search", "folders-search", "files-sort-menu", "files-remove", "files-offline", "files-no-player", "files-allow-installs",
         "files-delete", "files-rename", "files-changes", "files-changes-menu", "pending-changes", "files-folder-menu", "files-folder-download", "files-folder-delete", "share",
-        "files-bar-mobile", "files-bar-large-wait", "files-bar-send", "files-bar-failed", "files-once", "files-once-send", "files-once-roaming",
+        "files-bar-mobile", "files-bar-large-wait", "files-bar-send", "files-bar-failed", "files-once", "files-once-both", "files-once-send", "files-once-roaming",
         "settings", "settings-backup", "settings-import", "restore-notice", "changes-network", "large-network", "large-file-size", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
         "folder-password", "folder-password-wrong", "files-stale-list", "files-refreshing", "player",
         // Google Play screenshots (docs/store/) on StoreDemoData's mixed files.
@@ -157,9 +157,15 @@ object DebugHooks {
             "files-folder-menu" -> files.also { filesAction = { it.showMenu(ref("Series")) } }
             "files-folder-download" -> files.also { filesAction = { it.showMenu(ref("Courses")) } }
             // The bar on a network the levels keep work off, and the one-time question.
-            "files-bar-mobile", "files-once" -> files.also {
-                engine.showNetwork(NetworkLevel.WIFI_MOBILE, mapOf(TransferClass.CHANGES to NetworkWait.WIFI, TransferClass.LARGE to NetworkWait.WIFI))
-                if (name == "files-once") filesAction = { it.barAction() }
+            "files-bar-mobile", "files-once", "files-once-both" -> files.also {
+                val waits = mapOf(TransferClass.CHANGES to NetworkWait.WIFI, TransferClass.LARGE to NetworkWait.WIFI)
+                if (name == "files-once-both") {
+                    // A 50 MB video added on the phone waits with the downloads.
+                    engine.showNetwork(NetworkLevel.WIFI_MOBILE, waits, queuedChanges = 1, queuedSendBytes = 50_000_000L)
+                } else {
+                    engine.showNetwork(NetworkLevel.WIFI_MOBILE, waits)
+                }
+                if (name != "files-bar-mobile") filesAction = { it.barAction() }
             }
             "files-once-roaming" -> files.also {
                 engine.showNetwork(NetworkLevel.EVERYWHERE, mapOf(TransferClass.CHANGES to NetworkWait.NOT_ROAMING, TransferClass.LARGE to NetworkWait.NOT_ROAMING))

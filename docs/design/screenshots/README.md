@@ -30,6 +30,7 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Bar with changes to send | `files-bar-send-light.png` | `files-bar-send-dark.png` | none |
 | Bar after a failure, Try again | `files-bar-failed-light.png` | `files-bar-failed-dark.png` | none |
 | One-time download over mobile data | `files-once-light.png` | `files-once-dark.png` | none |
+| One-time download and send over mobile data | `files-once-both-light.png` | `files-once-both-dark.png` | none |
 | One-time send over mobile data | `files-once-send-light.png` | `files-once-send-dark.png` | none |
 | Pull to refresh while roaming | `files-once-roaming-light.png` | `files-once-roaming-dark.png` | none |
 | Folder menu with Download now, folder not on the phone | `files-folder-download-light.png` | `files-folder-download-dark.png` | none |

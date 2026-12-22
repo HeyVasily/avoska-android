@@ -98,8 +98,9 @@ internal class AndroidTransferHost(
 
     /**
      * Starts [run] for a background period, unless its chain already has one at work. A run there
-     * that waits for the Changes level's network gives way when [run] tries the current network
-     * first, so each check still probes and syncs with a local computer. The look and the REPLACE
+     * that waits for its network gives way when [run] tries the current network first
+     * ([UpdateRun.givesWayTo]), so each check still probes and syncs with a local computer, and a
+     * local-only run that waits out an outage does not hold back a run that may use the internet. The look and the REPLACE
      * are not atomic with WorkManager's scheduler: a waiting run that starts between them is
      * cancelled. Its parts stay and the new run starts at once, so that costs one wasted start, and
      * the folders it had set aside are tried again. Call it off the main thread.
@@ -110,7 +111,7 @@ internal class AndroidTransferHost(
         val free = unfinished.isEmpty()
         val changes = updateNetwork()
         val waiting = unfinished.isNotEmpty() && unfinished.none { it.state == WorkInfo.State.RUNNING } &&
-            unfinished.all { !UpdateRun.of(it.tags).triesNow(changes) }
+            unfinished.all { UpdateRun.of(it.tags).givesWayTo(run, changes) }
         val policy = if (!run.again && run.triesNow(changes) && waiting) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
         val accepted = enqueue(run, policy)
         // Logged here, once: the run's continuations and reinstalled copies are second tries too.

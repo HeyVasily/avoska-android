@@ -110,6 +110,14 @@ class BackgroundWorkTest {
         assertEquals(NetworkLevel.EVERYWHERE, waitingCharge.network(NetworkLevel.WIFI))
         assertEquals(localCharge.request, waitingCharge.request)
         assertEquals(AfterNetworkPause.DONE, afterNetworkPause(waitingCharge, NetworkLevel.WIFI, noPass = true, anyNetwork))
+        // Still no network: it retries under its constraint rather than continuing itself again.
+        assertEquals(AfterNetworkPause.RETRY, afterNetworkPause(waitingCharge, NetworkLevel.WIFI, noPass = true, noNetwork))
+        // It gives way to a charging run that may use the internet, not to another local-only one.
+        val internetCharge = UpdateRun(UpdateTier.CHARGE, anyNetwork = true)
+        assertTrue(waitingCharge.givesWayTo(internetCharge, NetworkLevel.WIFI))
+        assertFalse(waitingCharge.givesWayTo(localCharge, NetworkLevel.WIFI))
+        assertTrue(continued.givesWayTo(battery, NetworkLevel.WIFI))
+        assertFalse(internetCharge.givesWayTo(internetCharge, NetworkLevel.WIFI))
         assertEquals(continued, battery.waiting(NetworkLevel.WIFI))
         // A run that tries now lets a check displace one that waits for a network; a waiting one does not.
         assertTrue(charge.triesNow(NetworkLevel.WIFI))

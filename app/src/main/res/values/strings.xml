@@ -331,8 +331,8 @@
     <!-- Same place: the "Sync changes on" setting is "Wi-Fi + mobile" (as in the string level_wifi_mobile) and the phone is roaming. As short as possible. -->
     <string name="changes_wait_not_roaming">Changes sync on Wi-Fi + mobile</string>
 
-    <!-- Same place: the "Sync changes on" setting is "Local only" and no computer is on the same network or hotspot. As short as possible. -->
-    <string name="changes_wait_local">Changes sync on local networks only</string>
+    <!-- Same place: the "Sync changes on" setting is "Local only" (as in the string level_local) and no computer is on the same network or hotspot. As short as possible. -->
+    <string name="changes_wait_local">Changes sync on Local only</string>
 
     <!-- Reason shown in the sync bar when the Sync or Resume button is unavailable: the phone has no network connection at all. -->
     <string name="block_no_network">No network connection</string>
@@ -340,8 +340,8 @@
     <string name="large_wait_wifi">Large files download on Wi-Fi</string>
     <!-- Same place: "Download large files on" is "Wi-Fi + mobile" (as in the string level_wifi_mobile) and the phone is roaming. -->
     <string name="large_wait_not_roaming">Large files download on Wi-Fi + mobile</string>
-    <!-- Same place: "Download large files on" is "Local only" and no computer is on the same network. -->
-    <string name="large_wait_local">Large files download on local networks only</string>
+    <!-- Same place: "Download large files on" is "Local only" (as in the string level_local) and no computer is on the same network. -->
+    <string name="large_wait_local">Large files download on Local only</string>
     <!-- Sync bar button: sends the phone's changes to the computers now. Short. -->
     <string name="send_now">Send now</string>
     <!-- Sync bar button after a failed sync: starts it again. Short. -->
