@@ -1126,6 +1126,7 @@ internal class Transfers(
             var bytes = -1L
             var progressAt = nowMillis()
             var awayAt: Long? = null
+            var checkedAt = progressAt
             var progress: ChangeProgress
             while (true) {
                 interruption(run)?.let { result ->
@@ -1140,14 +1141,15 @@ internal class Transfers(
                 progress = backend.changeProgress(id)
                 if (progress.state != "running") break
                 val now = nowMillis()
+                // Without its computer the change waits for the connection, not for progress.
+                if (awayAt != null) progressAt += now - checkedAt
+                checkedAt = now
                 // The copies and scans before the confirmation are the phone's own work.
                 if (progress.stage != "confirm" || progress.bytesDone != bytes) {
                     bytes = progress.bytesDone
                     progressAt = now
                 }
                 awayAt = if (change.folderId in backend.reachable()) null else awayAt ?: now
-                // Without its computer the change waits for the connection, not for progress.
-                if (awayAt != null) progressAt = now
                 val away = awayAt?.let { now - it >= connectionTimeout(run) } == true
                 if (away || now - progressAt >= CHANGE_STALL_MILLIS) {
                     DiagnosticLog.info("$label gave up waiting for a computer to confirm a change from the phone")

@@ -2182,6 +2182,27 @@ class TransfersTest {
     }
 
     @Test
+    fun aChangeGivesUpOnAComputerThatComesAndGoesAndNeverConfirms() = runTest {
+        val f = fixture(ONE)
+        f.backend.changes += change("a", ONE.folderId)
+        f.backend.changeAnswer = { ChangeProgress("running", stage = "confirm") }
+        val sync = async { f.transfers.run(SYNC) }
+        // Ten minutes with the computer connected, in turns of four with one away between them.
+        repeat(2) {
+            advanceTimeBy(240_000)
+            f.backend.online = false
+            advanceTimeBy(60_000)
+            f.backend.online = true
+        }
+        advanceTimeBy(110_000)
+        assertTrue("the time away does not count", f.backend.changeCancels.isEmpty())
+        advanceTimeBy(20_000)
+        assertEquals(TransferResult.Finished(1), sync.await())
+        assertEquals(listOf("a" to "failed"), f.backend.changeEnds)
+        assertEquals(1, f.backend.changes.single().failures)
+    }
+
+    @Test
     fun aPauseCancelsTheRunningChangeWithoutCountingAFailure() = runTest {
         val f = fixture(ONE)
         f.backend.changes += change("a", ONE.folderId)
