@@ -31,6 +31,7 @@ MULTICAST_LOCK = "Avoska local discovery"
 # The Files banner; the status line also carries when the folder was synced.
 OFFLINE_BANNER = "Offline mode is on. The list is from the last connection."
 # The existing suite deletes Notes.pdf. Use a fixture it leaves on the peer.
+TRANSFER_IDLE = (lambda d: d["transfer"]["phase"] == "IDLE")
 PAIRING_FILE = "Café menu.txt"
 
 
@@ -403,14 +404,19 @@ class Scenario:
         value = str(enabled).lower()
         self.wait(20, f"automatic sync {state}", lambda: self.device.command("automaticSync", enabled=value))
 
+    def set_levels(self, changes, large):
+        """Sync changes on and Download large files on, as their screens set them."""
+        self.wait(20, f"levels {changes} for changes and {large} for large files",
+                  lambda: self.device.command("syncLevels", changes=changes, large=large))
+
     def synced_shown(self):
         return self.ui.query(lambda: any("Synced just now" in text for text in self.ui.texts))
 
     def select_and_sync(self, name):
-        self.wait(25, "the previous transfer has left the Sync bar", self.ui.has, "Sync")
+        self.wait_probe(25, "the previous transfer has ended", TRANSFER_IDLE)
         self.ui.tap_switch(name)
-        self.wait(25, f"Sync enabled for {name}", self.ui.enabled, "Sync")
-        self.ui.tap("Sync")
+        self.wait(25, f"Download now enabled for {name}", self.ui.enabled, "Download now")
+        self.ui.tap("Download now")
         self.wait(30, f"UIDT starts for {name}", self.uidt_running)
 
     def matches_peer_file(self, name):
@@ -546,11 +552,13 @@ class Scenario:
 
     def transfer_cases(self):
         ui, device = self.ui, self.device
-        self.wait(25, "Sync available for Notes.pdf", ui.enabled, "Sync")
+        # Wi-Fi for both, as the cases below expect: mobile data carries nothing unless a case allows it.
+        self.set_levels("WIFI", "WIFI")
+        self.wait(25, "Download now available for Notes.pdf", ui.enabled, "Download now")
         before = self.cursor()
         self.automatic_sync(True)
         self.wait(90, "Notes.pdf downloads by itself", self.matches_peer_file, "Notes.pdf")
-        self.wait(25, "the automatic sync has ended", ui.has, "Sync")
+        self.wait_probe(25, "the automatic sync has ended", TRANSFER_IDLE)
         self.wait(20, "the folder header says it was synced just now", self.synced_shown)
         self.cursor()
         self.expect("the automatic sync publishes exactly Notes.pdf without a Sync job",
@@ -610,10 +618,10 @@ class Scenario:
         self.wait_disconnected()
         ui.open_app()
         self.wait(45, "peer has a new connection for resume", self.peer_connected)
-        self.wait(25, "Sync resumes the pending file", ui.enabled, "Sync")
+        self.wait(25, "Download now offers the pending file", ui.enabled, "Download now")
         before_start = self.cursor()
         self.hold_transfer(0)
-        ui.tap("Sync")
+        ui.tap("Download now")
         self.wait(25, "UIDT resumes the pending file", self.uidt_running)
         self.wait_probe(25, "the resume job has started", lambda d: counter_since(d, before_start, "job", "starts") == 1)
         self.pause_peer()
@@ -623,7 +631,7 @@ class Scenario:
         self.wait(15, "Change action in the Sync bar", ui.enabled, "Change")
         self.transfer_screenshot("sync-paused")
         ui.tap("Change")
-        self.wait(15, "Change opens Sync network", ui.has, "Sync network")
+        self.wait(15, "Change opens Sync changes on", ui.has, "Sync changes on")
         ui.key("BACK")
         self.wait(15, "the paused Sync bar returns", self.paused_for_network)
         ui.open_shade()
@@ -654,13 +662,13 @@ class Scenario:
 
     def system_timeout(self):
         ui = self.ui
-        self.wait(25, "the resumed transfer has ended", ui.has, "Sync")
+        self.wait_probe(25, "the resumed transfer has ended", TRANSFER_IDLE)
         ui.tap_switch(TIMEOUT_FILE)
-        self.wait(20, "Sync available for the failure fixture", ui.enabled, "Sync")
+        self.wait(20, "Download now available for the failure fixture", ui.enabled, "Download now")
         before = self.cursor()
         # The zero-byte allowance holds the transfer while the connection stays established.
         self.hold_transfer(0)
-        ui.tap("Sync")
+        ui.tap("Download now")
         self.wait(20, "UIDT starts for failure fixture", self.uidt_running)
         self.wait_probe(20, "the connected failure fixture is running",
                         lambda d: d["job"]["starts"] > before["job"]["starts"] and d["transfer"]["phase"] == "RUNNING")
@@ -672,6 +680,7 @@ class Scenario:
                         and d["job"]["ends"] == before["job"]["ends"] + 1
                         and d["job"]["result"] == "Failed(reason=OTHER)")
         self.wait(30, "failure in Sync bar", ui.has, "Sync failed")
+        self.wait(15, "Try again in the Sync bar", ui.enabled, "Try again")
         self.transfer_screenshot("sync-failed")
         ui.open_shade()
         self.wait(15, "failure notification", ui.has, "Sync failed")
@@ -688,7 +697,7 @@ class Scenario:
         (self.peer_dir / "Notes.pdf").write_bytes(os.urandom(230000))
         self.peer_command("POST", f"/rest/db/scan?folder={FOLDER}")
         self.wait(90, "WorkManager replaces edited Notes.pdf without Sync", self.matches_peer_file, "Notes.pdf")
-        self.wait(25, "the automatic update has ended", ui.has, "Sync")
+        self.wait_probe(25, "the automatic update has ended", TRANSFER_IDLE)
         self.check("a selected file is updated by WorkManager without pressing Sync")
         self.automatic_sync(False)
         (self.peer_dir / "Notes.pdf").rename(self.peer_dir.parent / "deleted-notes.pdf")
@@ -713,7 +722,7 @@ class Scenario:
         """
         ui, device = self.ui, self.device
         name = BACKGROUND_FILE
-        self.wait(25, "the previous transfer has left the Sync bar", ui.has, "Sync")
+        self.wait_probe(25, "the previous transfer has ended", TRANSFER_IDLE)
         self.wait(10, f"{name} is on the device", device.library_has, name)
         stops = self.cursor()["engine"]["stops"]
         ui.go_home()
@@ -809,7 +818,7 @@ class Scenario:
         """With background use restricted, leaving the app says that an update waits; Sync now syncs."""
         ui, device = self.ui, self.device
         name = BACKGROUND_FILE
-        self.wait(25, "the previous transfer has left the Sync bar", ui.has, "Sync")
+        self.wait_probe(25, "the previous transfer has ended", TRANSFER_IDLE)
         self.edit_on_peer(name, 1048576)
         self.wait_probe(60, f"the phone lists the new {name} as waiting",
                         lambda d: d["reconcile"]["auto"].get(FOLDER, 0) >= 1)
@@ -837,11 +846,11 @@ class Scenario:
         ui, device = self.ui, self.device
         ui.tap_switch("Series")
         self.wait(15, "the fresh Series fixture is selected", ui.checked, "Series")
-        self.wait(25, "Sync available for Series", ui.enabled, "Sync")
+        self.wait(25, "Download now available for Series", ui.enabled, "Download now")
         before = self.cursor()
         self.wait(15, "the Series fixture has no previous parts", negate(lambda: self.series_has_part(with_bytes=False)))
         self.hold_transfer()
-        ui.tap("Sync")
+        ui.tap("Download now")
         self.wait(25, "UIDT starts for Series", self.uidt_running)
         self.wait(25, "the active Series job stages a fresh episode", self.series_has_part)
         self.pause_peer()
@@ -854,7 +863,7 @@ class Scenario:
         self.expect("deselecting during Sync finishes with zero publications",
                     lambda d: d["job"]["result"] == "Finished(files=0)"
                     and d["downloads"]["published"] == before["downloads"]["published"])
-        self.wait(20, "the Sync bar returns to idle", ui.has, "Sync")
+        self.wait_probe(20, "the transfer is idle again", TRANSFER_IDLE)
         for name in ("Episode 01.mkv", "Episode 02.mkv"):
             self.wait(10, f"no copy of {name} remains", negate(device.library_has), name)
         self.wait(20, "the peer is still paused after the job finishes", self.peer_paused)
@@ -879,11 +888,11 @@ class Scenario:
     def sizes_case(self):
         ui = self.ui
         sizes = os.environ["E2E_SIZES"].split()
-        self.wait(25, "the previous transfer has left the Sync bar", ui.has, "Sync")
+        self.wait_probe(25, "the previous transfer has ended", TRANSFER_IDLE)
         ui.tap_switch("Sizes")
-        self.wait(25, "Sync enabled for Sizes", ui.enabled, "Sync")
+        self.wait(25, "Download now enabled for Sizes", ui.enabled, "Download now")
         before = self.cursor()
-        ui.tap("Sync")
+        ui.tap("Download now")
         self.wait_probe(30, "the Sync job for Sizes starts", lambda d: d["job"]["starts"] > before["job"]["starts"])
         for size in sizes:
             self.wait(60, f"Sizes/{size}.bin matches the peer", self.matches_peer_file, f"Sizes/{size}.bin")
@@ -895,6 +904,64 @@ class Scenario:
         ui.tap("Remove")
         self.wait(20, "an empty library, catalogue and removal journal after Sizes", self.removal_settled)
         self.check("deselecting Sizes removes its files")
+
+    def mobile_data_case(self):
+        """
+        Wi-Fi off, mobile data on, with the default levels (changes on Wi-Fi + mobile, large files on
+        Wi-Fi): small files arrive by themselves, large ones wait and the bar says so; Download now
+        asks once and then fetches them over mobile data, leaving the setting as it was.
+        """
+        ui, device = self.ui, self.device
+        large = [path.split("/", 1)[1] for path in SERIES_FILES]
+        sizes = os.environ["E2E_SIZES"].split()
+        self.wait_probe(25, "the previous transfer has ended", TRANSFER_IDLE)
+        device.shell("svc", "data", "enable")
+        device.shell("svc", "wifi", "disable")
+        self.wait(15, "Wi-Fi is off", negate(self.wifi_on))
+        self.wait(60, "mobile data is the default network", self.metered_default)
+        try:
+            self.set_levels("WIFI_MOBILE", "WIFI")
+            self.wait(120, "a connection to the peer over mobile data", self.peer_connected)
+            self.automatic_sync(True)
+            ui.tap_switch("Sizes")
+            ui.tap_switch("Series")
+            self.wait(15, "Sizes and Series are selected", lambda: ui.checked("Sizes") and ui.checked("Series"))
+            for size in sizes:
+                self.wait(120, f"Sizes/{size}.bin arrives over mobile data", self.matches_peer_file, f"Sizes/{size}.bin")
+            self.wait_probe(60, "the automatic run has ended", TRANSFER_IDLE)
+            self.wait(30, "the bar says large files wait for Wi-Fi", ui.has, "Large files wait for Wi-Fi")
+            for name in large:
+                self.wait(10, f"{name} waits for Wi-Fi", negate(device.library_has), name)
+            self.check("on mobile data small files arrive by themselves and large files wait for Wi-Fi")
+
+            self.automatic_sync(False)
+            ui.tap("Download now")
+
+            def asks():
+                return ui.query(lambda: any(text.startswith("Download ") and text.endswith(" over mobile data?")
+                                            for text in ui.texts))
+            self.wait(15, "Download now asks before using mobile data", asks)
+            self.transfer_screenshot("once-dialog")
+            before = self.cursor()
+            ui.tap("Download")
+            self.wait_probe(30, "the Sync job starts after the answer", lambda d: counter_since(d, before, "job", "starts") == 1)
+            for name in SERIES_FILES:
+                self.wait(240, f"{name} arrives over mobile data", self.matches_peer_file, name)
+            self.wait_probe(30, "the Sync job ends", lambda d: counter_since(d, before, "job", "ends") == 1)
+            self.expect("the one-time Sync fetched the large files",
+                        lambda d: d["job"]["result"] == f"Finished(files={len(SERIES_FILES)})")
+            self.check("Download now asks once and fetches large files over mobile data")
+        finally:
+            self.automatic_sync(False)
+            device.shell("svc", "wifi", "enable")
+            self.wait(30, "Wi-Fi is on", self.wifi_on)
+            device.shell("svc", "data", "disable")
+            self.set_levels("WIFI", "WIFI")
+        self.deselect_with_dialog("Series")
+        ui.tap("Remove")
+        self.deselect_with_dialog("Sizes")
+        ui.tap("Remove")
+        self.wait(30, "an empty library, catalogue and removal journal after the mobile data case", self.removal_settled)
 
     def file_names(self):
         names = {path.split("/", 1)[0] for path in os.environ["E2E_PEER_NAMES"].splitlines()
@@ -1317,7 +1384,7 @@ class Scenario:
                     and d["engine"]["stops"] == before["stops"] + 1)
         ui.key("BACK")
         self.wait(20, "Settings after saving Off", ui.has, "Show my device ID")
-        ui.scroll("up", "Sync network")
+        ui.scroll("up", "Sync changes on")
         self.check("Discovery and relays Off restarts Syncthing once and reconnects the static peer")
 
     def verify_idle_sessions(self):
@@ -1404,6 +1471,7 @@ class Scenario:
             self.transfer_cases()
             self.deselect_cases()
             self.sizes_case()
+            self.mobile_data_case()
             self.verify_idle_sessions()
         self.verify_direct_history()
         self.log("SCENARIO passed: " + ("VLC playback" if apk else "existing Syncthing checks"))
