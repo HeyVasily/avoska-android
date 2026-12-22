@@ -2,7 +2,7 @@
 title: Keep the phone's device ID in backups
 priority: P2
 assignee: agent
-depends_on: [scanner-camera-compose]
+depends_on: []
 touches: [app/src/main/java/app/avoska/backup, app/src/main/java/app/avoska/AppContainer.kt, app/src/main/java/app/avoska/ui/settings, app/src/main/java/app/avoska/ui/pairing, app/src/main/res/xml, docs/decisions.md, docs/design, docs/privacy.md, docs/verification.md]
 ---
 
@@ -44,4 +44,4 @@ One switch, off by default: Include this phone's ID and folder passwords.
 ## Done
 
 ## Next
-Start after scanner-camera-compose merges.
+Design pass.
