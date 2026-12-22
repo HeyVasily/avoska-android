@@ -172,7 +172,11 @@ object DebugHooks {
                 // Nothing to download: only the phone's changes wait.
                 DemoData.files().filter { it.needsDownload }.forEach { engine.setKeep(it.ref, false) }
                 val waits = if (name == "files-once-send") mapOf(TransferClass.CHANGES to NetworkWait.WIFI, TransferClass.LARGE to NetworkWait.WIFI) else emptyMap()
-                engine.showNetwork(NetworkLevel.WIFI_MOBILE.takeIf { waits.isNotEmpty() } ?: NetworkLevel.WIFI, waits, queuedChanges = 3)
+                engine.showNetwork(
+                    NetworkLevel.WIFI_MOBILE.takeIf { waits.isNotEmpty() } ?: NetworkLevel.WIFI, waits, queuedChanges = 3,
+                    // A 50 MB video added on the phone among them.
+                    queuedSendBytes = if (name == "files-once-send") 50_000_000L else 0,
+                )
                 if (name == "files-once-send") filesAction = { it.barAction() }
             }
             "files-bar-failed" -> files.also { engine.showNetwork(NetworkLevel.WIFI, emptyMap(), failure = SyncFailure.CONNECTION_LOST) }

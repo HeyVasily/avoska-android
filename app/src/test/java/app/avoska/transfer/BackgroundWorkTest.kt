@@ -102,6 +102,15 @@ class BackgroundWorkTest {
         assertEquals(AfterNetworkPause.RETRY, afterNetworkPause(continued, NetworkLevel.WIFI_MOBILE, noPass = true, noNetwork))
         // A local-only run whose default network changed mid-pass looks again on the new one.
         assertEquals(AfterNetworkPause.RETRY, afterNetworkPause(continued, NetworkLevel.EVERYWHERE, noPass = false, anyNetwork))
+        // A local-only charging run with no network at all waits for any network, then ends once it finds no computer.
+        val localCharge = UpdateRun(UpdateTier.CHARGE, internet = false)
+        assertEquals(AfterNetworkPause.WAIT, afterNetworkPause(localCharge, NetworkLevel.WIFI, noPass = true, noNetwork))
+        assertEquals(AfterNetworkPause.RETRY, afterNetworkPause(localCharge, NetworkLevel.WIFI, noPass = false, noNetwork))
+        val waitingCharge = UpdateRun.of(localCharge.waiting(NetworkLevel.WIFI).tags)
+        assertEquals(NetworkLevel.EVERYWHERE, waitingCharge.network(NetworkLevel.WIFI))
+        assertEquals(localCharge.request, waitingCharge.request)
+        assertEquals(AfterNetworkPause.DONE, afterNetworkPause(waitingCharge, NetworkLevel.WIFI, noPass = true, anyNetwork))
+        assertEquals(continued, battery.waiting(NetworkLevel.WIFI))
         // A run that tries now lets a check displace one that waits for a network; a waiting one does not.
         assertTrue(charge.triesNow(NetworkLevel.WIFI))
         assertTrue(UpdateRun(UpdateTier.CHARGE, internet = false).triesNow(NetworkLevel.WIFI))

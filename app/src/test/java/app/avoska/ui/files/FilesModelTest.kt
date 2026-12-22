@@ -1,5 +1,6 @@
 package app.avoska.ui.files
 
+import app.avoska.R
 import app.avoska.SortOrder
 import app.avoska.engine.CopyProgress
 import app.avoska.engine.DemoData
@@ -152,7 +153,12 @@ class FilesModelTest {
             assertEquals(BarAction.SEND_NOW, action)
             assertEquals(OnceConfirm(OnceTarget.Sync, setOf(TransferClass.LARGE), 0, 1, NetworkLevel.WIFI_MOBILE, 50 * MB), confirm)
             assertEquals(NetworkWait.WIFI, this.largeWait)
+            assertEquals(R.string.once_send_size_mobile to listOf(50 * MB), onceTitle(confirm!!))
         }
+        // Files to download and a file from the phone: the question names both sizes.
+        val both = OnceConfirm(OnceTarget.Sync, TransferClass.entries.toSet(), 3 * MB, 1, NetworkLevel.WIFI_MOBILE, 50 * MB)
+        assertEquals(R.string.once_both_mobile to listOf(3 * MB, 50 * MB), onceTitle(both))
+        assertEquals(R.string.once_download_roaming to listOf(3 * MB), onceTitle(both.copy(network = NetworkLevel.EVERYWHERE, sendBytes = 0)))
         assertEquals(BarAction.TRY_AGAIN, (syncBar(engine.status.value.copy(failure = SyncFailure.OTHER)) as SyncBar.Idle).action)
 
         engine.startSync()

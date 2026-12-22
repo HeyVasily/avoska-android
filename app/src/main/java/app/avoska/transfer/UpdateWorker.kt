@@ -93,7 +93,7 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
             leftReachable && !run.again -> if (container.runAgain(id, run)) {
                 DiagnosticLog.info("Automatic sync looks for the files it left again in 15 minutes")
             }
-            afterPause == AfterNetworkPause.WAIT -> replaced = container.continueUpdate(id, run.copy(anyNetwork = false))
+            afterPause == AfterNetworkPause.WAIT -> replaced = container.continueUpdate(id, run.waiting(container.updateNetwork()))
             else -> container.forgetAgain(id, tier)
         }
         // Trying again would only probe again: the next check or offer comes on schedule.

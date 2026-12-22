@@ -92,36 +92,29 @@ internal fun barAction(status: EngineStatus): BarAction? {
     }
 }
 
+/** The title of [OnceDialog] and the sizes it names, download before send. */
+internal fun onceTitle(confirm: OnceConfirm): Pair<Int, List<Long>> {
+    fun pick(roaming: Int, mobile: Int, internet: Int) = when (confirm.network) {
+        NetworkLevel.EVERYWHERE -> roaming
+        NetworkLevel.WIFI_MOBILE -> mobile
+        else -> internet
+    }
+    return when {
+        confirm.target == OnceTarget.Refresh -> R.string.once_refresh_roaming to emptyList()
+        confirm.bytes > 0 && confirm.sendBytes > 0 ->
+            pick(R.string.once_both_roaming, R.string.once_both_mobile, R.string.once_both_internet) to listOf(confirm.bytes, confirm.sendBytes)
+        confirm.bytes > 0 ->
+            pick(R.string.once_download_roaming, R.string.once_download_mobile, R.string.once_download_internet) to listOf(confirm.bytes)
+        confirm.sendBytes > 0 ->
+            pick(R.string.once_send_size_roaming, R.string.once_send_size_mobile, R.string.once_send_size_internet) to listOf(confirm.sendBytes)
+        else -> pick(R.string.once_send_roaming, R.string.once_send_mobile, R.string.once_send_internet) to emptyList()
+    }
+}
+
 /** "Download 3.5 GB over mobile data?" and its kin: runs once on the current network, the setting unchanged. */
 @Composable
 internal fun OnceDialog(confirm: OnceConfirm, onChangeSetting: () -> Unit, onDismiss: () -> Unit, onConfirm: () -> Unit) {
-    val size = formatSize(confirm.bytes)
-    val title = when {
-        confirm.target == OnceTarget.Refresh -> stringResource(R.string.once_refresh_roaming)
-        confirm.bytes > 0 -> stringResource(
-            when (confirm.network) {
-                NetworkLevel.EVERYWHERE -> R.string.once_download_roaming
-                NetworkLevel.WIFI_MOBILE -> R.string.once_download_mobile
-                else -> R.string.once_download_internet
-            },
-            size,
-        )
-        confirm.sendBytes > 0 -> stringResource(
-            when (confirm.network) {
-                NetworkLevel.EVERYWHERE -> R.string.once_send_size_roaming
-                NetworkLevel.WIFI_MOBILE -> R.string.once_send_size_mobile
-                else -> R.string.once_send_size_internet
-            },
-            formatSize(confirm.sendBytes),
-        )
-        else -> stringResource(
-            when (confirm.network) {
-                NetworkLevel.EVERYWHERE -> R.string.once_send_roaming
-                NetworkLevel.WIFI_MOBILE -> R.string.once_send_mobile
-                else -> R.string.once_send_internet
-            },
-        )
-    }
+    val title = onceTitle(confirm).let { (res, sizes) -> stringResource(res, *sizes.map { formatSize(it) }.toTypedArray()) }
     val action = when {
         confirm.target == OnceTarget.Refresh -> R.string.once_refresh
         confirm.bytes > 0 -> R.string.once_download

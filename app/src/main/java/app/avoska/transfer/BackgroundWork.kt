@@ -80,14 +80,19 @@ internal data class UpdateRun(
         )
 
     /**
-     * The network the run waits for: none for a charging run without the internet, any for a first
-     * try on battery, else the Changes level's ([changes]).
+     * The network the run waits for: any for a first try on battery or a local-only charging run that
+     * lost its network, none for another charging run without the internet, else the Changes level's
+     * ([changes]).
      */
     fun network(changes: NetworkLevel): NetworkLevel? = when {
-        tier == UpdateTier.CHARGE && !internet -> null
         anyNetwork -> NetworkLevel.EVERYWHERE
+        tier == UpdateTier.CHARGE && !internet -> null
         else -> changes
     }
+
+    /** The run that continues after [AfterNetworkPause.WAIT]: on any network if it had no constraint, else the Changes level's. */
+    fun waiting(changes: NetworkLevel): UpdateRun =
+        if (copy(anyNetwork = false).network(changes) == null) copy(anyNetwork = true) else copy(anyNetwork = false)
 
     /** Whether the run starts on the current network, whatever it is, rather than waiting for one. */
     fun triesNow(changes: NetworkLevel): Boolean = network(changes).let { it == null || it == NetworkLevel.EVERYWHERE }
@@ -110,7 +115,10 @@ internal data class UpdateRun(
 
 /** What an automatic run does after a network pause. */
 internal enum class AfterNetworkPause {
-    /** Waits for the Changes level's network: a first try on any network found no computer here. */
+    /**
+     * Continues as [UpdateRun.waiting]: a first try on any network found no computer here, or a run
+     * without a network constraint found no network at all.
+     */
     WAIT,
     /** Tries again once its network allows: it lost the network it was working on. */
     RETRY,
@@ -123,7 +131,7 @@ internal enum class AfterNetworkPause {
  * run ended before any pass began; [meets]: whether the current default network meets the network
  * a level requires (true without one). A run that lost its network mid-pass tries again, so it goes
  * on when the network returns; one that never started a pass on a network its constraints accept
- * would only probe again.
+ * would only probe again. A run without a constraint needs some network: with none it waits for one.
  */
 internal fun afterNetworkPause(
     run: UpdateRun,
@@ -132,7 +140,8 @@ internal fun afterNetworkPause(
     meets: (NetworkLevel?) -> Boolean,
 ): AfterNetworkPause = when {
     run.anyNetwork && !run.copy(anyNetwork = false).triesNow(changes) -> AfterNetworkPause.WAIT
-    noPass && meets(run.network(changes)) -> AfterNetworkPause.DONE
+    noPass && run.network(changes) == null && !meets(NetworkLevel.EVERYWHERE) -> AfterNetworkPause.WAIT
+    noPass && meets(run.network(changes) ?: NetworkLevel.EVERYWHERE) -> AfterNetworkPause.DONE
     else -> AfterNetworkPause.RETRY
 }
 
