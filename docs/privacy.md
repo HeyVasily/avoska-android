@@ -36,7 +36,7 @@ To find your devices across networks, Avoska uses Syncthing's public servers by 
 - Relay servers, run by volunteers, see the device IDs and IP addresses of the two devices they connect.
 - STUN servers see your IP address to help open a direct connection.
 
-On the local network, Avoska announces its device ID and addresses to other Syncthing devices (local discovery).
+On the local network, Avoska announces its device ID and addresses to other Syncthing devices (local discovery). Before a background sync it may send one such announcement under a random ID with no addresses, to hear whether one of your computers is nearby.
 
 You control this in Settings > Discovery and relays: keep the public servers, use your own, or turn them off. Offline mode keeps Avoska off the network entirely. Syncthing's security notes: https://docs.syncthing.net/users/security.html
 

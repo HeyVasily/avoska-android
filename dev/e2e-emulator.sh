@@ -206,6 +206,10 @@ cleanup_peer() {
     kill "$gate_pid" 2>/dev/null || true
     wait "$gate_pid" 2>/dev/null || true
   fi
+  if [ -n "${wan_gate_pid:-}" ]; then
+    kill "$wan_gate_pid" 2>/dev/null || true
+    wait "$wan_gate_pid" 2>/dev/null || true
+  fi
   if [ -n "$peer_pid" ]; then
     kill "$peer_pid" 2>/dev/null || true
     wait "$peer_pid" 2>/dev/null || true
@@ -289,6 +293,23 @@ python3 -I "$ROOT/dev/e2e/peer_gate.py" serve "$BIND_IP" "${PEER_LISTEN##*:}" "$
 gate_pid=$!
 wait_for 15 "peer gate listens" gate_ready
 PEER_BEP="$HOST_IP:$relay_port"
+# A peer address the phone does not count as local, for the mobile data case: the host's routed
+# address, outside the guest's 10.0.2.0/24. In broker mode that is HOST_IP itself, which the case
+# drops from alwaysLocalNets while it runs.
+PEER_WAN_BEP="$PEER_BEP"
+WAN_GATE_PORT="$GATE_PORT"
+if [ "$PEER_ON_LINK" = 1 ]; then
+  WAN_IP="$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
+  [ -n "$WAN_IP" ] || die "could not find the host's routed address for the mobile data case"
+  wan_gate_ready() { #@observer
+    [ -s "$PEER_RUN/wan-gate" ] || return 2
+    read -r wan_port WAN_GATE_PORT <"$PEER_RUN/wan-gate" || return 2
+  }
+  python3 -I "$ROOT/dev/e2e/peer_gate.py" serve "$WAN_IP" "${PEER_LISTEN##*:}" "$PEER_RUN/wan-gate" >"$OUT/peer-wan-gate.log" 2>&1 &
+  wan_gate_pid=$!
+  wait_for 15 "routed peer gate listens" wan_gate_ready
+  PEER_WAN_BEP="$WAN_IP:$wan_port"
+fi
 # The peer's local discovery packet, written by the test binary from the pinned Syncthing's format.
 PEER_ANNOUNCED="tcp://$PEER_BEP $PHONE_RELAY"
 PEER_ANNOUNCEMENT="$OUT/announcement.bin"
@@ -297,7 +318,7 @@ log "peer: device $PEER_ID, listening on tcp://$PEER_BEP, folder '$FOLDER_LABEL'
 
 export E2E_TIMEOUT_SCALE="${E2E_TIMEOUT_SCALE:-1}"
 export APK GOJNI_RANGE GATE_PORT PEER_ID PEER_KEY PEER_GUI PEER_BEP PEER_ON_LINK PEER_ANNOUNCED PEER_ANNOUNCEMENT PEER_DIR OUT SCREENSHOTS PEER_FILE_COUNT
-export BIND_IP HOST_IP PEER_RUN
+export BIND_IP HOST_IP PEER_RUN PEER_WAN_BEP WAN_GATE_PORT
 E2E_PEER_NAMES="$(printf '%s\n' "${PEER_FILES[@]%:*}")"
 E2E_SIZES="${SIZES[*]}"
 export E2E_PEER_NAMES E2E_SIZES

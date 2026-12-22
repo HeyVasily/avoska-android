@@ -1,6 +1,7 @@
 package app.avoska.engine
 
 import androidx.work.ListenableWorker
+import app.avoska.transfer.NetworkState
 import app.avoska.transfer.workResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -8,6 +9,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
@@ -44,16 +46,18 @@ class EngineRunTest {
         val selection = SelectionStore(File(tmp.root, "selection.json"))
         listOf(A, B).forEach { selection.set(FOLDER, it, true) }
         var clock = 1_000L
-        var policy = SyncPolicy(blocked = false)
+        var decision: () -> Decision = { Decision.ANYWHERE }
+        val found = MutableStateFlow<LocalFound?>(null)
         val engine = RestSyncEngine(
             scope, syncthing, File(tmp.root, "home"), File(tmp.root, "folders"), selection,
             StatusCache(File(tmp.root, "status.json")),
-            Catalogue(File(tmp.root, "catalogue.json"), File(tmp.root, "library")), MutableStateFlow(null),
+            Catalogue(File(tmp.root, "catalogue.json"), File(tmp.root, "library")), MutableStateFlow(Decision.ANYWHERE),
             transferHost = host,
             deviceName = "Test phone",
             restApi = { RestApi(it, syncthing.rest) },
             wallClock = { ++clock },
-            syncPolicy = { policy },
+            decide = { decision() },
+            localFound = found,
         )
 
         // Download now of one file ends with the app closed, so Syncthing stops with it: the other
@@ -79,15 +83,33 @@ class EngineRunTest {
         assertEquals(TransferResult.Finished(0), engine.transfers.run(sync))
         assertEquals(true, checkNotNull(StatusCache(File(tmp.root, "status.json")).load()?.lastSyncMillis) > synced)
 
-        // Over the phone's hotspot an automatic run takes over from the open app's session with one
-        // restart, which admits only the hotspot: no start in between may reach out over mobile data.
+        // With the app closed and the phone sharing its mobile data as a hotspot, the probe hears
+        // the computer on the hotspot's subnet: the run is local-only to that subnet alone, so
+        // nothing goes over mobile data.
+        val mobile = NetworkState(metered = true, roaming = true, key = "mobile data")
+        val hotspot = listOf("192.168.43.0/24")
+        syncthing.heard = mapOf(PEER to hotspot)
+        withTimeout(10_000) { engine.noSession.first { it } }
+        syncthing.starts.clear()
+        syncthing.probes.clear()
+        decision = { decide(SyncLevels(), mobile, local = found.value?.networkKey == mobile.key) }
+        assertEquals(emptyList<Pass>(), decision().passes)
+        assertEquals(TransferResult.Finished(0), engine.transfers.run(TransferRequest(SyncKind.UPDATE)))
+        assertEquals(listOf(listOf(PEER)), syncthing.probes)
+        assertEquals(listOf(localOnlyOptions("", hotspot)), syncthing.starts)
+        syncthing.heard = emptyMap()
+        decision = { Decision.ANYWHERE }
+
+        // On mobile data with the computer on the local network an automatic run takes over from the
+        // open app's session with one restart into its local pass: no start in between may reach
+        // out over mobile data. With every folder's list read there, the internet pass is left out.
         syncthing.starts.clear()
         engine.setAppVisible(true)
         withTimeout(10_000) { while (syncthing.starts.isEmpty()) delay(10) }
-        val hotspot = listOf("192.168.43.1/24")
-        policy = SyncPolicy(blocked = false, localNetwork = "mobile data", subnets = hotspot)
+        val metered = decide(SyncLevels(), NetworkState(metered = true, roaming = false, key = "mobile data"), local = true)
+        decision = { metered }
         assertEquals(TransferResult.Finished(0), engine.transfers.run(TransferRequest(SyncKind.UPDATE)))
-        assertEquals(listOf("", localOnlyOptions("", hotspot)), syncthing.starts.take(2))
+        assertEquals(listOf("", localOnlyOptions("")), syncthing.starts.take(2))
     }
 
     private class Host : TransferHost {
@@ -125,6 +147,14 @@ class EngineRunTest {
             running = true
             starts += networkJson
             return SyncthingSession("127.0.0.1:1", "key", "PHONE")
+        }
+
+        @Volatile var heard = emptyMap<String, List<String>>()
+        val probes = CopyOnWriteArrayList<List<String>>()
+        override fun probeLocal(deviceIds: List<String>, timeoutMillis: Long): Map<String, List<String>> {
+            check(!running) { "the probe needs Syncthing stopped" }
+            probes += deviceIds
+            return heard.filterKeys { it in deviceIds }
         }
 
         override fun stop() { running = false }

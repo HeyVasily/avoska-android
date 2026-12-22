@@ -10,12 +10,14 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
-import app.avoska.SyncNetwork
 import app.avoska.diagnostics.DiagnosticLog
+import app.avoska.engine.NetworkLevel
+import app.avoska.engine.SyncLevels
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -24,7 +26,7 @@ import org.junit.runner.RunWith
 import java.util.concurrent.TimeUnit
 
 /**
- * The background periods and the automatic runs they start, on WorkManager's test implementation.
+ * The background checks and the automatic runs they start, on WorkManager's test implementation.
  * It replaces the process's WorkManager, so dev/instrumented-tests.sh runs this class on its own.
  */
 @RunWith(AndroidJUnit4::class)
@@ -43,120 +45,150 @@ class BackgroundScheduleTest {
 
     private fun waiting(name: String): List<WorkInfo> = infos(name).filterNot { it.state.isFinished }
 
-    private var setting = SyncNetwork.WIFI
-    private val host = AndroidTransferHost(context, syncNetwork = { setting }, updateNetwork = { setting }) { permissionRequests++ }
+    private var setting = NetworkLevel.WIFI
+    private val host = AndroidTransferHost(
+        context, updateNetwork = { updateConstraint(SyncLevels(setting, NetworkLevel.LOCAL)) },
+    ) { permissionRequests++ }
+
     private var permissionRequests = 0
 
     private fun WorkInfo.needs(capability: Int) = checkNotNull(constraints.requiredNetworkRequest).hasCapability(capability)
 
     @Test
-    fun repeatedSchedulingKeepsThePeriodsAndOnlyASyncMovesTheFallback() {
+    fun theChecksFollowThePlanAndReplaceTheWorksOfEarlierVersions() {
         val hour = TimeUnit.HOURS.toMillis(1)
         val now = System.currentTimeMillis()
-        host.scheduleBackground(enabled = true, SyncNetwork.WIFI_AND_MOBILE, lastSync = null, now)
-        val periodic = waiting(BACKGROUND_PERIODIC).single()
-        assertTrue(periodic.constraints.requiresCharging() && periodic.needs(NET_CAPABILITY_NOT_METERED))
-        assertTrue(periodic.constraints.requiresBatteryNotLow() && periodic.constraints.requiresStorageNotLow())
-        assertEquals(6 * hour, periodic.periodicityInfo!!.repeatIntervalMillis)
-        val fallback = waiting(BACKGROUND_FALLBACK).single()
-        assertTrue(!fallback.constraints.requiresCharging() && fallback.needs(NET_CAPABILITY_NOT_ROAMING))
-        assertFalse(fallback.needs(NET_CAPABILITY_NOT_METERED))
-        assertTrue(fallback.constraints.requiresBatteryNotLow() && fallback.constraints.requiresStorageNotLow())
-        assertEquals(12 * hour, fallback.periodicityInfo!!.repeatIntervalMillis)
-        assertTrue(fallback.nextScheduleTimeMillis >= now + 12 * hour)
-
-        // A later start, and another network before any sync, keep both periods and their first run.
-        host.scheduleBackground(enabled = true, SyncNetwork.WIFI_AND_MOBILE, lastSync = null, now + 5 * hour)
-        host.scheduleBackground(enabled = true, SyncNetwork.ANY, lastSync = null, now + 11 * hour)
-        with(waiting(BACKGROUND_FALLBACK).single()) {
-            assertEquals(fallback.id to fallback.nextScheduleTimeMillis, id to nextScheduleTimeMillis)
-            assertFalse(needs(NET_CAPABILITY_NOT_ROAMING))
+        OLD_WORKS.forEach { name ->
+            work.enqueueUniqueWork(name, androidx.work.ExistingWorkPolicy.KEEP,
+                androidx.work.OneTimeWorkRequestBuilder<BackgroundWorker>().setInitialDelay(1, TimeUnit.DAYS).build()).result.get()
         }
-        with(waiting(BACKGROUND_PERIODIC).single()) {
-            assertEquals(periodic.id to periodic.nextScheduleTimeMillis, id to nextScheduleTimeMillis)
-        }
-
-        // A sync saved just before the process ended counts; once its 12 hours are over, starts move nothing.
         val synced = now - 2 * hour
-        host.scheduleBackground(enabled = true, SyncNetwork.ANY, lastSync = synced, now)
-        assertEquals(synced + 12 * hour, waiting(BACKGROUND_FALLBACK).single().nextScheduleTimeMillis)
-        host.scheduleBackground(enabled = true, SyncNetwork.ANY, lastSync = synced, now + 20 * hour)
-        assertEquals(synced + 12 * hour, waiting(BACKGROUND_FALLBACK).single().nextScheduleTimeMillis)
+        host.scheduleBackground(enabled = true, backgroundPlan(now, synced, BackgroundChecks(probe = now)), now)
+        OLD_WORKS.forEach { assertTrue(it, waiting(it).isEmpty()) }
+        with(waiting(CHECK_CHARGE).single()) {
+            // On charge with no network: the run it starts probes first.
+            assertTrue(constraints.requiresCharging() && constraints.requiresStorageNotLow())
+            assertNull(constraints.requiredNetworkRequest)
+            assertEquals(hour, initialDelayMillis)
+        }
+        with(waiting(CHECK_BATTERY).single()) {
+            assertTrue(!constraints.requiresCharging() && constraints.requiresBatteryNotLow())
+            assertFalse(needs(NET_CAPABILITY_NOT_METERED) || needs(NET_CAPABILITY_NOT_ROAMING))
+            assertEquals(10 * hour, initialDelayMillis)
+        }
+        with(waiting(CHECK_TICK).single()) {
+            assertTrue(TICK_TAG in tags)
+            assertEquals(22 * hour, initialDelayMillis)
+        }
+        // A sync moves the battery check and the tick.
+        host.scheduleBackground(enabled = true, backgroundPlan(now, now, BackgroundChecks(probe = now)), now)
+        assertEquals(12 * hour, waiting(CHECK_BATTERY).single().initialDelayMillis)
+        assertEquals(24 * hour, waiting(CHECK_TICK).single().initialDelayMillis)
 
-        host.scheduleBackground(enabled = true, SyncNetwork.OFF, lastSync = synced, now)
-        assertTrue(waiting(BACKGROUND_PERIODIC).isEmpty() && waiting(BACKGROUND_FALLBACK).isEmpty())
+        host.scheduleBackground(enabled = false, backgroundPlan(now, now, BackgroundChecks()), now)
+        listOf(CHECK_CHARGE, CHECK_BATTERY, CHECK_TICK).forEach { assertTrue(it, waiting(it).isEmpty()) }
     }
 
     @Test
-    fun bothPeriodsDueAtOnceLeaveOneRunEachWithItsOwnConstraints() {
-        for (order in listOf(listOf(UpdateTier.PERIODIC, UpdateTier.FALLBACK), listOf(UpdateTier.FALLBACK, UpdateTier.PERIODIC))) {
-            setting = SyncNetwork.WIFI_AND_MOBILE
-            order.forEach { assertTrue(host.startBackgroundUpdate(UpdateRun(it))) }
-            val charging = waiting(UPDATES_CHARGING).single()
-            val fallback = waiting(UPDATES).single()
-            assertTrue(charging.constraints.requiresCharging() && charging.needs(NET_CAPABILITY_NOT_METERED))
-            assertFalse(fallback.constraints.requiresCharging() || fallback.needs(NET_CAPABILITY_NOT_METERED))
-            // Asked again, also by the app, both stay.
-            order.forEach { host.startBackgroundUpdate(UpdateRun(it)) }
-            host.enqueueUpdate()
-            assertEquals(charging.id to fallback.id, waiting(UPDATES_CHARGING).single().id to waiting(UPDATES).single().id)
+    fun eachTierWaitsForItsOwnNetworkAndFollowsTheChangesLevel() {
+        setting = NetworkLevel.WIFI_MOBILE
+        assertTrue(host.startBackgroundUpdate(UpdateRun(UpdateTier.CHARGE, internet = false)))
+        assertTrue(host.startBackgroundUpdate(UpdateRun(UpdateTier.BATTERY, anyNetwork = true)))
+        assertTrue(host.startBackgroundUpdate(UpdateRun(UpdateTier.URGENT)))
+        val charge = waiting(UPDATES_CHARGE).single()
+        assertTrue(charge.constraints.requiresCharging())
+        assertNull(charge.constraints.requiredNetworkRequest)
+        val battery = waiting(UPDATES).single()
+        assertFalse(battery.constraints.requiresCharging() || battery.needs(NET_CAPABILITY_NOT_ROAMING))
+        val urgent = waiting(UPDATES_URGENT).single()
+        assertTrue(urgent.needs(NET_CAPABILITY_NOT_ROAMING) && !urgent.constraints.requiresBatteryNotLow())
+        // Asked again, also by the app, all stay.
+        host.enqueueUpdate()
+        assertEquals(battery.id, waiting(UPDATES).single().id)
 
-            // Only the run on the sync network setting follows a change of it.
-            setting = SyncNetwork.ANY
-            host.refreshUpdateNetwork()
-            val changed = waiting(UPDATES).single()
-            assertTrue(UpdateTier.FALLBACK.tag in changed.tags && !changed.needs(NET_CAPABILITY_NOT_ROAMING))
-            host.refreshUpdateNetwork()
-            assertEquals(charging.id to changed.id, waiting(UPDATES_CHARGING).single().id to waiting(UPDATES).single().id)
-            setting = SyncNetwork.OFF
-            host.refreshUpdateNetwork()
-            assertTrue(waiting(UPDATES_CHARGING).isEmpty() && waiting(UPDATES).isEmpty())
-        }
+        // Only runs on the Changes level's network follow a change of it.
+        setting = NetworkLevel.WIFI
+        host.refreshUpdateNetwork()
+        assertEquals(charge.id to battery.id, waiting(UPDATES_CHARGE).single().id to waiting(UPDATES).single().id)
+        val moved = waiting(UPDATES_URGENT).single()
+        assertTrue(moved.id != urgent.id && moved.needs(NET_CAPABILITY_NOT_METERED))
+        // Local only: automatic runs on any network, the run's probe decides.
+        setting = NetworkLevel.LOCAL
+        host.refreshUpdateNetwork()
+        assertFalse(waiting(UPDATES_URGENT).single().needs(NET_CAPABILITY_NOT_METERED))
+
+        // A run waiting for the Changes level's network gives way to a check's run, which tries the
+        // current network first; that one stays when asked again.
+        setting = NetworkLevel.WIFI_MOBILE
+        assertTrue(host.replace(waiting(UPDATES).single().id, UpdateRun(UpdateTier.BATTERY)))
+        val waits = waiting(UPDATES).single()
+        assertTrue(waits.needs(NET_CAPABILITY_NOT_ROAMING))
+        assertTrue(host.startBackgroundUpdate(UpdateRun(UpdateTier.BATTERY, anyNetwork = true)))
+        val tries = waiting(UPDATES).single()
+        assertTrue(tries.id != waits.id && !tries.needs(NET_CAPABILITY_NOT_ROAMING))
+        assertTrue(host.startBackgroundUpdate(UpdateRun(UpdateTier.BATTERY, anyNetwork = true)))
+        assertEquals(tries.id, waiting(UPDATES).single().id)
+
+        // A local-only charging run that waits out an outage stays for another local-only run and
+        // gives way to one that may use the internet, which then stays.
+        assertTrue(host.replace(charge.id, UpdateRun(UpdateTier.CHARGE, internet = false, needsNetwork = true)))
+        val outage = waiting(UPDATES_CHARGE).single()
+        assertNotNull(outage.constraints.requiredNetworkRequest)
+        assertTrue(host.startBackgroundUpdate(UpdateRun(UpdateTier.CHARGE, internet = false)))
+        assertEquals(outage.id, waiting(UPDATES_CHARGE).single().id)
+        assertTrue(host.startBackgroundUpdate(UpdateRun(UpdateTier.CHARGE, anyNetwork = true)))
+        val internet = waiting(UPDATES_CHARGE).single()
+        assertTrue(internet.id != outage.id && UpdateRun.of(internet.tags).internet)
+        assertTrue(host.startBackgroundUpdate(UpdateRun(UpdateTier.CHARGE, anyNetwork = true)))
+        assertEquals(internet.id, waiting(UPDATES_CHARGE).single().id)
     }
 
     @Test
     fun aContinuationReplacesItsRunAndTurningBackgroundSyncOffCancelsBothButNotTheAppsOwn() {
-        host.scheduleBackground(enabled = true, setting, lastSync = null)
-        host.startBackgroundUpdate(UpdateRun(UpdateTier.PERIODIC))
-        val first = infos(UPDATES_CHARGING).single()
+        // Every check due later: a tick due now has no constraints and would run at once, making the
+        // app's own container, whose schedule then replaces or cancels the runs here.
+        val now = System.currentTimeMillis()
+        host.scheduleBackground(enabled = true, backgroundPlan(now, now, BackgroundChecks(now, now, now)))
+        host.startBackgroundUpdate(UpdateRun(UpdateTier.CHARGE))
+        val first = infos(UPDATES_CHARGE).single()
         assertTrue(host.adopt(first.id, first.tags))
         val left = List(300) { "%036d".format(it) }.toSet()
-        assertTrue(host.replace(first.id, UpdateRun(UpdateTier.PERIODIC, left)))
+        assertTrue(host.replace(first.id, UpdateRun(UpdateTier.CHARGE, left)))
         // No record of the first run stays, whose missing job would make WorkManager install all work again.
         assertNull(work.getWorkInfoById(first.id).get(10, TimeUnit.SECONDS))
-        val second = infos(UPDATES_CHARGING).single()
+        val second = infos(UPDATES_CHARGE).single()
         assertEquals(left, UpdateRun.of(second.tags).setAside)
         assertEquals(first.constraints, second.constraints)
 
         // The process ends and the run starts the next one, which first installs it again, once.
-        val next = AndroidTransferHost(context, syncNetwork = { setting }, updateNetwork = { setting })
+        val next = AndroidTransferHost(context, updateNetwork = { setting })
         assertFalse(next.adopt(second.id, second.tags))
         assertFalse(next.adopt(second.id, second.tags))
-        val third = infos(UPDATES_CHARGING).single()
+        val third = infos(UPDATES_CHARGE).single()
         assertNotEquals(second.id, third.id)
         assertEquals(UpdateRun.of(second.tags), UpdateRun.of(third.tags))
         assertEquals(second.constraints, third.constraints)
         assertTrue(next.adopt(third.id, third.tags))
 
         // Its second try waits outside the chain, and the run it replaced cannot drop or move it.
-        next.runAgain(third.id, UpdateRun(UpdateTier.PERIODIC, left))
-        val again = waiting(UpdateTier.PERIODIC.again).single()
+        next.runAgain(third.id, UpdateRun(UpdateTier.CHARGE, left))
+        val again = waiting(UpdateTier.CHARGE.again).single()
         assertEquals(TimeUnit.MINUTES.toMillis(15), again.initialDelayMillis)
-        assertEquals(UpdateRun(UpdateTier.PERIODIC, again = true), UpdateRun.of(again.tags))
-        next.forgetAgain(second.id, UpdateTier.PERIODIC)
-        next.runAgain(second.id, UpdateRun(UpdateTier.PERIODIC))
-        assertEquals(again.id, waiting(UpdateTier.PERIODIC.again).single().id)
-        next.forgetAgain(third.id, UpdateTier.PERIODIC)
-        assertTrue(waiting(UpdateTier.PERIODIC.again).isEmpty())
-        next.runAgain(third.id, UpdateRun(UpdateTier.PERIODIC))
+        assertEquals(UpdateRun(UpdateTier.CHARGE, again = true), UpdateRun.of(again.tags))
+        next.forgetAgain(second.id, UpdateTier.CHARGE)
+        next.runAgain(second.id, UpdateRun(UpdateTier.CHARGE))
+        assertEquals(again.id, waiting(UpdateTier.CHARGE.again).single().id)
+        next.forgetAgain(third.id, UpdateTier.CHARGE)
+        assertTrue(waiting(UpdateTier.CHARGE.again).isEmpty())
+        next.runAgain(third.id, UpdateRun(UpdateTier.CHARGE))
 
-        host.scheduleBackground(enabled = false, setting, lastSync = null)
-        for (name in listOf(BACKGROUND_PERIODIC, BACKGROUND_FALLBACK, UPDATES_CHARGING, UpdateTier.PERIODIC.again)) {
+        host.scheduleBackground(enabled = false, backgroundPlan(System.currentTimeMillis(), null, BackgroundChecks()))
+        for (name in listOf(CHECK_CHARGE, CHECK_BATTERY, CHECK_TICK, UPDATES_CHARGE, UpdateTier.CHARGE.again)) {
             assertTrue(name, waiting(name).isEmpty())
         }
         // A run that was cancelled meanwhile starts no continuation.
-        assertFalse(host.replace(third.id, UpdateRun(UpdateTier.PERIODIC)))
-        assertTrue(waiting(UPDATES_CHARGING).isEmpty())
+        assertFalse(host.replace(third.id, UpdateRun(UpdateTier.CHARGE)))
+        assertTrue(waiting(UPDATES_CHARGE).isEmpty())
 
         // The app's first own download is when its progress and Stop in the notification start to matter.
         assertEquals(0, permissionRequests)
@@ -164,15 +196,15 @@ class BackgroundScheduleTest {
         assertEquals(1, permissionRequests)
         val own = waiting(UPDATES).single()
         assertTrue(UpdateTier.AUTOMATIC.tag in own.tags)
-        host.scheduleBackground(enabled = false, setting, lastSync = null)
+        host.scheduleBackground(enabled = false, backgroundPlan(System.currentTimeMillis(), null, BackgroundChecks()))
         assertEquals(own.id, waiting(UPDATES).single().id)
 
         // A second try is logged once: not when it finds a run in its chain, nor for its continuation.
         fun logged() = runBlocking { DiagnosticLog.events() }.count { it.message == "Automatic sync queued its second try" }
         val before = logged()
-        val retry = UpdateRun(UpdateTier.PERIODIC, again = true)
+        val retry = UpdateRun(UpdateTier.CHARGE, again = true)
         repeat(2) { assertTrue(host.startBackgroundUpdate(retry)) }
-        assertTrue(host.replace(waiting(UPDATES_CHARGING).single().id, retry.copy(setAside = left)))
+        assertTrue(host.replace(waiting(UPDATES_CHARGE).single().id, retry.copy(setAside = left)))
         assertEquals(before + 1, logged())
     }
 }

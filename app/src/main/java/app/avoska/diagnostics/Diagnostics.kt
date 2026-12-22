@@ -60,7 +60,7 @@ internal object Diagnostics {
             yield("Current screen: Settings > About")
             yield("Navigation stack: ${redactor.label(stack)}")
             yield("Connection: ${status.connection.javaClass.simpleName}, configuration: ${status.listSource}")
-            yield("Network: offline=${prefs.offlineMode}, metered=${metered ?: "unknown"}, sync=${prefs.syncNetwork}, block=${status.networkBlock ?: "none"}")
+            yield("Network: offline=${prefs.offlineMode}, metered=${metered ?: "unknown"}, changes=${prefs.levels.changes}, large=${prefs.levels.large}, large file bytes=${prefs.levels.largeBytes}, waits=${status.networkWaits.ifEmpty { "none" }}")
             yield("Discovery and relays: ${if (prefs.networkUnreadable) "unreadable" else servers.mode}, pending restart=${status.networkPending}")
             yield("Custom server counts: discovery=${servers.discovery.size}, relays=${servers.relays.size}, STUN=${servers.stun.size}")
             yield("Transfer: ${status.sync?.let { "${it.kind}, ${it.doneBytes}/${it.totalBytes} bytes, pause=${it.pauseReason}, waiting for device=${it.waitingForDevice}" } ?: "idle"}")

@@ -23,6 +23,10 @@ import java.util.UUID
 internal data class TransferRequest(
     val kind: SyncKind,
     val refs: List<FileRef> = emptyList(),
+    /** The classes the run carries: an urgent automatic run carries changes only. */
+    val classes: Set<TransferClass> = TransferClass.entries.toSet(),
+    /** False: local passes only, as a charging run soon after the last sync. */
+    val internet: Boolean = true,
 )
 
 enum class TransferPause { USER, NETWORK, OFFLINE }
@@ -103,11 +107,32 @@ internal interface TransferBackend {
     fun alive(): Boolean = true
 
     /**
-     * Holds Syncthing for [request] and waits for its session; the session mode is the one this
-     * hold starts with. [taken] runs once the hold counts: from then on [release] balances it,
+     * Before a run of [request] picks its passes: listens for a computer on the local network while
+     * no session runs, so the decision knows whether a local pass can reach one.
+     */
+    suspend fun probe(request: TransferRequest) = Unit
+
+    /**
+     * The passes a run of [request] makes, in order, as the network decision gives them now;
+     * empty when none may run. Download now has one internet pass for everything.
+     */
+    fun passes(request: TransferRequest): List<Pass> = listOf(Pass(SessionMode.INTERNET, TransferClass.entries.toSet()))
+
+    /** The classes a pass of [mode] may carry now: it shrinks when the network changes mid-pass. */
+    fun allowed(request: TransferRequest, mode: SessionMode): Set<TransferClass> = TransferClass.entries.toSet()
+
+    /** A file's class by its full indexed size. */
+    fun classOf(size: Long): TransferClass = TransferClass.CHANGES
+
+    /** Every folder has a connected computer whose list was read in this session. */
+    fun allConfirmed(): Boolean = false
+
+    /**
+     * Holds Syncthing for [request] and waits for its session; the session is of [mode] when this
+     * hold is the first. [taken] runs once the hold counts: from then on [release] balances it,
      * even if waiting for the session is cancelled.
      */
-    suspend fun acquire(request: TransferRequest, taken: () -> Unit)
+    suspend fun acquire(request: TransferRequest, mode: SessionMode, taken: () -> Unit)
     suspend fun release()
     suspend fun plan(request: TransferRequest): TransferPlan
     suspend fun stagedBytes(folderId: String): Long
@@ -122,10 +147,14 @@ internal interface TransferBackend {
     suspend fun discardUnkept(folderId: String)
     suspend fun flush()
 
-    /** Records which folders this run leaves synced; false when there is none. */
+    /**
+     * Records which folders this run leaves synced, with nothing selected left to fetch. True when
+     * some connected folder has nothing of the Changes class left: large files waiting for their
+     * network do not hold back the time of the last sync.
+     */
     suspend fun finish(request: TransferRequest): Boolean
 
-    /** A run ended that left nothing selected to fetch: the time of the last sync. */
+    /** A pass finished the Changes class of a connected folder: the time of the last sync. */
     suspend fun synced() = Unit
     fun report(error: Exception) = Unit
 
@@ -253,10 +282,15 @@ internal class Transfers(
         val request: TransferRequest,
         val id: Long,
         val deadline: Long?,
-        val connectBy: Long,
+        var connectBy: Long,
         setAside: Set<String>,
-        val pause: () -> TransferPause?,
+        val connectMillis: Long = CONNECT_WINDOW_MILLIS,
     ) {
+        /** The pass at work, and whether it is the run's last. */
+        var pass = Pass(SessionMode.INTERNET, TransferClass.entries.toSet())
+        var lastPass = true
+        /** A pass began: a network pause after it is one the network's return ends. */
+        var passStarted = false
         val wake = Channel<Unit>(Channel.CONFLATED)
         val ended = CompletableDeferred<Unit>()
         var instruction: TransferResult? = null
@@ -277,8 +311,10 @@ internal class Transfers(
         val stalled = setAside.toMutableSet()
         /** Folders whose files an ending automatic run leaves. */
         var left = emptySet<String>()
-        /** This run leaves nothing selected to fetch, and some folder is synced. */
+        /** A pass of this run finished the Changes class of a connected folder. */
         var synced = false
+        /** An earlier pass did so; it counts whatever the last pass ends with. */
+        var syncedEarly = false
         val remaining = RemainingTime()
     }
 
@@ -435,7 +471,7 @@ internal class Transfers(
     private fun liftStop() {
         if (holds.current?.paused == false) liftHold()
         fruitlessUntil = null
-        if (cancelledStart?.first == UPDATE) cancelledStart = null
+        if (cancelledStart?.first?.kind == SyncKind.UPDATE) cancelledStart = null
     }
 
     /** More is selected: an automatic run may be offered at once. */
@@ -451,7 +487,7 @@ internal class Transfers(
     fun backgroundCancelled() {
         synchronized(lock) {
             val current = mutable.value
-            if (running == null && current.phase == TransferPhase.PAUSED && current.request == UPDATE && !pausedByUser()) {
+            if (running == null && current.phase == TransferPhase.PAUSED && current.request?.kind == SyncKind.UPDATE && !pausedByUser()) {
                 setOutcome(UPDATE, TransferResult.Stopped)
                 host.clearResult(SyncKind.UPDATE)
             }
@@ -467,7 +503,7 @@ internal class Transfers(
         val allowed = synchronized(lock) {
             val was = updatesEnabled
             updatesEnabled = enabled
-            if (!enabled && scheduled == UPDATE) {
+            if (!enabled && scheduled?.kind == SyncKind.UPDATE) {
                 scheduled = null
                 if (running == null) setOutcome(UPDATE, TransferResult.Stopped)
             }
@@ -490,7 +526,7 @@ internal class Transfers(
      */
     fun offerUpdates(folders: Set<String>) = synchronized(lock) {
         val current = mutable.value
-        val waitingForWorkManager = current.phase == TransferPhase.PAUSED && current.request == UPDATE && !pausedByUser()
+        val waitingForWorkManager = current.phase == TransferPhase.PAUSED && current.request?.kind == SyncKind.UPDATE && !pausedByUser()
         val fruitless = left.containsAll(folders) && fruitlessUntil?.let { nowMillis() < it } == true
         if (folders.isNotEmpty() && !fruitless && updatesEnabled && holds.current == null && running == null && scheduled == null &&
             (current.phase == TransferPhase.IDLE || waitingForWorkManager) &&
@@ -610,6 +646,18 @@ internal class Transfers(
      * Android refused the job the scheduled or waiting Sync needs: its job is cancelled, and the
      * Sync stays paused for the user to resume.
      */
+    /**
+     * The Sync's job ended after a network pause and nothing retries it: the Sync no longer waits,
+     * and the automatic runs take its work.
+     */
+    fun syncEnded() = synchronized(lock) {
+        val waiting = waitingSync.value ?: return@synchronized
+        if (running?.request == SYNC || scheduled == SYNC) return@synchronized
+        waitingSync.value = null
+        val current = mutable.value
+        if (current.request == SYNC && current.status == waiting) mutable.value = TransferState(failure = current.failure)
+    }
+
     fun syncNotRescheduled() = synchronized(lock) {
         if (running?.request == SYNC) return@synchronized
         val pending = scheduled == SYNC
@@ -649,10 +697,6 @@ internal class Transfers(
     }
 
     private fun newAttempt(): String = UUID.randomUUID().toString()
-
-    fun waitingSyncConnectivityStopped(): Boolean = synchronized(lock) {
-        waitingSync.value != null && systemStopped(SYNC, connectivity = true)
-    }
 
     fun systemStopped(
         request: TransferRequest,
@@ -699,7 +743,7 @@ internal class Transfers(
         val gate = backend.gate(request)
         return when {
             gate == TransferPause.OFFLINE -> TransferResult.Paused(TransferPause.OFFLINE)
-            (request == SYNC && connectivity) || (request == UPDATE && (connectivity || gate == TransferPause.NETWORK)) ->
+            (request == SYNC && connectivity) || (request.kind == SyncKind.UPDATE && (connectivity || gate == TransferPause.NETWORK)) ->
                 NETWORK_PAUSE
             request.kind == SyncKind.UPDATE -> TransferResult.Stopped
             !backend.connected() -> TransferResult.Failed(SyncFailure.CONNECTION_LOST)
@@ -712,9 +756,9 @@ internal class Transfers(
      * a computer's index first, startup included. With [budgetMillis] it ends
      * [TransferResult.Continued] once that time is used, keeping its parts for a continuation; that
      * one gets the folders it must leave as [setAside]. [admitted] decides whether an automatic run
-     * may start; it is asked under the same lock that saves Stop and Pause. [pause] adds what this
-     * run needs beyond the settings, all the time it works. [leftReachable] tells that an automatic
-     * run left files in a folder whose computer is connected. [attempt] is what the job of a
+     * may start; it is asked under the same lock that saves Stop and Pause. [leftReachable] tells that an automatic
+     * run left files in a folder whose computer is connected. [noPass] tells that it ended with a
+     * network pause before any pass began. [attempt] is what the job of a
      * Download now carries, empty for a job of a version without it; null when no job calls.
      */
     suspend fun run(
@@ -723,10 +767,11 @@ internal class Transfers(
         isStopped: () -> Boolean = { false },
         budgetMillis: Long? = null,
         setAside: Set<String> = emptySet(),
+        connectMillis: Long = CONNECT_WINDOW_MILLIS,
         admitted: () -> Boolean = { holds.current == null },
-        pause: () -> TransferPause? = { null },
         leftReachable: () -> Unit = {},
         attempt: String? = null,
+        noPass: () -> Unit = {},
     ): TransferResult {
         var started: Run? = null
         while (true) {
@@ -788,7 +833,7 @@ internal class Transfers(
                     }
                     if (scheduled == request) scheduled = null
                     val now = nowMillis()
-                    started = Run(request, id, budgetMillis?.let { now + it }, now + CONNECT_WINDOW_MILLIS, setAside, pause)
+                    started = Run(request, id, budgetMillis?.let { now + it }, now + connectMillis, setAside, connectMillis)
                         .also { running = it }
                     problem = null
                     deferred = false
@@ -821,8 +866,10 @@ internal class Transfers(
         var cancelled = false
         var reachable = emptySet<String>()
         try {
-            result = interruption(run, starting = true) ?: awaitStartup(run)
-                ?: (if (request.kind == SyncKind.UPDATE) awaitComputer(run) else null) ?: sendChanges(run) ?: execute(run)
+            // Before the gate: a computer the probe hears gives a run without an internet pass its local one.
+            backend.probe(request)
+            result = interruption(run, starting = true) ?: runPasses(run)
+            if (result == NETWORK_PAUSE && !run.passStarted) noPass()
         } catch (e: CancellationException) {
             cancelled = true
             result = instruction(run) ?: systemResult(request, stoppedForConnectivity())
@@ -882,7 +929,8 @@ internal class Transfers(
                             if (result != USER_PAUSE) endPause(request.kind)
                         }
                         // A run that leaves a folder for later does not count: it must not put off the next period.
-                        if (result is TransferResult.Finished && run.synced && request.kind != SyncKind.SINGLE_DOWNLOAD) {
+                        if (((result is TransferResult.Finished && run.synced) || run.syncedEarly) &&
+                            request.kind != SyncKind.SINGLE_DOWNLOAD) {
                             try {
                                 backend.synced()
                             } catch (e: Exception) {
@@ -901,6 +949,60 @@ internal class Transfers(
         }
         return result
     }
+
+    /**
+     * Runs the decision's passes in order, each in its own session. A pass that is not the last
+     * ends when its plan is done or its connect window ends; the internet pass is left out when
+     * the local pass finished with every folder's list read.
+     */
+    private suspend fun runPasses(run: Run): TransferResult {
+        val passes = backend.passes(run.request)
+        if (passes.isEmpty()) return NETWORK_PAUSE
+        var result: TransferResult = TransferResult.Unreachable
+        for ((index, pass) in passes.withIndex()) {
+            if (index > 0) nextPass(run)
+            run.pass = pass
+            run.passStarted = true
+            run.lastPass = index == passes.lastIndex
+            result = awaitStartup(run)
+                ?: (if (run.request.kind == SyncKind.UPDATE) awaitComputer(run) else null) ?: sendChanges(run) ?: execute(run)
+            if (run.lastPass) break
+            if (result !is TransferResult.Finished && result != TransferResult.Unreachable) return result
+            if (run.synced) run.syncedEarly = true
+            if (result is TransferResult.Finished && backend.allConfirmed()) break
+            DiagnosticLog.info("${DiagnosticText.transfer(run.request.kind)} pass ended: ${pass.mode.name.lowercase()}")
+        }
+        return if (result == TransferResult.Unreachable && run.filesDone > 0) TransferResult.Finished(run.filesDone) else result
+    }
+
+    /** Ends the session of the pass that ended, so the next pass's hold picks its own. */
+    private suspend fun nextPass(run: Run) {
+        withContext(NonCancellable) {
+            cancelChange(run)
+            cancelBatch(run)
+            backend.flush()
+            clearActiveBatch()
+            if (run.holdTaken) {
+                run.holdTaken = false
+                backend.release()
+            }
+        }
+        synchronized(lock) { run.closed = false }
+        run.connectBy = nowMillis() + run.connectMillis
+        run.folders = emptySet()
+        run.disconnectedAt = null
+        run.left = emptySet()
+    }
+
+    /** An automatic run, and a pass that is not the last, end after their connect window. */
+    private fun windowed(run: Run): Boolean = run.request.kind == SyncKind.UPDATE || !run.lastPass
+
+    /** Whether [file] may go in this pass now: its class, or a Download now that joined a Sync. */
+    private fun permitted(run: Run, file: TransferFile, priorities: List<FileRef>): Boolean =
+        backend.classOf(file.size) in backend.allowed(run.request, run.pass.mode) || priorities.any { inside(file.ref, it) }
+
+    private fun changeClass(change: PhoneChange): TransferClass =
+        if (change.kind == PhoneChange.Kind.NEW) backend.classOf(change.size) else TransferClass.CHANGES
 
     /** Cancel a single download's suspended preparation and join it before releasing its hold. */
     private suspend fun <T : Any> awaitSelected(request: TransferRequest, work: suspend () -> T): T? {
@@ -924,12 +1026,12 @@ internal class Transfers(
     private suspend fun awaitStartup(run: Run): TransferResult? = coroutineScope {
         val startup = async(start = CoroutineStart.UNDISPATCHED) {
             // The run owns a hold only once the backend counted it: a cancelled acquire releases nothing.
-            backend.acquire(run.request) { run.holdTaken = true }
+            backend.acquire(run.request, run.pass.mode) { run.holdTaken = true }
         }
         try {
             do {
                 interruption(run, starting = true)?.let { return@coroutineScope it }
-                if (run.request.kind == SyncKind.UPDATE && windowEnded(run) && !backend.connected()) {
+                if (windowed(run) && windowEnded(run) && !backend.connected()) {
                     return@coroutineScope TransferResult.Unreachable
                 }
                 // A start that uses the whole time is tried again later, not continued at once.
@@ -988,11 +1090,13 @@ internal class Transfers(
         if (run.request.kind == SyncKind.SINGLE_DOWNLOAD) return null
         val tried = mutableSetOf<String>()
         val skipped = mutableSetOf<String>()
-        while (true) {
+        sending@ while (true) {
             interruption(run)?.let { return it }
             val reachable = backend.reachable()
+            val allowed = backend.allowed(run.request, run.pass.mode)
+            // A new file over the size threshold waits for a pass that carries large files.
             val left = backend.pendingChanges().filter { c ->
-                c.id !in tried && c.folderId !in skipped && c.folderId in reachable &&
+                c.id !in tried && c.folderId !in skipped && c.folderId in reachable && changeClass(c) in allowed &&
                     (run.request.kind != SyncKind.UPDATE || c.failures < MAX_CHANGE_FAILURES)
             }
             showChangesLeft(run, left.size)
@@ -1019,6 +1123,11 @@ internal class Transfers(
                 interruption(run)?.let { result ->
                     cancelChange(run)
                     return result
+                }
+                // Its class lost the network: it stays queued for a pass that carries it.
+                if (changeClass(change) !in backend.allowed(run.request, run.pass.mode)) {
+                    cancelChange(run)
+                    continue@sending
                 }
                 progress = backend.changeProgress(id)
                 if (progress.state != "running") break
@@ -1070,8 +1179,9 @@ internal class Transfers(
             val connected = backend.connected()
             val priorities = synchronized(lock) { run.priorities }
             val read = awaitSelected(run.request) { backend.plan(run.request) } ?: return TransferResult.Stopped
-            // A Download now plans its refs whether selected or not; deselected files are dropped here.
-            val plan = read.files.filter { backend.isKept(it.ref) }.sortedBy { file ->
+            // A Download now plans its refs whether selected or not; deselected files are dropped here,
+            // and so are the files of a class this pass does not carry now.
+            val plan = read.files.filter { backend.isKept(it.ref) && permitted(run, it, priorities) }.sortedBy { file ->
                 priorities.indexOfFirst { inside(file.ref, it) }.takeIf { it >= 0 } ?: priorities.size
             }
             run.folders = plan.mapTo(mutableSetOf()) { it.ref.folderId } - run.stalled
@@ -1087,7 +1197,8 @@ internal class Transfers(
                     continue
                 }
                 if (!close(run)) continue
-                run.synced = awaitSelected(run.request) { backend.finish(run.request) } ?: return TransferResult.Stopped
+                val synced = awaitSelected(run.request) { backend.finish(run.request) } ?: return TransferResult.Stopped
+                run.synced = run.synced || synced
                 return TransferResult.Finished(run.filesDone)
             }
             publish(run, plan)
@@ -1232,8 +1343,9 @@ internal class Transfers(
         }
     }
 
+    /** The priorities changed, or a file of [files] was deselected or lost its class's network. */
     private fun needsReplan(run: Run, priorities: List<FileRef>, files: List<TransferFile>): Boolean =
-        synchronized(lock) { priorities != run.priorities } || files.any { !backend.isKept(it.ref) }
+        synchronized(lock) { priorities != run.priorities } || files.any { !backend.isKept(it.ref) || !permitted(run, it, priorities) }
 
     private fun interruption(run: Run, starting: Boolean = false): TransferResult? {
         trace.transferChecked()
@@ -1266,7 +1378,7 @@ internal class Transfers(
         return null
     }
 
-    private fun gate(run: Run): TransferPause? = backend.gate(run.request) ?: run.pause()
+    private fun gate(run: Run): TransferPause? = backend.gate(run.request)
 
     private fun instruction(run: Run): TransferResult? = synchronized(lock) { run.instruction }
 
@@ -1285,13 +1397,14 @@ internal class Transfers(
     /**
      * Waits until some file of [plan] can download. An automatic run does not hold Syncthing for
      * folders whose computers stay away while others are connected: it ends after its connect window.
+     * A pass that is not the last ends then too, also with no computer connected.
      */
     private suspend fun awaitDevice(run: Run, plan: List<TransferFile>): TransferResult? {
         while (true) {
             interruption(run)?.let { return it }
             val canDownload = if (plan.isEmpty()) backend.connected() else eligible(run, plan).isNotEmpty()
             if (canDownload) return null
-            if (run.request.kind == SyncKind.UPDATE && windowEnded(run) && backend.connected()) {
+            if (windowed(run) && windowEnded(run) && (backend.connected() || !run.lastPass)) {
                 if (!close(run)) return null
                 run.left = plan.mapTo(mutableSetOf()) { it.ref.folderId }
                 backend.finish(run.request)

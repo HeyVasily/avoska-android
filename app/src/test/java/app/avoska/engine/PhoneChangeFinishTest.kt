@@ -301,7 +301,7 @@ class PhoneChangeFinishTest {
         val cache = StatusCache(File(tmp.root, "status.json"))
         cache.save(CachedStatus(PEER, emptyList(), listOf(SharedFolder(FOLDER, "Photos", 1, listOf(PEER)))))
         return RestSyncEngine(
-            scope, process, File(tmp.root, "home"), File(tmp.root, "folders"), selection, cache, catalogue, MutableStateFlow(null),
+            scope, process, File(tmp.root, "home"), File(tmp.root, "folders"), selection, cache, catalogue, MutableStateFlow(Decision.ANYWHERE),
             transferHost = object : TransferHost {
                 override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?) = false
                 override fun enqueueUpdate() = Unit

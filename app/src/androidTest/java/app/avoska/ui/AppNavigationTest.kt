@@ -217,7 +217,7 @@ class AppNavigationTest {
         engine.connectPendingDevices()
         val stack = startStack(engine.status.value)
         compose.setContent { AvoskaTheme { AppNavigation(container, stack, onExit = {}) } }
-        compose.onNodeWithText(compose.activity.getString(R.string.sync)).performClick()
+        compose.onNodeWithText(compose.activity.getString(R.string.action_download_now)).performClick()
         compose.runOnIdle { container.notificationsDenied() }
         compose.onNodeWithText(compose.activity.getString(R.string.message_notifications_off)).assertIsDisplayed()
         compose.onNodeWithText("Books").performClick()

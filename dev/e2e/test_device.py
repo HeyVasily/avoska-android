@@ -15,7 +15,8 @@ from unittest.mock import Mock, call, patch
 
 from dev.e2e.device import CLOSE_DIALOGS, Device, Failure, PACKAGES, PROBE_STATE, REFUSED, WINDOWS, negate, waits
 from dev.e2e.run import (
-    FOLDER, SERIES_FILES, Scenario, background_sync_restarted, background_transfer_finished, sync_published_with_reuse,
+    FOLDER, SERIES_FILES, Scenario, background_sync_restarted, background_transfer_finished, not_local,
+    sync_published_with_reuse,
 )
 from dev.e2e.ui import UI
 from dev.e2e.vlc import CLIP, CLIP_PATH, Playback
@@ -446,7 +447,7 @@ class FakeDeviceTest(unittest.TestCase):
     def test_network_pause_matches_the_reason_in_the_sync_bar(self):
         with patch.dict(os.environ, {"PEER_DIR": str(self.out), "PEER_ID": "peer"}):
             scenario = Scenario(self.out)
-        for reason, expected in (("Sync is set to Wi-Fi only", True),
+        for reason, expected in (("Changes sync on Wi-Fi", True),
                                  ("No network connection", True), ("Device paused", False)):
             xml = f"""<hierarchy>
               <node text="Sync paused" bounds="[10,10][50,30]" />
@@ -582,7 +583,8 @@ class FakeDeviceTest(unittest.TestCase):
         scenario.hold_transfer, scenario.pause_peer = Mock(), Mock()
         scenario.wait = lambda seconds, description, predicate, *args: self.assertIs(predicate(*args), True, description)
         scenario.cursor = lambda: {"job": {"ends": 1}, "downloads": {"published": 2}}
-        scenario.device.snapshot = {"job": {"ends": 2, "result": "Finished(files=0)"}, "downloads": {"published": 2}}
+        scenario.device.snapshot = {"job": {"ends": 2, "result": "Finished(files=0)"}, "downloads": {"published": 2},
+                                   "transfer": {"phase": "IDLE"}}
         scenario.device.probe_holds.side_effect = lambda predicate: predicate(scenario.device.snapshot)
         scenario.device.library_has.return_value = False
         scenario.ui.enabled.return_value = scenario.ui.has.return_value = True
@@ -614,6 +616,49 @@ class FakeDeviceTest(unittest.TestCase):
         scenario.ui.tap_switch.side_effect = toggle
         scenario.open_peer_gate = reconnect
         scenario.deselect_in_flight()
+
+    def test_mobile_data_case_runs_through_on_a_non_local_peer_and_restores_it(self):
+        scenario = self.scenario()
+        scenario.ui, scenario.device = Mock(), Mock()
+        scenario.peer_id = "peer"
+        waited = []
+
+        def wait(_, description, observer, *args):
+            waited.append(description)
+            observer(*args)
+
+        before = {"boot": "b", "job": {"starts": 1, "ends": 1}}
+        after = {"boot": "b", "transfer": {"phase": "IDLE"},
+                 "job": {"starts": 2, "ends": 2, "result": f"Finished(files={len(SERIES_FILES)})"}}
+
+        def probe(_, description, predicate):
+            waited.append(description)
+            self.assertTrue(predicate(after), description)
+
+        scenario.wait, scenario.wait_probe, scenario.cursor = wait, probe, lambda: before
+        scenario.expect = lambda description, predicate: self.assertTrue(predicate(after), description)
+        for name in ("set_levels", "automatic_sync", "set_peer_gate", "patch_phone_config", "set_static_peer_address",
+                     "peer_address_local", "transfer_screenshot", "check", "deselect_with_dialog", "removal_settled",
+                     "matches_peer_file", "peer_connected", "wifi_on", "metered_default"):
+            setattr(scenario, name, Mock())
+        env = {"E2E_SIZES": "4095 4096", "PEER_WAN_BEP": "192.0.2.7:4000", "PEER_ON_LINK": "1", "WAN_GATE_PORT": "9"}
+        with patch.dict(os.environ, env):
+            scenario.mobile_data_case()
+        for description in ("the phone's link to the peer is not local", "Sizes/4096.bin arrives over mobile data",
+                            "Download now asks before using mobile data", f"{SERIES_FILES[-1]} arrives over mobile data"):
+            self.assertIn(description, waited)
+        self.assertEqual(scenario.set_peer_gate.call_args_list,
+                         [call("open", port="9"), call("refuse"), call("refuse", port="9"), call("open")])
+        scenario.patch_phone_config.assert_called_with("/rest/config/devices/peer", "addresses", ["tcp://192.0.2.7:4000"])
+        scenario.set_static_peer_address.assert_called_once_with()
+        scenario.set_levels.assert_called_with("WIFI", "WIFI")
+
+    def test_a_link_counts_as_not_local_only_when_no_link_is(self):
+        local = {"isLocal": True, "type": "tcp-client"}
+        routed = {"isLocal": False, "type": "tcp-client"}
+        self.assertTrue(not_local({"connected": True, "primary": routed, "secondary": []}))
+        self.assertFalse(not_local({"connected": True, "primary": routed, "secondary": [local]}))
+        self.assertFalse(not_local({"connected": False, "primary": routed}))
 
     def test_timeout_keeps_the_peer_connected_and_checks_the_callback_result(self):
         scenario = self.scenario()

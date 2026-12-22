@@ -85,6 +85,8 @@ func Start(home, networkJSON, deviceName string) (err error) {
 	if instance != nil {
 		return ErrRunning
 	}
+	// The probe holds Syncthing's local discovery port.
+	stopProbe()
 	network, err := parseNetwork(networkJSON)
 	if err != nil {
 		return err

@@ -22,6 +22,7 @@ import app.avoska.engine.DemoFile
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FileRef
 import app.avoska.engine.FolderOffer
+import app.avoska.engine.LocalCopy
 import app.avoska.engine.MB
 import app.avoska.engine.SyncEngine
 import app.avoska.engine.TransferPause
@@ -72,7 +73,8 @@ class FilesScreenTest {
 
     @Test
     fun rendersTheFileSizeAndIdleFreeSpaceHint() {
-        val file = DemoData.files().first { it.ref.path == "Series/Episode 01.mkv" }
+        // Selected and not on the phone yet: the bar shows only with work.
+        val file = DemoData.files().first { it.ref.path == "Series/Episode 01.mkv" }.copy(local = LocalCopy.NONE)
         compose.setContent {
             val scope = rememberCoroutineScope()
             val engine = remember {

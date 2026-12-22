@@ -19,6 +19,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.avoska.engine.CachedStatus
 import app.avoska.engine.Catalogue
+import app.avoska.engine.Decision
 import app.avoska.engine.IndexedFile
 import app.avoska.engine.PhoneChange
 import app.avoska.engine.PhoneChanges
@@ -111,7 +112,7 @@ class ShareTargetTest {
         cache.save(CachedStatus(PEER, emptyList(), listOf(SharedFolder(FOLDER, "Photos", 1, listOf(PEER)))))
         return RestSyncEngine(
             scope, NoProcess, File(root, "home"), File(root, "folders"), SelectionStore(File(root, "selection.json")),
-            cache, Catalogue(File(root, "catalogue.json"), File(root, "library")), MutableStateFlow(null),
+            cache, Catalogue(File(root, "catalogue.json"), File(root, "library")), MutableStateFlow(Decision.ANYWHERE),
             transferHost = object : TransferHost {
                 override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?) = false
                 override fun enqueueUpdate() = Unit

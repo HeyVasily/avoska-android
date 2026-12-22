@@ -7,10 +7,10 @@ import androidx.work.WorkerParameters
 import app.avoska.AvoskaApp
 import app.avoska.DebugHooks
 import app.avoska.diagnostics.DiagnosticLog
-import app.avoska.engine.SyncKind
+import app.avoska.engine.TransferPause
 import app.avoska.engine.TransferPhase
-import app.avoska.engine.TransferRequest
 import app.avoska.engine.TransferResult
+import app.avoska.engine.Transfers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -34,7 +34,8 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
         val tier = run.tier
         val trace = DebugHooks.engineTrace
         trace.workerStarted(tier.name)
-        val request = TransferRequest(SyncKind.UPDATE)
+        val request = run.request
+        val state = container.background
         val notifications = TransferNotifications(applicationContext)
         notifications.createChannel()
         // Shown once there is something to download, and refreshed every few seconds.
@@ -57,17 +58,22 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
         val discovery = applicationContext.localDiscoveryLock()
         var result: TransferResult? = null
         var leftReachable = false
+        var noPass = false
         try {
             // A stop releases the lock at once, while the run still flushes and releases Syncthing.
             result = holdingUntilStopped(discovery) {
                 transfers.run(
-                    request, ::stoppedForConnectivity, budgetMillis = UPDATE_BUDGET_MILLIS,
+                    request, ::stoppedForConnectivity, budgetMillis = updateBudget(tier, state?.chargeTimedOut == true),
                     setAside = run.setAside, admitted = { container.updateAllowed(tier) },
-                    pause = { container.updatePause(tier) }, leftReachable = { leftReachable = true },
+                    leftReachable = { leftReachable = true },
+                    noPass = { noPass = true },
+                    connectMillis = if (tier == UpdateTier.URGENT) URGENT_CONNECT_MILLIS else Transfers.CONNECT_WINDOW_MILLIS,
                 )
             }
         } catch (e: CancellationException) {
             trace.workerStopped(stopReason)
+            // This device does not give a charging run its longer time: the plain budget from now on.
+            if (tier == UpdateTier.CHARGE && stopReason == WorkInfo.STOP_REASON_TIMEOUT) state?.chargeTimedOut = true
             throw e
         } finally {
             discovery?.release()
@@ -77,6 +83,9 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
         }
         trace.workerEnded(result)
         notifications.result(request, result, transfers.state.value.takeIf { it.request == request }?.status)
+        val afterPause = if (result == TransferResult.Paused(TransferPause.NETWORK)) {
+            afterNetworkPause(run, container.updateNetwork(), noPass, container::networkMeets)
+        } else null
         when {
             // Cancels this work, whose result then no longer matters.
             result is TransferResult.Continued ->
@@ -84,9 +93,11 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
             leftReachable && !run.again -> if (container.runAgain(id, run)) {
                 DiagnosticLog.info("Automatic sync looks for the files it left again in 15 minutes")
             }
+            afterPause == AfterNetworkPause.WAIT -> replaced = container.continueUpdate(id, run.waiting(container.updateNetwork()))
             else -> container.forgetAgain(id, tier)
         }
-        workResult(result)
+        // Trying again would only probe again: the next check or offer comes on schedule.
+        if (afterPause == AfterNetworkPause.DONE) Result.success() else workResult(result)
     }
 
     private fun stoppedForConnectivity() = stopReason == WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY

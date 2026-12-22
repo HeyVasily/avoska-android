@@ -47,10 +47,11 @@ internal class TransferNotifications(private val context: Context) {
 
     fun clear(id: Int) = manager.cancel(id)
 
-    /** Notices meant for a user away from Avoska: background completions and a waiting update. */
+    /** Notices meant for a user away from Avoska: background completions, a waiting update, days without a sync. */
     fun clearBackgroundCompletions() {
         SyncKind.entries.forEach { clear(backgroundCompletionId(it)) }
         clear(UPDATE_WAITING_ID)
+        clear(NOT_SYNCED_ID)
     }
 
     fun running(request: TransferRequest, status: SyncStatus? = null): Notification {
@@ -93,6 +94,17 @@ internal class TransferNotifications(private val context: Context) {
         val sync = TransferIntents.open(context, TransferRequest(SyncKind.SYNC))
         show(UPDATE_WAITING_ID, builder(R.string.update_waiting).apply {
             text(context.getString(R.string.update_waiting_text))
+            setContentIntent(sync)
+            setAutoCancel(true)
+            addAction(action(R.string.sync_now, sync))
+        }.build())
+    }
+
+    /** Three days without a sync: Sync now opens Avoska and starts one. */
+    fun notSynced() {
+        val sync = TransferIntents.open(context, TransferRequest(SyncKind.SYNC))
+        show(NOT_SYNCED_ID, builder(R.string.not_synced).apply {
+            text(context.getString(R.string.not_synced_text))
             setContentIntent(sync)
             setAutoCancel(true)
             addAction(action(R.string.sync_now, sync))
@@ -216,6 +228,7 @@ internal class TransferNotifications(private val context: Context) {
         private const val DOWNLOAD_BACKGROUND_FINISHED_ID = 718
         const val UPDATE_WAITING_ID = 719
         private const val UPDATE_BACKGROUND_FINISHED_ID = 720
+        private const val NOT_SYNCED_ID = 721
 
         fun resultId(kind: SyncKind): Int = when (kind) {
             SyncKind.SYNC -> SYNC_RESULT_ID

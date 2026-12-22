@@ -97,46 +97,43 @@ internal fun localOnlyOptions(options: String, subnets: List<String>? = null): S
     return JsonObject(saved + local).toString()
 }
 
-/** The options of a session: local-only ones while the [held] session needs them. */
-internal fun sessionNetworkOptions(applied: String, held: HeldSession?): String =
-    if (held?.localOnly == true) localOnlyOptions(applied, held.subnets) else applied
+/**
+ * The options of a session: local-only ones while the [held] session needs them, or without a hold
+ * while the visible app's [mode] ([Decision.session]) does.
+ */
+internal fun sessionNetworkOptions(applied: String, held: HeldSession?, mode: SessionMode = SessionMode.INTERNET): String =
+    if ((held?.mode ?: mode) == SessionMode.LOCAL) localOnlyOptions(applied, held?.subnets) else applied
 
 /**
- * What the Sync network setting asks of a run now, read from the current network and setting.
- * [localNetwork] is set when the run must work in a local-only session: it names the network
- * (Android's network and its addresses and routes) that session is bound to. An automatic run's
- * session admits only [subnets], those of the phone's own hotspot or cable.
+ * The run that took the first hold, and the session its pass chose: an internet one, or a
+ * local-only one bound to the default network [networkKey] it started on, admitting only
+ * [subnets] when the probe heard the computer there (null: every local network).
  */
-internal data class SyncPolicy(val blocked: Boolean, val localNetwork: String? = null, val subnets: List<String>? = null)
+internal data class HeldSession(
+    val kind: SyncKind,
+    val mode: SessionMode = SessionMode.INTERNET,
+    val networkKey: String? = null,
+    val subnets: List<String>? = null,
+)
 
 /**
- * The run that took the first hold, and the session it chose then: local-only and bound to
- * [localNetwork], or normal when that is null. [subnets] as in [SyncPolicy].
+ * Whether a run of [kind] may transfer under [decision]. Download now ignores the levels. The run
+ * that holds the session keeps it only while the decision allows that session: a local-only one on
+ * the same default network (a local-only run outlasts its local link), an internet one while the
+ * levels allow changes on the network. Otherwise it ends with a network pause, and the next run
+ * picks its passes afresh. Other runs need a pass.
  */
-internal data class HeldSession(val kind: SyncKind, val localNetwork: String? = null, val subnets: List<String>? = null) {
-    val localOnly get() = localNetwork != null
-}
-
-/** The hold a run of [kind] takes: all but Download now work local-only on a network that needs it. */
-internal fun heldSession(kind: SyncKind, policy: SyncPolicy) =
-    if (kind == SyncKind.SINGLE_DOWNLOAD) HeldSession(kind) else HeldSession(kind, policy.localNetwork, policy.subnets)
-
-/**
- * Whether a run of [kind] may transfer. Download now ignores the network setting. The run that
- * holds the session keeps it only while the policy asks for the same session: a local-only one
- * on the same network, or a normal one while the setting allows the network. Otherwise it ends
- * with a network pause, and the next run picks its session afresh. A local-only Sync outlasts its
- * local link, an automatic run ends with the tethering that allowed it. Other runs follow the setting.
- */
-internal fun transferGate(kind: SyncKind, offline: Boolean, held: HeldSession?, policy: SyncPolicy): TransferPause? =
+internal fun transferGate(kind: SyncKind, offline: Boolean, held: HeldSession?, decision: Decision): TransferPause? =
     when {
         offline -> TransferPause.OFFLINE
         kind == SyncKind.SINGLE_DOWNLOAD -> null
-        kind == SyncKind.UPDATE && policy.blocked -> TransferPause.NETWORK
         held?.kind == kind -> TransferPause.NETWORK.takeIf {
-            held.localNetwork != policy.localNetwork || held.subnets != policy.subnets || (!held.localOnly && policy.blocked)
+            when (held.mode) {
+                SessionMode.LOCAL -> held.networkKey != (decision.networkKey ?: "")
+                SessionMode.INTERNET -> TransferClass.CHANGES !in decision.internet
+            }
         }
-        policy.blocked -> TransferPause.NETWORK
+        decision.passes.isEmpty() -> TransferPause.NETWORK
         else -> null
     }
 

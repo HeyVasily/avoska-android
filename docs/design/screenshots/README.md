@@ -25,6 +25,15 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Delete everywhere confirmation | `files-delete-light.png` | `files-delete-dark.png` | none |
 | Rename dialog | `files-rename-light.png` | `files-rename-dark.png` | none |
 | Folder menu, folder on the phone | `files-folder-menu-light.png` | `files-folder-menu-dark.png` | none |
+| Bar on mobile data with changes and large files kept for Wi-Fi | `files-bar-mobile-light.png` | `files-bar-mobile-dark.png` | none |
+| Bar while large files wait for Wi-Fi | `files-bar-large-wait-light.png` | `files-bar-large-wait-dark.png` | none |
+| Bar with changes to send | `files-bar-send-light.png` | `files-bar-send-dark.png` | none |
+| Bar after a failure, Try again | `files-bar-failed-light.png` | `files-bar-failed-dark.png` | none |
+| One-time download over mobile data | `files-once-light.png` | `files-once-dark.png` | none |
+| One-time download and send over mobile data | `files-once-both-light.png` | `files-once-both-dark.png` | none |
+| One-time send over mobile data | `files-once-send-light.png` | `files-once-send-dark.png` | none |
+| Pull to refresh while roaming | `files-once-roaming-light.png` | `files-once-roaming-dark.png` | none |
+| Folder menu with Download now, folder not on the phone | `files-folder-download-light.png` | `files-folder-download-dark.png` | none |
 | Delete everywhere confirmation, folder | `files-folder-delete-light.png` | `files-folder-delete-dark.png` | none |
 | Changes from the phone in their rows, with the line of pending changes | `files-changes-light.png` | `files-changes-dark.png` | none |
 | Menu of a folder with a waiting delete | `files-changes-menu-light.png` | `files-changes-menu-dark.png` | none |
@@ -37,7 +46,9 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Settings, Backup section | `settings-backup-light.png` | `settings-backup-dark.png` | none |
 | Import settings confirmation | `settings-import-light.png` | `settings-import-dark.png` | none |
 | Notice after a restore | `restore-notice-light.png` | `restore-notice-dark.png` | none |
-| Sync network | `sync-network-light.png` | `sync-network-dark.png` | `settings.html` |
+| Sync changes on | `changes-network-light.png` | `changes-network-dark.png` | `settings.html` |
+| Download large files on | `large-network-light.png` | `large-network-dark.png` | none |
+| Large file size | `large-file-size-light.png` | `large-file-size-dark.png` | none |
 | Data used | `data-used-light.png` | `data-used-dark.png` | none |
 | View log | `view-log-light.png` | `view-log-dark.png` | none |
 | Discovery and relays | `network-servers-light.png` | `network-servers-dark.png` | none |

@@ -1,5 +1,6 @@
 package app.avoska.engine
 
+import app.avoska.transfer.NetworkState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -49,6 +50,23 @@ class PhoneChangeAddTest {
         assertEquals("text", changes.outboxFile(ids[1]).readText())
         assertTrue("no part file is left", changes.outbox.listFiles().orEmpty().none { it.name.endsWith(".tmp") })
         assertEquals(2, engine.status.value.queuedChanges)
+    }
+
+    @Test
+    fun aLargeSharedFileCountsAsWaitingWhereLargeFilesWaitForWiFi() {
+        val changes = changes()
+        val mobile = NetworkState(metered = true, roaming = false, key = "mobile")
+        val levels = SyncLevels(NetworkLevel.WIFI_MOBILE, NetworkLevel.WIFI, SyncLevels.LARGE_SIZES.first())
+        val engine = engine(changes, decision = decide(levels, mobile, local = false))
+        val video = ByteArray(2_000_000)
+        runBlocking {
+            engine.addFiles(FOLDER, listOf(
+                NewFile("Clips/a.mp4", video.size.toLong()) { video.inputStream() },
+                NewFile("Clips/b.txt", null) { "text".byteInputStream() },
+            ))
+        }
+        awaitTrue { engine.status.value.queuedChanges == 2 }
+        assertEquals(1 to video.size.toLong(), engine.status.value.let { it.waitingChanges to it.waitingSendBytes })
     }
 
     @Test
@@ -122,12 +140,13 @@ class PhoneChangeAddTest {
     private fun engine(
         changes: PhoneChanges,
         catalogue: Catalogue = Catalogue(File(tmp.root, "catalogue.json"), File(tmp.root, "library")),
+        decision: Decision = Decision.ANYWHERE,
     ): RestSyncEngine {
         val cache = StatusCache(File(tmp.root, "status.json"))
         cache.save(CachedStatus(PEER, emptyList(), listOf(SharedFolder(FOLDER, "Photos", 1, listOf(PEER)))))
         return RestSyncEngine(
             scope, NoProcess, File(tmp.root, "home"), File(tmp.root, "folders"), SelectionStore(File(tmp.root, "selection.json")),
-            cache, catalogue, MutableStateFlow(null),
+            cache, catalogue, MutableStateFlow(decision),
             transferHost = object : TransferHost {
                 override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?) = false
                 override fun enqueueUpdate() = Unit

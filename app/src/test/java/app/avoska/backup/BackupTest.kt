@@ -1,14 +1,15 @@
 package app.avoska.backup
 
 import app.avoska.AppSettings
-import app.avoska.SyncNetwork
 import app.avoska.engine.CachedStatus
 import app.avoska.engine.DataUsed
 import app.avoska.engine.DemoData
 import app.avoska.engine.Device
+import app.avoska.engine.NetworkLevel
 import app.avoska.engine.SelectionStore
 import app.avoska.engine.SharedFolder
 import app.avoska.engine.StatusCache
+import app.avoska.engine.SyncLevels
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -29,7 +30,8 @@ class BackupTest {
     /** A phone with a laptop sharing Movies, and a NAS that holds Books only under a folder password. */
     private fun phone(files: File) {
         AppSettings(File(files, "settings.properties")).apply {
-            setSyncNetwork(SyncNetwork.ANY)
+            setChangesLevel(NetworkLevel.EVERYWHERE)
+            setLargeBytes(20_000_000)
             setPlayWithScreenOff(false)
             addDataUsed(YearMonth.of(2026, 12), DataUsed(local = 5, internet = 7))
         }
@@ -56,7 +58,7 @@ class BackupTest {
         assertEquals(document, BackupDocument.decode(document.encode()))
         assertEquals(listOf(laptop, nas), document.computers.map { it.id })
         assertEquals(listOf(BackupFolder("movies", "Movies", listOf(laptop), mapOf("Trips" to true))), document.folders)
-        assertEquals(SyncNetwork.ANY, document.settings.syncNetwork)
+        assertEquals(SyncLevels(NetworkLevel.EVERYWHERE, NetworkLevel.WIFI, 20_000_000), document.settings.levels)
         for (absent in listOf(own, "192.0.2.10", "PRIVATE KEY", "dataUsed", "books")) {
             assertFalse("the backup holds $absent", text.contains(absent))
         }
@@ -76,7 +78,7 @@ class BackupTest {
 
         assertTrue(added)
         val prefs = settings.preferences.value
-        assertEquals(SyncNetwork.ANY, prefs.syncNetwork)
+        assertEquals(SyncLevels(NetworkLevel.EVERYWHERE, NetworkLevel.WIFI, 20_000_000), prefs.levels)
         assertFalse(prefs.playWithScreenOff)
         assertTrue(prefs.restoreNotice)
         assertEquals("the phone's own data used stays", 1, prefs.dataUsed.size)
@@ -106,13 +108,32 @@ class BackupTest {
         val bad = listOf(
             "not json",
             good.replace("avoska-settings", "other-app"),
-            good.replace("\"version\":1", "\"version\":2"),
+            good.replace("\"version\":2", "\"version\":3"),
             good.replace(laptop, laptop.dropLast(1) + "B"),
-            good.replace("\"syncNetwork\":\"ANY\"", "\"syncNetwork\":\"SOMETIMES\""),
+            good.replace("\"changesNetwork\":\"EVERYWHERE\"", "\"changesNetwork\":\"SOMETIMES\""),
+            // Large files wider than changes.
+            good.replace("\"changesNetwork\":\"EVERYWHERE\"", "\"changesNetwork\":\"LOCAL\""),
+            good.replace("\"largeFileBytes\":20000000", "\"largeFileBytes\":7"),
+            // Version 1 has the single setting instead.
+            good.replace("\"version\":2", "\"version\":1"),
             good.replace("\"keep\":{\"Trips\":true}", "\"keep\":{\"Trips\":\"yes\"}"),
             good + " ".repeat(BackupDocument.MAX_BYTES),
         )
         for (text in bad) assertNull(text.take(80), BackupDocument.decode(text.toByteArray()))
+    }
+
+    @Test
+    fun aVersionOneDocumentMapsItsSyncNetworkWithoutWidening() {
+        phone(tmp.root)
+        val v2 = checkNotNull(BackupSource(tmp.root).read()).encode().toString(Charsets.UTF_8)
+        val v1 = Regex("\"changesNetwork\":\"\\w+\",\"largeNetwork\":\"\\w+\",\"largeFileBytes\":\\d+")
+            .replace(v2.replace("\"version\":2", "\"version\":1"), "\"syncNetwork\":\"OFF\"")
+        val settings = checkNotNull(BackupDocument.decode(v1.toByteArray())).settings
+        assertEquals(SyncLevels(NetworkLevel.LOCAL, NetworkLevel.LOCAL), settings.levels)
+        assertFalse(settings.backgroundSync)
+        val any = checkNotNull(BackupDocument.decode(v1.replace("\"OFF\"", "\"ANY\"").toByteArray())).settings
+        assertEquals(SyncLevels(NetworkLevel.EVERYWHERE, NetworkLevel.EVERYWHERE), any.levels)
+        assertTrue(any.backgroundSync)
     }
 
     @Test

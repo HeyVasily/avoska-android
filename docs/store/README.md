@@ -21,7 +21,7 @@ the suggested one; the plain or dark sets are alternatives. The listing order an
 | 2 | `store-files-on-device` | Everything you keep works offline |
 | 3 | `store-files-menu` | Open any file in the app you choose |
 | 4 | `store-share` | Send files from the phone to your computers |
-| 5 | `sync-network` | Sync on the networks you choose |
+| 5 | `changes-network` | Sync on the networks you choose |
 | 6 | `store-files-syncing` | New files arrive by themselves |
 | 7 | `store-files-search` | Find any file in every folder |
 | 8 | `add-device` | Pair a computer with its QR code |
@@ -30,7 +30,7 @@ The screens are debug scenes ([screenshots README](../design/screenshots/README.
 demo data, with the status bar in SystemUI demo mode: clock 12:00, full battery and Wi-Fi. The
 `store-*` scenes exist for this listing: they show the shared folder "My files" from
 `app/src/debug/java/app/avoska/StoreDemoData.kt`, with tickets, books, apps, Linux images,
-films, talks and podcasts, some on the phone and one downloading. `sync-network` and
+films, talks and podcasts, some on the phone and one downloading. `changes-network` and
 `add-device` are the design scenes. Store scenes stay out of `dev/screenshots.sh`'s default run,
 so the design screenshots keep their own data.
 

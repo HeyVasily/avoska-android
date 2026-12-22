@@ -21,7 +21,6 @@ import kotlinx.coroutines.launch
 class SyncJobService : JobService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val active = mutableMapOf<Int, RunningJob>()
-    private var finishingSync: RunningJob? = null
 
     override fun onStartJob(params: JobParameters): Boolean {
         DebugHooks.engineTrace.jobStarted()
@@ -37,7 +36,6 @@ class SyncJobService : JobService() {
         val job = RunningJob(
             request, transfers, params.extras.getString(SYNC_CONSTRAINT), applicationContext.localDiscoveryLock(), attempt,
         )
-        if (params.jobId == JOB_ID) finishingSync = null
         active[params.jobId] = job
         val notificationId = if (request.kind == SyncKind.SYNC) TransferNotifications.JOB_RUNNING_ID
             else TransferNotifications.DOWNLOAD_RUNNING_ID
@@ -74,7 +72,10 @@ class SyncJobService : JobService() {
                 DebugHooks.engineTrace.jobEnded(result)
                 if (active[params.jobId] === job) {
                     val status = transfers.state.value.takeIf { it.request == request }?.status
-                    end = syncJobEnd(request.kind, result, status != null, transfers.syncStartRefused())
+                    end = syncJobEnd(
+                        request.kind, result, status != null, transfers.syncStartRefused(),
+                        noNetwork = container.noNetwork,
+                    )
                     if (end == SyncJobEnd.REPORT) notifications.result(request, result, status)
                 }
             } finally {
@@ -82,26 +83,11 @@ class SyncJobService : JobService() {
                 job.discovery?.release()
                 if (active[params.jobId] === job) {
                     active.remove(params.jobId)
-                    val retry = end == SyncJobEnd.RETRY
-                    if (!job.stopped && end == SyncJobEnd.REFUSED) {
-                        // The refusal cancelled this job and shows the pause: finish without a retry.
-                        jobFinished(params, false)
-                    } else if (!job.stopped) {
-                        // Wait for the network the setting needs now: Android stops this job for its replacement.
-                        val needed = container.syncConstraint()
-                        val refresh = if (retry && job.constraint != needed.name) {
-                            container.refreshSyncJob()
-                        } else SyncJobRefresh.KEPT
-                        if (refusalCancelsSyncJob(refresh)) {
-                            transfers.syncNotRescheduled()
-                            jobFinished(params, false)
-                        } else if (refresh != SyncJobRefresh.REPLACED) {
-                            // Kept, or a refused loosening: this job retries on its own network.
-                            // Android can deliver a stop that was queued before this finish reply.
-                            if (retry) finishingSync = job
-                            jobFinished(params, retry)
-                        }
-                    }
+                    // A Sync without any network waits for one, as Android's own stop of the job
+                    // does; a Sync on a network the levels do not allow ends, and the automatic
+                    // runs take its work; a refused Sync shows its pause.
+                    if (!job.stopped) jobFinished(params, end == SyncJobEnd.RETRY)
+                    if (end == SyncJobEnd.ENDED) transfers.syncEnded()
                 }
             }
         }
@@ -113,8 +99,7 @@ class SyncJobService : JobService() {
         val connectivity = params.stopReason == JobParameters.STOP_REASON_CONSTRAINT_CONNECTIVITY
         val request = TransferIntents.decode(params.extras)
         val constraint = params.extras.getString(SYNC_CONSTRAINT)
-        val job = active[params.jobId] ?: return connectivity && params.jobId == JOB_ID &&
-            finishingSync?.connectivityStoppedAfterFinish(request, constraint) == true
+        val job = active[params.jobId] ?: return false
         if (!job.matches(request, constraint) || (job.attempt != null && job.attempt != params.downloadAttempt())) return false
         job.stopped = true
         // The coroutine may still flush parts; the job no longer runs.
@@ -149,9 +134,6 @@ class SyncJobService : JobService() {
 
         fun matches(request: TransferRequest?, constraint: String?): Boolean =
             this.request == request && this.constraint == constraint
-
-        fun connectivityStoppedAfterFinish(request: TransferRequest?, constraint: String?): Boolean =
-            matches(request, constraint) && transfers.waitingSyncConnectivityStopped()
     }
 
     companion object {
@@ -163,15 +145,19 @@ class SyncJobService : JobService() {
 }
 
 /** How a transfer job ends after its run. */
-internal enum class SyncJobEnd { QUIET, REPORT, RETRY, REFUSED }
+internal enum class SyncJobEnd { QUIET, REPORT, RETRY, REFUSED, ENDED }
 
 /**
- * A Sync whose job Android refused ([refused]) ends without a retry or a notification of its own;
- * a Sync paused for its network retries; other results are reported unless a pause is not shown.
+ * A Sync whose job Android refused ([refused]) ends without a retry or a notification of its own.
+ * A Sync paused for its network retries when there is no network at all ([noNetwork]), as
+ * Android's stop of its job for connectivity does; on a network the levels do not allow it ends
+ * without a retry or a notification ([SyncJobEnd.ENDED]) and the automatic runs take its work.
+ * Other results are reported unless a pause is not shown.
  */
-internal fun syncJobEnd(kind: SyncKind, result: TransferResult, shown: Boolean, refused: Boolean): SyncJobEnd = when {
+internal fun syncJobEnd(kind: SyncKind, result: TransferResult, shown: Boolean, refused: Boolean, noNetwork: Boolean = false): SyncJobEnd = when {
     kind == SyncKind.SYNC && refused -> SyncJobEnd.REFUSED
-    kind == SyncKind.SYNC && result == TransferResult.Paused(TransferPause.NETWORK) -> SyncJobEnd.RETRY
+    kind == SyncKind.SYNC && result == TransferResult.Paused(TransferPause.NETWORK) ->
+        if (noNetwork) SyncJobEnd.RETRY else SyncJobEnd.ENDED
     result !is TransferResult.Paused || shown -> SyncJobEnd.REPORT
     else -> SyncJobEnd.QUIET
 }

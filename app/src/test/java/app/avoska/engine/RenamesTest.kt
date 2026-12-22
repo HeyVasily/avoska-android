@@ -3,6 +3,10 @@ package app.avoska.engine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.JsonObject
@@ -213,8 +217,10 @@ class RenamesTest {
         val catalogue = Catalogue(catalogueFile, library)
         private val engine = engine()
 
-        /** No removal runs any more, as if the process were busy with it. */
-        fun stopEngine() = scope.cancel()
+        /** No removal runs any more, as if the process were busy with it; work already in flight ends first. */
+        fun stopEngine() = runBlocking {
+            withTimeout(10_000) { checkNotNull(scope.coroutineContext[Job]).cancelAndJoin() }
+        }
 
         fun write(path: String, content: String) {
             index[path] = IndexedFile(path, IndexState.FILE, identity(path, content))
@@ -296,7 +302,7 @@ class RenamesTest {
                 override fun stagedBytes(target: File) = 0L
             }
             return RestSyncEngine(
-                scope, process, File(dir, "home"), File(dir, "folders"), selection, cache, catalogue, MutableStateFlow(null),
+                scope, process, File(dir, "home"), File(dir, "folders"), selection, cache, catalogue, MutableStateFlow(Decision.ANYWHERE),
                 transferHost = object : TransferHost {
                     override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?) = false
                     override fun enqueueUpdate() = Unit

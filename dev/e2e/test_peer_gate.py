@@ -2,6 +2,7 @@
 
 import asyncio
 import unittest
+from unittest.mock import patch
 
 from dev.e2e.peer_gate import Relay
 
@@ -73,6 +74,66 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
                     writer.close()
                     await control_writer.wait_closed()
                     await writer.wait_closed()
+
+    async def test_refuse_turns_new_connections_away_until_open(self):
+        async def peer(reader, writer):
+            writer.write(b"hello")
+            await writer.drain()
+            await reader.read()
+            writer.close()
+
+        async def command(port, line):
+            control_reader, control_writer = await asyncio.open_connection("127.0.0.1", port)
+            control_writer.write(line)
+            await control_writer.drain()
+            self.assertEqual(await asyncio.wait_for(control_reader.readline(), 3), b"ok\n")
+            control_writer.close()
+            await control_writer.wait_closed()
+
+        async with await asyncio.start_server(peer, "127.0.0.1", 0) as backend:
+            relay = Relay(backend.sockets[0].getsockname()[1])
+            async with (await asyncio.start_server(relay.forward, "127.0.0.1", 0) as data,
+                        await asyncio.start_server(relay.control, "127.0.0.1", 0) as control):
+                data_port = data.sockets[0].getsockname()[1]
+                control_port = control.sockets[0].getsockname()[1]
+                await command(control_port, b"refuse\n")
+                reader, writer = await asyncio.open_connection("127.0.0.1", data_port)
+                self.assertEqual(await asyncio.wait_for(reader.read(), 3), b"")
+                writer.close()
+                await command(control_port, b"open\n")
+                reader, writer = await asyncio.open_connection("127.0.0.1", data_port)
+                try:
+                    self.assertEqual(await asyncio.wait_for(reader.readexactly(5), 3), b"hello")
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+
+    async def test_the_log_says_which_side_ended_a_connection(self):
+        async def peer(reader, writer):
+            if await reader.read(4) == b"bye!":
+                writer.close()
+            else:
+                await reader.read()
+                writer.close()
+
+        async with await asyncio.start_server(peer, "127.0.0.1", 0) as backend:
+            relay = Relay(backend.sockets[0].getsockname()[1])
+            async with await asyncio.start_server(relay.forward, "127.0.0.1", 0) as server:
+                port = server.sockets[0].getsockname()[1]
+                for message, ended in ((b"bye!", "peer closed first"), (b"stay", "phone closed first")):
+                    with self.subTest(ended=ended), patch("dev.e2e.peer_gate.log") as log:
+                        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                        writer.write(message)
+                        await writer.drain()
+                        if ended == "phone closed first":
+                            writer.close()
+                        await asyncio.wait_for(reader.read(), 3)
+                        writer.close()
+                        for _ in range(100):
+                            if not relay.connections:
+                                break
+                            await asyncio.sleep(0.01)
+                        self.assertTrue(log.call_args.args[0].endswith(f"closed: {ended}"), log.call_args)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,9 @@ import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.EngineTrace
 import app.avoska.engine.FileRef
+import app.avoska.engine.TransferClass
+import app.avoska.engine.NetworkWait
+import app.avoska.engine.NetworkLevel
 import app.avoska.engine.MB
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.NetworkServers
@@ -100,8 +103,9 @@ object DebugHooks {
     val scenes = listOf(
         "files-tap-download", "files-metered-download", "files-partly-selected",
         "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-search", "folders-search", "files-sort-menu", "files-remove", "files-offline", "files-no-player", "files-allow-installs",
-        "files-delete", "files-rename", "files-changes", "files-changes-menu", "pending-changes", "files-folder-menu", "files-folder-delete", "share",
-        "settings", "settings-backup", "settings-import", "restore-notice", "sync-network", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
+        "files-delete", "files-rename", "files-changes", "files-changes-menu", "pending-changes", "files-folder-menu", "files-folder-download", "files-folder-delete", "share",
+        "files-bar-mobile", "files-bar-large-wait", "files-bar-send", "files-bar-failed", "files-once", "files-once-both", "files-once-send", "files-once-roaming",
+        "settings", "settings-backup", "settings-import", "restore-notice", "changes-network", "large-network", "large-file-size", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
         "folder-password", "folder-password-wrong", "files-stale-list", "files-refreshing", "player",
         // Google Play screenshots (docs/store/) on StoreDemoData's mixed files.
         "store-files", "store-files-syncing", "store-files-on-device", "store-files-menu", "store-files-search", "store-share",
@@ -151,6 +155,37 @@ object DebugHooks {
             }
             "files-menu" -> files.also { filesAction = { it.showMenu(ref("Altai trip 2024.mp4")) } }
             "files-folder-menu" -> files.also { filesAction = { it.showMenu(ref("Series")) } }
+            "files-folder-download" -> files.also { filesAction = { it.showMenu(ref("Courses")) } }
+            // The bar on a network the levels keep work off, and the one-time question.
+            "files-bar-mobile", "files-once", "files-once-both" -> files.also {
+                val waits = mapOf(TransferClass.CHANGES to NetworkWait.WIFI, TransferClass.LARGE to NetworkWait.WIFI)
+                if (name == "files-once-both") {
+                    // A 50 MB video added on the phone waits with the downloads.
+                    engine.showNetwork(NetworkLevel.WIFI_MOBILE, waits, queuedChanges = 1, queuedSendBytes = 50_000_000L)
+                } else {
+                    engine.showNetwork(NetworkLevel.WIFI_MOBILE, waits)
+                }
+                if (name != "files-bar-mobile") filesAction = { it.barAction() }
+            }
+            "files-once-roaming" -> files.also {
+                engine.showNetwork(NetworkLevel.EVERYWHERE, mapOf(TransferClass.CHANGES to NetworkWait.NOT_ROAMING, TransferClass.LARGE to NetworkWait.NOT_ROAMING))
+                filesAction = { it.refresh() }
+            }
+            "files-bar-large-wait" -> files.also {
+                engine.showNetwork(NetworkLevel.WIFI_MOBILE, mapOf(TransferClass.LARGE to NetworkWait.WIFI))
+            }
+            "files-bar-send", "files-once-send" -> files.also {
+                // Nothing to download: only the phone's changes wait.
+                DemoData.files().filter { it.needsDownload }.forEach { engine.setKeep(it.ref, false) }
+                val waits = if (name == "files-once-send") mapOf(TransferClass.CHANGES to NetworkWait.WIFI, TransferClass.LARGE to NetworkWait.WIFI) else emptyMap()
+                engine.showNetwork(
+                    NetworkLevel.WIFI_MOBILE.takeIf { waits.isNotEmpty() } ?: NetworkLevel.WIFI, waits, queuedChanges = 3,
+                    // A 50 MB video added on the phone among them.
+                    queuedSendBytes = if (name == "files-once-send") 50_000_000L else 0,
+                )
+                if (name == "files-once-send") filesAction = { it.barAction() }
+            }
+            "files-bar-failed" -> files.also { engine.showNetwork(NetworkLevel.WIFI, emptyMap(), failure = SyncFailure.CONNECTION_LOST) }
             "files-search" -> files.also {
                 filesAction = {
                     it.search.open()
@@ -231,7 +266,9 @@ object DebugHooks {
             }
             // After a restore that added computers.
             "restore-notice" -> files.also { container.settings.setRestoreNotice(true) }
-            "sync-network" -> settings + Screen.SyncNetwork
+            "changes-network" -> settings + Screen.ChangesNetwork
+            "large-network" -> settings + Screen.LargeNetwork
+            "large-file-size" -> settings + Screen.LargeFileSize
             "data-used" -> (settings + Screen.DataUsed).also {
                 val month = YearMonth.now()
                 container.settings.addDataUsed(month, DataUsed(local = 3_400 * MB, internet = 182 * MB))

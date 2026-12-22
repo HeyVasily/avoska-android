@@ -63,6 +63,8 @@
 
     <!-- Files: bottom bar -->
     <string name="to_download">%1$s to download</string>
+    <!-- Sync bar title when files wait to download and changes from the phone wait to be sent: "6.8 GB to download · 1 change to send". %1$s is a size; %2$s is the changes_to_send text. -->
+    <string name="to_download_and_send">%1$s to download · %2$s</string>
     <string name="nothing_to_download">Everything is on the device</string>
     <string name="free_on_device">%1$s free on device</string>
     <string name="block_no_device">No device connected</string>
@@ -176,11 +178,16 @@
         <item quantity="one">%1$d device</item>
         <item quantity="other">%1$d devices</item>
     </plurals>
-    <string name="sync_network">Sync network</string>
+    <!-- Settings row and screen title: the networks on which file lists, changes from the phone and small files transfer. -->
+    <string name="sync_changes_on">Sync changes on</string>
+    <!-- Settings row and screen title: the networks on which files over the large file size transfer. -->
+    <string name="download_large_on">Download large files on</string>
+    <!-- Settings row and screen title: the size above which a file counts as large. -->
+    <string name="large_file_size">Large file size</string>
     <!-- Settings switch: selected files also download while Avoska is closed. -->
     <string name="background_sync">Background sync</string>
     <!-- Hint under "Background sync": when background runs happen. Keep under 80 characters. -->
-    <string name="background_sync_hint">Downloads changes with Avoska closed, mostly while charging on Wi-Fi</string>
+    <string name="background_sync_hint">Syncs with Avoska closed: on charge, and every 12 hours otherwise</string>
     <string name="offline_mode">Offline mode</string>
     <string name="offline_mode_hint">The app uses no network</string>
     <string name="show_my_device_id">Show my device ID</string>
@@ -210,13 +217,17 @@
     <string name="view_log_empty">Nothing has been logged yet.</string>
     <string name="view_log_failed">Could not read the log.</string>
 
-    <!-- Sync network -->
-    <string name="network_off">Off</string>
-    <string name="network_wifi">Wi-Fi</string>
-    <string name="network_wifi_mobile">Wi-Fi and mobile data</string>
-    <string name="network_wifi_mobile_hint">Not while roaming</string>
-    <string name="network_any">Any network</string>
-    <string name="network_any_hint">Including roaming</string>
+    <!-- Network levels of the "Sync changes on" and "Download large files on" screens, each with its hint. -->
+    <string name="level_local">Local only</string>
+    <!-- A computer on the same Wi-Fi network, or on the phone's or the computer's hotspot. -->
+    <string name="level_local_hint">Same network or hotspot</string>
+    <string name="level_wifi">Wi-Fi</string>
+    <!-- Also an unmetered network that is not Wi-Fi, such as Ethernet. -->
+    <string name="level_wifi_hint">Or another unlimited network</string>
+    <string name="level_wifi_mobile">Wi-Fi + mobile</string>
+    <string name="level_wifi_mobile_hint">Not while roaming</string>
+    <string name="level_everywhere">Everywhere</string>
+    <string name="level_everywhere_hint">Including roaming</string>
 
     <!-- My device ID -->
     <string name="my_device_id">My device ID</string>
@@ -300,6 +311,11 @@
     <string name="sending_changes">Sending changes from the phone</string>
 
     <!-- Under sending_changes: how many changes from the phone this sync still sends, the current one included. -->
+    <!-- Sync bar title when only changes from the phone wait to be sent. -->
+    <plurals name="changes_to_send">
+        <item quantity="one">%1$d change to send</item>
+        <item quantity="other">%1$d changes to send</item>
+    </plurals>
     <plurals name="changes_left">
         <item quantity="one">%1$d change left</item>
         <item quantity="other">%1$d changes left</item>
@@ -311,16 +327,65 @@
     <!-- Second line of the sync bar and notification text while a sync is running but no device is connected at the moment. The download continues by itself as soon as a device connects. Ends with the ellipsis character. -->
     <string name="sync_waiting_for_device">Waiting for a device…</string>
 
-    <!-- Reason shown in the sync bar when the Sync or Resume button is unavailable, and notification text under "Sync paused": the "Sync network" setting is "Wi-Fi" and the phone is on another network. "Wi-Fi" as in the string network_wifi. It sits next to buttons: as short as possible. -->
-    <string name="block_network_wifi_only">Sync is set to Wi-Fi only</string>
+    <!-- Reason in the sync bar while changes wait for their network: the "Sync changes on" setting is "Wi-Fi" and the phone is on another network. "Wi-Fi" as in the string level_wifi. It sits next to buttons: as short as possible. -->
+    <string name="changes_wait_wifi">Changes sync on Wi-Fi</string>
 
-    <!-- Same places as block_network_wifi_only: the "Sync network" setting is "Wi-Fi and mobile data" and the phone is roaming. As short as possible. -->
-    <string name="block_network_roaming">Sync is off while roaming</string>
+    <!-- Same place: the "Sync changes on" setting is "Wi-Fi + mobile" (as in the string level_wifi_mobile) and the phone is roaming. As short as possible. -->
+    <string name="changes_wait_not_roaming">Changes sync on Wi-Fi + mobile</string>
+
+    <!-- Same place: the "Sync changes on" setting is "Local only" (as in the string level_local) and no computer is on the same network or hotspot. As short as possible. -->
+    <string name="changes_wait_local">Changes sync on Local only</string>
 
     <!-- Reason shown in the sync bar when the Sync or Resume button is unavailable: the phone has no network connection at all. -->
     <string name="block_no_network">No network connection</string>
+    <!-- Detail line in the sync bar: files over the "Large file size" wait because "Download large files on" is "Wi-Fi" (as in the string level_wifi). As short as possible. -->
+    <string name="large_wait_wifi">Large files download on Wi-Fi</string>
+    <!-- Same place: "Download large files on" is "Wi-Fi + mobile" (as in the string level_wifi_mobile) and the phone is roaming. -->
+    <string name="large_wait_not_roaming">Large files download on Wi-Fi + mobile</string>
+    <!-- Same place: "Download large files on" is "Local only" (as in the string level_local) and no computer is on the same network. -->
+    <string name="large_wait_local">Large files download on Local only</string>
+    <!-- Sync bar button: sends the phone's changes to the computers now. Short. -->
+    <string name="send_now">Send now</string>
+    <!-- Sync bar button after a failed sync: starts it again. Short. -->
+    <string name="try_again">Try again</string>
+    <!-- Dialog title before a one-time download over mobile data the setting does not allow. %1$s is a size such as "3.5 GB". -->
+    <string name="once_download_mobile">Download %1$s over mobile data?</string>
+    <!-- Same, while roaming. -->
+    <string name="once_download_roaming">Download %1$s while roaming?</string>
+    <!-- Same, on a network the setting allows only for a computer on it ("Local only"). -->
+    <string name="once_download_internet">Download %1$s over the internet?</string>
+    <!-- Dialog title before sending the phone's changes once over mobile data the setting does not allow. -->
+    <string name="once_send_mobile">Send changes over mobile data?</string>
+    <!-- Same, while roaming. -->
+    <string name="once_send_roaming">Send changes while roaming?</string>
+    <!-- Same, on a network the setting allows only for a computer on it. -->
+    <string name="once_send_internet">Send changes over the internet?</string>
+    <!-- Dialog title before sending files added on the phone once over mobile data the setting does not allow. %1$s is a size such as "50 MB". -->
+    <string name="once_send_size_mobile">Send %1$s over mobile data?</string>
+    <!-- Same, while roaming. -->
+    <string name="once_send_size_roaming">Send %1$s while roaming?</string>
+    <!-- Same, on a network the setting allows only for a computer on it. -->
+    <string name="once_send_size_internet">Send %1$s over the internet?</string>
+    <!-- Dialog title before downloading files and sending files added on the phone once over mobile data the setting does not allow. %1$s and %2$s are sizes such as "3 MB" and "50 MB". -->
+    <string name="once_both_mobile">Download %1$s and send %2$s over mobile data?</string>
+    <!-- Same, while roaming. -->
+    <string name="once_both_roaming">Download %1$s and send %2$s while roaming?</string>
+    <!-- Same, on a network the setting allows only for a computer on it. -->
+    <string name="once_both_internet">Download %1$s and send %2$s over the internet?</string>
+    <!-- Dialog title on pull to refresh while roaming, when the setting does not allow changes while roaming. -->
+    <string name="once_refresh_roaming">Refresh the list while roaming?</string>
+    <!-- Text of those dialogs. -->
+    <string name="once_text">This runs once on the current network. The setting stays as it is.</string>
+    <!-- Dialog button: opens the network setting instead. -->
+    <string name="once_change_setting">Change setting</string>
+    <!-- Dialog buttons that confirm the one-time download, send or refresh. -->
+    <string name="once_download">Download</string>
+    <!-- Same, when the dialog asks to download and send (once_both_mobile and its kin). -->
+    <string name="once_sync">Sync</string>
+    <string name="once_send">Send</string>
+    <string name="once_refresh">Refresh</string>
 
-    <!-- Button in the Sync bar that opens the Sync network settings. -->
+    <!-- Button in the Sync bar that opens the "Sync changes on" setting. -->
     <string name="change">Change</string>
 
     <!-- Notification text describing an interrupted transfer after the network connection dropped. -->
@@ -360,7 +425,7 @@
         <item quantity="other">List from %1$d days ago</item>
     </plurals>
 
-    <!-- Text under "Sync paused" when the current network is not one the "Sync network" setting allows. The download continues by itself on an allowed network; the user has nothing to do. -->
+    <!-- Text under "Sync paused" when the current network is not one the network settings allow. The download continues by itself on an allowed network; the user has nothing to do. -->
     <string name="update_waiting_network">Waiting for an allowed network</string>
 
     <!-- Sync notification -->
@@ -390,6 +455,10 @@
     <string name="update_waiting">Update waiting</string>
     <!-- Text of that notification. "Sync now" must be the same words as the button (string sync_now). -->
     <string name="update_waiting_text">Android limits Avoska in the background. Tap Sync now to download the selected files.</string>
+    <!-- Notification title when the phone has not synced for three days. Keep under 30 characters. -->
+    <string name="not_synced">Not synced for 3 days</string>
+    <!-- Text of that notification. "Sync now" must be the same words as the button (string sync_now). -->
+    <string name="not_synced_text">Tap Sync now to sync the selected folders with your computer.</string>
     <!-- Notification button: opens Avoska and starts a Sync. -->
     <string name="sync_now">Sync now</string>
 
@@ -422,17 +491,15 @@
     <!-- Short message at the bottom of the Files screen after the user declined the system notification permission on the first Sync or Download now. The sync runs anyway. -->
     <string name="message_notifications_off">Notifications are off, so progress is shown only in the app</string>
 
-    <!-- Text at the top of the "Sync network" screen. "Sync" and "Download now" are the names of the button and the menu item (strings sync and action_download_now). "Automatic file updates": new versions of the user's files that download by themselves. Was: "Where the Sync button may download. Downloading one file from its menu works on any network." -->
-    <string name="sync_network_intro">Where Sync and automatic file updates may download. Download now works on any network.</string>
+    <!-- Text at the top of the "Sync changes on" screen. "Download now" is the name of the menu item (string action_download_now). -->
+    <string name="sync_changes_intro">File lists, changes from this phone and files up to the large file size, both ways. A computer on the same network or hotspot is always used. Download now works on any network.</string>
 
-    <!-- Hint under the "Off" option of the "Sync network" screen. Was: "No Sync. Only single-file downloads." -->
-    <string name="network_off_hint">No Sync and no automatic file updates. Download now still works.</string>
+    <!-- Text at the top of the "Download large files on" screen. "Sync changes on" as in the string sync_changes_on. -->
+    <string name="download_large_intro">Files over the large file size, both ways. Never more networks than Sync changes on.</string>
 
-    <!-- Hint under the "Wi-Fi" option of the "Sync network" screen. "Metered": use the word Android's own Wi-Fi settings (Network usage) use in your language. Was: "Default" -->
-    <string name="network_wifi_hint">Default. Metered Wi-Fi counts as mobile data.</string>
+    <!-- Text at the top of the "Large file size" screen. "Download large files on" as in the string download_large_on. -->
+    <string name="large_file_size_intro">Files over this size transfer only on the networks of Download large files on.</string>
 
-    <!-- The Sync button in the bottom bar of the Files screen; also the name of the feature in other texts. The button sits beside a text: keep it as short as the language allows. -->
-    <string name="sync">Sync</string>
 
     <!-- Title in the sync bar and in the notification while a sync or a single download runs. %1$d is a whole percentage; add the space your language needs before the percent sign. One line: keep under 30 characters. -->
     <string name="syncing_percent">Syncing · %1$d%%</string>
@@ -461,9 +528,6 @@
 
     <!-- Reason in the sync bar, and notification text under "Sync paused", when offline mode is on. -->
     <string name="block_offline_mode">Sync is unavailable in offline mode</string>
-
-    <!-- Reason in the sync bar, and notification text under "Sync paused", when the "Sync network" setting is "Off". -->
-    <string name="block_network_off">Sync is off in Settings</string>
 
     <!-- Reason in the sync bar when the selected files need more space than the phone has. %1$s is the missing amount, for example "1.2 GB". Also the message when Download now does not fit. -->
     <string name="block_not_enough_space">%1$s more free space needed</string>

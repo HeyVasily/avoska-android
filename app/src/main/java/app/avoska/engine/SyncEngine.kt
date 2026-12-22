@@ -65,6 +65,18 @@ interface SyncEngine {
 
     // User-initiated transfer lifecycle.
     fun startSync(): Boolean
+
+    /**
+     * A Sync that may also carry [classes] on the current network once, whatever the levels say:
+     * the permission ends with the Sync, on another network or with a change of the levels.
+     */
+    fun syncOnce(classes: Set<TransferClass>): Boolean = startSync()
+
+    /**
+     * Allows changes on the current network while the returned release is not called, whatever the
+     * levels say: pairing and the first-run wait need the computers' lists. Never saved.
+     */
+    fun holdChanges(): () -> Unit = {}
     /** False when the pause could not be saved: the sync or download then goes on. */
     fun pauseSync(): Boolean
 
@@ -313,7 +325,6 @@ sealed interface Connection {
 }
 
 enum class SyncKind { SYNC, SINGLE_DOWNLOAD, UPDATE }
-enum class SyncNetworkBlock { OFF, WIFI_ONLY, ROAMING, NO_NETWORK }
 
 /** How Syncthing reaches the devices it is connected to, by its own `isLocal` classification. */
 enum class PeerLinks {
@@ -375,10 +386,10 @@ data class EngineStatus(
     /** Bytes of local copies, current or outdated, in all folders. */
     val onDeviceBytes: Long,
     val freeBytes: Long,
-    val syncNetworkAllowed: Boolean = true,
     val spaceRequired: Long = pendingBytes,
     val hasPendingFiles: Boolean = pendingBytes > 0,
-    val networkBlock: SyncNetworkBlock? = null,
+    /** Per class that cannot transfer on this network now, what it waits for ([Decision.waits]). */
+    val networkWaits: Map<TransferClass, NetworkWait> = emptyMap(),
     /** A deselected copy could not be deleted; it is retried at the next start. */
     val removalFailed: Boolean = false,
     /** Saved network servers wait for the running transfer to end before Syncthing restarts with them. */
@@ -401,8 +412,19 @@ data class EngineStatus(
     val offersRead: Boolean = listSource == ListSource.LIVE,
     /** Changes from the phone waiting to be sent: a Sync sends them even with nothing to download. */
     val queuedChanges: Int = 0,
+    /** Bytes of the selected files whose class waits for its network ([networkWaits]). */
+    val waitingBytes: Long = 0,
+    /** Of [queuedChanges], those whose class waits for its network: all of them, or large new files. */
+    val waitingChanges: Int = 0,
+    /** Bytes of the new files among [waitingChanges]. */
+    val waitingSendBytes: Long = 0,
+    /** The level the default network needs, null without one: what a one-time permission covers. */
+    val network: NetworkLevel? = null,
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
+
+    /** What changes wait for, or null when a Sync may run on this network. */
+    val changesWait: NetworkWait? get() = networkWaits[TransferClass.CHANGES]
 }
 
 

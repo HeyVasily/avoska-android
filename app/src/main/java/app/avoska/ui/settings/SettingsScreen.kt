@@ -35,7 +35,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.avoska.R
-import app.avoska.SyncNetwork
 import app.avoska.diagnostics.DiagnosticsReport
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AppTopBar
@@ -47,7 +46,9 @@ internal fun SettingsScreen(
     viewModel: SettingsViewModel,
     onBack: () -> Unit,
     onAddDevice: () -> Unit,
-    onSyncNetwork: () -> Unit,
+    onChangesNetwork: () -> Unit,
+    onLargeNetwork: () -> Unit,
+    onLargeFileSize: () -> Unit,
     onStorage: () -> Unit,
     onDataUsed: () -> Unit,
     onNetworkServers: () -> Unit,
@@ -82,16 +83,28 @@ internal fun SettingsScreen(
         ) {
             SectionHeader(stringResource(R.string.section_sync))
             SettingsRow(
-                title = stringResource(R.string.sync_network),
-                value = stringResource(networkTitle(state.syncNetwork)),
-                chevron = true,
-                onClick = onSyncNetwork,
-            )
-            SettingsRow(
                 title = stringResource(R.string.background_sync),
                 hint = stringResource(R.string.background_sync_hint),
                 onClick = { viewModel.setBackgroundSync(!state.backgroundSync) },
                 trailing = { Switch(checked = state.backgroundSync, onCheckedChange = viewModel::setBackgroundSync) },
+            )
+            SettingsRow(
+                title = stringResource(R.string.sync_changes_on),
+                value = stringResource(levelTitle(state.levels.changes)),
+                chevron = true,
+                onClick = onChangesNetwork,
+            )
+            SettingsRow(
+                title = stringResource(R.string.download_large_on),
+                value = stringResource(levelTitle(state.levels.large)),
+                chevron = true,
+                onClick = onLargeNetwork,
+            )
+            SettingsRow(
+                title = stringResource(R.string.large_file_size),
+                value = formatSize(state.levels.largeBytes),
+                chevron = true,
+                onClick = onLargeFileSize,
             )
             SettingsRow(
                 title = stringResource(R.string.offline_mode),
@@ -197,13 +210,6 @@ internal fun SettingsScreen(
 
 /** The privacy policy page in the public repository (docs/privacy.md). */
 const val PRIVACY_POLICY_URL = "https://github.com/HeyVasily/avoska-android/blob/master/docs/privacy.md"
-
-fun networkTitle(network: SyncNetwork): Int = when (network) {
-    SyncNetwork.OFF -> R.string.network_off
-    SyncNetwork.WIFI -> R.string.network_wifi
-    SyncNetwork.WIFI_AND_MOBILE -> R.string.network_wifi_mobile
-    SyncNetwork.ANY -> R.string.network_any
-}
 
 @Composable
 private fun SectionHeader(text: String) {

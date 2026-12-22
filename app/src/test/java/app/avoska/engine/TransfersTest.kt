@@ -2,7 +2,6 @@ package app.avoska.engine
 
 import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.transfer.NetworkState
-import app.avoska.transfer.SyncJobService
 import app.avoska.transfer.UPDATE_BUDGET_MILLIS
 import app.avoska.transfer.UpdateRun
 import app.avoska.transfer.UpdateTier
@@ -74,6 +73,34 @@ class TransfersTest {
         f.transfers.appOpened()
         f.offer()
         assertEquals(1, f.host.updates)
+    }
+
+    @Test
+    fun aOneTimePermissionOutlastsPauseAndResumeAndEndsWithItsSync() = runTest {
+        val f = fixture(ONE)
+        f.backend.allowCompletion = false
+        val allowance = OneTimeAllowance(SyncLevels())
+        val follow = launch { f.transfers.state.collect(allowance::transfer) }
+        val mobile = NetworkState(metered = true, roaming = false, key = "mobile")
+        allowance.allow(setOf(TransferClass.LARGE), mobile.key)
+        runCurrent()
+        f.transfers.request(SYNC)
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        f.transfers.pause()
+        sync.await()
+        runCurrent()
+        assertEquals(setOf(TransferClass.LARGE), allowance.override(SyncKind.SYNC, mobile)?.classes)
+
+        assertTrue(f.transfers.resume())
+        val resumed = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertEquals(setOf(TransferClass.LARGE), allowance.override(SyncKind.SYNC, mobile)?.classes)
+        f.transfers.stop()
+        resumed.await()
+        runCurrent()
+        assertEquals(null, allowance.override(SyncKind.SYNC, mobile))
+        follow.cancel()
     }
 
     @Test
@@ -183,26 +210,21 @@ class TransfersTest {
     }
 
     @Test
-    fun queuedConnectivityStopKeepsRetryAfterTheRunFinishesUnlessTheUserCancelled() = runTest {
-        val commands = listOf<((Transfers) -> Unit)?>(null, { it.pause() }, { it.stop() })
-        for (command in commands) {
-            val f = fixture(ONE)
-            f.backend.allowCompletion = false
-            assertTrue(f.transfers.request(SYNC))
-            val job = SyncJobService.RunningJob(SYNC, f.transfers, "WIFI", discovery = null)
-            val sync = async { f.transfers.run(SYNC) }
-            runCurrent()
-
-            f.backend.networkAllowed = false
-            f.transfers.wake()
-            assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
-            command?.invoke(f.transfers)
-
-            // The run has settled, and Android handles the stop before the queued finish reply.
-            assertFalse(job.connectivityStoppedAfterFinish(SYNC, "ANY"))
-            assertEquals(command == null, job.connectivityStoppedAfterFinish(SYNC, "WIFI"))
-            assertEquals(command == null, f.host.hasScheduledSync())
-        }
+    fun aSyncWhoseJobEndedAfterANetworkPauseNoLongerWaits() = runTest {
+        val f = fixture(ONE)
+        f.backend.allowCompletion = false
+        assertTrue(f.transfers.request(SYNC))
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        f.backend.networkAllowed = false
+        f.transfers.wake()
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
+        f.transfers.syncEnded()
+        assertEquals(null, f.transfers.syncWaitingForNetwork.value)
+        assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
+        // The bar's next Download now, allowed once on this network, starts it again.
+        f.backend.networkAllowed = true
+        assertTrue(f.transfers.request(SYNC))
     }
 
     @Test
@@ -251,6 +273,27 @@ class TransfersTest {
         assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
         // A finished Sync gets no replacement job, so Android does not run it again.
         assertFalse(f.transfers.syncWaiting())
+    }
+
+    @Test
+    fun aNetworkPauseSaysWhetherAPassHadBegun() = runTest {
+        val before = fixture(ONE)
+        before.transfers.submit(SYNC)
+        before.backend.networkAllowed = false
+        var noPass = false
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), before.transfers.run(SYNC, noPass = { noPass = true }))
+        assertTrue(noPass)
+
+        val during = fixture(ONE)
+        during.backend.allowCompletion = false
+        during.transfers.submit(SYNC)
+        noPass = false
+        val sync = async { during.transfers.run(SYNC, noPass = { noPass = true }) }
+        runCurrent()
+        during.backend.networkAllowed = false
+        during.transfers.wake()
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
+        assertFalse(noPass)
     }
 
     @Test
@@ -1020,7 +1063,7 @@ class TransfersTest {
         val stalled = List(302) { FileRef("%036d".format(it), "file") }
         val g = fixture(*stalled.toTypedArray(), three)
         g.backend.withoutSource += stalled.map { it.folderId }
-        var run = UpdateRun(UpdateTier.PERIODIC, setAside = stalled.take(300).map { it.folderId }.toSet())
+        var run = UpdateRun(UpdateTier.CHARGE, setAside = stalled.take(300).map { it.folderId }.toSet())
         val results = List(2) {
             run = UpdateRun.of(run.tags)
             g.transfers.run(UPDATE, budgetMillis = UPDATE_BUDGET_MILLIS, setAside = run.setAside).also { result ->
@@ -1029,7 +1072,7 @@ class TransfersTest {
         }
         assertEquals(TransferResult.Finished(1), results.last())
         assertEquals(listOf(three), g.backend.fetched)
-        assertEquals(UpdateTier.PERIODIC, run.tier)
+        assertEquals(UpdateTier.CHARGE, run.tier)
     }
 
     @Test
@@ -1062,23 +1105,6 @@ class TransfersTest {
         tries = 0
         assertEquals(TransferResult.Unreachable, end())
         assertEquals(0, tries)
-    }
-
-    @Test
-    fun aChargingRunPausesOnceTheDefaultNetworkIsMeteredWhateverTheSettingAllows() = runTest {
-        val f = fixture(ONE)
-        f.backend.allowCompletion = false
-        var network = NetworkState(metered = false, roaming = false)
-        val charging = async { f.transfers.run(UPDATE, pause = { UpdateTier.PERIODIC.pause(network) }) }
-        runCurrent()
-        assertEquals(TransferPhase.RUNNING, f.transfers.state.value.phase)
-        network = NetworkState(metered = true, roaming = false)
-        f.transfers.wake()
-        assertEquals(TransferResult.Paused(TransferPause.NETWORK), charging.await())
-        assertEquals(0, f.backend.holds)
-        // A run on the sync network setting may work there.
-        f.backend.allowCompletion = true
-        assertEquals(TransferResult.Finished(1), f.transfers.run(UPDATE, pause = { UpdateTier.FALLBACK.pause(network) }))
     }
 
     @Test
@@ -2156,6 +2182,63 @@ class TransfersTest {
         assertEquals(listOf("a"), f.backend.changeStarts)
     }
 
+    @Test
+    fun aPassCarriesOnlyTheClassesItsNetworkAllowsAndALocalPassTakesTheRest() = runTest {
+        val f = fixture(ONE, TWO)
+        f.backend.largeBytes = 50
+        f.backend.sizes[TWO] = 100
+        f.backend.internet = CHANGES_ONLY
+        f.backend.passes = listOf(Pass(SessionMode.INTERNET, CHANGES_ONLY))
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+        assertEquals(setOf(ONE), f.backend.catalogue)
+        // Large files waiting for their network do not hold back the time of the last sync.
+        assertEquals(1, f.backend.syncs)
+
+        // A local computer: everything goes local first, then changes over the internet.
+        f.backend.passes = listOf(Pass(SessionMode.LOCAL, ALL), Pass(SessionMode.INTERNET, CHANGES_ONLY))
+        f.backend.modes.clear()
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+        assertEquals(setOf(ONE, TWO), f.backend.catalogue)
+        assertEquals(listOf(SessionMode.LOCAL, SessionMode.INTERNET), f.backend.modes)
+        assertEquals(0, f.backend.holds)
+        // With every folder's list read in the local pass, the internet pass is left out.
+        f.backend.confirmed = true
+        f.backend.modes.clear()
+        assertEquals(TransferResult.Finished(0), f.transfers.run(UPDATE))
+        assertEquals(listOf(SessionMode.LOCAL), f.backend.modes)
+    }
+
+    @Test
+    fun aLargeFileThatLosesItsNetworkMidBatchIsCancelledAndTheRunEnds() = runTest {
+        val f = fixture(ONE)
+        f.backend.largeBytes = 5
+        f.backend.allowCompletion = false
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertEquals(listOf(listOf(ONE)), f.backend.starts)
+        f.backend.internet = CHANGES_ONLY
+        f.transfers.wake()
+        assertEquals(TransferResult.Finished(0), sync.await())
+        assertTrue("cancel" in f.backend.cleanup)
+        assertEquals(listOf(listOf(ONE)), f.backend.starts)
+    }
+
+    @Test
+    fun aNewLargeFileFromThePhoneWaitsForItsNetworkWhileOtherChangesGo() = runTest {
+        val f = fixture(ONE)
+        f.backend.largeBytes = 50
+        f.backend.internet = CHANGES_ONLY
+        val big = PhoneChange("big", ONE.folderId, PhoneChange.Kind.NEW, to = "film.mkv", size = 100)
+        f.backend.changes += listOf(big, change("gone", ONE.folderId))
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+        assertEquals(listOf("gone"), f.backend.changeStarts)
+        assertEquals(listOf("big"), f.backend.changes.map { it.id })
+        // On a network for large files it goes.
+        f.backend.internet = ALL
+        f.transfers.run(SYNC)
+        assertEquals(listOf("gone", "big"), f.backend.changeStarts)
+    }
+
     private fun TestScope.fixture(
         vararg refs: FileRef,
         holds: UserHolds = UserHoldInMemory(),
@@ -2307,7 +2390,22 @@ class TransfersTest {
         override fun select(ref: FileRef) { kept += ref }
         override fun isKept(ref: FileRef) = ref in kept
 
-        override suspend fun acquire(request: TransferRequest, taken: () -> Unit) {
+        /** The decision's passes and what an internet pass may carry; files over [largeBytes] are large. */
+        var passes = listOf(Pass(SessionMode.INTERNET, ALL))
+        var internet = ALL
+        var largeBytes = Long.MAX_VALUE
+        val sizes = mutableMapOf<FileRef, Long>()
+        var confirmed = false
+        val modes = mutableListOf<SessionMode>()
+        override fun passes(request: TransferRequest) =
+            if (request.kind == SyncKind.SINGLE_DOWNLOAD) listOf(Pass(SessionMode.INTERNET, ALL)) else passes
+        override fun allowed(request: TransferRequest, mode: SessionMode) =
+            if (request.kind == SyncKind.SINGLE_DOWNLOAD || mode == SessionMode.LOCAL) ALL else internet
+        override fun classOf(size: Long) = classOf(size, largeBytes)
+        override fun allConfirmed() = confirmed
+
+        override suspend fun acquire(request: TransferRequest, mode: SessionMode, taken: () -> Unit) {
+            modes += mode
             acquired += request.kind
             beforeHold?.await()
             holds++
@@ -2337,7 +2435,7 @@ class TransfersTest {
                     SyncKind.SYNC, SyncKind.UPDATE -> it in kept
                     SyncKind.SINGLE_DOWNLOAD -> it in request.refs
                 }
-            }.map { TransferFile(it, 10) }
+            }.map { TransferFile(it, sizes[it] ?: 10) }
             val read = TransferPlan(files, indexRead)
             onPlan?.invoke()
             planGate?.await()
@@ -2467,6 +2565,8 @@ class TransfersTest {
         val TWO = FileRef("second", "two")
         val SYNC = TransferRequest(SyncKind.SYNC)
         val UPDATE = TransferRequest(SyncKind.UPDATE)
+        val ALL = TransferClass.entries.toSet()
+        val CHANGES_ONLY = setOf(TransferClass.CHANGES)
         const val MAX_PLANS = 1_000
     }
 }
