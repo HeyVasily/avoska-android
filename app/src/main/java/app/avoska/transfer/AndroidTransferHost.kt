@@ -97,13 +97,19 @@ internal class AndroidTransferHost(
     }
 
     /**
-     * Starts [run] for a background period, unless its chain already has one. That one may wait for
-     * an unmetered network while the phone now shares its connection. Call it off the main thread.
+     * Starts [run] for a background period, unless its chain already has one at work. A run there
+     * that waits for the Changes level's network gives way when [run] tries the current network
+     * first, so each check still probes and syncs with a local computer. Call it off the main thread.
      */
     fun startBackgroundUpdate(run: UpdateRun): Boolean = synchronized(this) {
         refreshUpdateNetwork()
-        val free = work.getWorkInfosForUniqueWork(run.tier.chain).get().all { it.state.isFinished }
-        val accepted = enqueue(run, ExistingWorkPolicy.KEEP)
+        val unfinished = work.getWorkInfosForUniqueWork(run.tier.chain).get().filterNot { it.state.isFinished }
+        val free = unfinished.isEmpty()
+        val changes = updateNetwork()
+        val waiting = unfinished.isNotEmpty() && unfinished.none { it.state == WorkInfo.State.RUNNING } &&
+            unfinished.all { !UpdateRun.of(it.tags).triesNow(changes) }
+        val policy = if (!run.again && run.triesNow(changes) && waiting) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
+        val accepted = enqueue(run, policy)
         // Logged here, once: the run's continuations and reinstalled copies are second tries too.
         if (run.again && free && accepted) DiagnosticLog.info("Automatic sync queued its second try")
         accepted

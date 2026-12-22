@@ -1004,7 +1004,7 @@ internal fun syncBar(status: EngineStatus): SyncBar {
         showSelectionHint = !status.hasSelectionOrCopies,
         action = barAction(status),
         confirm = confirm.takeIf { block == null },
-        largeWait = status.networkWaits[TransferClass.LARGE].takeIf { allowed && status.waitingBytes > 0 },
+        largeWait = status.networkWaits[TransferClass.LARGE].takeIf { allowed && (status.waitingBytes > 0 || status.waitingChanges > 0) },
         changes = status.queuedChanges,
     )
 }

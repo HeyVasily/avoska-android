@@ -81,7 +81,9 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
         }
         trace.workerEnded(result)
         notifications.result(request, result, transfers.state.value.takeIf { it.request == request }?.status)
-        val networkPause = result == TransferResult.Paused(TransferPause.NETWORK)
+        val afterPause = if (result == TransferResult.Paused(TransferPause.NETWORK)) {
+            afterNetworkPause(run, container.updateNetwork(), container.updatePasses(request))
+        } else null
         when {
             // Cancels this work, whose result then no longer matters.
             result is TransferResult.Continued ->
@@ -89,14 +91,11 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
             leftReachable && !run.again -> if (container.runAgain(id, run)) {
                 DiagnosticLog.info("Automatic sync looks for the files it left again in 15 minutes")
             }
-            // On battery a first try on any network found no computer to reach here: the run waits
-            // for the Changes level's network instead.
-            networkPause && run.anyNetwork -> replaced = container.continueUpdate(id, run.copy(anyNetwork = false))
+            afterPause == AfterNetworkPause.WAIT -> replaced = container.continueUpdate(id, run.copy(anyNetwork = false))
             else -> container.forgetAgain(id, tier)
         }
-        // A charging run without the internet that found no local computer is done; the next
-        // check comes in an hour.
-        if (networkPause && tier == UpdateTier.CHARGE && !run.internet) Result.success() else workResult(result)
+        // Trying again would only probe again: the next check or offer comes on schedule.
+        if (afterPause == AfterNetworkPause.DONE) Result.success() else workResult(result)
     }
 
     private fun stoppedForConnectivity() = stopReason == WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY

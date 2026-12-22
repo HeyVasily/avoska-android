@@ -25,10 +25,11 @@ import app.avoska.engine.GoCrashLog
 import app.avoska.engine.OpenTarget
 import app.avoska.engine.NetworkLevel
 import app.avoska.engine.LocalFound
-import app.avoska.engine.Override
+import app.avoska.engine.OneTimeAllowance
+import app.avoska.engine.TransferRequest
+import app.avoska.engine.requestPasses
 import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferClass
-import app.avoska.engine.TransferPhase
 import app.avoska.engine.PeerLinks
 import app.avoska.engine.RestSyncEngine
 import app.avoska.engine.SelectionStore
@@ -60,13 +61,11 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import java.time.YearMonth
@@ -116,39 +115,30 @@ class AppContainer(context: Context, demo: Boolean) {
         else -> peerLinks.value == PeerLinks.LOCAL
     }
 
-    /** A one-time permission the user gave for the Sync that runs now; never saved. */
-    private val override = MutableStateFlow<Override?>(null)
-    private var overrides = 0L
-    /** Open pairing and first-run wait screens: changes are allowed on whatever network is current. */
-    private val changesHolds = MutableStateFlow(0)
+    /** The user's one-time permission and the pairing screens' hold; never saved. */
+    private val allowance = OneTimeAllowance(settings.preferences.value.levels)
 
-    /** The user's one-time permission, else changes on the current network while a screen holds them. */
-    private fun currentOverride(): Override? = override.value ?: network?.value?.key
-        ?.takeIf { changesHolds.value > 0 }?.let { Override(setOf(TransferClass.CHANGES), it, 0) }
-
-    private fun holdChanges(): () -> Unit {
-        changesHolds.update { it + 1 }
-        var released = false
-        return { if (!released) { released = true; changesHolds.update { it - 1 } } }
-    }
-
-    /** What may transfer now, read from the current levels, network, links and permission at each call. */
-    private fun decision(): Decision = if (network == null) Decision.ANYWHERE else decide(
-        settings.preferences.value.levels, network.value, local = local(), currentOverride(),
+    /**
+     * What a run of [kind] (null: the visible app's session) may transfer now, read from the current
+     * levels, network, links and permissions at each call. Automatic runs get no permission.
+     */
+    private fun decision(kind: SyncKind? = null): Decision = if (network == null) Decision.ANYWHERE else decide(
+        settings.preferences.value.levels, network.value, local = local(), allowance.override(kind, network.value),
     )
     internal val decisions: StateFlow<Decision> = if (network == null) MutableStateFlow(Decision.ANYWHERE) else {
-        combine(network, settings.preferences, peerLinks, localFound, combine(override, changesHolds, ::Pair)) { _, _, _, _, _ -> decision() }
+        combine(network, settings.preferences, peerLinks, localFound, allowance.state) { _, _, _, _, _ -> decision() }
             .stateIn(appScope, SharingStarted.Eagerly, decision())
     }
 
     /** Allows [classes] once on the current network for the next Sync; empty ends the permission. */
-    private fun allowOnce(classes: Set<TransferClass>) {
-        val key = network?.value?.key
-        override.value = if (classes.isEmpty() || key == null) null else Override(classes, key, ++overrides)
-    }
+    private fun allowOnce(classes: Set<TransferClass>) = allowance.allow(classes, network?.value?.key)
+
+    /** Whether an automatic run of [request] has a pass on the current network now. */
+    internal fun updatePasses(request: TransferRequest): Boolean =
+        requestPasses(decision(SyncKind.UPDATE).passes, request).isNotEmpty()
 
     /** The network an automatic run requires now. */
-    private fun updateNetwork(): NetworkLevel = updateConstraint(settings.preferences.value.levels)
+    internal fun updateNetwork(): NetworkLevel = updateConstraint(settings.preferences.value.levels)
     /** When the background checks last ran, and whether a charging run hit Android's time limit. */
     internal val background = if (demo) null else BackgroundState(context)
     private val host = if (demo) null else AndroidTransferHost(
@@ -223,14 +213,9 @@ class AppContainer(context: Context, demo: Boolean) {
         }
         // A one-time permission ends with its Sync, on another network and with a change of the levels.
         if (network != null) appScope.launch(Dispatchers.Main.immediate) {
-            launch {
-                transfers?.state?.map { it.request?.kind == SyncKind.SYNC && it.phase != TransferPhase.IDLE }
-                    ?.distinctUntilChanged()?.drop(1)?.collect { running -> if (!running) override.value = null }
-            }
-            launch { settings.preferences.map { it.levels }.distinctUntilChanged().drop(1).collect { override.value = null } }
-            network.map { it?.key }.distinctUntilChanged().collect { key ->
-                if (override.value?.networkKey != key) override.value = null
-            }
+            launch { transfers?.state?.collect(allowance::transfer) }
+            launch { settings.preferences.map { it.levels }.distinctUntilChanged().collect(allowance::levels) }
+            network.map { it?.key }.distinctUntilChanged().collect(allowance::network)
         }
         if (transfers != null) appScope.launch(Dispatchers.Main.immediate) {
             val notifications = TransferNotifications(context)
@@ -246,12 +231,14 @@ class AppContainer(context: Context, demo: Boolean) {
 
                     override fun onStart(owner: LifecycleOwner) {
                         discovery = appContext.localDiscoveryLock()
+                        allowance.visible(true)
                         engine.setAppVisible(true)
                     }
 
                     override fun onStop(owner: LifecycleOwner) {
                         discovery?.release()
                         discovery = null
+                        allowance.visible(false)
                         engine.setAppVisible(false)
                         noticeWaitingUpdate()
                         // Android then asks the backup agent, which writes only what changed.
@@ -276,7 +263,8 @@ class AppContainer(context: Context, demo: Boolean) {
     /**
      * The background check of [run] came, or its second try: it starts an automatic run if one is
      * due. On charge the run uses the internet only [CHARGE_INTERNET_MILLIS] after the last sync,
-     * unless [internet] says otherwise (the debug command); on battery it first tries any network.
+     * unless [internet] says otherwise (the debug command). A run that may use the internet first
+     * tries any network, for a local computer, before it waits for the Changes level's.
      */
     internal fun startPeriod(run: UpdateRun, internet: Boolean? = null): Boolean {
         if (host == null) return false
@@ -288,7 +276,8 @@ class AppContainer(context: Context, demo: Boolean) {
         if (!periodDue(run.tier)) return false
         transfers?.backgroundRunDue()
         val next = when (run.tier) {
-            UpdateTier.CHARGE -> run.copy(internet = internet ?: elapsed(engine.status.value.lastSyncMillis, CHARGE_INTERNET_MILLIS, now))
+            UpdateTier.CHARGE -> (internet ?: elapsed(engine.status.value.lastSyncMillis, CHARGE_INTERNET_MILLIS, now))
+                .let { run.copy(internet = it, anyNetwork = it) }
             UpdateTier.BATTERY -> run.copy(anyNetwork = true)
             else -> run
         }
@@ -308,7 +297,8 @@ class AppContainer(context: Context, demo: Boolean) {
             transfers?.backgroundRunDue()
             host.startBackgroundUpdate(UpdateRun(UpdateTier.URGENT))
         }
-        if (action.notify && settings.preferences.value.backgroundSync && real?.hasSelection() == true) {
+        val prefs = settings.preferences.value
+        if (action.notify && prefs.backgroundSync && !prefs.offlineMode && real?.hasSelection() == true) {
             TransferNotifications(appContext).apply { createChannel() }.notSynced()
         }
     }
@@ -370,7 +360,7 @@ class AppContainer(context: Context, demo: Boolean) {
             localFound = localFound,
             decide = ::decision,
             allowOnce = ::allowOnce,
-            changesHold = ::holdChanges,
+            changesHold = allowance::hold,
             pendingRestore = pendingRestore,
             deviceName = preferredDeviceName(
                 Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME),

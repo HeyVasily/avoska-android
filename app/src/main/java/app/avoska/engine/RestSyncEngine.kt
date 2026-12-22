@@ -44,6 +44,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
@@ -65,8 +66,11 @@ internal class RestSyncEngine(
     private val catalogue: Catalogue,
     /** What may transfer on the current network, as it changes. */
     private val decisions: StateFlow<Decision> = MutableStateFlow(Decision.ANYWHERE),
-    /** The decision from the current levels, network and links, read at the moment of each call. */
-    private val decide: () -> Decision = { decisions.value },
+    /**
+     * The decision for a run of a kind (null: the visible app's session) from the current levels,
+     * network, links and one-time permissions, read at the moment of each call.
+     */
+    private val decide: (SyncKind?) -> Decision = { decisions.value },
     /** Allows [classes] once on the current network, for the Sync that starts next. Empty: none. */
     private val allowOnce: (Set<TransferClass>) -> Unit = {},
     /** Allows changes on the current network until the returned release; see [SyncEngine.holdChanges]. */
@@ -166,6 +170,8 @@ internal class RestSyncEngine(
     ))
     private val folders = MutableStateFlow<Map<String, FolderData>>(emptyMap())
     private val sessionHolds = SessionHolds(decide) { localFound.value }
+    /** Counts session starts, so a probe that a start interrupted leaves no result. */
+    private val sessionStarts = AtomicInteger()
     private val holds = sessionHolds.holds
     private val ready = MutableStateFlow(false)
 
@@ -242,7 +248,7 @@ internal class RestSyncEngine(
 
     private val availability = combine(offline, decisions, removalFailed, network, appliedNetwork) { o, d, r, wanted, applied ->
         Availability(o, d, r, wanted != applied)
-    }.combine(changes.changes) { a, queue -> a.copy(queuedChanges = queue.count { it.state == PhoneChange.State.QUEUED }) }
+    }.combine(changes.changes) { a, queue -> a.copy(queued = queue.filter { it.state == PhoneChange.State.QUEUED }) }
     override val status: StateFlow<EngineStatus> =
         combine(live, folders, selection.rules, transfers.state, availability, ::buildStatus)
             .flowOn(Dispatchers.Default)
@@ -256,7 +262,7 @@ internal class RestSyncEngine(
         val decision: Decision,
         val removalFailed: Boolean,
         val networkPending: Boolean,
-        val queuedChanges: Int = 0,
+        val queued: List<PhoneChange> = emptyList(),
     )
 
     init {
@@ -304,7 +310,7 @@ internal class RestSyncEngine(
                 // The present values, in this order: combine can pair the app's opening with the
                 // value that offline had before it, which would start a session while offline.
                 val open = visible.value
-                trace.decideSession(open, offline.value, count, sessionNetworkOptions(a, mode, decide().session))
+                trace.decideSession(open, offline.value, count, sessionNetworkOptions(a, mode, decide(null).session))
             }
                 .combine(restart) { options, attempt -> options to attempt }
                 .distinctUntilChanged().collectLatest { (options, _) ->
@@ -1068,6 +1074,7 @@ internal class RestSyncEngine(
         ready.value = false
         sessionNetwork.value = networkJson
         live.update { it.copy(failure = null, listed = null, encryption = EncryptionWatch(), removedThisSession = emptyMap()) }
+        sessionStarts.incrementAndGet()
         localFound.value = null
         val session = try {
             process.start(home, networkJson, deviceName)
@@ -1395,7 +1402,7 @@ internal class RestSyncEngine(
         val reachable = reachableFolders() + reachableBefore
         if (!offline.value && reachable.isNotEmpty()) {
             // Only what a run could carry on this network now: a large file waiting for Wi-Fi is no work.
-            val decision = decide()
+            val decision = decide(SyncKind.UPDATE)
             val queued = changes.changes.value.filter {
                 it.state == PhoneChange.State.QUEUED && it.failures < Transfers.MAX_CHANGE_FAILURES &&
                     classOf(it, decision.largeBytes) in decision.classes
@@ -1478,7 +1485,7 @@ internal class RestSyncEngine(
             if (request.kind == SyncKind.SINGLE_DOWNLOAD || offline.value) return
             // A session's own links tell while it runs, and the probe needs Syncthing's port.
             if (!sessionIdle.value || holds.value > 0 || visible.value) return
-            val key = decide().networkKey
+            val key = decide(request.kind).networkKey
             val l = live.value
             val ids = (l.config?.devices?.map { it.id } ?: cached?.devices.orEmpty().map { it.id }).filter { it != l.deviceId }
             if (key == null || ids.isEmpty()) {
@@ -1486,6 +1493,7 @@ internal class RestSyncEngine(
                 return
             }
             val t0 = monotonicMillis()
+            val starts = sessionStarts.get()
             val heard = withContext(Dispatchers.IO) {
                 try {
                     process.probeLocal(ids, PROBE_MILLIS)
@@ -1495,6 +1503,8 @@ internal class RestSyncEngine(
                     null
                 }
             } ?: return
+            // A session that started meanwhile stopped the probe: what it heard so far is stale.
+            if (sessionStarts.get() != starts) return
             val subnets = heard.values.flatten().distinct()
             localFound.value = if (subnets.isEmpty()) null else LocalFound(key, subnets)
             DiagnosticLog.info("Local probe: ${heard.size} of ${ids.size} computers in ${monotonicMillis() - t0} ms")
@@ -1502,13 +1512,13 @@ internal class RestSyncEngine(
 
         override fun passes(request: TransferRequest): List<Pass> =
             if (request.kind == SyncKind.SINGLE_DOWNLOAD) listOf(Pass(SessionMode.INTERNET, TransferClass.entries.toSet()))
-            else requestPasses(decide().passes, request)
+            else requestPasses(decide(request.kind).passes, request)
 
         override fun allowed(request: TransferRequest, mode: SessionMode): Set<TransferClass> =
             if (request.kind == SyncKind.SINGLE_DOWNLOAD) TransferClass.entries.toSet()
-            else (if (mode == SessionMode.LOCAL) TransferClass.entries.toSet() else decide().internet) intersect request.classes
+            else (if (mode == SessionMode.LOCAL) TransferClass.entries.toSet() else decide(request.kind).internet) intersect request.classes
 
-        override fun classOf(size: Long): TransferClass = decide().classOf(size)
+        override fun classOf(size: Long): TransferClass = decide(null).classOf(size)
 
         override fun allConfirmed(): Boolean {
             val ids = live.value.config?.folders.orEmpty().map { it.id }
@@ -1521,7 +1531,7 @@ internal class RestSyncEngine(
             // Ready only counts for a session with the applied options and mode: one about to
             // restart for new options is not used.
             combine(ready, live, offline, sessionNetwork, appliedNetwork) { loaded, session, disabled, running, applied ->
-                (loaded && running == sessionNetworkOptions(applied, held.value, decide().session)) ||
+                (loaded && running == sessionNetworkOptions(applied, held.value, decide(null).session)) ||
                     session.failure != null || disabled
             }.first { it }
             check(ready.value) { "Syncthing could not start" }
@@ -1594,7 +1604,7 @@ internal class RestSyncEngine(
             // nothing selected is left to fetch; its changes are done with only large files left.
             val now = wallClock()
             val connected = reachableFolders()
-            val decision = decide()
+            val decision = decide(request.kind)
             val read = folders.value.filter { (id, data) -> id in connected && id in verified && data.listing != null }
             val synced = read.filter { (_, data) -> data.pending.isEmpty() }.keys
             val changesDone = read.any { (_, data) -> data.pending.none { decision.classOf(it.sizeBytes) == TransferClass.CHANGES } }
@@ -2181,8 +2191,9 @@ internal class RestSyncEngine(
             removalFailed = removalFailed,
             networkPending = networkPending,
             lastSyncMillis = l.lastSync,
-            queuedChanges = availability.queuedChanges,
+            queuedChanges = availability.queued.size,
             waitingBytes = pending.filter { decision.classOf(it.size) in waits }.sumOf { it.size },
+            waitingChanges = availability.queued.count { classOf(it, decision.largeBytes) in waits },
             network = decision.network,
         )
     }

@@ -115,6 +115,18 @@ class BackgroundScheduleTest {
         setting = NetworkLevel.LOCAL
         host.refreshUpdateNetwork()
         assertFalse(waiting(UPDATES_URGENT).single().needs(NET_CAPABILITY_NOT_METERED))
+
+        // A run waiting for the Changes level's network gives way to a check's run, which tries the
+        // current network first; that one stays when asked again.
+        setting = NetworkLevel.WIFI_MOBILE
+        assertTrue(host.replace(waiting(UPDATES).single().id, UpdateRun(UpdateTier.BATTERY)))
+        val waits = waiting(UPDATES).single()
+        assertTrue(waits.needs(NET_CAPABILITY_NOT_ROAMING))
+        assertTrue(host.startBackgroundUpdate(UpdateRun(UpdateTier.BATTERY, anyNetwork = true)))
+        val tries = waiting(UPDATES).single()
+        assertTrue(tries.id != waits.id && !tries.needs(NET_CAPABILITY_NOT_ROAMING))
+        assertTrue(host.startBackgroundUpdate(UpdateRun(UpdateTier.BATTERY, anyNetwork = true)))
+        assertEquals(tries.id, waiting(UPDATES).single().id)
     }
 
     @Test

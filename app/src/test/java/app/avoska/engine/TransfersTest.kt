@@ -1,6 +1,7 @@
 package app.avoska.engine
 
 import app.avoska.diagnostics.DiagnosticLog
+import app.avoska.transfer.NetworkState
 import app.avoska.transfer.UPDATE_BUDGET_MILLIS
 import app.avoska.transfer.UpdateRun
 import app.avoska.transfer.UpdateTier
@@ -72,6 +73,34 @@ class TransfersTest {
         f.transfers.appOpened()
         f.offer()
         assertEquals(1, f.host.updates)
+    }
+
+    @Test
+    fun aOneTimePermissionOutlastsPauseAndResumeAndEndsWithItsSync() = runTest {
+        val f = fixture(ONE)
+        f.backend.allowCompletion = false
+        val allowance = OneTimeAllowance(SyncLevels())
+        val follow = launch { f.transfers.state.collect(allowance::transfer) }
+        val mobile = NetworkState(metered = true, roaming = false, key = "mobile")
+        allowance.allow(setOf(TransferClass.LARGE), mobile.key)
+        runCurrent()
+        f.transfers.request(SYNC)
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        f.transfers.pause()
+        sync.await()
+        runCurrent()
+        assertEquals(setOf(TransferClass.LARGE), allowance.override(SyncKind.SYNC, mobile)?.classes)
+
+        assertTrue(f.transfers.resume())
+        val resumed = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertEquals(setOf(TransferClass.LARGE), allowance.override(SyncKind.SYNC, mobile)?.classes)
+        f.transfers.stop()
+        resumed.await()
+        runCurrent()
+        assertEquals(null, allowance.override(SyncKind.SYNC, mobile))
+        follow.cancel()
     }
 
     @Test

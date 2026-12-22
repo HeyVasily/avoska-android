@@ -82,6 +82,25 @@ class BackgroundWorkTest {
     }
 
     @Test
+    fun aNetworkPauseWaitsForTheChangesNetworkOnceAndOtherwiseEndsUntilTheNextCheck() {
+        val battery = UpdateRun(UpdateTier.BATTERY, anyNetwork = true)
+        val charge = UpdateRun(UpdateTier.CHARGE, anyNetwork = true)
+        assertEquals(AfterNetworkPause.WAIT, afterNetworkPause(battery, NetworkLevel.WIFI, passes = false))
+        assertEquals(AfterNetworkPause.WAIT, afterNetworkPause(charge, NetworkLevel.WIFI_MOBILE, passes = false))
+        // Local only: the run already ran on any network and no computer is near; no retries until the next check.
+        for (run in listOf(battery, battery.copy(anyNetwork = false), UpdateRun(UpdateTier.URGENT), UpdateRun(UpdateTier.CHARGE, internet = false))) {
+            assertEquals(AfterNetworkPause.DONE, afterNetworkPause(run, NetworkLevel.EVERYWHERE, passes = false))
+        }
+        assertEquals(AfterNetworkPause.DONE, afterNetworkPause(battery.copy(anyNetwork = false), NetworkLevel.WIFI, passes = false))
+        // The network changed to one that carries something: the run tries again.
+        assertEquals(AfterNetworkPause.RETRY, afterNetworkPause(battery.copy(anyNetwork = false), NetworkLevel.WIFI, passes = true))
+        // A run that tries now lets a check displace one that waits for a network; a waiting one does not.
+        assertTrue(charge.triesNow(NetworkLevel.WIFI))
+        assertTrue(UpdateRun(UpdateTier.CHARGE, internet = false).triesNow(NetworkLevel.WIFI))
+        assertFalse(battery.copy(anyNetwork = false).triesNow(NetworkLevel.WIFI))
+    }
+
+    @Test
     fun theWaitingUpdateNoticeNeedsARestrictedAppWithSelectedFilesThatASyncCouldFetch() {
         fun notice(
             restricted: Boolean = true,

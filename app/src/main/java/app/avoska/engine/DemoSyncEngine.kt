@@ -664,6 +664,7 @@ private fun DemoState.toStatus(): EngineStatus {
         networkWaits = networkWaits,
         network = network,
         queuedChanges = queuedChanges,
+        waitingChanges = if (TransferClass.CHANGES in networkWaits) queuedChanges else 0,
         waitingBytes = files.values.filter { it.needsDownload }
             .filter { classOf(it.sizeBytes, SyncLevels.DEFAULT_LARGE_BYTES) in networkWaits }.sumOf { it.sizeBytes },
     )

@@ -119,7 +119,7 @@ In the bridge, Go: `ProbeLocal(devicesJSON, timeoutMillis)` built on Syncthing's
 
 - Bar buttons start the existing user-initiated job (`SyncKind.SYNC`): Download now and Send now with an override after the dialog, Try again without one. Its job always takes any network; the gate decides. A run that loses its network ends and the work returns to the automatic path, so the waiting-Sync machinery (`refreshSyncConstraint`, `SyncJobRefresh`, `syncJobReplacement`, `waitingSync`, `parkSync`) goes.
 - Pull to refresh: today's dial-and-read, plus a run limited to Changes. Where the Changes level does not allow the network it carries an override for Changes, without a question, except a dialog when roaming. The internet session lasts for that run, then the session returns to local-only.
-- App open follows the Changes level (Q-C). The pairing and first-run wait screens hold the same Changes override while open.
+- App open follows the Changes level (Q-C). The pairing and first-run wait screens hold the same Changes override while open and Avoska is visible, never when roaming. Overrides apply only to the visible session and the app's own runs, never to automatic runs (`OneTimeAllowance`, `OneTimeAllowanceTest`).
 - Folder Download now: the existing `SINGLE_DOWNLOAD` with the folder ref, with the same confirmation when its content is not allowed on the network. File Download now is unchanged.
 
 ### Stages (one PR) and CI
@@ -188,7 +188,10 @@ Emulator CI on the head: instrumentation suite, and the e2e scenario "Wi-Fi off"
   `background-tick` 24 h after the last sync or their own last run); each check queues the next
   after itself. On charge the run stays local (no network constraint) until 4 h after the last
   sync, then takes the Changes level's network; budget 25 min, 9 min after a `STOP_REASON_TIMEOUT`.
-  On battery the run first tries any network, then waits for the Changes level's. The tick starts
+  A check's run that may use the internet first tries any network, then waits for the Changes
+  level's; a check replaces a run of its chain that waits for a network and is not at work. A
+  network pause with no pass on the current network ends the run until the next check
+  (`afterNetworkPause`). The tick starts
   an expedited changes-only run (`URGENT`, 150 s, 60 s connect window) from 24 h and posts "Not
   synced for 3 days" from 72 to 96 h. `background-periodic`, `background-fallback` and the
   `updates-charging` chain are cancelled at every start. Local only now schedules automatic runs
@@ -213,12 +216,16 @@ Emulator CI on the head: instrumentation suite, and the e2e scenario "Wi-Fi off"
   `DemoSyncEngine.showNetwork`. The settings mockup and the framed store shot follow the levels.
 - Add a device and the wait for a computer's folder hold changes on the current network while on
   screen (`SyncEngine.holdChanges`).
-
 - A Sync without any network waits for one (its job retries, as Android's own connectivity stop
   does); on a network the levels do not allow it ends. `dev/e2e/run.py` drives the new bar
   (Download now, Try again, `syncLevels` Wi-Fi for the transfer cases) and adds the mobile data
   case (scenario 17); `dev/resilience/run.py` uses debug commands and Everywhere levels and needed
   no change.
+- Review 1: overrides only for the visible session and the app's runs, the hold only while Avoska
+  is visible and not roaming; a check's run displaces one that waits for a network; a fruitless
+  network pause ends the run; Send now asks for a large file from the phone (`waitingChanges`);
+  the 72 h notice skips Offline mode; a probe a session start interrupted leaves no result; a
+  check records its run before a cold start schedules the next.
 
 ## Next
 - Emulator workflow and resilience on the PR head; review.

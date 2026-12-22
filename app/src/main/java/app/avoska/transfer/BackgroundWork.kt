@@ -89,6 +89,9 @@ internal data class UpdateRun(
         else -> changes
     }
 
+    /** Whether the run starts on the current network, whatever it is, rather than waiting for one. */
+    fun triesNow(changes: NetworkLevel): Boolean = network(changes).let { it == null || it == NetworkLevel.EVERYWHERE }
+
     companion object {
         private const val ASIDE = "aside:"
         private const val AGAIN = "again"
@@ -103,6 +106,23 @@ internal data class UpdateRun(
             anyNetwork = ANY_NETWORK in tags,
         )
     }
+}
+
+/** What an automatic run does after a network pause. */
+internal enum class AfterNetworkPause {
+    /** Waits for the Changes level's network: a first try on any network found no computer here. */
+    WAIT,
+    /** Tries again: something may go on this network now. */
+    RETRY,
+    /** Ends: nothing may go on this network, which already meets the run's constraints. */
+    DONE,
+}
+
+/** What [run] does after a network pause, with [changes] the Changes level's network and [passes] whether it could carry something now. */
+internal fun afterNetworkPause(run: UpdateRun, changes: NetworkLevel, passes: Boolean): AfterNetworkPause = when {
+    run.anyNetwork && !run.copy(anyNetwork = false).triesNow(changes) -> AfterNetworkPause.WAIT
+    passes -> AfterNetworkPause.RETRY
+    else -> AfterNetworkPause.DONE
 }
 
 /** Runs are tagged with the network they were installed with. */
@@ -266,8 +286,13 @@ internal fun workResult(result: TransferResult): ListenableWorker.Result = when 
  */
 class BackgroundWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result = DiagnosticLog.worker("a background sync check") {
+        val run = UpdateRun.of(tags)
+        // Saved before a cold start makes the container, whose first plan then schedules the next
+        // check from now rather than at once after this one.
+        if (TICK_TAG in tags) BackgroundState(applicationContext).ran(null, System.currentTimeMillis())
+        else if (!run.again) BackgroundState(applicationContext).ran(run.tier, System.currentTimeMillis())
         val container = withContext(Dispatchers.Main.immediate) { (applicationContext as AvoskaApp).container() }
-        if (TICK_TAG in tags) container.tick() else container.startPeriod(UpdateRun.of(tags))
+        if (TICK_TAG in tags) container.tick() else container.startPeriod(run)
         Result.success()
     }
 }

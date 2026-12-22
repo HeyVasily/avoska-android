@@ -4,10 +4,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
  * The transfer runs that hold the Syncthing session and the session the first of them chose.
- * [decision] reads the levels and the network at the moment of each call; [found] what the last
+ * [decision] reads the levels and the network for a run's kind at the moment of each call; [found] what the last
  * probe heard.
  */
-internal class SessionHolds(private val decision: () -> Decision, private val found: () -> LocalFound? = { null }) {
+internal class SessionHolds(private val decision: (SyncKind?) -> Decision, private val found: () -> LocalFound? = { null }) {
     /** Guards the holds and the held session, and what callers change with them. */
     val lock = Any()
     val holds = MutableStateFlow(0)
@@ -22,7 +22,7 @@ internal class SessionHolds(private val decision: () -> Decision, private val fo
     fun take(kind: SyncKind, mode: SessionMode = SessionMode.INTERNET, taken: () -> Unit = {}) = synchronized(lock) {
         if (holds.value == 0) {
             held.value = if (mode == SessionMode.LOCAL) {
-                val key = decision().networkKey ?: ""
+                val key = decision(kind).networkKey ?: ""
                 HeldSession(kind, mode, key, found()?.takeIf { it.networkKey == key }?.subnets)
             } else {
                 HeldSession(kind, mode)
@@ -45,5 +45,5 @@ internal class SessionHolds(private val decision: () -> Decision, private val fo
     fun current(): Pair<Int, HeldSession?> = synchronized(lock) { holds.value to held.value }
 
     fun gate(kind: SyncKind, offline: Boolean): TransferPause? =
-        transferGate(kind, offline, held.value, decision())
+        transferGate(kind, offline, held.value, decision(kind))
 }

@@ -46,13 +46,13 @@ data class OnceConfirm(
 
 /**
  * The permission the bar's Sync needs on this network: the waiting classes with the bytes and the
- * changes they hold back. Null when the levels allow the work, or without a network.
+ * changes they hold back, a large file from the phone too. Null when the levels allow the work, or without a network.
  */
 internal fun syncConfirm(status: EngineStatus): OnceConfirm? {
     val network = status.network ?: return null
     val waits = status.networkWaits.keys
     if (waits.isEmpty()) return null
-    val changes = if (TransferClass.CHANGES in waits) status.queuedChanges else 0
+    val changes = status.waitingChanges
     if (status.waitingBytes == 0L && changes == 0) return null
     return OnceConfirm(OnceTarget.Sync, waits, status.waitingBytes, changes, network)
 }

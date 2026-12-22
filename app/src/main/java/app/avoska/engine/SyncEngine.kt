@@ -414,6 +414,8 @@ data class EngineStatus(
     val queuedChanges: Int = 0,
     /** Bytes of the selected files whose class waits for its network ([networkWaits]). */
     val waitingBytes: Long = 0,
+    /** Of [queuedChanges], those whose class waits for its network: all of them, or large new files. */
+    val waitingChanges: Int = 0,
     /** The level the default network needs, null without one: what a one-time permission covers. */
     val network: NetworkLevel? = null,
 ) {
