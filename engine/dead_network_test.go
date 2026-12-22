@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HeyVasily/avoska-android/engine/bridge"
 	"github.com/syncthing/syncthing/lib/config"
 )
 
@@ -118,6 +119,21 @@ func (n *twoNetworks) startComputer(c *node) {
 	c.waitAPI()
 }
 
+// startBridgeOn starts the bridge listening on every interface with schemes.
+func (n *node) startBridgeOn(schemes []string) {
+	n.t.Helper()
+	var listen []string
+	for _, scheme := range schemes {
+		listen = append(listen, fmt.Sprintf("%q", scheme+"://0.0.0.0"+port(n.bepAddr)))
+	}
+	if err := bridge.Start(n.home, fmt.Sprintf(`{"listenAddresses":[%s],"discoveryServers":[]}`, strings.Join(listen, ",")), ""); err != nil {
+		n.t.Fatal(err)
+	}
+	n.usingBridge = true
+	n.apiAddr, n.apiKey = bridge.APIAddress(), bridge.APIKey()
+	n.waitAPI()
+}
+
 func port(address string) string { return address[strings.LastIndex(address, ":"):] }
 
 // TestDeadNetwork measures how long the phone gets no cluster configuration
@@ -132,13 +148,18 @@ func TestDeadNetwork(t *testing.T) {
 		from    string
 		scheme  string
 		restart bool
-		then    func(n *twoNetworks)
+		// prefer: the phone ranks QUIC above TCP and listens on these schemes;
+		// the computer is a stock one with both and dials the phone over both.
+		prefer []string
+		then   func(n *twoNetworks)
 	}{
-		{"Wi-Fi to mobile data", "wifi", "tcp", false, func(n *twoNetworks) { n.join("mobile") }},
-		{"Wi-Fi to mobile data with one restart", "wifi", "tcp", true, func(n *twoNetworks) { n.join("mobile") }},
-		{"Wi-Fi to mobile data over QUIC", "wifi", "quic", false, func(n *twoNetworks) { n.join("mobile") }},
-		{"mobile data to Wi-Fi", "mobile", "tcp", false, func(n *twoNetworks) { n.join("wifi") }},
-		{"Wi-Fi back on the same address after 10 s", "wifi", "tcp", false, func(n *twoNetworks) {
+		{"Wi-Fi to mobile data", "wifi", "tcp", false, nil, func(n *twoNetworks) { n.join("mobile") }},
+		{"Wi-Fi to mobile data with one restart", "wifi", "tcp", true, nil, func(n *twoNetworks) { n.join("mobile") }},
+		{"Wi-Fi to mobile data over QUIC", "wifi", "quic", false, nil, func(n *twoNetworks) { n.join("mobile") }},
+		{"Wi-Fi to mobile data, the phone prefers QUIC", "wifi", "quic", false, []string{"quic"}, func(n *twoNetworks) { n.join("mobile") }},
+		{"Wi-Fi to mobile data, the phone prefers QUIC and listens on TCP", "wifi", "quic", false, []string{"quic", "tcp"}, func(n *twoNetworks) { n.join("mobile") }},
+		{"mobile data to Wi-Fi", "mobile", "tcp", false, nil, func(n *twoNetworks) { n.join("wifi") }},
+		{"Wi-Fi back on the same address after 10 s", "wifi", "tcp", false, nil, func(n *twoNetworks) {
 			time.Sleep(10 * time.Second)
 			n.join("wifi")
 		}},
@@ -152,23 +173,55 @@ func TestDeadNetwork(t *testing.T) {
 			p.peer.bepAddr = "0.0.0.0" + port(p.peer.bepAddr)
 			pc := p.peer.baseConfig(p.phone)
 			pc.Options.RawListenAddresses = []string{c.scheme + "://" + p.peer.bepAddr}
+			if c.prefer != nil {
+				pc.Options.RawListenAddresses = append(pc.Options.RawListenAddresses, "tcp://"+p.peer.bepAddr)
+			}
 			setAddresses(&pc, p.phone, []string{"dynamic"})
+			if c.prefer != nil {
+				setAddresses(&pc, p.phone, []string{"tcp://" + wifiPhone + port(p.phone.bepAddr), "quic://" + wifiPhone + port(p.phone.bepAddr)})
+				pc.Options.ReconnectIntervalS = 10
+			}
 			p.peer.folderConfig(&pc, config.FolderTypeSendReceive, p.phone)
 			p.peer.writeConfig(pc)
 			fc := p.phone.baseConfig(p.peer)
 			fc.Options.ReconnectIntervalS = 20
 			setAddresses(&fc, p.peer, []string{c.scheme + "://" + wifiComputer + port(p.peer.bepAddr), c.scheme + "://" + mobileComputer + port(p.peer.bepAddr)})
+			if c.prefer != nil {
+				setAddresses(&fc, p.peer, []string{
+					"tcp://" + wifiComputer + port(p.peer.bepAddr), "quic://" + wifiComputer + port(p.peer.bepAddr),
+					"tcp://" + mobileComputer + port(p.peer.bepAddr), "quic://" + mobileComputer + port(p.peer.bepAddr)})
+				fc.Options.ConnectionPriorityQUICLAN, fc.Options.ConnectionPriorityTCPLAN = 10, 20
+				fc.Options.ConnectionPriorityQUICWAN, fc.Options.ConnectionPriorityTCPWAN = 30, 40
+			}
 			p.phone.folderConfig(&fc, config.FolderTypeReceiveOnly, p.peer).Paused = true
 			p.phone.writeConfig(fc)
 			n.startComputer(p.peer)
 			traceConnections(t, p.peer)
 			p.peer.scan()
-			p.phone.startBridge()
+			if c.prefer == nil {
+				p.phone.startBridge()
+			} else {
+				p.phone.startBridgeOn(c.prefer)
+			}
 			p.phone.setIgnoreAll()
 			p.phone.patchFolder(map[string]any{"paused": false})
 			p.waitIndex()
 			waitFor(t, waitTimeout, "three connections", func() bool { return len(p.peer.connectionsTo(p.phone).all()) == 3 })
 
+			if c.prefer != nil {
+				var changes, count int
+				last := ""
+				for range 300 {
+					time.Sleep(200 * time.Millisecond)
+					now := fmt.Sprint(p.phone.established(p.peer))
+					if now != last {
+						changes++
+					}
+					last = now
+					count = len(p.phone.established(p.peer))
+				}
+				result(t, "in 60 s the links changed %d times; now %d: %v", changes, count, last)
+			}
 			before := p.phone.clusterConfigs()
 			t0 := time.Now()
 			since := func() time.Duration { return time.Since(t0).Round(100 * time.Millisecond) }
@@ -191,6 +244,7 @@ func TestDeadNetwork(t *testing.T) {
 					configured = since()
 				}
 			}
+			result(t, "links at the end: %v", p.phone.established(p.peer))
 			result(t, "connected again after %v, cluster configuration after %v (0: not in 12 minutes)", connected, configured)
 		})
 	}

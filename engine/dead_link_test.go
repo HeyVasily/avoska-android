@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"context"
 	"net"
 	"os"
 	"path/filepath"
@@ -150,10 +151,10 @@ func (n *node) clusterConfigs() int {
 	return count
 }
 
-func deadLinkPair(t *testing.T, proxy *linkProxy, links int, files map[string][]byte) *pair {
+func deadLinkPair(t *testing.T, proxy *linkProxy, phoneBridge bool, links int, files map[string][]byte) *pair {
 	t.Helper()
 	p := newPair(t, pairOpts{
-		files: files, phoneBridge: true,
+		files: files, phoneBridge: phoneBridge,
 		peerCfg: func(c *config.Configuration, _ *config.FolderConfiguration) {
 			// The computer cannot dial the phone, as behind mobile data.
 			c.Devices[1].Addresses = []string{"dynamic"}
@@ -248,7 +249,7 @@ func TestDeadLink(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			proxy := startLinkProxy(t)
-			p := deadLinkPair(t, proxy, c.links, map[string][]byte{"a.bin": randomData(7, 300_000)})
+			p := deadLinkPair(t, proxy, true, c.links, map[string][]byte{"a.bin": randomData(7, 300_000)})
 			if c.links == 0 {
 				waitFor(t, waitTimeout, "three connections", func() bool { return len(p.peer.connectionsTo(p.phone).all()) == 3 })
 			}
@@ -294,4 +295,34 @@ func TestDeadLink(t *testing.T) {
 				dead, proxy.held(), after(connected), after(configured), len(p.phone.connectionsTo(p.peer).all()), len(p.peer.connectionsTo(p.phone).all()), download)
 		})
 	}
+}
+
+// TestDeadLinkBlockRequest: a phone the computer accepts beside dead links gets
+// no cluster configuration, so Syncthing names the computer for no block, but
+// the computer still answers a request for one.
+func TestDeadLinkBlockRequest(t *testing.T) {
+	diagnostic(t)
+	proxy := startLinkProxy(t)
+	p := deadLinkPair(t, proxy, false, 0, map[string][]byte{"a.bin": randomData(7, 100_000)})
+	waitFor(t, waitTimeout, "three connections", func() bool { return len(p.peer.connectionsTo(p.phone).all()) == 3 })
+	in := p.phone.emb.app.Internals
+	file, ok, err := in.GlobalFileInfo(folderID, "a.bin")
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	session := p.phone.established(p.peer)
+	proxy.lose(2)
+	waitFor(t, waitTimeout, "a new connection", func() bool {
+		now := p.phone.established(p.peer)
+		return len(now) > 0 && now[0] != session[0] && !strings.HasSuffix(now[0], " 0001-01-01T00:00:00Z")
+	})
+	time.Sleep(2 * time.Second)
+	available, err := in.BlockAvailability(folderID, file, file.Blocks[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	data, err := in.DownloadBlock(ctx, p.peer.id, folderID, "a.bin", 0, file.Blocks[0], false)
+	result(t, "computers Syncthing names for the block: %d; a direct request returned %d bytes, error %v", len(available), len(data), err)
 }

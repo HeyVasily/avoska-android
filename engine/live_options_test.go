@@ -271,3 +271,90 @@ func TestLivePauseMissesAConnectionInItsHello(t *testing.T) {
 	time.Sleep(2 * time.Second)
 	result(t, "connections after the resume with the computer's network not allowed: %v", p.phone.established(p.peer))
 }
+
+// TestLiveWidening: a session that allowed only another network and no relay
+// becomes a normal one while it runs. An open connection that was allowed
+// stays; a computer that was not dialed waits for a redial unless the device
+// is paused and resumed, as the bridge's DialNow does.
+func TestLiveWidening(t *testing.T) {
+	diagnostic(t)
+	for _, dialNow := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dial now %v", dialNow), func(t *testing.T) {
+			p := &pair{phone: newNode(t, "phone"), peer: newNode(t, "computer")}
+			pc := p.peer.baseConfig(p.phone)
+			setAddresses(&pc, p.phone, []string{"dynamic"})
+			p.peer.writeConfig(pc)
+			fc := p.phone.baseConfig(p.peer)
+			for i := range fc.Devices {
+				fc.Devices[i].AllowedNetworks = []string{"127.0.0.2/32"}
+			}
+			p.phone.writeConfig(fc)
+			p.peer.startSubprocess()
+			p.phone.startInProcess()
+			time.Sleep(12 * time.Second)
+			if links := p.phone.established(p.peer); len(links) > 0 {
+				t.Fatalf("connected over a network that is not allowed: %v", links)
+			}
+			t0 := time.Now()
+			p.phone.patchDevice(p.peer, map[string]any{"allowedNetworks": []string{}})
+			if dialNow {
+				p.phone.patchDevice(p.peer, map[string]any{"paused": true})
+				p.phone.patchDevice(p.peer, map[string]any{"paused": false})
+			}
+			waitFor(t, waitTimeout, "connection", func() bool { return p.phone.atWork(p.peer) })
+			result(t, "at work %v after the network was allowed", time.Since(t0).Round(100*time.Millisecond))
+		})
+	}
+}
+
+// TestLiveWideningReachesARelay: relays and QUIC, off when the session
+// started, are turned on while it runs. The computer answers at a relay only.
+func TestLiveWideningReachesARelay(t *testing.T) {
+	diagnostic(t)
+	relay := startRelay(t)
+	p := &pair{phone: newNode(t, "phone"), peer: newNode(t, "computer")}
+	pc := p.peer.baseConfig(p.phone)
+	pc.Options.RawListenAddresses = []string{relay.uri}
+	pc.Options.RelaysEnabled = true
+	setAddresses(&pc, p.phone, []string{"dynamic"})
+	p.peer.writeConfig(pc)
+	fc := p.phone.baseConfig(p.peer)
+	fc.Options.RawListenAddresses = []string{"tcp://" + p.phone.bepAddr}
+	fc.Options.RelaysEnabled = false
+	setAddresses(&fc, p.peer, []string{relay.uri})
+	for i := range fc.Devices {
+		fc.Devices[i].AllowedNetworks = []string{"127.0.0.2/32"}
+	}
+	p.phone.writeConfig(fc)
+	p.peer.startSubprocess()
+	p.phone.startInProcess()
+	time.Sleep(12 * time.Second)
+	if links := p.phone.established(p.peer); len(links) > 0 {
+		t.Fatalf("connected with relays off: %v", links)
+	}
+	listeners := func() int {
+		var s struct {
+			Status map[string]struct {
+				Error *string `json:"error"`
+			} `json:"connectionServiceStatus"`
+		}
+		p.phone.get("/rest/system/status", &s)
+		working := 0
+		for _, l := range s.Status {
+			if l.Error == nil {
+				working++
+			}
+		}
+		return working
+	}
+	before := listeners()
+	t0 := time.Now()
+	p.phone.patchOptions(map[string]any{"relaysEnabled": true,
+		"listenAddresses": []string{"tcp://" + p.phone.bepAddr, "quic://" + p.phone.bepAddr, relay.uri}})
+	p.phone.patchDevice(p.peer, map[string]any{"allowedNetworks": []string{}, "paused": true})
+	p.phone.patchDevice(p.peer, map[string]any{"paused": false})
+	waitFor(t, waitTimeout, "connection", func() bool { return len(p.phone.established(p.peer)) > 0 })
+	connected := time.Since(t0).Round(100 * time.Millisecond)
+	waitFor(t, waitTimeout, "three listeners", func() bool { return listeners() == 3 })
+	result(t, "connected %v after the change: %v; working listeners %d -> 3", connected, p.phone.established(p.peer), before)
+}
