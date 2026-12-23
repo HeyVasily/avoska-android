@@ -442,6 +442,26 @@ class FakeDeviceTest(unittest.TestCase):
         with self.fake({**commands, "cat /sdcard/ui.xml": [dump[:-6], 0, ""]}):
             self.assertIsNone(ui.has("Notes.pdf"))
 
+    def test_unreadable_memory_mappings_say_why(self):
+        scenario = self.scenario()
+        scenario.device.snapshot = {"pid": 41}
+        maps, pidof = "run-as app.avoska cat /proc/41/maps", "pidof app.avoska"
+        for answer, running, expected in (
+            (["", 1, "stderr"], ["41\n", 0, ""],
+             r"pid 41: command wrote to stderr \(truncated read\); incomplete device read, remote status 1; app processes now: 41$"),
+            (["", 1, ""], ["57\n", 0, ""], r"pid 41: remote status 1; app processes now: 57$"),
+            (["7f", 0, "cut"], ["", 1, ""], r"pid 41: incomplete device read; app processes now: none$"),
+            (["", 0, "transport"], ["41", 0, "cut"],
+             r"exit code 255; incomplete device read, remote status 0; app processes now: unknown: incomplete device read$"),
+        ):
+            with self.subTest(answer=answer), self.fake({maps: answer, pidof: running}):
+                with self.assertRaisesRegex(Failure, expected):
+                    scenario.verify_engine_mapping()
+        timeout = subprocess.TimeoutExpired("adb", 20, stderr=b"")
+        with patch.object(waits.subprocess, "run", side_effect=timeout), self.assertRaisesRegex(
+                Failure, r"timed out after 20 s; incomplete device read; app processes now: unknown: timed out"):
+            scenario.verify_engine_mapping()
+
     def test_a_lost_screen_reader_reads_as_unknown_and_is_started_once(self):
         scenario = self.scenario()
         tree = '<hierarchy><node text="Notes.pdf" bounds="[10,10][50,30]" /></hierarchy>'

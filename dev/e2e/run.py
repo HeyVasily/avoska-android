@@ -1075,9 +1075,11 @@ class Scenario:
         pid = self.device.snapshot["pid"]
         if type(pid) is not int or pid <= 0:
             raise Failure(f"invalid app process ID {pid!r}")
-        maps = self.device.app_read("cat", f"/proc/{pid}/maps")
+        maps, why = waits.explain(lambda: self.device.app_read("cat", f"/proc/{pid}/maps"))
         if maps is None:
-            raise Failure("could not read the app memory mappings")
+            answer, unread = waits.explain(lambda: self.device.completed(f"pidof {PKG}"))
+            now = f"unknown: {unread}" if answer is None else answer[1].decode("utf-8", "replace").strip() or "none"
+            raise Failure(f"could not read the app memory mappings of pid {pid}: {why}; app processes now: {now}")
         (self.out / "maps.txt").write_text(maps)
         start, end = map(int, os.environ["GOJNI_RANGE"].split(":"))
         for line in maps.splitlines():

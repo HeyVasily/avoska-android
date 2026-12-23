@@ -78,9 +78,10 @@ class Device:
             "shell", "-T", script, timeout=20, stdin=stdin, binary=True,
             sensitive=sensitive, clean_stderr=True,
         )
-        match = re.search(rb"\n" + trailer + rb"([0-9]+)\r?\n\Z", raw) if status == 0 else None
-        if not match:
-            waits.failure(["adb", "shell", command], "incomplete device read")
+        match = re.search(rb"\n" + trailer + rb"([0-9]+)\r?\n\Z", raw)
+        if status != 0 or not match:
+            remote = f", remote status {int(match[1])}" if match else ""
+            waits.failure(["adb", "shell", command], f"incomplete device read{remote}")
             return None
         return int(match[1]), raw[:match.start()]
 
