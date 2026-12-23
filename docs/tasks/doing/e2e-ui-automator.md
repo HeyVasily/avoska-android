@@ -6,8 +6,6 @@ depends_on: []
 touches: [dev/e2e, dev/e2e-emulator.sh, dev/lint-e2e.sh, app/src/androidTest, settings.gradle.kts, .github/workflows/e2e-device.yml, docs/verification.md, docs/ci.md, docs/decisions.md]
 ---
 
-Start after the next release.
-
 ## Goal
 The end-to-end test finds, waits for, scrolls to and taps screen elements with UI Automator, Google's framework for tests that leave the app. Python keeps what runs outside the phone: the Syncthing peer, the network, process kills and the order of the steps. Today `dev/e2e/ui.py` parses `uiautomator dump` and taps coordinates through adb.
 
@@ -25,4 +23,4 @@ Out of scope: the Resilience suite, which hardly uses the screen.
 ## Done
 
 ## Next
-The pilot, after the release.
+The pilot.
