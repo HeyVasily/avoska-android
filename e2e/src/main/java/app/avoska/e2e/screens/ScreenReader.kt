@@ -5,6 +5,7 @@ import android.graphics.Point
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Xml
 import android.view.accessibility.AccessibilityNodeInfo
 import java.io.IOException
@@ -20,8 +21,7 @@ private const val LIMIT_MILLIS = 10_000L
 
 /**
  * Answers every connection on the device's loopback with the active window's elements, in the format of
- * `uiautomator dump`, for dev/e2e/screen.py. It holds one UiAutomation connection for the whole run, so
- * it knows when the screen last changed and waits only for what is left of the quiet time.
+ * `uiautomator dump`, for dev/e2e/screen.py. It holds one UiAutomation connection for the whole run.
  */
 @Suppress("DEPRECATION") // isChecked and getRealSize: the replacements need API 36 or a window.
 class ScreenReader : Instrumentation() {
@@ -47,6 +47,8 @@ class ScreenReader : Instrumentation() {
     }
 
     private fun read(): String {
+        // Quiet since the request too: a change on its way after a tap has not been announced yet.
+        SystemClock.sleep(QUIET_MILLIS)
         try {
             uiAutomation.waitForIdle(QUIET_MILLIS, LIMIT_MILLIS)
         } catch (_: TimeoutException) {
@@ -83,11 +85,16 @@ class ScreenReader : Instrumentation() {
         put("clickable", node.isClickable)
         put("enabled", node.isEnabled)
         put("focused", node.isFocused)
-        put("bounds", Rect().also { node.getBoundsInScreen(it); it.intersect(display) }.run { "[$left,$top][$right,$bottom]" })
+        put("bounds", node.boundsOn(display).run { "[$left,$top][$right,$bottom]" })
         for (index in 0 until node.childCount) {
             node.getChild(index)?.takeIf { it.isVisibleToUser }?.let { write(it, display) }
         }
         endTag(null, "node")
+    }
+
+    private fun AccessibilityNodeInfo.boundsOn(display: Rect) = Rect().also {
+        getBoundsInScreen(it)
+        if (!it.intersect(display)) it.setEmpty()
     }
 
     private companion object {
