@@ -21,6 +21,10 @@ on:
       lane:
         type: string
         default: normal
+      # The part of the suite to run: "main", "backup" for the backup and restore scenarios, or "all".
+      scenarios:
+        type: string
+        default: all
       artifact:
         type: string
         required: true
@@ -35,6 +39,7 @@ jobs:
     timeout-minutes: 60
     env:
       E2E_LANE: ${{ inputs.lane }}
+      E2E_SCENARIOS: ${{ inputs.scenarios }}
       E2E_TIMEOUT_SCALE: ${{ inputs.lane == 'slow' && '1.5' || (inputs.lane == 'scaled' && '0.8' || '1') }}
       E2E_DELAY_SEED: ${{ inputs.lane == 'jitter' && github.run_id || '' }}
     steps:

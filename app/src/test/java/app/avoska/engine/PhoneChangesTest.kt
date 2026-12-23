@@ -105,8 +105,9 @@ class PhoneChangesTest {
         val s = store()
         val entry = s.add(rename("a.mkv", "b.mkv")).getOrThrow()
         assertFalse(entry.attempted)
-        assertTrue(s.update(entry.id) { it.copy(attempted = true) })
+        assertTrue(s.update(entry.id) { it.copy(attempted = true, phoneIds = listOf("PHONE", "KEPT")) })
         assertTrue(store().get(entry.id)!!.attempted)
+        assertEquals(listOf("PHONE", "KEPT"), store().get(entry.id)!!.phoneIds)
     }
 
     @Test

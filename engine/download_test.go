@@ -820,6 +820,65 @@ func TestBridgeServerPeer(t *testing.T) {
 	}
 }
 
+// TestBridgePasswordFolderAddedWhileConnected: Syncthing gives a new folder
+// password only to a computer's first connection and downloads through the
+// others, so the app starts a new session after it adds one
+// (RestSyncEngine.restartWhenIdle). A Syncthing that updates every connection
+// makes the first download work: then that restart can go.
+func TestBridgePasswordFolderAddedWhileConnected(t *testing.T) {
+	const password = "test-folder-password"
+	const name = "Secret plan.txt"
+	computer, server, phone := newNode(t, "computer"), newNode(t, "server"), newNode(t, "phone")
+	data := randomData(21, 100000)
+	computer.writeFile(name, data)
+	computer.configureBridgePeer(config.FolderTypeSendReceive, bridgeShare{server, password})
+	server.configureBridgePeer(config.FolderTypeReceiveEncrypted, bridgeShare{computer, ""}, bridgeShare{phone, ""})
+	cfg := phone.baseConfig(server)
+	d, _, _ := cfg.Device(server.id)
+	d.Untrusted = true
+	cfg.SetDevice(d)
+	phone.writeConfig(cfg)
+	computer.startSubprocess()
+	computer.scan()
+	server.startSubprocess()
+	waitFor(t, waitTimeout, "server has the file", func() bool {
+		c := computer.completionOf(server)
+		return c.Completion == 100 && c.NeedItems == 0 && c.RemoteState == "valid"
+	})
+	phone.startBridge()
+	waitFor(t, waitTimeout, "all connections", func() bool {
+		var v struct {
+			Connections map[string]struct {
+				Secondary []struct{ StartedAt string }
+			}
+		}
+		phone.get("/rest/system/connections", &v)
+		secondary := v.Connections[server.id.String()].Secondary
+		return len(secondary) == 2 && secondary[0].StartedAt[0] != '0' && secondary[1].StartedAt[0] != '0'
+	})
+	if err := phone.do("PUT", "/rest/config/folders/"+folderID, map[string]any{"id": folderID, "path": phone.dir, "type": "receiveonly", "paused": true, "fsWatcherEnabled": false,
+		"devices": []map[string]any{{"deviceID": server.id.String(), "encryptionPassword": password}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	phone.setIgnoreAll()
+	phone.patchFolder(map[string]any{"paused": false})
+	waitFor(t, waitTimeout, "listed", func() bool { _, err := bridge.FileInfo(folderID, name); return err == nil })
+	id := startDownload(t, phone.downloadTempDir(), name)
+	waitFor(t, waitTimeout, "the download over connections without the password ends", func() bool {
+		return readProgress(t, id).State != "running"
+	})
+	if p := readProgress(t, id); p.Reason != "peers-failed" {
+		t.Fatalf("download over connections without the password: %+v", p)
+	}
+
+	phone.stop()
+	phone.startBridge()
+	waitFor(t, waitTimeout, "the server connects again", func() bool { return phone.connectedTo(server) })
+	root := phone.downloadTempDir()
+	finishedDownload(t, startDownload(t, root, name))
+	assertFile(t, root, name, data)
+}
+
 // Syncthing's texts for a folder password that does not fit, as the phone's
 // Failure events carry them. The app recognises exactly these
 // (app/src/main/java/app/avoska/engine/EncryptionWatch.kt); a Syncthing

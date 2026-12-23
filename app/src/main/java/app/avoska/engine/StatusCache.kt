@@ -59,6 +59,7 @@ internal fun encodeStatus(s: CachedStatus): String = buildJsonObject {
         buildJsonObject {
             put("id", d.id)
             put("name", d.name)
+            if (d.untrusted) put("untrusted", true)
             put("introducer", d.introducer)
             put("introducedBy", d.introducedBy)
             put("lastSeen", d.lastSeen?.toString())
@@ -95,6 +96,7 @@ internal fun decodeStatus(text: String): CachedStatus {
             val o = it.jsonObject
             Device(
                 o.s("id").orEmpty(), o.s("name"), connected = false,
+                untrusted = (o["untrusted"] as? JsonPrimitive)?.booleanOrNull == true,
                 introducer = (o["introducer"] as? JsonPrimitive)?.booleanOrNull == true,
                 introducedBy = o.s("introducedBy"),
                 lastSeen = o.s("lastSeen")?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() },

@@ -119,9 +119,21 @@ Settings puts the value below its title when the two would exceed the row width.
 Background sync and Offline mode are switch rows with a hint, under Sync changes on, Download large files on and Large file size.
 The Backup section, before About, has the Back up to Google switch with the date of the last
 backup under it, or the reason there is none (no screen lock, backup not encrypted, off), then
-Export settings… and Import settings…. Import checks the file first and confirms with the computers
-it adds by name and the number of folders. After a restore or import that added computers, a
-one-time dialog says each computer has to accept the phone once, with Show my device ID.
+Save backup… and Restore from backup…. Save opens a dialog with the switch Include this phone's ID
+and folder passwords, off by default, and a password field: optional, or at least 8 characters
+with the switch on. It says that a forgotten password cannot be recovered, and warns when changes
+are not sent yet. Restore checks the file first, asks for the password of an encrypted one, and
+confirms with the computers it adds by name and the number of folders. For a file with a device ID
+the dialog adds two choices, neither preselected: Keep the previous ID, where the user vouches
+that no other phone uses it, or Keep this phone's ID, which reads Create a new ID on the first screen.
+On a phone with computers the first choice adds that they have to accept the phone again. For an ID
+that is damaged or belongs to one of the computers there is no choice, only a line that the phone
+keeps its own. Restore waits for the choice. While a backup is encrypted or opened, Cancel stops it;
+a restore goes on to its end. A save that needs Syncthing for the ID or the folder passwords says
+why it cannot: Offline mode, Syncthing is starting or could not start, or a sync has to finish
+before a restored ID goes in. After a restore that leaves computers which do not know the phone's
+ID, a one-time dialog says each has to accept the phone once, with Show my device ID.
+Add a device on the first run has Restore from backup… beside Show my device ID.
 Tapping a device or folder in Settings opens a bottom sheet with the item name, icon, ID and
 state. The device ID is selectable. Folder sheets show how much data is on the phone and
 have an Open action. Remove opens a confirmation dialog. For a folder, the dialog gives the

@@ -9,6 +9,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -87,6 +88,8 @@ internal fun AddDeviceScreen(
     deviceRequests: @Composable (untrusted: Boolean) -> Unit = {},
     /** Opens Settings from the top bar during pairing. */
     onOpenSettings: (() -> Unit)? = null,
+    /** First run: starts a restore from a backup file. */
+    onRestoreBackup: (() -> Unit)? = null,
     scanner: @Composable (onDismiss: () -> Unit, onUnavailable: () -> Unit, onScanned: (String) -> Unit) -> Unit =
         { onDismiss, onUnavailable, onScanned -> DeviceQrScanner(onDismiss, onUnavailable, onScanned) },
 ) {
@@ -329,11 +332,14 @@ internal fun AddDeviceScreen(
                     }) { Text(stringResource(R.string.share)) }
                 }
             }
-            TextButton(
-                onClick = { onShowDeviceId() },
-                enabled = !state.adding,
-                modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 16.dp),
-            ) { Text(stringResource(R.string.show_my_device_id), fontSize = 16.sp) }
+            FlowRow(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp)) {
+                TextButton(onClick = { onShowDeviceId() }, enabled = !state.adding) {
+                    Text(stringResource(R.string.show_my_device_id), fontSize = 16.sp)
+                }
+                onRestoreBackup?.let {
+                    TextButton(onClick = it, enabled = !state.adding) { Text(stringResource(R.string.restore_backup), fontSize = 16.sp) }
+                }
+            }
         }
     }
 }

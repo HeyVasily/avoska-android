@@ -1,5 +1,6 @@
 package app.avoska.engine
 
+import app.avoska.backup.DeviceIdentity
 import app.avoska.syncthing.bridge.Bridge
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -27,6 +28,15 @@ internal interface SyncthingProcess : Staging {
 
     /** Null when Syncthing would accept the network options, otherwise why not. */
     fun validateNetwork(networkJson: String): String?
+
+    /** The device ID of [identity], or null when Syncthing could not load the pair. Needs no running Syncthing. */
+    fun identityId(identity: DeviceIdentity): String? = throw UnsupportedOperationException("identities")
+
+    /**
+     * Gives the stopped Syncthing in [home] the [identity] and returns its device ID; everything else
+     * in the home stays. After a failure or a kill it has to run again before a start.
+     */
+    fun installIdentity(home: File, identity: DeviceIdentity): String = throw UnsupportedOperationException("identities")
 
     fun stop()
 
@@ -107,6 +117,13 @@ internal object BridgeProcess : SyncthingProcess {
         e.message ?: e.toString()
     }
 
+    // The bridge names no reason: the pair is not valid.
+    override fun identityId(identity: DeviceIdentity): String? =
+        runCatching { Bridge.identityID(identity.cert, identity.key) }.getOrNull()
+
+    override fun installIdentity(home: File, identity: DeviceIdentity): String =
+        Bridge.installIdentity(home.absolutePath, identity.cert, identity.key)
+
     override fun stop() = Bridge.stop()
 
     override fun isRunning(): Boolean = Bridge.running()
@@ -163,6 +180,7 @@ internal object BridgeProcess : SyncthingProcess {
             put("kind", JsonPrimitive(change.kind.name.lowercase(java.util.Locale.ROOT)))
             change.from?.let { put("from", JsonPrimitive(it)) }
             change.to?.let { put("to", JsonPrimitive(it)) }
+            put("phones", JsonArray(change.phoneIds.map(::JsonPrimitive)))
             if (change.directory) {
                 require(sources.size == change.files.size)
                 put("directory", JsonPrimitive(true))

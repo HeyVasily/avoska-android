@@ -11,7 +11,9 @@ import secrets
 import shlex
 import urllib.parse
 from time import monotonic
+import traceback
 
+from dev.e2e.backup import BackupCases, repeated_errors
 from dev.e2e.device import DEV, PKG, REFUSED, Device, Failure, evaluate, negate, waits
 from dev.e2e.ui import UI
 from dev.resilience.peer import Peer, PeerExited, free_ports, http_request
@@ -487,17 +489,34 @@ class Scenario:
         self.wait(10, "night mode is off", self.observe_text, "cmd uimode night",
                   lambda out: "Night mode: no" in out)
         self.prepare_wifi()
+        self.switch_android_backup(False)
+        self.check_google_services()
+
+    def switch_android_backup(self, enabled):
+        """Off for every scenario but those of Android's backup: the app never needs it."""
+        self.device.shell("bmgr", "enable", str(enabled).lower())
+        state = "enabled" if enabled else "disabled"
+        self.wait(20, f"Android's backup is {state}", self.observe_text, "bmgr enabled", lambda out: state in out)
+
+    def check_google_services(self):
+        """The run on the AOSP image proves that the app works without Google services; the 16 KB image has them."""
+        packages = self.device.read("pm list packages")
+        if packages is None:
+            raise Failure("could not list the installed packages")
+        google = "package:com.google.android.gms" in packages.splitlines()
+        if google and os.environ.get("AVOSKA_ADB_TRANSPORT_IMAGE") == "default":
+            raise Failure("the AOSP image has Google services")
+        self.log(f"device: Google services: {'yes' if google else 'no'}; Android's backup: off")
 
     def screenshot(self, name):
         for theme, mode in (("light", "no"), ("dark", "yes")):
             self.night_mode(mode)
-            if self.device.capture(self.out / "screens" / f"real-{name}-{theme}.png") is None:
-                raise Failure(f"could not capture {name} in {theme} mode")
+            self.wait(15, f"a screenshot of {name} in {theme} mode", self.device.capture,
+                      self.out / "screens" / f"real-{name}-{theme}.png")
         self.night_mode("no")
 
     def transfer_screenshot(self, name):
-        if self.device.capture(self.out.parent / "screenshots" / f"{name}.png") is None:
-            raise Failure(f"could not capture {name}")
+        self.wait(15, f"a screenshot of {name}", self.device.capture, self.out.parent / "screenshots" / f"{name}.png")
 
     def device_millis(self):
         ns = self.device.read("date +%s%N")
@@ -525,6 +544,22 @@ class Scenario:
         status, _ = waits.run(["python3", "-I", str(DEV / "crash-coverage.py"), "mark", self.marker], timeout=30)
         if status != 0:
             raise Failure("could not mark the crash buffer")
+
+    # The device log since the start of the run and the app's own log files.
+    def log_texts(self):
+        self.log_access()
+        stream = (self.out / "logcat-stream.txt").read_text(errors="replace")
+        names = self.device.app_read("find", "files", "-maxdepth", "1", "-name", "*.log", "-type", "f")
+        texts = [self.device.app_read("cat", name) for name in (names or "").splitlines()]
+        if "Avoska" not in stream or not texts or None in texts:
+            raise Failure("could not read the logs")
+        return [stream, *texts]
+
+    def verify_app_errors(self):
+        repeated = repeated_errors(self.log_texts()[0])
+        if repeated:
+            raise Failure(f"the app logged an error again and again: {repeated}")
+        self.check("the app logged no error more than twice")
 
     def verify_crash_buffer(self):
         self.log_access()
@@ -1354,6 +1389,10 @@ class Scenario:
             ("two computers (cold start with the second sharing)", lambda: self.two_computers(cold_start=True)),
             ("two computers (both offline, then the second starts)", lambda: self.two_computers(cold_start=False)),
         )
+        return self.run_cases("Interrupted pairing", "case", cases)
+
+    def run_cases(self, title, prefix, cases):
+        """Runs every case on its own, whatever became of the one before. Returns the names of the failed ones."""
         start = monotonic()
         failed = []
         for number, (name, confirm) in enumerate(cases, start=1):
@@ -1361,14 +1400,20 @@ class Scenario:
             self.log(f"SCENARIO start: {name}")
             try:
                 confirm()
-            except (Failure, PeerExited, waits.Timeout) as error:
+            except Exception as error:
                 failed.append(name)
+                if not isinstance(error, (Failure, PeerExited, waits.Timeout)):
+                    traceback.print_exc()
+                    error = f"unexpected {type(error).__name__}: {error}"
                 self.log(f"CHECK FAILED: {name}: {error}")
-                self.capture_pairing_failure(f"case-{number}")
+                self.capture_pairing_failure(f"{prefix}-{number}")
             result = "failed" if name in failed else "passed"
             self.log(f"SCENARIO {result}: {name} ({monotonic() - case_start:.1f} s)")
-        self.log(f"Interrupted pairing added {monotonic() - start:.1f} s")
+        self.log(f"{title} added {monotonic() - start:.1f} s")
         return failed
+
+    def backup_cases(self):
+        return self.run_cases("Backup and restore", "backup", BackupCases(self, PAIRING_FILE).cases())
 
     def verify_selective_sync(self):
         ui, device = self.ui, self.device
@@ -1485,7 +1530,13 @@ class Scenario:
 
     def run(self):
         device = self.device
-        self.log(f"lane={self.lane} timeout_scale={self.waits.scale:g} delay_seed={self.delay_seed}")
+        scenarios = os.environ.get("E2E_SCENARIOS", "all")
+        if scenarios not in ("all", "main", "backup"):
+            raise Failure(f"unknown E2E_SCENARIOS {scenarios!r}")
+        apk = os.environ.get("E2E_VLC_APK")
+        if apk and scenarios == "backup":
+            raise Failure("E2E_VLC_APK runs VLC playback alone, without the backup scenarios E2E_SCENARIOS asks for")
+        self.log(f"lane={self.lane} scenarios={scenarios} timeout_scale={self.waits.scale:g} delay_seed={self.delay_seed}")
         self.device_setup()
         self.log(f"device: {device.shell('getprop', 'ro.build.fingerprint').strip()}")
         abi = device.shell("getprop", "ro.product.cpu.abi").strip()
@@ -1501,7 +1552,21 @@ class Scenario:
         device.shell(*demo, "clock", "-e", "hhmm", "1200")
         device.shell(*demo, "notifications", "-e", "visible", "false")
         self.start_log_record()
-        apk = os.environ.get("E2E_VLC_APK")
+        failed = [] if scenarios == "backup" else self.main_scenarios(apk)
+        if not apk:
+            if scenarios != "main":
+                self.wait(20, "Android's backup stayed off until its scenarios", self.observe_text, "bmgr enabled",
+                          lambda out: "disabled" in out)
+                failed += self.backup_cases()
+            failed += self.run_cases("The log check", "log", [("no repeated error of the app", self.verify_app_errors)])
+        self.verify_crash_buffer()
+        self.check("no crash in the crash buffer")
+        device.shell(*demo, "exit")
+        if failed:
+            raise Failure(f"scenarios failed: {', '.join(failed)}")
+
+    def main_scenarios(self, apk):
+        """Everything but the backup scenarios, or VLC playback alone. Returns the names of the failed cases."""
         self.pair(playback=bool(apk))
         if apk:
             from dev.e2e.vlc import Playback
@@ -1515,12 +1580,7 @@ class Scenario:
             self.verify_idle_sessions()
         self.verify_direct_history()
         self.log("SCENARIO passed: " + ("VLC playback" if apk else "existing Syncthing checks"))
-        failed = [] if apk else self.interrupted_pairing_cases()
-        self.verify_crash_buffer()
-        self.check("no crash in the crash buffer")
-        device.shell(*demo, "exit")
-        if failed:
-            raise Failure(f"interrupted pairing scenarios failed: {', '.join(failed)}")
+        return [] if apk else self.interrupted_pairing_cases()
 
 
 def main():

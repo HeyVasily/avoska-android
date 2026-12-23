@@ -1,6 +1,7 @@
 package app.avoska.engine
 
 import androidx.work.ListenableWorker
+import app.avoska.backup.DeviceIdentity
 import app.avoska.transfer.NetworkState
 import app.avoska.transfer.workResult
 import kotlinx.coroutines.CoroutineScope
@@ -13,10 +14,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,9 +33,11 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Transfer runs through the real engine with the app closed, on a fake Syncthing with one connected computer. */
 class EngineRunTest {
@@ -174,14 +184,35 @@ class EngineRunTest {
         assertEquals(listOf("", localOnlyOptions("")), syncthing.starts.take(2))
     }
 
-    private class Host : TransferHost {
+    internal class Host : TransferHost {
         @Volatile var updates = 0
         override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?) = true
         override fun enqueueUpdate() { updates++ }
         override fun resumeUpdate() = true
     }
 
-    private class FakeSyncthing : SyncthingProcess {
+    internal class FakeSyncthing : SyncthingProcess {
+        /** Starts, stops and installs in order, with the device ID each one used. */
+        val journal = CopyOnWriteArrayList<String>()
+        @Volatile var deviceId = "PHONE"
+        @Volatile var installFails = false
+        val failedInstalls = AtomicInteger()
+        /** Set: downloads stay running until it opens. */
+        @Volatile var download: CountDownLatch? = null
+
+        override fun identityId(identity: DeviceIdentity) = identity.cert.takeIf { identity.key == "key of $it" }
+
+        override fun installIdentity(home: File, identity: DeviceIdentity): String {
+            check(!running) { "Syncthing runs" }
+            if (installFails) {
+                failedInstalls.incrementAndGet()
+                throw IOException("no space")
+            }
+            deviceId = identity.cert
+            journal += "install $deviceId"
+            return deviceId
+        }
+
         @Volatile var readable = true
         @Volatile var sendsList = true
         val starts = CopyOnWriteArrayList<String>()
@@ -190,6 +221,37 @@ class EngineRunTest {
         @Volatile private var connected = CountDownLatch(1)
         @Volatile private var running = false
         @Volatile private var batch = emptyList<String>()
+        /** A download has begun, so its transfer holds the session. */
+        val downloading get() = batch.isNotEmpty()
+
+        /** The configured folders, which a write changes, and the offers of the computer. */
+        val folders = ConcurrentHashMap(mapOf(
+            FOLDER to Json.parseToJsonElement("""{"id":"$FOLDER","path":"/elsewhere","devices":[{"deviceID":"$PEER"}]}""").jsonObject,
+        ))
+        @Volatile var offers = "{}"
+
+        /** Set: a stop does not end until it opens. */
+        @Volatile var stopping: CountDownLatch? = null
+        val stops = AtomicInteger()
+        /** The next write of ignores fails. */
+        @Volatile var failIgnores = false
+        /** The next write of a folder is applied and fails. */
+        @Volatile var failFolderWrite = false
+        /** Reads of the config fail while this folder is in it and runs. */
+        @Volatile var failConfigWith: String? = null
+        /** The passwords in the config when each session started, and the session of each download. */
+        val passwords = CopyOnWriteArrayList<Set<String>>()
+        val downloads = CopyOnWriteArrayList<Int>()
+
+        private fun configuredPasswords() = folders.values.flatMap { it.getValue("devices").jsonArray }
+            .mapNotNull { it.jsonObject["encryptionPassword"]?.jsonPrimitive?.content }.toSet()
+
+        private fun folder(request: Request): JsonObject {
+            val id = request.url.pathSegments.last()
+            val written = request.body?.let { body -> Json.parseToJsonElement(Buffer().also(body::writeTo).readUtf8()).jsonObject }
+            if (written != null) folders[id] = JsonObject(folders[id].orEmpty() + written)
+            return folders.getValue(id)
+        }
 
         private fun identity(name: String) = FileIdentity(name, 4, "2026-01-01T00:00:00Z", "v1", "hash-$name")
 
@@ -198,8 +260,8 @@ class EngineRunTest {
             // The first refresh waits for the events, so no run plans or ends before them.
             if (url.encodedPath == "/rest/config") check(connected.await(30, TimeUnit.SECONDS)) { "no events were handled" }
             val body = when (url.encodedPath) {
-                "/rest/config" -> """{"devices":[{"deviceID":"$PEER"}],
-                    "folders":[{"id":"$FOLDER","path":"/elsewhere","devices":[{"deviceID":"$PEER"}]}]}"""
+                "/rest/config" -> """{"devices":[{"deviceID":"$PEER"}],"folders":${folders.values}}"""
+                "/rest/cluster/pending/folders" -> offers
                 "/rest/system/connections" -> """{"connections":{"$PEER":{"connected":true,"isLocal":true}}}"""
                 "/rest/events" -> if (url.queryParameter("since") == "0") {
                     val list = """,{"id":2,"type":"ClusterConfigReceived","data":{"device":"$PEER"}}"""
@@ -213,17 +275,28 @@ class EngineRunTest {
                     Thread.sleep(100)
                     "[]"
                 }
-                else -> "{}"
+                else -> if (url.encodedPath.startsWith("/rest/config/folders/")) folder(chain.request()).toString() else "{}"
             }
-            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+            val ignores = failIgnores && url.encodedPath == "/rest/db/ignores"
+            if (ignores) failIgnores = false
+            val write = failFolderWrite && chain.request().method == "PATCH"
+            if (write) failFolderWrite = false
+            val config = url.encodedPath == "/rest/config" && failConfigWith?.let { folders[it]?.get("paused").toString() } == "false"
+            val fails = ignores || write || config
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(if (fails) 500 else 200).message("OK")
                 .body(body.toResponseBody()).build()
         }.build()
 
+        @Volatile var startFails = false
+
         override fun start(home: File, networkJson: String, deviceName: String): SyncthingSession {
+            if (startFails) throw IOException("cannot start")
             running = true
             connected = CountDownLatch(1)
             starts += networkJson
-            return SyncthingSession("127.0.0.1:1", "key", "PHONE")
+            passwords += configuredPasswords()
+            journal += "start $deviceId"
+            return SyncthingSession("127.0.0.1:1", "key", deviceId)
         }
 
         @Volatile var heard = emptyMap<String, List<String>>()
@@ -234,7 +307,12 @@ class EngineRunTest {
             return heard.filterKeys { it in deviceIds }
         }
 
-        override fun stop() { running = false }
+        override fun stop() {
+            stops.incrementAndGet()
+            stopping?.await(30, TimeUnit.SECONDS)
+            running = false
+            journal += "stop $deviceId"
+        }
         override fun isRunning() = running
         override fun failure() = ""
         override fun validateNetwork(networkJson: String): String? = null
@@ -246,13 +324,22 @@ class EngineRunTest {
         override fun globalFiles(folderId: String, names: List<String>) =
             names.map { IndexedFile(it, IndexState.FILE, identity(it)) }
 
+        /** The changes from the phone that were started; none ends with a result. */
+        val changes = CopyOnWriteArrayList<PhoneChange>()
+        override fun startChange(folderId: String, change: PhoneChange, sources: List<File>): String {
+            changes += change
+            return "change"
+        }
+        override fun changeProgress(id: String) = ChangeProgress("failed")
+
         override fun startDownload(folderId: String, names: List<String>, target: File): String {
             batch = names
+            downloads += starts.size
             names.forEach { name -> File(target, name).apply { parentFile?.mkdirs() }.writeText("copy") }
             return "batch"
         }
 
-        override fun downloadProgress(id: String) = TransferProgress("completed", files = batch.map { name ->
+        override fun downloadProgress(id: String) = TransferProgress(if (download.let { it == null || it.count == 0L }) "completed" else "running", files = batch.map { name ->
             with(identity(name)) { TransferFileProgress(name, size, size, true, blocksHash, modTime, version) }
         })
 
@@ -262,7 +349,7 @@ class EngineRunTest {
         override fun discardStaged(target: File, folderId: String, names: List<String>, orphans: Boolean) = emptyList<String>()
     }
 
-    private companion object {
+    internal companion object {
         const val FOLDER = "films"
         const val A = "a.mkv"
         const val B = "b.mkv"

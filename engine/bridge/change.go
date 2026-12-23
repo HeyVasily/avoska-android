@@ -74,6 +74,8 @@ type changeRequest struct {
 	Directory bool         `json:"directory,omitempty"`
 	Files     []changeFile `json:"files,omitempty"`
 	Dirs      []string     `json:"dirs,omitempty"`
+	// Phones are the device IDs the phone had in the change's attempts.
+	Phones []string `json:"phones,omitempty"`
 }
 
 type changeFile struct {
@@ -202,6 +204,9 @@ type changeJob struct {
 	resume chan struct{}
 
 	items []*changeItem
+	// phones are the phone's own device IDs: a file any of them made can be
+	// an earlier attempt's result.
+	phones []protocol.ShortID
 	// oldDirs and madeDirs are the directories a directory change removes
 	// and makes, outermost first.
 	oldDirs, madeDirs []string
@@ -283,8 +288,10 @@ func ResumeChangeForTest(id string) (err error) {
 // {"id","kind","from","to","directory":true,"files","dirs"}, deletes or
 // renames the directory from with every file in files ({"name","source"},
 // name relative to from) and every subdirectory in dirs (relative to from);
-// the index must hold nothing else under from or to. It fails at once on
-// invalid names, another running job, a journal left by another change, a
+// the index must hold nothing else under from or to. "phones" lists the
+// phone's device IDs in the earlier attempts, which a restored backup may have
+// replaced since: a file made under one of them is still the phone's. It fails
+// at once on invalid names, another running job, a journal left by another change, a
 // missing source, or a folder that is not receive-only with "*".
 func StartChange(folder, changeJSON string) (id string, err error) {
 	defer recoverTo(&err)
@@ -332,12 +339,19 @@ func StartChange(folder, changeJSON string) (id string, err error) {
 	if err != nil {
 		return "", err
 	}
+	var phones []protocol.ShortID
+	for _, id := range append(req.Phones, r.myID) {
+		if device, err := protocol.DeviceIDFromString(id); err == nil {
+			phones = append(phones, device.Short())
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	job := &changeJob{
 		id: randomKey(), folder: folder, req: req, dir: dir, home: r.homeDir,
 		cancel: cancel, done: make(chan struct{}), resume: make(chan struct{}, 1),
 		progress: changeProgress{State: "running", Stage: stageAdopt},
 		items:    items,
+		phones:   phones,
 	}
 	job.oldDirs, job.madeDirs = req.dirs()
 	r.change = job
@@ -827,10 +841,6 @@ func (j *changeJob) adopt(ctx context.Context, r *running, root *os.Root, files,
 			heldDirs = append(heldDirs, d)
 		}
 	}
-	self, err := protocol.DeviceIDFromString(r.myID)
-	if err != nil {
-		return err
-	}
 	j.adopted = map[string]protocol.Vector{}
 	j.copyTime = map[string]time.Time{}
 	var need int64
@@ -846,7 +856,7 @@ func (j *changeJob) adopt(ctx context.Context, r *running, root *os.Root, files,
 				need += it.size
 				j.adopted[p] = fi.Version
 				j.copyTime[p] = it.modTime
-				if p == it.to && it.phonesResult(fi, self) {
+				if p == it.to && it.phonesResult(fi, j.phones) {
 					// An earlier attempt's result: its copy takes that time.
 					it.toModTime = fi.ModTime()
 					j.copyTime[p] = fi.ModTime()
@@ -1116,7 +1126,7 @@ func (j *changeJob) confirm(ctx context.Context, r *running) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			if j.intended(p, fi, ok, self) {
+			if j.intended(p, fi, ok) {
 				mine = append(mine, p)
 			}
 			globals[p] = fi
@@ -1220,17 +1230,13 @@ func (j *changeJob) keptDirs(r *running, dev protocol.DeviceID) ([]string, error
 // mineNow lists the paths whose global entry is the phone's result now; none
 // when the index cannot be read.
 func (j *changeJob) mineNow(r *running) []string {
-	self, err := protocol.DeviceIDFromString(r.myID)
-	if err != nil {
-		return nil
-	}
 	var mine []string
 	for _, p := range j.required() {
 		fi, ok, err := r.app.Internals.GlobalFileInfo(j.folder, p)
 		if err != nil {
 			return nil
 		}
-		if j.intended(p, fi, ok, self) {
+		if j.intended(p, fi, ok) {
 			mine = append(mine, p)
 		}
 	}
@@ -1241,7 +1247,7 @@ func (j *changeJob) mineNow(r *running) []string {
 // a source deleted, a destination the phone's file with its source's
 // content, a new directory present. A retry can find an earlier attempt's
 // result, so it does not compare versions.
-func (j *changeJob) intended(p string, fi protocol.FileInfo, ok bool, self protocol.DeviceID) bool {
+func (j *changeJob) intended(p string, fi protocol.FileInfo, ok bool) bool {
 	it, isFrom := j.item(p)
 	switch {
 	case it == nil:
@@ -1249,14 +1255,15 @@ func (j *changeJob) intended(p string, fi protocol.FileInfo, ok bool, self proto
 	case isFrom:
 		return ok && fi.IsDeleted() && !fi.IsInvalid()
 	default:
-		return ok && it.phonesResult(fi, self)
+		return ok && it.phonesResult(fi, j.phones)
 	}
 }
 
 // phonesResult reports whether fi is a file the phone made with the source's
-// content. Its time is the source's or later, see toModTime.
-func (it *changeItem) phonesResult(fi protocol.FileInfo, self protocol.DeviceID) bool {
-	return globalFileState(fi, true) == "file" && fi.ModifiedBy == self.Short() &&
+// content, under any of its device IDs. Its time is the source's or later, see
+// toModTime.
+func (it *changeItem) phonesResult(fi protocol.FileInfo, phones []protocol.ShortID) bool {
+	return globalFileState(fi, true) == "file" && slices.Contains(phones, fi.ModifiedBy) &&
 		fi.Size == it.size && !fi.ModTime().Before(it.modTime) && bytes.Equal(fi.BlocksHash, it.blocksHash)
 }
 

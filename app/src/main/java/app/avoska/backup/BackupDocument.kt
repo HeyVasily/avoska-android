@@ -50,14 +50,16 @@ data class BackupSettings(
     }
 }
 
-data class BackupComputer(val id: String, val name: String)
+/** [untrusted]: folders shared with it take a folder password. */
+data class BackupComputer(val id: String, val name: String, val untrusted: Boolean = false)
 
 /** A shared folder: the computers that share it without a folder password, and what the phone keeps. */
 data class BackupFolder(val id: String, val label: String, val computers: List<String>, val keep: Map<String, Boolean>)
 
 /**
- * The one document of both backups, Google's and the exported file. It never holds the phone's
- * identity, addresses, folder passwords or any state of the phone's own.
+ * The document of both backups, Google's and the saved file. It never holds the phone's identity,
+ * addresses, folder passwords or any state of the phone's own; the secrets of an encrypted file
+ * are [BackupSecrets].
  */
 data class BackupDocument(
     val settings: BackupSettings,
@@ -81,13 +83,19 @@ data class BackupDocument(
             put("playWithScreenOff", settings.playWithScreenOff)
             put("backupToGoogle", settings.backupToGoogle)
         })
-        put("computers", JsonArray(computers.map { c -> buildJsonObject { put("id", c.id); put("name", c.name) } }))
+        put("computers", JsonArray(computers.map { c ->
+            buildJsonObject {
+                put("id", c.id)
+                put("name", c.name)
+                if (c.untrusted) put("untrusted", true)
+            }
+        }))
         put("folders", JsonArray(folders.map { f ->
             buildJsonObject {
                 put("id", f.id)
                 put("label", f.label)
                 put("computers", strings(f.computers))
-                put("keep", JsonObject(f.keep.toSortedMap().mapValues { JsonPrimitive(it.value) }))
+                put("keep", keepJson(f.keep))
             }
         }))
     }
@@ -101,8 +109,6 @@ data class BackupDocument(
 
         /** Far above any real phone's computers, folders and selection. */
         const val MAX_BYTES = 1 shl 20
-        private const val MAX_TEXT = 1024
-        private const val MAX_PATH = 4096
 
         /**
          * The document built from the phone's stores, without [ownId] and without shares that
@@ -118,7 +124,7 @@ data class BackupDocument(
             removing: Set<String> = emptySet(),
         ): BackupDocument? {
             if (prefs.networkUnreadable) return null
-            val computers = devices.filter { it.id != ownId }.map { BackupComputer(it.id, it.name.orEmpty()) }
+            val computers = devices.filter { it.id != ownId }.map { BackupComputer(it.id, it.name.orEmpty(), it.untrusted) }
             val ids = computers.map { it.id }.toSet()
             return BackupDocument(
                 BackupSettings.of(prefs),
@@ -169,31 +175,25 @@ data class BackupDocument(
             )
             val computers = (doc["computers"] as JsonArray).map { item ->
                 val o = item as JsonObject
-                BackupComputer(requireNotNull(DeviceIds.normalize(o.text("id"))), o.text("name").also { require(it.length <= MAX_TEXT) })
+                BackupComputer(
+                    requireNotNull(DeviceIds.normalize(o.text("id"))), o.text("name").also { require(it.length <= MAX_TEXT) },
+                    // Files of earlier versions do not have it.
+                    untrusted = "untrusted" in o && o.flag("untrusted"),
+                )
             }
             require(computers.map { it.id }.toSet().size == computers.size)
             val ids = computers.map { it.id }.toSet()
             val folders = (doc["folders"] as JsonArray).map { item ->
                 val o = item as JsonObject
-                val id = o.text("id")
-                require(id.isNotEmpty() && id.length <= MAX_TEXT && id.none { it.isISOControl() })
+                val id = o.folderId()
                 val label = o.text("label").also { require(it.length <= MAX_TEXT) }
                 val shared = o.list("computers").map { requireNotNull(DeviceIds.normalize(it)) }
                 require(shared.isNotEmpty() && shared.all { it in ids })
-                val keep = (o["keep"] as JsonObject).mapValues { (path, value) ->
-                    require(path.length <= MAX_PATH && !path.startsWith("/") && path.none { it == '\u0000' })
-                    requireNotNull((value as JsonPrimitive).takeIf { !it.isString }?.booleanOrNull)
-                }
-                BackupFolder(id, label, shared.distinct(), keep)
+                BackupFolder(id, label, shared.distinct(), o.keep())
             }
             require(folders.map { it.id }.toSet().size == folders.size)
             BackupDocument(settings, computers, folders)
         }.getOrNull()
-
-        private fun strings(values: List<String>) = JsonArray(values.map(::JsonPrimitive))
-
-        private fun JsonObject.text(key: String): String =
-            (this[key] as JsonPrimitive).also { require(it.isString) }.content
 
         private fun JsonObject.flag(key: String): Boolean =
             requireNotNull((this[key] as JsonPrimitive).takeIf { !it.isString }?.booleanOrNull)
@@ -204,4 +204,23 @@ data class BackupDocument(
 
         private inline fun <reified E : Enum<E>> enumOf(name: String): E = enumValues<E>().first { it.name == name }
     }
+}
+
+// Shared with the secrets of an encrypted file (BackupFile). The readers throw on anything not valid.
+internal const val MAX_TEXT = 1024
+private const val MAX_PATH = 4096
+
+private fun strings(values: List<String>) = JsonArray(values.map(::JsonPrimitive))
+
+internal fun keepJson(keep: Map<String, Boolean>) = JsonObject(keep.toSortedMap().mapValues { JsonPrimitive(it.value) })
+
+internal fun JsonObject.text(key: String): String =
+    (this[key] as JsonPrimitive).also { require(it.isString) }.content
+
+internal fun JsonObject.folderId(): String =
+    text("id").also { id -> require(id.isNotEmpty() && id.length <= MAX_TEXT && id.none { it.isISOControl() }) }
+
+internal fun JsonObject.keep(): Map<String, Boolean> = (this["keep"] as JsonObject).mapValues { (path, value) ->
+    require(path.length <= MAX_PATH && !path.startsWith("/") && path.none { it == '\u0000' })
+    requireNotNull((value as JsonPrimitive).takeIf { !it.isString }?.booleanOrNull)
 }

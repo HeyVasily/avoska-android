@@ -1,6 +1,7 @@
 package app.avoska.backup
 
 import android.os.ParcelFileDescriptor
+import android.provider.Settings
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.avoska.AppSettings
@@ -17,12 +18,13 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.Base64
 import java.util.zip.GZIPInputStream
 
 /**
  * The backup agent through Android's backup manager, on its local transport: an encrypted run
- * stores the document with the computers and without the phone's own ID; a run without
- * encryption, or with the switch off, leaves nothing stored. Reading the transport's files takes
+ * stores the document with the computers and without the phone's own ID, and the identity apart
+ * from it; a run without encryption removes the identity, and with the switch off nothing stays. Reading the transport's files takes
  * a root shell (`su 0`), which the CI emulators have. Runs in its own instrumentation, so no
  * engine of this process writes the stores meanwhile (dev/instrumented-tests.sh).
  */
@@ -31,7 +33,7 @@ class SettingsBackupAgentTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
     private val files = context.filesDir
-    private val stores = listOf("settings.properties", "status.json", "selection.json", BackupSource.RESTORE_FILE, RECORD_FILE)
+    private val stores = listOf("settings.properties", "status.json", "selection.json", BackupSource.RESTORE_FILE, RECORD_FILE, "syncthing/cert.pem", "syncthing/key.pem")
     private val saved = mutableMapOf<String, ByteArray?>()
     private var transport = ""
     private var enabled = false
@@ -69,22 +71,38 @@ class SettingsBackupAgentTest {
             devices = listOf(Device(LAPTOP, "Laptop", connected = false)),
             folders = listOf(SharedFolder("movies", "Movies", 1, deviceIds = listOf(LAPTOP))),
         ))
+        File(files, "syncthing").mkdirs()
+        File(files, "syncthing/cert.pem").writeText(CERTIFICATE)
+        File(files, "syncthing/key.pem").writeText("test key")
         val record = BackupRecord(File(files, RECORD_FILE))
 
         encryption(false)
         backUpUntil("the agent saw no encryption") { record.read().unencrypted }
-        assertNull("stored without encryption", stored())
+        assertNull("stored without encryption", document())
+        assertNull("the identity was stored without encryption", identity())
 
         encryption(true)
         backUpUntil("the agent made an encrypted backup") { record.read().let { !it.unencrypted && it.lastMillis != null } }
-        val document = checkNotNull(stored()) { "nothing stored with encryption" }
+        val document = checkNotNull(document()) { "nothing stored with encryption" }
         assertTrue(document.contains(LAPTOP))
-        assertFalse("the phone's own ID was backed up", document.contains(OWN))
+        for (own in listOf(OWN, "test key", "CERTIFICATE")) assertFalse("the settings hold $own", document.contains(own))
         assertEquals(listOf(LAPTOP), BackupDocument.decode(document.toByteArray())?.computers?.map { it.id })
+
+        val androidId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+        val entity = checkNotNull(identity()) { "no identity stored with encryption" }
+        assertEquals(DeviceIdentity(CERTIFICATE, "test key"), IdentityEntity.decode(entity, androidId))
+
+        encryption(false)
+        backUpUntil("the agent saw no encryption again") { record.read().unencrypted }
+        assertNull("the identity stayed without encryption", identity())
+        encryption(true)
+        backUpUntil("the agent made another encrypted backup") { !record.read().unencrypted }
+        checkNotNull(identity()) { "the identity did not come back" }
 
         AppSettings(File(files, "settings.properties")).setBackupToGoogle(false)
         backUpUntil("the agent ran with the switch off") { record.read().lastMillis == null }
-        assertNull("the copy stayed with the switch off", stored())
+        assertNull("the copy stayed with the switch off", document())
+        assertNull("the identity stayed with the switch off", identity())
     }
 
     private fun encryption(on: Boolean) = shell("settings put secure backup_local_transport_parameters fake_encryption_flag=$on")
@@ -102,13 +120,18 @@ class SettingsBackupAgentTest {
         throw AssertionError("$what: not after $ATTEMPTS backup runs")
     }
 
-    /** The document the local transport holds for the app, or null. */
-    private fun stored(): String? {
+    /** The settings document the local transport holds for the app, or null. */
+    private fun document(): String? =
+        stored("settings")?.let { GZIPInputStream(it.inputStream()).use { input -> input.readBytes() }.toString(Charsets.UTF_8) }
+
+    private fun identity(): ByteArray? = stored("identity")
+
+    /** An entity in the local transport, which names its files by the Base64 of the key. */
+    private fun stored(key: String): ByteArray? {
         val dir = "/data/data/com.android.localtransport/files/1/_delta/${context.packageName}"
+        val name = Base64.getEncoder().encodeToString(key.toByteArray())
         val names = shell("su 0 ls $dir").lines().map { it.trim() }.filter { it.isNotEmpty() && !it.contains("No such file") }
-        if (names.isEmpty()) return null
-        val packed = bytes("su 0 cat $dir/${names.single()}")
-        return GZIPInputStream(packed.inputStream()).use { it.readBytes() }.toString(Charsets.UTF_8)
+        return if (name in names) bytes("su 0 cat $dir/$name") else null
     }
 
     private fun bytes(command: String): ByteArray =
@@ -118,7 +141,22 @@ class SettingsBackupAgentTest {
 
     private companion object {
         const val LOCAL = "com.android.localtransport/.LocalTransport"
-        const val OWN = "2MRPVKT-ROAOMLB-MCSDFLB-IBUNWO2-FBKTC7L-CQYW6DB-7RGE6V5-GZIJUAD"
+        const val OWN = "RGQ5EWL-HQUESEI-3X5I7MW-4SAFQSZ-XD2UNGT-RJLECAK-DMO4UUH-FGQDGA2"
+
+        /** A throwaway certificate with the ID [OWN]. */
+        val CERTIFICATE = """
+            -----BEGIN CERTIFICATE-----
+            MIIBoDCCAVKgAwIBAgIJAKkscCKvftr1MAUGAytlcDBKMRIwEAYDVQQKEwlTeW5j
+            dGhpbmcxIDAeBgNVBAsTF0F1dG9tYXRpY2FsbHkgR2VuZXJhdGVkMRIwEAYDVQQD
+            EwlzeW5jdGhpbmcwHhcNMjYxMjIyMDAwMDAwWhcNNDYxMjE3MDAwMDAwWjBKMRIw
+            EAYDVQQKEwlTeW5jdGhpbmcxIDAeBgNVBAsTF0F1dG9tYXRpY2FsbHkgR2VuZXJh
+            dGVkMRIwEAYDVQQDEwlzeW5jdGhpbmcwKjAFBgMrZXADIQBy3KwPu3hUkxTQ8VZO
+            e7/ZVPL+u+oXPVfP4K+aIIo01aNVMFMwDgYDVR0PAQH/BAQDAgWgMB0GA1UdJQQW
+            MBQGCCsGAQUFBwMBBggrBgEFBQcDAjAMBgNVHRMBAf8EAjAAMBQGA1UdEQQNMAuC
+            CXN5bmN0aGluZzAFBgMrZXADQQAFGOGrsZb0RTAFe86ESLhTChfCEhMawki69Y1G
+            taUew/+VfxehOLYjZ1jUFbbwZptvbO8ik0gdTGC0qySKlBkP
+            -----END CERTIFICATE-----
+        """.trimIndent() + "\n"
         const val LAPTOP = "L3WA3RA-ZVKBTPX-P3SL4BG-7WU4PDT-A4WHDEF-3VP7HLR-OCEJPG5-4D5FBAC"
         const val ATTEMPTS = 10
     }

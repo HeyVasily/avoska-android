@@ -85,6 +85,7 @@ import java.io.IOException
 import java.net.SocketTimeoutException
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingDeque
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -100,6 +101,15 @@ class PairingRecoveryTest {
     private val cache get() = StatusCache(File(temporary.root, "status.json"))
     private val home get() = File(temporary.root, "home")
     private val dataRoot get() = File(temporary.root, "folders")
+
+    /** Sessions started by the engines of [withEngine]. */
+    private val sessions = AtomicInteger()
+
+    /** A changed folder password goes to the computers in a new session: [sessions] counts it, and its REST API answers. */
+    private fun awaitSession(count: Int) {
+        waitUntil("session $count runs", 60_000) { sessions.get() >= count && runCatching { runningConfig() }.isSuccess }
+        assertEquals(count, sessions.get())
+    }
 
     @Test
     fun coldStartShowsTheDevicesSyncthingLoadedOverAnOldCache() = runBlocking {
@@ -279,7 +289,7 @@ class PairingRecoveryTest {
         val factory = restWithInterceptor { call ->
             val request = call.request()
             when (request.url.encodedPath) {
-                "/rest/events" -> events.response(request)
+                "/rest/events" -> events.response(call)
                 "/rest/cluster/pending/folders" -> eventResponse(
                     request, """{"$FOLDER":{"offeredBy":{"$peer":{"label":"Media","remoteEncrypted":true}}}}""",
                 )
@@ -317,6 +327,8 @@ class PairingRecoveryTest {
                     waitUntil(timeoutMillis = 30_000) { onAllNodes(files).fetchSemanticsNodes().isNotEmpty() }
                     onNodeWithText("Media").assertIsDisplayed()
                     onNodeWithText("Password accepted").assertDoesNotExist()
+                    awaitSession(2)
+                    events.confirm(41)
                     events.reject(43, "remote expects to exchange encrypted data, but is configured for plain data")
                     val warning = resources.getString(R.string.password_banner, "Office PC", resources.getString(R.string.password_problem_required))
                     waitUntil(timeoutMillis = 20_000) {
@@ -341,7 +353,7 @@ class PairingRecoveryTest {
         val events = PasswordEvents(peer)
         val factory = restWithInterceptor { call ->
             val request = call.request()
-            if (request.url.encodedPath == "/rest/events") events.response(request) else call.proceed(request)
+            if (request.url.encodedPath == "/rest/events") events.response(call) else call.proceed(request)
         }
         withEngine(restApi = factory) { engine ->
             engine.setAppVisible(true)
@@ -358,6 +370,8 @@ class PairingRecoveryTest {
                 events.confirm(40)
                 waitUntil("initial peer confirmation reduced", 10_000) { events.polledSince.get() >= 40 }
                 save()
+                awaitSession(2)
+                events.confirm(41)
                 events.reject(43)
                 withTimeout(15_000) { engine.status.first { state -> state.devices.any { it.id == peer && it.password == PasswordCheck.WRONG } } }
                 save()
@@ -366,6 +380,7 @@ class PairingRecoveryTest {
                 withTimeout(15_000) { engine.status.first { state -> state.devices.any { it.id == peer && it.password == null } } }
                 save()
                 assertNull(engine.status.value.devices.single { it.id == peer }.password)
+                assertEquals("a save that changes nothing keeps the session", 2, sessions.get())
             } finally {
                 withContext(Dispatchers.Main) { model.viewModelScope.cancel() }
             }
@@ -400,6 +415,7 @@ class PairingRecoveryTest {
             engine.setAppVisible(true)
             withTimeout(60_000) { engine.status.first { it.listSource == ListSource.LIVE } }
             assertTrue(engine.setFolderPassword(FOLDER, peer, oldValue).await())
+            awaitSession(2)
             if (applied) assertTrue(config.renameTo(backup)) else rejectWrite.set(true)
             try {
                 if (applied) assertTrue(config.mkdir())
@@ -417,6 +433,8 @@ class PairingRecoveryTest {
             }
             assertTrue(engine.setFolderPassword(FOLDER, peer, running).await())
             assertEquals(if (applied) 2 else 1, emptyPatches.get())
+            awaitSession(3)
+            assertTrue(runningPasswordMatches(peer, running))
         }
         withEngine { engine ->
             engine.setAppVisible(true)
@@ -466,11 +484,19 @@ class PairingRecoveryTest {
 
     private inner class PasswordEvents(private val peer: String) {
         val polledSince = AtomicLong()
-        private val events = LinkedBlockingQueue<String>()
+        private val events = LinkedBlockingDeque<String>()
 
-        fun response(request: Request): Response {
+        fun response(call: Interceptor.Chain): Response {
+            val request = call.request()
             polledSince.set(checkNotNull(request.url.queryParameter("since")).toLong())
-            return eventResponse(request, events.poll(1, TimeUnit.SECONDS) ?: "[]")
+            // One wait at a time: that of a session that ended can still take the first events of the
+            // next one. It puts them back before the next one reads, so they stay in order.
+            val batch = synchronized(events) {
+                val taken = events.poll(1, TimeUnit.SECONDS)
+                if (taken != null && call.call().isCanceled()) events.addFirst(taken)
+                taken
+            }
+            return eventResponse(request, batch ?: "[]")
         }
 
         fun confirm(id: Long) {
@@ -1181,12 +1207,14 @@ class PairingRecoveryTest {
             assertTrue(after.devices.single { it.id == second }.untrusted)
             assertFalse(after.devices.single { it.id == first }.untrusted)
 
+            awaitSession(3)
             // A stale form accepts the configured shares again: nothing about them changes.
             assertTrue(engine.acceptFolder(encrypted, "stale form password"))
             assertTrue(engine.acceptFolder(FolderOffer(FOLDER, "Media", first), "stale form password"))
             assertTrue(runningPasswordMatches(second, "fixture password"))
             assertTrue(runningPasswordMatches(first, "existing peer password"))
             assertFalse(runningConfig().devices.single { it.id == first }.untrusted)
+            assertEquals(3, sessions.get())
         }
     }
 
@@ -1437,7 +1465,9 @@ class PairingRecoveryTest {
     }
 
     private suspend fun savePasswordForTrustedPeer(engine: RestSyncEngine, deviceId: String) {
+        val before = sessions.get()
         assertTrue(engine.setFolderPassword(FOLDER, deviceId, "existing peer password").await())
+        awaitSession(before + 1)
         waitUntil("the existing peer's password is stored", 60_000) {
             deviceId in runningConfig().folders.single { it.id == FOLDER }.passwordDevices
         }
@@ -1476,8 +1506,12 @@ class PairingRecoveryTest {
         test: (RestSyncEngine) -> Unit,
     ) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val counted = object : SyncthingProcess by process {
+            override fun start(home: File, networkJson: String, deviceName: String) =
+                process.start(home, networkJson, deviceName).also { sessions.incrementAndGet() }
+        }
         val engine = RestSyncEngine(
-            scope, process, home, dataRoot,
+            scope, counted, home, dataRoot,
             selection, cache,
             Catalogue(File(temporary.root, "catalogue.json"), File(temporary.root, "library")),
             MutableStateFlow(Decision.ANYWHERE),

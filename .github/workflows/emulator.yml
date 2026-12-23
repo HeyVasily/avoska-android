@@ -5,7 +5,8 @@ name: Emulator
 # wrapper, build scripts, NDK install) or dependencies, or the instrumented tests and how they
 # run; not on pull requests that change only docs or other checks.
 # The end-to-end job with a Syncthing peer runs weekly, twice a day when master has changed
-# since the last scheduled run, and on demand: `repeat` 4 KB runs and one 16 KB run.
+# since the last scheduled run, and on demand: `repeat` 4 KB runs and one 16 KB run, each as two
+# parallel jobs, one of them with the backup and restore scenarios.
 # An emulator that does not boot gets its diagnostics kept and one more attempt (docs/ci.md).
 on:
   schedule:
@@ -278,11 +279,11 @@ jobs:
                      else "normal" end)
             }] + (if $n > 0 then [{
               run: "compat", target: "google_apis_ps16k", page_size: "16384", ram: "6144M", lane: "normal"
-            }] else [] end)')"
+            }] else [] end) | [.[] | . + {scenarios: ("main", "backup")}]')"
           printf 'runs=%s\n' "$matrix" >>"$GITHUB_OUTPUT"
 
   e2e:
-    name: End-to-end Syncthing test (${{ matrix.page_size }} B pages, run ${{ matrix.run }}, ${{ matrix.lane }})
+    name: End-to-end Syncthing test (${{ matrix.page_size }} B pages, run ${{ matrix.run }}, ${{ matrix.lane }}, ${{ matrix.scenarios }})
     needs: plan
     if: needs.plan.outputs.runs != '[]'
     strategy:
@@ -295,8 +296,9 @@ jobs:
       page-size: ${{ matrix.page_size }}
       ram: ${{ matrix.ram }}
       lane: ${{ matrix.lane }}
-      screenshots: ${{ github.event_name == 'workflow_dispatch' && inputs.screenshots && matrix.page_size == '4096' && matrix.run == 1 }}
-      artifact: e2e-api36-pages${{ matrix.page_size }}-run${{ matrix.run }}
+      scenarios: ${{ matrix.scenarios }}
+      screenshots: ${{ github.event_name == 'workflow_dispatch' && inputs.screenshots && matrix.page_size == '4096' && matrix.run == 1 && matrix.scenarios == 'main' }}
+      artifact: e2e-api36-pages${{ matrix.page_size }}-run${{ matrix.run }}-${{ matrix.scenarios }}
 
   vlc:
     name: VLC playback

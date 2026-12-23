@@ -38,6 +38,7 @@ type group struct {
 	job     string // the bridge's ID of the last change
 	running change
 	last    changeProgress
+	phones  []string // the phone's IDs in the attempts, as the app records them
 }
 
 // newGroup starts the computers with files on the first one, then the phone
@@ -73,6 +74,19 @@ func newGroup(t *testing.T, peers int, files map[string][]byte, tweaks ...func(*
 		cfg.SetDevice(phone)
 		p.writeConfig(cfg)
 	}
+	g.configurePhone(tweaks...)
+
+	for _, p := range g.peers {
+		p.startSubprocess()
+	}
+	g.peers[0].scan()
+	g.startPhone()
+	return g
+}
+
+// configurePhone writes the phone's config with the computers and the folder, paused.
+func (g *group) configurePhone(tweaks ...func(*config.FolderConfiguration)) {
+	g.t.Helper()
 	cfg := g.phone.baseConfig(g.peers...)
 	f := g.phone.folderConfig(&cfg, config.FolderTypeReceiveOnly, g.peers...)
 	appFolderSettings(f)
@@ -85,16 +99,16 @@ func newGroup(t *testing.T, peers int, files map[string][]byte, tweaks ...func(*
 		cfg.SetDevice(d)
 	}
 	g.phone.writeConfig(cfg)
+}
 
-	for _, p := range g.peers {
-		p.startSubprocess()
-	}
-	g.peers[0].scan()
+// startPhone starts a configured phone, finishes its folder as an accept does
+// and waits until it has settled with the running computers.
+func (g *group) startPhone() {
+	g.t.Helper()
 	g.phone.startBridge()
 	g.phone.setIgnoreAll()
 	g.phone.patchFolder(map[string]any{"paused": false})
 	g.waitSettled()
-	return g
 }
 
 // appFolderSettings sets what the app's accepted folder (newFolderConfig in
@@ -329,7 +343,10 @@ func writeWithTime(t *testing.T, path string, data []byte, mtime time.Time) {
 // changeJSON is StartChange's argument for c.
 func (g *group) changeJSON(c change) string {
 	g.t.Helper()
-	req := map[string]any{"id": "test", "kind": c.Kind, "from": c.From, "to": c.To}
+	if id := g.phone.id.String(); !slices.Contains(g.phones, id) {
+		g.phones = append(g.phones, id)
+	}
+	req := map[string]any{"id": "test", "kind": c.Kind, "from": c.From, "to": c.To, "phones": g.phones}
 	if c.Directory {
 		var files []map[string]string
 		for _, name := range c.Files {

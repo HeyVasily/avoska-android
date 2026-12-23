@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- No file is backed up or transferred. files/ holds Syncthing's identity (its private key),
-     config and database and the synced folders: none of it may leave the device. Only the
-     key-value backup agent (backup/SettingsBackupAgent) backs up a settings document it builds
-     field by field, without the identity. -->
+<!-- No file is backed up or transferred: files/ holds Syncthing's home, with the private key of
+     the phone's identity, and the synced folders. Only the key-value backup agent
+     (backup/SettingsBackupAgent) sends anything: a settings document it builds field by field and,
+     apart from it, the identity, only to a backup that Android encrypts on the device and never in
+     a transfer to another phone. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="root" path="." />

@@ -1,5 +1,9 @@
 package app.avoska.engine
 
+import java.math.BigInteger
+import java.security.MessageDigest
+import java.util.Base64
+
 /**
  * Syncthing device IDs: 52 base32 characters plus a Luhn mod 32 check character after each
  * 13, written as 8 groups of 7 separated by dashes.
@@ -35,6 +39,16 @@ object DeviceIds {
     }
 
     fun isValid(input: String): Boolean = normalize(input) != null
+
+    /** The ID of a device with this certificate (PEM): SHA-256 of its DER form. Null when it is none. */
+    fun ofCertificate(pem: String): String? {
+        val body = pem.substringAfter("-----BEGIN CERTIFICATE-----", "").substringBefore("-----END CERTIFICATE-----", "")
+        val der = runCatching { Base64.getMimeDecoder().decode(body) }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+        // 256 bits and four zero bits make 52 characters.
+        val hash = BigInteger(1, MessageDigest.getInstance("SHA-256").digest(der)).shiftLeft(4)
+        val raw = (51 downTo 0).map { ALPHABET[hash.shiftRight(5 * it).toInt() and 31] }.joinToString("")
+        return raw.chunked(CHUNK).joinToString("") { it + luhnBase32(it) }.chunked(7).joinToString("-")
+    }
 
     /** Literal variants of an ID already known to the app, for diagnostics redaction. */
     internal fun spellings(id: String): Set<String> = buildSet {

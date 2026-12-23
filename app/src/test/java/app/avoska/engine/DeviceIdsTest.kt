@@ -125,4 +125,13 @@ class DeviceIdsTest {
         assertTrue(DeviceIds.extract("ID: $docsExample-AAAAAAA").isEmpty())
         assertTrue(DeviceIds.extract("No device ID here").isEmpty())
     }
+
+    @Test
+    fun aCertificateHasTheIdSyncthingGivesIt() {
+        val pem = checkNotNull(javaClass.getResource("/backup/certificate.txt")).readText()
+        val id = "RGQ5EWL-HQUESEI-3X5I7MW-4SAFQSZ-XD2UNGT-RJLECAK-DMO4UUH-FGQDGA2"
+        assertEquals(id, DeviceIds.ofCertificate(pem))
+        assertEquals(id, DeviceIds.normalize(id))
+        for (bad in listOf("", "not a certificate", pem.substringBefore("-----END"))) assertEquals(null, DeviceIds.ofCertificate(bad))
+    }
 }

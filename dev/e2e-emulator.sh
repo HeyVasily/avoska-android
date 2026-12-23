@@ -13,6 +13,7 @@
 #   E2E_HOST_IP overrides the address the emulator dials (default: 10.0.2.2 when connected,
 #   otherwise this host's source address for its default route).
 #   E2E_VLC_APK=path/to/vlc.apk runs the VLC scenario (dev/fetch-vlc.sh downloads the APK).
+#   E2E_SCENARIOS=main|backup runs one part of the suite (default: both).
 #   E2E_TIMEOUT_SCALE (default 1) multiplies every wait's timeout.
 #   E2E_DELAY_SEED replays seeded delays between device actions. E2E_LANE labels the result.
 # Results: .build/e2e/result.txt; waits and their headroom in .build/e2e/waits.jsonl and

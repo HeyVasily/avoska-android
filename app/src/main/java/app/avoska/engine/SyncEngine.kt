@@ -188,6 +188,12 @@ interface SyncEngine {
     /** Returns the in-flight write when the engine still owns it in this process. */
     fun activeFolderPasswordWrite(folderId: String, deviceId: String): Deferred<Boolean>? = null
 
+    /**
+     * The folder passwords, by folder and device ID, read from the running Syncthing for a backup;
+     * null when it does not run or cannot be read. Never log or keep them.
+     */
+    suspend fun folderPasswords(): Map<String, Map<String, String>>?
+
     /** Reads the local setup after any interrupted offer recovery, without submitting a password. */
     suspend fun restoreFolderPassword(folderId: String, deviceId: String, forOffer: Boolean): FolderPasswordRestore
 

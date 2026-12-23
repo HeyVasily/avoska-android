@@ -222,6 +222,24 @@ class FilesViewModelTest {
         shows(OnceConfirm(OnceTarget.Download(file.entry.ref), waits.keys, file.entry.sizeBytes, 0, NetworkLevel.EVERYWHERE))
     }
 
+    /** Many rounds: the state is built on another thread, which can see the question between its opening and its answer. */
+    @Test
+    fun aQuestionAnsweredAtOnceNeverStaysOnTheScreen() = runBlocking {
+        val waits = mapOf(TransferClass.CHANGES to NetworkWait.WIFI)
+        val wrapped = object : SyncEngine by engine {
+            override val status = MutableStateFlow(engine.status.value.copy(networkWaits = waits, network = NetworkLevel.EVERYWHERE))
+        }
+        val model = modelFor(wrapped, AppSettings(), DemoData.FOLDER_ID, "")
+        repeat(3_000) {
+            model.refresh()
+            withTimeout(TIMEOUT) { model.uiState.first { it.once != null } }
+            model.dismissOnce()
+            model.refresh()
+            model.dismissOnce()
+            withTimeout(TIMEOUT) { model.uiState.first { it.once == null } }
+        }
+    }
+
     @Test
     fun disconnectedStatusListsTheComputersAndSuggestsConnectingThem() {
         val disconnected = engine.status.value.copy(

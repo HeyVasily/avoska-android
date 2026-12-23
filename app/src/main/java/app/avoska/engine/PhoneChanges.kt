@@ -40,6 +40,11 @@ data class PhoneChange(
      */
     val attempted: Boolean = false,
     /**
+     * The phone's device IDs in the attempts, recorded with [attempted]: a restored backup can
+     * replace the ID between two attempts, and the next one still finds its own result.
+     */
+    val phoneIds: List<String> = emptyList(),
+    /**
      * A delete or rename of the directory [from] with its content when queued: [files] and
      * [dirs] (its subdirectories), both relative to [from].
      */
@@ -165,7 +170,7 @@ class PhoneChanges(
         if (overlaps(mutable.value.filter { it.folderId == change.folderId }, change)) {
             return Result.failure(RefusedChange(ChangeRefusal.PENDING_CHANGE))
         }
-        val entry = change.copy(id = UUID.randomUUID().toString(), failures = 0, result = null, attempted = false)
+        val entry = change.copy(id = UUID.randomUUID().toString(), failures = 0, result = null, attempted = false, phoneIds = emptyList())
         save(mutable.value + entry)?.let { return Result.failure(it) }
         Result.success(entry)
     }
@@ -261,6 +266,7 @@ class PhoneChanges(
                 put("state", c.state.name.lowercase(Locale.ROOT))
                 if (c.failures > 0) put("failures", c.failures)
                 if (c.attempted) put("attempted", true)
+                if (c.phoneIds.isNotEmpty()) put("phones", JsonArray(c.phoneIds.map(::JsonPrimitive)))
                 if (c.directory) {
                     put("directory", true)
                     put("files", JsonArray(c.files.map(::JsonPrimitive)))
@@ -304,6 +310,7 @@ class PhoneChanges(
                 failures = (row["failures"] as? JsonPrimitive)?.intOrNull ?: 0,
                 result = result,
                 attempted = (row["attempted"] as? JsonPrimitive)?.booleanOrNull == true,
+                phoneIds = texts("phones"),
                 directory = (row["directory"] as? JsonPrimitive)?.booleanOrNull == true,
                 files = texts("files"),
                 dirs = texts("dirs"),

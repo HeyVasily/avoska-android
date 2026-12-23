@@ -258,7 +258,14 @@ private data class LocalUi(
      * a failed one at once.
      */
     val keeps: Map<FileRef, KeepChoice> = emptyMap(),
-)
+) {
+    /**
+     * Every change counts, also back to an earlier state: the screen's state reads the present value,
+     * so it can show a dialog that closed at once, and only the change back takes it down.
+     */
+    override fun equals(other: Any?) = this === other
+    override fun hashCode() = System.identityHashCode(this)
+}
 
 /** Identity matters: a newer choice for the same file replaces an older one still being saved. */
 private class KeepChoice(val keep: Boolean, val written: Boolean = false)

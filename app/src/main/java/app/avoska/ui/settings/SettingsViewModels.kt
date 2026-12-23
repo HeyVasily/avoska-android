@@ -6,7 +6,6 @@ import app.avoska.AppSettings
 import app.avoska.R
 import app.avoska.Preferences
 import app.avoska.backup.GoogleBackupState
-import app.avoska.backup.ImportPreview
 import app.avoska.backup.SettingsBackup
 import app.avoska.engine.NetworkLevel
 import app.avoska.engine.SyncLevels
@@ -17,7 +16,6 @@ import app.avoska.engine.ListSource
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.SharedFolder
 import app.avoska.engine.SyncEngine
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -216,41 +214,6 @@ class SettingsViewModel(
     internal var revealBackup = false
 
     fun setBackupToGoogle(enabled: Boolean) = settings.setBackupToGoogle(enabled)
-
-    private val backupMessage = Channel<Int>(Channel.BUFFERED)
-    val backupMessages = backupMessage.receiveAsFlow()
-
-    private val importing = MutableStateFlow<ImportPreview?>(null)
-
-    /** The checked file waiting for the user's confirmation. */
-    val importPreview: StateFlow<ImportPreview?> = importing.asStateFlow()
-
-    /** The file to export; null, with a message, while the settings cannot be read. */
-    fun exportDocument(): ByteArray? = backup.export().also { if (it == null) backupMessage.trySend(R.string.export_failed) }
-
-    fun exported(saved: Boolean) {
-        backupMessage.trySend(if (saved) R.string.export_done else R.string.export_failed)
-    }
-
-    /** [bytes]: the picked file, null when it could not be read. */
-    fun openImport(bytes: ByteArray?) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val preview = bytes?.let(backup::preview)
-            if (preview == null) backupMessage.send(R.string.import_invalid) else importing.value = preview
-        }
-    }
-
-    fun confirmImport() {
-        val preview = importing.value ?: return
-        importing.value = null
-        viewModelScope.launch(Dispatchers.IO) {
-            backupMessage.send(if (backup.import(preview.document)) R.string.import_done else R.string.import_failed)
-        }
-    }
-
-    fun cancelImport() {
-        importing.value = null
-    }
 }
 
 /** The "Sync changes on", "Download large files on" and "Large file size" screens. */
