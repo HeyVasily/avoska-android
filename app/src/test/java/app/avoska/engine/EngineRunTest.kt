@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -92,6 +93,21 @@ class EngineRunTest {
                 listOf(PendingDevice("NEW-1", "Office PC")), listOf(FolderOffer("photos", "Photos", PEER)), mapOf(PEER to "Home PC"),
             )
             assertEquals(listOf(open), requests)
+            assertFalse(syncthing.isRunning())
+        }
+    }
+
+    /** Android ends the job, or the user stops it, while a file downloads. */
+    @Test
+    fun aCancelledRunEndsWithTheOpenRequestsToo() = runBlocking {
+        withTimeout(60_000) {
+            syncthing.download = CountDownLatch(1)
+            syncthing.pendingDevices = """{"NEW-1":{"name":"Office PC"}}"""
+            val engine = engine()
+            val run = async { engine.transfers.run(TransferRequest(SyncKind.UPDATE)) }
+            while (!syncthing.downloading) delay(20)
+            run.cancelAndJoin()
+            assertEquals(listOf("Office PC"), requests.flatMap { it.devices }.map { it.name })
             assertFalse(syncthing.isRunning())
         }
     }
