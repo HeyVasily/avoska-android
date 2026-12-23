@@ -286,6 +286,35 @@ class BackupFlowViewModelTest {
         }
     }
 
+    /** Create a new ID on the first screen, Keep this phone's ID in Settings. */
+    @Test
+    fun anotherIdRestoresEverythingElseInTheFile() = test {
+        val saved = Phone(this)
+        saved.engine.setFolderPassword(DemoData.FOLDER_ID, DemoData.HOME_PC_ID, "demo").await()
+        saved.settings.setPlayWithScreenOff(false)
+        saved.selection.set(DemoData.FOLDER_ID, "Series", keep = true)
+        val file = saved.save(password, withSecrets = true).withIdentity(DeviceIdentity("cert of ${DemoData.SCANNED_DEVICE_ID}", "key"))
+        val content = decoded(file, password)
+        val passwords = checkNotNull(content.secrets).passwordFolders
+        assertEquals(listOf(PasswordShare(DemoData.HOME_PC_ID, "demo")), passwords.single().shares)
+
+        for (firstScreen in listOf(true, false)) {
+            val phone = Phone(this, status = { if (firstScreen) it.copy(devices = emptyList(), folders = emptyList()) else it })
+            phone.open(file, password)
+            assertEquals(!firstScreen, (phone.dialog as BackupDialog.Restore).preview.replacesId)
+            phone.model.choose(false)
+            phone.model.confirmRestore()
+            assertEquals(R.string.restore_done, phone.model.messages.first())
+            assertEquals(1, phone.asked)
+            val restore = checkNotNull(phone.pending.read())
+            assertEquals(content.document, restore.document)
+            assertEquals("everything but the ID", BackupSecrets(null, passwords), restore.secrets)
+            assertFalse(phone.settings.preferences.value.playWithScreenOff)
+            // A folder the phone has keeps its own selection.
+            assertEquals(if (firstScreen) mapOf("Series" to true) else emptyMap(), phone.selection.snapshot(DemoData.FOLDER_ID))
+        }
+    }
+
     @Test
     fun anIdThePhoneCannotTakeOverIsNotOffered() = test {
         val file = Phone(this).save(password, withSecrets = true)

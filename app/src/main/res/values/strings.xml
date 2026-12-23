@@ -179,9 +179,9 @@
     <string name="restore_action">Restore</string>
     <!-- The choice for a backup that holds a device ID. -->
     <string name="restore_keep_id">Keep the previous ID</string>
-    <string name="restore_keep_id_hint">Only if Avoska on the old phone is no longer used</string>
+    <string name="restore_keep_id_hint">Only if no other phone uses this ID. Two phones with one ID keep disconnecting each other.</string>
     <!-- The same on a phone that already has computers. -->
-    <string name="restore_keep_id_replaces_hint">Only if Avoska on the old phone is no longer used. This phone\'s computers have to accept it again.</string>
+    <string name="restore_keep_id_replaces_hint">Only if no other phone uses this ID. Two phones with one ID keep disconnecting each other. This phone\'s computers have to accept it again.</string>
     <string name="restore_new_id">Create a new ID</string>
     <string name="restore_own_id">Keep this phone\'s ID</string>
     <string name="restore_new_id_hint">Each added computer has to accept this phone once</string>

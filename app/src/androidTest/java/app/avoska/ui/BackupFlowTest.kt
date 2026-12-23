@@ -138,7 +138,7 @@ class BackupFlowTest {
         compose.onNodeWithText(text(R.string.restore_password_action)).performClick()
         await(R.string.restore_title)
         compose.onNodeWithText(text(R.string.restore_action)).assertIsNotEnabled()
-        compose.onNodeWithText(text(R.string.restore_keep_id_hint)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.restore_keep_id_replaces_hint)).assertIsDisplayed()
         compose.onNodeWithText(text(R.string.restore_new_id)).assertIsDisplayed()
         compose.onNodeWithText(text(R.string.restore_keep_id)).performClick()
         compose.onNodeWithText(text(R.string.restore_action)).performClick()
