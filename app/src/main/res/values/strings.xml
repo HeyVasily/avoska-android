@@ -516,6 +516,22 @@
     <!-- Text under "Sync paused" when the current network is not one the network settings allow. The download continues by itself on an allowed network; the user has nothing to do. -->
     <string name="update_waiting_network">Waiting for an allowed network</string>
 
+    <!-- Notification of computers that ask to connect and of folders they newly share. -->
+    <string name="notification_channel_requests">Computers and shared folders</string>
+    <string name="notification_channel_requests_description">When a computer asks to connect or shares a new folder.</string>
+    <!-- Text under device_request in the notification. %1$s is the first group of the computer\'s device ID. -->
+    <string name="device_request_notification_id">Its device ID starts with %1$s</string>
+    <!-- One of several requests in the notification: device_request with the first group of the computer\'s device ID, %2$s. -->
+    <string name="device_request_line">“%1$s” (%2$s) wants to connect</string>
+    <!-- Notification: %1$s is the name of one of the user\'s computers, %2$s of a folder it newly shares with this phone. -->
+    <string name="folder_request">%1$s shares “%2$s”</string>
+    <string name="folder_request_text">Tap to see it in Avoska</string>
+    <!-- Title of the notification with several of the requests above, listed below it. -->
+    <plurals name="requests_title">
+        <item quantity="one">%1$d request from computers</item>
+        <item quantity="other">%1$d requests from computers</item>
+    </plurals>
+
     <!-- Sync notification -->
 
     <!-- Name of the notification category in the system settings of the app. Keep under 40 characters. -->

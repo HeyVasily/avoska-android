@@ -844,6 +844,13 @@ class Scenario:
         self.wait_disconnected()
         self.open_peer_gate()
         self.metered_handoff(name)
+        # Shared while Avoska is closed: the run that ends below tells about it.
+        shared = self.peer_dir.with_name("shared-in-background")
+        shared.mkdir()
+        self.peer_command("PUT", f"/rest/config/folders/{shared.name}", {
+            "id": shared.name, "label": "Attic photos", "path": str(shared), "type": "sendreceive", "fsWatcherEnabled": False,
+            "devices": [{"deviceID": device_id} for device_id in (self.peer_id, self.phone_id)],
+        })
         device.shell("svc", "wifi", "enable")
         self.wait(15, "Wi-Fi is on", self.wifi_on)
         self.wait(240, "the edited file arrives in the background", self.matches_peer_file, name)
@@ -851,6 +858,10 @@ class Scenario:
                         lambda d: sync_published_with_reuse(d, before, name)
                         and d["worker"]["result"] == "Finished(files=1)" and not d["session"]["visible"])
         self.check("the periodic run resumes from its part when charging and Wi-Fi return, with Avoska closed")
+        self.wait(15, "the notification of the folder shared meanwhile",
+                  self.notification_matches, "722", r"android\.title=.* shares “Attic photos”")
+        self.check("a folder shared while Avoska is closed is told about once the background run ends")
+        self.peer_command("DELETE", f"/rest/config/folders/{shared.name}")
         self.battery(charging=True)
         device.shell("dumpsys", "battery", "reset")
         self.wait_disconnected()

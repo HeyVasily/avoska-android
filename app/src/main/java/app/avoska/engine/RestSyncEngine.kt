@@ -103,6 +103,8 @@ internal class RestSyncEngine(
     private val pendingRestore: PendingRestore? = null,
     /** The identity of a restore was not valid, so the phone keeps its own. */
     private val identityRefused: () -> Unit = {},
+    /** Receives what computers ask of the user at the end of each run, before its Syncthing stops. */
+    private val requestsRead: suspend (OpenRequests) -> Unit = {},
 ) : SyncEngine {
     private data class Live(
         val running: Boolean = false,
@@ -810,6 +812,23 @@ internal class RestSyncEngine(
             })
         }
         true
+    }
+
+    /** A failed read tells nothing, so what was notified stays as it is. */
+    private suspend fun readRequests(rest: RestApi) = try {
+        requestsRead(withContext(Dispatchers.IO) {
+            openRequests(
+                readConfig(rest),
+                parsePendingDevices(rest.get("rest", "cluster", "pending", "devices")),
+                parsePendingFolders(rest.get("rest", "cluster", "pending", "folders")),
+                selection.removedFolders(),
+            )
+        })
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "read requests", e)
+        DiagnosticLog.error("reading requests", e)
     }
 
     private suspend fun writeDeviceSetting(action: String, write: (RestApi) -> Boolean): Boolean {
@@ -1625,7 +1644,10 @@ internal class RestSyncEngine(
         }
 
         override suspend fun release() {
-            api.value?.let { countDataUsed(it) }
+            api.value?.let {
+                readRequests(it)
+                countDataUsed(it)
+            }
             sessionHolds.drop {
                 applyNetwork()
                 reconnectIfIdle()

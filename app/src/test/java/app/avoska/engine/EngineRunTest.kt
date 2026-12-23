@@ -10,6 +10,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -77,6 +78,45 @@ class EngineRunTest {
         withTimeout(60_000) { runsWithoutAList() }
     }
 
+    /** The run plans, and only then the computers ask: what the end of the run reads is fresh. */
+    @Test
+    fun aRunWithTheAppClosedEndsWithTheOpenRequests() = runBlocking {
+        withTimeout(60_000) {
+            val result = runInWhich {
+                syncthing.pendingDevices = """{"NEW-1":{"name":"Office\nPC"}}"""
+                syncthing.offers = """{"photos":{"offeredBy":{"$PEER":{"label":"Photos"}}}}"""
+            }
+            assertEquals(TransferResult.Finished(2), result)
+            val open = OpenRequests(
+                listOf(PendingDevice("NEW-1", "Office PC")), listOf(FolderOffer("photos", "Photos", PEER)), mapOf(PEER to "Home PC"),
+            )
+            assertEquals(listOf(open), requests)
+            assertFalse(syncthing.isRunning())
+        }
+    }
+
+    @Test
+    fun requestsThatCannotBeHandedOverDoNotFailTheRun() = runBlocking {
+        withTimeout(60_000) {
+            requestsFail = true
+            assertEquals(TransferResult.Finished(2), runInWhich {})
+            assertFalse(syncthing.isRunning())
+        }
+    }
+
+    /** An automatic run with [change] while it downloads. */
+    private suspend fun runInWhich(change: () -> Unit): TransferResult = coroutineScope {
+        val opened = CountDownLatch(1).also { syncthing.download = it }
+        val engine = engine()
+        val run = async { engine.transfers.run(TransferRequest(SyncKind.UPDATE)) }
+        while (!syncthing.downloading) delay(20)
+        change()
+        opened.countDown()
+        run.await()
+    }
+
+    private val requests = CopyOnWriteArrayList<OpenRequests>()
+    private var requestsFail = false
     private val syncthing = FakeSyncthing()
     private val host = Host()
     private var decision: () -> Decision = { Decision.ANYWHERE }
@@ -100,6 +140,7 @@ class EngineRunTest {
             monotonicMillis = { System.nanoTime() / 1_000_000 + ahead },
             decide = { decision() },
             localFound = found,
+            requestsRead = { if (requestsFail) throw IOException("not shown") else requests += it },
         )
     }
 
@@ -250,6 +291,9 @@ class EngineRunTest {
             FOLDER to Json.parseToJsonElement("""{"id":"$FOLDER","path":"/elsewhere","devices":[{"deviceID":"$PEER"}]}""").jsonObject,
         ))
         @Volatile var offers = "{}"
+        @Volatile var pendingDevices = "{}"
+        /** The computer's name in the config, and the one it gives itself. */
+        @Volatile var peerName = "Home PC"
 
         /** Set: a stop does not end until it opens. */
         @Volatile var stopping: CountDownLatch? = null
@@ -282,14 +326,17 @@ class EngineRunTest {
             // The first refresh waits for the events, so no run plans or ends before them.
             if (url.encodedPath == "/rest/config") check(connected.await(30, TimeUnit.SECONDS)) { "no events were handled" }
             val body = when (url.encodedPath) {
-                "/rest/config" -> """{"devices":[{"deviceID":"$PEER"}],"folders":${folders.values}}"""
+                "/rest/config" -> """{"devices":[{"deviceID":"$PEER","name":"$peerName"}],"folders":${folders.values}}"""
                 "/rest/cluster/pending/folders" -> offers
+                "/rest/cluster/pending/devices" -> pendingDevices
                 "/rest/system/connections" -> """{"connections":{"$PEER":{"connected":true,"isLocal":true}}}"""
                 "/rest/events" -> if (url.queryParameter("since") == "0") {
                     val list = """,{"id":2,"type":"ClusterConfigReceived","data":{"device":"$PEER"}}"""
                     val close = """,{"id":2,"type":"DeviceDisconnected","data":{"id":"$PEER","error":"EOF"}}"""
+                    // A computer tells its name only to devices it knows.
+                    val name = if (refuses) "" else ""","deviceName":"Home PC""""
                     val next = if (refuses) close else if (sendsList) list else ""
-                    """[{"id":1,"type":"DeviceConnected","data":{"id":"$PEER"}}$next]"""
+                    """[{"id":1,"type":"DeviceConnected","data":{"id":"$PEER"$name}}$next]"""
                 } else {
                     // The engine asks for more once it handled the first ones.
                     if (connected.count > 0) {

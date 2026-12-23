@@ -57,7 +57,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertTrue
@@ -358,6 +360,22 @@ class AppNavigationTest {
         compose.onNodeWithContentDescription(label(R.string.back)).performClick()
         compose.onNodeWithText("Deleting Notes.pdf").assertIsDisplayed()
         compose.onNodeWithText(label(R.string.pending_changes_empty)).assertDoesNotExist()
+    }
+
+    @Test
+    fun aTapOnTheNotificationOpensYourComputersWithTheQuestion() {
+        val request = PendingDevice(DemoData.SCANNED_DEVICE_ID, "Office PC")
+        val taps = Channel<Unit>(Channel.CONFLATED)
+        val openRequests = taps.receiveAsFlow()
+        val engine = demoWithRequest(request, firstRun = false)
+        compose.setContent {
+            AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.Folders), onExit = {}, openRequests = openRequests) }
+        }
+        compose.onNodeWithText(label(R.string.computers_title)).assertDoesNotExist()
+        taps.trySend(Unit)
+        compose.onNodeWithText(label(R.string.computers_title)).assertIsDisplayed()
+        compose.onNodeWithText(requestLabel(request)).assertIsDisplayed()
+        assertEquals("nothing is accepted by itself", listOf(request), engine.status.value.pendingDevices)
     }
 
     private fun requestLabel(device: PendingDevice) = compose.activity.getString(R.string.device_request, device.name)

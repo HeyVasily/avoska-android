@@ -43,6 +43,7 @@ import app.avoska.transfer.AndroidTransferHost
 import app.avoska.transfer.HeldLock
 import app.avoska.transfer.localDiscoveryLock
 import app.avoska.transfer.TransferNetwork
+import app.avoska.transfer.RequestNotifications
 import app.avoska.transfer.TransferNotifications
 import app.avoska.transfer.UpdateRun
 import app.avoska.transfer.UpdateTier
@@ -67,6 +68,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.YearMonth
 import java.util.UUID
@@ -96,6 +98,10 @@ class AppContainer(context: Context, demo: Boolean) {
     private val notice = Channel<Unit>(Channel.CONFLATED)
     internal val notificationDenials = notice.receiveAsFlow()
     internal fun notificationsDenied() { notice.trySend(Unit) }
+    private val requestTaps = Channel<Unit>(Channel.CONFLATED)
+    /** Taps on the notification of requests, which open Your computers. */
+    internal val openRequests = requestTaps.receiveAsFlow()
+    internal fun requestsTapped() { requestTaps.trySend(Unit) }
     private val transferNetwork = if (demo) null else TransferNetwork(context)
     internal fun isNetworkMetered(): Boolean? = if (transferNetwork == null) false else transferNetwork.currentState()?.metered
     private val network = transferNetwork?.state
@@ -232,6 +238,7 @@ class AppContainer(context: Context, demo: Boolean) {
         if (transfers != null) appScope.launch(Dispatchers.Main.immediate) {
             val notifications = TransferNotifications(context)
             notifications.createChannel()
+            RequestNotifications(context).createChannel()
             transfers?.syncWaitingForNetwork?.collect(notifications::waitingForNetwork)
         }
         // Syncthing runs while any activity is visible; the process lifecycle ignores rotation.
@@ -375,6 +382,11 @@ class AppContainer(context: Context, demo: Boolean) {
             changesHold = allowance::hold,
             pendingRestore = pendingRestore,
             identityRefused = { settings.setRestoreNotice(true) },
+            requestsRead = { requests ->
+                withContext(Dispatchers.Main) {
+                    RequestNotifications(context).apply { createChannel() }.update(requests, onScreen = visibleActivities > 0)
+                }
+            },
             deviceName = preferredDeviceName(
                 Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME),
                 Build.MODEL,

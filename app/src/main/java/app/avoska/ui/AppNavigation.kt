@@ -228,6 +228,7 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
         container.engine, container.settings, startStack, onExit, container.notificationDenials, container::isNetworkMetered,
         appScope = container.appScope,
         backup = container.backup,
+        openRequests = container.openRequests,
     )
 }
 
@@ -246,6 +247,8 @@ internal fun AppNavigation(
     appScope: CoroutineScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Default) },
     backup: SettingsBackup = remember(engine, settings) { SettingsBackup(settings, engine) },
     scanner: Scanner = CameraScanner,
+    /** Taps on the notification of requests. */
+    openRequests: Flow<Unit> = emptyFlow(),
 ) {
     val status by engine.status.collectAsStateWithLifecycle()
     // Keep the entry key stable for the form's SavedStateHandle. Store its target separately
@@ -345,6 +348,8 @@ internal fun AppNavigation(
         setup.added(id)
         push(Screen.Computers)
     }
+
+    LaunchedEffect(openRequests) { openRequests.collect { push(Screen.Computers) } }
 
     // The setup goes on wherever the user is, and only while the app is on the screen.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
