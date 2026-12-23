@@ -121,7 +121,7 @@ internal fun ComputersScreen(
     onRetryStart: (() -> Unit)? = null,
     onOpenDiscovery: (() -> Unit)? = null,
     /** Computers that ask to connect, above everything else. */
-    deviceRequests: @Composable (untrusted: Boolean) -> Unit = {},
+    deviceRequests: @Composable () -> Unit = {},
     scanner: @Composable (ScanState, onDone: () -> Unit, onUnavailable: () -> Unit, onCode: (ScannedCode) -> Unit) -> Unit =
         { state, onDone, onUnavailable, onCode -> DeviceQrScanner(state, onDone, onUnavailable, onCode) },
 ) {
@@ -206,7 +206,7 @@ internal fun ComputersScreen(
                 onTurnOffOffline?.let { OfflineBanner(it, R.string.pairing_offline_banner) }
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     onRetryStart?.let { PairingStartupFailure(it, onOpenDiscovery) }
-                    deviceRequests(untrusted)
+                    deviceRequests()
                     state.removeFailed?.let { ErrorText(stringResource(it)) }
                 }
                 state.asked.forEach { item ->
@@ -318,7 +318,8 @@ private fun IdField(
     onAdd: () -> Unit,
     onPaste: (() -> Unit)?,
 ) {
-    var advanced by rememberSaveable { mutableStateOf(false) }
+    // A field that opens with the switch on shows it.
+    var advanced by rememberSaveable { mutableStateOf(untrusted) }
     Text(
         stringResource(R.string.device_id),
         fontSize = 13.sp,

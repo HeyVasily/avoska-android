@@ -564,7 +564,7 @@ internal fun AppNavigation(
                                         onTurnOffOffline = turnOffOffline.takeIf { preferences.offlineMode },
                                         onRetryStart = retryStart,
                                         onOpenDiscovery = openDiscovery,
-                                        deviceRequests = { untrusted -> DeviceRequests(requests, active, untrusted) },
+                                        deviceRequests = deviceRequests,
                                     )
                                 }
                             }

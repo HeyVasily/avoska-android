@@ -2,6 +2,7 @@ package app.avoska.ui
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollAction
@@ -222,7 +223,7 @@ class AppNavigationTest {
     }
 
     @Test
-    fun incomingAddFromTheFormUsesTheSelectedTrust() {
+    fun addOnARequestNeitherUsesNorHidesTheTrustChoiceOfTheIdField() {
         val request = PendingDevice(DemoData.SCANNED_DEVICE_ID, "Incoming computer")
         val engine = demoWithRequest(request, firstRun = true)
         compose.setContent {
@@ -235,7 +236,10 @@ class AppNavigationTest {
 
         compose.onNodeWithText(label(R.string.computers_title)).assertIsDisplayed()
         compose.onNodeWithText(request.name).performScrollTo().assertIsDisplayed()
-        assertTrue(engine.status.value.devices.single { it.id == request.id }.untrusted)
+        assertFalse(engine.status.value.devices.single { it.id == request.id }.untrusted)
+        // The choice made for the field is still there, and in sight.
+        compose.onNodeWithText(label(R.string.enter_id_by_hand)).performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.untrusted_device)).performScrollTo().assertIsOn()
     }
 
     @Test
