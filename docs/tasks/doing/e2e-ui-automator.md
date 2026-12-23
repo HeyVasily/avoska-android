@@ -21,21 +21,20 @@ The end-to-end test finds, waits for, scrolls to and taps screen elements with U
 Out of scope: the Resilience suite, which hardly uses the screen.
 
 ## Done
-- The `:e2e` module is a self-instrumenting APK with UI Automator 2.4.1. `dev/e2e/screen.py` runs one step at a time with `am instrument`, and `Scenario.pair` uses it for its screens. Every other scenario uses `dev/e2e/ui.py`, in the same run.
-- A waiting step survives three kills of the app (`kill -9` in the background, `am force-stop` on screen), Home and adb commands beside it, and finishes after the app restarts. `uiautomator dump` answers nothing while a step runs and works again after it, also after a step that failed or was cut off.
-- Comparison on a local API 36 emulator, old and new in turn:
+- The scenarios stay in Python with `dev/e2e/ui.py`. Only the source of the screen's elements differs: the `:e2e` APK runs on the device for the whole test and answers `dev/e2e/screen.py` ([Screen reader](../../verification.md#screen-reader)). No screen step runs in Kotlin.
+- CI medians, API 36, six runs of each part, all green:
 
-| | `dev/e2e/ui.py` | UI Automator |
-|---|---|---|
-| Non-blank lines for the moved screens | 104 of Python | 59 of Python, 88 of Kotlin, 41 of module setup |
-| Moved steps, median | 199 s | 30 s |
-| Whole pairing, median | 298 s | 121 s |
-| Passed | 10 of 10 | 10 of 10 |
-| Build and APK | none | about 30 more Gradle tasks, a few seconds; 5 MB |
+| | `uiautomator dump` | Screen steps in Kotlin | Screen reader |
+|---|---|---|---|
+| A UI wait answered by its first read | 2.2 s | not measured | 0.7 s |
+| First pairing | 84 s | 29 s | 37 s |
+| Main scenarios | 1201 s | 1086 s | 779 s |
+| Backup job, with setup | 1031 s | 1073 s | 856 s |
 
-- The moved steps take about 43 s in CI with `ui.py`, where a dump takes about 2 s instead of 8 s, so CI gains less.
-- A key pressed while the keyboard starts is lost, and UI Automator is fast enough to hit that: one of three pairings failed until the step filled the field without focus and tapped Add device. The pairing scenarios on `ui.py` still cover Done on the keyboard.
-- `dev/resilience/scale.py` also uses `ui.py`, so deleting that file needs the scale test moved too.
+- Shorter quiet times than 500 ms return trees that still move; longer ones do not get steadier.
+- The device ID is still typed in chunks: typed whole, it lost characters in 9 of 125 tries.
+- The reader takes about 70 MB of the emulator's free memory.
+- `dev/resilience/` still runs `uiautomator dump`: `scale.py` through `UI`, `device.py` on its own. Both must move together, because the reader holds the only UiAutomation connection.
 
 ## Next
-Decide whether to go on: UI Automator is much faster, but neither simpler nor measurably steadier. CI has not run the pilot yet.
+Decide whether to keep the screen reader. If so, replace the steps that move screens to Kotlin and record the decision in decisions.md.
