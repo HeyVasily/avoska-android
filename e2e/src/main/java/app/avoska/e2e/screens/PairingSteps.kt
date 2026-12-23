@@ -12,9 +12,8 @@ class PairingSteps {
     @Test
     fun addDevice() = uiAutomator {
         with(step) {
-            see("Add device")
             fill(argument("deviceId"))
-            pressEnter()
+            see("Add device").click()
         }
     }
 

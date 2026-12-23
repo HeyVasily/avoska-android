@@ -34,13 +34,15 @@ class Step : TestWatcher() {
         if (!device.wait(Until.gone(By.text(text)), left())) throw AssertionError("\"$text\" is still on screen")
     }
 
-    /** Puts [text] into the only text field, which keeps the focus. */
+    /**
+     * Puts [text] into the only text field. The field gets no focus, so no keyboard opens: a key pressed
+     * while the keyboard is still starting is lost.
+     */
     fun UiAutomatorTestScope.fill(text: String) {
         fun field(state: String, holds: (UiObject2) -> Boolean): UiObject2 =
             device.wait({ it.findObject(By.clazz("android.widget.EditText"))?.takeIf(holds) }, left())
                 ?: throw AssertionError("no text field $state")
-        field("on screen") { true }.click()
-        field("with focus") { it.isFocused }.text = text
+        field("on screen") { it.isEnabled }.text = text
         field("showing \"$text\"") { it.text == text }
     }
 
