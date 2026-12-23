@@ -70,10 +70,14 @@ internal fun DeviceRequests(
     shownRequests(status, action).forEach { DeviceRequest(it, failed = it.id in action.failures, active && !action.busy, model::respond) }
 }
 
-/** The computers whose question is shown: the ones that ask now and the ones whose answer was not saved. */
+/**
+ * The computers whose question is shown: the ones that ask now and the ones whose answer was not saved.
+ * Syncthing may no longer list the latter, when it saved the answer and its reply was lost: the order by ID, that
+ * of the list, keeps the question and its error where the user tapped.
+ */
 internal fun shownRequests(status: EngineStatus, action: DeviceRequestAction): List<PendingDevice> =
     (status.pendingDevices + action.failures.values).distinctBy { it.id }
-        .filter { request -> status.devices.none { it.id == request.id } }
+        .filter { request -> status.devices.none { it.id == request.id } }.sortedBy { it.id }
 
 /** The name is what a computer the phone does not know calls itself, so it is quoted, with the start of its ID below. */
 @Composable

@@ -6,8 +6,10 @@ import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.PendingDevice
 import app.avoska.engine.SyncEngine
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -58,6 +60,16 @@ class DeviceRequestsViewModelTest {
             model.viewModelScope.cancel()
             Dispatchers.resetMain()
         }
+    }
+
+    @Test
+    fun aRequestWhoseAnswerWasNotSavedKeepsItsPlace() {
+        val (first, second, third) = listOf("AAA", "BBB", "CCC").map { PendingDevice(it, "Computer $it") }
+        val listed = DemoData.initialState().copy(pendingDevices = listOf(first, second, third)).let { DemoSyncEngine(CoroutineScope(Job()), initial = it).status.value }
+        val failed = DeviceRequestAction(failures = mapOf(first.id to first))
+        assertEquals(listOf(first, second, third), shownRequests(listed, failed))
+        // Syncthing saved the answer and its reply was lost.
+        assertEquals(listOf(first, second, third), shownRequests(listed.copy(pendingDevices = listOf(second, third)), failed))
     }
 
     @Test

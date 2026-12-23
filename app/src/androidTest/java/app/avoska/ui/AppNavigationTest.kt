@@ -284,11 +284,11 @@ class AppNavigationTest {
 
     @Test
     fun uncertainIgnoresRemainIndependentlyRetryableAcrossSettingsAndMyDeviceId() {
-        val first = PendingDevice(DemoData.SCANNED_DEVICE_ID, "First incoming computer")
-        val second = PendingDevice(DemoData.NAS_ID, "Second incoming computer")
+        val first = PendingDevice(DemoData.NAS_ID, "First incoming computer")
+        val second = PendingDevice(DemoData.SCANNED_DEVICE_ID, "Second incoming computer")
         val initial = DemoData.initialState()
         val demo = DemoSyncEngine(CoroutineScope(Dispatchers.Main), initial = initial.copy(
-            devices = initial.devices.filterNot { it.id == second.id },
+            devices = initial.devices.filterNot { it.id == first.id },
             pendingDevices = listOf(first, second),
             connecting = false,
         ), autoAdvance = false)
@@ -313,8 +313,8 @@ class AppNavigationTest {
         compose.onNodeWithText(label(R.string.show_my_device_id)).performScrollTo().performClick()
         firstRow.performScrollTo().assertIsDisplayed()
 
-        // Live requests come before the retained retry rows.
-        ignores[0].performScrollTo().performClick()
+        // The first keeps its place, though the engine no longer lists it.
+        ignores[1].performScrollTo().performClick()
         firstRow.performScrollTo().assertIsDisplayed()
         secondRow.performScrollTo().assertIsDisplayed()
         ignores[0].performScrollTo().performClick()
@@ -332,11 +332,11 @@ class AppNavigationTest {
 
     @Test
     fun theStripLeadsToTheQuestionAboveTheChangesAndAddOpensYourComputers() {
-        val first = PendingDevice(DemoData.SCANNED_DEVICE_ID, "Home PC")
-        val second = PendingDevice(DemoData.NAS_ID, "Office PC")
+        val first = PendingDevice(DemoData.NAS_ID, "Home PC")
+        val second = PendingDevice(DemoData.SCANNED_DEVICE_ID, "Office PC")
         val initial = DemoData.initialState()
         val engine = DemoSyncEngine(CoroutineScope(Dispatchers.Main), initial.copy(
-            devices = initial.devices.filterNot { it.id == second.id },
+            devices = initial.devices.filterNot { it.id == first.id },
             pendingDevices = listOf(first, second),
             connecting = false,
         ), autoAdvance = false)
