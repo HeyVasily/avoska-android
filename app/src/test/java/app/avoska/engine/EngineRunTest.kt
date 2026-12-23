@@ -235,6 +235,8 @@ class EngineRunTest {
         val stops = AtomicInteger()
         /** The next write of ignores fails. */
         @Volatile var failIgnores = false
+        /** The next write of a folder is applied and fails. */
+        @Volatile var failFolderWrite = false
         /** The passwords in the config when each session started, and the session of each download. */
         val passwords = CopyOnWriteArrayList<Set<String>>()
         val downloads = CopyOnWriteArrayList<Int>()
@@ -273,13 +275,19 @@ class EngineRunTest {
                 }
                 else -> if (url.encodedPath.startsWith("/rest/config/folders/")) folder(chain.request()).toString() else "{}"
             }
-            val fails = failIgnores && url.encodedPath == "/rest/db/ignores"
-            if (fails) failIgnores = false
+            val ignores = failIgnores && url.encodedPath == "/rest/db/ignores"
+            if (ignores) failIgnores = false
+            val write = failFolderWrite && chain.request().method == "PATCH"
+            if (write) failFolderWrite = false
+            val fails = ignores || write
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(if (fails) 500 else 200).message("OK")
                 .body(body.toResponseBody()).build()
         }.build()
 
+        @Volatile var startFails = false
+
         override fun start(home: File, networkJson: String, deviceName: String): SyncthingSession {
+            if (startFails) throw IOException("cannot start")
             running = true
             connected = CountDownLatch(1)
             starts += networkJson

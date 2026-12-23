@@ -224,7 +224,57 @@ class EngineRestoreTest {
         assertEquals(listOf(emptySet(), setOf("another password", "password two", "password three")), syncthing.passwords)
     }
 
-    /** The write with the password is done; the ignores after it fail, and the next session finishes the accept. */
+    @Test
+    fun commandsThatWaitForASessionThatCannotStartFail() = test {
+        val engine = liveEngine()
+        fun save(password: String) = engine.setFolderPassword(EngineRunTest.FOLDER, EngineRunTest.PEER, password)
+        val stopping = CountDownLatch(1)
+        syncthing.stopping = stopping
+        syncthing.startFails = true
+        assertTrue(save("a password").await())
+        until { syncthing.stops.get() == 1 }
+        val saved = save("another password")
+        val accepted = async(start = CoroutineStart.UNDISPATCHED) { engine.acceptFolder(offer("plans", true), "a password") }
+        assertTrue(saved.isActive && accepted.isActive)
+        stopping.countDown()
+        assertFalse(saved.await())
+        assertFalse(accepted.await())
+        assertFalse("after the failure", save("another password").await())
+
+        // With the app away no session is to start, so a save waits for the next one.
+        engine.setAppVisible(false)
+        engine.status.first { it.connection !is Connection.Failed }
+        syncthing.startFails = false
+        val queued = save("another password")
+        engine.setAppVisible(true)
+        assertTrue(queued.await())
+    }
+
+    @Test
+    fun onlyASaveThatIsDoneAndChangedThePasswordGetsANewSession() = test {
+        val engine = liveEngine()
+        fun save(password: String) = engine.setFolderPassword(EngineRunTest.FOLDER, EngineRunTest.PEER, password)
+        // A run waits for a session that was asked for, so afterwards every one has started.
+        suspend fun sessions(): Int {
+            engine.transfers.run(TransferRequest(SyncKind.SYNC))
+            return syncthing.passwords.size
+        }
+        assertTrue(save("a password").await())
+        assertEquals(2, sessions())
+
+        assertTrue("the same again", save("a password").await())
+        assertEquals(2, sessions())
+        // Syncthing took the password but could not save its config: a new session would lose it.
+        syncthing.failFolderWrite = true
+        assertFalse(save("another password").await())
+        assertEquals(2, sessions())
+        // The retry changes nothing itself, but saves what the computers have not got yet.
+        assertTrue(save("another password").await())
+        assertEquals(3, sessions())
+        assertEquals(listOf(emptySet(), setOf("a password"), setOf("another password")), syncthing.passwords)
+    }
+
+    /** The write with the password is done; the ignores after it fail, and a refresh finishes the accept. */
     @Test
     fun anAcceptThatFailsAfterItsPasswordStillGetsANewSession() = test {
         val engine = liveEngine()

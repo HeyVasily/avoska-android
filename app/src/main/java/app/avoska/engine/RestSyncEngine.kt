@@ -227,9 +227,22 @@ internal class RestSyncEngine(
     private fun restarting() = sessionRestart != restart.value
 
     /**
-     * A new session once no transfer holds this one. Also after a write of a folder password: Syncthing
-     * gives it to a computer's first connection only and downloads through the others, which fail without it.
-     * Ask after the write: one restart serves all writes made before the next session begins.
+     * This session tried to write a folder password. Syncthing gives a new one to a computer's first
+     * connection only and downloads through the others, which fail without it until the next session.
+     */
+    @Volatile private var passwordWritten = false
+
+    /**
+     * After a completed save, accept or recovery. Not after a failed one: Syncthing can hold the
+     * password without having it on disk, where the next session would not find it.
+     */
+    private fun restartForPassword() {
+        if (passwordWritten) restartWhenIdle()
+    }
+
+    /**
+     * A new session once no transfer holds this one. Ask after the write: one restart serves all
+     * writes made before the next session begins.
      */
     private fun restartWhenIdle() = synchronized(holdLock) {
         if (!restarting()) reconnectPending = true
@@ -333,7 +346,10 @@ internal class RestSyncEngine(
                 .distinctUntilChanged().collectLatest { (options, attempt) ->
                     // collectLatest starts this only once the previous session has fully stopped, so
                     // here, and only here, no Syncthing runs or starts: also when none is to start.
+                    passwordWritten = false
                     sessionRestart = attempt
+                    // None is to start: the failure of the last one says nothing about the next.
+                    if (options == null) live.update { it.copy(failure = null) }
                     if (installPendingIdentity() && options != null) {
                         sessionIdle.value = false
                         try {
@@ -928,8 +944,7 @@ internal class RestSyncEngine(
                     val boundary = current.latestEventId()
                     live.update { it.copy(removedThisSession = it.removedThisSession + (offer.folderId to boundary)) }
                 }
-                // Also when a later step fails: the next session finishes that accept.
-                if (share == null && !password.isNullOrEmpty()) reconnect = true
+                if (share == null && !password.isNullOrEmpty()) passwordWritten = true
                 if (share == null) addFolderShare(current, offer, dataRoot, password) { readConfig(current) }
                 else acceptExistingShare(current, before, share, acceptInterrupted(share, offer.deviceId))
                 val config = readConfig(current)
@@ -939,6 +954,7 @@ internal class RestSyncEngine(
                 if (accepted) {
                     live.update { it.copy(config = config) }
                     saveCache()
+                    restartForPassword()
                 }
                 if (accepted) AutomaticFolderAcceptResult.Accepted else AutomaticFolderAcceptResult.Failed
             } catch (e: CancellationException) {
@@ -967,10 +983,10 @@ internal class RestSyncEngine(
         val key = folderId to deviceId
         val write = scope.async(start = CoroutineStart.LAZY) {
             runCommand("set folder password") { api ->
-                if (!writeFolderDevice(api, folderId, deviceId, password, requireExistingShare = true)) {
+                if (!writeFolderDevice(api, folderId, deviceId, password, requireExistingShare = true) { passwordWritten = true }) {
                     api.patch("rest", "config", "folders", folderId, body = JsonObject(emptyMap()))
                 }
-            }.also { written -> if (written) restartWhenIdle() }
+            }.also { saved -> if (saved) restartForPassword() }
         }
         synchronized(passwordWrites) { passwordWrites[key] = write }
         write.invokeOnCompletion {
@@ -1040,7 +1056,8 @@ internal class RestSyncEngine(
      * Runs a pairing command in the current Syncthing session, or queues it until the next one
      * (Syncthing still starting, or offline mode): commands are never dropped silently. A command
      * cut off by the session's end runs again in the next one; the commands are idempotent, and they
-     * run one at a time ([configLock]), each reading the config afresh. Queued
+     * run one at a time ([configLock]), each reading the config afresh. One fails when Syncthing
+     * did not start or stopped by itself: nothing starts it again until the user does. Queued
      * commands are lost if the process dies first.
      */
     private fun command(name: String, block: (RestApi) -> Unit) {
@@ -1048,9 +1065,17 @@ internal class RestSyncEngine(
     }
 
     private suspend fun runCommand(name: String, block: (RestApi) -> Unit): Boolean = withContext(Dispatchers.IO) {
+        var ended: RestApi? = null
         while (true) {
             if (api.value == null) Log.i(TAG, "$name: waiting for Syncthing to run")
-            val current = api.filterNotNull().first()
+            val (current, _) = combine(api, offline, live) { rest, disabled, state ->
+                rest.takeIf { it !== ended } to (!disabled && state.failure != null)
+            }.first { (rest, failed) -> rest != null || failed }
+            if (current == null) {
+                Log.w(TAG, "$name failed: Syncthing does not run")
+                DiagnosticLog.info("Error: $name: Syncthing does not run")
+                return@withContext false
+            }
             try {
                 configLock.withLock { block(current) }
                 break
@@ -1062,7 +1087,7 @@ internal class RestSyncEngine(
                     return@withContext false
                 }
                 Log.i(TAG, "$name: session ended, retrying in the next one")
-                api.first { it !== current }
+                ended = current
             } finally {
                 refreshRequests?.trySend(null)
             }
@@ -1393,6 +1418,7 @@ internal class RestSyncEngine(
             Log.i(TAG, "folder ${f.id}: finishing an interrupted accept")
             try {
                 finishFolderAccept(rest, config, f)
+                restartForPassword()
             } catch (e: IOException) {
                 add(f.id)
                 Log.w(TAG, "folder ${f.id}: could not finish the accept: ${e.message}")

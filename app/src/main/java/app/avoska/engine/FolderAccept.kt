@@ -86,7 +86,7 @@ internal fun addFolderShare(api: RestApi, offer: FolderOffer, dataRoot: File, pa
 /**
  * Shares [folderId] with [deviceId], with [password] in the same write. The device's trust is
  * left as it is, as in stock Syncthing: a password on the folder's device entry is enough to
- * receive from a device that holds the folder encrypted.
+ * receive from a device that holds the folder encrypted. [writing] runs before the write, if one is needed.
  */
 internal fun writeFolderDevice(
     api: RestApi,
@@ -95,12 +95,14 @@ internal fun writeFolderDevice(
     password: String?,
     pauseForTrust: Boolean = false,
     requireExistingShare: Boolean = false,
+    writing: () -> Unit = {},
 ): Boolean {
     val folder = api.get("rest", "config", "folders", folderId)
     val patch = folderDevicesPatch(folder, deviceId, password, requireExistingShare)
     val changed = patch["devices"] != folder.jsonObject["devices"]
     if (!changed && !pauseForTrust) return false
     val body = if (pauseForTrust) JsonObject(patch + ("paused" to JsonPrimitive(true))) else patch
+    writing()
     api.patch("rest", "config", "folders", folderId, body = body)
     return true
 }
