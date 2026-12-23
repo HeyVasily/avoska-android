@@ -166,12 +166,8 @@ class Peer:
     </options>
 </configuration>
 """)
-        return self.launch_configured(append=False)
-
-    def launch_configured(self, *, append=True):
-        """Start the helper with its saved identity, addresses and shares."""
         env = dict(os.environ, ENGINE_HELPER_HOME=self.home)
-        self.log = open(self.log_path, "ab" if append else "wb")
+        self.log = open(self.log_path, "wb")
         self.process = waits.start([self.binary, "-test.run=^$"], self.log, env=env)
         return self.log_path
 

@@ -121,6 +121,8 @@ class SetupModelTest {
         assertEquals(listOf(A, B, C, D), rows.map { it.id })
         assertEquals(listOf(ComputerState.READY, ComputerState.LOOKING, ComputerState.ADDING, ComputerState.NOT_SAVED), rows.map { it.state })
         assertEquals(listOf(false, true, true, true), rows.map { it.canRemove })
+        // A restore's computer comes with Syncthing's next session.
+        assertEquals(ComputerState.ADDING, computerRows(status(), setup.copy(unseen = setOf(D)), emptyList()).single { it.id == D }.state)
     }
 
     @Test

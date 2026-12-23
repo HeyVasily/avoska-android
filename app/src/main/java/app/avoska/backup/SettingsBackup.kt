@@ -2,6 +2,7 @@ package app.avoska.backup
 
 import app.avoska.AppSettings
 import app.avoska.Preferences
+import app.avoska.Setup
 import app.avoska.engine.Connection
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.SelectionStore
@@ -155,9 +156,10 @@ class SettingsBackup(
      * the rest to the engine: the identity if the user chose it ([keepId]), the computers and the
      * folders with their passwords. False, with nothing changed, when the pending restore cannot be
      * saved. Once the settings are replaced it returns true: if the last write fails, the next start
-     * applies the same document again. Disk work: call it off the main thread.
+     * applies the same document again. [startsSetup]: the computers it adds are set up on Your
+     * computers, in place of the restore notice. Disk work: call it off the main thread.
      */
-    fun restore(preview: RestorePreview, keepId: Boolean): Boolean {
+    fun restore(preview: RestorePreview, keepId: Boolean, startsSetup: Boolean = false): Boolean {
         val status = engine.status.value
         val document = preview.file.document
         val selection = selection
@@ -170,10 +172,15 @@ class SettingsBackup(
             ?.let { if (keepId && preview.asksId) it else it.copy(identity = null) }
             ?.takeIf { it.identity != null || it.passwordFolders.isNotEmpty() }
         if (runCatching { pending.write(document, localApplied = false, secrets) }.isFailure) return false
+        val hasComputer = { id: String -> id == status.thisDeviceId || status.devices.any { it.id == id } }
+        if (startsSetup) {
+            val added = document.computers.map { it.id }.filterNot(hasComputer).toSet()
+            settings.updateSetup { Setup.restoring(it, added, keptId = secrets?.identity != null) }
+        }
         applyLocalRestore(
             document, settings, selection,
             hasFolder = { id -> status.folders.any { it.id == id } },
-            hasComputer = { id -> id == status.thisDeviceId || status.devices.any { it.id == id } },
+            hasComputer = hasComputer,
             secrets = secrets,
             hadComputers = status.devices.isNotEmpty(),
         )

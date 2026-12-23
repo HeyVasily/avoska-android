@@ -69,7 +69,7 @@ internal class EngineCommands(
             "privateNetworkServers" -> Result(true).also {
                 settings.setNetworkServers(NetworkServers(NetworkMode.CUSTOM, listOf(arg("discovery")), listOf(arg("relay"))))
             }
-            // AddDeviceViewModel and ConnectFolderViewModel (PairingViewModels.kt).
+            // The saves of SetupViewModel, without its setup: the offers are asked.
             "addDevice" -> when (val id = DeviceIds.normalize(arg("device"))) {
                 null -> Result(false, "not a device ID")
                 else -> when (val result = engine.addDevice(id)) {

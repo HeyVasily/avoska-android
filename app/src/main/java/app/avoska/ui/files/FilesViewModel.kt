@@ -31,6 +31,8 @@ import app.avoska.open.MimeTypes
 import app.avoska.open.OpenResult
 import app.avoska.ui.common.FolderAge
 import app.avoska.ui.common.folderAge
+import app.avoska.ui.pairing.notReady
+import app.avoska.ui.pairing.offerPlan
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -123,7 +125,13 @@ sealed interface FilesMessage {
 }
 
 /** A folder offer; one that [needsPassword] opens the Folder password screen before it is accepted. */
-data class OfferItem(val offer: FolderOffer, val deviceName: String, val needsPassword: Boolean)
+data class OfferItem(
+    val offer: FolderOffer,
+    val deviceName: String,
+    val needsPassword: Boolean,
+    /** The phone has the folder from another computer: an accept makes one list of both. */
+    val joins: Boolean = false,
+)
 
 /** A device of the folder whose folder password Syncthing refused. */
 data class PasswordProblem(val deviceId: String, val deviceName: String, val check: PasswordCheck)
@@ -163,6 +171,8 @@ data class FilesUiState(
     val canDownload: Boolean,
     /** Flow 2: folders offered later by any device. */
     val offers: List<OfferItem> = emptyList(),
+    /** Computers whose setup is not finished. */
+    val notReady: Int = 0,
     val accepted: FolderOffer? = null,
     /** A device of this folder whose folder password does not work. */
     val passwordProblem: PasswordProblem? = null,
@@ -915,7 +925,8 @@ class FilesViewModel(
             onDeviceBytes = onDevice?.takeUnless { searchOnly }?.sumOf { it.localBytes },
             bar = syncBar(status),
             canDownload = status.canDownload,
-            offers = status.offerItems(),
+            offers = status.offerItems(status.offerPlan(prefs.setup).asked),
+            notReady = status.notReady(prefs.setup).size,
             accepted = ui.accepted,
             introducerOffer = introducerOffer(status, prefs, ui),
             passwordProblem = status.folders.firstOrNull { it.id == folderId }?.deviceIds.orEmpty()
@@ -1018,11 +1029,12 @@ internal fun syncBar(status: EngineStatus): SyncBar {
 
 internal val FolderOffer.offerKey: Pair<String, String> get() = folderId to deviceId
 
-internal fun EngineStatus.offerItems(): List<OfferItem> = pendingOffers.map { offer ->
+internal fun EngineStatus.offerItems(offers: List<FolderOffer>): List<OfferItem> = offers.map { offer ->
     val device = devices.firstOrNull { it.id == offer.deviceId }
     OfferItem(
         offer,
         deviceName = device?.name ?: offer.deviceId.substringBefore('-'),
         needsPassword = offer.remoteEncrypted || device?.untrusted == true,
+        joins = folders.any { it.id == offer.folderId },
     )
 }

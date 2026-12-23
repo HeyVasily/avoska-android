@@ -110,7 +110,8 @@ object DeviceIds {
         return Scan(ids, typos)
     }
 
-    fun extract(input: String): Set<String> = scan(input).ids.toSet()
+    /** The start of an ID, which Syncthing's notices show first. */
+    fun short(id: String): String = id.substringBefore('-')
 
     private fun luhnBase32(s: String): Char {
         var factor = 1

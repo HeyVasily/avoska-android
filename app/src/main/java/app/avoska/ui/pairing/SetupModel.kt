@@ -130,7 +130,9 @@ internal fun computerRows(status: EngineStatus, setup: Setup?, saves: List<Save>
     }
     val saving = saves.filter { save -> status.devices.none { it.id == save.id } }
         .map { ComputerRow(it.id, null, if (it.failed) ComputerState.NOT_SAVED else ComputerState.ADDING) }
-    return configured + saving
+    // The engine adds a restored computer once Syncthing runs.
+    val restoring = (setup?.unseen.orEmpty() - (configured + saving).map { it.id }.toSet()).map { ComputerRow(it, null, ComputerState.ADDING) }
+    return configured + saving + restoring
 }
 
 /** A folder on the phone, one being added, or one whose accept [failed]. */

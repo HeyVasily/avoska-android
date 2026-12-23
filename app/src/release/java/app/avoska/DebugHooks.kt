@@ -5,6 +5,7 @@ import android.content.Intent
 import app.avoska.engine.EngineTrace
 import app.avoska.ui.Screen
 import app.avoska.ui.files.FilesViewModel
+import app.avoska.ui.pairing.SetupViewModel
 import app.avoska.ui.settings.BackupFlowViewModel
 import app.avoska.ui.settings.NetworkServersViewModel
 import app.avoska.ui.settings.SettingsViewModel
@@ -36,6 +37,7 @@ object DebugHooks {
     fun onSettingsViewModel(viewModel: SettingsViewModel) = Unit
 
     @Suppress("UNUSED_PARAMETER")
+    internal fun onSetupViewModel(viewModel: SetupViewModel) = Unit
     fun onBackupFlowViewModel(viewModel: BackupFlowViewModel) = Unit
 
     @Suppress("UNUSED_PARAMETER")

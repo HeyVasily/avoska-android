@@ -41,6 +41,8 @@
     <string name="offline_banner">Offline mode is on. The list is from the last connection.</string>
     <string name="turn_off">Turn off</string>
     <string name="offer_banner">%1$s wants to share the folder %2$s</string>
+    <!-- The same when another computer shares the folder with the phone already. -->
+    <string name="offer_banner_joins">%1$s also wants to share the folder %2$s, which is already on this phone. The files of both computers become one list.</string>
     <string name="empty_on_device">Nothing is kept on this device yet. Turn on the switch next to a file to keep it.</string>
     <string name="getting_file_list">Getting the file list…</string>
     <string name="getting_file_list_from">Getting the file list from %1$s…</string>
@@ -279,57 +281,105 @@
     <!-- Pairing -->
     <string name="add_a_device">Add a device</string>
     <string name="pairing_advanced">Advanced</string>
-    <!-- Accessibility state of the Advanced button on Add a device. -->
+    <!-- Accessibility state of a heading that opens and closes, such as Advanced. -->
     <string name="pairing_advanced_collapsed">Collapsed</string>
     <string name="pairing_advanced_expanded">Expanded</string>
     <string name="pairing_needs_syncthing">Needs Syncthing on your computer</string>
-    <string name="add_device_intro">Open Syncthing on the computer, choose Actions, then Show ID. Scan the QR code shown there or paste the device ID.</string>
+    <string name="add_device_intro">Open Syncthing on the computer, choose Actions, then Show ID. Scan the QR code shown there or paste the device ID. Several IDs can be pasted at once.</string>
     <string name="scan_qr_code">Scan QR code</string>
     <string name="or">or</string>
     <string name="device_id">Device ID</string>
     <string name="device_id_placeholder">XXXXXXX-XXXXXXX-…</string>
     <string name="paste">Paste</string>
-    <string name="pairing_adding">Adding device…</string>
     <string name="pairing_own_id">This is this phone’s device ID. Enter the computer’s device ID.</string>
     <string name="pairing_already_trusted">This computer is already trusted. Turn off Untrusted device to continue.</string>
     <string name="pairing_already_untrusted">This computer is already untrusted. Turn on Untrusted device to continue.</string>
     <string name="pairing_offline_banner">Offline mode is on. Turn it off to connect to a computer.</string>
-    <string name="pairing_offline">Turn off Offline mode in Settings to add a computer.</string>
     <string name="retry">Retry</string>
-    <string name="pairing_engine_unavailable">Syncthing could not start. Tap Retry to start it again.</string>
-    <string name="folder_accepting">Accepting folder…</string>
     <string name="folder_accept_failed">Could not accept %1$s.</string>
     <string name="folder_offer_unavailable">The folder offer is unavailable. Share the folder again from the computer.</string>
     <string name="pairing_save_failed">Could not save this device. Try again.</string>
     <string name="invalid_device_id">This is not a valid device ID</string>
-    <string name="paste_one_device_id">Paste one device ID</string>
     <string name="scan_camera_permission">Allow camera access to scan, or paste the device ID.</string>
     <string name="scan_camera_unavailable">Camera unavailable. Paste the device ID to continue.</string>
-    <string name="scan_aim">Point the camera at the device ID QR code.</string>
-    <string name="connect_a_folder">Connect a folder</string>
-    <string name="waiting_for_device">Waiting for the device</string>
-    <string name="confirm_on_computer">Confirm on your computer</string>
+    <string name="scan_aim_each">Point the camera at each device ID QR code in turn.</string>
+    <!-- Results in the scanner, which stays open. %1$s is the first seven characters of a device ID. -->
+    <string name="scan_added">%1$s… added. Point at the next code.</string>
+    <string name="scan_already_added">%1$s… is already added.</string>
+    <string name="scan_not_saved">Could not save %1$s….</string>
+    <string name="scan_own_id">This is this phone’s own code. Scan the computer’s.</string>
+    <string name="scan_not_an_id">This code is not a device ID.</string>
+    <!-- Under the buttons after Paste: what was left out, joined with commas. -->
+    <plurals name="paste_duplicates">
+        <item quantity="one">%1$d duplicate skipped</item>
+        <item quantity="other">%1$d duplicates skipped</item>
+    </plurals>
+    <plurals name="paste_already_added">
+        <item quantity="one">%1$d already added</item>
+        <item quantity="other">%1$d already added</item>
+    </plurals>
+    <string name="paste_own_id">this phone’s own ID skipped</string>
+    <!-- %2$s is the start of each ID with a typo, such as "ABCDEFG…". -->
+    <plurals name="paste_typos">
+        <item quantity="one">%1$d ID has a typo (%2$s). Check it and paste again.</item>
+        <item quantity="other">%1$d IDs have typos (%2$s). Check them and paste again.</item>
+    </plurals>
+    <string name="paste_too_many">%1$d new device IDs found, none added. Paste up to %2$d at once.</string>
+    <string name="paste_nothing">No device ID in the clipboard</string>
+    <string name="pairing_already_added">This computer is already added.</string>
     <string name="computers_title">Your computers</string>
-    <string name="computers_none_connected">None of these computers is connected yet. Open Syncthing on one of them; the phone reaches it over the local network or the internet.</string>
-    <string name="computers_share_folder">In Syncthing on a connected computer, share a folder with this phone. Its offer opens here.</string>
-    <string name="computer_offline_seen">Offline, last seen %1$s</string>
+    <string name="computers_section">Computers</string>
+    <!-- Next to the heading Computers: how many are set up. -->
+    <string name="computers_ready">%1$d of %2$d ready</string>
+    <!-- A computer's state on Your computers. -->
+    <string name="computer_adding">Adding…</string>
+    <string name="computer_looking">Looking for it…</string>
+    <string name="computer_awaiting_approval">Found. Waiting for approval</string>
+    <plurals name="computer_ready">
+        <item quantity="one">Ready · %1$d folder</item>
+        <item quantity="other">Ready · %1$d folders</item>
+    </plurals>
+    <string name="computer_not_saved">Could not save this device.</string>
+    <!-- Accessibility name of the cross next to a computer or a folder. -->
+    <string name="remove_named">Remove %1$s</string>
+    <plurals name="computers_added">
+        <item quantity="one">%1$d computer added</item>
+        <item quantity="other">%1$d computers added</item>
+    </plurals>
+    <string name="undo">Undo</string>
+    <string name="folders_section">Folders</string>
+    <string name="folders_section_note">added as your computers share them</string>
+    <string name="folder_adding">Adding… · %1$s</string>
+    <string name="add_more">Add more</string>
+    <string name="scan_another">Scan another</string>
+    <string name="paste_ids">Paste IDs</string>
+    <string name="enter_id_by_hand">Enter an ID by hand</string>
+    <string name="nearby_devices_hint">Match the first characters with Show ID on the computer.</string>
+    <!-- Accessibility name of Add next to a nearby device; %1$s is the start of its ID. -->
+    <string name="add_named">Add %1$s</string>
+    <string name="open_files">Open files</string>
+    <!-- In place of Open files while no computer shares a folder. -->
+    <string name="waiting_for_computers">Waiting for your computers…</string>
+    <string name="approve_phone_title">How to approve this phone</string>
+    <!-- Banner on Files while computers are being set up. -->
+    <plurals name="setup_not_ready">
+        <item quantity="one">%1$d computer is not ready yet.</item>
+        <item quantity="other">%1$d computers are not ready yet.</item>
+    </plurals>
+    <string name="finish_setup">Finish setup</string>
+    <string name="computers_share_folder">In Syncthing on a connected computer, share a folder with this phone. It appears here.</string>
     <string name="computer_never_connected">Not connected yet</string>
-    <string name="add_another_computer">Add another computer</string>
     <!-- Match the New Device notice and Add Device button in Syncthing: https://github.com/syncthing/syncthing/tree/d6d0181f7d46/gui/default/assets/lang -->
     <string name="pairing_confirm_step">1. In Syncthing, find the New Device notice for \"%1$s\". Match the device ID below, starting with its first seven characters, and click Add Device.</string>
     <!-- Use Syncthing’s translation of Sharing from the same language files. -->
-    <string name="pairing_share_step">2. Open the Sharing tab and tick the folder.</string>
+    <string name="pairing_share_step">2. Open the Sharing tab and tick the folders.</string>
     <!-- Use Syncthing’s translation of Save from the same language files. -->
     <string name="pairing_save_step">3. Click Save.</string>
     <string name="pairing_keep_open">Keep this screen open. Connecting can take half a minute.</string>
-    <string name="folder_offer">%1$s wants to share this folder</string>
     <string name="folder_offer_hint">Nothing is downloaded until you turn on files or folders.</string>
     <string name="ignore">Ignore</string>
     <string name="accept">Accept</string>
-    <string name="no_offer_hint">No offer yet? Check that both devices are online and that you shared the folder with this phone.</string>
-    <string name="use_another_id">Use another ID</string>
     <string name="done">Done</string>
-    <string name="device_connected_hint">The device is connected. Its folder offers appear here as it shares them.</string>
     <!-- Files: bottom bar, transfer states -->
 
     <!-- Title in the sync bar and in the notification from the moment the user presses Sync or Download now until the first progress is known. Ends with the ellipsis character, like "Connecting…". One line: keep under 30 characters. -->

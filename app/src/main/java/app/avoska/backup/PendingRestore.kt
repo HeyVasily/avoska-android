@@ -116,7 +116,9 @@ internal fun applyLocalRestore(
             ))
         }
     }
-    val notice = if (keepsId) hadComputers else document.computers.any { !hasComputer(it.id) }
+    // Your computers says it for the computers a setup waits for.
+    val inSetup = settings.preferences.value.setup?.unseen.orEmpty()
+    val notice = if (keepsId) hadComputers else document.computers.any { !hasComputer(it.id) && it.id !in inSetup }
     if (notice) settings.setRestoreNotice(true)
     return notice
 }

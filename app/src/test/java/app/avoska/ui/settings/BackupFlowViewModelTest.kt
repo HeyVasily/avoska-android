@@ -2,6 +2,7 @@ package app.avoska.ui.settings
 
 import app.avoska.AppSettings
 import app.avoska.R
+import app.avoska.Setup
 import app.avoska.backup.BackupDocument
 import app.avoska.backup.BackupFile
 import app.avoska.backup.BackupSecrets
@@ -54,6 +55,7 @@ class BackupFlowViewModelTest {
         id: String = DemoData.THIS_DEVICE_ID,
         io: CoroutineDispatcher = UnconfinedTestDispatcher(scope.testScheduler),
         status: ((EngineStatus) -> EngineStatus)? = null,
+        startsSetup: Boolean = false,
     ) {
         val files: File = tmp.newFolder()
         val engine = DemoSyncEngine(scope.backgroundScope, autoAdvance = false)
@@ -68,6 +70,7 @@ class BackupFlowViewModelTest {
                 identityId = { it.cert.removePrefix("cert of ").takeIf { _ -> it.key == "key" } },
                 restorePending = { asked++ },
             ),
+            startsSetup,
             io,
         )
 
@@ -283,6 +286,25 @@ class BackupFlowViewModelTest {
             assertEquals(previous.takeIf { keep }, restore.secrets?.identity)
             // Its computers knew the phone by the ID it gives up.
             assertEquals(keep, phone.settings.preferences.value.restoreNotice)
+        }
+    }
+
+    /** On Your computers the rows say what the restore notice says elsewhere. */
+    @Test
+    fun aRestoreOnYourComputersStartsTheSetupOfTheComputersItAdds() = test {
+        val previous = DeviceIdentity("cert of ${DemoData.SCANNED_DEVICE_ID}", "key")
+        val saved = Phone(this)
+        val file = saved.save(password, withSecrets = true).withIdentity(previous)
+        val computers = saved.engine.status.value.devices.map { it.id }.toSet()
+        for (keep in listOf(true, false)) for (startsSetup in listOf(true, false)) {
+            val phone = Phone(this, status = { it.copy(devices = emptyList(), folders = emptyList()) }, startsSetup = startsSetup)
+            phone.open(file, password)
+            phone.model.choose(keep)
+            phone.model.confirmRestore()
+            assertEquals(R.string.restore_done, phone.model.messages.first())
+            val preferences = phone.settings.preferences.value
+            assertEquals(Setup(computers, unseen = computers, keptId = keep).takeIf { startsSetup }, preferences.setup)
+            assertEquals(!startsSetup && !keep, preferences.restoreNotice)
         }
     }
 

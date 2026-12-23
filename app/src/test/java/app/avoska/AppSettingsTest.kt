@@ -74,7 +74,7 @@ class AppSettingsTest {
 
         AppSettings(file).restore(BackupSettings.of(Preferences()))
         assertEquals(both, AppSettings(file).preferences.value.setup)
-        AppSettings(file).updateSetup { Setup.adding(it?.copy(filesOpened = true), "C", hasFolders = false) }
+        AppSettings(file).updateSetup { Setup.adding(it?.copy(filesOpened = true), "C", hasFolders = true) }
         assertEquals(
             Setup(setOf("A", "B", "C"), unseen = setOf("B"), filesOpened = true),
             AppSettings(file).preferences.value.setup,

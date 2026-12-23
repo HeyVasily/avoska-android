@@ -24,22 +24,32 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.concurrent.futures.await
@@ -50,6 +60,7 @@ import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import app.avoska.R
+import app.avoska.engine.DeviceIds
 import app.avoska.ui.common.AppTopBar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -61,36 +72,74 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun DeviceQrScanner(
-    onDismiss: () -> Unit,
+    state: ScanState,
+    onDone: () -> Unit,
     onUnavailable: () -> Unit,
-    onScanned: (String) -> Unit,
+    /** Each frame with a QR code; the scanner stays open. */
+    onCode: (ScannedCode) -> Unit,
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val camera = remember(context, owner) { ScannerCamera(context, owner) }
-    val dismiss = {
+    val done = {
         camera.close()
-        onDismiss()
+        onDone()
     }
     val unavailable by rememberUpdatedState(onUnavailable)
-    val scanned by rememberUpdatedState(onScanned)
+    val read by rememberUpdatedState(onCode)
     DisposableEffect(camera) {
-        camera.start({ unavailable() }, { scanned(it) })
+        camera.start({ unavailable() }, { read(it) })
         onDispose { camera.close() }
     }
 
-    Dialog(dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    val haptics = LocalHapticFeedback.current
+    LaunchedEffect(state.saved.size) {
+        if (state.saved.isNotEmpty()) haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+    }
+
+    Dialog(done, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
-            topBar = { AppTopBar(stringResource(R.string.scan_qr_code), onBack = dismiss) },
+            topBar = { AppTopBar(stringResource(R.string.scan_qr_code), onBack = done) },
             containerColor = MaterialTheme.colorScheme.background,
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(stringResource(R.string.scan_aim), modifier = Modifier.padding(horizontal = 16.dp))
+                Text(stringResource(R.string.scan_aim_each), modifier = Modifier.padding(horizontal = 16.dp))
                 Box(Modifier.fillMaxWidth().weight(1f)) {
                     camera.surfaceRequest?.let { CameraXViewfinder(it, contentScale = ContentScale.Fit) }
                 }
+                ScanResult(state, Modifier.padding(horizontal = 16.dp))
+                Button(onClick = done, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp).heightIn(min = 48.dp)) {
+                    Text(stringResource(R.string.done), fontSize = 16.sp)
+                }
             }
+        }
+    }
+}
+
+/** The last result and the count, one live region so that two results in a row are both announced. */
+@Composable
+internal fun ScanResult(state: ScanState, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth().heightIn(min = 48.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
+        state.message?.let { message ->
+            val failed = message !is ScanMessage.Added && message !is ScanMessage.AlreadyAdded
+            Text(
+                when (message) {
+                    is ScanMessage.Added -> stringResource(R.string.scan_added, DeviceIds.short(message.id))
+                    is ScanMessage.NotSaved -> stringResource(R.string.scan_not_saved, DeviceIds.short(message.id))
+                    is ScanMessage.AlreadyAdded -> stringResource(R.string.scan_already_added, DeviceIds.short(message.id))
+                    ScanMessage.OwnId -> stringResource(R.string.scan_own_id)
+                    ScanMessage.NotAnId -> stringResource(R.string.scan_not_an_id)
+                },
+                color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        if (state.saved.isNotEmpty()) {
+            Text(
+                pluralStringResource(R.plurals.computers_added, state.saved.size, state.saved.size),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -112,7 +161,7 @@ private class ScannerCamera(private val context: Context, private val owner: Lif
     private val frames = Channel<Unit>(Channel.CONFLATED)
     private var closed = false
 
-    fun start(onUnavailable: () -> Unit, onScanned: (String) -> Unit) {
+    fun start(onUnavailable: () -> Unit, onCode: (ScannedCode) -> Unit) {
         fun unavailable(error: Throwable? = null) {
             if (closed) return
             Log.w("DeviceQrScanner", "Camera preview unavailable", error)
@@ -135,15 +184,12 @@ private class ScannerCamera(private val context: Context, private val owner: Lif
                 }
                 analysis.setAnalyzer(Dispatchers.Default.asExecutor()) { image ->
                     frames.trySend(Unit)
-                    val id = image.use {
+                    val code = image.use {
                         val luminance = it.planes[0]
                         decodeDeviceQrCode(luminance.buffer, it.width, it.height, luminance.rowStride)
                     }
-                    if (id != null) main.execute {
-                        if (!closed && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                            close()
-                            onScanned(id)
-                        }
+                    if (code != null) main.execute {
+                        if (!closed && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) onCode(code)
                     }
                 }
                 provider = initialized

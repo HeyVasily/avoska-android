@@ -6,7 +6,6 @@ import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.SyncEngine
-import app.avoska.ui.pairing.OfferAcceptance
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi

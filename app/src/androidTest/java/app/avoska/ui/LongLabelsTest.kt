@@ -24,9 +24,19 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.avoska.AppSettings
 import app.avoska.R
+import app.avoska.ui.pairing.SetupViewModel
+import app.avoska.ui.pairing.ComputersScreen
+import app.avoska.engine.SharedFolder
+import app.avoska.engine.DeviceIds
+import app.avoska.engine.Device
+import app.avoska.Setup
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FolderOffer
@@ -130,6 +140,45 @@ class LongLabelsTest {
             assertTrue("Action is to the right of the message", buttonBounds.left >= messageBounds.right)
             assertTrue("Action overlaps the message vertically", buttonBounds.top < messageBounds.bottom)
         }
+    }
+
+    /** Your computers on a small screen with the largest text: nothing leaves its sides, and the bottom button stays. */
+    @Test
+    fun yourComputersFitsLongNamesAtDoubleTextSize() {
+        val name = "Family desktop computer in the upstairs study"
+        val initial = DemoData.initialState()
+        val peer = Device(DemoData.HOME_PC_ID, name, connected = true)
+        val settings = AppSettings()
+        settings.updateSetup { Setup(setOf(peer.id, DemoData.LAPTOP_ID)) }
+        show(width = 320.dp) {
+            val scope = rememberCoroutineScope()
+            val engine = remember {
+                DemoSyncEngine(scope, initial.copy(
+                    devices = listOf(peer, Device(DemoData.LAPTOP_ID, null, connected = false, awaitingApproval = true)),
+                    folders = listOf(SharedFolder("photos", "Photographs from every holiday since 1998", 0, listOf(peer.id))),
+                    files = emptyMap(), connecting = false,
+                ), autoAdvance = false).apply { showNearbyDevices(listOf(DemoData.SCANNED_DEVICE_ID)) }
+            }
+            val model = viewModel { SetupViewModel(engine, settings) }
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                ComputersScreen(model, onBack = null, onOpenFiles = {}, onShowDeviceId = {}, onOfferPassword = { _, _ -> })
+            }
+        }
+        val viewport = compose.onNodeWithTag("label viewport").getUnclippedBoundsInRoot()
+        val resources = compose.activity.resources
+        val nodes = listOf(
+            compose.onNodeWithContentDescription(resources.getString(R.string.remove_named, DeviceIds.short(DemoData.LAPTOP_ID))),
+            compose.onNodeWithContentDescription(resources.getString(R.string.remove_named, "Photographs from every holiday since 1998")),
+            compose.onNodeWithText(resources.getString(R.string.scan_another)),
+            compose.onNodeWithText(resources.getString(R.string.paste_ids)),
+            compose.onNodeWithContentDescription(resources.getString(R.string.add_named, DeviceIds.short(DemoData.SCANNED_DEVICE_ID))),
+        )
+        for (node in nodes) {
+            val bounds = node.performScrollTo().assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue("$bounds leaves $viewport", bounds.left >= viewport.left && bounds.right <= viewport.right)
+            assertTrue("$bounds is smaller than a touch target", bounds.bottom - bounds.top >= 48.dp - 0.5.dp)
+        }
+        compose.onNodeWithText(resources.getString(R.string.open_files)).assertIsDisplayed()
     }
 
     @Test

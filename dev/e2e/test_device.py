@@ -571,7 +571,7 @@ class FakeDeviceTest(unittest.TestCase):
             scenario.ui.type_device_id("ABCDEFG-HIJKLMN", scenario.waits.until)
 
         self.assertEqual(typed, ["ABCDEFGH", "IJKLMN"])
-        self.assertIn("typed the peer's device ID into the Add a device field (attempt 1)",
+        self.assertIn("typed the peer's device ID into the field (attempt 1)",
                       (self.out / "result.txt").read_text())
 
     def test_pairing_process_absence_requires_completed_pidof(self):

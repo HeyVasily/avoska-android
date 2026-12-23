@@ -280,6 +280,7 @@ class BackupCases:
         self.s.peer_address_local()
         self.s.set_static_peer_address()
         self.s.wait(60, "the computer sees the phone as a new device", self.s.peer_sees_pending_phone)
+        self.s.wait(60, "Your computers says the restored computer has to accept the phone", self.ui.has, "Found. Waiting for approval")
         self.s.cursor()
         self.s.expect("the phone keeps its new ID", lambda d: d["engine"]["deviceId"] == self.s.phone_id)
         self.s.check("the restored phone has a new ID, which the computer has to accept")
@@ -287,6 +288,7 @@ class BackupCases:
         self.s.share_with_phone()
         self.s.wait(120, f"{self.pairing_file}, selected before the reinstall, downloads again",
                     self.device.matches_peer_file, self.s.peer_dir, self.pairing_file)
+        self.s.wait(30, "Files opens once the restored computer is ready", self.ui.has, "Keep on device")
         self.s.check("once accepted, the phone downloads what was selected before the reinstall")
 
     # The cases.

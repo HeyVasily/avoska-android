@@ -33,9 +33,11 @@ data class Setup(
     }.toString()
 
     companion object {
-        /** [setup] with the computer [id] that the user added; a new one starts at Files when the phone [hasFolders]. */
-        fun adding(setup: Setup?, id: String, hasFolders: Boolean): Setup =
-            (setup ?: Setup(emptySet(), filesOpened = hasFolders)).let { it.copy(computers = it.computers + id, keptId = false) }
+        /** [setup] with the computer [id] that the user added. Your computers is home until the phone [hasFolders] and the user leaves it. */
+        fun adding(setup: Setup?, id: String, hasFolders: Boolean): Setup {
+            val old = setup ?: Setup(emptySet(), filesOpened = true)
+            return old.copy(computers = old.computers + id, filesOpened = old.filesOpened && hasFolders, keptId = false)
+        }
 
         /** [setup] with the computers [ids] that a restore adds to the phone. */
         fun restoring(setup: Setup?, ids: Set<String>, keptId: Boolean): Setup =

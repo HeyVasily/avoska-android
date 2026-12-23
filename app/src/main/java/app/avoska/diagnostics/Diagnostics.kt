@@ -15,7 +15,7 @@ import app.avoska.R
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.GoCrashLog
 import app.avoska.engine.SyncEngine
-import app.avoska.ui.pairing.peerState
+import app.avoska.ui.peerState
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files

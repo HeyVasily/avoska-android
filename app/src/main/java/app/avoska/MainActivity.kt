@@ -28,7 +28,8 @@ class MainActivity : ComponentActivity() {
         container = (application as AvoskaApp).container(demo = DebugHooks.wantsDemo(intent))
         val debugStack = if (savedInstanceState == null) DebugHooks.startStack(container, intent) else null
         val status = container.engine.status.value
-        val start = debugStack?.let { reconcileStack(it, status) } ?: startStack(status)
+        val setup = container.settings.preferences.value.setup
+        val start = debugStack?.let { reconcileStack(it, status, setup) } ?: startStack(status, setup)
         setContent {
             AvoskaTheme {
                 AppNavigation(container, startStack = start, onExit = ::finish)
