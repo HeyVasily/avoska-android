@@ -1,0 +1,51 @@
+package app.avoska
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+
+/**
+ * The computers the user is setting up on Your computers, by device ID, until each is ready. Their
+ * folders are accepted without a question, and Files shows Finish setup for them. The phone's own
+ * state: no backup carries it.
+ */
+data class Setup(
+    val computers: Set<String>,
+    /** Those a restore added that have not connected since: their folders came from the backup. */
+    val unseen: Set<String> = emptySet(),
+    /** The user has left Your computers for Files, so it is no longer the home screen. */
+    val filesOpened: Boolean = false,
+    /** It came from a restore that kept the previous device ID, which the computers know. */
+    val keptId: Boolean = false,
+) {
+    fun without(ids: Set<String>) = copy(computers = computers - ids, unseen = unseen - ids)
+
+    internal fun toJson(): String = buildJsonObject {
+        put("computers", JsonArray(computers.map(::JsonPrimitive)))
+        put("unseen", JsonArray(unseen.map(::JsonPrimitive)))
+        put("filesOpened", filesOpened)
+        put("keptId", keptId)
+    }.toString()
+
+    companion object {
+        /** [setup] with the computer [id] that the user added; a new one starts at Files when the phone [hasFolders]. */
+        fun adding(setup: Setup?, id: String, hasFolders: Boolean): Setup =
+            (setup ?: Setup(emptySet(), filesOpened = hasFolders)).let { it.copy(computers = it.computers + id, keptId = false) }
+
+        /** [setup] with the computers [ids] that a restore adds to the phone. */
+        fun restoring(setup: Setup?, ids: Set<String>, keptId: Boolean): Setup =
+            Setup(setup?.computers.orEmpty() + ids, setup?.unseen.orEmpty() + ids, keptId = keptId)
+
+        internal fun fromJson(text: String): Setup? = runCatching {
+            val root = Json.parseToJsonElement(text).jsonObject
+            fun ids(key: String) = root.getValue(key).jsonArray.map { it.jsonPrimitive.content }.toSet()
+            fun flag(key: String) = root.getValue(key).jsonPrimitive.content.toBooleanStrict()
+            Setup(ids("computers"), ids("unseen"), flag("filesOpened"), flag("keptId"))
+        }.getOrNull()
+    }
+}

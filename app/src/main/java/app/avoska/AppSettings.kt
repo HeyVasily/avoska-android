@@ -72,6 +72,8 @@ data class Preferences(
     val backupToGoogle: Boolean = true,
     /** A restore or import added computers, which each have to accept the phone once; until the user saw it. */
     val restoreNotice: Boolean = false,
+    /** The setup of computers that is not finished; null when there is none. */
+    val setup: Setup? = null,
 ) {
     /** The bridge's network options; unreadable settings give options the bridge refuses. */
     fun networkJson(): String = if (networkUnreadable) UNREADABLE_NETWORK else networkServers.toJson()
@@ -122,6 +124,9 @@ class AppSettings(private val file: File? = null) {
     fun setBackupToGoogle(enabled: Boolean) = update { it.copy(backupToGoogle = enabled) }
     fun setRestoreNotice(shown: Boolean) = update { it.copy(restoreNotice = shown) }
 
+    /** A setup without a computer is no setup. */
+    fun updateSetup(change: (Setup?) -> Setup?) = update { it.copy(setup = change(it.setup)?.takeIf { s -> s.computers.isNotEmpty() }) }
+
     /** Replaces the settings a backup carries with [restored]; the phone's own state stays. */
     fun restore(restored: BackupSettings) = update(restored::applyTo)
 
@@ -158,6 +163,7 @@ class AppSettings(private val file: File? = null) {
                     setProperty(KEY_PLAY_SCREEN_OFF, p.playWithScreenOff.toString())
                     setProperty(KEY_BACKUP, p.backupToGoogle.toString())
                     setProperty(KEY_RESTORE_NOTICE, p.restoreNotice.toString())
+                    setProperty(KEY_SETUP, p.setup?.toJson().orEmpty())
                     setProperty(KEY_HOLD, p.userHold?.let(::holdJson).orEmpty())
                     // Unreadable settings stay unreadable until the user chooses again.
                     setProperty(KEY_NETWORK_MODE, if (p.networkUnreadable) UNREADABLE else p.networkServers.mode.name)
@@ -194,6 +200,7 @@ class AppSettings(private val file: File? = null) {
         const val KEY_PLAY_SCREEN_OFF = "playWithScreenOff"
         const val KEY_BACKUP = "backupToGoogle"
         const val KEY_RESTORE_NOTICE = "restoreNotice"
+        const val KEY_SETUP = "setup"
         const val KEY_HOLD = "userHold"
         const val KEY_NETWORK_MODE = "networkServers"
         const val KEY_DISCOVERY = "discoveryServers"
@@ -269,6 +276,7 @@ class AppSettings(private val file: File? = null) {
                 playWithScreenOff = props.getProperty(KEY_PLAY_SCREEN_OFF)?.toBooleanStrictOrNull() ?: defaults.playWithScreenOff,
                 backupToGoogle = props.getProperty(KEY_BACKUP)?.toBooleanStrictOrNull() ?: defaults.backupToGoogle,
                 restoreNotice = props.getProperty(KEY_RESTORE_NOTICE).toBoolean(),
+                setup = props.getProperty(KEY_SETUP)?.let(Setup::fromJson),
                 userHold = props.getProperty(KEY_HOLD)?.let(::hold),
                 dataUsed = dataUsed(props.getProperty(KEY_DATA_USED).orEmpty()),
                 networkServers = NetworkServers(

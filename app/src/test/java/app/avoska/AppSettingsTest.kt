@@ -1,5 +1,6 @@
 package app.avoska
 
+import app.avoska.backup.BackupSettings
 import app.avoska.engine.DataUsed
 import app.avoska.engine.FileRef
 import app.avoska.engine.NetworkLevel
@@ -60,6 +61,31 @@ class AppSettingsTest {
         assertTrue("the older snapshot did not overwrite Offline mode", reopened.offlineMode)
         assertEquals(DataUsed(local = 1, internet = 2), reopened.dataUsed[month])
         assertEquals(settings.preferences.value, reopened)
+    }
+
+    @Test
+    fun theSetupSurvivesARestartAndARestoreAndEndsWithItsLastComputer() {
+        val file = File(tmp.root, "settings.properties")
+        AppSettings(file).updateSetup { Setup.adding(it, "A", hasFolders = false) }
+        assertEquals(Setup(setOf("A")), AppSettings(file).preferences.value.setup)
+        AppSettings(file).updateSetup { Setup.restoring(it, setOf("B"), keptId = true) }
+        val both = Setup(setOf("A", "B"), unseen = setOf("B"), keptId = true)
+        assertEquals(both, AppSettings(file).preferences.value.setup)
+
+        AppSettings(file).restore(BackupSettings.of(Preferences()))
+        assertEquals(both, AppSettings(file).preferences.value.setup)
+        AppSettings(file).updateSetup { Setup.adding(it?.copy(filesOpened = true), "C", hasFolders = false) }
+        assertEquals(
+            Setup(setOf("A", "B", "C"), unseen = setOf("B"), filesOpened = true),
+            AppSettings(file).preferences.value.setup,
+        )
+
+        AppSettings(file).updateSetup { it?.without(setOf("A", "B", "C")) }
+        assertEquals(null, AppSettings(file).preferences.value.setup)
+        AppSettings(file).updateSetup { Setup.adding(it, "A", hasFolders = true) }
+        assertTrue(AppSettings(file).preferences.value.setup?.filesOpened == true)
+        file.appendText("setup={\n")
+        assertEquals(null, AppSettings(file).preferences.value.setup)
     }
 
     @Test
