@@ -434,6 +434,8 @@ class FakeDeviceTest(unittest.TestCase):
             self.assertTrue(ui.has("Notes.pdf"))
             self.assertFalse(ui.checked("Notes.pdf"))
             self.assertIsNone(ui.checked("Missing row"))
+            self.assertFalse(ui.all_checked("Notes.pdf"))
+            self.assertIsNone(ui.all_checked("Notes.pdf", "Missing row"))
         with self.fake({**commands, "cat /sdcard/ui.xml": [dump, 0, "cut"]}):
             self.assertIsNone(ui.has("Notes.pdf"))
         with self.fake({**commands, "cat /sdcard/ui.xml": [dump[:-6], 0, ""]}):
@@ -672,6 +674,31 @@ class FakeDeviceTest(unittest.TestCase):
         scenario.patch_phone_config.assert_called_with("/rest/config/devices/peer", "addresses", ["tcp://192.0.2.7:4000"])
         scenario.set_static_peer_address.assert_called_once_with()
         scenario.set_levels.assert_called_with("WIFI", "WIFI")
+
+        # A routed peer loses the links made over mobile data once the phone is back on Wi-Fi alone.
+        steps = Mock()
+        scenario.device.shell, scenario.set_peer_gate, scenario.metered_default = steps.shell, steps.gate, steps.metered
+        steps.metered.return_value = False
+        with patch.dict(os.environ, env | {"PEER_ON_LINK": "0"}):
+            scenario.mobile_data_case()
+        self.assertEqual(steps.mock_calls[-4:], [
+            call.shell("svc", "wifi", "enable"), call.shell("svc", "data", "disable"),
+            call.metered(), call.gate("disconnect"),
+        ])
+
+    def test_a_routed_peer_loses_its_old_links_once_its_address_is_not_local(self):
+        scenario = self.scenario()
+        scenario.peer_id = "peer"
+        steps = Mock()
+        scenario.wait = lambda _, description, observer, *args: observer(*args)
+        scenario.patch_phone_config, scenario.set_peer_gate = steps.patch, steps.gate
+        with patch.dict(os.environ, {"PEER_WAN_BEP": "192.0.2.7:4000", "PEER_ON_LINK": "0"}):
+            scenario.peer_not_local()
+        self.assertEqual(steps.mock_calls, [
+            call.patch("/rest/config/options", "alwaysLocalNets", []),
+            call.gate("disconnect"),
+            call.patch("/rest/config/devices/peer", "addresses", ["tcp://192.0.2.7:4000"]),
+        ])
 
     def test_a_link_counts_as_not_local_only_when_no_link_is(self):
         local = {"isLocal": True, "type": "tcp-client"}

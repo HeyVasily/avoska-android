@@ -117,6 +117,8 @@ fun FilesScreen(
     onAccepted: (FolderOffer) -> Unit = {},
     active: Boolean = true,
     onOpenNetworkServers: () -> Unit = {},
+    /** Computers that ask to connect, for the strip that opens the Pending changes screen. */
+    connectRequests: Int = 0,
     /** Opens the Pending changes screen from the strip of changes. */
     onOpenChanges: () -> Unit = {},
     /** Opens Your computers from the Finish setup banner. */
@@ -222,7 +224,7 @@ fun FilesScreen(
                 Tabs(state, viewModel::selectTab)
                 if (!viewModel.searchOnly) {
                     val changes by viewModel.changesSummary.collectAsStateWithLifecycle()
-                    PendingChangesStrip(changes, onOpenChanges)
+                    PendingChangesStrip(changes, connectRequests, onOpenChanges)
                 }
             }
         },

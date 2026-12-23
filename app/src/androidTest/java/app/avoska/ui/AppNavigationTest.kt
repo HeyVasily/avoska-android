@@ -9,16 +9,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -42,6 +46,7 @@ import app.avoska.engine.Connection
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.Device
+import app.avoska.engine.DeviceIds
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.LocalCopy
 import app.avoska.engine.NetworkMode
@@ -55,7 +60,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertTrue
@@ -277,11 +284,11 @@ class AppNavigationTest {
 
     @Test
     fun uncertainIgnoresRemainIndependentlyRetryableAcrossSettingsAndMyDeviceId() {
-        val first = PendingDevice(DemoData.SCANNED_DEVICE_ID, "First incoming computer")
-        val second = PendingDevice(DemoData.NAS_ID, "Second incoming computer")
+        val first = PendingDevice(DemoData.NAS_ID, "First incoming computer")
+        val second = PendingDevice(DemoData.SCANNED_DEVICE_ID, "Second incoming computer")
         val initial = DemoData.initialState()
         val demo = DemoSyncEngine(CoroutineScope(Dispatchers.Main), initial = initial.copy(
-            devices = initial.devices.filterNot { it.id == second.id },
+            devices = initial.devices.filterNot { it.id == first.id },
             pendingDevices = listOf(first, second),
             connecting = false,
         ), autoAdvance = false)
@@ -306,8 +313,8 @@ class AppNavigationTest {
         compose.onNodeWithText(label(R.string.show_my_device_id)).performScrollTo().performClick()
         firstRow.performScrollTo().assertIsDisplayed()
 
-        // Live requests come before the retained retry rows.
-        ignores[0].performScrollTo().performClick()
+        // The first keeps its place, though the engine no longer lists it.
+        ignores[1].performScrollTo().performClick()
         firstRow.performScrollTo().assertIsDisplayed()
         secondRow.performScrollTo().assertIsDisplayed()
         ignores[0].performScrollTo().performClick()
@@ -323,9 +330,102 @@ class AppNavigationTest {
         compose.onNodeWithText(label(R.string.section_devices)).performScrollTo().assertIsDisplayed()
     }
 
-    private fun requestLabel(device: PendingDevice) = compose.activity.getString(
-        R.string.device_connect_request, device.name, device.id.substringBefore('-'),
-    )
+    @Test
+    fun theStripLeadsToTheQuestionAboveTheChangesAndAddOpensYourComputers() {
+        val first = PendingDevice(DemoData.NAS_ID, "Home PC")
+        val second = PendingDevice(DemoData.SCANNED_DEVICE_ID, "Office PC")
+        val initial = DemoData.initialState()
+        val engine = DemoSyncEngine(CoroutineScope(Dispatchers.Main), initial.copy(
+            devices = initial.devices.filterNot { it.id == first.id },
+            pendingDevices = listOf(first, second),
+            connecting = false,
+        ), autoAdvance = false)
+        engine.deleteEverywhere(DemoData.FOLDER_ID, "Notes.pdf")
+        compose.setContent { AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.Folders), onExit = {}) } }
+        compose.onNodeWithText("1 change waits for the next Sync").assertIsDisplayed()
+        compose.onNodeWithText("2 computers want to connect").assertIsDisplayed().performClick()
+
+        // A name the phone knows from another computer is only what this one calls itself.
+        val question = compose.onNodeWithText(requestLabel(first)).assertIsDisplayed()
+        compose.onNodeWithText(compose.activity.getString(R.string.device_request_id, DeviceIds.short(first.id))).assertIsDisplayed()
+        val change = compose.onNodeWithText("Deleting Notes.pdf").assertIsDisplayed()
+        assertTrue(question.getUnclippedBoundsInRoot().bottom < change.getUnclippedBoundsInRoot().top)
+        assertEquals(listOf(first, second), engine.status.value.pendingDevices)
+
+        compose.onAllNodesWithText(label(R.string.ignore))[0].performClick()
+        question.assertDoesNotExist()
+        compose.onNodeWithText(label(R.string.add)).performClick()
+        compose.onNodeWithText(label(R.string.computers_title)).assertIsDisplayed()
+        compose.runOnIdle {
+            assertTrue(engine.status.value.devices.none { it.id == first.id })
+            assertFalse(engine.status.value.devices.single { it.id == second.id }.untrusted)
+        }
+        compose.onNodeWithContentDescription(label(R.string.back)).performClick()
+        compose.onNodeWithText("Deleting Notes.pdf").assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.pending_changes_empty)).assertDoesNotExist()
+    }
+
+    @Test
+    fun aTapOnTheNotificationOpensYourComputersWithTheQuestion() {
+        val request = PendingDevice(DemoData.SCANNED_DEVICE_ID, "Office PC")
+        val taps = Channel<Unit>(Channel.CONFLATED)
+        val openRequests = taps.receiveAsFlow()
+        val engine = demoWithRequest(request, firstRun = false)
+        compose.setContent {
+            AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.Folders), onExit = {}, openRequests = openRequests) }
+        }
+        compose.onNodeWithText(label(R.string.computers_title)).assertDoesNotExist()
+        taps.trySend(Unit)
+        compose.onNodeWithText(label(R.string.computers_title)).assertIsDisplayed()
+        compose.onNodeWithText(requestLabel(request)).assertIsDisplayed()
+        assertEquals("nothing is accepted by itself", listOf(request), engine.status.value.pendingDevices)
+    }
+
+    @Test
+    fun theUsersNameOfAComputerShowsEverywhereAndAnEmptyOneReturnsItsOwn() {
+        val engine = DemoSyncEngine(CoroutineScope(Dispatchers.Main), DemoData.initialState().copy(connecting = false), autoAdvance = false)
+        val own = checkNotNull(engine.status.value.devices.single { it.id == DemoData.HOME_PC_ID }.name)
+        compose.setContent {
+            KeyboardClosed { AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.Folders, Screen.Settings), onExit = {}) } }
+        }
+        fun rename(from: String, to: String) {
+            compose.onNodeWithText(from).performScrollTo().performClick()
+            compose.onNodeWithText(label(R.string.action_rename)).performClick()
+            compose.onNode(hasSetTextAction()).performTextReplacement(to)
+            compose.onNode(hasText(label(R.string.rename_confirm)) and hasClickAction()).performClick()
+            compose.onNode(hasSetTextAction()).assertDoesNotExist()
+            // The sheet's own action: a Back key could reach the window of the dialog that is still closing.
+            compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss)
+            compose.waitUntil(5_000) { compose.onAllNodesWithText(label(R.string.action_rename)).fetchSemanticsNodes().isEmpty() }
+        }
+        rename(own, "Attic server")
+        compose.onNodeWithText(label(R.string.add_device)).performScrollTo().performClick()
+        // On Your computers: its own row, and the row of the folder only it shares.
+        val shown = compose.onAllNodesWithText("Attic server")
+        shown.assertCountEquals(2)
+        shown[0].performScrollTo().assertIsDisplayed()
+        shown[1].performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription(label(R.string.back)).performClick()
+        rename("Attic server", "")
+        compose.onNodeWithText(own).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun theFieldForAComputersNameEndsAfterAWholeCharacter() {
+        val engine = DemoSyncEngine(CoroutineScope(Dispatchers.Main), DemoData.initialState().copy(connecting = false), autoAdvance = false)
+        val own = checkNotNull(engine.status.value.devices.single { it.id == DemoData.HOME_PC_ID }.name)
+        compose.setContent {
+            KeyboardClosed { AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.Folders, Screen.Settings), onExit = {}) } }
+        }
+        compose.onNodeWithText(own).performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.action_rename)).performClick()
+        // Three Unicode characters each, 64 fit.
+        val coder = "👩\u200D💻"
+        compose.onNode(hasSetTextAction()).performTextReplacement(coder.repeat(30))
+        compose.onNode(hasSetTextAction()).assert(hasText(coder.repeat(21)))
+    }
+
+    private fun requestLabel(device: PendingDevice) = compose.activity.getString(R.string.device_request, device.name)
 
     @Test
     fun aComputerAddedFromSettingsIsSetUpAboveItAndBackReturnsThere() {

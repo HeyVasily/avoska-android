@@ -58,7 +58,7 @@ fun parseConfig(json: JsonElement): ConfigSnapshot {
         devices = root.arr("devices").map { d ->
             val o = d.jsonObject
             ConfigDevice(
-                o.str("deviceID"), o.str("name"), o.bool("untrusted"),
+                o.str("deviceID"), computerName(o.str("name")), o.bool("untrusted"),
                 o.bool("introducer"), o.str("introducedBy").ifEmpty { null },
             )
         },
@@ -222,7 +222,7 @@ internal fun withoutFailedDials(
 
 /** GET /rest/cluster/pending/devices. */
 internal fun parsePendingDevices(json: JsonElement): List<PendingDevice> =
-    json.jsonObject.map { (id, value) -> PendingDevice(id, value.jsonObject.str("name").ifBlank { id.substringBefore('-') }) }
+    json.jsonObject.map { (id, value) -> PendingDevice(id, computerName(value.jsonObject.str("name")).ifEmpty { id.substringBefore('-') }) }
         .sortedBy { it.id }
 
 /** Syncthing's Ignore persists the peer in remoteIgnoredDevices. */

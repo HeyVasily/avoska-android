@@ -844,6 +844,13 @@ class Scenario:
         self.wait_disconnected()
         self.open_peer_gate()
         self.metered_handoff(name)
+        # Shared while Avoska is closed: the run that ends below tells about it.
+        shared = self.peer_dir.with_name("shared-in-background")
+        shared.mkdir()
+        self.peer_command("PUT", f"/rest/config/folders/{shared.name}", {
+            "id": shared.name, "label": "Attic photos", "path": str(shared), "type": "sendreceive", "fsWatcherEnabled": False,
+            "devices": [{"deviceID": device_id} for device_id in (self.peer_id, self.phone_id)],
+        })
         device.shell("svc", "wifi", "enable")
         self.wait(15, "Wi-Fi is on", self.wifi_on)
         self.wait(240, "the edited file arrives in the background", self.matches_peer_file, name)
@@ -851,6 +858,10 @@ class Scenario:
                         lambda d: sync_published_with_reuse(d, before, name)
                         and d["worker"]["result"] == "Finished(files=1)" and not d["session"]["visible"])
         self.check("the periodic run resumes from its part when charging and Wi-Fi return, with Avoska closed")
+        self.wait(15, "the notification of the folder shared meanwhile",
+                  self.notification_matches, "722", r"android\.title=.* shares “Attic photos”")
+        self.check("a folder shared while Avoska is closed is told about once the background run ends")
+        self.peer_command("DELETE", f"/rest/config/folders/{shared.name}")
         self.battery(charging=True)
         device.shell("dumpsys", "battery", "reset")
         self.wait_disconnected()
@@ -973,7 +984,7 @@ class Scenario:
             self.automatic_sync(True)
             ui.tap_switch("Sizes")
             ui.tap_switch("Series")
-            self.wait(15, "Sizes and Series are selected", lambda: ui.checked("Sizes") and ui.checked("Series"))
+            self.wait(15, "Sizes and Series are selected", ui.all_checked, "Sizes", "Series")
             for size in sizes:
                 self.wait(120, f"Sizes/{size}.bin arrives over mobile data", self.matches_peer_file, f"Sizes/{size}.bin")
             self.wait_probe(60, "the automatic run has ended", TRANSFER_IDLE)
@@ -1005,6 +1016,11 @@ class Scenario:
             device.shell("svc", "wifi", "enable")
             self.wait(30, "Wi-Fi is on", self.wifi_on)
             device.shell("svc", "data", "disable")
+            if os.environ["PEER_ON_LINK"] != "1":
+                # The peer still holds the links made over mobile data; on-link, the routed gate cut them.
+                # Not before mobile data is gone, or the phone could dial over it again.
+                self.wait(60, "mobile data is no longer the default network", negate(self.metered_default))
+                self.set_peer_gate("disconnect")
             self.set_levels("WIFI", "WIFI")
         self.deselect_with_dialog("Series")
         ui.tap("Remove")
@@ -1024,6 +1040,8 @@ class Scenario:
         else:
             self.wait(30, "the routed peer address is no longer listed as local", self.patch_phone_config,
                       "/rest/config/options", "alwaysLocalNets", [])
+            # The peer still holds the links lost with Wi-Fi, and turns new ones away while it does.
+            self.set_peer_gate("disconnect")
         self.wait(30, f"the phone holds the routed peer address {address}", self.patch_phone_config,
                   f"/rest/config/devices/{self.peer_id}", "addresses", [address])
 

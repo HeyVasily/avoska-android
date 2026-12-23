@@ -269,7 +269,17 @@
     <string name="introducer_save_failed">Syncthing could not save the Introducer setting. Try again.</string>
     <string name="device_introduced_by">Introduced by %1$s</string>
     <string name="nearby_devices">Nearby devices</string>
-    <string name="device_connect_request">%1$s (%2$s) wants to connect</string>
+    <!-- A computer the phone does not know added the phone and asks to connect. %1$s is the name the computer gives itself, in quotation marks because the phone cannot check it. Also the title of a notification. -->
+    <string name="device_request">“%1$s” wants to connect</string>
+    <!-- Under device_request. %1$s is the first group of the computer\'s device ID. -->
+    <string name="device_request_id">Its device ID starts with %1$s. Add it only if this is your computer.</string>
+    <!-- Strip on Files and the folder list; it opens the questions with Ignore and Add. -->
+    <plurals name="device_requests">
+        <item quantity="one">%1$d computer wants to connect</item>
+        <item quantity="other">%1$d computers want to connect</item>
+    </plurals>
+    <!-- Accessibility action of that strip. -->
+    <string name="device_requests_open">Show the requests</string>
     <string name="add">Add</string>
     <string name="my_device_id_intro">Another device can scan this code or use the text ID to add this phone.</string>
     <!-- Match Syncthing's translation of the Add Remote Device button. %1$s is the device ID. -->
@@ -506,6 +516,22 @@
     <!-- Text under "Sync paused" when the current network is not one the network settings allow. The download continues by itself on an allowed network; the user has nothing to do. -->
     <string name="update_waiting_network">Waiting for an allowed network</string>
 
+    <!-- Notification of computers that ask to connect and of folders they newly share. -->
+    <string name="notification_channel_requests">Computers and shared folders</string>
+    <string name="notification_channel_requests_description">When a computer asks to connect or shares a new folder.</string>
+    <!-- Text under device_request in the notification. %1$s is the first group of the computer\'s device ID. -->
+    <string name="device_request_notification_id">Its device ID starts with %1$s</string>
+    <!-- One of several requests in the notification: device_request with the first group of the computer\'s device ID, %2$s. -->
+    <string name="device_request_line">“%1$s” (%2$s) wants to connect</string>
+    <!-- Notification: %1$s is the name of one of the user\'s computers, %2$s of a folder it newly shares with this phone. -->
+    <string name="folder_request">%1$s shares “%2$s”</string>
+    <string name="folder_request_text">Tap to see it in Avoska</string>
+    <!-- Title of the notification with several of the requests above, listed below it. -->
+    <plurals name="requests_title">
+        <item quantity="one">%1$d request from computers</item>
+        <item quantity="other">%1$d requests from computers</item>
+    </plurals>
+
     <!-- Sync notification -->
 
     <!-- Name of the notification category in the system settings of the app. Keep under 40 characters. -->
@@ -725,6 +751,9 @@
     <string name="license_summary">%1$s · %2$s</string>
     <string name="mozilla_public_license">Mozilla Public License 2.0</string>
     <string name="license_source">View source</string>
+    <!-- Under the field with the user\'s own name for a computer. -->
+    <string name="rename_device_hint">The name on this phone. Leave it empty for the computer\'s own name.</string>
+    <string name="rename_device_failed">The name could not be saved. Try again.</string>
     <string name="remove_device">Remove device</string>
     <string name="remove_device_confirm">Remove %1$s? Its folders stay on this phone.</string>
     <string name="remove_device_failed">Could not remove the device. Go online and try again.</string>

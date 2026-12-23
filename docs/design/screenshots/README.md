@@ -38,6 +38,10 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Changes from the phone in their rows, with the line of pending changes | `files-changes-light.png` | `files-changes-dark.png` | none |
 | Menu of a folder with a waiting delete | `files-changes-menu-light.png` | `files-changes-menu-dark.png` | none |
 | Pending changes | `pending-changes-light.png` | `pending-changes-dark.png` | none |
+| The line of a computer that asks to connect, over the changes | `files-request-light.png` | `files-request-dark.png` | none |
+| Pending changes with a computer that asks to connect | `pending-request-light.png` | `pending-request-dark.png` | none |
+| Your computers with a computer that asks to connect | `setup-request-light.png` | `setup-request-dark.png` | none |
+| Rename a computer | `computer-rename-light.png` | `computer-rename-dark.png` | none |
 | Adding a file from another app | `share-light.png` | `share-dark.png` | none |
 | Built-in player, paused with the controls and system bars | `player-light.png` | `player-dark.png` | none |
 | No player for a video | `files-no-player-light.png` | `files-no-player-dark.png` | none |
