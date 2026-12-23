@@ -341,11 +341,9 @@ func StartChange(folder, changeJSON string) (id string, err error) {
 	}
 	var phones []protocol.ShortID
 	for _, id := range append(req.Phones, r.myID) {
-		device, err := protocol.DeviceIDFromString(id)
-		if err != nil {
-			return "", err
+		if device, err := protocol.DeviceIDFromString(id); err == nil {
+			phones = append(phones, device.Short())
 		}
-		phones = append(phones, device.Short())
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	job := &changeJob{
