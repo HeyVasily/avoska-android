@@ -298,11 +298,9 @@ class DemoSyncEngine(
     override suspend fun acceptFolderAutomatically(offer: FolderOffer): AutomaticFolderAcceptResult = synchronized(lock) {
         val s = state.value
         val folder = s.folders.firstOrNull { it.id == offer.folderId }
-        // The rule of automaticAcceptAllowed on the demo's state.
-        if (s.offline || offer.folderId in s.removedFolders ||
-            s.devices.none { it.id == offer.deviceId && it.connected && !it.untrusted } ||
-            offer.remoteEncrypted || offer.receiveEncrypted || offer !in s.offers ||
-            if (folder == null) s.folders.size >= AUTOMATIC_FOLDER_LIMIT else s.inUse(folder.id)
+        val device = s.devices.firstOrNull { it.id == offer.deviceId && it.connected }
+        if (s.offline || device == null || offer !in s.offers ||
+            askedBecause(offer, device.untrusted, s.removedFolders, folder?.let { s.inUse(it.id) }, s.folders.size) != null
         ) {
             val observed = mutableStatus.value
             // The demo can publish its fresh observation immediately while holding the lock.

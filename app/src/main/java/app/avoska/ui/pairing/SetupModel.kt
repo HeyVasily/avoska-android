@@ -1,12 +1,12 @@
 package app.avoska.ui.pairing
 
 import app.avoska.Setup
-import app.avoska.engine.AUTOMATIC_FOLDER_LIMIT
 import app.avoska.engine.Connection
 import app.avoska.engine.DeviceIds
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.ListSource
+import app.avoska.engine.askedBecause
 
 // The setup of several computers on Your computers: what follows from the engine's state and the
 // saved Setup. Pure functions; SetupViewModel acts on them.
@@ -73,25 +73,22 @@ internal data class OfferPlan(
 internal fun EngineStatus.offerPlan(setup: Setup?, memory: AcceptMemory = AcceptMemory()): OfferPlan {
     val configured = folders.associateBy { it.id }
     val new = mutableSetOf<String>()
-    fun askedBecause(offer: FolderOffer): String? {
+    fun reason(offer: FolderOffer): String? {
         val device = devices.firstOrNull { it.id == offer.deviceId }
-        val folder = configured[offer.folderId]
         return when {
             offer.deviceId !in setup?.computers.orEmpty() -> "the computer is not being set up"
             device == null -> "the computer is not configured"
-            device.untrusted -> "the computer is untrusted"
-            offer.remoteEncrypted -> "the computer holds the folder encrypted"
-            offer.receiveEncrypted -> "the computer would store the phone's copy encrypted"
-            offer.folderId in removedFolders -> "the folder was removed before"
             (memory.refused[offer]?.times ?: 0) >= REFUSALS_BEFORE_ASKING -> "the engine refused it"
-            folder != null -> "the folder is in use".takeIf { folder.inUse }
-            offer.folderId in new -> null
-            folders.size + new.size >= AUTOMATIC_FOLDER_LIMIT -> "the phone has $AUTOMATIC_FOLDER_LIMIT folders"
-            else -> null.also { new += offer.folderId }
+            else -> {
+                // A folder about to be accepted from another computer counts as one nobody uses yet.
+                val inUse = configured[offer.folderId]?.inUse ?: false.takeIf { offer.folderId in new }
+                askedBecause(offer, device.untrusted, removedFolders, inUse, folders.size + new.size)
+                    .also { if (it == null && inUse == null) new += offer.folderId }
+            }
         }
     }
     val pending = pendingOffers.filterNot { offer -> configured[offer.folderId]?.deviceIds.orEmpty().contains(offer.deviceId) }
-    val reasons = pending.mapNotNull { offer -> askedBecause(offer)?.let { offer to it } }.toMap()
+    val reasons = pending.mapNotNull { offer -> reason(offer)?.let { offer to it } }.toMap()
     val (failed, automatic) = pending.filterNot { it in reasons }.partition { it in memory.failed }
     return OfferPlan(automatic, failed, pending.filter { it in reasons }, reasons)
 }
