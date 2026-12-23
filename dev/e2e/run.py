@@ -15,7 +15,7 @@ import traceback
 
 from dev.e2e.backup import BackupCases, repeated_errors
 from dev.e2e.device import DEV, PKG, REFUSED, Device, Failure, evaluate, negate, waits
-from dev.e2e.screen import ScreenReader
+from dev.e2e.screen import SCREENS, ScreenReader
 from dev.e2e.ui import UI
 from dev.resilience.peer import Peer, PeerExited, http_request
 
@@ -569,9 +569,12 @@ class Scenario:
         self.log_access()
         path = self.out / "crash.txt"
         path.write_text(self.device.require("logcat", "-d", "-b", "crash", "-v", "epoch").replace("\r", ""))
-        status, result = waits.run(
-            ["python3", "-I", str(DEV / "crash-coverage.py"), "check", str(path), self.marker, PKG], timeout=30
-        )
+        for package in (SCREENS, PKG):
+            status, result = waits.run(
+                ["python3", "-I", str(DEV / "crash-coverage.py"), "check", str(path), self.marker, package], timeout=30
+            )
+            if package == SCREENS and status == 1:
+                self.log("device: the screen reader crashed, see crash.txt: " + " / ".join(result.splitlines()[:3]))
         if status != 0:
             raise Failure(f"crash buffer check failed (status {status}): {result.strip()}")
 
@@ -1563,8 +1566,12 @@ class Scenario:
         self.log(f"device: ABI {abi}, PAGE_SIZE {page_size}, kernel {kernel}")
         device.adb("uninstall", PKG)
         device.require("install", "-t", os.environ["APK"], timeout=300)
-        self.screen.install()
         self.check("debug APK installed")
+        self.screen.start()
+        self.wait(60, "the screen reader answers", self.ui.dump)
+        device.shell("am", "force-stop", SCREENS)
+        self.wait(60, "the screen reader answers again", self.ui.dump)
+        self.check("the screen reader comes back after its process is killed")
         device.shell("pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS")
         demo = ("am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command")
         device.shell(*demo, "enter")
@@ -1611,7 +1618,10 @@ def main():
     except (Failure, waits.Timeout) as error:
         scenario.log(f"CHECK FAILED: {error}")
     finally:
-        success = scenario.collect_diagnostics(success)
+        try:
+            success = scenario.collect_diagnostics(success)
+        finally:
+            scenario.screen.stop()
     if success:
         scenario.log("E2E PASSED")
     return 0 if success else 1

@@ -3,7 +3,7 @@
 import re
 import xml.etree.ElementTree as ET
 
-from dev.e2e.device import Failure, PKG, negate
+from dev.e2e.device import Failure, PKG, negate, waits
 
 
 def center(node):
@@ -33,14 +33,17 @@ class UI:
         if self.device.clear_focus() is None:
             return None
         raw = self.read()
+        if raw is None:
+            return None
         try:
             root = ET.fromstring(raw)
             nodes = list(root.iter("node"))
             if root.tag != "hierarchy" or not nodes:
-                return None
+                raise ValueError("no elements")
             for node in nodes:
                 center(node)
-        except (ET.ParseError, KeyError, TypeError, ValueError):
+        except (ET.ParseError, KeyError, TypeError, ValueError) as error:
+            waits.failure(["screen"], f"unreadable elements: {type(error).__name__}: {error}")
             return None
         self.nodes = nodes
         self.parents = {child: parent for parent in root.iter() for child in parent}

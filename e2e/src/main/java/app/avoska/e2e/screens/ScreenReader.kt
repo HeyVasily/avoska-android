@@ -6,6 +6,7 @@ import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import android.util.Xml
 import android.view.accessibility.AccessibilityNodeInfo
 import java.io.IOException
@@ -46,11 +47,25 @@ class ScreenReader : Instrumentation() {
         }
     }
 
+    private class ChildNotRead : Exception()
+
     private fun read(): String {
+        val deadline = SystemClock.uptimeMillis() + LIMIT_MILLIS
+        while (true) {
+            try {
+                return readOnce(deadline)
+            } catch (_: ChildNotRead) {
+                Log.i("ScreenReader", "incomplete: an element could not be read")
+                if (SystemClock.uptimeMillis() >= deadline) return "incomplete"
+            }
+        }
+    }
+
+    private fun readOnce(deadline: Long): String {
         // Quiet since the request too: a change on its way after a tap has not been announced yet.
         SystemClock.sleep(QUIET_MILLIS)
         try {
-            uiAutomation.waitForIdle(QUIET_MILLIS, LIMIT_MILLIS)
+            uiAutomation.waitForIdle(QUIET_MILLIS, deadline - SystemClock.uptimeMillis())
         } catch (_: TimeoutException) {
             return "busy"
         }
@@ -87,7 +102,9 @@ class ScreenReader : Instrumentation() {
         put("focused", node.isFocused)
         put("bounds", node.boundsOn(display).run { "[$left,$top][$right,$bottom]" })
         for (index in 0 until node.childCount) {
-            node.getChild(index)?.takeIf { it.isVisibleToUser }?.let { write(it, display) }
+            // Without this child the answer would claim that its elements are not on the screen.
+            val child = node.getChild(index) ?: throw ChildNotRead()
+            if (child.isVisibleToUser) write(child, display)
         }
         endTag(null, "node")
     }

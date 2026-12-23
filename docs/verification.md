@@ -327,7 +327,9 @@ trace and device artifacts, then verify the fix on a new commit.
 `dev/e2e/ui.py` finds elements in the format of `uiautomator dump`. The tree comes from the `:e2e` module: an APK of its own (`app.avoska.e2e.screens`) that instruments itself, so killing, clearing or reinstalling the app does not touch it. It runs for the whole test and answers each connection to its port on the device's loopback with the active window's elements. The runner reads it with `nc` in `adb shell`.
 
 - An answer is read from the app, never from the reader's cache, after 500 ms without a change, counted from the request or from the last change, whichever is later. `uiautomator dump` starts a process for each read and waits 1 s.
-- A cut, missing or unparsable answer is unknown. When no complete answer comes, `dev/e2e/screen.py` starts the reader again; `result.txt` has a line for each start.
+- A cut, missing or unparsable answer is unknown, and `waits.jsonl` has the reason. So is `busy` (the screen kept changing for 10 s) and `incomplete` (an element could not be read, also when tried again). The log has an `incomplete` line of the tag `ScreenReader` for each such try.
+- A loop on the device starts the reader again when it ends, with a `starting` line in the log. Each run checks this once. The runner uninstalls the reader at the end, which ends the loop too.
+- A crash of the reader is a line in `result.txt`, not a failure of the app.
 - The reader holds the device's only UiAutomation connection, so `uiautomator dump` does not work beside it, and accessibility is on in the app for the whole run.
 
 The Resilience suite still runs `uiautomator dump` ([decision](decisions.md#accepted)).
