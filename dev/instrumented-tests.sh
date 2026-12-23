@@ -130,11 +130,11 @@ SEPARATE="$BACKUP_TEST,$SCANNER_TEST,app.avoska.engine.EngineDatabaseTest,app.av
 # instrument <seconds> <output> <arguments>: one am instrument run, shown line by line and kept in
 # the output file. A run past its limit hangs: the script ends there, so its logs are still saved.
 instrument() {
-  local limit=$1 output=$2 rc
+  local limit=$1 output=$2 pipe
   shift 2
   device_adb "$limit" shell am instrument -w "$@" "$RUNNER" | stdbuf -oL tr -d '\r' | tee "$output" || {
-    rc=("${PIPESTATUS[@]}")
-    case ${rc[0]} in 124 | 137) die "am instrument did not end in ${limit}s (${output##*/})" ;; esac
+    pipe=("${PIPESTATUS[@]}")
+    case ${pipe[0]} in 124 | 137) die "am instrument did not end in ${limit}s (${output##*/})" ;; esac
     return 1
   }
 }
