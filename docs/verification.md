@@ -259,13 +259,17 @@ Each case requires the Test media file list to open automatically once the trust
 
 ### Backup and restore
 
-The last scenarios of the run reinstall the app (`dev/e2e/backup.py`). Three use Android's local backup transport, which can report encryption on the device; the fourth runs with Android's backup off, as the rest of the run does.
+The last scenarios of the run reinstall the app (`dev/e2e/backup.py`). Three use Android's local backup transport, which can report encryption on the device; the fourth runs with Android's backup off, as the rest of the run does: the suite turns it off before it installs the app and checks that it is still off before these scenarios. On the AOSP image the run fails if Google services are installed; the 16 KB image has them, and the log says so.
 
-- **Google's encrypted backup.** After a reinstall the phone has the same device ID, the computer connects without a pending device, the selected file downloads again and the computer's files are unchanged.
-- **Back up to Google off** and **a transport without encryption.** The reinstalled app starts with a new ID on the first screen. A backup file saved before brings the computers back, and the computer sees the phone as a new device. The file of the second case holds the ID, and the restore answers Create a new ID.
-- **A backup file with the ID and a folder password.** The phone reads a folder that an untrusted computer holds encrypted. After a reinstall the file returns the previous ID and the folder password: the computer connects without a pending device and the file downloads without a password question. The passwords and the private keys appear in neither the device log nor the app's log files.
+After each restore the phone has the same folders, computers and selection as before the reinstall. The suite reads as root what Android's transport holds of the app.
 
-`BackupFileTest`, `BackupTest` and `BackupFlowViewModelTest` cover the file format, the rules of Android's backup and the save and restore flow on the JVM; `BackupFileDeviceTest` and `BackupFlowTest` repeat the key derivation and the flow on the device. `EngineRestoreTest` checks that an identity is installed only between Syncthing sessions. In Go, `engine/bridge/identity_test.go` kills the install at each step, and `TestKeptIdentityResumesSync` in `engine/identity_test.go` proves with real computers that sync resumes under a kept ID with nothing deleted or reverted.
+- **Google's encrypted backup.** The transport holds the settings and the identity. After a reinstall the phone has the same device ID, the computer connects without a pending device, the selected file downloads again and the computer's files are unchanged.
+- **Back up to Google off** and **a transport without encryption.** The transport holds nothing of the app, so neither the settings nor the identity. The reinstalled app starts with a new ID on the first screen. A backup file saved before brings the computers back, and the computer sees the phone as a new device; once it accepts the phone, the file selected before downloads again. The file of the second case holds the ID, and the restore answers Create a new ID.
+- **A backup file with the ID and a folder password.** The phone reads a folder that an untrusted computer holds encrypted. After a reinstall the file returns the previous ID, the folder password and the computer's untrusted mark: the computer connects without a pending device and the file downloads without a password question. The passwords and the private keys appear in neither the device log nor the app's log files.
+
+The run ends with a check of the whole device log: the same warning or error of the app, by its log tags and whatever its numbers, more than twice fails it.
+
+`BackupFileTest`, `BackupTest` and `BackupFlowViewModelTest` cover the file format, the rules of Android's backup and the save and restore flow on the JVM; `BackupFileDeviceTest` and `BackupFlowTest` repeat the key derivation and the flow on the device. `EngineRestoreTest` checks that an identity is installed only between Syncthing sessions. In Go, `engine/bridge/identity_test.go` kills the install at each step, and `TestKeptIdentityResumesSync` in `engine/identity_test.go` proves with real computers that sync resumes under a kept ID with nothing deleted or reverted. `TestChangeAcrossInstalledIdentity` replaces the ID twice between the attempts of a change from the phone: a new, renamed, moved or deleted file and a moved folder are each done once, without a conflict copy.
 
 ### Built-in player
 

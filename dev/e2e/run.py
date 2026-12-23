@@ -12,7 +12,7 @@ import shlex
 import urllib.parse
 from time import monotonic
 
-from dev.e2e.backup import BackupCases
+from dev.e2e.backup import BackupCases, repeated_errors
 from dev.e2e.device import DEV, PKG, REFUSED, Device, Failure, evaluate, negate, waits
 from dev.e2e.ui import UI
 from dev.resilience.peer import Peer, PeerExited, free_ports, http_request
@@ -488,6 +488,24 @@ class Scenario:
         self.wait(10, "night mode is off", self.observe_text, "cmd uimode night",
                   lambda out: "Night mode: no" in out)
         self.prepare_wifi()
+        self.switch_android_backup(False)
+        self.check_google_services()
+
+    def switch_android_backup(self, enabled):
+        """Off for every scenario but those of Android's backup: the app never needs it."""
+        self.device.shell("bmgr", "enable", str(enabled).lower())
+        state = "enabled" if enabled else "disabled"
+        self.wait(20, f"Android's backup is {state}", self.observe_text, "bmgr enabled", lambda out: state in out)
+
+    def check_google_services(self):
+        """The run on the AOSP image proves that the app works without Google services; the 16 KB image has them."""
+        packages = self.device.read("pm list packages")
+        if packages is None:
+            raise Failure("could not list the installed packages")
+        google = "package:com.google.android.gms" in packages.splitlines()
+        if google and os.environ.get("AVOSKA_ADB_TRANSPORT_IMAGE") == "default":
+            raise Failure("the AOSP image has Google services")
+        self.log(f"device: Google services: {'yes' if google else 'no'}; Android's backup: off")
 
     def screenshot(self, name):
         for theme, mode in (("light", "no"), ("dark", "yes")):
@@ -536,6 +554,12 @@ class Scenario:
         if "Avoska" not in stream or not texts or None in texts:
             raise Failure("could not read the logs")
         return [stream, *texts]
+
+    def verify_app_errors(self):
+        repeated = repeated_errors(self.log_texts()[0])
+        if repeated:
+            raise Failure(f"the app logged an error again and again: {repeated}")
+        self.check("the app logged no error more than twice")
 
     def verify_crash_buffer(self):
         self.log_access()
@@ -1533,7 +1557,13 @@ class Scenario:
             self.verify_idle_sessions()
         self.verify_direct_history()
         self.log("SCENARIO passed: " + ("VLC playback" if apk else "existing Syncthing checks"))
-        failed = [] if apk else self.interrupted_pairing_cases() + self.backup_cases()
+        failed = []
+        if not apk:
+            failed = self.interrupted_pairing_cases()
+            self.wait(20, "Android's backup stayed off until its scenarios", self.observe_text, "bmgr enabled",
+                      lambda out: "disabled" in out)
+            failed += self.backup_cases()
+            failed += self.run_cases("The log check", "log", [("no repeated error of the app", self.verify_app_errors)])
         self.verify_crash_buffer()
         self.check("no crash in the crash buffer")
         device.shell(*demo, "exit")

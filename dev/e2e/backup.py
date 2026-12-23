@@ -1,13 +1,20 @@
 """Backups end to end: a reinstall with Google's backup, a backup file, and the states without either."""
 
+from base64 import b64decode
+from collections import Counter
+import json
 import os
 from pathlib import Path
+import re
 import secrets
 
 from dev.e2e.device import Failure, PKG, evaluate, negate
 from dev.resilience.peer import Peer
 
 LOCAL_TRANSPORT = "com.android.localtransport/.LocalTransport"
+# Where that transport keeps the backup of the app; only root reads it.
+STORED = f"/data/data/com.android.localtransport/files/1/_delta/{PKG}"
+LIST_STORED = f"su 0 ls {STORED} 2>&1"
 DOWNLOADS = "/sdcard/Download"
 PLAIN = "avoska-backup.json"
 ENCRYPTED = "avoska-backup.avoska"
@@ -37,6 +44,24 @@ def record_says(raw, *, encrypted):
     return values["unencrypted"] == "true"
 
 
+def stored_keys(status, raw):
+    """What the app has in Android's backup, from a listing of its files there, named by the Base64 of the key."""
+    text = raw.decode("utf-8", "replace")
+    if status != 0:
+        return set() if "No such file or directory" in text else None
+    try:
+        return {b64decode(name, validate=True).decode() for name in text.split()}
+    except ValueError:
+        return None
+
+
+def repeated_errors(stream):
+    """The app's own warnings and errors that a device log holds more than twice, whatever their numbers."""
+    lines = re.findall(r"^ *[0-9.]+ +[0-9]+ +[0-9]+ (?:[WEF] Avoska\w* *: .*|I AvoskaDiag *: Error during .*)$", stream, re.MULTILINE)
+    counts = Counter(re.sub(r"[0-9]+", "#", line.split(maxsplit=3)[3].rstrip()) for line in lines)
+    return [line for line, count in counts.items() if count > 2]
+
+
 def tree(root):
     """Every file under [root] with its bytes' identity: size and modification time."""
     files = (path for path in Path(root).rglob("*") if path.is_file() and ".stfolder" not in path.parts)
@@ -62,12 +87,8 @@ class BackupCases:
 
     # Android's backup.
 
-    def android_backup(self, enabled, *, encrypted=False):
-        self.device.shell("bmgr", "enable", str(enabled).lower())
-        state = "enabled" if enabled else "disabled"
-        self.s.wait(20, f"Android's backup is {state}", self.s.observe_text, "bmgr enabled", lambda out: state in out)
-        if not enabled:
-            return
+    def android_backup(self, *, encrypted):
+        self.s.switch_android_backup(True)
         self.device.shell("bmgr", "transport", LOCAL_TRANSPORT)
         self.device.shell("bmgr", "wipe", LOCAL_TRANSPORT, PKG)
         self.device.shell("settings", "put", "secure", "backup_auto_restore", "1")
@@ -91,9 +112,22 @@ class BackupCases:
 
         self.s.wait(60, message, ran)
 
+    def stores(self, *keys):
+        """Android's backup holds exactly [keys] of the app."""
+        what = " and ".join(f"the {key}" for key in keys) or "nothing"
+
+        def listed():
+            answer = self.device.completed(LIST_STORED)
+            keys_now = None if answer is None else stored_keys(*answer)
+            return None if keys_now is None else keys_now == set(keys)
+
+        self.s.wait(30, f"Android's backup holds {what} of the app", listed)
+        self.s.check(f"Android's backup holds {what} of the app")
+
     def reinstall(self):
         """Removes the app with its data and installs it again. Returns the device ID it had before."""
         previous = self.s.phone_id
+        self.s.wait(20, "the folders and the selection before the reinstall", self.remember)
         self.ui.go_home()
         if self.device.require("uninstall", PKG).strip() != "Success":
             raise Failure("could not uninstall the app")
@@ -101,6 +135,32 @@ class BackupCases:
         self.device.shell("pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS")
         self.s.start_pairing()
         return previous
+
+    def selection(self):
+        """What the phone keeps, by folder and path."""
+        raw = self.device.app_read("cat", "files/selection.json")
+        try:
+            return None if raw is None else json.loads(raw)["folders"]
+        except (ValueError, KeyError):
+            return None
+
+    def shares(self, folders):
+        """The computers of each folder in the phone's config."""
+        return {folder["id"]: {device["deviceID"] for device in folder["devices"]} - {self.s.phone_id} for folder in folders}
+
+    def remember(self):
+        def take(folders):
+            self.kept_shares = self.shares(folders)
+            return True
+        self.kept_selection = self.selection()
+        # The case selected a file before.
+        return None if not self.kept_selection else self.device.phone_holds("/rest/config/folders", take)
+
+    def folders_are_back(self):
+        self.s.wait(60, "the folders are back with their computers", self.device.phone_holds, "/rest/config/folders",
+                    lambda folders: self.shares(folders) == self.kept_shares)
+        self.s.wait(20, "the selection is back", lambda: None if (now := self.selection()) is None else now == self.kept_selection)
+        self.s.check(f"the restore brought back {len(self.kept_shares)} folder with its computers and the selection")
 
     # Backup files, through Android's file picker.
 
@@ -198,6 +258,7 @@ class BackupCases:
         self.s.wait_probe(60, "Syncthing runs with the previous device ID",
                           lambda d: d["engine"]["running"] and d["engine"]["deviceId"] == previous)
         self.s.phone_id = previous
+        self.folders_are_back()
 
     def syncs_again(self, name, source, before, backend=None):
         """The computer takes the phone back without a question and its files stay as they were."""
@@ -211,7 +272,8 @@ class BackupCases:
         self.s.check("the computer accepted the phone without a question, and its files are unchanged")
 
     def asks_again(self, previous):
-        """With another ID the computers and folders are back, and the computer has to accept the phone."""
+        """With another ID the computers and folders are back, and sync goes on once the computer accepts the phone."""
+        self.folders_are_back()
         self.s.peer_command("DELETE", f"/rest/config/devices/{previous}")
         self.s.peer_address_local()
         self.s.set_static_peer_address()
@@ -219,6 +281,11 @@ class BackupCases:
         self.s.cursor()
         self.s.expect("the phone keeps its new ID", lambda d: d["engine"]["deviceId"] == self.s.phone_id)
         self.s.check("the restored phone has a new ID, which the computer has to accept")
+        self.s.accept_phone()
+        self.s.share_with_phone()
+        self.s.wait(120, f"{self.pairing_file}, selected before the reinstall, downloads again",
+                    self.device.matches_peer_file, self.s.peer_dir, self.pairing_file)
+        self.s.check("once accepted, the phone downloads what was selected before the reinstall")
 
     # The cases.
 
@@ -230,10 +297,11 @@ class BackupCases:
 
     def google_backup(self):
         try:
-            self.android_backup(True, encrypted=True)
+            self.android_backup(encrypted=True)
             self.paired()
             before = tree(self.s.peer_dir)
             self.back_up("Android stored an encrypted backup", lambda raw: record_says(raw, encrypted=True))
+            self.stores("settings", "identity")
             previous = self.reinstall()
             self.same_id(previous)
             self.syncs_again(self.pairing_file, self.s.peer_dir, before)
@@ -242,14 +310,16 @@ class BackupCases:
 
     def switch_off(self):
         try:
-            self.android_backup(True, encrypted=True)
+            self.android_backup(encrypted=True)
             self.paired()
             self.back_up("Android stored an encrypted backup", lambda raw: record_says(raw, encrypted=True))
+            self.stores("settings", "identity")
             self.settings("Back up to Google")
             self.ui.tap_switch("Back up to Google")
             self.s.wait(20, "Back up to Google is off", negate(self.ui.checked), "Back up to Google")
             self.close_settings()
             self.back_up("the backup is gone after a run with the switch off", lambda raw: "lastBackup" not in raw)
+            self.stores()
             self.save_file(with_id=False)
             previous = self.reinstall()
             self.new_id(previous)
@@ -260,9 +330,10 @@ class BackupCases:
 
     def unencrypted_transport(self):
         try:
-            self.android_backup(True, encrypted=False)
+            self.android_backup(encrypted=False)
             self.paired()
             self.back_up("the app saw no encryption", lambda raw: record_says(raw, encrypted=False))
+            self.stores()
             self.save_file(with_id=True)
             previous = self.reinstall()
             self.new_id(previous)
@@ -272,12 +343,7 @@ class BackupCases:
             self.reset()
 
     def file_with_the_id(self):
-        self.android_backup(False)
-        packages = self.device.read("pm list packages")
-        if packages is None:
-            raise Failure("could not list the installed packages")
-        google = "package:com.google.android.gms" in packages.splitlines()
-        self.s.log(f"Google services on this image: {'yes' if google else 'no'}")
+        self.s.switch_android_backup(False)
         peer = Peer(self.s.out / "peer.test", Path(os.environ["PEER_RUN"]) / "backup-untrusted",
                     os.environ["BIND_IP"], os.environ["HOST_IP"], self.s.out / "backup-peer.log")
         source = Path(os.environ["PEER_RUN"]) / "backup-source"
@@ -292,6 +358,8 @@ class BackupCases:
             private += self.private_key()
             self.restore_file(keep_id=True)
             self.same_id(previous)
+            self.s.wait(15, "the untrusted computer is still untrusted", self.device.phone_holds,
+                        f"/rest/config/devices/{peer.device_id}", lambda d: d["untrusted"] is True)
             self.syncs_again(SECRET_FILE, source, before, peer)
             self.s.wait(15, "no folder asks for its password", negate(self.ui.has), "Folder password")
             self.s.check("the folder with a password syncs after the restore without a question")
