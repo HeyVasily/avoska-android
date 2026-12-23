@@ -121,6 +121,8 @@ is stopped. With a wrong or missing folder password, the phone gets Syncthing's
 Failure event with the exact text the app recognises and no
 `ClusterConfigReceived` from that peer; the app's fix (the folder's device list
 with the password, the device's trust unchanged) lets the download through.
+`TestBridgePasswordFolderAddedWhileConnected`: a download over connections that were
+open before the folder got its password fails, and works in the next session.
 Staging tests list and discard parts by folder and name with Syncthing stopped
 or running, skip the part a running job writes, and remove parts no bitmap
 names, including those whose bitmap lacks the file's name.
