@@ -115,6 +115,7 @@ internal class RestSyncEngine(
         val failedAccepts: Set<String> = emptySet(),
         val indexedFolders: Set<String> = emptySet(),
         val folderConnections: Map<String, TimeMark> = emptyMap(),
+        /** Computers with a connection, also one that they are about to refuse; see [confirmed]. */
         val connected: Set<String> = emptySet(),
         /** Null until Syncthing's device statistics are first read; then only they count. */
         val lastSeen: Map<String, Instant>? = null,
@@ -138,7 +139,14 @@ internal class RestSyncEngine(
         val listConfirmed: Map<String, Long> = emptyMap(),
         /** Direct addresses each computer last connected on ([knownAddresses]), dialed first at the next start. */
         val knownAddresses: Map<String, List<String>> = emptyMap(),
-    )
+        val approval: ApprovalWatch = ApprovalWatch(),
+    ) {
+        /**
+         * Connected computers that sent their cluster configuration. Syncthing also reports, for about
+         * a second at each dial, a connection to a computer that has not accepted the phone.
+         */
+        val confirmed: Set<String> get() = if (running) connected intersect indexActivity.keys else emptySet()
+    }
 
     /** One folder's global tree and local copies, as last read. */
     private data class FolderData(
@@ -365,7 +373,7 @@ internal class RestSyncEngine(
         if (trace !== EngineTrace.NONE) scope.launch { transfers.state.collect(trace::transfer) }
         scope.launch {
             var previous = emptySet<String>()
-            live.map { if (it.running) it.connected else emptySet() }.distinctUntilChanged().collect { connected ->
+            live.map { it.confirmed }.distinctUntilChanged().collect { connected ->
                 (connected - previous).forEach { DiagnosticLog.info("Computer ${DiagnosticText.field(DiagnosticText.shortId(it))} connected") }
                 (previous - connected).forEach { DiagnosticLog.info("Computer ${DiagnosticText.field(DiagnosticText.shortId(it))} disconnected") }
                 previous = connected
@@ -1137,7 +1145,7 @@ internal class RestSyncEngine(
         val t0 = System.nanoTime()
         ready.value = false
         sessionNetwork.value = networkJson
-        live.update { it.copy(failure = null, listed = null, encryption = EncryptionWatch(), removedThisSession = emptyMap()) }
+        live.update { it.copy(failure = null, listed = null, encryption = EncryptionWatch(), approval = ApprovalWatch(), removedThisSession = emptyMap()) }
         sessionStarts.incrementAndGet()
         localFound.value = null
         val session = try {
@@ -1227,7 +1235,7 @@ internal class RestSyncEngine(
                 trace.stopped(apiAddress)
                 live.update {
                     it.copy(running = false, listed = null, connected = emptySet(), offers = emptyList(), offersRead = false,
-                        folderConnections = emptyMap(), indexActivity = emptyMap(),
+                        folderConnections = emptyMap(), indexActivity = emptyMap(), approval = ApprovalWatch(),
                         encryption = it.encryption.copy(connected = emptySet()))
                 }
                 peerLinks.value = PeerLinks.UNKNOWN
@@ -1249,6 +1257,7 @@ internal class RestSyncEngine(
                         current.copy(
                             indexActivity = indexActivityAfterEvents(current.indexActivity, batch.peerEvents, received),
                             encryption = current.encryption.reduce(batch.peerEvents),
+                            approval = current.approval.reduce(batch.peerEvents),
                             indexedFolders = current.indexedFolders + batch.remoteIndexes.filter { (folder, eventId) ->
                                 folder !in current.removing && eventId > (current.removedThisSession[folder] ?: 0L)
                             }.keys,
@@ -2168,7 +2177,7 @@ internal class RestSyncEngine(
         val l = live.value
         val next = CachedStatus(
             l.deviceId,
-            buildDevices(l).map { it.copy(connected = false) },
+            buildDevices(l).map { it.copy(connected = false, awaitingApproval = false) },
             // Whole minutes, which is what the screen shows: a connected computer writes once a minute.
             buildFolders(l).map { f -> f.copy(listCurrent = false, listConfirmedMillis = f.listConfirmedMillis?.let { it - it % 60_000 }) },
             ownName(l),
@@ -2195,12 +2204,13 @@ internal class RestSyncEngine(
             Device(
                 it.id,
                 it.name.ifBlank { null },
-                connected = l.running && it.id in l.connected,
+                connected = it.id in l.confirmed,
                 untrusted = it.untrusted,
                 password = l.encryption.problems[it.id],
                 introducer = it.introducer,
                 introducedBy = it.introducedBy,
                 lastSeen = lastSeenOf(l.lastSeen, it.id, cached?.devices?.firstOrNull { cached -> cached.id == it.id }?.lastSeen),
+                awaitingApproval = it.id in l.approval.awaiting,
             )
         }
     } ?: cached?.devices.orEmpty()

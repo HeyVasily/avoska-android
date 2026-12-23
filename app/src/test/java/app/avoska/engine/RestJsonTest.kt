@@ -214,22 +214,24 @@ class RestJsonTest {
         val batch = parseEvents(
             json(
                 """
-                [{"id":7,"type":"DeviceConnected","data":{"id":"$peer"}},
+                [{"id":6,"type":"DeviceConnected","data":{"id":"$peer","deviceName":""}},
+                 {"id":7,"type":"DeviceConnected","data":{"id":"$peer","deviceName":"Home PC"}},
                  {"id":8,"type":"RemoteIndexUpdated","data":{"device":"$peer","folder":"e2e-media","items":5}},
                  {"id":9,"type":"FolderSummary","data":{"folder":"other","summary":{}}},
                  {"id":10,"type":"RemoteIndexUpdated","data":{"device":"$peer","folder":"e2e-media","items":0}}]
                 """,
             ),
-            since = 6,
+            since = 5,
         )
         assertEquals(
             EventBatch(
                 lastId = 10,
-                count = 4,
+                count = 5,
                 changedFolders = setOf("e2e-media", "other"),
                 configChanged = false,
                 peerEvents = listOf(
                     SyncthingEvent("DeviceConnected", device = peer),
+                    SyncthingEvent("DeviceConnected", device = peer, deviceName = "Home PC"),
                     SyncthingEvent("RemoteIndexUpdated", device = peer),
                     SyncthingEvent("RemoteIndexUpdated", device = peer),
                 ),

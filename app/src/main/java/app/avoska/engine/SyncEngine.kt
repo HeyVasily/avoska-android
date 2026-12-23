@@ -272,6 +272,7 @@ data class PendingDevice(val id: String, val name: String)
 data class Device(
     val id: String,
     val name: String?,
+    /** It has sent its cluster configuration on its current connection, so it has accepted the phone. */
     val connected: Boolean,
     /** Folders shared with it take a folder password. */
     val untrusted: Boolean = false,
@@ -281,6 +282,11 @@ data class Device(
     val introducedBy: String? = null,
     /** When Syncthing last saw the device connected; null if never. */
     val lastSeen: java.time.Instant? = null,
+    /**
+     * It answered in this session and closed the connection because it has not accepted the phone
+     * ([ApprovalWatch]). False says nothing: a computer can also refuse without an answer.
+     */
+    val awaitingApproval: Boolean = false,
 )
 
 data class SharedFolder(
