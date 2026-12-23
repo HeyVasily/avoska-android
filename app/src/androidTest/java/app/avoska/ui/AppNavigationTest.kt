@@ -1,6 +1,5 @@
 package app.avoska.ui
 
-import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
@@ -38,7 +37,6 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.window.Dialog
 import androidx.core.app.ActivityOptionsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import app.avoska.AppSettings
 import app.avoska.AppContainer
 import app.avoska.R
@@ -396,8 +394,8 @@ class AppNavigationTest {
             compose.onNode(hasSetTextAction()).performTextReplacement(to)
             compose.onNode(hasText(label(R.string.rename_confirm)) and hasClickAction()).performClick()
             compose.onNode(hasSetTextAction()).assertDoesNotExist()
-            // The sheet is a window of its own, so Back goes through the system.
-            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            // The sheet's own action: a Back key could reach the window of the dialog that is still closing.
+            compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss)
             compose.waitUntil(5_000) { compose.onAllNodesWithText(label(R.string.action_rename)).fetchSemanticsNodes().isEmpty() }
         }
         rename(own, "Attic server")
