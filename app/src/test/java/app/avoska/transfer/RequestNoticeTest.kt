@@ -32,6 +32,16 @@ class RequestNoticeTest {
     }
 
     @Test
+    fun aQuietRunTellsNothingNewKeepsTheNotificationAndForgetsNoRequest() {
+        assertEquals(
+            RequestNotice(setOf("a"), alert = false, notified = setOf("a")),
+            requestNotice(open = setOf("a", "new"), notified = setOf("a", "answered"), showing = setOf("a", "answered"), quiet = true),
+        )
+        // The process ended before "a" was saved: the notification has told it.
+        assertEquals(setOf("a"), requestNotice(setOf("a", "new"), emptySet(), setOf("a"), quiet = true).notified)
+    }
+
+    @Test
     fun anAnsweredOrWithdrawnRequestLeavesAndIsNewWhenItReturns() {
         val left = requestNotice(open = setOf("b"), notified = setOf("a", "b"), showing = setOf("a", "b"))
         assertEquals(RequestNotice(setOf("b"), alert = false, notified = setOf("b")), left)

@@ -185,9 +185,10 @@ If every device that shares a folder with files left stays disconnected for 10 m
 
 **Requests.** At the end of every run Avoska reads which computers ask to connect and which folders the phone's computers share that it does not have. If Avoska is not on the screen, it tells about each new one once:
 
-- "“Office PC” wants to connect", with the start of its ID, or "Home PC shares “Photos”". Several are one notification, "2 requests from computers", with a line for each.
+- "“Office PC” wants to connect", with the start of its ID, or "Home PC shares “Photos”". Several are one notification, "2 requests from computers", with a line for each of the first six.
 - A tap opens Your computers with the questions. The notification has no buttons, and nothing is accepted from it.
 - A request that was answered or withdrawn leaves the notification at the end of the next run. Opening Avoska or dismissing the notification removes it, and the requests in it are not told about again.
+- A run that ends while any screen of Avoska is open, also the share screen over another app, tells nothing new: a request still unanswered is told about after a later run. The notification already there stays, without what was answered.
 - A folder the user removed from the phone is not told about while the computer still shares it.
 - It has its own channel, "Computers and shared folders". With notifications off nothing is lost: the request stays in the app, and the first run after they are allowed tells about it.
 

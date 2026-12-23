@@ -18,8 +18,12 @@ private const val CHANNEL = "requests"
 private const val NOTIFICATION_ID = 722
 private const val ACTION_OPEN = "app.avoska.requests.OPEN"
 private const val EXTRA_TAP = "app.avoska.requests.TAP"
-private const val EXTRA_KEYS = "app.avoska.requests.KEYS"
+private const val EXTRA_POST = "app.avoska.requests.POST"
 private const val NOTIFIED = "notified"
+private const val SHOWN = "shown"
+private const val POST = "post"
+/** Android shows about six lines of a notification; the title has the number of all. */
+private const val LINES = 6
 
 /** What the notification of requests shows after a run. [alert]: one of them is new, so it makes a sound. */
 internal data class RequestNotice(val shown: Set<String>, val alert: Boolean, val notified: Set<String>)
@@ -27,13 +31,14 @@ internal data class RequestNotice(val shown: Set<String>, val alert: Boolean, va
 /**
  * Each request is new once: not [notified] before and not in the notification [showing] now. The
  * notification keeps its other requests while they are [open]; one the user dismissed does not return.
+ * While the user cannot be told, [quiet], a new request stays new for a later run.
  */
-internal fun requestNotice(open: Set<String>, notified: Set<String>, showing: Set<String>): RequestNotice {
-    val new = open - notified - showing
+internal fun requestNotice(open: Set<String>, notified: Set<String>, showing: Set<String>, quiet: Boolean = false): RequestNotice {
+    val new = if (quiet) emptySet() else open - notified - showing
     return RequestNotice(
         shown = open.filterTo(mutableSetOf()) { it in showing || it in new },
         alert = new.isNotEmpty(),
-        notified = open,
+        notified = if (quiet) open.filterTo(mutableSetOf()) { it in notified || it in showing } else open,
     )
 }
 
@@ -50,7 +55,11 @@ internal class RequestNotifications(
             manager.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
     },
 ) {
-    /** The requests the user was notified about and that were still open at the last run. */
+    /**
+     * [NOTIFIED]: the requests the user was notified about and that were still open at the last run.
+     * [SHOWN]: those in the notification numbered [POST]. They are kept here, not in the notification,
+     * because Android limits its size and Syncthing keeps every computer that ever asked.
+     */
     private val saved = context.getSharedPreferences("request-notifications", Context.MODE_PRIVATE)
 
     fun createChannel() {
@@ -64,26 +73,27 @@ internal class RequestNotifications(
     /** Avoska is on the screen, with the questions on its own screens. */
     fun clear() = manager.cancel(NOTIFICATION_ID)
 
-    /** The [requests] at the end of a run. Those nobody could be told about now stay new for a later run. */
+    /**
+     * The [requests] at the end of a run. While any screen of Avoska is [onScreen], also the share
+     * screen, nothing new is told; the notification only loses what is no longer open.
+     */
     fun update(requests: OpenRequests, onScreen: Boolean) {
         val lines = requests.lines()
         val notified = saved.getStringSet(NOTIFIED, null).orEmpty()
-        if (onScreen || !allowed()) {
-            clear()
-            save(notified intersect lines.keys)
-            return
-        }
-        val showing = manager.activeNotifications.firstOrNull { it.id == NOTIFICATION_ID }
-            ?.notification?.extras?.getStringArray(EXTRA_KEYS).orEmpty().toSet()
-        val notice = requestNotice(lines.keys, notified, showing)
+        val showing = showing(notified)
+        val notice = requestNotice(lines.keys, notified, showing, quiet = onScreen || !allowed())
         if (notice.shown.isEmpty()) clear()
         else if (notice.alert || notice.shown != showing) show(lines.filterKeys { it in notice.shown }, notice.alert)
         // Saved after the notification: a process that ends in between finds the requests in it.
-        save(notice.notified)
+        saved.edit().putStringSet(NOTIFIED, notice.notified).commit()
     }
 
-    private fun save(notified: Set<String>) {
-        saved.edit().putStringSet(NOTIFIED, notified).commit()
+    /** The requests in the notification, if it is still there. */
+    private fun showing(notified: Set<String>): Set<String> {
+        val active = manager.activeNotifications.firstOrNull { it.id == NOTIFICATION_ID } ?: return emptySet()
+        val shown = saved.getStringSet(SHOWN, null).orEmpty()
+        // The process ended before the next notification was posted: this is the one before, without the new ones.
+        return if (active.notification.extras.getLong(EXTRA_POST) == saved.getLong(POST, 0)) shown else shown intersect notified
     }
 
     /** One request: [title] says it alone, [text] stands under it, [line] says it in a list. */
@@ -102,7 +112,7 @@ internal class RequestNotifications(
             )
         }
         offers.forEach { offer ->
-            val label = computerName(offer.label).ifEmpty { offer.folderId }
+            val label = computerName(offer.label).ifEmpty { computerName(offer.folderId) }
             val title = context.getString(R.string.folder_request, names[offer.deviceId] ?: DeviceIds.short(offer.deviceId), label)
             put("folder\n${offer.deviceId}\n${offer.folderId}", Line(title, null, title))
         }
@@ -110,6 +120,8 @@ internal class RequestNotifications(
 
     @SuppressLint("MissingPermission")
     private fun show(lines: Map<String, Line>, alert: Boolean) {
+        val post = saved.getLong(POST, 0) + 1
+        saved.edit().putStringSet(SHOWN, lines.keys).putLong(POST, post).commit()
         val only = lines.values.singleOrNull()
         val title = only?.title ?: context.resources.getQuantityString(R.plurals.requests_title, lines.size, lines.size)
         val builder = Notification.Builder(context, CHANNEL)
@@ -119,10 +131,9 @@ internal class RequestNotifications(
             .setContentIntent(open())
             .setAutoCancel(true)
             .setOnlyAlertOnce(!alert)
-            .addExtras(Bundle().apply { putStringArray(EXTRA_KEYS, lines.keys.toTypedArray()) })
+            .addExtras(Bundle().apply { putLong(EXTRA_POST, post) })
         if (only == null) {
-            // Android shows about six lines; the title has the number of all.
-            builder.setStyle(Notification.InboxStyle().also { style -> lines.values.forEach { style.addLine(it.line) } })
+            builder.setStyle(Notification.InboxStyle().also { style -> lines.values.take(LINES).forEach { style.addLine(it.line) } })
         }
         manager.notify(NOTIFICATION_ID, builder.build())
     }

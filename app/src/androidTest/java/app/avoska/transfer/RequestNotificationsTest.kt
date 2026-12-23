@@ -102,6 +102,64 @@ class RequestNotificationsTest {
         awaitShown { it.title() == "“Office PC” wants to connect" }
     }
 
+    /** The share screen is over another app and has no questions; a run may end under it. */
+    @Test
+    fun aRunUnderTheShareScreenKeepsTheNotificationAndLeavesNewRequestsForLater() {
+        endRun(stranger)
+        awaitShown { true }
+        val posted = postTime()
+        endRun(stranger, offers = listOf(photos), onScreen = true)
+        SystemClock.sleep(500)
+        assertEquals("“Office PC” wants to connect", shown()?.notification?.title())
+        assertEquals("posted again", posted, postTime())
+        endRun(stranger, offers = listOf(photos))
+        awaitShown { it.title() == "2 requests from computers" }
+        endRun(offers = listOf(photos), onScreen = true)
+        awaitShown { it.title() == "Home PC shares “Photos from work”" }
+    }
+
+    @Test
+    fun anyNumberOfRequestsFitsAndIsToldOnce() {
+        val crowd = Array(5_000) { PendingDevice("%07d-REST-OF-A-LONG-DEVICE-ID-AS-SYNCTHING-GIVES-IT-TO-US".format(it), "W".repeat(64)) }
+        endRun(*crowd)
+        assertEquals(6, awaitShown { it.title() == "5000 requests from computers" }.lines()?.size)
+        val posted = postTime()
+        endRun(*crowd)
+        SystemClock.sleep(500)
+        assertEquals("posted again", posted, postTime())
+        endRun(*crowd.copyOfRange(0, 4_999))
+        awaitShown { it.title() == "4999 requests from computers" }
+        RequestNotifications(context).clear()
+        awaitGone()
+        endRun(*crowd)
+        awaitShown { it.title() == "“${"W".repeat(64)}” wants to connect" }
+    }
+
+    /** The process ended around a notification: the requests in it and its number are saved before it, those told after. */
+    @Test
+    fun aProcessThatEndsAroundTheNotificationNeitherLosesNorRepeatsARequest() {
+        endRun(stranger)
+        awaitShown { true }
+        saved.edit().remove("notified").commit()
+        val posted = postTime()
+        endRun(stranger)
+        SystemClock.sleep(500)
+        assertEquals("posted again", posted, postTime())
+
+        // Saved as shown with the next number, never posted: the new one is told, both are counted.
+        val shownKeys = checkNotNull(saved.getStringSet("shown", null))
+        saved.edit().putStringSet("shown", shownKeys + "folder\n${photos.deviceId}\n${photos.folderId}")
+            .putLong("post", saved.getLong("post", 0) + 1).commit()
+        endRun(stranger, offers = listOf(photos))
+        awaitShown { it.title() == "2 requests from computers" && it.lines()?.size == 2 }
+    }
+
+    @Test
+    fun aFolderWithoutALabelShowsItsCleanedId() {
+        endRun(offers = listOf(FolderOffer("ph\u202Eoto\ns", "\u3164", DemoData.HOME_PC_ID)))
+        awaitShown { it.title() == "Home PC shares “photo s”" }
+    }
+
     @Test
     fun aTapOpensYourComputersAndOpeningAvoskaClearsTheNotification() {
         endRun(stranger)
