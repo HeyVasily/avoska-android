@@ -434,6 +434,23 @@ class SetupViewModelTest {
         assertEquals(listOf(music, photos), phone.engine.accepts)
     }
 
+    /** The app was closed within the minute; it opens much later with a new offer already read. */
+    @Test
+    fun anOfferFoundAfterTheMinuteIsAskedAlsoWhenTheAppWasClosed() = accepting { phone ->
+        phone.engine.connect(A, offers = listOf(photos))
+        advanceTimeBy(3_000)
+        phone.model.remove(setOf(B))
+        phone.model.openFiles()
+        phone.settings.updateSetup { it?.copy(doneAt = mapOf(A to currentTime)) }
+        advanceTimeBy(36_000_000)
+        phone.engine.connect(A, offers = listOf(music))
+        backgroundScope.launch { phone.model.prune(onScreen = false) }
+        advanceTimeBy(5_000)
+        assertEquals(listOf(photos), phone.engine.accepts)
+        assertEquals(listOf(music), phone.state.asked.map { it.offer })
+        assertNull(phone.setup)
+    }
+
     /** Both computers are off with an offer Syncthing kept from before; only the second one comes back. */
     @Test
     fun theSecondOfTwoOfflineComputersIsSetUpWhileTheFirstStaysAway() = accepting { phone ->

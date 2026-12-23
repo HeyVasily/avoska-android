@@ -57,6 +57,8 @@ class SetupModelTest {
         val music = FolderOffer("music", "Music", A)
         val offering = ready.copy(pendingOffers = listOf(music))
         assertEquals(setup, pruned(done, offering, now = 130_000))
+        assertEquals("the minute was over before the offer", Setup(setOf(B)), pruned(done, offering, now = 160_000))
+        assertEquals("the clock was set back", Setup(setOf(B)), pruned(done, offering, now = 99_999))
         assertEquals(done, pruned(setup, offering.copy(removedFolders = setOf("music"))))
         assertEquals("it waits for Try again", done, pruned(setup, offering, accepts = AcceptMemory(failed = setOf(music))))
         // At a start the offers are not read yet: a saved time still counts, a new one does not begin.

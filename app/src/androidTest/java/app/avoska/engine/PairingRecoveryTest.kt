@@ -28,6 +28,7 @@ import app.avoska.AvoskaApp
 import app.avoska.R
 import app.avoska.syncthing.bridge.Bridge
 import app.avoska.ui.AppNavigation
+import app.avoska.ui.KeyboardClosed
 import app.avoska.ui.Screen
 import app.avoska.ui.theme.AvoskaTheme
 import app.avoska.ui.common.formatSize
@@ -307,7 +308,7 @@ class PairingRecoveryTest {
                     val resources = checkNotNull(activity).resources
                     val stack = listOf(Screen.Files(other), Screen.FolderPassword(FOLDER, peer, forOffer = true))
                     val settings = AppSettings()
-                    setContent { AvoskaTheme { AppNavigation(engine, settings, stack, onExit = {}) } }
+                    setContent { KeyboardClosed { AvoskaTheme { AppNavigation(engine, settings, stack, onExit = {}) } } }
                     onNode(hasSetTextAction()).performTextReplacement("offer fixture entry")
                     onNodeWithText(resources.getString(R.string.accept)).performClick()
                     waitUntil(timeoutMillis = 15_000) { unpause.count == 0L }

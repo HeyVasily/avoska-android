@@ -35,7 +35,8 @@ internal const val SETUP_END_MILLIS = 60_000L
  * [setup] after [status] at [now], by the wall clock. A computer leaves it once removed
  * ([configuredBefore]: seen in the live configuration since the app started, so one that a restore
  * is about to add stays) and, off Your computers ([onScreen]), [SETUP_END_MILLIS] after it became
- * ready with no offer left to accept by itself. A new offer within that time starts it again.
+ * ready with no offer left to accept by itself. A new offer within that time starts it again; one
+ * found after it, as when the app was closed meanwhile, does not. A clock set back ends it too.
  */
 internal fun prunedSetup(
     setup: Setup,
@@ -49,15 +50,15 @@ internal fun prunedSetup(
     val seen = setup.copy(unseen = setup.unseen - connected)
     val configured = status.devices.map { it.id }.toSet()
     val waiting = status.offerPlan(seen, accepts).automatic.map { it.deviceId }.toSet()
+    fun over(at: Long) = now - at !in 0 until SETUP_END_MILLIS
     val doneAt = if (onScreen) emptyMap() else seen.computers.mapNotNull { id ->
         // Until the offers are read, only a time saved before counts.
         val at = seen.doneAt[id] ?: now.takeIf { status.offersRead }
-        at?.takeIf { status.isReady(id, seen) && id !in waiting }?.let { id to it }
+        at?.takeIf { status.isReady(id, seen) && (over(it) || id !in waiting) }?.let { id to it }
     }.toMap()
     return seen.copy(doneAt = doneAt).without(seen.computers.filterTo(mutableSetOf()) { id ->
         (status.configurationRead && id in configuredBefore && id !in configured) ||
-            // A clock set back ends it too.
-            doneAt[id]?.let { now - it !in 0 until SETUP_END_MILLIS } == true
+            doneAt[id]?.let(::over) == true
     })
 }
 
