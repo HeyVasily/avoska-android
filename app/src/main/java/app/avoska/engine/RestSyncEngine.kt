@@ -220,7 +220,10 @@ internal class RestSyncEngine(
     private val holdLock = sessionHolds.lock
     private var reconnectPending = false
 
-    /** A new session once no transfer holds this one. */
+    /**
+     * A new session once no transfer holds this one. Also after a write of a folder password: Syncthing
+     * gives it to a computer's first connection only and downloads through the others, which fail without it.
+     */
     private fun restartWhenIdle() = synchronized(holdLock) {
         reconnectPending = true
         reconnectIfIdle()
@@ -914,6 +917,7 @@ internal class RestSyncEngine(
                 if (accepted) {
                     live.update { it.copy(config = config) }
                     saveCache()
+                    if (share == null && !password.isNullOrEmpty()) reconnect = true
                 }
                 if (accepted) AutomaticFolderAcceptResult.Accepted else AutomaticFolderAcceptResult.Failed
             } catch (e: CancellationException) {
@@ -945,7 +949,7 @@ internal class RestSyncEngine(
                 if (!writeFolderDevice(api, folderId, deviceId, password, requireExistingShare = true)) {
                     api.patch("rest", "config", "folders", folderId, body = JsonObject(emptyMap()))
                 }
-            }
+            }.also { written -> if (written) restartWhenIdle() }
         }
         synchronized(passwordWrites) { passwordWrites[key] = write }
         write.invokeOnCompletion {
@@ -1242,7 +1246,7 @@ internal class RestSyncEngine(
         try {
             val complete = configLock.withLock {
                 if (live.value.listed == null) reconnect = recoverFolderRemovals(rest)
-                restorePending(rest)
+                if (restorePending(rest)) reconnect = true
                 val config = readConfig(rest)
                 val connectionsJson = rest.get("rest", "system", "connections")
                 val connections = parseConnections(connectionsJson)
@@ -1320,15 +1324,17 @@ internal class RestSyncEngine(
 
     /**
      * Adds the computers and folders of a pending restore whose identity is installed and whose local
-     * part is applied, then clears it. A failure keeps it for the next refresh. Called with configLock held.
+     * part is applied, then clears it. A failure keeps it for the next refresh. True once it restored folder passwords.
+     * Called with configLock held.
      */
-    private fun restorePending(rest: RestApi) {
-        val pending = pendingRestore ?: return
+    private fun restorePending(rest: RestApi): Boolean {
+        val pending = pendingRestore ?: return false
         try {
-            val result = restorePending(rest, pending, live.value.deviceId, dataRoot, selection.folderRemovals()) ?: return
+            val result = restorePending(rest, pending, live.value.deviceId, dataRoot, selection.folderRemovals()) ?: return false
             restoreFailureLogged = false
             Log.i(TAG, "restore: added ${result.computers} computers and ${result.folders} folders")
             DiagnosticLog.info("Restored ${result.computers} computers and ${result.folders} folders")
+            return result.passwords
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1337,6 +1343,7 @@ internal class RestSyncEngine(
             // Refreshes retry it; the event log gets the first failure of each session.
             if (!restoreFailureLogged) DiagnosticLog.error("restoring computers and folders", e)
             restoreFailureLogged = true
+            return false
         }
     }
 

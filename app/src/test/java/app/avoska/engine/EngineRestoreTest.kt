@@ -101,6 +101,29 @@ class EngineRestoreTest {
         assertEquals("KEPT", cache.load()?.thisDeviceId)
     }
 
+    /** Syncthing downloads through connections that never got the password of a folder added while they were open. */
+    @Test
+    fun aNewFolderPasswordStartsANewSession() = test {
+        val engine = engine()
+        engine.setAppVisible(true)
+        engine.status.first { it.listSource == ListSource.LIVE }
+        fun sessions() = syncthing.journal.count { it == "start PHONE" }
+        assertEquals(1, sessions())
+
+        syncthing.offers = """{"plans":{"offeredBy":{"${EngineRunTest.PEER}":{"label":"Plans","remoteEncrypted":true}}}}"""
+        assertTrue(engine.acceptFolder(FolderOffer("plans", "Plans", EngineRunTest.PEER, remoteEncrypted = true), "a password"))
+        until { sessions() == 2 }
+
+        assertTrue(engine.setFolderPassword("plans", EngineRunTest.PEER, "another password").await())
+        until { sessions() == 3 }
+
+        val shared = PasswordFolder("notes", "Notes", emptyMap(), listOf(PasswordShare(EngineRunTest.PEER, "a third password")))
+        restore.write(document, localApplied = true, secrets = BackupSecrets(null, listOf(shared)))
+        engine.restoreSaved()
+        until { sessions() == 4 }
+        assertFalse(restore.exists())
+    }
+
     /** Its first attempt can have reached the computers under the replaced ID. */
     @Test
     fun aChangeFromThePhoneKeepsTheIdsOfItsAttempts() = test {

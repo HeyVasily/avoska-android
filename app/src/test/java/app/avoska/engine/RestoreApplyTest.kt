@@ -143,7 +143,7 @@ class RestoreApplyTest {
         assertThrows(IOException::class.java) { restorePending(syncthing.api, pending, own, dataRoot, setOf("removed")) }
         assertEquals(folders, pending.read()?.secrets?.passwordFolders)
         syncthing.onFolderPut = {}
-        assertEquals(RestoreResult(0, 1), restorePending(syncthing.api, pending, own, dataRoot, setOf("removed")))
+        assertEquals(RestoreResult(0, 1, passwords = true), restorePending(syncthing.api, pending, own, dataRoot, setOf("removed")))
         assertFalse(pending.exists())
 
         assertEquals(mapOf(
@@ -156,7 +156,7 @@ class RestoreApplyTest {
         assertEquals("only password shares: untrusted, as after an accept", setOf(nas), config.devices.filter { it.untrusted }.map { it.id }.toSet())
 
         syncthing.mutations.clear()
-        assertEquals(RestoreResult(0, 0), applyRestore(syncthing.api, document, own, dataRoot, setOf("removed"), folders))
+        assertEquals(RestoreResult(0, 0, passwords = true), applyRestore(syncthing.api, document, own, dataRoot, setOf("removed"), folders))
         assertEquals(emptyList<String>(), syncthing.mutations)
     }
 

@@ -14,10 +14,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,6 +31,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -211,6 +217,19 @@ class EngineRunTest {
         /** A download has begun, so its transfer holds the session. */
         val downloading get() = batch.isNotEmpty()
 
+        /** The configured folders, which a write changes, and the offers of the computer. */
+        val folders = ConcurrentHashMap(mapOf(
+            FOLDER to Json.parseToJsonElement("""{"id":"$FOLDER","path":"/elsewhere","devices":[{"deviceID":"$PEER"}]}""").jsonObject,
+        ))
+        @Volatile var offers = "{}"
+
+        private fun folder(request: Request): JsonObject {
+            val id = request.url.pathSegments.last()
+            val written = request.body?.let { body -> Json.parseToJsonElement(Buffer().also(body::writeTo).readUtf8()).jsonObject }
+            if (written != null) folders[id] = JsonObject(folders[id].orEmpty() + written)
+            return folders.getValue(id)
+        }
+
         private fun identity(name: String) = FileIdentity(name, 4, "2026-01-01T00:00:00Z", "v1", "hash-$name")
 
         val rest: OkHttpClient = OkHttpClient.Builder().addInterceptor { chain ->
@@ -218,8 +237,8 @@ class EngineRunTest {
             // The first refresh waits for the events, so no run plans or ends before them.
             if (url.encodedPath == "/rest/config") check(connected.await(30, TimeUnit.SECONDS)) { "no events were handled" }
             val body = when (url.encodedPath) {
-                "/rest/config" -> """{"devices":[{"deviceID":"$PEER"}],
-                    "folders":[{"id":"$FOLDER","path":"/elsewhere","devices":[{"deviceID":"$PEER"}]}]}"""
+                "/rest/config" -> """{"devices":[{"deviceID":"$PEER"}],"folders":${folders.values}}"""
+                "/rest/cluster/pending/folders" -> offers
                 "/rest/system/connections" -> """{"connections":{"$PEER":{"connected":true,"isLocal":true}}}"""
                 "/rest/events" -> if (url.queryParameter("since") == "0") {
                     val list = """,{"id":2,"type":"ClusterConfigReceived","data":{"device":"$PEER"}}"""
@@ -233,7 +252,7 @@ class EngineRunTest {
                     Thread.sleep(100)
                     "[]"
                 }
-                else -> "{}"
+                else -> if (url.encodedPath.startsWith("/rest/config/folders/")) folder(chain.request()).toString() else "{}"
             }
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(body.toResponseBody()).build()

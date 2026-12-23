@@ -8,7 +8,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import java.io.IOException
 
-internal data class RestoreResult(val computers: Int, val folders: Int)
+internal data class RestoreResult(val computers: Int, val folders: Int, val passwords: Boolean = false)
 
 /**
  * Adds the computers and folders of the pending restore whose local part is applied, and whose
@@ -76,5 +76,5 @@ internal fun applyRestore(
         addFolderShare(api, FolderOffer(f.id, f.label, share.computer), dataRoot, share.password, ::current)
         if (existing == null) added++
     }
-    return RestoreResult(computers.size, added)
+    return RestoreResult(computers.size, added, passwordFolders.isNotEmpty())
 }
