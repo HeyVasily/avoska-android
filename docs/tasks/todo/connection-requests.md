@@ -2,7 +2,7 @@
 title: Answer and notify about connection requests, rename a computer
 priority: P1
 assignee:
-depends_on: [setup-several-computers]
+depends_on: []
 touches: [app, docs]
 ---
 
