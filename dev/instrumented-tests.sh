@@ -127,9 +127,20 @@ BACKUP_TEST=app.avoska.backup.SettingsBackupAgentTest
 # QrScannerCameraTest needs the camera permission and a camera that shows the test code.
 SCANNER_TEST=app.avoska.ui.QrScannerCameraTest
 SEPARATE="$BACKUP_TEST,$SCANNER_TEST,app.avoska.engine.EngineDatabaseTest,app.avoska.engine.GoCrashTest,app.avoska.transfer.BackgroundSyncTest,$SCHEDULE_TEST,$UIDT_FIXTURE,$UIDT_JOB_TEST,$UIDT_HOME_TEST"
+# instrument <seconds> <output> <arguments>: one am instrument run, shown line by line and kept in
+# the output file. A run past its limit hangs: the script ends there, so its logs are still saved.
+instrument() {
+  local limit=$1 output=$2 rc
+  shift 2
+  device_adb "$limit" shell am instrument -w "$@" "$RUNNER" | stdbuf -oL tr -d '\r' | tee "$output" || {
+    rc=("${PIPESTATUS[@]}")
+    case ${rc[0]} in 124 | 137) die "am instrument did not end in ${limit}s (${output##*/})" ;; esac
+    return 1
+  }
+}
 start=$(date +%s)
-adb shell am instrument -w -e pageSize "$expected" -e gojniRange "$range" -e notClass "$SEPARATE" \
-  "$RUNNER" | tr -d '\r' | tee "$OUT/instrument.txt"
+# This run takes 270 to 300 s.
+instrument 900 "$OUT/instrument.txt" -e pageSize "$expected" -e gojniRange "$range" -e notClass "$SEPARATE"
 printf 'instrumented tests: %ds\n' "$(( $(date +%s) - start ))"
 grep -qE '^OK \([1-9][0-9]* tests?\)$' "$OUT/instrument.txt" || fail "instrumented tests failed (see above)"
 for screenshot in open-source-software-settings-light open-source-software-settings-dark \
@@ -142,13 +153,13 @@ done
 # SyncJobTest clears its selection in cleanup.
 seed_uidt_work() {
   local output="$OUT/instrument-uidt-fixture-$1.txt"
-  adb shell am instrument -w -e class "$UIDT_FIXTURE" "$RUNNER" | tr -d '\r' | tee "$output"
+  instrument 120 "$output" -e class "$UIDT_FIXTURE"
   grep -qxF 'OK (1 test)' "$output" || die "could not seed pending UIDT work for $1"
 }
 uidt_tests() {
   local output="$OUT/instrument-uidt-$2.txt"
   seed_uidt_work "$2"
-  adb shell am instrument -w -e class "$1" "$RUNNER" | tr -d '\r' | tee "$output"
+  instrument 240 "$output" -e class "$1"
   grep -qE '^OK \([1-9][0-9]* tests?\)$' "$output" || fail "UIDT $2 tests failed (see above)"
 }
 uidt_tests "$UIDT_JOB_TEST" job
@@ -174,14 +185,14 @@ check_crashes() { #@after
   crash_interval_start
 }
 check_crashes "in the instrumented tests" tests
-adb shell am instrument -w -e class "$SCHEDULE_TEST" "$RUNNER" | tr -d '\r' | tee "$OUT/instrument-schedule.txt"
+instrument 120 "$OUT/instrument-schedule.txt" -e class "$SCHEDULE_TEST"
 grep -qE '^OK \([1-9][0-9]* tests?\)$' "$OUT/instrument-schedule.txt" || fail "background schedule tests failed (see above)"
 check_crashes "in the background schedule tests" schedule
-adb shell am instrument -w -e class "$BACKUP_TEST" "$RUNNER" | tr -d '\r' | tee "$OUT/instrument-backup.txt"
+instrument 120 "$OUT/instrument-backup.txt" -e class "$BACKUP_TEST"
 grep -qxF 'OK (1 test)' "$OUT/instrument-backup.txt" || fail "the settings backup test failed (see above)"
 check_crashes "in the settings backup test" backup
 if [ "${CAMERA_SHOWS_QR:-}" = 1 ]; then
-  adb shell am instrument -w -e class "$SCANNER_TEST" "$RUNNER" | tr -d '\r' | tee "$OUT/instrument-scanner.txt"
+  instrument 120 "$OUT/instrument-scanner.txt" -e class "$SCANNER_TEST"
   grep -qxF 'OK (1 test)' "$OUT/instrument-scanner.txt" || fail "the QR scanner test failed (see above)"
   check_crashes "in the QR scanner test" scanner
 else
@@ -284,8 +295,7 @@ check_crashes "during the cold starts" cold-starts
 
 # The database after the kills, then after a clean stop.
 if [ -n "$device_id" ]; then
-  adb shell am instrument -w -e class app.avoska.engine.EngineDatabaseTest -e deviceId "$device_id" \
-    "$RUNNER" | tr -d '\r' | tee "$OUT/instrument-database.txt"
+  instrument 120 "$OUT/instrument-database.txt" -e class app.avoska.engine.EngineDatabaseTest -e deviceId "$device_id"
   grep -qxF 'OK (1 test)' "$OUT/instrument-database.txt" || fail "the database test failed (see above)"
   check_crashes "in the database test" database
 fi
@@ -296,8 +306,7 @@ read_panic_log() { #@after
 }
 
 # A Go panic ends the process; the next start writes its trace to logcat.
-adb shell am instrument -w -e class app.avoska.engine.GoCrashTest "$RUNNER" | tr -d '\r' >"$OUT/instrument-go-crash.txt" || true
-cat "$OUT/instrument-go-crash.txt"
+instrument 120 "$OUT/instrument-go-crash.txt" -e class app.avoska.engine.GoCrashTest || true
 if grep -qxF 'OK (1 test)' "$OUT/instrument-go-crash.txt"; then
   fail "the Go panic did not end the process"
 else
@@ -540,10 +549,10 @@ restriction_reported() {
 # A Sync job in the background, then a process kill: JobScheduler runs the job again in a new
 # process. Prints that process's pid.
 background_sync() {
-  local pid instrument
+  local pid instrument rc=0
   adb shell cmd jobscheduler cancel -u 0 "$PKG" "$SYNC_JOB" >/dev/null 2>&1 || true
   adb shell am force-stop "$PKG" || return 1
-  adb shell am instrument -w -e class app.avoska.transfer.BackgroundSyncTest "$RUNNER" \
+  device_adb 300 shell am instrument -w -e class app.avoska.transfer.BackgroundSyncTest "$RUNNER" \
     >"$OUT/instrument-${1:-background}.txt" 2>&1 &
   instrument=$!
   wait_until 60 "the app process starts" app_running || return 1
@@ -552,7 +561,8 @@ background_sync() {
   probe_until 120 "d['job']['starts'] > 0 and d['transfer']['phase'] == 'RUNNING' and not d['session']['visible']" >/dev/null ||
     { printf 'the Sync job did not start\n' >&2; return 1; }
   adb shell run-as "$PKG" kill -9 "$pid" || return 1
-  wait "$instrument" || true
+  wait "$instrument" || rc=$?
+  case $rc in 124 | 137) printf 'am instrument did not end after the process kill\n' >&2; return 1 ;; esac
   rerun_after_kill "$pid" "process kill" || return 1
   app_pid
 }
