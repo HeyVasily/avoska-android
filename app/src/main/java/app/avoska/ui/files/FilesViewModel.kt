@@ -32,6 +32,7 @@ import app.avoska.open.OpenResult
 import app.avoska.ui.common.FolderAge
 import app.avoska.ui.common.folderAge
 import app.avoska.ui.pairing.notReady
+import app.avoska.ui.pairing.AcceptMemory
 import app.avoska.ui.pairing.offerPlan
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -295,6 +296,8 @@ class FilesViewModel(
     internal val searchOnly: Boolean = false,
     /** Starts a copy of a file of the library to shared Downloads, beyond this screen; then reports whether it was saved. */
     private val saveToDownloads: (OpenTarget, (Boolean) -> Unit) -> Unit = { _, done -> done(false) },
+    /** The accepts of the setup of computers. */
+    setupAccepts: StateFlow<AcceptMemory> = MutableStateFlow(AcceptMemory()),
 ) : ViewModel() {
     private val local = MutableStateFlow(
         when {
@@ -344,7 +347,7 @@ class FilesViewModel(
     val uiState: StateFlow<FilesUiState> =
         combine(
             engine.status,
-            settings.preferences,
+            combine(settings.preferences, setupAccepts, ::Pair),
             combine(
                 (if (searchOnly) flowOf(NO_FILES) else engine.fileList(folderId, dir)).onEach { lastListing.value = it }
                     .map<FileList, FileList?> { it }.onStart { emit(lastListing.value) },
@@ -356,10 +359,10 @@ class FilesViewModel(
             combine(indexDeadline, engine.phoneChanges, engine.copies, engine.changeQueueReadable) { _, changes, copies, readable ->
                 pendingChangeRows(changes, copies).takeIf { readable }
             },
-        ) { status, prefs, (listing, matches), _, queue ->
+        ) { status, (prefs, accepts), (listing, matches), _, queue ->
             // combine can still hold the state from before the last change, such as an expired request.
             val ui = local.value
-            build(status, prefs, listing, ui, matches, queue).also { state ->
+            build(status, prefs, accepts, listing, ui, matches, queue).also { state ->
                 // A saved choice is dropped once the listing shows it, or no longer lists the file.
                 // Search results count as listed, so a result in another folder keeps its choice.
                 if (listing != null) {
@@ -380,7 +383,7 @@ class FilesViewModel(
                 viewModelScope,
                 SharingStarted.WhileSubscribed(stopTimeoutMillis),
                 build(
-                    engine.status.value, settings.preferences.value, null, local.value,
+                    engine.status.value, settings.preferences.value, setupAccepts.value, null, local.value,
                     queue = pendingChangeRows(engine.phoneChanges.value, engine.copies.value).takeIf { engine.changeQueueReadable.value },
                 ),
             )
@@ -856,6 +859,7 @@ class FilesViewModel(
     private fun build(
         status: EngineStatus,
         prefs: Preferences,
+        accepts: AcceptMemory,
         listing: FileList?,
         ui: LocalUi,
         matches: SearchMatches? = null,
@@ -925,7 +929,7 @@ class FilesViewModel(
             onDeviceBytes = onDevice?.takeUnless { searchOnly }?.sumOf { it.localBytes },
             bar = syncBar(status),
             canDownload = status.canDownload,
-            offers = status.offerItems(status.offerPlan(prefs.setup).asked),
+            offers = status.offerItems(status.offerPlan(prefs.setup, accepts).asked),
             notReady = status.notReady(prefs.setup).size,
             accepted = ui.accepted,
             introducerOffer = introducerOffer(status, prefs, ui),

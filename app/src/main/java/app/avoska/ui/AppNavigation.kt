@@ -415,7 +415,7 @@ internal fun AppNavigation(
                         CompositionLocalProvider(LocalPendingChangesKey provides changesKey) {
                             when (key) {
                                 Screen.Folders, Screen.StorageFolders -> FoldersScreen(
-                                    viewModel = viewModel { FoldersViewModel(engine, settings) },
+                                    viewModel = viewModel { FoldersViewModel(engine, settings, setup.accepts) },
                                     onOpenFolder = { push(Screen.Files(it, fromStorage = key == Screen.StorageFolders)) },
                                     onSearch = { push(Screen.Search(onDevice = key == Screen.StorageFolders)) },
                                     onBack = if (key == Screen.StorageFolders) { { pop() } } else null,
@@ -434,7 +434,7 @@ internal fun AppNavigation(
                                     viewModel = viewModel {
                                         FilesViewModel(
                                             engine, settings, key.folderId, key.dir, isNetworkMetered, fromStorage = key.fromStorage,
-                                            saveToDownloads = saveToDownloads,
+                                            saveToDownloads = saveToDownloads, setupAccepts = setup.accepts,
                                         ).also(DebugHooks::onFilesViewModel)
                                     },
                                     onBack = if (key.dir.isEmpty() && backStack.firstOrNull() == key) null else { { pop() } },
@@ -457,6 +457,7 @@ internal fun AppNavigation(
                                         FilesViewModel(
                                             engine, settings, folderId = "", dir = "", isNetworkMetered,
                                             fromStorage = key.onDevice, searchOnly = true, saveToDownloads = saveToDownloads,
+                                            setupAccepts = setup.accepts,
                                         ).also(DebugHooks::onFilesViewModel)
                                     },
                                     onBack = { pop() },

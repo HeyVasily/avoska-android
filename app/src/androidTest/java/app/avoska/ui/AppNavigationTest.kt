@@ -36,6 +36,7 @@ import app.avoska.AppSettings
 import app.avoska.AppContainer
 import app.avoska.R
 import app.avoska.Setup
+import app.avoska.engine.AutomaticFolderAcceptResult
 import app.avoska.engine.Connection
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
@@ -466,6 +467,32 @@ class AppNavigationTest {
         }
         compose.onNodeWithText(label(R.string.scan_qr_code)).performClick()
         return engine
+    }
+
+    /** The computer keeps changing its offer as it is accepted, so the user decides, on every screen. */
+    @Test
+    fun anOfferRefusedTooOftenIsAskedInTheFolderListAndInFiles() {
+        val initial = DemoData.initialState()
+        val peer = DemoData.HOME_PC_ID
+        val demo = DemoSyncEngine(CoroutineScope(Dispatchers.Main), initial = initial.copy(
+            devices = listOf(Device(peer, "Home PC", connected = true)), files = emptyMap(), connecting = false,
+            folders = listOf(SharedFolder("photos", "Photos", 0, listOf(peer)), SharedFolder("music", "Music", 0, listOf(peer))),
+            offers = listOf(FolderOffer("books", "Books", peer)),
+        ), autoAdvance = false)
+        val engine = object : SyncEngine by demo {
+            override suspend fun acceptFolderAutomatically(offer: FolderOffer) = AutomaticFolderAcceptResult.OfferChanged(offerRefresh = -1)
+        }
+        val settings = AppSettings()
+        settings.updateSetup { Setup(setOf(peer), filesOpened = true) }
+        val start = startStack(engine.status.value, settings.preferences.value.setup)
+        assertEquals(listOf(Screen.Folders), start)
+        compose.setContent { AvoskaTheme { AppNavigation(engine, settings, start, onExit = {}) } }
+        val accept = compose.onNodeWithText(label(R.string.accept))
+        compose.waitUntil(15_000) { compose.onAllNodesWithText(label(R.string.accept)).fetchSemanticsNodes().isNotEmpty() }
+        accept.assertIsDisplayed()
+        compose.onNodeWithText("Photos").performClick()
+        compose.onNodeWithText(label(R.string.tab_all_files)).assertIsDisplayed()
+        accept.assertIsDisplayed()
     }
 
     /** Two computers: Files is opened by the user, asks to finish the setup, and stops asking once both are ready. */

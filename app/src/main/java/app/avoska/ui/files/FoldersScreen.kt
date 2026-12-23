@@ -27,11 +27,13 @@ import app.avoska.ui.common.folderAgeText
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import app.avoska.ui.pairing.notReady
+import app.avoska.ui.pairing.AcceptMemory
 import app.avoska.ui.pairing.offerPlan
 import app.avoska.ui.settings.SettingsRow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.launch
@@ -42,7 +44,12 @@ data class OfferAcceptance(
     val accepted: FolderOffer? = null,
 )
 
-class FoldersViewModel(private val engine: SyncEngine, private val settings: AppSettings) : ViewModel() {
+class FoldersViewModel(
+    private val engine: SyncEngine,
+    private val settings: AppSettings,
+    /** The accepts of the setup of computers. */
+    val setupAccepts: StateFlow<AcceptMemory> = MutableStateFlow(AcceptMemory()),
+) : ViewModel() {
     val status = engine.status
     val preferences = settings.preferences
     private val attempt = MutableStateFlow(OfferAcceptance())
@@ -200,6 +207,7 @@ fun FoldersScreen(
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
+        val accepts by viewModel.setupAccepts.collectAsStateWithLifecycle()
         ListPullToRefresh(refreshing, viewModel::refresh, padding) { inner ->
             LazyColumn(Modifier.fillMaxSize(), contentPadding = inner) {
                 item(key = "/changes") {
@@ -208,7 +216,7 @@ fun FoldersScreen(
                 }
                 if (status.connection == Connection.Disabled) item { OfflineBanner(viewModel::turnOffOffline) }
                 item { FinishSetupBanner(status.notReady(prefs.setup).size, onFinishSetup) }
-                items(status.offerItems(status.offerPlan(prefs.setup).asked)) { offer ->
+                items(status.offerItems(status.offerPlan(prefs.setup, accepts).asked)) { offer ->
                     PendingFolderBanner(offer, viewModel::accept, viewModel::ignore, onFolderPassword)
                 }
                 items(status.folders, key = { it.id }) { folder ->

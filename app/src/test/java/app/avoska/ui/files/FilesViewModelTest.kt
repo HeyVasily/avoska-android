@@ -6,6 +6,8 @@ import app.avoska.Setup
 import app.avoska.R
 import app.avoska.SortOrder
 import app.avoska.engine.Connection
+import app.avoska.ui.pairing.AcceptMemory
+import app.avoska.ui.pairing.REFUSALS_BEFORE_ASKING
 import java.io.File
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
@@ -387,12 +389,17 @@ class FilesViewModelTest {
         runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID) }
         engine.connectPendingDevices()
         val settings = AppSettings()
-        val viewModel = modelFor(engine, settings, DemoData.FOLDER_ID, "")
+        val accepts = MutableStateFlow(AcceptMemory())
+        val viewModel = FilesViewModel(engine, settings, DemoData.FOLDER_ID, "", setupAccepts = accepts).also(models::add)
         assertEquals(1, viewModel.uiState.value.offers.size)
         assertEquals(0, viewModel.uiState.value.notReady)
         settings.updateSetup { Setup.adding(it, DemoData.SCANNED_DEVICE_ID, hasFolders = true) }
         val state = runBlocking { withTimeout(TIMEOUT) { viewModel.uiState.first { it.notReady == 1 } } }
         assertEquals(emptyList<OfferItem>(), state.offers)
+        // The engine refused it too often: here it is asked as on Your computers.
+        val offer = engine.status.value.pendingOffers.single()
+        accepts.value = AcceptMemory(refused = mapOf(offer to AcceptMemory.Refusal(REFUSALS_BEFORE_ASKING, 0)))
+        runBlocking { withTimeout(TIMEOUT) { viewModel.uiState.first { state -> state.offers.map { it.offer } == listOf(offer) } } }
     }
 
     @Test

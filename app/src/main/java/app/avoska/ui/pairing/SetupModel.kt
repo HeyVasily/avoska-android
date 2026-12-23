@@ -62,7 +62,7 @@ internal fun prunedSetup(
 }
 
 /** The setup's own memory of its accepts, which a restart of the app forgets. */
-internal data class AcceptMemory(
+data class AcceptMemory(
     val accepting: FolderOffer? = null,
     /** Automatic accepts that failed; each waits for Try again. */
     val failed: Set<FolderOffer> = emptySet(),
@@ -89,7 +89,7 @@ internal data class OfferPlan(
  * Sorts the pending offers by the rule for accepting without a question. Only offers of computers
  * in [setup] qualify; the engine checks the rest again on Syncthing's own state ([app.avoska.engine.automaticAcceptAllowed]).
  */
-internal fun EngineStatus.offerPlan(setup: Setup?, memory: AcceptMemory = AcceptMemory()): OfferPlan {
+internal fun EngineStatus.offerPlan(setup: Setup?, memory: AcceptMemory): OfferPlan {
     val configured = folders.associateBy { it.id }
     val new = mutableSetOf<String>()
     fun reason(offer: FolderOffer): String? {

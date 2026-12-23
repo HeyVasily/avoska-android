@@ -81,7 +81,7 @@ class SetupModelTest {
     fun onlyPlainOffersOfComputersInTheSetupAreAccepted() {
         val plain = FolderOffer("photos", "Photos", A)
         fun asked(offer: FolderOffer, status: EngineStatus = status(), setup: Setup? = this.setup) =
-            offer in status.copy(pendingOffers = listOf(offer)).offerPlan(setup).asked
+            offer in status.copy(pendingOffers = listOf(offer)).offerPlan(setup, AcceptMemory()).asked
         assertFalse(asked(plain))
         assertFalse("another folder", asked(plain, status(folders = listOf(photos.copy(id = "books", inUse = true)))))
         assertFalse("a join", asked(plain, status(folders = listOf(photos.copy(deviceIds = listOf(B))))))
@@ -98,7 +98,7 @@ class SetupModelTest {
     fun aComputerThatOffersManyFoldersFillsThePhoneOnlyToItsLimit() {
         val folders = List(AUTOMATIC_FOLDER_LIMIT - 2) { SharedFolder("f$it", "f$it", 1, listOf(B)) }
         val offers = listOf(FolderOffer("one", "1", A), FolderOffer("one", "1", B), FolderOffer("two", "2", A), FolderOffer("three", "3", A), FolderOffer("f0", "f0", A))
-        val plan = status(folders = folders, offers = offers).offerPlan(setup)
+        val plan = status(folders = folders, offers = offers).offerPlan(setup, AcceptMemory())
         assertEquals(offers - offers[3], plan.automatic)
         assertEquals(listOf(offers[3]), plan.asked)
     }

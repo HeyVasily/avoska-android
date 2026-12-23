@@ -103,6 +103,8 @@ internal class SetupViewModel(
     )
 
     private val memory = MutableStateFlow(Memory())
+    /** What the accepts of this run came to: Files and the folder list ask by it too. */
+    val accepts: StateFlow<AcceptMemory> = memory.map { it.accepts }.stateIn(viewModelScope, SharingStarted.Eagerly, AcceptMemory())
     private val setup = settings.preferences.map { it.setup }.distinctUntilChanged()
     private val saveJobs = mutableMapOf<String, Job>()
 
@@ -311,7 +313,7 @@ internal class SetupViewModel(
 
     /** Accepts the offers that need no question, one at a time. Runs only while the app is on the screen. */
     suspend fun acceptOffers() {
-        combine(engine.status, setup, memory.map { it.accepts }) { status, setup, accepts ->
+        combine(engine.status, setup, accepts) { status, setup, accepts ->
             Triple(status.nextAccept(setup, accepts), accepts.refused, status.offerPlan(setup, accepts).reasons)
         }.distinctUntilChanged().collectLatest { (offer, refused, reasons) ->
             log(reasons)
@@ -374,7 +376,7 @@ internal class SetupViewModel(
 
     /** Drops the computers that are done or gone, as they become so; [onScreen]: Your computers is in the back stack. */
     suspend fun prune(onScreen: Boolean) {
-        combine(engine.status, setup, memory.map { it.accepts }.distinctUntilChanged()) { _, _, _ -> }.collectLatest {
+        combine(engine.status, setup, accepts) { _, _, _ -> }.collectLatest {
             while (true) {
                 fun pruned(setup: Setup) =
                     prunedSetup(setup, engine.status.value, configuredBefore, onScreen, nowMillis(), memory.value.accepts)
