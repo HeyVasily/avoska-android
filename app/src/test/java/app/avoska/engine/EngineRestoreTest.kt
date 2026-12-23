@@ -38,6 +38,7 @@ class EngineRestoreTest {
     private val syncthing = EngineRunTest.FakeSyncthing()
     private val restore by lazy { PendingRestore(File(tmp.root, "restore.json")) }
     private val cache by lazy { StatusCache(File(tmp.root, "status.json")) }
+    private val changes by lazy { PhoneChanges(File(tmp.root, "changes.json"), File(tmp.root, "outbox")) }
     private val refused = CountDownLatch(1)
 
     private val kept = DeviceIdentity("KEPT", "key of KEPT")
@@ -59,6 +60,7 @@ class EngineRestoreTest {
             restApi = { RestApi(it, syncthing.rest) },
             pendingRestore = restore,
             identityRefused = { refused.countDown() },
+            changes = changes,
         )
     }
 
@@ -96,6 +98,25 @@ class EngineRestoreTest {
         val status = engine.status.first { it.thisDeviceId == "KEPT" && it.connection is Connection.Online }
         assertEquals(listOf(EngineRunTest.PEER), status.devices.map { it.id })
         assertEquals("KEPT", cache.load()?.thisDeviceId)
+    }
+
+    /** Its first attempt can have reached the computers under the replaced ID. */
+    @Test
+    fun aChangeFromThePhoneKeepsTheIdsOfItsAttempts() = test {
+        val change = changes.add(PhoneChange("", EngineRunTest.FOLDER, PhoneChange.Kind.NEW, to = "clip.mp4")).getOrThrow()
+        changes.outboxFile(change.id).apply { parentFile?.mkdirs(); writeText("clip") }
+        val engine = engine()
+        engine.setAppVisible(true)
+        engine.status.first { it.listSource == ListSource.LIVE }
+        engine.transfers.run(TransferRequest(SyncKind.SYNC))
+        assertEquals(listOf(listOf("PHONE")), syncthing.changes.map { it.phoneIds })
+
+        restore.write(document, localApplied = true, secrets = BackupSecrets(kept))
+        engine.restoreSaved()
+        until { !restore.exists() }
+        engine.status.first { it.thisDeviceId == "KEPT" && it.listSource == ListSource.LIVE }
+        engine.transfers.run(TransferRequest(SyncKind.SYNC))
+        assertEquals(listOf(listOf("PHONE"), listOf("PHONE", "KEPT")), syncthing.changes.map { it.phoneIds })
     }
 
     @Test

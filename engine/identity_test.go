@@ -160,3 +160,66 @@ func TestKeptIdentityResumesSync(t *testing.T) {
 		})
 	}
 }
+
+// A change the computers took before the app recorded its end, and a restored
+// ID installed before the next attempt, twice: the attempt still finds the
+// change done, so the app neither drops it nor sends it under another name.
+func TestChangeAcrossInstalledIdentity(t *testing.T) {
+	defer setCloseTimeout(time.Second)()
+	files := map[string][]byte{
+		"keep.bin": randomData(1, 1000), "renamed.bin": randomData(2, 100<<10), "moved.bin": randomData(3, 100<<10),
+		"gone.bin": randomData(4, 100<<10), "photos/a.bin": randomData(5, 100<<10), "photos/sub/b.bin": randomData(6, 100<<10),
+	}
+	clip := randomData(7, 100<<10)
+	directory := change{Kind: "rename", From: "photos", To: "archive/photos", Directory: true,
+		Files: []string{"a.bin", "sub/b.bin"}, Dirs: []string{"sub"}}
+	for _, c := range []struct {
+		name string
+		change
+		removed []string
+		added   map[string][]byte
+	}{
+		{"new", change{Kind: "new", To: "clip.bin"}, nil, map[string][]byte{"clip.bin": clip}},
+		{"rename", change{Kind: "rename", From: "renamed.bin", To: "other.bin"},
+			[]string{"renamed.bin"}, map[string][]byte{"other.bin": files["renamed.bin"]}},
+		{"move", change{Kind: "rename", From: "moved.bin", To: "archive/moved.bin"},
+			[]string{"moved.bin"}, map[string][]byte{"archive/moved.bin": files["moved.bin"]}},
+		{"move a folder", directory, []string{"photos/a.bin", "photos/sub/b.bin"},
+			map[string][]byte{"archive/photos/a.bin": files["photos/a.bin"], "archive/photos/sub/b.bin": files["photos/sub/b.bin"]}},
+		{"delete", change{Kind: "delete", From: "gone.bin"}, []string{"gone.bin"}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newGroup(t, 2, files)
+			for file := range files {
+				g.hold(file)
+			}
+			ids := []*node{newNode(t, "second ID"), newNode(t, "third ID")}
+			for _, p := range g.peers {
+				for _, id := range ids {
+					p.share(id)
+				}
+			}
+			if c.Kind == "new" {
+				writeWithTime(t, g.libPath(c.To), clip, time.Now().Add(-time.Minute))
+			}
+			before := snapshots(t, g)
+			g.applyInChild(c.change, stageConfirm)
+			g.waitSettled()
+			for _, id := range ids {
+				g.phone.kill()
+				g.phone.install(id)
+				g.applyInChild(c.change, stageConfirm)
+				g.waitSettled()
+			}
+			g.phone.kill()
+			g.phone.startBridge()
+			g.waitSettled()
+			if got := g.apply(c.change, stageAll); got != applied {
+				t.Fatalf("run again: %s %+v", got, g.last)
+			}
+			g.waitSettled()
+			assertPeers(t, g, before, c.removed, c.added)
+			assertRestored(t, g)
+		})
+	}
+}

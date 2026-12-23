@@ -268,6 +268,14 @@ class EngineRunTest {
         override fun globalFiles(folderId: String, names: List<String>) =
             names.map { IndexedFile(it, IndexState.FILE, identity(it)) }
 
+        /** The changes from the phone that were started; none ends with a result. */
+        val changes = CopyOnWriteArrayList<PhoneChange>()
+        override fun startChange(folderId: String, change: PhoneChange, sources: List<File>): String {
+            changes += change
+            return "change"
+        }
+        override fun changeProgress(id: String) = ChangeProgress("failed")
+
         override fun startDownload(folderId: String, names: List<String>, target: File): String {
             batch = names
             names.forEach { name -> File(target, name).apply { parentFile?.mkdirs() }.writeText("copy") }

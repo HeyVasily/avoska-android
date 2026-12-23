@@ -1648,14 +1648,19 @@ internal class RestSyncEngine(
 
         override suspend fun startChange(change: PhoneChange): String = withContext(Dispatchers.IO) {
             catalogueLock.withLock {
-                val current = checkNotNull(changes.get(change.id)) { "The change was cancelled" }
+                var current = checkNotNull(changes.get(change.id)) { "The change was cancelled" }
                 check(current.state == PhoneChange.State.QUEUED && current.folderId !in selection.folderRemovals())
                 // Each file's content: the outbox copy of a new file, otherwise the library copy.
                 val sources = current.moves.map { (from) -> catalogue.localPath(FileRef(current.folderId, from)) }
                     .ifEmpty { listOf(changes.outboxFile(current.id)) }
                 check(sources.all { it?.isFile == true }) { "The file of the change is missing" }
                 // From here computers may get the change, so a cancel checks the index first.
-                if (!current.attempted) check(changes.update(current.id) { it.copy(attempted = true) }) { "Could not record the attempt" }
+                // Its result carries the phone's current ID, which a restore can replace before the next attempt.
+                val phoneIds = (current.phoneIds + live.value.deviceId).distinct()
+                if (!current.attempted || phoneIds != current.phoneIds) {
+                    check(changes.update(current.id) { it.copy(attempted = true, phoneIds = phoneIds) }) { "Could not record the attempt" }
+                    current = current.copy(attempted = true, phoneIds = phoneIds)
+                }
                 process.startChange(current.folderId, current, sources.map { checkNotNull(it) }).also { runningChange = current.id }
             }
         }

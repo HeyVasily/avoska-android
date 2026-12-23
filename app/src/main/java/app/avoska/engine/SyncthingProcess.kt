@@ -180,6 +180,7 @@ internal object BridgeProcess : SyncthingProcess {
             put("kind", JsonPrimitive(change.kind.name.lowercase(java.util.Locale.ROOT)))
             change.from?.let { put("from", JsonPrimitive(it)) }
             change.to?.let { put("to", JsonPrimitive(it)) }
+            put("phones", JsonArray(change.phoneIds.map(::JsonPrimitive)))
             if (change.directory) {
                 require(sources.size == change.files.size)
                 put("directory", JsonPrimitive(true))
