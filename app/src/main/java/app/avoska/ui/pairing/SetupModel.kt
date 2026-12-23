@@ -28,17 +28,36 @@ internal fun EngineStatus.notReady(setup: Setup?): Set<String> =
 /** Syncthing's own configuration, not the startup cache. */
 internal val EngineStatus.configurationRead: Boolean get() = listSource == ListSource.LIVE || offersRead
 
+/** How long a computer with nothing left to add stays in the setup: folders shared one after another are one setup. */
+internal const val SETUP_END_MILLIS = 60_000L
+
 /**
- * [setup] after [status]. A computer leaves it once removed ([configuredBefore]: seen in the live
- * configuration since the app started, so one that a restore is about to add stays) and, off Your
- * computers ([onScreen]), once ready.
+ * [setup] after [status] at [now], by the wall clock. A computer leaves it once removed
+ * ([configuredBefore]: seen in the live configuration since the app started, so one that a restore
+ * is about to add stays) and, off Your computers ([onScreen]), [SETUP_END_MILLIS] after it became
+ * ready with no offer left to accept by itself. A new offer within that time starts it again.
  */
-internal fun prunedSetup(setup: Setup, status: EngineStatus, configuredBefore: Set<String>, onScreen: Boolean): Setup {
+internal fun prunedSetup(
+    setup: Setup,
+    status: EngineStatus,
+    configuredBefore: Set<String>,
+    onScreen: Boolean,
+    now: Long,
+    accepts: AcceptMemory = AcceptMemory(),
+): Setup {
     val connected = status.devices.filter { it.connected }.map { it.id }.toSet()
     val seen = setup.copy(unseen = setup.unseen - connected)
     val configured = status.devices.map { it.id }.toSet()
-    return seen.without(seen.computers.filterTo(mutableSetOf()) { id ->
-        (status.configurationRead && id in configuredBefore && id !in configured) || (!onScreen && status.isReady(id, seen))
+    val waiting = status.offerPlan(seen, accepts).automatic.map { it.deviceId }.toSet()
+    val doneAt = if (onScreen) emptyMap() else seen.computers.mapNotNull { id ->
+        // Until the offers are read, only a time saved before counts.
+        val at = seen.doneAt[id] ?: now.takeIf { status.offersRead }
+        at?.takeIf { status.isReady(id, seen) && id !in waiting }?.let { id to it }
+    }.toMap()
+    return seen.copy(doneAt = doneAt).without(seen.computers.filterTo(mutableSetOf()) { id ->
+        (status.configurationRead && id in configuredBefore && id !in configured) ||
+            // A clock set back ends it too.
+            doneAt[id]?.let { now - it !in 0 until SETUP_END_MILLIS } == true
     })
 }
 

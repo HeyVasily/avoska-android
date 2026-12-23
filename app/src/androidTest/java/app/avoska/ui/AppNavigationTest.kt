@@ -430,16 +430,17 @@ class AppNavigationTest {
         compose.onNodeWithContentDescription(label(R.string.back)).performClick()
         files.assertIsDisplayed()
 
-        // The slow computer comes while the user is in Files: its folder joins without a tap.
+        // The slow computer comes while the user is in Files: both its folders come without a tap.
         compose.runOnIdle {
             engine.reset(initial.copy(
                 devices = engine.status.value.devices.map { it.copy(connected = true) },
                 folders = listOf(photos), files = emptyMap(), connecting = false,
-                offers = listOf(FolderOffer(photos.id, photos.label, slow)),
+                offers = listOf(FolderOffer(photos.id, photos.label, slow), FolderOffer("music", "Music", slow)),
             ))
         }
-        compose.waitUntil(5_000) { engine.status.value.folders.single().deviceIds.toSet() == setOf(fast, slow) }
-        compose.waitUntil(5_000) { settings.preferences.value.setup == null }
+        compose.waitUntil(10_000) {
+            engine.status.value.folders.associate { it.id to it.deviceIds.toSet() } == mapOf(photos.id to setOf(fast, slow), "music" to setOf(slow))
+        }
         finish.assertDoesNotExist()
         files.assertIsDisplayed()
     }

@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -103,7 +104,7 @@ class SetupViewModelTest {
         val engine = Engine(DemoSyncEngine(scope.backgroundScope, autoAdvance = false))
         val settings = AppSettings(File(tmp.newFolder(), "settings.properties"))
         var now = 0L
-        val model = SetupViewModel(engine, settings) { now }
+        val model = SetupViewModel(engine, settings, { now }, { scope.currentTime })
         val state get() = model.uiState.value
         val setup get() = settings.preferences.value.setup
         fun row(id: String) = state.computers.firstOrNull { it.id == id }?.state
@@ -193,7 +194,8 @@ class SetupViewModelTest {
         phone.engine.publishes = false
         phone.model.paste(A)
         runCurrent()
-        phone.model.prune(onScreen = true)
+        backgroundScope.launch { phone.model.prune(onScreen = true) }
+        runCurrent()
         assertEquals(setOf(A), phone.setup?.computers)
         assertEquals(ComputerState.ADDING, phone.row(A))
         assertNull(phone.state.undo)
@@ -358,12 +360,67 @@ class SetupViewModelTest {
         assertEquals(false, phone.state.opensFiles)
         advanceTimeBy(1_000)
         assertEquals(true, phone.state.opensFiles)
-        phone.model.prune(onScreen = true)
+        val screen = backgroundScope.launch { phone.model.prune(onScreen = true) }
+        advanceTimeBy(100_000)
         assertEquals(Setup(setOf(A)), phone.setup)
+        screen.cancel()
         phone.model.openFiles()
         assertEquals(Setup(setOf(A), filesOpened = true), phone.setup)
-        phone.model.prune(onScreen = false)
+        backgroundScope.launch { phone.model.prune(onScreen = false) }
+        advanceTimeBy(59_000)
+        assertEquals(setOf(A), phone.setup?.computers)
+        advanceTimeBy(1_001)
         assertNull(phone.setup)
+    }
+
+    /** The user went on to Files; the slow computer shares two folders at once and a third a little later. */
+    @Test
+    fun everyFolderOfASlowComputerIsAcceptedInFilesUntilAMinuteAfterItsLast() = accepting { phone ->
+        phone.engine.connect(A, offers = listOf(photos))
+        advanceTimeBy(1_500)
+        phone.model.openFiles()
+        backgroundScope.launch { phone.model.prune(onScreen = false) }
+        val offers = listOf("music", "books", "later", "next").map { FolderOffer(it, it, B) }
+        phone.engine.connect(A, B, offers = offers.take(2))
+        advanceTimeBy(5_000)
+        assertEquals(listOf(photos) + offers.take(2), phone.engine.accepts)
+        advanceTimeBy(50_000)
+        phone.engine.connect(A, B, offers = listOf(offers[2]))
+        advanceTimeBy(50_000)
+        assertEquals("a minute from the last folder", setOf(B), phone.setup?.computers)
+        assertEquals(listOf(photos) + offers.take(3), phone.engine.accepts)
+        advanceTimeBy(20_000)
+        assertNull(phone.setup)
+        phone.engine.connect(A, B, offers = listOf(offers[3]))
+        advanceTimeBy(5_000)
+        assertEquals("the setup has ended, so it is asked", listOf(offers[3]), phone.state.asked.map { it.offer })
+        assertEquals(4, phone.engine.accepts.size)
+    }
+
+    /** Open files is there from the first folder on; the others of the same computer still come. */
+    @Test
+    fun openFilesDuringTheAcceptsOfTheOnlyComputerKeepsThemComing() = accepting { phone ->
+        phone.engine.connect(A, offers = listOf(music, photos))
+        advanceTimeBy(1_500)
+        assertEquals(listOf(music), phone.engine.accepts)
+        phone.model.openFiles()
+        backgroundScope.launch { phone.model.prune(onScreen = false) }
+        advanceTimeBy(5_000)
+        assertEquals(listOf(music, photos), phone.engine.accepts)
+    }
+
+    /** Both computers are off with an offer Syncthing kept from before; only the second one comes back. */
+    @Test
+    fun theSecondOfTwoOfflineComputersIsSetUpWhileTheFirstStaysAway() = accepting { phone ->
+        phone.engine.change { it.copy(pendingOffers = listOf(photos, photos.copy(deviceId = B))) }
+        advanceTimeBy(10_000)
+        assertTrue(phone.engine.accepts.isEmpty())
+        assertTrue(phone.state.asked.isEmpty())
+        phone.engine.connect(B, offers = listOf(photos, photos.copy(deviceId = B)))
+        advanceTimeBy(5_000)
+        assertEquals(listOf(photos.copy(deviceId = B)), phone.engine.accepts)
+        assertEquals(listOf(ComputerState.LOOKING, ComputerState.READY), listOf(A, B).map(phone::row))
+        assertEquals(setOf(A), phone.engine.status.value.notReady(phone.setup))
     }
 
     private companion object {

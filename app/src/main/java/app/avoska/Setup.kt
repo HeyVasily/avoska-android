@@ -2,15 +2,17 @@ package app.avoska
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 
 /**
- * The computers the user is setting up on Your computers, by device ID, until each is ready. Their
+ * The computers the user is setting up on Your computers, by device ID, until each has its folders. Their
  * folders are accepted without a question, and Files shows Finish setup for them. The phone's own
  * state: no backup carries it.
  */
@@ -22,14 +24,17 @@ data class Setup(
     val filesOpened: Boolean = false,
     /** It came from a restore that kept the previous device ID, which the computers know. */
     val keptId: Boolean = false,
+    /** Since when, by the wall clock, a computer has had nothing left to add while the user is past Your computers. */
+    val doneAt: Map<String, Long> = emptyMap(),
 ) {
-    fun without(ids: Set<String>) = copy(computers = computers - ids, unseen = unseen - ids)
+    fun without(ids: Set<String>) = copy(computers = computers - ids, unseen = unseen - ids, doneAt = doneAt - ids)
 
     internal fun toJson(): String = buildJsonObject {
         put("computers", JsonArray(computers.map(::JsonPrimitive)))
         put("unseen", JsonArray(unseen.map(::JsonPrimitive)))
         put("filesOpened", filesOpened)
         put("keptId", keptId)
+        put("doneAt", JsonObject(doneAt.mapValues { JsonPrimitive(it.value) }))
     }.toString()
 
     companion object {
@@ -47,7 +52,8 @@ data class Setup(
             val root = Json.parseToJsonElement(text).jsonObject
             fun ids(key: String) = root.getValue(key).jsonArray.map { it.jsonPrimitive.content }.toSet()
             fun flag(key: String) = root.getValue(key).jsonPrimitive.content.toBooleanStrict()
-            Setup(ids("computers"), ids("unseen"), flag("filesOpened"), flag("keptId"))
+            Setup(ids("computers"), ids("unseen"), flag("filesOpened"), flag("keptId"),
+                root.getValue("doneAt").jsonObject.mapValues { it.value.jsonPrimitive.long })
         }.getOrNull()
     }
 }

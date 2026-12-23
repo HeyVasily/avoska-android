@@ -89,6 +89,7 @@ internal class SetupViewModel(
     private val engine: SyncEngine,
     private val settings: AppSettings,
     private val elapsedMillis: () -> Long = SystemClock::elapsedRealtime,
+    private val nowMillis: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
     private data class Memory(
         val saves: List<Save> = emptyList(),
@@ -368,11 +369,17 @@ internal class SetupViewModel(
 
     // The saved setup
 
-    /** Drops the computers that are done or gone; [onScreen]: Your computers is in the back stack. */
-    fun prune(onScreen: Boolean) {
-        val saved = settings.preferences.value.setup ?: return
-        if (prunedSetup(saved, engine.status.value, configuredBefore, onScreen) != saved) {
-            settings.updateSetup { it?.let { setup -> prunedSetup(setup, engine.status.value, configuredBefore, onScreen) } }
+    /** Drops the computers that are done or gone, as they become so; [onScreen]: Your computers is in the back stack. */
+    suspend fun prune(onScreen: Boolean) {
+        combine(engine.status, setup, memory.map { it.accepts }.distinctUntilChanged()) { _, _, _ -> }.collectLatest {
+            while (true) {
+                fun pruned(setup: Setup) =
+                    prunedSetup(setup, engine.status.value, configuredBefore, onScreen, nowMillis(), memory.value.accepts)
+                val saved = settings.preferences.value.setup ?: break
+                if (pruned(saved) != saved) settings.updateSetup { it?.let(::pruned) }
+                val done = settings.preferences.value.setup?.doneAt?.values?.minOrNull() ?: break
+                delay((done + SETUP_END_MILLIS - nowMillis()).coerceAtLeast(1))
+            }
         }
     }
 

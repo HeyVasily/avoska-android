@@ -69,6 +69,9 @@ class AppSettingsTest {
         AppSettings(file).updateSetup { Setup.adding(it, "A", hasFolders = false) }
         assertEquals(Setup(setOf("A")), AppSettings(file).preferences.value.setup)
         AppSettings(file).updateSetup { Setup.restoring(it, setOf("B"), keptId = true) }
+        AppSettings(file).updateSetup { it?.copy(doneAt = mapOf("A" to 1_798_000_000_000)) }
+        assertEquals(mapOf("A" to 1_798_000_000_000), AppSettings(file).preferences.value.setup?.doneAt)
+        AppSettings(file).updateSetup { it?.copy(doneAt = emptyMap()) }
         val both = Setup(setOf("A", "B"), unseen = setOf("B"), keptId = true)
         assertEquals(both, AppSettings(file).preferences.value.setup)
 

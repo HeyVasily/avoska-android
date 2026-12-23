@@ -41,15 +41,32 @@ class SetupModelTest {
     }
 
     @Test
-    fun aComputerLeavesTheSetupWhenReadyOffTheScreenOrWhenRemoved() {
+    fun aComputerLeavesTheSetupAMinuteAfterItsLastFolderOffTheScreenOrWhenRemoved() {
         val ready = status(folders = listOf(photos))
-        fun pruned(setup: Setup, status: EngineStatus, before: Set<String> = setOf(A, B), onScreen: Boolean = false) =
-            prunedSetup(setup, status, before, onScreen)
-        assertEquals(setup, pruned(setup, ready, onScreen = true))
-        assertEquals(Setup(setOf(B)), pruned(setup, ready))
+        fun pruned(
+            setup: Setup, status: EngineStatus, before: Set<String> = setOf(A, B), onScreen: Boolean = false,
+            now: Long = 100_000, accepts: AcceptMemory = AcceptMemory(),
+        ) = prunedSetup(setup, status, before, onScreen, now, accepts)
+        val done = setup.copy(doneAt = mapOf(A to 100_000L))
+        assertEquals(done, pruned(setup, ready))
+        assertEquals(done, pruned(done, ready, now = 159_999))
+        assertEquals(Setup(setOf(B)), pruned(done, ready, now = 160_000))
+        assertEquals("the clock was set back", Setup(setOf(B)), pruned(done, ready, now = 99_999))
+        assertEquals("the user is back", setup, pruned(done, ready, onScreen = true, now = 160_000))
+        // Its next folder is on the way, also after a restart; one that is asked holds up nothing.
+        val music = FolderOffer("music", "Music", A)
+        val offering = ready.copy(pendingOffers = listOf(music))
+        assertEquals(setup, pruned(done, offering, now = 130_000))
+        assertEquals(done, pruned(setup, offering.copy(removedFolders = setOf("music"))))
+        assertEquals("it waits for Try again", done, pruned(setup, offering, accepts = AcceptMemory(failed = setOf(music))))
+        // At a start the offers are not read yet: a saved time still counts, a new one does not begin.
+        val unread = ready.copy(offersRead = false)
+        assertEquals(setup, pruned(setup, unread))
+        assertEquals(Setup(setOf(B)), pruned(done, unread, now = 160_000))
         // A restored one is ready only once it connected.
         val restored = setup.copy(unseen = setOf(A, B))
         assertEquals(setup.copy(unseen = setOf(B)), pruned(restored, ready, onScreen = true))
+        assertEquals(done.copy(unseen = setOf(B)), pruned(restored, ready))
         val offline = status(devices = listOf(a.copy(connected = false), b), folders = listOf(photos))
         assertEquals(restored, pruned(restored, offline))
 

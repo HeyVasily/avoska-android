@@ -348,7 +348,7 @@ internal fun AppNavigation(
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { setup.acceptOffers() }
     }
     val settingUp = Screen.Computers in backStack
-    LaunchedEffect(status, preferences.setup, settingUp) { setup.prune(onScreen = settingUp) }
+    LaunchedEffect(setup, settingUp) { setup.prune(onScreen = settingUp) }
     fun openFiles() {
         setup.openFiles()
         replaceStack(reconcile(emptyList()))
