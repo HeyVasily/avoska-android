@@ -46,14 +46,33 @@ class ScreenReader : Instrumentation() {
         }
     }
 
+    // Temporary probe: the trees after longer and longer quiet since the request and the last change.
     private fun read(): String {
-        // Quiet since the request too: a change on its way after a tap has not been announced yet.
-        SystemClock.sleep(QUIET_MILLIS)
-        try {
-            uiAutomation.waitForIdle(QUIET_MILLIS, LIMIT_MILLIS)
-        } catch (_: TimeoutException) {
-            return "busy"
+        val start = SystemClock.uptimeMillis()
+        val report = StringBuilder()
+        var last = ""
+        var before: Map<String, String> = emptyMap()
+        for (quiet in listOf(0L, 200L, 300L, 500L, 1000L, 1500L)) {
+            SystemClock.sleep((start + quiet - SystemClock.uptimeMillis()).coerceAtLeast(0))
+            try {
+                if (quiet > 0) uiAutomation.waitForIdle(quiet, LIMIT_MILLIS)
+            } catch (_: TimeoutException) {
+                android.util.Log.i("ScreenProbe", "$report busy at $quiet")
+                return "busy"
+            }
+            val at = SystemClock.uptimeMillis() - start
+            val tree = tree()
+            val places = Regex("text=\"([^\"]+)\".*?bounds=\"([^\"]+)\"").findAll(tree).associate { it.groupValues[1] to it.groupValues[2] }
+            val moved = places.count { (k, v) -> k in before && before[k] != v }
+            report.append(" | $quiet: same=${tree == last} moved=$moved new=${(places.keys - before.keys).size} gone=${(before.keys - places.keys).size} at=$at took=${SystemClock.uptimeMillis() - start - at}")
+            before = places
+            last = tree
         }
+        android.util.Log.i("ScreenProbe", report.toString())
+        return last
+    }
+
+    private fun tree(): String {
         // The nodes come from the app, not from what earlier reads kept.
         uiAutomation.clearCache()
         val root = uiAutomation.rootInActiveWindow ?: return "no active window"
