@@ -3,6 +3,7 @@ package app.avoska.engine
 import java.math.BigInteger
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.Locale
 
 /**
  * Syncthing device IDs: 52 base32 characters plus a Luhn mod 32 check character after each
@@ -18,10 +19,17 @@ object DeviceIds {
     private const val HORIZONTAL_SPACE = """[\t\p{Zs}]+"""
     private val lineBreak = Regex("""[\r\n\u000B\u000C\u0085\u2028\u2029]""")
     private val horizontalWhitespace = Regex(HORIZONTAL_SPACE)
-    private val edgePunctuation = Regex("""^\p{P}+|\p{P}+$""")
+    private val punctuation = setOf(
+        CharCategory.CONNECTOR_PUNCTUATION, CharCategory.DASH_PUNCTUATION, CharCategory.START_PUNCTUATION,
+        CharCategory.END_PUNCTUATION, CharCategory.INITIAL_QUOTE_PUNCTUATION, CharCategory.FINAL_QUOTE_PUNCTUATION,
+        CharCategory.OTHER_PUNCTUATION,
+    )
     private val idToken = Regex("$COMPACT_PATTERN|$DASHED_PATTERN")
     private val spacedId = Regex("$GROUP_PATTERN(?: $GROUP_PATTERN){7}")
     private val groupToken = Regex(GROUP_PATTERN)
+    /** An ID retyped with 0, 1, 8 or 9, which it never has. */
+    private val mistypedToken = Regex("[A-Za-z0-9]{7}(?:-[A-Za-z0-9]{7}){7}")
+    private const val SCAN_LIMIT = 65_536
 
     /** Returns the ID in canonical form, or null if [input] is not a valid device ID. */
     fun normalize(input: String): String? {
@@ -67,27 +75,42 @@ object DeviceIds {
         }
     }
 
-    /** Finds distinct valid IDs in clipboard text, each entirely on one line. */
-    fun extract(input: String): Set<String> = buildSet {
+    /** What [scan] found, in the order of the text: valid IDs with repeats, and the start of each mistyped one. */
+    data class Scan(val ids: List<String>, val typos: List<String>)
+
+    /**
+     * Finds device IDs in clipboard text, each entirely on one line. A token with the shape of an ID
+     * that is none is a typo; any other text, as a hash, is left out. Reads the first 65,536 characters.
+     */
+    fun scan(input: String): Scan {
+        val ids = mutableListOf<String>()
+        val typos = mutableListOf<String>()
+        fun found(text: String) {
+            val id = normalize(text)
+            if (id != null) ids.add(id) else typos.add(text.take(7).uppercase(Locale.ROOT))
+        }
         val groups = mutableListOf<String>()
         fun finishGroupRun() {
-            if (groups.size == 8) normalize(groups.joinToString(""))?.let { add(it) }
+            if (groups.size == 8) found(groups.joinToString(""))
             groups.clear()
         }
 
-        for (line in lineBreak.splitToSequence(input)) {
+        for (line in lineBreak.splitToSequence(input.take(SCAN_LIMIT))) {
             for (word in horizontalWhitespace.splitToSequence(line)) {
-                val token = edgePunctuation.replace(word, "")
+                val token = word.trim { it.category in punctuation }
                 if (groupToken.matches(token)) {
                     groups.add(token)
                 } else {
                     finishGroupRun()
-                    if (idToken.matches(token)) normalize(token)?.let { add(it) }
+                    if (idToken.matches(token) || mistypedToken.matches(token)) found(token)
                 }
             }
             finishGroupRun()
         }
+        return Scan(ids, typos)
     }
+
+    fun extract(input: String): Set<String> = scan(input).ids.toSet()
 
     private fun luhnBase32(s: String): Char {
         var factor = 1
