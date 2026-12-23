@@ -302,7 +302,10 @@ class EngineRestoreTest {
         syncthing.installFails = true
         restore.write(document, localApplied = true, secrets = BackupSecrets(kept))
         val engine = engine()
+        // The engine tries while the app is hidden, and again for its session: the retry comes after both.
+        until { syncthing.failedInstalls.get() == 1 }
         engine.setAppVisible(true)
+        until { syncthing.failedInstalls.get() == 2 }
         engine.status.first { it.connection is Connection.Failed }
         assertEquals(emptyList<String>(), syncthing.journal)
         assertEquals(kept, restore.read()?.secrets?.identity)

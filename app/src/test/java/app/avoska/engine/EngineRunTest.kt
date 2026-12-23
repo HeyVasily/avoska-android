@@ -196,6 +196,7 @@ class EngineRunTest {
         val journal = CopyOnWriteArrayList<String>()
         @Volatile var deviceId = "PHONE"
         @Volatile var installFails = false
+        val failedInstalls = AtomicInteger()
         /** Set: downloads stay running until it opens. */
         @Volatile var download: CountDownLatch? = null
 
@@ -203,7 +204,10 @@ class EngineRunTest {
 
         override fun installIdentity(home: File, identity: DeviceIdentity): String {
             check(!running) { "Syncthing runs" }
-            if (installFails) throw IOException("no space")
+            if (installFails) {
+                failedInstalls.incrementAndGet()
+                throw IOException("no space")
+            }
             deviceId = identity.cert
             journal += "install $deviceId"
             return deviceId
