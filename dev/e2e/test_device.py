@@ -434,6 +434,8 @@ class FakeDeviceTest(unittest.TestCase):
             self.assertTrue(ui.has("Notes.pdf"))
             self.assertFalse(ui.checked("Notes.pdf"))
             self.assertIsNone(ui.checked("Missing row"))
+            self.assertFalse(ui.all_checked("Notes.pdf"))
+            self.assertIsNone(ui.all_checked("Notes.pdf", "Missing row"))
         with self.fake({**commands, "cat /sdcard/ui.xml": [dump, 0, "cut"]}):
             self.assertIsNone(ui.has("Notes.pdf"))
         with self.fake({**commands, "cat /sdcard/ui.xml": [dump[:-6], 0, ""]}):
@@ -672,6 +674,15 @@ class FakeDeviceTest(unittest.TestCase):
         scenario.patch_phone_config.assert_called_with("/rest/config/devices/peer", "addresses", ["tcp://192.0.2.7:4000"])
         scenario.set_static_peer_address.assert_called_once_with()
         scenario.set_levels.assert_called_with("WIFI", "WIFI")
+
+        # A routed peer loses the links made over mobile data once the phone is back on Wi-Fi alone.
+        steps = Mock()
+        scenario.device.shell, scenario.set_peer_gate = steps.shell, steps.gate
+        with patch.dict(os.environ, env | {"PEER_ON_LINK": "0"}):
+            scenario.mobile_data_case()
+        self.assertEqual(steps.mock_calls[-3:], [
+            call.shell("svc", "wifi", "enable"), call.shell("svc", "data", "disable"), call.gate("disconnect"),
+        ])
 
     def test_a_routed_peer_loses_its_old_links_once_its_address_is_not_local(self):
         scenario = self.scenario()

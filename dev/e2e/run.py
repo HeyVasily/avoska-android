@@ -984,7 +984,7 @@ class Scenario:
             self.automatic_sync(True)
             ui.tap_switch("Sizes")
             ui.tap_switch("Series")
-            self.wait(15, "Sizes and Series are selected", lambda: ui.checked("Sizes") and ui.checked("Series"))
+            self.wait(15, "Sizes and Series are selected", ui.all_checked, "Sizes", "Series")
             for size in sizes:
                 self.wait(120, f"Sizes/{size}.bin arrives over mobile data", self.matches_peer_file, f"Sizes/{size}.bin")
             self.wait_probe(60, "the automatic run has ended", TRANSFER_IDLE)
@@ -1016,6 +1016,9 @@ class Scenario:
             device.shell("svc", "wifi", "enable")
             self.wait(30, "Wi-Fi is on", self.wifi_on)
             device.shell("svc", "data", "disable")
+            if os.environ["PEER_ON_LINK"] != "1":
+                # The peer still holds the links made over mobile data; on-link, the routed gate cut them.
+                self.set_peer_gate("disconnect")
             self.set_levels("WIFI", "WIFI")
         self.deselect_with_dialog("Series")
         ui.tap("Remove")
