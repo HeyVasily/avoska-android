@@ -2,23 +2,35 @@ package app.avoska.ui.settings
 
 import app.avoska.AppSettings
 import app.avoska.R
+import app.avoska.backup.BackupDocument
 import app.avoska.backup.BackupFile
+import app.avoska.backup.BackupSecrets
+import app.avoska.backup.BackupSettings
 import app.avoska.backup.DeviceIdentity
 import app.avoska.backup.IdentityStore
 import app.avoska.backup.PasswordShare
 import app.avoska.backup.PendingRestore
 import app.avoska.backup.SettingsBackup
+import app.avoska.engine.Connection
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
+import app.avoska.engine.EngineStatus
 import app.avoska.engine.SelectionStore
+import app.avoska.engine.SyncEngine
+import app.avoska.engine.SyncKind
+import app.avoska.engine.SyncStatus
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -37,7 +49,12 @@ class BackupFlowViewModelTest {
     private val password = "correct horse"
 
     /** A phone whose key pair "cert of <id>" has the ID <id>, with everything a backup touches. */
-    private inner class Phone(scope: TestScope, id: String = DemoData.THIS_DEVICE_ID) {
+    private inner class Phone(
+        scope: TestScope,
+        id: String = DemoData.THIS_DEVICE_ID,
+        io: CoroutineDispatcher = UnconfinedTestDispatcher(scope.testScheduler),
+        status: ((EngineStatus) -> EngineStatus)? = null,
+    ) {
         val files: File = tmp.newFolder()
         val engine = DemoSyncEngine(scope.backgroundScope, autoAdvance = false)
         val settings = AppSettings(File(files, "settings.properties"))
@@ -46,12 +63,12 @@ class BackupFlowViewModelTest {
         var asked = 0
         val model = BackupFlowViewModel(
             SettingsBackup(
-                settings, engine, selection, pending,
+                settings, if (status == null) engine else Showing(engine, status(engine.status.value)), selection, pending,
                 identity = IdentityStore(File(files, "syncthing"), pending),
                 identityId = { it.cert.removePrefix("cert of ").takeIf { _ -> it.key == "key" } },
                 restorePending = { asked++ },
             ),
-            UnconfinedTestDispatcher(scope.testScheduler),
+            io,
         )
 
         init {
@@ -81,6 +98,10 @@ class BackupFlowViewModelTest {
 
         val dialog get() = model.dialog.value
         val untouched get() = !pending.exists() && asked == 0
+    }
+
+    private class Showing(engine: SyncEngine, status: EngineStatus) : SyncEngine by engine {
+        override val status = MutableStateFlow(status)
     }
 
     private fun test(body: suspend TestScope.() -> Unit) = runTest {
@@ -152,6 +173,65 @@ class BackupFlowViewModelTest {
     }
 
     @Test
+    fun aBackupWithoutTheIdSaysWhatItWaitsFor() = test {
+        val sync = SyncStatus(SyncKind.SYNC, 0, 10, 1, 1, paused = false, id = 1)
+        fun error(pending: Boolean, status: (EngineStatus) -> EngineStatus): Int? {
+            val phone = Phone(this, id = DemoData.SCANNED_DEVICE_ID, status = status)
+            if (pending) {
+                val document = BackupDocument(BackupSettings.of(phone.settings.preferences.value), emptyList(), emptyList())
+                phone.pending.write(document, localApplied = true, secrets = BackupSecrets(DeviceIdentity("certificate", "key")))
+            }
+            phone.model.startSave()
+            phone.model.setWithSecrets(true)
+            phone.model.setPassword(password)
+            phone.model.confirmSave()
+            return (phone.dialog as BackupDialog.Save).error
+        }
+        val failed = Connection.Failed("test")
+        assertEquals(R.string.save_backup_starting, error(pending = false) { it.copy(connection = Connection.Connecting) })
+        assertEquals(R.string.save_backup_not_started, error(pending = false) { it.copy(connection = failed) })
+        assertEquals("it runs", R.string.save_backup_failed, error(pending = false) { it.copy(connection = Connection.Online(1, 1)) })
+        assertEquals("a sync holds the restored ID back", R.string.save_backup_restoring, error(pending = true) { it.copy(sync = sync) })
+        assertEquals("the install is under way", R.string.save_backup_starting, error(pending = true) { it.copy(sync = null) })
+        assertEquals("the install failed", R.string.save_backup_not_started, error(pending = true) { it.copy(sync = null, connection = failed) })
+    }
+
+    @Test
+    fun cancelDropsAPasswordAtWorkButNotARestore() = test {
+        val file = Phone(this).save(password, withSecrets = true).withIdentity(DeviceIdentity("cert of ${DemoData.SCANNED_DEVICE_ID}", "key"))
+        val phone = Phone(this, io = StandardTestDispatcher(testScheduler))
+        phone.model.startSave()
+        phone.model.setPassword(password)
+        phone.model.confirmSave()
+        assertTrue(phone.dialog!!.busy)
+        phone.model.dismiss()
+        assertNull(phone.dialog)
+        testScheduler.advanceUntilIdle()
+        assertNull("no file is asked for", withTimeoutOrNull(1) { phone.model.picks.first() })
+        assertNull(phone.dialog)
+
+        phone.model.open { file }
+        testScheduler.advanceUntilIdle()
+        phone.model.setPassword(password)
+        phone.model.confirmPassword()
+        phone.model.dismiss()
+        testScheduler.advanceUntilIdle()
+        assertNull(phone.dialog)
+
+        phone.model.open { file }
+        testScheduler.advanceUntilIdle()
+        phone.model.setPassword(password)
+        phone.model.confirmPassword()
+        testScheduler.advanceUntilIdle()
+        phone.model.choose(true)
+        phone.model.confirmRestore()
+        phone.model.dismiss()
+        assertTrue("a restore goes on to its end", phone.dialog!!.busy)
+        testScheduler.advanceUntilIdle()
+        assertEquals(R.string.restore_done, phone.model.messages.first())
+    }
+
+    @Test
     fun savingWarnsOfChangesNotSentYet() = test {
         val phone = Phone(this)
         phone.model.startSave()
@@ -189,6 +269,7 @@ class BackupFlowViewModelTest {
             val phone = Phone(this)
             phone.open(file, password)
             assertFalse("nothing is chosen for the user", (phone.dialog as BackupDialog.Restore).canRestore)
+            assertTrue("the phone's computers know its own ID", (phone.dialog as BackupDialog.Restore).preview.replacesId)
             phone.model.confirmRestore()
             assertTrue(phone.untouched)
 
@@ -216,7 +297,9 @@ class BackupFlowViewModelTest {
         for ((name, identity) in others) {
             val phone = Phone(this)
             phone.open(file.withIdentity(identity), password)
-            assertFalse(name, (phone.dialog as BackupDialog.Restore).preview.asksId)
+            val preview = (phone.dialog as BackupDialog.Restore).preview
+            assertFalse(name, preview.asksId)
+            assertEquals(name, name != "its own", preview.idRefused)
             phone.model.confirmRestore()
             assertNotNull(name, phone.pending.read())
             assertNull(name, phone.pending.read()?.secrets)
@@ -228,7 +311,7 @@ class BackupFlowViewModelTest {
         for (name in listOf("export-v1.json", "export-v2.json")) {
             val phone = Phone(this)
             phone.model.open { checkNotNull(javaClass.getResource("/backup/$name")).readBytes() }
-            assertFalse((phone.dialog as BackupDialog.Restore).preview.asksId)
+            assertFalse((phone.dialog as BackupDialog.Restore).preview.run { asksId || idRefused })
             phone.model.confirmRestore()
             assertEquals(R.string.restore_done, phone.model.messages.first())
             assertEquals(1, phone.asked)

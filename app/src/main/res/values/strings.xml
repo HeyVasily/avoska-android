@@ -164,6 +164,8 @@
     <string name="backup_password_hint">Encrypts the backup. A forgotten password cannot be recovered.</string>
     <string name="save_backup_offline">Turn Offline mode off to include the ID and folder passwords</string>
     <string name="save_backup_starting">Syncthing is still starting. Try again in a moment</string>
+    <string name="save_backup_not_started">Syncthing could not start, so the ID and folder passwords cannot be included</string>
+    <string name="save_backup_restoring">A sync has to finish first: this phone then gets the ID from the backup</string>
     <string name="save_backup_done">Backup saved</string>
     <string name="save_backup_failed">The backup could not be saved</string>
     <!-- The password question for an encrypted file. -->
@@ -178,9 +180,13 @@
     <!-- The choice for a backup that holds a device ID. -->
     <string name="restore_keep_id">Keep the previous ID</string>
     <string name="restore_keep_id_hint">Only if Avoska on the old phone is no longer used</string>
+    <!-- The same on a phone that already has computers. -->
+    <string name="restore_keep_id_replaces_hint">Only if Avoska on the old phone is no longer used. This phone\'s computers have to accept it again.</string>
     <string name="restore_new_id">Create a new ID</string>
     <string name="restore_own_id">Keep this phone\'s ID</string>
     <string name="restore_new_id_hint">Each added computer has to accept this phone once</string>
+    <!-- The ID in the backup is damaged or belongs to one of the computers. -->
+    <string name="restore_id_refused">The ID in the backup cannot be used. This phone keeps its own ID.</string>
     <!-- %1$s lists what the file adds, such as "2 computers (Laptop, Desktop) and 3 folders". -->
     <string name="restore_text">Replaces the settings and adds %1$s. Folders already on this phone keep their selection.</string>
     <string name="restore_text_nothing_new">Replaces the settings. This phone already has the computers and folders in the file.</string>

@@ -126,7 +126,12 @@ are not sent yet. Restore checks the file first, asks for the password of an enc
 confirms with the computers it adds by name and the number of folders. For a file with a device ID
 the dialog adds two choices, neither preselected: Keep the previous ID, only if Avoska on the old
 phone is no longer used, or Keep this phone's ID, which reads Create a new ID on the first screen.
-Restore waits for the choice. After a restore that leaves computers which do not know the phone's
+On a phone with computers the first choice adds that they have to accept the phone again. For an ID
+that is damaged or belongs to one of the computers there is no choice, only a line that the phone
+keeps its own. Restore waits for the choice. While a backup is encrypted or opened, Cancel stops it;
+a restore goes on to its end. A save that needs Syncthing for the ID or the folder passwords says
+why it cannot: Offline mode, Syncthing is starting or could not start, or a sync has to finish
+before a restored ID goes in. After a restore that leaves computers which do not know the phone's
 ID, a one-time dialog says each has to accept the phone once, with Show my device ID.
 Add a device on the first run has Restore from backup… beside Show my device ID.
 Tapping a device or folder in Settings opens a bottom sheet with the item name, icon, ID and

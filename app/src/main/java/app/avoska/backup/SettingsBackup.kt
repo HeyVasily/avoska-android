@@ -2,6 +2,7 @@ package app.avoska.backup
 
 import app.avoska.AppSettings
 import app.avoska.Preferences
+import app.avoska.engine.Connection
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.SelectionStore
 import app.avoska.engine.SyncEngine
@@ -17,9 +18,18 @@ sealed interface GoogleBackupState {
 
 /**
  * A checked file to restore: the computers it adds, by name, and how many folders. [asksId]: the file
- * holds an identity the phone can take over, so the user chooses which device ID it has.
+ * holds an identity the phone can take over, so the user chooses which device ID it has; [replacesId]: the
+ * phone has computers, which know it under the ID it would give up. [idRefused]: the identity in the file
+ * is not valid or that of one of the phone's computers.
  */
-data class RestorePreview(val file: BackupFile, val computers: List<String>, val folders: Int, val asksId: Boolean = false)
+data class RestorePreview(
+    val file: BackupFile,
+    val computers: List<String>,
+    val folders: Int,
+    val asksId: Boolean = false,
+    val replacesId: Boolean = false,
+    val idRefused: Boolean = false,
+)
 
 sealed interface BackupCheck {
     data class Valid(val preview: RestorePreview) : BackupCheck
@@ -33,10 +43,13 @@ sealed interface BackupCheck {
 sealed interface SavedBackup {
     class Ready(val bytes: ByteArray) : SavedBackup
 
-    /** The identity or the folder passwords are there only once Syncthing has started. */
-    data class NeedsSyncthing(val offlineMode: Boolean) : SavedBackup
+    /** The identity or the folder passwords are there only once Syncthing has started; [reason]: why it has not. */
+    data class NeedsSyncthing(val reason: NotStarted) : SavedBackup
     data object Failed : SavedBackup
 }
+
+/** [RESTORING]: a restored identity goes in once the running transfer ends. */
+enum class NotStarted { OFFLINE, STARTING, FAILED, RESTORING }
 
 /**
  * Backup files and the Google backup state for the screens. [selection], [pending], [identity] and
@@ -80,8 +93,20 @@ class SettingsBackup(
             prefs, status.thisDeviceId, status.devices, status.folders,
             { selection?.snapshot(it).orEmpty() }, selection?.folderRemovals().orEmpty(),
         ) ?: return SavedBackup.Failed
-        val secrets = if (withSecrets) secrets(document, status) ?: return SavedBackup.NeedsSyncthing(prefs.offlineMode) else null
+        val secrets = if (withSecrets) secrets(document, status) ?: return withoutSecrets(prefs.offlineMode) else null
         return BackupFile(document, secrets).encode(password)?.let(SavedBackup::Ready) ?: SavedBackup.Failed
+    }
+
+    private fun withoutSecrets(offlineMode: Boolean): SavedBackup {
+        val status = engine.status.value
+        val restoring = pending?.read()?.secrets?.identity != null
+        return when {
+            restoring && status.sync != null -> SavedBackup.NeedsSyncthing(NotStarted.RESTORING)
+            offlineMode -> SavedBackup.NeedsSyncthing(NotStarted.OFFLINE)
+            status.connection is Connection.Failed -> SavedBackup.NeedsSyncthing(NotStarted.FAILED)
+            restoring || status.connection is Connection.Connecting -> SavedBackup.NeedsSyncthing(NotStarted.STARTING)
+            else -> SavedBackup.Failed
+        }
     }
 
     private suspend fun secrets(document: BackupDocument, status: EngineStatus): BackupSecrets? {
@@ -115,10 +140,13 @@ class SettingsBackup(
         val folders = document.folders.map { it.id } + secrets?.passwordFolders.orEmpty().map { it.id }
         // The phone's own ID needs no question, and it cannot take that of a computer it syncs with.
         val id = secrets?.identity?.let(identityId)
-        val asksId = id != null && id != status.thisDeviceId && status.devices.none { it.id == id }
+        val usable = id != null && status.devices.none { it.id == id }
         return RestorePreview(
             file, added.map { it.name.ifBlank { it.id.substringBefore('-') } },
-            folders.distinct().count { f -> status.folders.none { it.id == f } }, asksId,
+            folders.distinct().count { f -> status.folders.none { it.id == f } },
+            asksId = usable && id != status.thisDeviceId,
+            replacesId = status.devices.isNotEmpty(),
+            idRefused = secrets?.identity != null && !usable && id != status.thisDeviceId,
         )
     }
 

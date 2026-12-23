@@ -49,22 +49,28 @@ import androidx.lifecycle.viewModelScope
 import app.avoska.R
 import app.avoska.backup.BackupCheck
 import app.avoska.backup.BackupFile
+import app.avoska.backup.NotStarted
 import app.avoska.backup.RestorePreview
 import app.avoska.backup.SavedBackup
 import app.avoska.backup.SettingsBackup
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 
 /** The dialog the backup flow shows; [busy] while it works. */
 internal sealed interface BackupDialog {
     val busy: Boolean
+
+    /** Cancel works: only a restore, which changes the phone, goes on to its end. */
+    val canCancel: Boolean get() = true
 
     data class Save(
         val unsentChanges: Boolean,
@@ -84,6 +90,7 @@ internal sealed interface BackupDialog {
 
     /** [keepId]: the chosen device ID, the previous one or the phone's own; null until chosen. */
     data class Restore(val preview: RestorePreview, val keepId: Boolean? = null, override val busy: Boolean = false) : BackupDialog {
+        override val canCancel: Boolean get() = !busy
         val canRestore: Boolean get() = !busy && (!preview.asksId || keepId != null)
     }
 }
@@ -114,6 +121,9 @@ class BackupFlowViewModel(
     /** The encrypted file whose password the user is asked for. */
     private var picked: ByteArray? = null
 
+    /** Encrypts or opens a backup; its result is dropped once cancelled. */
+    private var work: Job? = null
+
     /** Shows [dialog]; for screenshot scenes. */
     internal fun show(dialog: BackupDialog) {
         current.value = dialog
@@ -127,9 +137,9 @@ class BackupFlowViewModel(
         pick.trySend(BackupPick.OPEN)
     }
 
-    /** A dialog at work stays: the work is short and does not stop halfway. */
     fun dismiss() {
-        if (current.value?.busy == true) return
+        if (current.value?.canCancel == false) return
+        work?.cancel()
         current.value = null
         picked = null
     }
@@ -156,15 +166,19 @@ class BackupFlowViewModel(
     fun confirmSave() {
         val shown = (current.value as? BackupDialog.Save)?.takeIf { it.canSave } ?: return
         current.value = shown.copy(busy = true, error = null)
-        viewModelScope.launch(io) {
-            when (val saved = backup.save(shown.password, shown.withSecrets)) {
+        work = viewModelScope.launch {
+            when (val saved = withContext(io) { backup.save(shown.password, shown.withSecrets) }) {
                 is SavedBackup.Ready -> {
                     ready = saved.bytes
                     current.value = null
                     pick.send(if (shown.password.isEmpty()) BackupPick.CREATE_PLAIN else BackupPick.CREATE_ENCRYPTED)
                 }
-                is SavedBackup.NeedsSyncthing -> current.value =
-                    shown.copy(error = if (saved.offlineMode) R.string.save_backup_offline else R.string.save_backup_starting)
+                is SavedBackup.NeedsSyncthing -> current.value = shown.copy(error = when (saved.reason) {
+                    NotStarted.OFFLINE -> R.string.save_backup_offline
+                    NotStarted.STARTING -> R.string.save_backup_starting
+                    NotStarted.FAILED -> R.string.save_backup_not_started
+                    NotStarted.RESTORING -> R.string.save_backup_restoring
+                })
                 SavedBackup.Failed -> current.value = shown.copy(error = R.string.save_backup_failed)
             }
         }
@@ -182,8 +196,8 @@ class BackupFlowViewModel(
 
     /** The user chose the file to restore; [read] returns its bytes, null when it cannot be read. */
     fun open(read: () -> ByteArray?) {
-        viewModelScope.launch(io) {
-            val bytes = read()
+        work = viewModelScope.launch {
+            val bytes = withContext(io) { read() }
             if (bytes == null) message.send(R.string.restore_invalid) else check(bytes, null)
         }
     }
@@ -192,11 +206,11 @@ class BackupFlowViewModel(
         val shown = (current.value as? BackupDialog.Password)?.takeIf { !it.busy && it.password.isNotEmpty() } ?: return
         val bytes = picked ?: return
         current.value = shown.copy(busy = true)
-        viewModelScope.launch(io) { check(bytes, shown.password) }
+        work = viewModelScope.launch { check(bytes, shown.password) }
     }
 
     private suspend fun check(bytes: ByteArray, password: String?) {
-        when (val checked = backup.check(bytes, password)) {
+        when (val checked = withContext(io) { backup.check(bytes, password) }) {
             is BackupCheck.Valid -> {
                 picked = null
                 current.value = BackupDialog.Restore(checked.preview)
@@ -261,7 +275,7 @@ internal fun BackupFlow(viewModel: BackupFlowViewModel, firstRun: Boolean = fals
 
 @Composable
 private fun SaveDialog(state: BackupDialog.Save, viewModel: BackupFlowViewModel) = FlowDialog(
-    R.string.save_backup_title, R.string.save, state.canSave, state.busy, viewModel::confirmSave, viewModel::dismiss,
+    R.string.save_backup_title, R.string.save, state.canSave, state, viewModel::confirmSave, viewModel::dismiss,
 ) {
     BodyText(stringResource(R.string.save_backup_text))
     if (state.unsentChanges) BodyText(stringResource(R.string.save_backup_unsent), error = true)
@@ -287,7 +301,7 @@ private fun SaveDialog(state: BackupDialog.Save, viewModel: BackupFlowViewModel)
 
 @Composable
 private fun PasswordDialog(state: BackupDialog.Password, viewModel: BackupFlowViewModel) = FlowDialog(
-    R.string.restore_password_title, R.string.restore_password_action, !state.busy && state.password.isNotEmpty(), state.busy,
+    R.string.restore_password_title, R.string.restore_password_action, !state.busy && state.password.isNotEmpty(), state,
     viewModel::confirmPassword, viewModel::dismiss,
 ) {
     PasswordField(
@@ -298,7 +312,7 @@ private fun PasswordDialog(state: BackupDialog.Password, viewModel: BackupFlowVi
 
 @Composable
 private fun RestoreDialog(state: BackupDialog.Restore, viewModel: BackupFlowViewModel, firstRun: Boolean) = FlowDialog(
-    R.string.restore_title, R.string.restore_action, state.canRestore, state.busy, viewModel::confirmRestore, viewModel::dismiss,
+    R.string.restore_title, R.string.restore_action, state.canRestore, state, viewModel::confirmRestore, viewModel::dismiss,
 ) {
     val parts = listOfNotNull(
         state.preview.computers.takeIf { it.isNotEmpty() }?.let {
@@ -310,8 +324,12 @@ private fun RestoreDialog(state: BackupDialog.Restore, viewModel: BackupFlowView
         if (parts.isEmpty()) stringResource(R.string.restore_text_nothing_new)
         else stringResource(R.string.restore_text, parts.joinToString(stringResource(R.string.restore_and))),
     )
+    if (state.preview.idRefused) BodyText(stringResource(R.string.restore_id_refused))
     if (state.preview.asksId) Column(Modifier.selectableGroup()) {
-        IdChoice(state, viewModel, keepId = true, R.string.restore_keep_id, R.string.restore_keep_id_hint)
+        IdChoice(
+            state, viewModel, keepId = true, R.string.restore_keep_id,
+            if (state.preview.replacesId) R.string.restore_keep_id_replaces_hint else R.string.restore_keep_id_hint,
+        )
         IdChoice(state, viewModel, keepId = false, if (firstRun) R.string.restore_new_id else R.string.restore_own_id, R.string.restore_new_id_hint)
     }
 }
@@ -335,7 +353,7 @@ private fun FlowDialog(
     title: Int,
     action: Int,
     enabled: Boolean,
-    busy: Boolean,
+    dialog: BackupDialog,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
     content: @Composable () -> Unit,
@@ -347,11 +365,11 @@ private fun FlowDialog(
     },
     confirmButton = {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            if (dialog.busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             TextButton(onClick = onConfirm, enabled = enabled) { Text(stringResource(action), fontSize = 15.sp) }
         }
     },
-    dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.cancel), fontSize = 15.sp) } },
+    dismissButton = { TextButton(onClick = onDismiss, enabled = dialog.canCancel) { Text(stringResource(R.string.cancel), fontSize = 15.sp) } },
 )
 
 @Composable

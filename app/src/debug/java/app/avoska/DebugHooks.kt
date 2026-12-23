@@ -93,9 +93,12 @@ object DebugHooks {
     /** Applied to the next screen that can save or restore a backup, then cleared. */
     private var backupAction: ((BackupFlowViewModel) -> Unit)? = null
 
-    /** A backup with a device ID that adds a desktop computer and its folder to the demo's. */
-    private fun demoRestore() = BackupDialog.Restore(
-        RestorePreview(BackupFile(BackupDocument(BackupSettings.of(Preferences()), emptyList(), emptyList())), listOf("Desktop"), folders = 1, asksId = true),
+    /** A backup with a device ID, one the phone cannot use if [refused], that adds a desktop computer and its folder to the demo's. */
+    private fun demoRestore(inUse: Boolean = true, refused: Boolean = false) = BackupDialog.Restore(
+        RestorePreview(
+            BackupFile(BackupDocument(BackupSettings.of(Preferences()), emptyList(), emptyList())), listOf("Desktop"), folders = 1,
+            asksId = !refused, replacesId = inUse, idRefused = refused,
+        ),
     )
 
     /** Applied to the next Discovery and relays screen, then cleared. */
@@ -106,7 +109,7 @@ object DebugHooks {
         "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-search", "folders-search", "files-sort-menu", "files-remove", "files-offline", "files-no-player", "files-allow-installs",
         "files-delete", "files-rename", "files-changes", "files-changes-menu", "pending-changes", "files-folder-menu", "files-folder-download", "files-folder-delete", "share",
         "files-bar-mobile", "files-bar-large-wait", "files-bar-send", "files-bar-failed", "files-once", "files-once-both", "files-once-send", "files-once-roaming",
-        "settings", "settings-backup", "backup-save", "backup-save-id", "backup-password", "backup-restore", "backup-restore-first", "restore-notice", "changes-network", "large-network", "large-file-size", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
+        "settings", "settings-backup", "backup-save", "backup-save-id", "backup-password", "backup-restore", "backup-restore-refused", "backup-restore-first", "restore-notice", "changes-network", "large-network", "large-file-size", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
         "folder-password", "folder-password-wrong", "files-stale-list", "files-refreshing", "player",
         // Google Play screenshots (docs/store/) on StoreDemoData's mixed files.
         "store-files", "store-files-syncing", "store-files-on-device", "store-files-menu", "store-files-search", "store-share",
@@ -259,13 +262,14 @@ object DebugHooks {
                 filesAction = { it.opened(OpenRequest(ref("Tools/Avoska.apk"), null), OpenResult.INSTALL_NOT_ALLOWED) }
             }
             "settings" -> settings
-            "settings-backup", "backup-save", "backup-save-id", "backup-password", "backup-restore" -> settings.also {
+            "settings-backup", "backup-save", "backup-save-id", "backup-password", "backup-restore", "backup-restore-refused" -> settings.also {
                 settingsAction = { it.revealBackup = true }
                 val dialog = when (name) {
                     "backup-save" -> BackupDialog.Save(unsentChanges = false)
                     "backup-save-id" -> BackupDialog.Save(unsentChanges = true, withSecrets = true, password = "demo password")
                     "backup-password" -> BackupDialog.Password("demo password", wrong = true)
                     "backup-restore" -> demoRestore()
+                    "backup-restore-refused" -> demoRestore(refused = true)
                     else -> null
                 }
                 backupAction = dialog?.let { { model -> model.show(it) } }
@@ -300,7 +304,7 @@ object DebugHooks {
             }
             "device-id" -> settings + Screen.DeviceId()
             "add-device", "backup-restore-first" -> listOf(Screen.AddDevice(firstRun = true)).also {
-                if (name == "backup-restore-first") backupAction = { it.show(demoRestore()) }
+                if (name == "backup-restore-first") backupAction = { it.show(demoRestore(inUse = false)) }
                 // With a computer configured, pairing opens its wait screen.
                 runBlocking { engine.status.value.devices.forEach { engine.removeDevice(it.id) } }
                 engine.showNearbyDevices(listOf(DemoData.SCANNED_DEVICE_ID))

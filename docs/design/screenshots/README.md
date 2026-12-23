@@ -48,6 +48,7 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Save backup with the phone's ID and changes not sent | `backup-save-id-light.png` | `backup-save-id-dark.png` | none |
 | Password of a backup, refused | `backup-password-light.png` | `backup-password-dark.png` | none |
 | Restore from backup in Settings | `backup-restore-light.png` | `backup-restore-dark.png` | none |
+| Restore from backup, the ID cannot be used | `backup-restore-refused-light.png` | `backup-restore-refused-dark.png` | none |
 | Restore from backup on the first screen | `backup-restore-first-light.png` | `backup-restore-first-dark.png` | none |
 | Notice after a restore | `restore-notice-light.png` | `restore-notice-dark.png` | none |
 | Sync changes on | `changes-network-light.png` | `changes-network-dark.png` | `settings.html` |
