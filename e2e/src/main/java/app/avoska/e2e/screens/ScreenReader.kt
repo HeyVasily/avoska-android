@@ -46,39 +46,12 @@ class ScreenReader : Instrumentation() {
         }
     }
 
-    // Temporary probe: the tree at once and after 200, 500 and 1000 ms without a change.
     private fun read(): String {
-        val start = android.os.SystemClock.uptimeMillis()
-        var last = ""
-        val report = StringBuilder()
-        var first: Map<String, String>? = null
-        for (quiet in listOf(0L, 200L, 500L, 1000L)) {
-            try {
-                if (quiet > 0) uiAutomation.waitForIdle(quiet, LIMIT_MILLIS)
-            } catch (_: TimeoutException) {
-                android.util.Log.i("ScreenProbe", "$report busy at $quiet")
-                return "busy"
-            }
-            val waited = android.os.SystemClock.uptimeMillis() - start
-            val tree = tree()
-            val took = android.os.SystemClock.uptimeMillis() - start - waited
-            val places = Regex("text=\"([^\"]+)\".*?bounds=\"([^\"]+)\"").findAll(tree).associate { it.groupValues[1] to it.groupValues[2] }
-            val before = first
-            if (before != null) {
-                val moved = places.filter { (k, v) -> k in before && before[k] != v }.keys
-                report.append(" | $quiet: same=${tree == last} moved=${moved.size} new=${(places.keys - before.keys).size} gone=${(before.keys - places.keys).size}")
-            } else {
-                report.append("0: nodes=${tree.split("<node").size - 1}")
-            }
-            report.append(" at=$waited took=$took")
-            first = places
-            last = tree
+        try {
+            uiAutomation.waitForIdle(QUIET_MILLIS, LIMIT_MILLIS)
+        } catch (_: TimeoutException) {
+            return "busy"
         }
-        android.util.Log.i("ScreenProbe", report.toString())
-        return last
-    }
-
-    private fun tree(): String {
         // The nodes come from the app, not from what earlier reads kept.
         uiAutomation.clearCache()
         val root = uiAutomation.rootInActiveWindow ?: return "no active window"

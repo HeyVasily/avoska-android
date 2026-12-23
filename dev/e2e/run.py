@@ -1564,47 +1564,9 @@ class Scenario:
         if failed:
             raise Failure(f"scenarios failed: {', '.join(failed)}")
 
-    def probe_reader(self):
-        """Temporary: what the held connection changes, and what a dead helper reads as."""
-        device, ui = self.device, self.ui
-        def note(name, command):
-            self.log(f"PROBE {name}: {' / '.join((device.read(command) or 'none').split(chr(10)))[:1500]}")
-        for state in ("held", "dropped"):
-            if state == "dropped":
-                device.adb("shell", "am", "force-stop", "app.avoska.e2e.screens")
-            note(f"accessibility {state}", "settings get secure accessibility_enabled; dumpsys accessibility | grep -i 'uiautomation\\|touchExploration\\|Enabled services' | head -8")
-            note(f"memory {state}", "grep -E 'MemAvail|MemFree|SwapFree' /proc/meminfo; for p in app.avoska.e2e.screens app.avoska; do dumpsys meminfo $p | grep 'TOTAL PSS'; done; ps -A -o PID,RSS,NAME | grep 'avoska\\| am$\\|app_process'")
-            note(f"processes {state}", "dumpsys activity processes | grep -E 'oom: |Proc # .*avoska|instr' | head -12; dumpsys activity | grep -E 'uid=.*avoska|mActiveInstr' | head")
-        def lose(name, command):
-            self.wait(60, "the reader answers", ui.has, "Series")
-            device.adb("shell", command)
-            start, answers = monotonic(), []
-            def seen():
-                answers.append(ui.has("Series"))
-                return answers[-1]
-            self.wait(60, f"the reader answers again after {name}", seen)
-            self.log(f"PROBE lost by {name}: {answers} in {monotonic() - start:.1f} s")
-            if False in answers:
-                raise Failure(f"a lost reader claimed an absence after {name}")
-        lose("force-stop", "am force-stop app.avoska.e2e.screens")
-        lose("kill of the process", "run-as app.avoska.e2e.screens kill -9 $(pidof app.avoska.e2e.screens)")
-        lose("kill of am", "kill -9 $(ps -A -o PID,ARGS | grep '[S]creenReader' | awk '{print $1}')")
-        start = monotonic()
-        for _ in range(20):
-            self.screen.read()
-        self.log(f"PROBE 20 quiet reads {monotonic() - start:.2f} s")
-        start = monotonic()
-        for _ in range(20):
-            device.clear_focus()
-        self.log(f"PROBE 20 focus checks {monotonic() - start:.2f} s")
-        note("old dump beside the helper", "uiautomator dump /sdcard/x.xml 2>&1 | head -3")
-        self.log(f"PROBE after that: {[ui.has('Series') for _ in range(4)]}")
-
     def main_scenarios(self, apk):
         """Everything but the backup scenarios, or VLC playback alone. Returns the names of the failed cases."""
         self.pair(playback=bool(apk))
-        if not apk:
-            self.probe_reader()
         if apk:
             from dev.e2e.vlc import Playback
             Playback(self).run(apk)
