@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOn
@@ -409,6 +410,21 @@ class AppNavigationTest {
         compose.onNodeWithContentDescription(label(R.string.back)).performClick()
         rename("Attic server", "")
         compose.onNodeWithText(own).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun theFieldForAComputersNameEndsAfterAWholeCharacter() {
+        val engine = DemoSyncEngine(CoroutineScope(Dispatchers.Main), DemoData.initialState().copy(connecting = false), autoAdvance = false)
+        val own = checkNotNull(engine.status.value.devices.single { it.id == DemoData.HOME_PC_ID }.name)
+        compose.setContent {
+            KeyboardClosed { AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.Folders, Screen.Settings), onExit = {}) } }
+        }
+        compose.onNodeWithText(own).performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.action_rename)).performClick()
+        // Three Unicode characters each, 64 fit.
+        val coder = "👩\u200D💻"
+        compose.onNode(hasSetTextAction()).performTextReplacement(coder.repeat(30))
+        compose.onNode(hasSetTextAction()).assert(hasText(coder.repeat(21)))
     }
 
     private fun requestLabel(device: PendingDevice) = compose.activity.getString(R.string.device_request, device.name)

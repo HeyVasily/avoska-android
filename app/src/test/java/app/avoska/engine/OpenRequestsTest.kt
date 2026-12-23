@@ -1,5 +1,7 @@
 package app.avoska.engine
 
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -16,6 +18,38 @@ class OpenRequestsTest {
         assertEquals(COMPUTER_NAME_LENGTH, long.codePointCount(0, long.length))
         assertEquals("🏠".repeat(COMPUTER_NAME_LENGTH - 1) + "…", long)
         assertEquals("a".repeat(COMPUTER_NAME_LENGTH), computerName("a".repeat(COMPUTER_NAME_LENGTH)))
+    }
+
+    @Test
+    fun aNameThatShowsNothingIsEmptyAndFallsBackToTheId() {
+        listOf("\u3164", "\u115F\u1160", "\uFFA0", "\u2800\u2800", "\uFE0F", "\u200D\u200C", "\u3164\u200D").forEach { blank ->
+            assertEquals("", computerName(blank))
+            val pending = parsePendingDevices(JsonObject(mapOf("NEW1234-REST" to JsonObject(mapOf("name" to JsonPrimitive(blank))))))
+            assertEquals("NEW1234", pending.single().name)
+        }
+        assertEquals("Home PC", computerName("\u2800Home\u3164\u3164PC"))
+    }
+
+    @Test
+    fun joinedEmojiAndPersianSpellingStay() {
+        listOf("👩\u200D💻 laptop", "❤️\u200D🔥", "👩🏽\u200D💻", "\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645").forEach {
+            assertEquals(it, computerName(it))
+        }
+        // Without a use a joiner only hides.
+        assertEquals("Home PC", computerName("Ho\u200Dme\u200C PC\u200D"))
+        assertEquals("👩\u200D", computerName("👩\u200D\u200D\u200C"))
+    }
+
+    @Test
+    fun aNameIsCutBetweenWholeCharacters() {
+        val coder = "👩\u200D💻"
+        assertEquals(coder.repeat(21), shortened(coder.repeat(30)))
+        assertEquals(coder.repeat(21) + "…", computerName(coder.repeat(30)))
+        assertEquals("a" + coder.repeat(20) + "…", computerName("a" + coder.repeat(30)))
+        assertEquals("🏠".repeat(COMPUTER_NAME_LENGTH), shortened("🏠".repeat(COMPUTER_NAME_LENGTH) + "x"))
+        assertEquals("e\u0301".repeat(32), shortened("e\u0301".repeat(40)))
+        val marks = "e" + "\u0301".repeat(500)
+        assertEquals(marks.take(COMPUTER_NAME_LENGTH), shortened(marks))
     }
 
     @Test

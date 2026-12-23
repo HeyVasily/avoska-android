@@ -24,8 +24,8 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.avoska.R
-import app.avoska.engine.COMPUTER_NAME_LENGTH
 import app.avoska.engine.Device
+import app.avoska.engine.shortened
 import app.avoska.ui.common.MenuLine
 import app.avoska.ui.common.formatSize
 
@@ -152,7 +152,7 @@ private fun RenameComputerDialog(device: Device, sheet: ItemSheet, onSave: (Stri
         text = {
             OutlinedTextField(
                 value = name,
-                onValueChange = { name = it.take(COMPUTER_NAME_LENGTH) },
+                onValueChange = { name = shortened(it) },
                 singleLine = true,
                 isError = sheet.error != null,
                 supportingText = { Text(stringResource(sheet.error ?: R.string.rename_device_hint)) },
