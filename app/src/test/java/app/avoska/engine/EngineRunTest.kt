@@ -54,6 +54,25 @@ class EngineRunTest {
     }
 
     @Test
+    fun aComputerThatRefusesThePhoneIsFoundAndNotConnected() = runBlocking {
+        withTimeout(60_000) {
+            // Syncthing still lists the connection the computer is about to close.
+            syncthing.refuses = true
+            val engine = engine()
+            engine.setAppVisible(true)
+            val refused = engine.status.first { it.listSource == ListSource.LIVE }
+            assertEquals(listOf(false to true), refused.devices.map { it.connected to it.awaitingApproval })
+            engine.setAppVisible(false)
+            assertEquals(listOf(false), engine.status.first { it.listSource == ListSource.STARTING }.devices.map { it.awaitingApproval })
+
+            syncthing.refuses = false
+            engine.setAppVisible(true)
+            val accepted = engine.status.first { it.listSource == ListSource.LIVE }
+            assertEquals(listOf(true to false), accepted.devices.map { it.connected to it.awaitingApproval })
+        }
+    }
+
+    @Test
     fun aRunWithoutAComputersListDownloadsWhatItKnowsAndCountsAsNoSync() = runBlocking {
         withTimeout(60_000) { runsWithoutAList() }
     }
@@ -215,6 +234,8 @@ class EngineRunTest {
 
         @Volatile var readable = true
         @Volatile var sendsList = true
+        /** The computer has not accepted the phone: it closes each connection at once. */
+        @Volatile var refuses = false
         val starts = CopyOnWriteArrayList<String>()
         /** Sessions whose first events the engine handled: the connection, and the list if one came. */
         val connections = MutableStateFlow(0)
@@ -248,6 +269,7 @@ class EngineRunTest {
 
         private fun folder(request: Request): JsonObject {
             val id = request.url.pathSegments.last()
+            if (request.method == "DELETE") return folders.remove(id) ?: JsonObject(emptyMap())
             val written = request.body?.let { body -> Json.parseToJsonElement(Buffer().also(body::writeTo).readUtf8()).jsonObject }
             if (written != null) folders[id] = JsonObject(folders[id].orEmpty() + written)
             return folders.getValue(id)
@@ -265,7 +287,9 @@ class EngineRunTest {
                 "/rest/system/connections" -> """{"connections":{"$PEER":{"connected":true,"isLocal":true}}}"""
                 "/rest/events" -> if (url.queryParameter("since") == "0") {
                     val list = """,{"id":2,"type":"ClusterConfigReceived","data":{"device":"$PEER"}}"""
-                    """[{"id":1,"type":"DeviceConnected","data":{"id":"$PEER"}}${if (sendsList) list else ""}]"""
+                    val close = """,{"id":2,"type":"DeviceDisconnected","data":{"id":"$PEER","error":"EOF"}}"""
+                    val next = if (refuses) close else if (sendsList) list else ""
+                    """[{"id":1,"type":"DeviceConnected","data":{"id":"$PEER"}}$next]"""
                 } else {
                     // The engine asks for more once it handled the first ones.
                     if (connected.count > 0) {

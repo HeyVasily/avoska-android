@@ -179,7 +179,10 @@ interface SyncEngine {
     /** Accepts [offer]; [password] is the folder password, for an untrusted or encrypting device. */
     suspend fun acceptFolder(offer: FolderOffer, password: String? = null): Boolean
 
-    /** Rechecks first-run eligibility before applying the normal folder acceptance sequence. */
+    /**
+     * Accepts [offer] without a question if [automaticAcceptAllowed] still holds for Syncthing's
+     * own state. Only for a computer the user is setting up, with the app on the screen.
+     */
     suspend fun acceptFolderAutomatically(offer: FolderOffer): AutomaticFolderAcceptResult
 
     /** Submits the write in engine scope and returns its persistence result. */
@@ -272,6 +275,7 @@ data class PendingDevice(val id: String, val name: String)
 data class Device(
     val id: String,
     val name: String?,
+    /** It has sent its cluster configuration on its current connection, so it has accepted the phone. */
     val connected: Boolean,
     /** Folders shared with it take a folder password. */
     val untrusted: Boolean = false,
@@ -281,6 +285,11 @@ data class Device(
     val introducedBy: String? = null,
     /** When Syncthing last saw the device connected; null if never. */
     val lastSeen: java.time.Instant? = null,
+    /**
+     * It answered in this session and closed the connection because it has not accepted the phone
+     * ([ApprovalWatch]). False says nothing: a computer can also refuse without an answer.
+     */
+    val awaitingApproval: Boolean = false,
 )
 
 data class SharedFolder(
@@ -302,6 +311,8 @@ data class SharedFolder(
      * current. Unlike [ListSource.LIVE], which says only that the phone's index was read.
      */
     val listCurrent: Boolean = false,
+    /** Something in it is selected, on the phone, or queued from the phone. */
+    val inUse: Boolean = false,
 ) {
     /** A trusted computer shares it: an encrypted-only device never confirms a change. */
     val takesChanges: Boolean get() = deviceIds.any { it !in passwordDeviceIds }

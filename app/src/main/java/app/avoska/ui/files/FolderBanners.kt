@@ -136,20 +136,33 @@ internal fun FolderBanners(
     offers.forEach { PendingFolderBanner(it, onAccept, onIgnore, onFolderPassword) }
 }
 
+/** While [computers] of the setup are not ready; it opens Your computers. */
+@Composable
+internal fun FinishSetupBanner(computers: Int, onFinishSetup: () -> Unit) {
+    if (computers > 0) Banner(pluralStringResource(R.plurals.setup_not_ready, computers, computers)) {
+        TextButton(onClick = onFinishSetup) { Text(stringResource(R.string.finish_setup), fontSize = 15.sp) }
+    }
+}
+
 @Composable
 internal fun PendingFolderBanner(
     item: OfferItem,
     onAccept: (FolderOffer) -> Unit,
     onIgnore: (FolderOffer) -> Unit,
     onFolderPassword: (String, String, Boolean) -> Unit,
+    /** False while another accept runs. */
+    canAccept: Boolean = true,
 ) {
     val offer = item.offer
     Banner(
-        text = if (offer.receiveEncrypted) {
-            stringResource(R.string.offer_banner_untrusted_phone, item.deviceName, offer.label)
-        } else {
-            stringResource(R.string.offer_banner, item.deviceName, offer.label)
-        },
+        text = stringResource(
+            when {
+                offer.receiveEncrypted -> R.string.offer_banner_untrusted_phone
+                item.joins -> R.string.offer_banner_joins
+                else -> R.string.offer_banner
+            },
+            item.deviceName, offer.label,
+        ),
         actions = {
             TextButton(onClick = { onIgnore(offer) }) { Text(stringResource(R.string.ignore), fontSize = 15.sp) }
             if (!offer.receiveEncrypted) {
@@ -158,6 +171,7 @@ internal fun PendingFolderBanner(
                         if (item.needsPassword) onFolderPassword(offer.folderId, offer.deviceId, true)
                         else onAccept(offer)
                     },
+                    enabled = canAccept || item.needsPassword,
                 ) { Text(stringResource(R.string.accept), fontSize = 15.sp) }
             }
         },

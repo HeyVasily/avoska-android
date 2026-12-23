@@ -104,6 +104,8 @@ internal enum class BackupPick { OPEN, CREATE_PLAIN, CREATE_ENCRYPTED }
  */
 class BackupFlowViewModel(
     private val backup: SettingsBackup,
+    /** A restore starts the setup of the computers it adds: the flow runs on Your computers. */
+    private val startsSetup: Boolean = false,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val current = MutableStateFlow<BackupDialog?>(null)
@@ -232,7 +234,7 @@ class BackupFlowViewModel(
         val shown = (current.value as? BackupDialog.Restore)?.takeIf { it.canRestore } ?: return
         current.value = shown.copy(busy = true)
         viewModelScope.launch(io) {
-            val restored = backup.restore(shown.preview, keepId = shown.keepId == true)
+            val restored = backup.restore(shown.preview, keepId = shown.keepId == true, startsSetup)
             current.value = null
             message.send(if (restored) R.string.restore_done else R.string.restore_failed)
         }

@@ -16,10 +16,12 @@ import traceback
 from dev.e2e.backup import BackupCases, repeated_errors
 from dev.e2e.device import DEV, PKG, REFUSED, Device, Failure, evaluate, negate, waits
 from dev.e2e.ui import UI
-from dev.resilience.peer import Peer, PeerExited, free_ports, http_request
+from dev.resilience.peer import Peer, PeerExited, http_request
 
 FOLDER = "e2e-media"
 LABEL = "Test media"
+# A second folder of the slow computer.
+MORE_FOLDER = "e2e-more"
 TIMEOUT_FILE = "a [b] {c} #d !e.txt"
 SERIES_FILES = ("Series/Episode 01.mkv", "Series/Episode 02.mkv")
 STOP_REASON_TIMEOUT = 3
@@ -1089,10 +1091,15 @@ class Scenario:
         return evaluate(self.peer("GET", f"/rest/config/folders/{FOLDER}", backend=backend),
                         lambda folder: any(device["deviceID"] == self.phone_id for device in folder["devices"]))
 
-    def add_peer_in_ui(self, peer_id=None, *, untrusted=False):
+    def add_peer_in_ui(self, peer_id=None, *, untrusted=False, another=False):
+        """Types the ID on the first screen, or on Your computers for [another] computer."""
         ui, device = self.ui, self.device
         peer_id = self.peer_id if peer_id is None else peer_id
-        self.wait(30, "Add a device screen", ui.has, "Add device")
+        if another:
+            ui.scroll("down", "Enter an ID by hand")
+            ui.tap("Enter an ID by hand")
+            ui.scroll("down", "Add device")
+        self.wait(30, "the form for a device ID", ui.has, "Add device")
         if untrusted:
             ui.tap("Advanced")
             ui.tap_switch("Untrusted device")
@@ -1238,26 +1245,18 @@ class Scenario:
             self.wait(20, f"{screen} after checking Settings", ui.has, screen)
 
         verify_settings("Your computers")
-        ui.tap("Add another computer")
-        self.wait(20, "Add another computer opens Add a device", ui.has, "Add a device")
-        verify_settings("Add a device")
-        ui.tap("Show my device ID")
-        self.wait(20, "My device ID screen", ui.has, "My device ID")
-        verify_settings("My device ID")
-        ui.tap("Back")
-        self.wait(20, "Add a device after closing My device ID", ui.has, "Add a device")
-        ui.tap("Back")
-        self.wait(20, "Your computers after closing the Add a device form", ui.has, "Your computers")
         self.accept_phone()
         self.share_with_phone()
-        self.wait(60, "the untrusted computer's offer opens Confirm on your computer", ui.has, "Confirm on your computer")
-        verify_settings("Confirm on your computer")
+        self.wait(60, "Your computers asks about the untrusted computer's offer", ui.enabled, "Accept")
+        verify_settings("Your computers")
         ui.tap("Accept")
         self.wait(20, "the untrusted offer opens Folder password", ui.has, "Folder password")
         verify_settings("Folder password")
         ui.tap("Back")
-        ui.tap("Use another ID")
-        self.wait(30, "removing the untrusted computer returns to Add a device", ui.has, "Add a device")
+        self.wait(20, "Your computers after closing Folder password", ui.has, "Your computers")
+        ui.scroll("down", "Remove Test computer")
+        ui.tap("Remove Test computer")
+        self.wait(30, "removing the only computer returns to the first screen", ui.has, "Add a device")
         self.add_peer_in_ui()
         self.set_static_peer_address()
         self.paired_files()
@@ -1303,17 +1302,15 @@ class Scenario:
         except Failure as error:
             self.log(f"could not capture {name}: {error}")
 
-    def two_computers(self, *, cold_start):
+    def two_computers(self):
+        """Both are added at once; the slow one accepts the phone after the user has gone on to Files."""
         peers = {}
-        variant = "cold" if cold_start else "both-offline"
         try:
-            # Keep each listener address across a stop/start, like the operator's two computers.
-            for index, port in enumerate(free_ports(2), start=1):
-                name = f"Pairing computer {index}"
-                peer = Peer(self.out / "peer.test", Path(os.environ["PEER_RUN"]) / f"{variant}-{index}",
-                            os.environ["BIND_IP"], os.environ["HOST_IP"], self.out / f"{variant}-peer-{index}.log")
+            for name in ("Fast computer", "Slow computer"):
+                slug = name.split()[0].lower()
+                peer = Peer(self.out / "peer.test", Path(os.environ["PEER_RUN"]) / f"two-{slug}",
+                            os.environ["BIND_IP"], os.environ["HOST_IP"], self.out / f"two-{slug}-peer.log")
                 peers[name] = peer
-                peer.listen = f'tcp://{os.environ["BIND_IP"]}:{port}'
                 peer.launch()
                 self.wait(30, f"{name} starts Syncthing", peer.listeners_ready)
                 status = peer.rest("GET", "/rest/system/status", expected=dict)
@@ -1327,55 +1324,55 @@ class Scenario:
                     "id": FOLDER, "label": LABEL, "path": str(folder), "type": "sendreceive",
                     "fsWatcherEnabled": False,
                 }, backend=peer)
+            fast, slow = peers.values()
+            more = Path(slow.folder).with_name("more")
+            more.mkdir()
+            self.peer_command("PUT", f"/rest/config/folders/{MORE_FOLDER}", {
+                "id": MORE_FOLDER, "label": "More media", "path": str(more), "type": "sendreceive", "fsWatcherEnabled": False,
+            }, backend=slow)
+            ui = self.ui
 
             self.reset_phone()
             self.peer_address_local()
-            for index, (name, peer) in enumerate(peers.items()):
-                if index:
-                    self.ui.tap("Add another computer")
-                self.add_peer_in_ui(peer.device_id)
+            for name, peer in peers.items():
+                self.add_peer_in_ui(peer.device_id, another=peer is slow)
                 self.set_static_peer_address(peer)
-                self.wait(45, f"{name} sees the phone as a pending device", self.peer_sees_pending_phone, peer)
-                self.accept_phone(peer)
-                self.wait(60, f"{name} accepted and connected to the phone", self.peer_connected, peer)
+                self.wait(60, f"{name} sees the phone as a pending device", self.peer_sees_pending_phone, peer)
+            # The instruction is open while a computer waits; closed, the rows fit the screen.
+            ui.scroll("up", "How to approve this phone")
+            ui.tap("How to approve this phone")
+            self.accept_phone(fast)
+            self.share_with_phone(fast)
 
             def rows():
-                labels = self.ui.texts
-                if "Your computers" not in labels or "Back" in labels or any(name not in labels for name in peers):
-                    return {}
-                return {name: labels[labels.index(name) + 1] for name in peers if labels.index(name) + 1 < len(labels)}
+                """The line under each computer's name."""
+                labels = ui.texts
+                names = ("Fast computer", slow.device_id.split("-", 1)[0] + "…")
+                return [labels[labels.index(name) + 1] if name in labels[:-1] else None for name in names]
 
-            self.wait(30, "Your computers lists both connected peers", self.ui.query,
-                      lambda: rows() == dict.fromkeys(peers, "Connected"))
-            first, second = sorted(peers, key=self.ui.texts.index)
-            self.log(f"Your computers lists {first} first and {second} second")
-            peers[first].stop()
+            self.wait(90, "the fast computer is ready and the slow one waits for approval", ui.query,
+                      lambda: rows() == ["Ready · 1 folder", "Found. Waiting for approval"])
+            ui.scroll("down", LABEL)
+            self.check(f"Your computers: {rows()}")
 
-            def offline(status):
-                return status.startswith("Offline, last seen ") or status == "Not connected yet"
-
-            if cold_start:
-                self.wait(30, "the first computer is offline and the second is connected", self.ui.query,
-                          lambda: offline(rows().get(first, "")) and rows().get(second) == "Connected")
-                self.check(f"Your computers states before the kill: {rows()}")
-                self.kill_pairing_process()
-                self.share_with_phone(peers[second])
-                self.wait(20, "the app process is still gone after the second peer shares", self.process_stopped)
-                self.ui.open_app()
-            else:
-                # Save the share before the offline check so starting the second computer is
-                # the only action that makes its offer available to the visible app.
-                self.ui.go_home()
-                self.wait(30, f"{second} sees the phone disconnect at Home", negate(self.peer_connected), peers[second])
-                self.share_with_phone(peers[second])
-                peers[second].stop()
-                self.ui.open_app()
-                self.wait(40, "Your computers lists both peers with an offline state", self.ui.query,
-                          lambda: len(rows()) == 2 and all(offline(status) for status in rows().values()))
-                self.check(f"Your computers states with both peers stopped: {rows()}")
-                peers[second].launch_configured()
-                self.wait(30, f"{second} starts with its saved configuration", peers[second].listeners_ready)
-            self.paired_files(peers[second])
+            ui.tap("Open files")
+            self.wait(30, "Files asks to finish the setup", ui.has, "Finish setup")
+            self.kill_pairing_process()
+            ui.open_app()
+            self.wait(60, "Files still asks to finish the setup after a restart", ui.has, "Finish setup")
+            self.accept_phone(slow)
+            self.peer_command("PATCH", f"/rest/config/folders/{MORE_FOLDER}", {
+                "devices": [{"deviceID": device_id} for device_id in (slow.device_id, self.phone_id)],
+            }, backend=slow)
+            self.share_with_phone(slow)
+            self.wait(120, "the phone's folder has both computers without a tap", self.device.phone_holds,
+                      f"/rest/config/folders/{FOLDER}", lambda folder:
+                      {fast.device_id, slow.device_id} <= {device["deviceID"] for device in folder["devices"]})
+            self.wait(30, "the slow computer's other folder comes without a tap too", self.device.phone_holds,
+                      f"/rest/config/folders/{MORE_FOLDER}", lambda folder:
+                      slow.device_id in {device["deviceID"] for device in folder["devices"]})
+            self.wait(30, "Files no longer asks to finish the setup", negate(ui.has), "Finish setup")
+            self.paired_files(slow)
         finally:
             for peer in peers.values():
                 peer.stop()
@@ -1386,8 +1383,7 @@ class Scenario:
             ("leave and confirm later (Home)", lambda: self.confirm_after_leaving("HOME")),
             ("restart while pending", self.confirm_during_process_death),
             ("Settings during first run", self.settings_while_pairing),
-            ("two computers (cold start with the second sharing)", lambda: self.two_computers(cold_start=True)),
-            ("two computers (both offline, then the second starts)", lambda: self.two_computers(cold_start=False)),
+            ("two computers, one slow", self.two_computers),
         )
         return self.run_cases("Interrupted pairing", "case", cases)
 

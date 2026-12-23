@@ -29,45 +29,39 @@ internal data class DeviceRequestAction(
     val busy: Boolean = false,
     val failures: Map<String, PendingDevice> = emptyMap(),
     val addedId: String? = null,
-    val addedFrom: String? = null,
 )
 
+/** Answers the computers that ask to connect. Add adds a trusted computer; an untrusted one is added by its ID. */
 internal class DeviceRequestsViewModel(private val engine: SyncEngine) : ViewModel() {
     val status = engine.status
     private val action = MutableStateFlow(DeviceRequestAction())
     val actions = action.asStateFlow()
 
-    fun respond(device: PendingDevice, from: String, add: Boolean, untrusted: Boolean = false) {
+    fun respond(device: PendingDevice, add: Boolean) {
         if (action.value.busy || action.value.addedId != null) return
         action.value = action.value.copy(busy = true)
         viewModelScope.launch {
-            val saved = if (add) engine.addDevice(device.id, untrusted) == AddDeviceResult.Added else engine.ignoreDevice(device.id)
+            val saved = if (add) engine.addDevice(device.id) == AddDeviceResult.Added else engine.ignoreDevice(device.id)
             val added = saved && add
             action.value = DeviceRequestAction(
                 failures = if (saved) action.value.failures - device.id else action.value.failures + (device.id to device),
                 addedId = device.id.takeIf { added },
-                addedFrom = from.takeIf { added },
             )
         }
     }
 
-    fun consumeAdded() { action.value = action.value.copy(addedId = null, addedFrom = null) }
-
-    fun clearFailure(deviceId: String) {
-        action.value = action.value.copy(failures = action.value.failures - deviceId)
-    }
+    fun consumeAdded() { action.value = action.value.copy(addedId = null) }
 }
 
 @Composable
 internal fun DeviceRequests(
     model: DeviceRequestsViewModel,
     active: Boolean,
-    from: String,
-    untrusted: Boolean = false,
 ) {
     val status by model.status.collectAsStateWithLifecycle()
     val action by model.actions.collectAsStateWithLifecycle()
     val requests = (status.pendingDevices + action.failures.values).distinctBy { it.id }
+        .filter { request -> status.devices.none { it.id == request.id } }
     requests.forEach { device ->
         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
             Text(stringResource(R.string.device_connect_request, device.name, device.id.substringBefore('-')))
@@ -75,10 +69,10 @@ internal fun DeviceRequests(
                 Text(stringResource(R.string.pairing_save_failed), color = MaterialTheme.colorScheme.error)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                TextButton(enabled = active && !action.busy, onClick = { model.respond(device, from, add = false) }) {
+                TextButton(enabled = active && !action.busy, onClick = { model.respond(device, add = false) }) {
                     Text(stringResource(R.string.ignore))
                 }
-                TextButton(enabled = active && !action.busy, onClick = { model.respond(device, from, add = true, untrusted = untrusted) }) {
+                TextButton(enabled = active && !action.busy, onClick = { model.respond(device, add = true) }) {
                     Text(stringResource(R.string.add))
                 }
             }

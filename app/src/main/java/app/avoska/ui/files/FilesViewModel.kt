@@ -31,6 +31,9 @@ import app.avoska.open.MimeTypes
 import app.avoska.open.OpenResult
 import app.avoska.ui.common.FolderAge
 import app.avoska.ui.common.folderAge
+import app.avoska.ui.pairing.notReady
+import app.avoska.ui.pairing.AcceptMemory
+import app.avoska.ui.pairing.offerPlan
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -123,7 +126,13 @@ sealed interface FilesMessage {
 }
 
 /** A folder offer; one that [needsPassword] opens the Folder password screen before it is accepted. */
-data class OfferItem(val offer: FolderOffer, val deviceName: String, val needsPassword: Boolean)
+data class OfferItem(
+    val offer: FolderOffer,
+    val deviceName: String,
+    val needsPassword: Boolean,
+    /** The phone has the folder from another computer: an accept makes one list of both. */
+    val joins: Boolean = false,
+)
 
 /** A device of the folder whose folder password Syncthing refused. */
 data class PasswordProblem(val deviceId: String, val deviceName: String, val check: PasswordCheck)
@@ -163,6 +172,8 @@ data class FilesUiState(
     val canDownload: Boolean,
     /** Flow 2: folders offered later by any device. */
     val offers: List<OfferItem> = emptyList(),
+    /** Computers whose setup is not finished. */
+    val notReady: Int = 0,
     val accepted: FolderOffer? = null,
     /** A device of this folder whose folder password does not work. */
     val passwordProblem: PasswordProblem? = null,
@@ -285,6 +296,8 @@ class FilesViewModel(
     internal val searchOnly: Boolean = false,
     /** Starts a copy of a file of the library to shared Downloads, beyond this screen; then reports whether it was saved. */
     private val saveToDownloads: (OpenTarget, (Boolean) -> Unit) -> Unit = { _, done -> done(false) },
+    /** The accepts of the setup of computers. */
+    setupAccepts: StateFlow<AcceptMemory> = MutableStateFlow(AcceptMemory()),
 ) : ViewModel() {
     private val local = MutableStateFlow(
         when {
@@ -334,7 +347,7 @@ class FilesViewModel(
     val uiState: StateFlow<FilesUiState> =
         combine(
             engine.status,
-            settings.preferences,
+            combine(settings.preferences, setupAccepts, ::Pair),
             combine(
                 (if (searchOnly) flowOf(NO_FILES) else engine.fileList(folderId, dir)).onEach { lastListing.value = it }
                     .map<FileList, FileList?> { it }.onStart { emit(lastListing.value) },
@@ -346,10 +359,10 @@ class FilesViewModel(
             combine(indexDeadline, engine.phoneChanges, engine.copies, engine.changeQueueReadable) { _, changes, copies, readable ->
                 pendingChangeRows(changes, copies).takeIf { readable }
             },
-        ) { status, prefs, (listing, matches), _, queue ->
+        ) { status, (prefs, accepts), (listing, matches), _, queue ->
             // combine can still hold the state from before the last change, such as an expired request.
             val ui = local.value
-            build(status, prefs, listing, ui, matches, queue).also { state ->
+            build(status, prefs, accepts, listing, ui, matches, queue).also { state ->
                 // A saved choice is dropped once the listing shows it, or no longer lists the file.
                 // Search results count as listed, so a result in another folder keeps its choice.
                 if (listing != null) {
@@ -370,7 +383,7 @@ class FilesViewModel(
                 viewModelScope,
                 SharingStarted.WhileSubscribed(stopTimeoutMillis),
                 build(
-                    engine.status.value, settings.preferences.value, null, local.value,
+                    engine.status.value, settings.preferences.value, setupAccepts.value, null, local.value,
                     queue = pendingChangeRows(engine.phoneChanges.value, engine.copies.value).takeIf { engine.changeQueueReadable.value },
                 ),
             )
@@ -846,6 +859,7 @@ class FilesViewModel(
     private fun build(
         status: EngineStatus,
         prefs: Preferences,
+        accepts: AcceptMemory,
         listing: FileList?,
         ui: LocalUi,
         matches: SearchMatches? = null,
@@ -915,7 +929,8 @@ class FilesViewModel(
             onDeviceBytes = onDevice?.takeUnless { searchOnly }?.sumOf { it.localBytes },
             bar = syncBar(status),
             canDownload = status.canDownload,
-            offers = status.offerItems(),
+            offers = status.offerItems(status.offerPlan(prefs.setup, accepts).asked),
+            notReady = status.notReady(prefs.setup).size,
             accepted = ui.accepted,
             introducerOffer = introducerOffer(status, prefs, ui),
             passwordProblem = status.folders.firstOrNull { it.id == folderId }?.deviceIds.orEmpty()
@@ -1018,11 +1033,12 @@ internal fun syncBar(status: EngineStatus): SyncBar {
 
 internal val FolderOffer.offerKey: Pair<String, String> get() = folderId to deviceId
 
-internal fun EngineStatus.offerItems(): List<OfferItem> = pendingOffers.map { offer ->
+internal fun EngineStatus.offerItems(offers: List<FolderOffer>): List<OfferItem> = offers.map { offer ->
     val device = devices.firstOrNull { it.id == offer.deviceId }
     OfferItem(
         offer,
         deviceName = device?.name ?: offer.deviceId.substringBefore('-'),
         needsPassword = offer.remoteEncrypted || device?.untrusted == true,
+        joins = folders.any { it.id == offer.folderId },
     )
 }

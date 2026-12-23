@@ -62,10 +62,12 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Folder password, accepting an offer | `folder-password-light.png` | `folder-password-dark.png` | none |
 | Files, device password warning | `folder-password-wrong-light.png` | `folder-password-wrong-dark.png` | none |
 | My device ID | `device-id-light.png` | `device-id-dark.png` | `settings.html` |
-| Add a device, nearby IDs | `add-device-light.png` | `add-device-dark.png` | `first-launch.html` |
-| Your computers, waiting for an offer | `pairing-waiting-light.png` | `pairing-waiting-dark.png` | `first-launch.html` |
-| Folder offer for manual acceptance | `folder-offer-light.png` | `folder-offer-dark.png` | `first-launch.html` |
-| Folder offer from Settings | `settings-folder-offer-light.png` | `settings-folder-offer-dark.png` | none |
+| Your computers, the first screen with a nearby computer | `add-device-light.png` | `add-device-dark.png` | none |
+| Your computers, three computers without a folder | `setup-waiting-light.png` | `setup-waiting-dark.png` | none |
+| Your computers, one of two ready, with its folders | `setup-folders-light.png` | `setup-folders-dark.png` | none |
+| Your computers, offers that need an answer | `setup-offers-light.png` | `setup-offers-dark.png` | none |
+| The scanner after two codes (the emulator draws the camera picture) | `setup-scanner-light.png` | `setup-scanner-dark.png` | none |
+| The folder list with Finish setup | `files-finish-setup-light.png` | `files-finish-setup-dark.png` | none |
 
 The system notifications in `first-launch.html` show transfer states. Screens without a mockup follow [ui.md](../ui.md#other-screens).
 
@@ -104,11 +106,8 @@ Run `bash dev/screenshots.sh` (or `bash dev/screenshots.sh <scene>...` for some 
 - Sizes and counts are computed from the demo data instead of copied from the mockups. The On device tab and Storage show 18.5 GB (the mockups say 17.3 GB), because the outdated local copy and all eight episodes inside Series count. "6.8 GB to download", "2.3 of 6.8 GB" and "34%" match.
 - Rows are sorted: folders first, then by the chosen order. The mockups list Series before Courses and the files in no particular order.
 - The On device tab lists every kept file across subfolders, so it shows Episode 01 to 08 where the mockup shows two.
-- The waiting step of pairing shows the phone's name and full device ID with steps to confirm the request in Syncthing on the computer.
-- The manual offer scene shows "Office PC" offering "Photos". Office PC is untrusted in this scene, so Accept opens Folder password.
-- With computers configured and no offer, pairing shows Your computers instead of a single computer's wait screen. "Confirm on your computer" opens for a computer with an offer. The screen pairing opens on has no back arrow; every pairing screen has a Settings action.
 - My device ID shows a QR code generated with `io.nayuki:qrcodegen` and the ID in two lines of four groups.
 - Fonts and spacing follow Android's Roboto and the Material 3 components, so text sits a few pixels differently than in the browser mockups.
 - The emulator screen is 1080 x 1920, shorter than the 390 x 844 mockup frame, so Settings is cut off and scrolls.
 - Files has Search and a Sort menu in the top bar instead of the sort row under the tabs. The folder list has Search too.
-- Add a device puts Untrusted device under Advanced and offers to share the Syncthing download link. Settings includes Discovery and relays.
+- Your computers replaces the pairing screens of `first-launch.html`: [ui.md](../ui.md). Settings includes Discovery and relays.

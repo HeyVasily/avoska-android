@@ -22,6 +22,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -206,6 +211,50 @@ class EngineRestoreTest {
         assertTrue(accept.await())
         assertEquals(listOf(emptySet(), setOf("a password")), syncthing.passwords)
         assertTrue(syncthing.folders.containsKey("plain"))
+    }
+
+    @Test
+    fun anAutomaticAcceptAsksSyncthingAndNeverJoinsAFolderInUse() = test {
+        val engine = liveEngine()
+        val offers = listOf(offer("books", false), offer("music", false), offer("secret", true))
+        suspend fun accepts(offer: FolderOffer) = engine.acceptFolderAutomatically(offer) == AutomaticFolderAcceptResult.Accepted
+        assertFalse("not offered", accepts(offers[0]))
+        syncthing.offers = offered(*offers.toTypedArray())
+        assertTrue(accepts(offers[0]))
+        assertTrue(accepts(offers[1]))
+        assertFalse(accepts(offers[2]))
+        assertEquals(setOf(EngineRunTest.FOLDER, "books", "music"), syncthing.folders.keys.toSet())
+
+        // Another computer shares the folder already, and this one offers it.
+        fun sharedWithAnother(id: String) = syncthing.folders.computeIfPresent(id) { _, folder ->
+            JsonObject(folder + ("devices" to Json.parseToJsonElement("""[{"deviceID":"another"}]""")))
+        }
+        fun devices(id: String) = syncthing.folders.getValue(id).getValue("devices").jsonArray.map { it.jsonObject.getValue("deviceID").jsonPrimitive.content }
+        sharedWithAnother("books")
+        assertTrue(accepts(offers[0]))
+        assertEquals(listOf("another", EngineRunTest.PEER), devices("books"))
+
+        sharedWithAnother("books")
+        assertTrue(engine.setKeep(FileRef("books", "a.pdf"), true))
+        assertFalse(accepts(offers[0]))
+        assertEquals(listOf("another"), devices("books"))
+        assertEquals(mapOf("books" to true, "music" to false), engine.status.first { s -> s.folders.any { it.id == "books" && it.inUse } }
+            .folders.filter { it.id != EngineRunTest.FOLDER }.associate { it.id to it.inUse })
+
+        assertTrue(engine.removeFolder("music"))
+        engine.status.first { "music" in it.removedFolders && "music" !in it.removingFolders }
+        assertFalse(accepts(offers[1]))
+        assertFalse(syncthing.folders.containsKey("music"))
+    }
+
+    @Test
+    fun aComputerThatRefusesThePhoneGetsNothingByItself() = test {
+        syncthing.refuses = true
+        val engine = liveEngine()
+        // The offer is from an earlier connection, and Syncthing lists the connection that is about to close.
+        syncthing.offers = offered(offer("books", false))
+        assertTrue(engine.acceptFolderAutomatically(offer("books", false)) is AutomaticFolderAcceptResult.OfferChanged)
+        assertFalse(syncthing.folders.containsKey("books"))
     }
 
     @Test

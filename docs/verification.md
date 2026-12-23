@@ -19,13 +19,16 @@ incoming requests, filling the device ID from discovery and enabling or dismissi
 introducer offer. REST parser tests cover pending devices, the discovery cache and the
 introducer fields. The host tests verify an incoming dial and its pending-device event,
 a local announcement in the discovery cache and a device received through an introducer.
-The `settings-folder-offer` and `add-device` scenes show Settings offers and nearby IDs.
+The `setup-offers` and `add-device` scenes show offers that are asked and nearby computers.
 
 `DeviceIdsTest` checks checksums, ASCII validation and line-bounded clipboard extraction.
-`AddDeviceViewModelTest` covers ambiguous, repeated and own IDs on Paste, and validation of a
-single ID on Add, including rejection of a leading bullet or trailing dash. `AddDeviceScreenTest`
-checks that Paste fills the canonical ID and preserves the field when the clipboard has zero or several
-IDs, including an empty clipboard and a non-text clip. It also checks that Add rejects a labelled ID.
+`SetupModelTest` covers what a Paste adds and skips, the scanner's repeated codes, the state of each
+computer and folder, which offers are accepted without a question, and when a computer leaves the
+setup. `SetupViewModelTest` covers failed saves, Undo, the accept loop, every folder of a computer that
+comes while the user is in Files, and two computers that are off when only the second comes back. `ApprovalWatchTest` and the
+host tests in `engine/device_approval_test.go` cover "Found. Waiting for approval" against a real
+Syncthing peer. `ComputersScreenTest` drives the screen, including Paste from an empty clipboard and a
+non-text clip, and `QrScannerCameraTest` reads a code from the camera while the scanner stays open.
 `DeviceIdScreenTest` checks the instruction and ID in the share chooser's outgoing intent.
 
 ## Long labels
@@ -214,8 +217,7 @@ Gradle's `buildBridge` task (a dependency of every app build) runs `dev/build-br
 
 By default the script leases an emulator from `android-broker`. CI uses `E2E_CONNECTED=1 bash dev/e2e-emulator.sh` with an already connected x86_64 emulator. You can run that command locally and set `ANDROID_SERIAL` if several devices are connected. The test replaces any existing debug app install on the selected emulator. In connected mode the peer relay listens on host loopback and the emulator dials `10.0.2.2`. Set `E2E_HOST_IP` to use a different host address that the emulator can reach. [CI schedule and artifacts](ci.md#emulator)
 
-`StartStackTest` and `ConnectFolderViewModelTest` cover first-run navigation and which offers
-stay manual. `ConnectFolderScreenTest` covers the wait screen. `DeviceQrCodeTest` decodes
+`StartStackTest` covers which screen the state calls for. `DeviceQrCodeTest` decodes
 an app-generated QR code. The host tests `TestPendingDeviceAdvertisesPhoneName` and
 `TestRemovedFolderDropsIndexAndIsOfferedAgain` check the phone's name and the result of
 folder removal against a real Syncthing peer. `FolderRemovalTest` covers interrupted cleanup.
@@ -223,9 +225,9 @@ folder removal against a real Syncthing peer. `FolderRemovalTest` covers interru
 The script checks, in order:
 
 1. The installed app starts Syncthing in its own process (the state probe shows it running; a `base.apk` mapping in `/proc/<pid>/maps` whose offset lies inside `libgojni.so`'s bytes in the APK, since the library is mapped from the APK without extraction).
-2. The peer adds the phone's device ID (from the debug state probe) and shares the folder with it. The phone adds the peer through the app's Add a device screen: the ID is typed in chunks of 8 characters and each chunk checked in the field (the emulator's `input text` drops characters under load), and Enter, the field's Done action, adds it. The runner checks that Syncthing's Auto Accept flag is off.
+2. The peer adds the phone's device ID (from the debug state probe) and shares the folder with it. The phone adds the peer through the app's first screen: the ID is typed in chunks of 8 characters and each chunk checked in the field (the emulator's `input text` drops characters under load), and Enter, the field's Done action, adds it. The runner checks that Syncthing's Auto Accept flag is off.
 3. The phone finds the peer by local discovery. The peer has joined its relay (the relay's `/status` counts its connection). The emulator's network does not pass the host's broadcasts, so the harness sends the peer's announcement, with its direct address and its relay address, to Syncthing's discovery port on the device three times; the harness test binary writes the packet. The phone's discovery cache holds both addresses, the phone connects directly, and Syncthing marks the connection local. The emulator's host alias 10.0.2.2 is on the guest's own network; a routed host address (broker mode, or another `E2E_HOST_IP`) is listed in the phone's `alwaysLocalNets` first. The later scenarios restart Syncthing, which empties the discovery cache, so the harness then sets the peer's direct address on the phone. In broker mode the peer relay listens on the host's IP address because the broker's adb server runs in another network namespace.
-4. The first-run wait screen accepts the connected, trusted peer's single password-free offer automatically. The runner waits for Files to open and show the peer's list.
+4. Your computers accepts the peer's folder without a question, and Files opens by itself. The runner waits for it to show the peer's list.
 5. Files lists the peer names and subdirectory content, including names with special characters.
 6. Nothing is downloaded: the folder is receive-only and ignores `*`. The phone's database has 0 local bytes and needs nothing. Only `.stignore` is on disk, and the peer sees the phone at 100%. Selecting a file stores the intent in `files/selection.json`. The runner holds automatic sync with the debug `automaticSync` command while it selects files for the Sync button cases, and allows it for the automatic cases.
 7. The transfer cases run with both levels on Wi-Fi (debug `syncLevels`). With automatic sync allowed, the selected file downloads by itself under `files/library` without a Sync job. The app copy and the peer copy have the same SHA-256, the state probe shows exactly that one publication, and the Files header says "Synced just now".
@@ -253,11 +255,10 @@ The Syncthing job runs these cases after the existing transfer and lifecycle che
 
 - **Leave and confirm later.** Leave Your computers with Back or Home in separate runs. Reopen the app once the peer accepts the phone and shares the folder.
 - **Restart while pending.** Leave Your computers in the background and kill the app process. Confirm it stays gone while the peer saves the share, then open the app.
-- **Settings during first run.** Open Settings from Your computers, Add a device, My device ID, Confirm on your computer and Folder password. Verify the computer's row under Devices and return to the originating screen. An untrusted computer keeps its offer visible for the confirmation and password checks. Replace it with the same computer added as trusted to finish pairing.
-- **Two computers, cold start.** Add both computers and connect them without a share. Stop the first computer listed, verify both rows show their respective connection states, kill the app, and have the second computer offer the folder. Cold-start the app while only the second computer is available.
-- **Two computers, both offline.** Save the second computer's share while the app is in the background and disconnected, then stop both computers. Reopen the app and verify Your computers lists both with offline states. Start only the second computer with its saved share while the app stays open.
+- **Settings during first run.** An untrusted computer's offer stays on Your computers. Open Settings from there and from its Folder password form, verify the computer's row under Devices and return to the originating screen. Remove the computer with its cross and add it again as trusted to finish the setup.
+- **Two computers, one slow.** Add both. The first accepts the phone and shares the folder: its row reads Ready with one folder, the second reads "Found. Waiting for approval". Open files shows Finish setup, also after the app process is killed. The second computer accepts and shares two folders, the first computer's and one of its own: both come without a tap, and Finish setup is gone.
 
-Each case requires the Test media file list to open automatically once the trusted computer shares. The runner selects `Café menu.txt`, waits for it to download by itself and compares the published file's SHA-256 with the host's. The result log records each case's outcome and elapsed time and the total added time. Failures save the available screen capture and UI dump alongside the logcat stream.
+Each case requires the Test media file list to open once the trusted computer shares. The runner selects `Café menu.txt`, waits for it to download by itself and compares the published file's SHA-256 with the host's. The result log records each case's outcome and elapsed time and the total added time. Failures save the available screen capture and UI dump alongside the logcat stream.
 
 ### Backup and restore
 

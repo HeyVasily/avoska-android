@@ -22,7 +22,7 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class DeviceRequestsViewModelTest {
     @Test
-    fun failuresCanBeRepeatedAndOnlyConfirmedAddOpensWait() = runTest {
+    fun failuresCanBeRepeatedAndOnlyAConfirmedAddIsPassedOn() = runTest {
         val request = PendingDevice(DemoData.SCANNED_DEVICE_ID, "Computer")
         val demo = DemoSyncEngine(backgroundScope, initial = DemoData.initialState().copy(pendingDevices = listOf(request)))
         val engine = object : SyncEngine by demo {
@@ -34,19 +34,18 @@ class DeviceRequestsViewModelTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val model = DeviceRequestsViewModel(engine)
         try {
-            model.respond(request, "settings", add = false)
+            model.respond(request, add = false)
             runCurrent()
             assertEquals(request, model.actions.value.failures[request.id])
-            model.respond(request, "add-device", add = true)
+            model.respond(request, add = true)
             runCurrent()
             assertEquals(request, model.actions.value.failures[request.id])
             assertNull(model.actions.value.addedId)
 
             engine.saves = true
-            model.respond(request, "add-device", add = true)
+            model.respond(request, add = true)
             runCurrent()
             assertEquals(request.id, model.actions.value.addedId)
-            assertEquals("add-device", model.actions.value.addedFrom)
             demo.connectPendingDevices()
             val device = model.status.value.devices.single { it.id == request.id }
             assertEquals(request.name, device.name)
@@ -62,13 +61,13 @@ class DeviceRequestsViewModelTest {
     }
 
     @Test
-    fun ignoringRemovesTheRequestWithoutOpeningWait() = runTest {
+    fun ignoringRemovesTheRequest() = runTest {
         val request = PendingDevice(DemoData.SCANNED_DEVICE_ID, "Computer")
         val demo = DemoSyncEngine(backgroundScope, initial = DemoData.initialState().copy(pendingDevices = listOf(request)))
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val model = DeviceRequestsViewModel(demo)
         try {
-            model.respond(request, "settings", add = false)
+            model.respond(request, add = false)
             runCurrent()
             assertEquals(emptyList<PendingDevice>(), model.status.value.pendingDevices)
             assertEquals(DeviceRequestAction(), model.actions.value)

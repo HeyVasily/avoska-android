@@ -11,7 +11,7 @@ Standalone HTML files in [mockups/](mockups/), each showing three screens in the
 | `files.html` | All files, On device tab, syncing |
 | `files-states.html` | File menu, remove confirmation, offline mode |
 | `settings.html` | Settings, network levels, my device ID |
-| `first-launch.html` | Add device, folder offer, notification states |
+| `first-launch.html` | An earlier Add device and folder offer, notification states |
 
 ## Style
 
@@ -133,28 +133,42 @@ a restore goes on to its end. A save that needs Syncthing for the ID or the fold
 why it cannot: Offline mode, Syncthing is starting or could not start, or a sync has to finish
 before a restored ID goes in. After a restore that leaves computers which do not know the phone's
 ID, a one-time dialog says each has to accept the phone once, with Show my device ID.
-Add a device on the first run has Restore from backup… beside Show my device ID.
+The first screen has Restore from backup… beside Show my device ID.
 Tapping a device or folder in Settings opens a bottom sheet with the item name, icon, ID and
 state. The device ID is selectable. Folder sheets show how much data is on the phone and
 have an Open action. Remove opens a confirmation dialog. For a folder, the dialog gives the
 amount to delete when known. A device confirmation says its folders stay on the phone.
 
-"Confirm on your computer" shows the phone's name and full device ID in numbered steps,
-with a reminder to leave the screen open while the computers connect. "No offer yet?"
-appears while the list is empty. Manual offer cards name their source. A single eligible offer
-from the awaited computer opens Files automatically. Use another ID removes the computer; with
-no other computer configured, Add a device follows. Both screens offer Turn off when Offline mode is on.
-Neither asks about the network: while they are open, the file list comes on any network, roaming included.
+Your computers without a computer is titled Add a device: an intro line, a filled Scan QR code
+button, the ID field with Paste, Advanced, an outlined Add device, nearby computers with Add in
+the row, and Restore from backup… and Show my device ID at the bottom. "Needs Syncthing on your
+computer" has a Share action for the download link.
 
-When opened from Settings, the wait screen shows the new computer's offers above Done.
-During pairing, every screen has the Settings gear at the end of the top bar, and the screen
-that pairing opens on has no back arrow. Your computers shows a row per computer like the wait
-screen's device line, with Connected in the status colour, Connecting… with a spinner, or
-Offline with the relative last seen time; then the phone's name, ID and pairing steps, and an
-outlined Add another computer button at the bottom.
-Requests to connect show the computer's name and short ID with Add and Ignore on Add a device,
-My device ID and in the Devices section in Settings. Nearby IDs have identicons and fill
-the Add a device field on tap. Files shows the one-time introducer offer as a banner.
+With computers, from top to bottom:
+
+- Requests to connect and offers that need an answer, as banners like on Files.
+- "How to approve this phone", a card that opens and closes: the phone's name, its full ID and
+  the three steps. It is open while a computer may still have to accept the phone, until the user
+  closes it.
+- Computers, with "2 of 3 ready" at the end of the heading. A row has a computer icon, or the
+  identicon and the first seven characters while the name is not known, the state under the name
+  in the status colour once connected, and at the end a spinner, a check mark or Try again, then
+  the cross. Name and state are one item for a screen reader, and only the count is announced.
+- Folders, "added as your computers share them": the label over the names of its computers, a
+  check mark or a spinner, and the cross. Under them "Nothing is downloaded until you turn on files
+  or folders."
+- Add more: Scan another and Paste IDs, which wrap at large text; the report of the last Paste;
+  Enter an ID by hand, which opens the field with Advanced; nearby computers.
+- A filled button fixed at the bottom: Open files, or a disabled "Waiting for your computers…"
+  while there is no folder.
+
+Undo is a snackbar, "3 computers added". The screen does not ask about the network: while it is
+open, the file list comes on any network, roaming included. As the home screen it has the Settings
+gear and no back arrow; above Files or Settings it has a back arrow and no gear. Files and the
+folder list show "1 computer is not ready yet." with Finish setup as a banner.
+
+Requests to connect show the computer's name and short ID with Add and Ignore on Your computers,
+My device ID and in the Devices section in Settings. Files shows the one-time introducer offer as a banner.
 A device sheet shows the Introducer switch and the name of the device that introduced it.
 On My device ID, Share sends the device ID with the line “In Syncthing choose Add Remote
 Device and paste this ID”. Copy copies the ID alone.
@@ -165,15 +179,10 @@ Screens without a mockup follow the Sync changes on screen of `settings.html`:
 - Open source software: a Settings row under This phone with the subtitle “Components Avoska uses and their licenses” opens a scrollable list of components with their version and license. Each row opens the full license and notices, with a View source link for Syncthing. View source opens the link in a browser or displays a selectable URL.
 - Privacy policy: the last row under About, after About and licences, opens the privacy policy page (`docs/privacy.md` on GitHub) in the browser. Without a browser, a message gives its address.
 - Folder password: a line naming the device and folder, a hint, a password field with Show or Hide at its end, the save result under it in the status colours, and a filled Save, or Accept when it accepts an offer.
-- Scan QR code opens a CameraX preview after camera access is granted. Back returns to Add a device.
-- Add a device keeps the Untrusted device switch and its hint under a collapsed Advanced row.
-  “Needs Syncthing on your computer” has a Share action for the Syncthing download link. Add shows
-  progress while Syncthing starts. The form explains Offline mode, a conflicting trust setting,
-  or the phone's own ID. Paste replaces the field with the dashed ID if the clipboard identifies one device,
-  excluding the phone's own ID when known. Repeated copies of an ID count once. With zero or several IDs,
-  the field stays as it is and shows “Paste one device ID”. Add shows the invalid-ID message if the field
-  contains surrounding text or an invalid ID.
-  An accepted folder opens in Files once configured.
+- The scanner: a full-screen CameraX preview under "Point the camera at each device ID QR code in
+  turn", then the last result with the count of added computers, and a filled Done. The phone
+  vibrates when a computer was added. Results name the ID by its first seven characters, or say
+  that the code is this phone's own or not a device ID.
 - Files shows a password problem as a banner like the offer banner, with a Fix action.
 - Video player: full screen on black in both themes, with Media3's standard controls and a large round play and pause button (84 dp circle, 104 dp touch target) in the middle between the 10-second seek buttons. Back and the file name are at the top and show with the controls or a message that is not closed, under the status bar. The status and navigation bars show with the controls and hide with them; the controls stay clear of both bars and of a display cutout in portrait and landscape, with buttons or gesture navigation. A message about a video the phone cannot fully play is a card in the theme's colours under them, with Open with. When nothing can play, only the name, Back and the card show. Taps at the left or right edge that seek show how far the series has moved so far, such as “−15 s” or “+25 s”, in white over a light shade that bulges from that edge across a third of the video, with a ripple from each tap; it goes 300 ms after the series ends.
 - No player for a video opened with Open with: a dialog with Get VLC, and the address with Copy when no app opens it.

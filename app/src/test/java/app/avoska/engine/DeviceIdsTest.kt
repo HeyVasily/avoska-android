@@ -10,6 +10,8 @@ class DeviceIdsTest {
     // The example ID from the Syncthing documentation.
     private val docsExample = "MFZWI3D-BONSGYC-YLTMRWG-C43ENR5-QXGZDMM-FZWI3DP-BONSGYY-LTMRWAD"
 
+    private fun ids(text: String) = DeviceIds.scan(text).ids.toSet()
+
     @Test
     fun acceptsValidIdsInAnyCommonSpelling() {
         assertTrue(DeviceIds.isValid(docsExample))
@@ -40,90 +42,123 @@ class DeviceIdsTest {
     @Test
     fun extractsIdsFromSharedText() {
         val expected = setOf(docsExample)
-        assertEquals(expected, DeviceIds.extract("In Syncthing choose Add Remote Device and paste this ID\n$docsExample"))
-        assertEquals(expected, DeviceIds.extract("Device ID (${docsExample.replace("-", "").lowercase()})."))
-        assertTrue(DeviceIds.extract("Device ID:\n${docsExample.replaceRange(31, 32, "\n")}").isEmpty())
+        assertEquals(expected, ids("In Syncthing choose Add Remote Device and paste this ID\n$docsExample"))
+        assertEquals(expected, ids("Device ID (${docsExample.replace("-", "").lowercase()})."))
+        assertTrue(ids("Device ID:\n${docsExample.replaceRange(31, 32, "\n")}").isEmpty())
     }
 
     @Test
     fun findsTheSpacedIdAfterAHeadingOnAnotherLine() {
         val spaced = docsExample.replace("-", " ")
-        assertEquals(setOf(docsExample), DeviceIds.extract("Desktop\n$spaced"))
-        assertEquals(setOf(docsExample), DeviceIds.extract("Windows Backups\n$spaced"))
+        assertEquals(setOf(docsExample), ids("Desktop\n$spaced"))
+        assertEquals(setOf(docsExample), ids("Windows Backups\n$spaced"))
     }
 
     @Test
     fun invalidDeviceLineDoesNotBorrowGroupsFromTheNextLine() {
         val invalidPhone = DemoData.THIS_DEVICE_ID.replaceRange(0, 1, "A").replace('-', ' ')
         val spaced = docsExample.replace('-', ' ')
-        assertEquals(setOf(docsExample), DeviceIds.extract("$invalidPhone\n$spaced"))
+        assertEquals(setOf(docsExample), ids("$invalidPhone\n$spaced"))
     }
 
     @Test
     fun acceptedPhoneIdDoesNotCombineWithTrailingGroups() {
         val spacedPhone = DemoData.THIS_DEVICE_ID.replace('-', ' ')
-        assertEquals(setOf(DemoData.THIS_DEVICE_ID), DeviceIds.extract("$spacedPhone\nBONSGYY LTMRWAD"))
+        assertEquals(setOf(DemoData.THIS_DEVICE_ID), ids("$spacedPhone\nBONSGYY LTMRWAD"))
     }
 
     @Test
     fun repeatedSpacedIdsOnConsecutiveLinesCountOnce() {
         val spaced = docsExample.replace('-', ' ')
-        assertEquals(setOf(docsExample), DeviceIds.extract("$spaced\n$spaced"))
+        assertEquals(setOf(docsExample), ids("$spaced\n$spaced"))
     }
 
     @Test
     fun extractsOnlyCompleteRunsOfEightGroupsWithinTheirBoundaries() {
         val spaced = docsExample.replace('-', ' ')
-        assertEquals(setOf(docsExample), DeviceIds.extract("($spaced)"))
-        assertTrue(DeviceIds.extract("Windows Backups $spaced").isEmpty())
-        assertTrue(DeviceIds.extract("$spaced BONSGYY LTMRWAD").isEmpty())
+        assertEquals(setOf(docsExample), ids("($spaced)"))
+        assertTrue(ids("Windows Backups $spaced").isEmpty())
+        assertTrue(ids("$spaced BONSGYY LTMRWAD").isEmpty())
     }
 
     @Test
     fun acceptsSpacedIdsWithLabelsAndMarginWhitespace() {
         val spaced = docsExample.replace('-', ' ')
-        assertEquals(setOf(docsExample), DeviceIds.extract("$spaced "))
-        assertEquals(setOf(docsExample), DeviceIds.extract("  New computer: ${spaced.replaceFirst(" ", "\t  ")}  "))
+        assertEquals(setOf(docsExample), ids("$spaced "))
+        assertEquals(setOf(docsExample), ids("  New computer: ${spaced.replaceFirst(" ", "\t  ")}  "))
     }
 
     @Test
     fun rejectsLongSInAnOtherwiseValidId() {
         val lookalike = docsExample.replace('S', '\u017F')
-        assertTrue(DeviceIds.extract(lookalike).isEmpty())
-        assertTrue(DeviceIds.extract(lookalike.replace('-', ' ')).isEmpty())
+        assertTrue(ids(lookalike).isEmpty())
+        assertTrue(ids(lookalike.replace('-', ' ')).isEmpty())
         assertNull(DeviceIds.normalize(lookalike))
     }
 
     @Test
     fun countsOnlyIdsWithCheckCharacters() {
         val unchecked = docsExample.replace("-", "").chunked(14).joinToString("") { it.dropLast(1) }
-        assertTrue(DeviceIds.extract(unchecked).isEmpty())
-        assertTrue(DeviceIds.extract(docsExample.replaceFirst("-", "--")).isEmpty())
+        assertTrue(ids(unchecked).isEmpty())
+        assertTrue(ids(docsExample.replaceFirst("-", "--")).isEmpty())
     }
 
     @Test
     fun extractsTwoBoundedIdsSeparately() {
         val phoneId = DemoData.THIS_DEVICE_ID
-        assertEquals(setOf(phoneId, docsExample), DeviceIds.extract("Phone: $phoneId\nComputer: $docsExample"))
-        assertEquals(setOf(phoneId, docsExample), DeviceIds.extract("$phoneId, $docsExample"))
+        assertEquals(setOf(phoneId, docsExample), ids("Phone: $phoneId\nComputer: $docsExample"))
+        assertEquals(setOf(phoneId, docsExample), ids("$phoneId, $docsExample"))
+    }
+
+    @Test
+    fun readsIdsJoinedWithoutASpace() {
+        val phoneId = DemoData.THIS_DEVICE_ID
+        for (joint in listOf(",", ";", ":", "|", "/", "=", "\u2014", "\",\"", "),(")) {
+            assertEquals("joined by $joint", listOf(phoneId, docsExample), DeviceIds.scan("NAS:$phoneId$joint$docsExample").ids)
+            val spaced = "${phoneId.replace('-', ' ')}$joint${docsExample.replace('-', ' ')}"
+            assertEquals("spaced IDs joined by $joint", listOf(phoneId, docsExample), DeviceIds.scan(spaced).ids)
+        }
+        assertTrue("groups are not joined by commas", ids(docsExample.replace('-', ',')).isEmpty())
+        assertTrue(ids("$phoneId-$docsExample").isEmpty())
     }
 
     @Test
     fun treatsUnicodeLineSeparatorsAsLineBoundaries() {
         val phoneId = DemoData.THIS_DEVICE_ID
         val spaced = docsExample.replace('-', ' ')
-        assertEquals(setOf(phoneId, docsExample), DeviceIds.extract("Phone: $phoneId\u2028Computer: $spaced"))
-        assertTrue(DeviceIds.extract(spaced.replaceFirst(" ", "\u2029")).isEmpty())
+        assertEquals(setOf(phoneId, docsExample), ids("Phone: $phoneId\u2028Computer: $spaced"))
+        assertTrue(ids(spaced.replaceFirst(" ", "\u2029")).isEmpty())
     }
 
     @Test
     fun skipsInvalidCandidatesAndRequiresTokenBoundaries() {
         val invalid = docsExample.replaceRange(0, 1, "N")
-        assertEquals(setOf(docsExample), DeviceIds.extract("Old ID: $invalid\nNew ID: $docsExample"))
-        assertTrue(DeviceIds.extract("ID: $invalid").isEmpty())
-        assertTrue(DeviceIds.extract("https://example.test/a$docsExample").isEmpty())
-        assertTrue(DeviceIds.extract("ID: $docsExample-AAAAAAA").isEmpty())
-        assertTrue(DeviceIds.extract("No device ID here").isEmpty())
+        assertEquals(setOf(docsExample), ids("Old ID: $invalid\nNew ID: $docsExample"))
+        assertTrue(ids("ID: $invalid").isEmpty())
+        assertTrue(ids("https://example.test/a$docsExample").isEmpty())
+        assertTrue(ids("ID: $docsExample-AAAAAAA").isEmpty())
+        assertTrue(ids("No device ID here").isEmpty())
+    }
+
+    @Test
+    fun aScanKeepsTheOrderAndTheRepeatsAndNamesTypos() {
+        val phone = DemoData.THIS_DEVICE_ID
+        val typo = docsExample.replaceRange(0, 1, "N")
+        val text = "Home: $phone; NAS: ${docsExample.lowercase()}\n${phone.replace("-", "")} $typo\n${typo.replace('-', ' ')}"
+        assertEquals(DeviceIds.Scan(listOf(phone, docsExample, phone), listOf("NFZWI3D", "NFZWI3D")), DeviceIds.scan(text))
+        // 0, 1, 8 and 9 are not in an ID: a retyped one with dashes is a typo, a compact one may be a hash.
+        val mistyped = docsExample.replace('B', '8').lowercase()
+        assertEquals(DeviceIds.Scan(emptyList(), listOf("MFZWI3D")), DeviceIds.scan(mistyped))
+        assertEquals(DeviceIds.Scan(emptyList(), emptyList()), DeviceIds.scan(mistyped.replace("-", "")))
+        assertEquals(DeviceIds.Scan(emptyList(), emptyList()), DeviceIds.scan(docsExample.dropLast(8) + " Windows Backups"))
+    }
+
+    @Test(timeout = 10_000)
+    fun aScanReadsTheFirst65536Characters() {
+        assertEquals(setOf(docsExample), ids(" ".repeat(65_536 - docsExample.length) + docsExample))
+        assertEquals(emptySet<String>(), ids(" ".repeat(65_537 - docsExample.length) + docsExample))
+        // Long runs of punctuation take no time.
+        assertEquals(emptySet<String>(), ids("a" + "-".repeat(1_000_000) + "a"))
     }
 
     @Test

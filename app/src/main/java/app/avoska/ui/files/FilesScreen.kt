@@ -119,6 +119,8 @@ fun FilesScreen(
     onOpenNetworkServers: () -> Unit = {},
     /** Opens the Pending changes screen from the strip of changes. */
     onOpenChanges: () -> Unit = {},
+    /** Opens Your computers from the Finish setup banner. */
+    onFinishSetup: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val query by viewModel.search.query.collectAsStateWithLifecycle()
@@ -207,6 +209,7 @@ fun FilesScreen(
                     }
                 }
                 if (!viewModel.searchOnly) {
+                    FinishSetupBanner(state.notReady, onFinishSetup)
                     FolderBanners(
                         viewModel.folderId, state.connection, state.offers, state.passwordProblem, viewModel::turnOffOfflineMode,
                         viewModel::acceptOffer, viewModel::ignoreOffer, onFolderPassword,

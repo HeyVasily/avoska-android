@@ -194,7 +194,7 @@ class UI:
                 if not ok:
                     break
             else:
-                self.log(f"CHECK ok: typed the peer's device ID into the Add a device field (attempt {attempt})")
+                self.log(f"CHECK ok: typed the peer's device ID into the field (attempt {attempt})")
                 return
             self.log(f"typing attempt {attempt} left {field_text()!r}")
         raise Failure("could not type the device ID")

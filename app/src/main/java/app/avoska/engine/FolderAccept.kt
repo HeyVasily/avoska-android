@@ -184,3 +184,44 @@ internal fun newShareAllowed(config: ConfigSnapshot, pending: List<FolderOffer>,
     val needsPassword = current.remoteEncrypted || device.untrusted
     return !current.receiveEncrypted && needsPassword == !password.isNullOrEmpty()
 }
+
+/** The folders the phone may have before an offer that adds one more is no longer accepted by itself. */
+const val AUTOMATIC_FOLDER_LIMIT = 64
+
+/**
+ * Why [offer] is asked, or null when nothing speaks against accepting it without a question: the
+ * rule of the engine, the screens and the demo. [inUse]: whether the phone's folder of this ID is
+ * in use, null when there is none; [folders]: how many the phone has.
+ */
+internal fun askedBecause(offer: FolderOffer, untrusted: Boolean, removed: Set<String>, inUse: Boolean?, folders: Int): String? = when {
+    untrusted -> "the computer is untrusted"
+    offer.remoteEncrypted -> "the computer holds the folder encrypted"
+    offer.receiveEncrypted -> "the computer would store the phone's copy encrypted"
+    offer.folderId in removed -> "the folder was removed before"
+    // The join adds the computer's files to a list the user already keeps files of.
+    inUse == true -> "the folder is in use"
+    inUse == null && folders >= AUTOMATIC_FOLDER_LIMIT -> "the phone has $AUTOMATIC_FOLDER_LIMIT folders"
+    else -> null
+}
+
+/**
+ * Whether [offer] may be accepted without a question ([askedBecause]), by Syncthing's [config], [pending] offers
+ * and [connected] computers. The caller vouches that the user set up the computer.
+ */
+internal fun automaticAcceptAllowed(
+    config: ConfigSnapshot,
+    pending: List<FolderOffer>,
+    connected: Set<String>,
+    offer: FolderOffer,
+    removed: Set<String>,
+    dataRoot: File,
+    inUse: (String) -> Boolean,
+): Boolean {
+    val device = config.devices.firstOrNull { it.id == offer.deviceId } ?: return false
+    if (offer.deviceId !in connected) return false
+    // The same folder and computer, with the label and flags the user could see.
+    if (offer !in pending) return false
+    val folder = config.folders.firstOrNull { it.id == offer.folderId }
+    if (folder != null && !isManagedFolder(folder, dataRoot)) return false
+    return askedBecause(offer, device.untrusted, removed, folder?.let { inUse(it.id) }, config.folders.size) == null
+}

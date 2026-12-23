@@ -13,8 +13,11 @@ import app.avoska.engine.AddFilesResult
 import app.avoska.engine.DataUsed
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
+import app.avoska.engine.Device
 import app.avoska.engine.EngineTrace
 import app.avoska.engine.FileRef
+import app.avoska.engine.FolderOffer
+import app.avoska.engine.SharedFolder
 import app.avoska.engine.TransferClass
 import app.avoska.engine.NetworkWait
 import app.avoska.engine.NetworkLevel
@@ -39,6 +42,8 @@ import app.avoska.ui.files.FilesTab
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.files.MenuAction
 import app.avoska.ui.files.OpenRequest
+import app.avoska.ui.pairing.ScannedCode
+import app.avoska.ui.pairing.SetupViewModel
 import app.avoska.ui.settings.BackupDialog
 import app.avoska.ui.settings.BackupFlowViewModel
 import app.avoska.ui.settings.NetworkServersViewModel
@@ -93,6 +98,9 @@ object DebugHooks {
     /** Applied to the next screen that can save or restore a backup, then cleared. */
     private var backupAction: ((BackupFlowViewModel) -> Unit)? = null
 
+    /** Applied to the setup of computers, then cleared. */
+    private var setupAction: ((SetupViewModel) -> Unit)? = null
+
     /** A backup with a device ID, one the phone cannot use if [refused], that adds a desktop computer and its folder to the demo's. */
     private fun demoRestore(inUse: Boolean = true, refused: Boolean = false) = BackupDialog.Restore(
         RestorePreview(
@@ -109,7 +117,7 @@ object DebugHooks {
         "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-search", "folders-search", "files-sort-menu", "files-remove", "files-offline", "files-no-player", "files-allow-installs",
         "files-delete", "files-rename", "files-changes", "files-changes-menu", "pending-changes", "files-folder-menu", "files-folder-download", "files-folder-delete", "share",
         "files-bar-mobile", "files-bar-large-wait", "files-bar-send", "files-bar-failed", "files-once", "files-once-both", "files-once-send", "files-once-roaming",
-        "settings", "settings-backup", "backup-save", "backup-save-id", "backup-password", "backup-restore", "backup-restore-refused", "backup-restore-first", "restore-notice", "changes-network", "large-network", "large-file-size", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "pairing-waiting", "folder-offer", "settings-folder-offer",
+        "settings", "settings-backup", "backup-save", "backup-save-id", "backup-password", "backup-restore", "backup-restore-refused", "backup-restore-first", "restore-notice", "changes-network", "large-network", "large-file-size", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "setup-waiting", "setup-folders", "setup-offers", "setup-scanner", "files-finish-setup",
         "folder-password", "folder-password-wrong", "files-stale-list", "files-refreshing", "player",
         // Google Play screenshots (docs/store/) on StoreDemoData's mixed files.
         "store-files", "store-files-syncing", "store-files-on-device", "store-files-menu", "store-files-search", "store-share",
@@ -122,7 +130,7 @@ object DebugHooks {
         val name = intent.getStringExtra(EXTRA)?.takeIf { it in scenes } ?: return null
         val engine = container.engine as? DemoSyncEngine ?: return null
         engine.autoAdvance = false
-        if (name in listOf("add-device", "backup-restore-first", "folder-password", "pairing-waiting", "folder-offer")) {
+        if (name in listOf("add-device", "backup-restore-first", "folder-password")) {
             engine.status.value.folders.forEach { engine.removeFolder(it.id) }
         }
         engine.connectPendingDevices()
@@ -303,9 +311,9 @@ object DebugHooks {
                 }
             }
             "device-id" -> settings + Screen.DeviceId()
-            "add-device", "backup-restore-first" -> listOf(Screen.AddDevice(firstRun = true)).also {
+            "add-device", "backup-restore-first" -> listOf(Screen.Computers).also {
                 if (name == "backup-restore-first") backupAction = { it.show(demoRestore(inUse = false)) }
-                // With a computer configured, pairing opens its wait screen.
+                // The first screen: no computer yet.
                 runBlocking { engine.status.value.devices.forEach { engine.removeDevice(it.id) } }
                 engine.showNearbyDevices(listOf(DemoData.SCANNED_DEVICE_ID))
             }
@@ -313,7 +321,7 @@ object DebugHooks {
                 runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID, untrusted = true) }
                 engine.connectPendingDevices()
                 listOf(
-                    Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID, firstRun = true),
+                    Screen.Computers,
                     Screen.FolderPassword(DemoData.OFFERED_FOLDER_ID, DemoData.SCANNED_DEVICE_ID, forOffer = true, firstRun = true),
                 )
             }
@@ -321,18 +329,51 @@ object DebugHooks {
                 engine.showPasswordProblem(DemoData.LAPTOP_ID, PasswordCheck.WRONG)
                 files
             }
-            "settings-folder-offer" -> {
-                runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID) }
-                engine.connectPendingDevices()
-                settings + listOf(Screen.AddDevice(), Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID))
-            }
-            "pairing-waiting", "folder-offer" -> {
-                runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID, untrusted = name == "folder-offer") }
-                if (name == "folder-offer") engine.connectPendingDevices()
-                listOf(Screen.ConnectFolder(DemoData.SCANNED_DEVICE_ID, firstRun = true))
+            "setup-waiting", "setup-folders", "setup-offers", "files-finish-setup" -> setupStack(container, engine, name)
+            // The scanner after two codes; dev/screenshots.sh grants the camera.
+            "setup-scanner" -> listOf(Screen.Computers).also {
+                engine.reset(DemoData.initialState().copy(files = emptyMap(), devices = emptyList(), folders = emptyList(), connecting = false))
+                setupAction = { model ->
+                    model.openScanner()
+                    model.onCode(ScannedCode.Id(DemoData.HOME_PC_ID))
+                    model.onCode(ScannedCode.Id(DemoData.SCANNED_DEVICE_ID))
+                }
             }
             else -> files
         }
+    }
+
+    /**
+     * Your computers with three added: one shares two folders ([name] past setup-waiting), one is
+     * connected and one is still to accept the phone.
+     */
+    private fun setupStack(container: AppContainer, engine: DemoSyncEngine, name: String): List<Screen> {
+        val folders = listOf(
+            SharedFolder(DemoData.OFFERED_FOLDER_ID, DemoData.OFFERED_FOLDER_LABEL, 1, listOf(DemoData.HOME_PC_ID)),
+            SharedFolder("music", "Music", 1, listOf(DemoData.HOME_PC_ID)),
+        ).takeIf { name != "setup-waiting" }.orEmpty()
+        val laptop = Device(DemoData.LAPTOP_ID, "Laptop", connected = name != "setup-waiting", awaitingApproval = name == "setup-waiting")
+        engine.reset(
+            DemoData.initialState().copy(
+                files = emptyMap(),
+                devices = listOfNotNull(
+                    Device(DemoData.HOME_PC_ID, "Home PC", connected = true), laptop,
+                    // Without it the instruction is closed, and the folders are on the screen.
+                    Device(DemoData.SCANNED_DEVICE_ID, null, connected = false, awaitingApproval = name != "setup-waiting")
+                        .takeIf { name != "setup-folders" },
+                ),
+                folders = folders,
+                offers = listOf(
+                    FolderOffer("documents", "Documents", DemoData.HOME_PC_ID, remoteEncrypted = true),
+                    FolderOffer("videos", "Videos", DemoData.LAPTOP_ID),
+                ).takeIf { name == "setup-offers" }.orEmpty(),
+                removedFolders = setOf("videos"),
+                connecting = false,
+            ),
+        )
+        val computers = engine.status.value.devices.map { it.id }.toSet()
+        container.settings.updateSetup { Setup(computers, filesOpened = name == "files-finish-setup") }
+        return if (name == "files-finish-setup") listOf(Screen.Folders) else listOf(Screen.Computers)
     }
 
     /** The store scenes: the design scenes' screens over [StoreDemoData]. */
@@ -418,6 +459,11 @@ object DebugHooks {
     fun onSettingsViewModel(viewModel: SettingsViewModel) {
         settingsAction?.invoke(viewModel)
         settingsAction = null
+    }
+
+    internal fun onSetupViewModel(viewModel: SetupViewModel) {
+        setupAction?.invoke(viewModel)
+        setupAction = null
     }
 
     fun onBackupFlowViewModel(viewModel: BackupFlowViewModel) {
