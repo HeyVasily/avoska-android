@@ -20,6 +20,8 @@ from dev.resilience.peer import Peer, PeerExited, http_request
 
 FOLDER = "e2e-media"
 LABEL = "Test media"
+# A second folder of the slow computer.
+MORE_FOLDER = "e2e-more"
 TIMEOUT_FILE = "a [b] {c} #d !e.txt"
 SERIES_FILES = ("Series/Episode 01.mkv", "Series/Episode 02.mkv")
 STOP_REASON_TIMEOUT = 3
@@ -1323,6 +1325,11 @@ class Scenario:
                     "fsWatcherEnabled": False,
                 }, backend=peer)
             fast, slow = peers.values()
+            more = Path(slow.folder).with_name("more")
+            more.mkdir()
+            self.peer_command("PUT", f"/rest/config/folders/{MORE_FOLDER}", {
+                "id": MORE_FOLDER, "label": "More media", "path": str(more), "type": "sendreceive", "fsWatcherEnabled": False,
+            }, backend=slow)
             ui = self.ui
 
             self.reset_phone()
@@ -1354,10 +1361,16 @@ class Scenario:
             ui.open_app()
             self.wait(60, "Files still asks to finish the setup after a restart", ui.has, "Finish setup")
             self.accept_phone(slow)
+            self.peer_command("PATCH", f"/rest/config/folders/{MORE_FOLDER}", {
+                "devices": [{"deviceID": device_id} for device_id in (slow.device_id, self.phone_id)],
+            }, backend=slow)
             self.share_with_phone(slow)
             self.wait(120, "the phone's folder has both computers without a tap", self.device.phone_holds,
                       f"/rest/config/folders/{FOLDER}", lambda folder:
                       {fast.device_id, slow.device_id} <= {device["deviceID"] for device in folder["devices"]})
+            self.wait(30, "the slow computer's other folder comes without a tap too", self.device.phone_holds,
+                      f"/rest/config/folders/{MORE_FOLDER}", lambda folder:
+                      slow.device_id in {device["deviceID"] for device in folder["devices"]})
             self.wait(30, "Files no longer asks to finish the setup", negate(ui.has), "Finish setup")
             self.paired_files(slow)
         finally:

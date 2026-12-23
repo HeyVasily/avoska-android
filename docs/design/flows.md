@@ -39,7 +39,7 @@ Your computers is the only screen that sets up computers: the home screen while 
    - Nearby lists up to five computers found on the local network, with identicons. Add adds one.
    - The ID field takes one ID, and Advanced shows the Untrusted device switch. It says why it does not add an ID: invalid, this phone's own, already added, or configured with the other trust setting.
 
-   Paste, Nearby and the scanner offer Undo, which takes the computers of that step off the phone. A failed save keeps its row with Try again and stops no other.
+   Paste, Nearby and the scanner offer Undo, which takes the computers of that step off the phone, until the user leaves the screen. A failed save keeps its row with Try again and stops no other.
 2. **Approve the phone on every computer.** One instruction serves all: in Syncthing's New Device notice find the phone's name, match its ID, click Add Device, open Sharing, tick the folders and click Save. The screen shows the phone's name and ID and stays awake for up to 10 minutes while a computer is not ready.
 3. **Each computer has a row with its state:** Adding, Looking for it, Found. Waiting for approval, Connected, Ready with its number of folders. Found means that the computer answered in this session and closed the connection because it does not know the phone. A computer that shares no folder has a cross that removes it.
 4. **Folders come by themselves** from the computers of the setup, one at a time, each after its offer has held for a second and only while the app is on the screen. Nothing downloads until the user turns on files. Folders are receive-only with ignore `*` and an empty selection; Syncthing's Auto Accept stays off. A folder shared by several computers is one row. A folder with nothing selected, on the phone or waiting to be sent has a cross that removes it without a question. A failed accept has Try again.
@@ -50,9 +50,9 @@ Your computers is the only screen that sets up computers: the home screen while 
    - of a folder the user removed before;
    - of a folder already on the phone with something in use: the question says that the files of both computers become one list;
    - beyond 64 folders, or refused by Syncthing's state five times in a row.
-6. **On to Files.** With one computer Files opens by itself once the computer is ready and none of its offers is left to answer. With several, Open files is enabled from the first folder on.
+6. **On to Files.** With one computer Files opens by itself once the computer is ready and none of its offers is left to answer, but not while the scanner or a system dialog is open. With several, Open files is enabled from the first folder on.
 
-**The setup** is the list of computers the user added here or in answer to a request to connect, or restored on the first screen. It is saved, so it survives a restart. A computer is ready once it shares a folder and, after a restore, has connected. It leaves the setup when it is ready and Your computers is closed, or when it is removed; its later offers are asked. While a computer of the setup is not ready, Files and the folder list show "1 computer is not ready yet." with Finish setup, which opens Your computers above them. The setup goes on accepting folders meanwhile.
+**The setup** is the list of computers the user added here or in answer to a request to connect, or restored on the first screen. It is saved, so it survives a restart. A computer is ready once it shares a folder and, after a restore, has connected. It leaves the setup when it is removed or, with Your computers closed, one minute after it became ready with no offer left to accept by itself. So every folder shared in one go comes without a question, and one shared later is asked. A new offer within the minute starts it again; opening Your computers holds it. The time is saved and runs by the clock, also while the app is closed. While a computer of the setup is not ready, Files and the folder list show "1 computer is not ready yet." with Finish setup, which opens Your computers above them. The setup goes on accepting folders meanwhile.
 
 **Restore from backup…** on the first screen (flow 9) puts the computers and folders of the file into the setup. With the previous ID the computers connect without approval; with a new one each has to accept the phone, as its row says.
 
@@ -60,7 +60,7 @@ Your computers is the only screen that sets up computers: the home screen while 
 
 In Offline mode Your computers offers to turn it off, and adding is disabled. If Syncthing cannot start, it offers Retry. The app holds a multicast lock for local discovery while the screen is open. Share next to "Needs Syncthing on your computer" sends the link to the Syncthing downloads.
 
-Requests to connect appear at the top of Your computers, in My device ID and under Devices in Settings. Add puts the computer into the setup and opens Your computers. Ignore tells Syncthing to ignore future attempts from that computer.
+Requests to connect appear at the top of Your computers, in My device ID and under Devices in Settings. Add puts the computer into the setup and opens Your computers, always as a trusted computer; an untrusted one is added by its ID. Ignore tells Syncthing to ignore future attempts from that computer.
 
 Files offers once to bring in other computers through the first trusted paired computer.
 It introduces devices that share the folder with it, and they leave when it drops them.

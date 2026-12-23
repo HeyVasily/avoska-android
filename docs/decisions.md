@@ -100,8 +100,10 @@ All decided on 2026-11-02.
 
 - **Setup of computers (2026-12-23):** Your computers is the only screen that adds computers, also
   from Settings. The computers the user adds or restores there form a setup, saved in the app's
-  settings and in no backup. A computer stays in it until it is ready (it shares a folder) and the
-  screen is closed, or until it is removed.
+  settings and in no backup. A computer stays in it until it is removed or, with the screen closed,
+  until it has been ready (it shares a folder) for a minute with no offer left to accept by itself.
+  The minute lets folders shared one after another come without a question; its end keeps a computer
+  from adding folders unasked for ever. Its start is saved, so a restart does not extend it.
 
 - **Automatic folder acceptance (2026-12-23):** a folder is accepted without a question when its
   computer is in the setup, trusted and connected, neither side uses a folder password, the user

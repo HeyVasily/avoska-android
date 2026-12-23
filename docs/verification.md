@@ -24,7 +24,8 @@ The `setup-offers` and `add-device` scenes show offers that are asked and nearby
 `DeviceIdsTest` checks checksums, ASCII validation and line-bounded clipboard extraction.
 `SetupModelTest` covers what a Paste adds and skips, the scanner's repeated codes, the state of each
 computer and folder, which offers are accepted without a question, and when a computer leaves the
-setup. `SetupViewModelTest` covers failed saves, Undo and the accept loop. `ApprovalWatchTest` and the
+setup. `SetupViewModelTest` covers failed saves, Undo, the accept loop, every folder of a computer that
+comes while the user is in Files, and two computers that are off when only the second comes back. `ApprovalWatchTest` and the
 host tests in `engine/device_approval_test.go` cover "Found. Waiting for approval" against a real
 Syncthing peer. `ComputersScreenTest` drives the screen, including Paste from an empty clipboard and a
 non-text clip, and `QrScannerCameraTest` reads a code from the camera while the scanner stays open.
@@ -255,7 +256,7 @@ The Syncthing job runs these cases after the existing transfer and lifecycle che
 - **Leave and confirm later.** Leave Your computers with Back or Home in separate runs. Reopen the app once the peer accepts the phone and shares the folder.
 - **Restart while pending.** Leave Your computers in the background and kill the app process. Confirm it stays gone while the peer saves the share, then open the app.
 - **Settings during first run.** An untrusted computer's offer stays on Your computers. Open Settings from there and from its Folder password form, verify the computer's row under Devices and return to the originating screen. Remove the computer with its cross and add it again as trusted to finish the setup.
-- **Two computers, one slow.** Add both. The first accepts the phone and shares the folder: its row reads Ready with one folder, the second reads "Found. Waiting for approval". Open files shows Finish setup, also after the app process is killed. The second computer accepts and shares: the phone's folder has both computers without a tap, and Finish setup is gone.
+- **Two computers, one slow.** Add both. The first accepts the phone and shares the folder: its row reads Ready with one folder, the second reads "Found. Waiting for approval". Open files shows Finish setup, also after the app process is killed. The second computer accepts and shares two folders, the first computer's and one of its own: both come without a tap, and Finish setup is gone.
 
 Each case requires the Test media file list to open once the trusted computer shares. The runner selects `Café menu.txt`, waits for it to download by itself and compares the published file's SHA-256 with the host's. The result log records each case's outcome and elapsed time and the total added time. Failures save the available screen capture and UI dump alongside the logcat stream.
 
