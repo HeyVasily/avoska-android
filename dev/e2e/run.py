@@ -15,7 +15,7 @@ import traceback
 
 from dev.e2e.backup import BackupCases, repeated_errors
 from dev.e2e.device import DEV, PKG, REFUSED, Device, Failure, evaluate, negate, waits
-from dev.e2e.screen import Screen
+from dev.e2e.screen import ScreenReader
 from dev.e2e.ui import UI
 from dev.resilience.peer import Peer, PeerExited, http_request
 
@@ -87,8 +87,8 @@ class Scenario:
         self.out = out
         self.device = Device(out)
         self.waits = waits.Waits(out / "waits.jsonl")
-        self.ui = UI(self.device, self.wait, self.log)
-        self.screen = Screen(self.device, self.wait, self.waits.scale)
+        self.screen = ScreenReader(self.device, self.log)
+        self.ui = UI(self.device, self.wait, self.log, self.screen.read)
         self.peer_id = os.environ["PEER_ID"]
         self.peer_dir = Path(os.environ["PEER_DIR"])
         self.phone_id = ""
@@ -1041,6 +1041,18 @@ class Scenario:
         else:
             self.peer_address_local()
 
+    def file_names(self):
+        names = {path.split("/", 1)[0] for path in os.environ["E2E_PEER_NAMES"].splitlines()
+                 if path != "Big resume.mkv"}
+
+        def listed():
+            (self.out / "files-texts.txt").write_text("\n".join(self.ui.texts) + "\n")
+            return names <= set(self.ui.texts)
+        return self.ui.query(listed)
+
+    def series_listed(self):
+        return self.ui.query(lambda: {"Episode 01.mkv", "Episode 02.mkv"} <= set(self.ui.texts))
+
     def verify_engine_mapping(self):
         pid = self.device.snapshot["pid"]
         if type(pid) is not int or pid <= 0:
@@ -1083,7 +1095,7 @@ class Scenario:
 
     def add_peer_in_ui(self, peer_id=None, *, untrusted=False, another=False):
         """Types the ID on the first screen, or on Your computers for [another] computer."""
-        ui = self.ui
+        ui, device = self.ui, self.device
         peer_id = self.peer_id if peer_id is None else peer_id
         if another:
             ui.scroll("down", "Enter an ID by hand")
@@ -1096,10 +1108,7 @@ class Scenario:
             self.wait(20, "Untrusted device is selected", ui.checked, "Untrusted device")
         ui.type_device_id(peer_id, self.waits.until)
         ui.key("ENTER")
-        self.peer_added(peer_id, untrusted)
-
-    def peer_added(self, peer_id, untrusted=False):
-        self.wait(30, "phone config has the peer with the chosen trust and Syncthing Auto Accept off", self.device.phone_holds,
+        self.wait(30, "phone config has the peer with the chosen trust and Syncthing Auto Accept off", device.phone_holds,
                   f"/rest/config/devices/{peer_id}",
                   lambda d: d["autoAcceptFolders"] is False and bool(d.get("untrusted")) is untrusted)
         self.check("peer device added through the app UI")
@@ -1119,35 +1128,38 @@ class Scenario:
         self.check(f"static peer address {address} set on the phone for the later scenarios")
 
     def pair(self, playback):
-        screen = self.screen
+        ui, device = self.ui, self.device
         self.start_pairing()
         if self.peer_connections() is None:
             raise Failure("could not start recording the peer's connections")
         self.accept_phone()
         self.share_with_phone()
-        screen.step("PairingSteps#addDevice", 60, deviceId=self.peer_id.replace("-", ""))
-        self.peer_added(self.peer_id)
+        self.add_peer_in_ui()
         self.peer_address_local()
         self.announce_peer()
         self.wait(90, "phone connected to the peer", self.peer_connected)
         self.check("phone and peer connected")
-        self.wait(30, "the phone reports a direct local connection", self.device.phone_holds,
+        self.wait(30, "the phone reports a direct local connection", device.phone_holds,
                   "/rest/system/connections", lambda d: direct_local(d["connections"][self.peer_id]))
         self.check("the phone reaches the peer on the local network directly, never through a relay")
         # The discovery cache ends with each Syncthing restart: later scenarios dial a static address.
         self.set_static_peer_address()
 
-        screen.step("PairingSteps#dismissIntroducer", 90, file="Clips" if playback else "Big video.mkv")
-        self.check("Files opened by itself and listed the peer's files")
+        self.wait(60, "Files screen opens automatically and lists the peer's files", ui.has,
+                  "Clips" if playback else "Big video.mkv")
+        ui.tap("Dismiss")
+        self.wait(20, "the Introducer prompt is dismissed", negate(ui.has), "Bring them in")
         if playback:
             return
-        names = {path.split("/", 1)[0] for path in os.environ["E2E_PEER_NAMES"].splitlines()} - {"Big resume.mkv"}
-        screen.step("PairingSteps#filesListed", 20, names="\n".join(sorted(names)))
+        self.wait(20, "Files screen lists peer names", self.file_names)
         self.check("Files screen shows the peer names, including special characters")
         if os.environ["SCREENSHOTS"] == "1":
             self.screenshot("files")
-        screen.step("PairingSteps#openFolderAndReturn", 40, folder="Series", names="Episode 01.mkv\nEpisode 02.mkv")
+        ui.tap("Series")
+        self.wait(20, "Series folder lists both episodes", self.series_listed)
         self.check("subdirectory Series lists both episodes")
+        ui.key("BACK")
+        self.wait(20, "Files screen after Back", ui.has, "Notes.pdf")
 
     def reset_phone(self):
         if self.device.shell("pm", "clear", PKG).strip() != "Success":

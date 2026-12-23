@@ -18,7 +18,7 @@ from dev.e2e.run import (
     FOLDER, SERIES_FILES, Scenario, background_sync_restarted, background_transfer_finished, not_local,
     sync_published_with_reuse,
 )
-from dev.e2e.screen import SCREENS
+from dev.e2e.screen import READ, START
 from dev.e2e.ui import UI
 from dev.e2e.vlc import CLIP, CLIP_PATH, Playback
 
@@ -440,6 +440,31 @@ class FakeDeviceTest(unittest.TestCase):
         with self.fake({**commands, "cat /sdcard/ui.xml": [dump[:-6], 0, ""]}):
             self.assertIsNone(ui.has("Notes.pdf"))
 
+    def test_a_lost_screen_reader_reads_as_unknown_and_is_started_once(self):
+        scenario = self.scenario()
+        tree = '<hierarchy><node text="Notes.pdf" bounds="[10,10][50,30]" /></hierarchy>'
+        starts = []
+
+        def adb(*args, **options):
+            if args[-1] == START:
+                starts.append(args)
+                return 0, ""
+            return waits.run(["adb", *args], **options)
+
+        with patch.object(scenario.device, "adb", side_effect=adb):
+            for answer, expected in (
+                ([tree, 0, ""], True), (["busy", 0, ""], None), ([tree, 0, "cut"], None),
+                ([tree[:-6], 0, ""], None), (["no active window", 0, ""], None), (["", 0, ""], None),
+                (["nc: connect: Connection refused", 1, ""], None),
+            ):
+                scenario.screen.started, before = None, len(starts)
+                with self.subTest(answer=answer), self.fake({WINDOWS: [CLEAR_WINDOWS, 0, ""], READ: answer}):
+                    for _ in range(2):
+                        self.assertIs(scenario.ui.has("Notes.pdf"), expected)
+                        self.assertIs(negate(scenario.ui.has)("Missing"), expected)
+                complete = answer[0] in (tree, "busy", tree[:-6]) and answer[2] != "cut"
+                self.assertEqual(len(starts) - before, 0 if complete else 1)
+
     def test_probe_advances_only_on_complete_snapshots(self):
         uri = "content read --uri 'content://app.avoska.e2e/await?"
         first = uri + "after=-1&boot=&timeout=1000'"
@@ -467,9 +492,7 @@ class FakeDeviceTest(unittest.TestCase):
               <node text="{reason}" bounds="[10,40][100,70]" />
             </hierarchy>"""
             with self.subTest(reason=reason), self.fake({
-                WINDOWS: [CLEAR_WINDOWS, 0, ""],
-                "uiautomator dump /sdcard/ui.xml": ["UI hierarchy dumped to: /sdcard/ui.xml", 0, ""],
-                "cat /sdcard/ui.xml": [xml, 0, ""],
+                WINDOWS: [CLEAR_WINDOWS, 0, ""], READ: [xml, 0, ""],
             }):
                 self.assertIs(scenario.paused_for_network(), expected)
 
@@ -555,9 +578,7 @@ class FakeDeviceTest(unittest.TestCase):
         typed = []
 
         def read(command):
-            if command == "uiautomator dump /sdcard/ui.xml":
-                return "UI hierarchy dumped to: /sdcard/ui.xml"
-            self.assertEqual(command, "cat /sdcard/ui.xml")
+            self.assertEqual(command, READ)
             field_text = "".join(typed)
             return ('<hierarchy><node class="android.widget.EditText" focused="true" '
                     f'text="{field_text}" bounds="[0,0][100,30]" /></hierarchy>')
@@ -574,39 +595,6 @@ class FakeDeviceTest(unittest.TestCase):
         self.assertEqual(typed, ["ABCDEFGH", "IJKLMN"])
         self.assertIn("typed the peer's device ID into the field (attempt 1)",
                       (self.out / "result.txt").read_text())
-
-    def test_a_screen_step_runs_once_and_reports_its_reason(self):
-        failure = ("app.avoska.e2e.screens.PairingSteps:\nError in addDevice(app.avoska.e2e.screens.PairingSteps):\n"
-                   "There was 1 failure:\n1) addDevice(app.avoska.e2e.screens.PairingSteps)\n"
-                   "java.lang.AssertionError: no element \"Add device\" on screen\n\tat ...\nTests run: 1,  Failures: 1\n")
-        for answer, reason in (
-            ((0, "app.avoska.e2e.screens.PairingSteps:.\n\nTime: 1.2\n\nOK (1 test)\n"), None),
-            ((0, failure), 'AssertionError: no element "Add device" on screen$'),
-            ((0, "INSTRUMENTATION_RESULT: shortMsg=Process crashed.\nINSTRUMENTATION_CODE: 0\n"), "Process crashed"),
-            ((None, ""), "gave no answer"),
-        ):
-            scenario = self.scenario()
-            calls = []
-
-            def adb(*args, **_):
-                calls.append(args)
-                if args[0] == "exec-out":
-                    return (0, sample_png()) if args[-1].endswith("png") else (0, b"<?xml version='1.0' ?>")
-                return answer if "instrument" in args[1] else (0, "")
-
-            with self.subTest(answer=answer), patch.object(scenario.device, "adb", side_effect=adb), \
-                 patch.object(scenario.device, "clear_focus", return_value="focus"):
-                if reason is None:
-                    scenario.screen.step("PairingSteps#addDevice", 5, deviceId="ID 1")
-                    self.assertEqual(len(calls), 1)
-                    self.assertIn("-e deviceId 'ID 1'", calls[0][1])
-                    self.assertFalse((self.out / "addDevice.png").exists())
-                else:
-                    with self.assertRaisesRegex(Failure, reason):
-                        scenario.screen.step("PairingSteps#addDevice", 5)
-                    self.assertEqual(sum("instrument" in call[1] for call in calls), 1)
-                    self.assertIn(("shell", "am", "force-stop", SCREENS), calls)
-                    self.assertEqual((self.out / "addDevice.png").read_bytes(), sample_png())
 
     def test_pairing_process_absence_requires_completed_pidof(self):
         scenario = self.scenario()

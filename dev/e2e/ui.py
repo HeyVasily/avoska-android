@@ -12,23 +12,27 @@ def center(node):
 
 
 class UI:
-    def __init__(self, device, wait, log):
+    def __init__(self, device, wait, log, read=None):
         self.device = device
         self.wait = wait
         self.log = log
+        self.read = read or self.run_dump
         self.nodes = []
         self.parents = {}
         self.texts = []
 
-    def dump(self):
-        if self.device.clear_focus() is None:
-            return None
+    def run_dump(self):
         path = "/sdcard/ui.xml"
         result = self.device.read(f"uiautomator dump {path}")
         if result is None or f"dumped to: {path}" not in result:
             (self.device.out / "ui-dump-error.txt").write_text(result or "incomplete UI dump")
             return None
-        raw = self.device.read(f"cat {path}")
+        return self.device.read(f"cat {path}")
+
+    def dump(self):
+        if self.device.clear_focus() is None:
+            return None
+        raw = self.read()
         try:
             root = ET.fromstring(raw)
             nodes = list(root.iter("node"))

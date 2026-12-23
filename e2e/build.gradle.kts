@@ -1,5 +1,5 @@
-// The screen steps of the end-to-end test: an APK of its own that instruments itself, so the app under
-// test can be killed and reinstalled around a step (docs/verification.md, "Screen steps").
+// The end-to-end test's screen reader: an APK of its own that instruments itself, so the app under test
+// can be killed and reinstalled beside it (docs/verification.md, "Screen reader").
 plugins {
     alias(libs.plugins.android.test)
 }
@@ -16,7 +16,7 @@ android {
     defaultConfig {
         minSdk = 34
         targetSdk = 36
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = "app.avoska.e2e.screens.ScreenReader"
     }
 
     compileOptions {
@@ -26,10 +26,4 @@ android {
 
     targetProjectPath = ":app"
     experimentalProperties["android.experimental.self-instrumenting"] = true
-}
-
-dependencies {
-    implementation(libs.androidx.test.ext.junit)
-    implementation(libs.androidx.test.runner)
-    implementation(libs.androidx.test.uiautomator)
 }
