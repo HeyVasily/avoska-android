@@ -21,10 +21,10 @@ on:
       lane:
         type: string
         default: normal
-      # The part of the suite to run: "main", or "backup" for the backup and restore scenarios.
+      # The part of the suite to run: "main", "backup" for the backup and restore scenarios, or "all".
       scenarios:
         type: string
-        default: main
+        default: all
       artifact:
         type: string
         required: true

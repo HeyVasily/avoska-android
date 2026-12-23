@@ -1534,6 +1534,9 @@ class Scenario:
         scenarios = os.environ.get("E2E_SCENARIOS", "all")
         if scenarios not in ("all", "main", "backup"):
             raise Failure(f"unknown E2E_SCENARIOS {scenarios!r}")
+        apk = os.environ.get("E2E_VLC_APK")
+        if apk and scenarios == "backup":
+            raise Failure("E2E_VLC_APK runs VLC playback alone, without the backup scenarios E2E_SCENARIOS asks for")
         self.log(f"lane={self.lane} scenarios={scenarios} timeout_scale={self.waits.scale:g} delay_seed={self.delay_seed}")
         self.device_setup()
         self.log(f"device: {device.shell('getprop', 'ro.build.fingerprint').strip()}")
@@ -1550,7 +1553,6 @@ class Scenario:
         device.shell(*demo, "clock", "-e", "hhmm", "1200")
         device.shell(*demo, "notifications", "-e", "visible", "false")
         self.start_log_record()
-        apk = os.environ.get("E2E_VLC_APK")
         failed = [] if scenarios == "backup" else self.main_scenarios(apk)
         if not apk:
             if scenarios != "main":

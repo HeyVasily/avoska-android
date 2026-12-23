@@ -11,7 +11,7 @@ from unittest.mock import create_autospec, patch
 
 from dev.e2e.backup import BackupCases, key_lines, leaked, record_says, repeated_errors, stored_keys, tree
 
-from dev.e2e.device import Device, waits
+from dev.e2e.device import Device, Failure, waits
 from dev.e2e.run import Scenario
 from dev.e2e.ui import UI
 from dev.resilience.peer import Peer
@@ -74,6 +74,14 @@ class CasesTest(unittest.TestCase):
                     with self.subTest(name):
                         scenario.ui.nodes = [NODE]
                         case()
+
+    def test_playback_refuses_the_backup_part(self):
+        with tempfile.TemporaryDirectory() as directory:
+            scenario = self.scenario(Path(directory))
+            with patch.dict(os.environ, {"E2E_SCENARIOS": "backup", "E2E_VLC_APK": "vlc.apk"}):
+                with self.assertRaisesRegex(Failure, "without the backup scenarios"):
+                    Scenario.run(scenario)
+            scenario.device_setup.assert_not_called()
 
     def test_an_unexpected_error_fails_its_case_only(self):
         with tempfile.TemporaryDirectory() as directory:
