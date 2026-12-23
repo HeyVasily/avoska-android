@@ -11,14 +11,17 @@ import app.avoska.backup.PasswordFolder
 import app.avoska.backup.PasswordShare
 import app.avoska.backup.PendingRestore
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,6 +32,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** The identity of a restore goes in only while no Syncthing runs, and before one starts. */
 class EngineRestoreTest {
@@ -49,6 +53,36 @@ class EngineRestoreTest {
     @After
     fun tearDown() = scope.cancel()
 
+    /** The holds the engine last decided its session with. */
+    private val holds = MutableStateFlow(0)
+    private val trace = object : EngineTrace {
+        override fun session(visible: Boolean, offline: Boolean, holds: Int, start: Boolean) {
+            this@EngineRestoreTest.holds.value = holds
+        }
+    }
+
+    /** Set: the session, which reads the time after each wait for events, cannot end until it opens. */
+    @Volatile private var session: CountDownLatch? = null
+    @Volatile private var held = false
+    private fun time(): Long {
+        session?.let {
+            held = true
+            it.await(30, TimeUnit.SECONDS)
+        }
+        return System.currentTimeMillis()
+    }
+
+    /** Keeps the running session from ending until the returned function is called. */
+    private suspend fun holdSession(): () -> Unit {
+        val gate = CountDownLatch(1)
+        session = gate
+        until { held }
+        return {
+            session = null
+            gate.countDown()
+        }
+    }
+
     private fun engine(): RestSyncEngine {
         val selection = SelectionStore(File(tmp.root, "selection.json"))
         selection.set(EngineRunTest.FOLDER, EngineRunTest.A, true)
@@ -61,6 +95,8 @@ class EngineRestoreTest {
             pendingRestore = restore,
             identityRefused = { refused.countDown() },
             changes = changes,
+            trace = trace,
+            wallClock = ::time,
         )
     }
 
@@ -122,6 +158,84 @@ class EngineRestoreTest {
         engine.restoreSaved()
         until { sessions() == 4 }
         assertFalse(restore.exists())
+    }
+
+    private suspend fun liveEngine() = engine().also { engine ->
+        engine.setAppVisible(true)
+        engine.status.first { it.listSource == ListSource.LIVE }
+    }
+
+    private fun offer(id: String, encrypted: Boolean) = FolderOffer(id, id, EngineRunTest.PEER, remoteEncrypted = encrypted)
+
+    private fun offered(vararg offers: FolderOffer) = offers.joinToString(",", "{", "}") {
+        """"${it.folderId}":{"offeredBy":{"${it.deviceId}":{"label":"${it.label}","remoteEncrypted":${it.remoteEncrypted}}}}"""
+    }
+
+    /** The old session cannot end yet, though its restart is on the way. */
+    @Test
+    fun aTransferLeavesASessionThatIsAboutToEnd() = test {
+        val engine = liveEngine()
+        val release = holdSession()
+        assertTrue(engine.setFolderPassword(EngineRunTest.FOLDER, EngineRunTest.PEER, "a password").await())
+
+        val run = async(Dispatchers.Default) {
+            engine.transfers.run(TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(FileRef(EngineRunTest.FOLDER, EngineRunTest.A))))
+        }
+        holds.first { it == 1 }
+        // A run that took the old session downloads there: this ends the wait at once. The right one cannot, however slow.
+        withTimeoutOrNull(1_000) { until { syncthing.downloading } }
+        assertEquals("downloads in the old session", emptyList<Int>(), syncthing.downloads)
+        release()
+        assertEquals(TransferResult.Finished(1), run.await())
+        assertEquals(listOf(2), syncthing.downloads)
+    }
+
+    @Test
+    fun anAcceptWaitsForTheNextSession() = test {
+        val engine = liveEngine()
+        val (secret, plain) = offer("secret", true) to offer("plain", false)
+        syncthing.offers = offered(secret, plain)
+        val stopping = CountDownLatch(1)
+        syncthing.stopping = stopping
+        assertTrue(engine.acceptFolder(secret, "a password"))
+        until { syncthing.stops.get() == 1 }
+
+        val accept = async(start = CoroutineStart.UNDISPATCHED) { engine.acceptFolder(plain) }
+        syncthing.stopping = null
+        stopping.countDown()
+        assertTrue(accept.await())
+        assertEquals(listOf(emptySet(), setOf("a password")), syncthing.passwords)
+        assertTrue(syncthing.folders.containsKey("plain"))
+    }
+
+    @Test
+    fun passwordsSavedInARowShareOneNewSession() = test {
+        val engine = liveEngine()
+        val offers = listOf("one", "two", "three").map { offer(it, true) }
+        syncthing.offers = offered(*offers.toTypedArray())
+        val release = holdSession()
+        for (offer in offers) assertTrue(engine.acceptFolder(offer, "password ${offer.folderId}"))
+        assertTrue(engine.setFolderPassword("one", EngineRunTest.PEER, "another password").await())
+        release()
+
+        // A run ends in the last session: one that a further restart replaces would not take it.
+        until { syncthing.passwords.size > 1 }
+        engine.transfers.run(TransferRequest(SyncKind.SYNC))
+        assertEquals(listOf(emptySet(), setOf("another password", "password two", "password three")), syncthing.passwords)
+    }
+
+    /** The write with the password is done; the ignores after it fail, and the next session finishes the accept. */
+    @Test
+    fun anAcceptThatFailsAfterItsPasswordStillGetsANewSession() = test {
+        val engine = liveEngine()
+        val secret = offer("secret", true)
+        syncthing.offers = offered(secret)
+        syncthing.failIgnores = true
+        assertFalse(engine.acceptFolder(secret, "a password"))
+        until { syncthing.passwords.size == 2 }
+        assertEquals(setOf("a password"), syncthing.passwords.last())
+        until { syncthing.folders.getValue("secret")["paused"].toString() == "false" }
+        assertTrue("the retry finds it done", engine.acceptFolder(secret, "a password"))
     }
 
     /** Its first attempt can have reached the computers under the replaced ID. */

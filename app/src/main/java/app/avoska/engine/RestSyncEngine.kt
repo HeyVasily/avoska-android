@@ -220,12 +220,19 @@ internal class RestSyncEngine(
     private val holdLock = sessionHolds.lock
     private var reconnectPending = false
 
+    /** The value of [restart] when the present session, or the time without one, began. */
+    @Volatile private var sessionRestart = 0
+
+    /** The running session is about to end: the next one reads what was written until now. */
+    private fun restarting() = sessionRestart != restart.value
+
     /**
      * A new session once no transfer holds this one. Also after a write of a folder password: Syncthing
      * gives it to a computer's first connection only and downloads through the others, which fail without it.
+     * Ask after the write: one restart serves all writes made before the next session begins.
      */
     private fun restartWhenIdle() = synchronized(holdLock) {
-        reconnectPending = true
+        if (!restarting()) reconnectPending = true
         reconnectIfIdle()
     }
 
@@ -323,9 +330,10 @@ internal class RestSyncEngine(
                 trace.decideSession(open, offline.value, count, sessionNetworkOptions(a, mode, decide(null).session))
             }
                 .combine(restart) { options, attempt -> options to attempt }
-                .distinctUntilChanged().collectLatest { (options, _) ->
+                .distinctUntilChanged().collectLatest { (options, attempt) ->
                     // collectLatest starts this only once the previous session has fully stopped, so
                     // here, and only here, no Syncthing runs or starts: also when none is to start.
+                    sessionRestart = attempt
                     if (installPendingIdentity() && options != null) {
                         sessionIdle.value = false
                         try {
@@ -882,13 +890,25 @@ internal class RestSyncEngine(
     override suspend fun acceptFolderAutomatically(offer: FolderOffer): AutomaticFolderAcceptResult =
         acceptFolder(offer, password = null, automatic = true)
 
-    private suspend fun acceptFolder(offer: FolderOffer, password: String?, automatic: Boolean) = withContext(Dispatchers.IO) {
+    private suspend fun acceptFolder(offer: FolderOffer, password: String?, automatic: Boolean): AutomaticFolderAcceptResult {
+        while (true) {
+            // An automatic accept does not wait: the next session's refresh offers the folder again.
+            val session = if (automatic) api.value else awaitConfigSession().first
+            withContext(Dispatchers.IO) { acceptFolder(session, offer, password, automatic) }?.let { return it }
+        }
+    }
+
+    /** Null when [session] ended before the accept began. */
+    private suspend fun acceptFolder(
+        session: RestApi?, offer: FolderOffer, password: String?, automatic: Boolean,
+    ): AutomaticFolderAcceptResult? {
         var reconnect = false
         val result = configLock.withLock {
             val changed = AutomaticFolderAcceptResult.OfferChanged(live.value.offerRefresh)
             val unavailable = if (automatic) changed else AutomaticFolderAcceptResult.Failed
-            val current = api.value ?: return@withLock unavailable
+            val current = session ?: return@withLock unavailable
             if (offline.value) return@withLock unavailable
+            if (current !== api.value) return@withLock null
             try {
                 reconnect = recoverFolderRemovals(current)
                 if (offer.folderId in selection.folderRemovals()) return@withLock unavailable
@@ -908,6 +928,8 @@ internal class RestSyncEngine(
                     val boundary = current.latestEventId()
                     live.update { it.copy(removedThisSession = it.removedThisSession + (offer.folderId to boundary)) }
                 }
+                // Also when a later step fails: the next session finishes that accept.
+                if (share == null && !password.isNullOrEmpty()) reconnect = true
                 if (share == null) addFolderShare(current, offer, dataRoot, password) { readConfig(current) }
                 else acceptExistingShare(current, before, share, acceptInterrupted(share, offer.deviceId))
                 val config = readConfig(current)
@@ -917,7 +939,6 @@ internal class RestSyncEngine(
                 if (accepted) {
                     live.update { it.copy(config = config) }
                     saveCache()
-                    if (share == null && !password.isNullOrEmpty()) reconnect = true
                 }
                 if (accepted) AutomaticFolderAcceptResult.Accepted else AutomaticFolderAcceptResult.Failed
             } catch (e: CancellationException) {
@@ -931,7 +952,7 @@ internal class RestSyncEngine(
             }
         }
         if (reconnect) restartWhenIdle()
-        result
+        return result
     }
 
     private fun stillEligible(api: RestApi, config: ConfigSnapshot, offer: FolderOffer): Boolean {
@@ -1553,10 +1574,11 @@ internal class RestSyncEngine(
         override suspend fun acquire(request: TransferRequest, mode: SessionMode, taken: () -> Unit) {
             sessionHolds.take(request.kind, mode, taken)
             // Ready only counts for a session with the applied options and mode: one about to
-            // restart for new options is not used.
-            combine(ready, live, offline, sessionNetwork, appliedNetwork) { loaded, session, disabled, running, applied ->
-                (loaded && running == sessionNetworkOptions(applied, held.value, decide(null).session)) ||
-                    session.failure != null || disabled
+            // restart is not used. The present values, ready last: combine can pair the ready of
+            // the previous session with the next one. The hold keeps new restarts away.
+            combine(ready, live, offline, sessionNetwork, appliedNetwork) { _, session, disabled, _, applied ->
+                (!restarting() && sessionNetwork.value == sessionNetworkOptions(applied, held.value, decide(null).session) &&
+                    ready.value) || session.failure != null || disabled
             }.first { it }
             check(ready.value) { "Syncthing could not start" }
         }

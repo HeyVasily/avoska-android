@@ -16,7 +16,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -35,6 +37,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Transfer runs through the real engine with the app closed, on a fake Syncthing with one connected computer. */
 class EngineRunTest {
@@ -223,6 +226,18 @@ class EngineRunTest {
         ))
         @Volatile var offers = "{}"
 
+        /** Set: a stop does not end until it opens. */
+        @Volatile var stopping: CountDownLatch? = null
+        val stops = AtomicInteger()
+        /** The next write of ignores fails. */
+        @Volatile var failIgnores = false
+        /** The passwords in the config when each session started, and the session of each download. */
+        val passwords = CopyOnWriteArrayList<Set<String>>()
+        val downloads = CopyOnWriteArrayList<Int>()
+
+        private fun configuredPasswords() = folders.values.flatMap { it.getValue("devices").jsonArray }
+            .mapNotNull { it.jsonObject["encryptionPassword"]?.jsonPrimitive?.content }.toSet()
+
         private fun folder(request: Request): JsonObject {
             val id = request.url.pathSegments.last()
             val written = request.body?.let { body -> Json.parseToJsonElement(Buffer().also(body::writeTo).readUtf8()).jsonObject }
@@ -254,7 +269,9 @@ class EngineRunTest {
                 }
                 else -> if (url.encodedPath.startsWith("/rest/config/folders/")) folder(chain.request()).toString() else "{}"
             }
-            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+            val fails = failIgnores && url.encodedPath == "/rest/db/ignores"
+            if (fails) failIgnores = false
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(if (fails) 500 else 200).message("OK")
                 .body(body.toResponseBody()).build()
         }.build()
 
@@ -262,6 +279,7 @@ class EngineRunTest {
             running = true
             connected = CountDownLatch(1)
             starts += networkJson
+            passwords += configuredPasswords()
             journal += "start $deviceId"
             return SyncthingSession("127.0.0.1:1", "key", deviceId)
         }
@@ -275,6 +293,8 @@ class EngineRunTest {
         }
 
         override fun stop() {
+            stops.incrementAndGet()
+            stopping?.await(30, TimeUnit.SECONDS)
             running = false
             journal += "stop $deviceId"
         }
@@ -299,6 +319,7 @@ class EngineRunTest {
 
         override fun startDownload(folderId: String, names: List<String>, target: File): String {
             batch = names
+            downloads += starts.size
             names.forEach { name -> File(target, name).apply { parentFile?.mkdirs() }.writeText("copy") }
             return "batch"
         }
