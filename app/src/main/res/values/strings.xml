@@ -269,7 +269,17 @@
     <string name="introducer_save_failed">Syncthing could not save the Introducer setting. Try again.</string>
     <string name="device_introduced_by">Introduced by %1$s</string>
     <string name="nearby_devices">Nearby devices</string>
-    <string name="device_connect_request">%1$s (%2$s) wants to connect</string>
+    <!-- A computer the phone does not know added the phone and asks to connect. %1$s is the name the computer gives itself, in quotation marks because the phone cannot check it. Also the title of a notification. -->
+    <string name="device_request">“%1$s” wants to connect</string>
+    <!-- Under device_request. %1$s is the first group of the computer\'s device ID. -->
+    <string name="device_request_id">Its device ID starts with %1$s. Add it only if this is your computer.</string>
+    <!-- Strip on Files and the folder list; it opens the questions with Ignore and Add. -->
+    <plurals name="device_requests">
+        <item quantity="one">%1$d computer wants to connect</item>
+        <item quantity="other">%1$d computers want to connect</item>
+    </plurals>
+    <!-- Accessibility action of that strip. -->
+    <string name="device_requests_open">Show the requests</string>
     <string name="add">Add</string>
     <string name="my_device_id_intro">Another device can scan this code or use the text ID to add this phone.</string>
     <!-- Match Syncthing's translation of the Add Remote Device button. %1$s is the device ID. -->

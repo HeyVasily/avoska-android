@@ -19,6 +19,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -42,6 +43,7 @@ import app.avoska.engine.Connection
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.Device
+import app.avoska.engine.DeviceIds
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.LocalCopy
 import app.avoska.engine.NetworkMode
@@ -323,9 +325,42 @@ class AppNavigationTest {
         compose.onNodeWithText(label(R.string.section_devices)).performScrollTo().assertIsDisplayed()
     }
 
-    private fun requestLabel(device: PendingDevice) = compose.activity.getString(
-        R.string.device_connect_request, device.name, device.id.substringBefore('-'),
-    )
+    @Test
+    fun theStripLeadsToTheQuestionAboveTheChangesAndAddOpensYourComputers() {
+        val first = PendingDevice(DemoData.SCANNED_DEVICE_ID, "Home PC")
+        val second = PendingDevice(DemoData.NAS_ID, "Office PC")
+        val initial = DemoData.initialState()
+        val engine = DemoSyncEngine(CoroutineScope(Dispatchers.Main), initial.copy(
+            devices = initial.devices.filterNot { it.id == second.id },
+            pendingDevices = listOf(first, second),
+            connecting = false,
+        ), autoAdvance = false)
+        engine.deleteEverywhere(DemoData.FOLDER_ID, "Notes.pdf")
+        compose.setContent { AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.Folders), onExit = {}) } }
+        compose.onNodeWithText("1 change waits for the next Sync").assertIsDisplayed()
+        compose.onNodeWithText("2 computers want to connect").assertIsDisplayed().performClick()
+
+        // A name the phone knows from another computer is only what this one calls itself.
+        val question = compose.onNodeWithText(requestLabel(first)).assertIsDisplayed()
+        compose.onNodeWithText(compose.activity.getString(R.string.device_request_id, DeviceIds.short(first.id))).assertIsDisplayed()
+        val change = compose.onNodeWithText("Deleting Notes.pdf").assertIsDisplayed()
+        assertTrue(question.getUnclippedBoundsInRoot().bottom < change.getUnclippedBoundsInRoot().top)
+        assertEquals(listOf(first, second), engine.status.value.pendingDevices)
+
+        compose.onAllNodesWithText(label(R.string.ignore))[0].performClick()
+        question.assertDoesNotExist()
+        compose.onNodeWithText(label(R.string.add)).performClick()
+        compose.onNodeWithText(label(R.string.computers_title)).assertIsDisplayed()
+        compose.runOnIdle {
+            assertTrue(engine.status.value.devices.none { it.id == first.id })
+            assertFalse(engine.status.value.devices.single { it.id == second.id }.untrusted)
+        }
+        compose.onNodeWithContentDescription(label(R.string.back)).performClick()
+        compose.onNodeWithText("Deleting Notes.pdf").assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.pending_changes_empty)).assertDoesNotExist()
+    }
+
+    private fun requestLabel(device: PendingDevice) = compose.activity.getString(R.string.device_request, device.name)
 
     @Test
     fun aComputerAddedFromSettingsIsSetUpAboveItAndBackReturnsThere() {

@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -32,6 +33,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -88,15 +90,16 @@ class PendingChangesViewModel(private val engine: SyncEngine) : ViewModel() {
 }
 
 /**
- * One line under the tabs of Files and at the top of the folder list while changes from the phone
- * wait, such as "3 changes wait for the next Sync"; it opens the Pending changes screen.
+ * A strip under the tabs of Files and at the top of the folder list while changes from the phone
+ * wait, such as "3 changes wait for the next Sync", or [requests] computers ask to connect, which
+ * make it stand out; it opens the Pending changes screen.
  */
 @Composable
-internal fun PendingChangesStrip(summary: ChangesSummary, onOpen: () -> Unit) {
-    if (summary.count == 0) return
-    val label = stringResource(R.string.pending_changes_open)
+internal fun PendingChangesStrip(summary: ChangesSummary, requests: Int, onOpen: () -> Unit) {
+    if (summary.count == 0 && requests == 0) return
+    val label = stringResource(if (requests == 0) R.string.pending_changes_open else R.string.device_requests_open)
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        color = if (requests == 0) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.primaryContainer,
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -110,22 +113,38 @@ internal fun PendingChangesStrip(summary: ChangesSummary, onOpen: () -> Unit) {
                 .heightIn(min = 40.dp)
                 .padding(start = 16.dp, end = 8.dp),
         ) {
-            Text(
-                summaryText(summary),
-                modifier = Modifier.weight(1f),
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+                if (requests > 0) {
+                    Text(
+                        pluralStringResource(R.plurals.device_requests, requests, requests),
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                if (summary.count > 0) {
+                    Text(
+                        summaryText(summary),
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = if (requests == 0) MaterialTheme.colorScheme.onSurfaceVariant else LocalContentColor.current,
+                    )
+                }
+            }
             Icon(painterResource(R.drawable.ic_next), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
         }
     }
 }
 
 @Composable
-fun PendingChangesScreen(viewModel: PendingChangesViewModel, onBack: () -> Unit) {
+fun PendingChangesScreen(
+    viewModel: PendingChangesViewModel,
+    onBack: () -> Unit,
+    /** The questions of computers that ask to connect, above the changes; null when none asks. */
+    deviceRequests: (@Composable () -> Unit)? = null,
+) {
     val rows by viewModel.rows.collectAsStateWithLifecycle()
     val labels by viewModel.labels.collectAsStateWithLifecycle()
     val cancelFailed by viewModel.cancelFailed.collectAsStateWithLifecycle()
@@ -145,16 +164,19 @@ fun PendingChangesScreen(viewModel: PendingChangesViewModel, onBack: () -> Unit)
             snackbarHost = { SnackbarHost(snackbar) },
             containerColor = MaterialTheme.colorScheme.background,
         ) { padding ->
-            if (rows.isEmpty() || !readable) {
-                Text(
-                    stringResource(if (readable) R.string.pending_changes_empty else R.string.changes_unreadable),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(padding).padding(24.dp),
-                )
-                return@Scaffold
-            }
             val separator = stringResource(R.string.separator)
             LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
+                deviceRequests?.let { item(key = "/requests") { Column(Modifier.padding(horizontal = 12.dp)) { it() } } }
+                if (!readable || (rows.isEmpty() && deviceRequests == null)) {
+                    item(key = "/note") {
+                        Text(
+                            stringResource(if (readable) R.string.pending_changes_empty else R.string.changes_unreadable),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(24.dp),
+                        )
+                    }
+                }
+                if (!readable) return@LazyColumn
                 items(rows, key = { it.change.id }) { row ->
                     val change = row.change
                     val label = labels[change.folderId] ?: change.folderId

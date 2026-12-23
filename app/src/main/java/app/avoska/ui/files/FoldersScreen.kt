@@ -145,6 +145,8 @@ fun FoldersScreen(
     onOpenNetworkServers: () -> Unit,
     /** Opens the search of every shared folder. */
     onSearch: () -> Unit = {},
+    /** Computers that ask to connect, for the strip that opens the Pending changes screen. */
+    connectRequests: Int = 0,
     /** Opens the Pending changes screen from the strip of changes. */
     onOpenChanges: () -> Unit = {},
     /** Opens Your computers from the Finish setup banner. */
@@ -212,7 +214,7 @@ fun FoldersScreen(
             LazyColumn(Modifier.fillMaxSize(), contentPadding = inner) {
                 item(key = "/changes") {
                     val changes by viewModel.changesSummary.collectAsStateWithLifecycle()
-                    PendingChangesStrip(changes, onOpenChanges)
+                    PendingChangesStrip(changes, connectRequests, onOpenChanges)
                 }
                 if (status.connection == Connection.Disabled) item { OfflineBanner(viewModel::turnOffOffline) }
                 item { FinishSetupBanner(status.notReady(prefs.setup).size, onFinishSetup) }

@@ -31,6 +31,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.avoska.AppSettings
 import app.avoska.R
+import app.avoska.ui.pairing.DeviceRequests
+import app.avoska.ui.pairing.DeviceRequestsViewModel
 import app.avoska.ui.pairing.SetupViewModel
 import app.avoska.ui.pairing.ComputersScreen
 import app.avoska.engine.SharedFolder
@@ -40,15 +42,21 @@ import app.avoska.Setup
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FolderOffer
+import app.avoska.engine.PendingDevice
+import app.avoska.engine.computerName
 import app.avoska.ui.files.FilesScreen
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.files.OfflineBanner
 import app.avoska.ui.files.OfferItem
+import app.avoska.ui.files.PendingChangesScreen
+import app.avoska.ui.files.PendingChangesViewModel
 import app.avoska.ui.files.PendingFolderBanner
 import app.avoska.ui.files.SyncBar
 import app.avoska.ui.files.SyncBottomBar
 import app.avoska.ui.settings.SettingsRow
 import app.avoska.ui.theme.AvoskaTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -139,6 +147,33 @@ class LongLabelsTest {
         } else {
             assertTrue("Action is to the right of the message", buttonBounds.left >= messageBounds.right)
             assertTrue("Action overlaps the message vertically", buttonBounds.top < messageBounds.bottom)
+        }
+    }
+
+    /** The longest name a stranger can show, on a small screen with the largest text: the ID and both answers stay in sight. */
+    @Test
+    fun aRequestWithTheLongestNameKeepsTheIdAndBothAnswers() {
+        val request = PendingDevice(DemoData.SCANNED_DEVICE_ID, computerName("W".repeat(1_000)))
+        val engine = DemoSyncEngine(
+            CoroutineScope(Dispatchers.Main), DemoData.initialState().copy(pendingDevices = listOf(request), connecting = false), autoAdvance = false,
+        )
+        show(width = 320.dp) {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                PendingChangesScreen(
+                    viewModel { PendingChangesViewModel(engine) }, onBack = {},
+                    deviceRequests = { DeviceRequests(viewModel { DeviceRequestsViewModel(engine) }, active = true) },
+                )
+            }
+        }
+        val viewport = compose.onNodeWithTag("label viewport").getUnclippedBoundsInRoot()
+        val resources = compose.activity.resources
+        val texts = listOf(
+            resources.getString(R.string.device_request_id, DeviceIds.short(request.id)),
+            resources.getString(R.string.ignore), resources.getString(R.string.add),
+        )
+        for (text in texts) {
+            val bounds = compose.onNodeWithText(text).assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue("$bounds leaves $viewport", bounds.left >= viewport.left && bounds.right <= viewport.right)
         }
     }
 
