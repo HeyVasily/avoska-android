@@ -95,7 +95,7 @@ class BackupFlowTest {
             }
         }
         compose.setContent {
-            AvoskaTheme {
+            KeyboardClosed { AvoskaTheme {
                 CompositionLocalProvider(LocalActivityResultRegistryOwner provides registry) {
                     BackupFlow(model, firstRun)
                     Column {
@@ -103,7 +103,7 @@ class BackupFlowTest {
                         TextButton(onClick = model::startRestore) { Text("start restore") }
                     }
                 }
-            }
+            } }
         }
     }
 

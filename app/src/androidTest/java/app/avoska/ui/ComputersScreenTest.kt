@@ -91,7 +91,7 @@ class ComputersScreenTest {
     ): SetupViewModel {
         val model = SetupViewModel(engine, settings)
         compose.setContent {
-            AvoskaTheme {
+            KeyboardClosed { AvoskaTheme {
                 CompositionLocalProvider(
                     LocalActivityResultRegistryOwner provides cameraRegistry(cameraAllowed, onPermission),
                     LocalClipboard provides clipboardWith(clipboard),
@@ -111,7 +111,7 @@ class ComputersScreenTest {
                         },
                     )
                 }
-            }
+            } }
         }
         return model
     }

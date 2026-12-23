@@ -339,7 +339,7 @@ class AppNavigationTest {
             connecting = false,
         ), autoAdvance = false)
         compose.setContent {
-            AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.Settings), onExit = {}) }
+            KeyboardClosed { AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.Settings), onExit = {}) } }
         }
         compose.onNodeWithText(label(R.string.add_device)).performScrollTo().performClick()
         compose.onNodeWithText(label(R.string.add)).performScrollTo().performClick()
@@ -571,7 +571,7 @@ class AppNavigationTest {
         val request = PendingDevice(DemoData.SCANNED_DEVICE_ID, "Incoming computer")
         val engine = demoWithRequest(request, firstRun = true, offerRemovedBefore = true)
         compose.setContent {
-            AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.Computers), onExit = {}) }
+            KeyboardClosed { AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.Computers), onExit = {}) } }
         }
         val gear = compose.onNodeWithContentDescription(label(R.string.settings))
         val devices = compose.onNodeWithText(label(R.string.section_devices))
@@ -627,7 +627,7 @@ class AppNavigationTest {
         val stack = listOf(movies, Screen.FolderPassword(movies.folderId, peer, forOffer = false))
         val settings = AppSettings()
         val restore = StateRestorationTester(compose)
-        restore.setContent { AvoskaTheme { AppNavigation(engine, settings, stack, onExit = {}) } }
+        restore.setContent { KeyboardClosed { AvoskaTheme { AppNavigation(engine, settings, stack, onExit = {}) } } }
 
         compose.onNodeWithText("Books").performClick()
         compose.onNode(hasSetTextAction()).performTextReplacement("fixture entry")
