@@ -165,6 +165,8 @@ class BackupCases:
     # Backup files, through Android's file picker.
 
     def settings(self, row):
+        # The header with the Settings button leaves the screen when the file list scrolls.
+        self.ui.scroll("up", "Settings")
         self.ui.tap("Settings")
         self.s.wait(20, "Settings screen", self.ui.has, "Offline mode")
         self.ui.scroll("down", "About and licences")
@@ -373,7 +375,8 @@ class BackupCases:
     def share_encrypted(self, peer, source):
         """The test computer shares a folder with an untrusted one, which holds it encrypted."""
         s = self.s
-        peer.start(s.waits.wait)
+        peer.launch()
+        s.wait(30, f"{UNTRUSTED} starts Syncthing", peer.listeners_ready)
         status = peer.rest("GET", "/rest/system/status", expected=dict)
         if not status or not status.get("myID"):
             raise Failure(f"could not read the device ID of {UNTRUSTED}")

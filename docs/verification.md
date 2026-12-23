@@ -259,7 +259,7 @@ Each case requires the Test media file list to open automatically once the trust
 
 ### Backup and restore
 
-The last scenarios of the run reinstall the app (`dev/e2e/backup.py`). Three use Android's local backup transport, which can report encryption on the device; the fourth runs with Android's backup off, as the rest of the run does: the suite turns it off before it installs the app and checks that it is still off before these scenarios. On the AOSP image the run fails if Google services are installed; the 16 KB image has them, and the log says so.
+These scenarios reinstall the app (`dev/e2e/backup.py`). In CI they run in a job of their own ([ci.md](ci.md)), locally after the others; `E2E_SCENARIOS=backup bash dev/e2e-emulator.sh` runs them alone. Three use Android's local backup transport, which can report encryption on the device; the fourth runs with Android's backup off, as the rest of the run does: the suite turns it off before it installs the app and checks that it is still off before these scenarios. On the AOSP image the run fails if Google services are installed; the 16 KB image has them, and the log says so.
 
 After each restore the phone has the same folders, computers and selection as before the reinstall. The suite reads as root what Android's transport holds of the app.
 

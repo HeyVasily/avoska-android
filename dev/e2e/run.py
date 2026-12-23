@@ -11,6 +11,7 @@ import secrets
 import shlex
 import urllib.parse
 from time import monotonic
+import traceback
 
 from dev.e2e.backup import BackupCases, repeated_errors
 from dev.e2e.device import DEV, PKG, REFUSED, Device, Failure, evaluate, negate, waits
@@ -1400,8 +1401,11 @@ class Scenario:
             self.log(f"SCENARIO start: {name}")
             try:
                 confirm()
-            except (Failure, PeerExited, waits.Timeout) as error:
+            except Exception as error:
                 failed.append(name)
+                if not isinstance(error, (Failure, PeerExited, waits.Timeout)):
+                    traceback.print_exc()
+                    error = f"unexpected {type(error).__name__}: {error}"
                 self.log(f"CHECK FAILED: {name}: {error}")
                 self.capture_pairing_failure(f"{prefix}-{number}")
             result = "failed" if name in failed else "passed"
@@ -1527,7 +1531,10 @@ class Scenario:
 
     def run(self):
         device = self.device
-        self.log(f"lane={self.lane} timeout_scale={self.waits.scale:g} delay_seed={self.delay_seed}")
+        scenarios = os.environ.get("E2E_SCENARIOS", "all")
+        if scenarios not in ("all", "main", "backup"):
+            raise Failure(f"unknown E2E_SCENARIOS {scenarios!r}")
+        self.log(f"lane={self.lane} scenarios={scenarios} timeout_scale={self.waits.scale:g} delay_seed={self.delay_seed}")
         self.device_setup()
         self.log(f"device: {device.shell('getprop', 'ro.build.fingerprint').strip()}")
         abi = device.shell("getprop", "ro.product.cpu.abi").strip()
@@ -1544,6 +1551,21 @@ class Scenario:
         device.shell(*demo, "notifications", "-e", "visible", "false")
         self.start_log_record()
         apk = os.environ.get("E2E_VLC_APK")
+        failed = [] if scenarios == "backup" else self.main_scenarios(apk)
+        if not apk:
+            if scenarios != "main":
+                self.wait(20, "Android's backup stayed off until its scenarios", self.observe_text, "bmgr enabled",
+                          lambda out: "disabled" in out)
+                failed += self.backup_cases()
+            failed += self.run_cases("The log check", "log", [("no repeated error of the app", self.verify_app_errors)])
+        self.verify_crash_buffer()
+        self.check("no crash in the crash buffer")
+        device.shell(*demo, "exit")
+        if failed:
+            raise Failure(f"scenarios failed: {', '.join(failed)}")
+
+    def main_scenarios(self, apk):
+        """Everything but the backup scenarios, or VLC playback alone. Returns the names of the failed cases."""
         self.pair(playback=bool(apk))
         if apk:
             from dev.e2e.vlc import Playback
@@ -1557,18 +1579,7 @@ class Scenario:
             self.verify_idle_sessions()
         self.verify_direct_history()
         self.log("SCENARIO passed: " + ("VLC playback" if apk else "existing Syncthing checks"))
-        failed = []
-        if not apk:
-            failed = self.interrupted_pairing_cases()
-            self.wait(20, "Android's backup stayed off until its scenarios", self.observe_text, "bmgr enabled",
-                      lambda out: "disabled" in out)
-            failed += self.backup_cases()
-            failed += self.run_cases("The log check", "log", [("no repeated error of the app", self.verify_app_errors)])
-        self.verify_crash_buffer()
-        self.check("no crash in the crash buffer")
-        device.shell(*demo, "exit")
-        if failed:
-            raise Failure(f"scenarios failed: {', '.join(failed)}")
+        return [] if apk else self.interrupted_pairing_cases()
 
 
 def main():

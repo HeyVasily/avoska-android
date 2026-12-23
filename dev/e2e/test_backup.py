@@ -1,12 +1,89 @@
 """Host tests for what the backup scenarios conclude from files and logs."""
 
+from contextlib import redirect_stderr
+import inspect
+import io
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import create_autospec, patch
 
-from dev.e2e.backup import key_lines, leaked, record_says, repeated_errors, stored_keys, tree
+from dev.e2e.backup import BackupCases, key_lines, leaked, record_says, repeated_errors, stored_keys, tree
+
+from dev.e2e.device import Device, waits
+from dev.e2e.run import Scenario
+from dev.e2e.ui import UI
+from dev.resilience.peer import Peer
 
 PEM = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIThrowawayBody\nshort\n-----END PRIVATE KEY-----\n"
+NODE = {"text": "Downloads", "resource-id": "android:id/title", "class": "android.widget.EditText", "enabled": "true"}
+
+
+class HostPeer(Peer):
+    """The untrusted computer without its process: what the cases call on it is the real class's."""
+
+    def launch(self):
+        self.address = "tcp://192.0.2.1:22000"
+        Path(self.log_path).touch()
+        return self.log_path
+
+    def listeners_ready(self):
+        return True
+
+    def stop(self):
+        pass
+
+    def rest(self, method, path, body=None, timeout=30, expected=None, starting=False):
+        return {"myID": "UNTRUSTED"}
+
+
+class CasesTest(unittest.TestCase):
+    """Every case from start to end with stand-ins that take only the calls the real harness takes."""
+
+    def scenario(self, out):
+        scenario = create_autospec(Scenario, instance=True)
+        scenario.out, scenario.peer_dir, scenario.peer_id = out, out / "folder", "COMPUTER"
+        scenario.device, scenario.ui = create_autospec(Device, instance=True), create_autospec(UI, instance=True)
+        scenario.device.require.return_value = "Success\n"
+        scenario.device.read.return_value = PEM
+        scenario.waits = waits.Waits(out / "waits.jsonl")
+        scenario.log_texts.return_value = ["log", "app log"]
+        scenario.phone_id = "PHONE 0"
+
+        def start():
+            scenario.phone_id = f"PHONE {int(scenario.phone_id.split()[1]) + 1}"
+
+        def wait(seconds, description, observer, *args):
+            inspect.signature(observer).bind(*args)
+
+        scenario.start_pairing.side_effect = start
+        scenario.wait.side_effect = wait
+        return scenario
+
+    def test_every_case_calls_the_harness_as_it_is(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            (out / "folder").mkdir()
+            env = {"APK": "app.apk", "PEER_RUN": directory, "BIND_IP": "127.0.0.1", "HOST_IP": "192.0.2.1"}
+            with patch.dict(os.environ, env), patch("dev.e2e.backup.Peer", HostPeer):
+                scenario = self.scenario(out)
+                cases = BackupCases(scenario, "Notes.txt")
+                cases.kept_shares = {}
+                for name, case in cases.cases():
+                    with self.subTest(name):
+                        scenario.ui.nodes = [NODE]
+                        case()
+
+    def test_an_unexpected_error_fails_its_case_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            scenario = self.scenario(Path(directory))
+            ran = []
+            cases = [("broken", lambda: {}["missing"]), ("next", lambda: ran.append("next"))]
+            with redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(Scenario.run_cases(scenario, "Cases", "case", cases), ["broken"])
+            self.assertEqual(ran, ["next"])
+            self.assertIn("KeyError", errors.getvalue())
 
 
 class BackupTest(unittest.TestCase):
