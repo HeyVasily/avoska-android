@@ -44,7 +44,7 @@ the folder list.
 From top to bottom:
 
 1. Top bar: folder name, connection status with "Synced … ago" after it, or "List from … ago" while no computer of the folder has confirmed the list on its current connection, then Search, Sort and Settings. The back arrow appears in a subfolder or when the folder list is beneath Files.
-2. Tabs: "All files" and "On device" with the size kept on the device, then the line of pending changes while any waits.
+2. Tabs: "All files" and "On device" with the size kept on the device, then the line of pending changes while any waits or a computer asks to connect.
 3. File rows: type icon, name, size and state, a "keep on device" switch, a menu button.
 4. Bottom bar: size waiting for download, free space and Sync. With no selection or local copies it says "Turn on what you want on this phone. It downloads by itself." During a sync, started with Sync or by itself, it shows progress, Pause and Stop. While the sync sends changes from the phone, it says "Sending changes from the phone" over the number of changes left; until it has files to download, "Starting sync…".
 
@@ -102,6 +102,12 @@ computer."; while the queue cannot be read it says so instead of listing. An unr
 changes shows a banner with Reset changes on Files, which asks first, in place of the line. The top bar, banners, tabs and the line share the screen
 background, so the list never shows between them.
 
+While a computer asks to connect, the line stands out in the primary container colour and says "1
+computer wants to connect" in semibold, over the count of changes if any waits. Pending changes then
+has the question on top, a card in the same colour: "“Office PC” wants to connect", "Its device ID
+starts with MFZWI3D. Add it only if this is your computer.", Ignore and a filled Add, which wrap at
+large text. A name has at most 64 characters.
+
 Folder rows show the full size. A partly selected folder shows “2.9 of 8.4 GB selected”.
 Files with an older local copy show “Update available” in the row and details.
 
@@ -146,7 +152,8 @@ computer" has a Share action for the download link.
 
 With computers, from top to bottom:
 
-- Requests to connect and offers that need an answer, as banners like on Files.
+- Requests to connect, as the card of Pending changes, and offers that need an answer, as banners
+  like on Files.
 - "How to approve this phone", a card that opens and closes: the phone's name, its full ID and
   the three steps. It is open while a computer may still have to accept the phone, until the user
   closes it.
@@ -167,9 +174,10 @@ open, the file list comes on any network, roaming included. As the home screen i
 gear and no back arrow; above Files or Settings it has a back arrow and no gear. Files and the
 folder list show "1 computer is not ready yet." with Finish setup as a banner.
 
-Requests to connect show the computer's name and short ID with Add and Ignore on Your computers,
-My device ID and in the Devices section in Settings. Files shows the one-time introducer offer as a banner.
-A device sheet shows the Introducer switch and the name of the device that introduced it.
+Requests to connect show the same card on Your computers, My device ID and in the Devices section
+in Settings. Files shows the one-time introducer offer as a banner.
+A device sheet shows the Introducer switch, the name of the device that introduced it and Rename…,
+whose dialog says "The name on this phone. Leave it empty for the computer's own name."
 On My device ID, Share sends the device ID with the line “In Syncthing choose Add Remote
 Device and paste this ID”. Copy copies the ID alone.
 

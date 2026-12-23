@@ -91,6 +91,13 @@ class UI:
             return None if node is None else node.get("checked") == "true"
         return self.query(checked)
 
+    def all_checked(self, *texts):
+        """Whether the switches next to [texts] are all on, in one reading of the screen."""
+        def checked():
+            nodes = [self.switch(text) for text in texts]
+            return None if None in nodes else all(node.get("checked") == "true" for node in nodes)
+        return self.query(checked)
+
     def tap_node(self, node):
         self.act("input", "tap", *map(str, center(node)))
 

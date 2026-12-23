@@ -284,6 +284,13 @@ class DemoSyncEngine(
         true
     }
 
+    override suspend fun renameDevice(deviceId: String, name: String): Boolean = synchronized(lock) {
+        if (state.value.offline || state.value.devices.none { it.id == deviceId }) return@synchronized false
+        val saved = computerName(name).ifEmpty { DemoData.initialState().devices.find { it.id == deviceId }?.name }
+        mutate { s -> s.copy(devices = s.devices.map { if (it.id == deviceId) it.copy(name = saved) else it }) }
+        true
+    }
+
     override suspend fun setIntroducer(deviceId: String, enabled: Boolean): Boolean = synchronized(lock) {
         val device = state.value.devices.firstOrNull { it.id == deviceId }
         if (state.value.offline || device == null || (enabled && device.untrusted)) return@synchronized false

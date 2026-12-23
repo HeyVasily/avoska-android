@@ -10,7 +10,7 @@ Status: approved by the user on 2026-11-14. Visual style and control layout are 
 | Files | Main screen: browse remote files, select which to keep, start sync, open files. |
 | Settings | Devices, this phone's device ID, network, storage use, licences. |
 
-Outside the app: the sync notification.
+Outside the app: the sync notification and the notification of requests.
 
 ## Model
 
@@ -60,13 +60,15 @@ Your computers is the only screen that sets up computers: the home screen while 
 
 In Offline mode Your computers offers to turn it off, and adding is disabled. If Syncthing cannot start, it offers Retry. The app holds a multicast lock for local discovery while the screen is open. Share next to "Needs Syncthing on your computer" sends the link to the Syncthing downloads.
 
-Requests to connect appear at the top of Your computers, in My device ID and under Devices in Settings. Add puts the computer into the setup and opens Your computers, always as a trusted computer; an untrusted one is added by its ID. Ignore tells Syncthing to ignore future attempts from that computer.
+**A computer that asks to connect** added the phone by its ID. The phone shows a question, "“Office PC” wants to connect", with the start of the computer's ID, Ignore and Add. The name comes from a computer the phone does not know, so it is quoted, kept short and on one line, and never matched with a known computer. The question stands at the top of Pending changes and of Your computers, in My device ID and under Devices in Settings; the strip on Files and the folder list says "1 computer wants to connect" and opens Pending changes. Nothing answers it by itself. Add puts the computer into the setup and opens Your computers, always as a trusted computer; an untrusted one is added by its ID. Ignore tells Syncthing to ignore future attempts from that computer.
 
 Files offers once to bring in other computers through the first trusted paired computer.
 It introduces devices that share the folder with it, and they leave when it drops them.
 Each introduced device approves the phone once. A device that needs a folder password
 is added by hand. The Settings device sheet shows the Introducer switch and, for an
 introduced device, the name of its introducer.
+
+**Rename…** in the device sheet gives a computer the user's own name. The name stays on the phone and shows everywhere the computer does, also after a reconnect, a restart and a restore from a backup. An empty name returns the computer's own: at once if the computer has connected since the app started, otherwise when it next connects. Like the Introducer switch, it needs Syncthing running.
 
 ### 2. Opening the app
 
@@ -180,6 +182,17 @@ Avoska is a share target for one file or several, of any type, from any app (`AC
 Tapping the notification opens Files. Stop removes the notification. Pause and Stop keep partial downloads. When a Pause or Stop cannot be saved, the download goes on and the app says so: in Files or the folder list, or in a short message after the notification's action.
 
 If every device that shares a folder with files left stays disconnected for 10 minutes, or 5 in an automatic sync, the transfer stops and the notification reports connection lost. WorkManager retries an automatic sync later, without a notification.
+
+**Requests.** At the end of every run Avoska reads which computers ask to connect and which folders the phone's computers share that it does not have. If Avoska is not on the screen, it tells about each new one once:
+
+- "“Office PC” wants to connect", with the start of its ID, or "Home PC shares “Photos”". Several are one notification, "2 requests from computers", with a line for each of the first six.
+- A tap opens Your computers with the questions. The notification has no buttons, and nothing is accepted from it.
+- A request that was answered or withdrawn leaves the notification at the end of the next run. Opening Avoska or dismissing the notification removes it, and the requests in it are not told about again.
+- A run that ends while any screen of Avoska is open, also the share screen over another app, tells nothing new: a request still unanswered is told about after a later run. The notification already there stays, without what was answered.
+- A folder the user removed from the phone is not told about while the computer still shares it.
+- It has its own channel, "Computers and shared folders". With notifications off nothing is lost: the request stays in the app, and the first run after they are allowed tells about it.
+
+The notification does not promise a time: a run is not started or made longer to wait for a new computer, so a request may arrive in a later run or when Avoska is opened ([measured](../decisions.md)).
 
 ### 8. Opening a file
 

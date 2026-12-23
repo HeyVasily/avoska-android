@@ -27,6 +27,7 @@ import app.avoska.engine.NetworkServers
 import app.avoska.engine.NewFile
 import app.avoska.engine.OpenTarget
 import app.avoska.engine.PasswordCheck
+import app.avoska.engine.PendingDevice
 import app.avoska.engine.ServerList
 import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncKind
@@ -47,6 +48,7 @@ import app.avoska.ui.pairing.SetupViewModel
 import app.avoska.ui.settings.BackupDialog
 import app.avoska.ui.settings.BackupFlowViewModel
 import app.avoska.ui.settings.NetworkServersViewModel
+import app.avoska.ui.settings.SettingsItem
 import app.avoska.ui.settings.SettingsViewModel
 import app.avoska.ui.share.ShareActivity
 import app.avoska.ui.share.ShareViewModel
@@ -115,7 +117,7 @@ object DebugHooks {
     val scenes = listOf(
         "files-tap-download", "files-metered-download", "files-partly-selected",
         "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-search", "folders-search", "files-sort-menu", "files-remove", "files-offline", "files-no-player", "files-allow-installs",
-        "files-delete", "files-rename", "files-changes", "files-changes-menu", "pending-changes", "files-folder-menu", "files-folder-download", "files-folder-delete", "share",
+        "files-delete", "files-rename", "files-changes", "files-changes-menu", "pending-changes", "files-request", "pending-request", "setup-request", "computer-rename", "files-folder-menu", "files-folder-download", "files-folder-delete", "share",
         "files-bar-mobile", "files-bar-large-wait", "files-bar-send", "files-bar-failed", "files-once", "files-once-both", "files-once-send", "files-once-roaming",
         "settings", "settings-backup", "backup-save", "backup-save-id", "backup-password", "backup-restore", "backup-restore-refused", "backup-restore-first", "restore-notice", "changes-network", "large-network", "large-file-size", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "setup-waiting", "setup-folders", "setup-offers", "setup-scanner", "files-finish-setup",
         "folder-password", "folder-password-wrong", "files-stale-list", "files-refreshing", "player",
@@ -235,6 +237,27 @@ object DebugHooks {
                     "pending-changes" -> return files + Screen.PendingChanges
                 }
                 files
+            }
+            // A computer that added the phone by its ID: the strip, and the question above the changes.
+            "files-request", "pending-request", "setup-request" -> {
+                engine.reset(
+                    DemoData.initialState().copy(
+                        connecting = false,
+                        pendingDevices = listOf(PendingDevice(DemoData.SCANNED_DEVICE_ID, "Office PC")),
+                    ),
+                )
+                engine.deleteEverywhere(DemoData.FOLDER_ID, "Notes.pdf")
+                when (name) {
+                    "pending-request" -> files + Screen.PendingChanges
+                    "setup-request" -> files + Screen.Computers
+                    else -> files
+                }
+            }
+            "computer-rename" -> settings.also {
+                settingsAction = {
+                    it.openItem(SettingsItem.Device(DemoData.HOME_PC_ID))
+                    it.askRename()
+                }
             }
             // The share target, opened over the Files screen as another app would open it.
             "share" -> files.also {

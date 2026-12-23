@@ -65,6 +65,7 @@ import app.avoska.ui.pairing.DeviceRequests
 import app.avoska.ui.pairing.DeviceRequestsViewModel
 import app.avoska.ui.pairing.Scanner
 import app.avoska.ui.pairing.SetupViewModel
+import app.avoska.ui.pairing.shownRequests
 import app.avoska.ui.settings.DeviceIdScreen
 import app.avoska.ui.settings.DeviceIdViewModel
 import app.avoska.ui.settings.FolderPasswordScreen
@@ -227,6 +228,7 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
         container.engine, container.settings, startStack, onExit, container.notificationDenials, container::isNetworkMetered,
         appScope = container.appScope,
         backup = container.backup,
+        openRequests = container.openRequests,
     )
 }
 
@@ -245,6 +247,8 @@ internal fun AppNavigation(
     appScope: CoroutineScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Default) },
     backup: SettingsBackup = remember(engine, settings) { SettingsBackup(settings, engine) },
     scanner: Scanner = CameraScanner,
+    /** Taps on the notification of requests. */
+    openRequests: Flow<Unit> = emptyFlow(),
 ) {
     val status by engine.status.collectAsStateWithLifecycle()
     // Keep the entry key stable for the form's SavedStateHandle. Store its target separately
@@ -345,6 +349,8 @@ internal fun AppNavigation(
         push(Screen.Computers)
     }
 
+    LaunchedEffect(openRequests) { openRequests.collect { push(Screen.Computers) } }
+
     // The setup goes on wherever the user is, and only while the app is on the screen.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(setup, lifecycle) {
@@ -407,6 +413,7 @@ internal fun AppNavigation(
                             { push(Screen.NetworkServers(firstRun = true)) }
                         } else null
                         val deviceRequests: @Composable () -> Unit = { DeviceRequests(requests, active) }
+                        val connectRequests = shownRequests(status, requestAction).size
                         // The strip of changes and the Pending changes screen above it share their bounds, no other
                         // pair. Kept from the first composition, so the key outlasts the entry while Back animates.
                         val changesKey = remember { pendingChangesKey(key, backStack.toList()) }
@@ -426,6 +433,7 @@ internal fun AppNavigation(
                                     onAccepted = { if (backStack.lastOrNull() == key) openWhenConfigured(it) },
                                     onFolderPassword = { folder, device, offer -> push(Screen.FolderPassword(folder, device, offer)) },
                                     onOpenChanges = { push(Screen.PendingChanges) },
+                                    connectRequests = connectRequests,
                                     onFinishSetup = { push(Screen.Computers) },
                                     active = active,
                                     notificationDenials = notificationDenials,
@@ -450,6 +458,7 @@ internal fun AppNavigation(
                                     notificationDenials = notificationDenials,
                                     onFolderPassword = { folderId, deviceId, forOffer -> push(Screen.FolderPassword(folderId, deviceId, forOffer)) },
                                     onOpenChanges = { push(Screen.PendingChanges) },
+                                    connectRequests = connectRequests,
                                     onFinishSetup = { push(Screen.Computers) },
                                 )
                                 is Screen.Search -> FilesScreen(
@@ -536,7 +545,10 @@ internal fun AppNavigation(
                                 )
                                 Screen.LargeFileSize -> LargeFileSizeScreen(viewModel { SyncLevelsViewModel(settings) }, onBack = { pop() })
                                 Screen.DataUsed -> DataUsedScreen(viewModel { DataUsedViewModel(settings) }, onBack = { pop() })
-                                Screen.PendingChanges -> PendingChangesScreen(viewModel { PendingChangesViewModel(engine) }, onBack = { pop() })
+                                Screen.PendingChanges -> PendingChangesScreen(
+                                    viewModel { PendingChangesViewModel(engine) }, onBack = { pop() },
+                                    deviceRequests = deviceRequests.takeIf { connectRequests > 0 },
+                                )
                                 is Screen.NetworkServers -> NetworkServersScreen(
                                     viewModel {
                                         NetworkServersViewModel(settings, engine::validateNetwork, engine.status.map { it.networkPending })
