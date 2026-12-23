@@ -1,5 +1,6 @@
 package app.avoska.ui
 
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
@@ -9,12 +10,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
@@ -34,6 +37,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.window.Dialog
 import androidx.core.app.ActivityOptionsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import app.avoska.AppSettings
 import app.avoska.AppContainer
 import app.avoska.R
@@ -376,6 +380,35 @@ class AppNavigationTest {
         compose.onNodeWithText(label(R.string.computers_title)).assertIsDisplayed()
         compose.onNodeWithText(requestLabel(request)).assertIsDisplayed()
         assertEquals("nothing is accepted by itself", listOf(request), engine.status.value.pendingDevices)
+    }
+
+    @Test
+    fun theUsersNameOfAComputerShowsEverywhereAndAnEmptyOneReturnsItsOwn() {
+        val engine = DemoSyncEngine(CoroutineScope(Dispatchers.Main), DemoData.initialState().copy(connecting = false), autoAdvance = false)
+        val own = checkNotNull(engine.status.value.devices.single { it.id == DemoData.HOME_PC_ID }.name)
+        compose.setContent {
+            KeyboardClosed { AvoskaTheme { AppNavigation(engine, AppSettings(), listOf(Screen.Folders, Screen.Settings), onExit = {}) } }
+        }
+        fun rename(from: String, to: String) {
+            compose.onNodeWithText(from).performScrollTo().performClick()
+            compose.onNodeWithText(label(R.string.action_rename)).performClick()
+            compose.onNode(hasSetTextAction()).performTextReplacement(to)
+            compose.onNode(hasText(label(R.string.rename_confirm)) and hasClickAction()).performClick()
+            compose.onNode(hasSetTextAction()).assertDoesNotExist()
+            // The sheet is a window of its own, so Back goes through the system.
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            compose.waitUntil(5_000) { compose.onAllNodesWithText(label(R.string.action_rename)).fetchSemanticsNodes().isEmpty() }
+        }
+        rename(own, "Attic server")
+        compose.onNodeWithText(label(R.string.add_device)).performScrollTo().performClick()
+        // On Your computers: its own row, and the row of the folder only it shares.
+        val shown = compose.onAllNodesWithText("Attic server")
+        shown.assertCountEquals(2)
+        shown[0].performScrollTo().assertIsDisplayed()
+        shown[1].performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription(label(R.string.back)).performClick()
+        rename("Attic server", "")
+        compose.onNodeWithText(own).performScrollTo().assertIsDisplayed()
     }
 
     private fun requestLabel(device: PendingDevice) = compose.activity.getString(R.string.device_request, device.name)

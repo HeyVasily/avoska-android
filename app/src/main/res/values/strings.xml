@@ -751,6 +751,9 @@
     <string name="license_summary">%1$s · %2$s</string>
     <string name="mozilla_public_license">Mozilla Public License 2.0</string>
     <string name="license_source">View source</string>
+    <!-- Under the field with the user\'s own name for a computer. -->
+    <string name="rename_device_hint">The name on this phone. Leave it empty for the computer\'s own name.</string>
+    <string name="rename_device_failed">The name could not be saved. Try again.</string>
     <string name="remove_device">Remove device</string>
     <string name="remove_device_confirm">Remove %1$s? Its folders stay on this phone.</string>
     <string name="remove_device_failed">Could not remove the device. Go online and try again.</string>

@@ -122,6 +122,8 @@ internal class RestSyncEngine(
         /** Null until Syncthing's device statistics are first read; then only they count. */
         val lastSeen: Map<String, Instant>? = null,
         val pendingDevices: List<PendingDevice> = emptyList(),
+        /** The names computers gave themselves when they connected, by ID. */
+        val ownNames: Map<String, String> = emptyMap(),
         val locallyDiscovered: Set<String> = emptySet(),
         val offers: List<FolderOffer> = emptyList(),
         /** [offers] holds this session's read of Syncthing's pending folders. */
@@ -814,6 +816,19 @@ internal class RestSyncEngine(
         true
     }
 
+    override suspend fun renameDevice(deviceId: String, name: String): Boolean = writeDeviceSetting("rename device") { rest ->
+        if (deviceId == live.value.deviceId || readConfig(rest).devices.none { it.id == deviceId }) return@writeDeviceSetting false
+        // Syncthing itself fills an empty name, but only at the next connection.
+        val saved = computerName(name).ifEmpty { live.value.ownNames[deviceId].orEmpty() }
+        rest.patch("rest", "config", "devices", deviceId, body = JsonObject(mapOf("name" to JsonPrimitive(saved))))
+        live.update { current ->
+            current.copy(config = current.config?.let { config ->
+                config.copy(devices = config.devices.map { if (it.id == deviceId) it.copy(name = saved) else it })
+            })
+        }
+        true
+    }
+
     /** A failed read tells nothing, so what was notified stays as it is. */
     private suspend fun readRequests(rest: RestApi) = try {
         requestsRead(withContext(Dispatchers.IO) {
@@ -1282,6 +1297,9 @@ internal class RestSyncEngine(
                             indexActivity = indexActivityAfterEvents(current.indexActivity, batch.peerEvents, received),
                             encryption = current.encryption.reduce(batch.peerEvents),
                             approval = current.approval.reduce(batch.peerEvents),
+                            ownNames = current.ownNames + batch.peerEvents.mapNotNull { event ->
+                                event.device?.let { id -> event.deviceName?.let { id to computerName(it) } }
+                            },
                             indexedFolders = current.indexedFolders + batch.remoteIndexes.filter { (folder, eventId) ->
                                 folder !in current.removing && eventId > (current.removedThisSession[folder] ?: 0L)
                             }.keys,

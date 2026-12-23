@@ -29,6 +29,7 @@ import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -113,6 +114,34 @@ class EngineRunTest {
         change()
         opened.countDown()
         run.await()
+    }
+
+    @Test
+    fun aComputerKeepsTheUsersNameAndAnEmptyOneReturnsItsOwn() = runBlocking {
+        withTimeout(60_000) {
+            val engine = engine()
+            engine.setAppVisible(true)
+            engine.status.first { it.listSource == ListSource.LIVE }
+            suspend fun shown(name: String) = engine.status.first { it.devices.singleOrNull()?.name == name }
+            shown("Home PC")
+            assertTrue(engine.renameDevice(PEER, "  Attic\u202E server "))
+            shown("Attic server")
+            assertEquals("Attic server", syncthing.peerName)
+
+            // Known without Syncthing, in the next session and in the document of a backup.
+            engine.setAppVisible(false)
+            assertEquals("Attic server", engine.status.first { it.listSource == ListSource.STARTING }.devices.single().name)
+            assertEquals("Attic server", StatusCache(File(tmp.root, "status.json")).load()?.devices?.single()?.name)
+            assertFalse("nothing to save it in", engine.renameDevice(PEER, "Other"))
+            engine.setAppVisible(true)
+            engine.status.first { it.listSource == ListSource.LIVE }
+            shown("Attic server")
+
+            assertTrue(engine.renameDevice(PEER, " "))
+            shown("Home PC")
+            assertEquals("Home PC", syncthing.peerName)
+            assertFalse(engine.renameDevice("NEW-1", "Unknown computer"))
+        }
     }
 
     private val requests = CopyOnWriteArrayList<OpenRequests>()
@@ -329,6 +358,12 @@ class EngineRunTest {
                 "/rest/config" -> """{"devices":[{"deviceID":"$PEER","name":"$peerName"}],"folders":${folders.values}}"""
                 "/rest/cluster/pending/folders" -> offers
                 "/rest/cluster/pending/devices" -> pendingDevices
+                "/rest/config/devices/$PEER" -> "{}".also {
+                    if (chain.request().method == "PATCH") {
+                        val patch = Json.parseToJsonElement(Buffer().also(checkNotNull(chain.request().body)::writeTo).readUtf8())
+                        peerName = patch.jsonObject.getValue("name").jsonPrimitive.content
+                    }
+                }
                 "/rest/system/connections" -> """{"connections":{"$PEER":{"connected":true,"isLocal":true}}}"""
                 "/rest/events" -> if (url.queryParameter("since") == "0") {
                     val list = """,{"id":2,"type":"ClusterConfigReceived","data":{"device":"$PEER"}}"""

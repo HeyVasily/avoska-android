@@ -78,6 +78,8 @@ data class ItemSheet(
     val error: Int? = null,
     val removalBytes: Long? = null,
     val retryIntroducer: Boolean? = null,
+    /** The rename dialog of a computer is open. */
+    val renaming: Boolean = false,
 )
 
 class SettingsViewModel(
@@ -127,7 +129,7 @@ class SettingsViewModel(
     }
 
     fun setIntroducer(enabled: Boolean) {
-        val current = itemSheet.value?.takeUnless { it.busy || it.confirming } ?: return
+        val current = itemSheet.value?.takeUnless { it.busy || it.confirming || it.renaming } ?: return
         val device = current.item as? SettingsItem.Device ?: return
         val saving = current.copy(busy = true, error = null, retryIntroducer = null)
         itemSheet.value = saving
@@ -138,6 +140,28 @@ class SettingsViewModel(
                     busy = false,
                     retryIntroducer = enabled.takeUnless { saved },
                 )
+            }
+        }
+    }
+
+    fun askRename() {
+        itemSheet.update { current ->
+            if (current?.item is SettingsItem.Device && !current.busy) current.copy(renaming = true, error = null) else current
+        }
+    }
+
+    fun cancelRename() = itemSheet.update { if (it?.busy == false) it.copy(renaming = false, error = null) else it }
+
+    /** The dialog stays, with the typed name, when it could not be saved. */
+    fun rename(name: String) {
+        val current = itemSheet.value?.takeIf { it.renaming && !it.busy } ?: return
+        val saving = current.copy(busy = true, error = null)
+        itemSheet.value = saving
+        viewModelScope.launch {
+            val saved = engine.renameDevice(current.item.id, name)
+            itemSheet.update {
+                if (it !== saving) it
+                else saving.copy(busy = false, renaming = !saved, error = R.string.rename_device_failed.takeUnless { saved })
             }
         }
     }

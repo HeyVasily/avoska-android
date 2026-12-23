@@ -1,23 +1,31 @@
 package app.avoska.ui.settings
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.avoska.R
+import app.avoska.engine.COMPUTER_NAME_LENGTH
+import app.avoska.engine.Device
 import app.avoska.ui.common.MenuLine
 import app.avoska.ui.common.formatSize
 
@@ -72,7 +80,7 @@ internal fun SettingsItemSheet(
                             ?: stringResource(R.string.folder_local_size_unknown),
                     )
                 }
-                sheet.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+                sheet.error?.takeUnless { sheet.renaming }?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
             }
             if (device != null) {
                 val enabled = state.canEditDevices && !sheet.busy && !device.untrusted
@@ -87,6 +95,12 @@ internal fun SettingsItemSheet(
                         }
                     }
                 }
+            }
+            if (device != null) {
+                MenuLine(
+                    R.drawable.ic_doc, stringResource(R.string.action_rename), enabled = state.canEditDevices && !sheet.busy,
+                    onClick = viewModel::askRename,
+                )
             }
             if (folder != null) {
                 MenuLine(R.drawable.ic_play, stringResource(R.string.action_open)) { onOpenFolder(folder.id) }
@@ -105,6 +119,7 @@ internal fun SettingsItemSheet(
             )
         }
     }
+    if (sheet.renaming && device != null) RenameComputerDialog(device, sheet, viewModel::rename, viewModel::cancelRename)
     if (sheet.confirming) {
         AlertDialog(
             onDismissRequest = viewModel::cancelRemove,
@@ -125,4 +140,30 @@ internal fun SettingsItemSheet(
             dismissButton = { TextButton(onClick = viewModel::cancelRemove) { Text(stringResource(R.string.cancel)) } },
         )
     }
+}
+
+/** The user's name for a computer; the field starts with the present one. */
+@Composable
+private fun RenameComputerDialog(device: Device, sheet: ItemSheet, onSave: (String) -> Unit, onDismiss: () -> Unit) {
+    var name by rememberSaveable(device.id) { mutableStateOf(device.name.orEmpty()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.rename_title)) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it.take(COMPUTER_NAME_LENGTH) },
+                singleLine = true,
+                isError = sheet.error != null,
+                supportingText = { Text(stringResource(sheet.error ?: R.string.rename_device_hint)) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(name) }, enabled = !sheet.busy && name != device.name.orEmpty()) {
+                Text(stringResource(R.string.rename_confirm))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
 }

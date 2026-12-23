@@ -24,6 +24,42 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class SettingsViewModelTest {
     @Test
+    fun theRenameDialogStaysWithItsErrorUntilTheNameIsSaved() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val demo = DemoSyncEngine(backgroundScope, autoAdvance = false)
+        val engine = object : SyncEngine by demo {
+            var saves = false
+            override suspend fun renameDevice(deviceId: String, name: String) = saves && demo.renameDevice(deviceId, name)
+        }
+        val model = SettingsViewModel(engine, AppSettings())
+        fun name() = demo.status.value.devices.single { it.id == DemoData.HOME_PC_ID }.name
+        val own = name()
+        try {
+            model.openItem(SettingsItem.Device(DemoData.HOME_PC_ID))
+            model.rename("Attic")
+            runCurrent()
+            assertEquals("no dialog, no rename", ItemSheet(SettingsItem.Device(DemoData.HOME_PC_ID)), model.sheet.value)
+            model.askRename()
+            model.rename("Attic")
+            runCurrent()
+            assertEquals(true to R.string.rename_device_failed, model.sheet.value?.let { it.renaming to it.error })
+            assertEquals(own, name())
+            engine.saves = true
+            model.rename("Attic")
+            runCurrent()
+            assertEquals(ItemSheet(SettingsItem.Device(DemoData.HOME_PC_ID)), model.sheet.value)
+            assertEquals("Attic", name())
+            model.askRename()
+            model.rename("")
+            runCurrent()
+            assertEquals(own, name())
+        } finally {
+            model.viewModelScope.cancel()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
     fun introducerSwitchRetriesTheRequestedValueAndKeepsTheSheetOpen() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val demo = DemoSyncEngine(backgroundScope, autoAdvance = false)

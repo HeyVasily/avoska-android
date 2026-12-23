@@ -174,6 +174,9 @@ interface SyncEngine {
 
     suspend fun setIntroducer(deviceId: String, enabled: Boolean): Boolean
 
+    /** Gives a computer the user's [name] on this phone alone; an empty one returns the computer's own. */
+    suspend fun renameDevice(deviceId: String, name: String): Boolean
+
     fun retryEngineStart()
 
     /** Accepts [offer]; [password] is the folder password, for an untrusted or encrypting device. */
