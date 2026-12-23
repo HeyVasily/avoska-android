@@ -28,6 +28,8 @@ class TransferNetworkTest {
         assertEquals(SyncJobEnd.ENDED, syncJobEnd(SyncKind.SYNC, network, shown = true, refused = false))
         // Without any network it waits for one.
         assertEquals(SyncJobEnd.RETRY, syncJobEnd(SyncKind.SYNC, network, shown = true, refused = false, noNetwork = true))
+        // The system saw the network go before the app did, and keeps the job.
+        assertEquals(SyncJobEnd.RETRY, syncJobEnd(SyncKind.SYNC, network, shown = true, refused = false, rescheduled = true))
         assertEquals(SyncJobEnd.REPORT, syncJobEnd(SyncKind.SYNC, TransferResult.Finished(1), shown = true, refused = false))
         // The refusal concerns the Sync only.
         assertEquals(SyncJobEnd.REPORT, syncJobEnd(SyncKind.SINGLE_DOWNLOAD, TransferResult.Finished(1), shown = false, refused = true))

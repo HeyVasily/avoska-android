@@ -44,7 +44,7 @@ fun ActivityScenario<out Activity>.returnToApp() {
     waitUntil("the activity resumes", 30_000) { state == Lifecycle.State.RESUMED }
 }
 
-private fun shell(command: String) {
+internal fun shell(command: String) {
     val output = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
     ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes() }
 }
