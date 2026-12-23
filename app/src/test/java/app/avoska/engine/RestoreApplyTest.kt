@@ -136,7 +136,7 @@ class RestoreApplyTest {
         pending.write(document, localApplied = true, secrets = BackupSecrets(identity, folders))
         assertEquals("the identity comes first", null, restorePending(syncthing.api, pending, own, dataRoot, setOf("removed")))
         assertEquals(emptyList<String>(), syncthing.mutations)
-        pending.identityDone(identity)
+        pending.identityDone(identity, installed = true)
 
         // A failure on the way keeps the passwords for the next refresh.
         syncthing.onFolderPut = { if (syncthing.folders.containsKey("movies")) throw IOException("the folder was not saved") }
@@ -161,6 +161,20 @@ class RestoreApplyTest {
     }
 
     private fun device(id: String, name: String) = buildJsonObject { put("deviceID", id); put("name", name) }
+
+    @Test
+    fun anUntrustedComputerComesBackUntrustedAndGetsNoFolderWithoutAPassword() {
+        val syncthing = FakeSyncthing(devices = mutableMapOf(own to device(own, "Phone")), folders = mutableMapOf())
+        val document = BackupDocument(
+            BackupSettings.of(Preferences()),
+            listOf(BackupComputer(laptop, "Laptop"), BackupComputer(nas, "NAS", untrusted = true)),
+            listOf(BackupFolder("movies", "Movies", listOf(laptop, nas), emptyMap()), BackupFolder("books", "Books", listOf(nas), emptyMap())),
+        )
+        applyRestore(syncthing.api, document, own, tmp.newFolder("folders"), skip = emptySet())
+        val config = parseConfig(syncthing.config())
+        assertEquals(listOf(nas), config.devices.filter { it.untrusted }.map { it.id })
+        assertEquals(mapOf("movies" to listOf(laptop)), config.folders.associate { it.id to it.deviceIds })
+    }
 
     /** Syncthing's config endpoints over an in-memory config. */
     private class FakeSyncthing(val devices: MutableMap<String, JsonObject>, val folders: MutableMap<String, JsonObject>) {

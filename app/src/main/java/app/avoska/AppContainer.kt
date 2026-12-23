@@ -191,6 +191,8 @@ class AppContainer(context: Context, demo: Boolean) {
             hasComputer = { id -> id == cached?.thisDeviceId || cached?.devices.orEmpty().any { it.id == id } },
             cache = cache,
             secrets = restore.secrets,
+            // A kill can have left the local part to do after the install.
+            keepsId = restore.idInstalled || restore.secrets?.identity != null,
             hadComputers = cached?.devices.orEmpty().isNotEmpty(),
         )
         runCatching { pending.localApplied(restore.document) }

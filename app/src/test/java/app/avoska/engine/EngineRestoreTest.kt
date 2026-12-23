@@ -142,7 +142,7 @@ class EngineRestoreTest {
             engine().setAppVisible(true)
             until { syncthing.journal.size == 2 }
             assertEquals(listOf("install KEPT", "start KEPT"), syncthing.journal)
-            if (local) until { !restore.exists() } else assertEquals(PendingRestore.Pending(document, false), restore.read())
+            if (local) until { !restore.exists() } else assertEquals(PendingRestore.Pending(document, false, idInstalled = true), restore.read())
             scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().forEach { it.cancel() }
             until { !syncthing.isRunning() }
         }
@@ -187,9 +187,9 @@ class EngineRestoreTest {
         assertEquals(own, store.read())
         restore.write(document, localApplied = true, secrets = BackupSecrets(kept))
         assertNull(store.read())
-        restore.identityDone(own)
+        restore.identityDone(own, installed = true)
         assertNull("another identity waits", store.read())
-        restore.identityDone(kept)
+        restore.identityDone(kept, installed = true)
         assertEquals(own, store.read())
         File(home, "key.pem").writeText("x".repeat(DeviceIdentity.MAX_PEM + 1))
         assertNull(store.read())
@@ -202,8 +202,8 @@ class EngineRestoreTest {
         val first = checkNotNull(restore.read())
         assertEquals(BackupSecrets(kept, listOf(folder)), first.secrets)
         restore.localApplied(document)
-        restore.identityDone(kept)
-        assertEquals(PendingRestore.Pending(document, true, BackupSecrets(null, listOf(folder))), restore.read())
+        restore.identityDone(kept, installed = true)
+        assertEquals(PendingRestore.Pending(document, true, BackupSecrets(null, listOf(folder)), idInstalled = true), restore.read())
 
         assertFalse("another restore came", restore.clearIf(first))
         val newer = document.copy(computers = emptyList())

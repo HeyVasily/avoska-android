@@ -19,11 +19,16 @@ import java.io.File
  * A restore that has not finished: the document, the [secrets] of an encrypted file or Google's copy
  * of the identity, and whether the local part (settings and selection) is applied. The engine
  * installs the identity before it starts Syncthing, then adds the computers and folders once the
- * local part is applied, and clears the restore. Reads and writes take one lock, also between
+ * local part is applied, and clears the restore. [idInstalled]: the identity left [secrets] for the phone. Reads and writes take one lock, also between
  * the app and its backup agent, so finishing a step never removes a newer restore.
  */
 class PendingRestore(private val file: File) {
-    data class Pending(val document: BackupDocument, val localApplied: Boolean, val secrets: BackupSecrets? = null)
+    data class Pending(
+        val document: BackupDocument,
+        val localApplied: Boolean,
+        val secrets: BackupSecrets? = null,
+        val idInstalled: Boolean = false,
+    )
 
     fun read(): Pending? = synchronized(LOCK) {
         runCatching {
@@ -31,7 +36,8 @@ class PendingRestore(private val file: File) {
             val root = Json.parseToJsonElement(file.readText()) as JsonObject
             val document = BackupDocument.parse(root.getValue("document")) ?: return null
             val secrets = root["secrets"]?.let { BackupSecrets.parse(it as JsonObject, document) }
-            Pending(document, (root["local"] as? JsonPrimitive)?.booleanOrNull == true, secrets)
+            fun flag(key: String) = (root[key] as? JsonPrimitive)?.booleanOrNull == true
+            Pending(document, flag("local"), secrets, flag("idInstalled"))
         }.getOrNull()
     }
 
@@ -45,6 +51,7 @@ class PendingRestore(private val file: File) {
             put("local", restore.localApplied)
             put("document", restore.document.toJson())
             restore.secrets?.let { put("secrets", it.toJson()) }
+            if (restore.idInstalled) put("idInstalled", true)
         })
     }
 
@@ -53,11 +60,11 @@ class PendingRestore(private val file: File) {
         read()?.takeIf { it.document == document }?.let { write(it.copy(localApplied = true)) }
     }
 
-    /** [identity] is installed or refused; a restore saved meanwhile with another one stays as it is. */
-    fun identityDone(identity: DeviceIdentity) = synchronized(LOCK) {
+    /** [identity] is [installed] or refused; a restore saved meanwhile with another one stays as it is. */
+    fun identityDone(identity: DeviceIdentity, installed: Boolean) = synchronized(LOCK) {
         read()?.takeIf { it.secrets?.identity == identity }?.let { restore ->
             val rest = restore.secrets?.copy(identity = null)?.takeIf { it.passwordFolders.isNotEmpty() }
-            write(restore.copy(secrets = rest))
+            write(restore.copy(secrets = rest, idInstalled = installed))
         }
     }
 
@@ -81,7 +88,7 @@ class PendingRestore(private val file: File) {
  * folder the phone does not have ([hasFolder]), those of [secrets] included. Without a [cache] file,
  * it seeds one with the computers and folders, so the app opens on Files before Syncthing adds
  * them. The restore notice then shows if a computer has to accept the phone: with a new ID each one
- * the document adds ([hasComputer]), with the previous one those the phone had before
+ * the document adds ([hasComputer]), with the previous one ([keepsId]) those the phone had before
  * ([hadComputers]), which know it under the ID it gives up. Returns whether it shows.
  */
 internal fun applyLocalRestore(
@@ -92,6 +99,7 @@ internal fun applyLocalRestore(
     hasComputer: (String) -> Boolean,
     cache: StatusCache? = null,
     secrets: BackupSecrets? = null,
+    keepsId: Boolean = secrets?.identity != null,
     hadComputers: Boolean = false,
 ): Boolean {
     settings.restore(document.settings)
@@ -103,12 +111,12 @@ internal fun applyLocalRestore(
         runCatching {
             cache.save(CachedStatus(
                 thisDeviceId = "",
-                devices = document.computers.map { Device(it.id, it.name.ifBlank { null }, connected = false) },
+                devices = document.computers.map { Device(it.id, it.name.ifBlank { null }, connected = false, untrusted = it.untrusted) },
                 folders = document.folders.map { SharedFolder(it.id, it.label, it.computers.size, deviceIds = it.computers) },
             ))
         }
     }
-    val notice = if (secrets?.identity != null) hadComputers else document.computers.any { !hasComputer(it.id) }
+    val notice = if (keepsId) hadComputers else document.computers.any { !hasComputer(it.id) }
     if (notice) settings.setRestoreNotice(true)
     return notice
 }

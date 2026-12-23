@@ -31,8 +31,9 @@ class IdentityStore(private val home: File, private val restore: PendingRestore)
     internal fun installPending(process: SyncthingProcess, done: (String?) -> Unit) {
         synchronized(LOCK) {
             val identity = restore.read()?.secrets?.identity ?: return
-            done(process.identityId(identity)?.let { process.installIdentity(home, identity) })
-            restore.identityDone(identity)
+            val id = process.identityId(identity)?.let { process.installIdentity(home, identity) }
+            done(id)
+            restore.identityDone(identity, installed = id != null)
         }
     }
 

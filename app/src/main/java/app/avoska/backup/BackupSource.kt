@@ -123,7 +123,7 @@ private fun sha256(bytes: ByteArray): String =
 /**
  * The identity as its own entity in Google's backup. It names the phone by a hash of ANDROID_ID, which
  * stays the same when the app is installed again and differs on another phone and after a factory
- * reset: there it is not restored, so two phones never get one ID.
+ * reset: there it is not restored.
  */
 internal object IdentityEntity {
     const val MAX_BYTES = 32 * 1024

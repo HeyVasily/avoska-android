@@ -44,15 +44,17 @@ internal fun applyRestore(
     if (computers.isNotEmpty()) {
         val defaults = api.get("rest", "config", "defaults", "device")
         for (c in computers) {
-            val device = JsonObject(newDeviceConfig(defaults, c.id) + ("name" to JsonPrimitive(c.name)))
+            val device = JsonObject(newDeviceConfig(defaults, c.id) + mapOf("name" to JsonPrimitive(c.name), "untrusted" to JsonPrimitive(c.untrusted)))
             api.put("rest", "config", "devices", c.id, body = device)
         }
         config = parseConfig(api.get("rest", "config"))
     }
     val known = config.devices.map { it.id }.toSet() - ownId
+    // An untrusted computer gets a folder only with its password.
+    val trusted = known - config.devices.filter { it.untrusted }.map { it.id }.toSet()
     val folders = document.folders
         .filter { f -> f.id !in skip && config.folders.none { it.id == f.id } }
-        .map { it to it.computers.filter(known::contains) }
+        .map { it to it.computers.filter(trusted::contains) }
         .filter { (_, shared) -> shared.isNotEmpty() }
     if (folders.isNotEmpty()) {
         val defaults = api.get("rest", "config", "defaults", "folder")

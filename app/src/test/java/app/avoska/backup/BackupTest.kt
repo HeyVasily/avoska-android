@@ -37,7 +37,7 @@ class BackupTest {
         }
         StatusCache(File(files, "status.json")).save(CachedStatus(
             thisDeviceId = own,
-            devices = listOf(Device(laptop, "Laptop", connected = false), Device(nas, "NAS", connected = false)),
+            devices = listOf(Device(laptop, "Laptop", connected = false), Device(nas, "NAS", connected = false, untrusted = true)),
             folders = listOf(
                 SharedFolder("movies", "Movies", 2, deviceIds = listOf(laptop, nas), passwordDeviceIds = setOf(nas)),
                 SharedFolder("books", "Books", 1, deviceIds = listOf(nas), passwordDeviceIds = setOf(nas)),
@@ -56,7 +56,7 @@ class BackupTest {
         val text = document.encode().toString(Charsets.UTF_8)
 
         assertEquals(document, BackupDocument.decode(document.encode()))
-        assertEquals(listOf(laptop, nas), document.computers.map { it.id })
+        assertEquals(listOf(BackupComputer(laptop, "Laptop"), BackupComputer(nas, "NAS", untrusted = true)), document.computers)
         assertEquals(listOf(BackupFolder("movies", "Movies", listOf(laptop), mapOf("Trips" to true))), document.folders)
         assertEquals(SyncLevels(NetworkLevel.EVERYWHERE, NetworkLevel.WIFI, 20_000_000), document.settings.levels)
         for (absent in listOf(own, "192.0.2.10", "PRIVATE KEY", "dataUsed", "books")) {
@@ -99,6 +99,7 @@ class BackupTest {
         val seeded = checkNotNull(cache.load())
         assertEquals("", seeded.thisDeviceId)
         assertEquals(listOf("movies"), seeded.folders.map { it.id })
+        assertEquals(listOf(nas), seeded.devices.filter { it.untrusted }.map { it.id })
     }
 
     @Test
@@ -106,11 +107,11 @@ class BackupTest {
         phone(tmp.root)
         val document = checkNotNull(BackupSource(tmp.root).read())
         val books = PasswordFolder("books", "Books", mapOf("Novels" to true), listOf(PasswordShare(nas, "secret")))
-        fun notice(name: String, secrets: BackupSecrets?, had: Boolean): Boolean {
+        fun notice(name: String, secrets: BackupSecrets?, had: Boolean, keepsId: Boolean = secrets?.identity != null): Boolean {
             val target = tmp.newFolder(name)
             val settings = AppSettings()
             val selection = SelectionStore(File(target, "selection.json"))
-            applyLocalRestore(document, settings, selection, { false }, { false }, secrets = secrets, hadComputers = had)
+            applyLocalRestore(document, settings, selection, { false }, { false }, secrets = secrets, keepsId = keepsId, hadComputers = had)
             assertEquals(if (secrets == null) emptyMap() else mapOf("Novels" to true), selection.snapshot("books"))
             return settings.preferences.value.restoreNotice
         }
@@ -119,6 +120,9 @@ class BackupTest {
         assertTrue(notice("in use", BackupSecrets(identity, listOf(books)), had = true))
         assertTrue(notice("new ID", BackupSecrets(null, listOf(books)), had = false))
         assertTrue(notice("plain", null, had = false))
+        // A kill came after the install: the record no longer holds the identity.
+        assertFalse(notice("installed, first screen", null, had = false, keepsId = true))
+        assertTrue(notice("installed, in use", null, had = true, keepsId = true))
     }
 
     @Test
@@ -137,6 +141,7 @@ class BackupTest {
             // Version 1 has the single setting instead.
             good.replace("\"version\":2", "\"version\":1"),
             good.replace("\"keep\":{\"Trips\":true}", "\"keep\":{\"Trips\":\"yes\"}"),
+            good.replace("\"untrusted\":true", "\"untrusted\":\"yes\""),
             good + " ".repeat(BackupDocument.MAX_BYTES),
         )
         for (text in bad) assertNull(text.take(80), BackupDocument.decode(text.toByteArray()))

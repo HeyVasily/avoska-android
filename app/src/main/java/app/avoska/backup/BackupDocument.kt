@@ -50,7 +50,8 @@ data class BackupSettings(
     }
 }
 
-data class BackupComputer(val id: String, val name: String)
+/** [untrusted]: folders shared with it take a folder password. */
+data class BackupComputer(val id: String, val name: String, val untrusted: Boolean = false)
 
 /** A shared folder: the computers that share it without a folder password, and what the phone keeps. */
 data class BackupFolder(val id: String, val label: String, val computers: List<String>, val keep: Map<String, Boolean>)
@@ -82,7 +83,13 @@ data class BackupDocument(
             put("playWithScreenOff", settings.playWithScreenOff)
             put("backupToGoogle", settings.backupToGoogle)
         })
-        put("computers", JsonArray(computers.map { c -> buildJsonObject { put("id", c.id); put("name", c.name) } }))
+        put("computers", JsonArray(computers.map { c ->
+            buildJsonObject {
+                put("id", c.id)
+                put("name", c.name)
+                if (c.untrusted) put("untrusted", true)
+            }
+        }))
         put("folders", JsonArray(folders.map { f ->
             buildJsonObject {
                 put("id", f.id)
@@ -117,7 +124,7 @@ data class BackupDocument(
             removing: Set<String> = emptySet(),
         ): BackupDocument? {
             if (prefs.networkUnreadable) return null
-            val computers = devices.filter { it.id != ownId }.map { BackupComputer(it.id, it.name.orEmpty()) }
+            val computers = devices.filter { it.id != ownId }.map { BackupComputer(it.id, it.name.orEmpty(), it.untrusted) }
             val ids = computers.map { it.id }.toSet()
             return BackupDocument(
                 BackupSettings.of(prefs),
@@ -168,7 +175,11 @@ data class BackupDocument(
             )
             val computers = (doc["computers"] as JsonArray).map { item ->
                 val o = item as JsonObject
-                BackupComputer(requireNotNull(DeviceIds.normalize(o.text("id"))), o.text("name").also { require(it.length <= MAX_TEXT) })
+                BackupComputer(
+                    requireNotNull(DeviceIds.normalize(o.text("id"))), o.text("name").also { require(it.length <= MAX_TEXT) },
+                    // Files of earlier versions do not have it.
+                    untrusted = "untrusted" in o && o.flag("untrusted"),
+                )
             }
             require(computers.map { it.id }.toSet().size == computers.size)
             val ids = computers.map { it.id }.toSet()
