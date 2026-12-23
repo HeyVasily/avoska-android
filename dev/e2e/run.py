@@ -1018,6 +1018,8 @@ class Scenario:
             device.shell("svc", "data", "disable")
             if os.environ["PEER_ON_LINK"] != "1":
                 # The peer still holds the links made over mobile data; on-link, the routed gate cut them.
+                # Not before mobile data is gone, or the phone could dial over it again.
+                self.wait(60, "mobile data is no longer the default network", negate(self.metered_default))
                 self.set_peer_gate("disconnect")
             self.set_levels("WIFI", "WIFI")
         self.deselect_with_dialog("Series")
