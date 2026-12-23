@@ -59,9 +59,11 @@ import app.avoska.ui.files.FoldersScreen
 import app.avoska.ui.files.FoldersViewModel
 import app.avoska.ui.files.FilesScreen
 import app.avoska.ui.files.FilesViewModel
+import app.avoska.ui.pairing.CameraScanner
 import app.avoska.ui.pairing.ComputersScreen
 import app.avoska.ui.pairing.DeviceRequests
 import app.avoska.ui.pairing.DeviceRequestsViewModel
+import app.avoska.ui.pairing.Scanner
 import app.avoska.ui.pairing.SetupViewModel
 import app.avoska.ui.settings.DeviceIdScreen
 import app.avoska.ui.settings.DeviceIdViewModel
@@ -242,6 +244,7 @@ internal fun AppNavigation(
     /** Work that outlives the screens, such as Save to Downloads. */
     appScope: CoroutineScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Default) },
     backup: SettingsBackup = remember(engine, settings) { SettingsBackup(settings, engine) },
+    scanner: Scanner = CameraScanner,
 ) {
     val status by engine.status.collectAsStateWithLifecycle()
     // Keep the entry key stable for the form's SavedStateHandle. Store its target separately
@@ -355,12 +358,16 @@ internal fun AppNavigation(
     }
     val setupState by setup.uiState.collectAsStateWithLifecycle()
     val opensFiles = setupState.opensFiles && backStack.toList() == listOf(Screen.Computers)
-    LaunchedEffect(opensFiles) {
+    LaunchedEffect(opensFiles, lifecycle) {
         if (!opensFiles) return@LaunchedEffect
-        delay(1_000L)
-        UiLog.info("the only computer is ready")
-        openFiles()
+        // Not under a system dialog, such as the one for the camera.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            delay(1_000L)
+            UiLog.info("the only computer is ready")
+            openFiles()
+        }
     }
+    LaunchedEffect(setup, origin) { if (origin != Screen.Computers) setup.left() }
 
     LaunchedEffect(origin, pendingOffer) {
         val (folderId, deviceId) = pendingOffer ?: return@LaunchedEffect
@@ -565,6 +572,7 @@ internal fun AppNavigation(
                                         onRetryStart = retryStart,
                                         onOpenDiscovery = openDiscovery,
                                         deviceRequests = deviceRequests,
+                                        scanner = scanner,
                                     )
                                 }
                             }

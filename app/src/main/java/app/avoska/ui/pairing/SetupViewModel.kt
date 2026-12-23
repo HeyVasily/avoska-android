@@ -150,7 +150,7 @@ internal class SetupViewModel(
             acceptFailed = m.acceptFailed,
             removeFailed = m.removeFailed,
             keptId = setup?.keptId == true,
-            opensFiles = status.opensFilesByItself(setup, m.saves, m.accepts),
+            opensFiles = !m.scan.open && status.opensFilesByItself(setup, m.saves, m.accepts),
         )
     }
 
@@ -267,6 +267,9 @@ internal class SetupViewModel(
 
     /** The message with Undo has gone. */
     fun undoShown(batch: AddedBatch) = memory.update { if (it.batch == batch) it.copy(batch = null) else it }
+
+    /** The user is on another screen: what was under way on Your computers ends there. */
+    fun left() = memory.update { it.copy(scan = ScanState(), batch = null) }
 
     // The scanner
 

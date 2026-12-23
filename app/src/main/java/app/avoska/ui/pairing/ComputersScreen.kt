@@ -101,6 +101,11 @@ import app.avoska.ui.files.PendingFolderBanner
 import app.avoska.ui.theme.LocalStatusColors
 import kotlinx.coroutines.launch
 
+internal typealias Scanner =
+    @Composable (ScanState, onDone: () -> Unit, onUnavailable: () -> Unit, onCode: (ScannedCode) -> Unit) -> Unit
+
+internal val CameraScanner: Scanner = { state, onDone, onUnavailable, onCode -> DeviceQrScanner(state, onDone, onUnavailable, onCode) }
+
 /**
  * Flow 1: every computer with its state, the folders they share, what needs an answer and the ways
  * to add more. Titled Add a device while the phone has no computer.
@@ -122,8 +127,7 @@ internal fun ComputersScreen(
     onOpenDiscovery: (() -> Unit)? = null,
     /** Computers that ask to connect, above everything else. */
     deviceRequests: @Composable () -> Unit = {},
-    scanner: @Composable (ScanState, onDone: () -> Unit, onUnavailable: () -> Unit, onCode: (ScannedCode) -> Unit) -> Unit =
-        { state, onDone, onUnavailable, onCode -> DeviceQrScanner(state, onDone, onUnavailable, onCode) },
+    scanner: Scanner = CameraScanner,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val canAdd = onTurnOffOffline == null && onRetryStart == null
@@ -147,7 +151,10 @@ internal fun ComputersScreen(
     val permissionMessage = stringResource(R.string.scan_camera_permission)
     val cameraUnavailable = stringResource(R.string.scan_camera_unavailable)
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) viewModel.openScanner() else scope.launch { snackbar.showSnackbar(permissionMessage) }
+        when {
+            !granted -> scope.launch { snackbar.showSnackbar(permissionMessage) }
+            active -> viewModel.openScanner()
+        }
     }
     if (active && state.scan.open) {
         scanner(state.scan, viewModel::closeScanner, {

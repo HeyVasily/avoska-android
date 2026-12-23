@@ -1,6 +1,14 @@
 package app.avoska.ui
 
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsNotSelected
@@ -21,6 +29,8 @@ import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.window.Dialog
+import androidx.core.app.ActivityOptionsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.avoska.AppSettings
 import app.avoska.AppContainer
@@ -36,6 +46,7 @@ import app.avoska.engine.NetworkMode
 import app.avoska.engine.PendingDevice
 import app.avoska.engine.SharedFolder
 import app.avoska.engine.SyncEngine
+import app.avoska.ui.pairing.ScannedCode
 import app.avoska.ui.theme.AvoskaTheme
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -395,6 +406,66 @@ class AppNavigationTest {
         } finally {
             publish.complete(Unit)
         }
+    }
+
+    @Test
+    fun filesOpensOnlyOnceTheScannerIsClosed() {
+        val engine = openScanner()
+        compose.onNodeWithText("Read a code").performClick()
+        compose.runOnIdle { engine.connectPendingDevices() }
+        compose.waitUntil(10_000) { engine.status.value.folders.isNotEmpty() }
+        compose.mainClock.advanceTimeBy(5_000)
+        val files = compose.onNodeWithText(label(R.string.tab_all_files))
+        files.assertDoesNotExist()
+        compose.onNodeWithText("Close the scanner").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(label(R.string.tab_all_files)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Close the scanner").assertDoesNotExist()
+    }
+
+    @Test
+    fun anotherScreenEndsTheUndo() {
+        openScanner()
+        compose.onNodeWithText("Read a code").performClick()
+        compose.onNodeWithText("Close the scanner").performClick()
+        val undo = compose.onNodeWithText(label(R.string.undo))
+        undo.assertIsDisplayed()
+        compose.onNodeWithContentDescription(label(R.string.settings)).performClick()
+        compose.onNodeWithText(label(R.string.section_devices)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription(label(R.string.back)).performClick()
+        compose.onNodeWithText(label(R.string.computers_title)).assertIsDisplayed()
+        undo.assertDoesNotExist()
+    }
+
+    /** The first screen with its scanner open; the scanner reads one computer. */
+    private fun openScanner(): DemoSyncEngine {
+        val engine = DemoSyncEngine(
+            CoroutineScope(Dispatchers.Main),
+            initial = DemoData.initialState().copy(devices = emptyList(), folders = emptyList(), files = emptyMap(), connecting = false),
+            autoAdvance = false,
+        )
+        val cameraAllowed = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
+                    dispatchResult(requestCode, true)
+                }
+            }
+        }
+        compose.setContent {
+            AvoskaTheme {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides cameraAllowed) {
+                    AppNavigation(engine, AppSettings(), listOf(Screen.Computers), onExit = {}, scanner = { _, onDone, _, onCode ->
+                        Dialog(onDone) {
+                            Column {
+                                TextButton(onClick = { onCode(ScannedCode.Id(DemoData.SCANNED_DEVICE_ID)) }) { Text("Read a code") }
+                                TextButton(onClick = onDone) { Text("Close the scanner") }
+                            }
+                        }
+                    })
+                }
+            }
+        }
+        compose.onNodeWithText(label(R.string.scan_qr_code)).performClick()
+        return engine
     }
 
     /** Two computers: Files is opened by the user, asks to finish the setup, and stops asking once both are ready. */

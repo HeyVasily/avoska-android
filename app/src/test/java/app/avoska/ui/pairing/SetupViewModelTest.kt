@@ -31,6 +31,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -371,6 +372,30 @@ class SetupViewModelTest {
         assertEquals(setOf(A), phone.setup?.computers)
         advanceTimeBy(1_001)
         assertNull(phone.setup)
+    }
+
+    @Test
+    fun filesWaitsForTheScannerAndLeavingEndsTheScannerAndTheUndo() = accepting { phone ->
+        phone.model.openScanner()
+        phone.model.onCode(ScannedCode.Id(D))
+        phone.model.closeScanner()
+        runCurrent()
+        assertEquals(setOf(D), phone.state.undo?.saved)
+        phone.model.openScanner()
+        phone.model.left()
+        runCurrent()
+        assertFalse(phone.state.scan.open)
+        assertNull(phone.state.undo)
+
+        phone.model.remove(setOf(B, C, D))
+        phone.engine.connect(A, offers = listOf(photos))
+        phone.model.openScanner()
+        advanceTimeBy(5_000)
+        assertEquals(listOf(photos), phone.engine.accepts)
+        assertFalse(phone.state.opensFiles)
+        phone.model.closeScanner()
+        runCurrent()
+        assertTrue(phone.state.opensFiles)
     }
 
     /** The user went on to Files; the slow computer shares two folders at once and a third a little later. */
