@@ -1035,6 +1035,8 @@ class Scenario:
         else:
             self.wait(30, "the routed peer address is no longer listed as local", self.patch_phone_config,
                       "/rest/config/options", "alwaysLocalNets", [])
+            # The peer still holds the links lost with Wi-Fi, and turns new ones away while it does.
+            self.set_peer_gate("disconnect")
         self.wait(30, f"the phone holds the routed peer address {address}", self.patch_phone_config,
                   f"/rest/config/devices/{self.peer_id}", "addresses", [address])
 

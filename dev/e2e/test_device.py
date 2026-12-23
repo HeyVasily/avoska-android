@@ -673,6 +673,20 @@ class FakeDeviceTest(unittest.TestCase):
         scenario.set_static_peer_address.assert_called_once_with()
         scenario.set_levels.assert_called_with("WIFI", "WIFI")
 
+    def test_a_routed_peer_loses_its_old_links_once_its_address_is_not_local(self):
+        scenario = self.scenario()
+        scenario.peer_id = "peer"
+        steps = Mock()
+        scenario.wait = lambda _, description, observer, *args: observer(*args)
+        scenario.patch_phone_config, scenario.set_peer_gate = steps.patch, steps.gate
+        with patch.dict(os.environ, {"PEER_WAN_BEP": "192.0.2.7:4000", "PEER_ON_LINK": "0"}):
+            scenario.peer_not_local()
+        self.assertEqual(steps.mock_calls, [
+            call.patch("/rest/config/options", "alwaysLocalNets", []),
+            call.gate("disconnect"),
+            call.patch("/rest/config/devices/peer", "addresses", ["tcp://192.0.2.7:4000"]),
+        ])
+
     def test_a_link_counts_as_not_local_only_when_no_link_is(self):
         local = {"isLocal": True, "type": "tcp-client"}
         routed = {"isLocal": False, "type": "tcp-client"}
