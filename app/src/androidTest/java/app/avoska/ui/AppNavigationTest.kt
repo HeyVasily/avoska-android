@@ -26,6 +26,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
@@ -587,9 +588,10 @@ class AppNavigationTest {
         openSettingsAndReturn(hasText(label(R.string.my_device_id)))
         back.performClick()
         // An untrusted computer offers its folder encrypted, so Accept asks for the folder password.
+        compose.onNode(hasSetTextAction()).performScrollTo().performTextInput(request.id)
         compose.onNodeWithText(label(R.string.pairing_advanced)).performScrollTo().performClick()
         compose.onNodeWithText(label(R.string.untrusted_device)).performScrollTo().performClick()
-        compose.onNodeWithText(label(R.string.add)).performScrollTo().performClick()
+        compose.onNodeWithText(label(R.string.add_device)).performScrollTo().performClick()
         openSettingsAndReturn(hasText(label(R.string.computers_title)))
         compose.runOnIdle { engine.connectPendingDevices() }
         compose.onNodeWithText(label(R.string.accept)).performScrollTo().performClick()
