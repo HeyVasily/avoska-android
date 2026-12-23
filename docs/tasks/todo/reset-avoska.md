@@ -2,7 +2,7 @@
 title: Reset Avoska from Settings
 priority: P2
 assignee:
-depends_on: [keep-device-id]
+depends_on: []
 touches: [app, docs]
 ---
 

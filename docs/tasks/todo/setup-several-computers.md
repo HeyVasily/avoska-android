@@ -2,7 +2,7 @@
 title: Set up several computers on one live screen
 priority: P0
 assignee: agent
-depends_on: [keep-device-id]
+depends_on: []
 touches: [app/src/main/java/app/avoska/ui/pairing, app/src/main/java/app/avoska/ui/files, app/src/main/java/app/avoska/engine, app/src/main/res/values/strings.xml, docs/design, docs/decisions.md, dev/e2e/run.py]
 ---
 
@@ -38,4 +38,4 @@ A user with several computers sets up the phone in one pass. With three saved ID
 ## Done
 
 ## Next
-Start after keep-device-id merges.
+Implementation.
