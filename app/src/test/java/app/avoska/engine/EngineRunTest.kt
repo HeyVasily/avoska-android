@@ -208,6 +208,8 @@ class EngineRunTest {
         @Volatile private var connected = CountDownLatch(1)
         @Volatile private var running = false
         @Volatile private var batch = emptyList<String>()
+        /** A download has begun, so its transfer holds the session. */
+        val downloading get() = batch.isNotEmpty()
 
         private fun identity(name: String) = FileIdentity(name, 4, "2026-01-01T00:00:00Z", "v1", "hash-$name")
 

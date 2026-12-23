@@ -80,7 +80,8 @@ class EngineRestoreTest {
         val download = async(Dispatchers.Default) {
             engine.transfers.run(TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(FileRef(EngineRunTest.FOLDER, EngineRunTest.A))))
         }
-        engine.status.first { it.sync != null && !it.sync.starting }
+        // The status shows a transfer before it holds the session.
+        until { syncthing.downloading }
 
         restore.write(document, localApplied = true, secrets = BackupSecrets(kept))
         engine.restoreSaved()
