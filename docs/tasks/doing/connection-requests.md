@@ -1,7 +1,7 @@
 ---
 title: Answer and notify about connection requests, rename a computer
 priority: P1
-assignee:
+assignee: agent
 depends_on: []
 touches: [app, docs]
 ---
@@ -29,4 +29,4 @@ A user can add the phone on a computer by its ID and answer on the phone, as in 
 
 ## Next
 
-Step 1, after setup-several-computers.
+Step 1.
