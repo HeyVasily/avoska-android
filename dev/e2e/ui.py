@@ -190,15 +190,6 @@ class UI:
                 self.key("MOVE_END")
                 self.act("input", "keyevent", *(["KEYCODE_DEL"] * 70))
                 self.wait(20, "the device ID field is empty", self.query, lambda: field_text() == "")
-            # Temporary probe: the whole ID at once, and four times more after clearing it.
-            for number in range(5):
-                self.act("input", "text", digits)
-                seen = []
-                ok, _ = until(5, "the whole ID", lambda: self.query(lambda: (seen.append(field_text()) or field_text() == digits)))
-                self.log(f"PROBE whole ID {number}: {ok} {len(seen[-1]) if seen and seen[-1] else seen} of {len(digits)}")
-                self.key("MOVE_END")
-                self.act("input", "keyevent", *(["KEYCODE_DEL"] * 70))
-                self.wait(20, "the device ID field is empty", self.query, lambda: field_text() == "")
             for start in range(0, len(digits), 8):
                 chunk = digits[start:start + 8]
                 expected = digits[:start + len(chunk)]
