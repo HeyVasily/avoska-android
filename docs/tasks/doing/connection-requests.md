@@ -27,6 +27,11 @@ A user can add the phone on a computer by its ID and answer on the phone, as in 
 - The same request never notifies twice.
 - The user's name for a computer shows everywhere and survives a reconnect, a restart and a restore.
 
+## State
+
+- Steps 1-7 are in place. The behaviour is in [flow 7](../../design/flows.md#7-notification) and [ui.md](../../design/ui.md), the measurement in [decisions.md](../../decisions.md).
+- Unit, engine and focused instrumented tests cover each rule. The end-to-end main scenario has a case for a folder shared while Avoska is closed.
+
 ## Next
 
-Step 1.
+Review, then the full instrumentation and end-to-end suites in CI.
