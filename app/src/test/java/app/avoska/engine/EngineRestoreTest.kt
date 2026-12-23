@@ -288,6 +288,19 @@ class EngineRestoreTest {
         assertTrue("the retry finds it done", engine.acceptFolder(secret, "a password"))
     }
 
+    /** Nothing is left for a refresh to finish, so only the accept itself can ask for the session. */
+    @Test
+    fun anAcceptWhoseLastReadFailsStillGetsANewSession() = test {
+        val engine = liveEngine()
+        val secret = offer("secret", true)
+        syncthing.offers = offered(secret)
+        syncthing.failConfigWith = "secret"
+        assertFalse(engine.acceptFolder(secret, "a password"))
+        syncthing.failConfigWith = null
+        until { syncthing.passwords.size == 2 }
+        assertEquals(setOf("a password"), syncthing.passwords.last())
+    }
+
     /** Its first attempt can have reached the computers under the replaced ID. */
     @Test
     fun aChangeFromThePhoneKeepsTheIdsOfItsAttempts() = test {

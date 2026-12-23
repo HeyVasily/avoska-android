@@ -947,6 +947,8 @@ internal class RestSyncEngine(
                 if (share == null && !password.isNullOrEmpty()) passwordWritten = true
                 if (share == null) addFolderShare(current, offer, dataRoot, password) { readConfig(current) }
                 else acceptExistingShare(current, before, share, acceptInterrupted(share, offer.deviceId))
+                // The accept is done, whether or not the read below succeeds.
+                restartForPassword()
                 val config = readConfig(current)
                 val accepted = config.folders.any {
                     it.id == offer.folderId && offer.deviceId in it.deviceIds && (share != null || !it.paused)
@@ -954,7 +956,6 @@ internal class RestSyncEngine(
                 if (accepted) {
                     live.update { it.copy(config = config) }
                     saveCache()
-                    restartForPassword()
                 }
                 if (accepted) AutomaticFolderAcceptResult.Accepted else AutomaticFolderAcceptResult.Failed
             } catch (e: CancellationException) {

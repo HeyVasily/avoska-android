@@ -237,6 +237,8 @@ class EngineRunTest {
         @Volatile var failIgnores = false
         /** The next write of a folder is applied and fails. */
         @Volatile var failFolderWrite = false
+        /** Reads of the config fail while this folder is in it and runs. */
+        @Volatile var failConfigWith: String? = null
         /** The passwords in the config when each session started, and the session of each download. */
         val passwords = CopyOnWriteArrayList<Set<String>>()
         val downloads = CopyOnWriteArrayList<Int>()
@@ -279,7 +281,8 @@ class EngineRunTest {
             if (ignores) failIgnores = false
             val write = failFolderWrite && chain.request().method == "PATCH"
             if (write) failFolderWrite = false
-            val fails = ignores || write
+            val config = url.encodedPath == "/rest/config" && failConfigWith?.let { folders[it]?.get("paused").toString() } == "false"
+            val fails = ignores || write || config
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(if (fails) 500 else 200).message("OK")
                 .body(body.toResponseBody()).build()
         }.build()
