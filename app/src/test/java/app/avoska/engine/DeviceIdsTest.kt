@@ -111,6 +111,18 @@ class DeviceIdsTest {
     }
 
     @Test
+    fun readsIdsJoinedWithoutASpace() {
+        val phoneId = DemoData.THIS_DEVICE_ID
+        for (joint in listOf(",", ";", ":", "|", "/", "=", "\u2014", "\",\"", "),(")) {
+            assertEquals("joined by $joint", listOf(phoneId, docsExample), DeviceIds.scan("NAS:$phoneId$joint$docsExample").ids)
+            val spaced = "${phoneId.replace('-', ' ')}$joint${docsExample.replace('-', ' ')}"
+            assertEquals("spaced IDs joined by $joint", listOf(phoneId, docsExample), DeviceIds.scan(spaced).ids)
+        }
+        assertTrue("groups are not joined by commas", ids(docsExample.replace('-', ',')).isEmpty())
+        assertTrue(ids("$phoneId-$docsExample").isEmpty())
+    }
+
+    @Test
     fun treatsUnicodeLineSeparatorsAsLineBoundaries() {
         val phoneId = DemoData.THIS_DEVICE_ID
         val spaced = docsExample.replace('-', ' ')

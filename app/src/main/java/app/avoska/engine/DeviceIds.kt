@@ -24,6 +24,8 @@ object DeviceIds {
         CharCategory.END_PUNCTUATION, CharCategory.INITIAL_QUOTE_PUNCTUATION, CharCategory.FINAL_QUOTE_PUNCTUATION,
         CharCategory.OTHER_PUNCTUATION,
     )
+    /** What joins two words without a space: all but letters, digits, the dash of an ID and "_". */
+    private val joint = Regex("""[^\p{L}\p{M}\p{N}\p{Pc}-]+""")
     private val idToken = Regex("$COMPACT_PATTERN|$DASHED_PATTERN")
     private val spacedId = Regex("$GROUP_PATTERN(?: $GROUP_PATTERN){7}")
     private val groupToken = Regex(GROUP_PATTERN)
@@ -97,12 +99,16 @@ object DeviceIds {
 
         for (line in lineBreak.splitToSequence(input.take(SCAN_LIMIT))) {
             for (word in horizontalWhitespace.splitToSequence(line)) {
-                val token = word.trim { it.category in punctuation }
-                if (groupToken.matches(token)) {
-                    groups.add(token)
-                } else {
-                    finishGroupRun()
-                    if (idToken.matches(token) || mistypedToken.matches(token)) found(token)
+                val tokens = joint.splitToSequence(word.trim { it.category in punctuation })
+                tokens.forEachIndexed { index, token ->
+                    // The groups of one ID are joined by spaces only.
+                    if (index > 0) finishGroupRun()
+                    if (groupToken.matches(token)) {
+                        groups.add(token)
+                    } else {
+                        finishGroupRun()
+                        if (idToken.matches(token) || mistypedToken.matches(token)) found(token)
+                    }
                 }
             }
             finishGroupRun()
