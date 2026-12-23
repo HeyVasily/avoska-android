@@ -317,6 +317,12 @@ and set `E2E_TIMEOUT_SCALE` to the recorded scale. Reproduce the lane with
 the same emulator core count. Diagnose failures from the original wait
 trace and device artifacts, then verify the fix on a new commit.
 
+### Screen steps
+
+The screens of the first pairing are driven by UI Automator from the `:e2e` module: an APK of its own (`app.avoska.e2e.screens`) that instruments itself, so the app can be killed, restarted or reinstalled around it. The other scenarios read `uiautomator dump` and send adb input (`dev/e2e/ui.py`).
+
+`dev/e2e/screen.py` runs one step at a time with `am instrument`, once and without a retry. Python sets the step's limit; every wait inside the step shares it and names what it waited for. A failed step reports that reason and leaves `<step>.png` and `<step>.xml`, the screen and its elements at the failure, in `.build/e2e/`. The APK holds the device's only UiAutomation connection while a step runs, so never read `uiautomator dump` beside one; between steps both ways work.
+
 ### State probe
 
 The debug build has a read-only content provider, `app.avoska.probe.EngineProbeProvider`, guarded by `android.permission.DUMP`, which the shell holds. `dev/check-debug-probe.sh`, run by `dev/check-android.sh`, checks that the debug APK declares it and that the release App Bundle has no trace of it. The engine and the transfer job report events through the `EngineTrace` interface; the release build passes a no-op.

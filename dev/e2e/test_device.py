@@ -18,6 +18,7 @@ from dev.e2e.run import (
     FOLDER, SERIES_FILES, Scenario, background_sync_restarted, background_transfer_finished, not_local,
     sync_published_with_reuse,
 )
+from dev.e2e.screen import SCREENS
 from dev.e2e.ui import UI
 from dev.e2e.vlc import CLIP, CLIP_PATH, Playback
 
@@ -573,6 +574,39 @@ class FakeDeviceTest(unittest.TestCase):
         self.assertEqual(typed, ["ABCDEFGH", "IJKLMN"])
         self.assertIn("typed the peer's device ID into the field (attempt 1)",
                       (self.out / "result.txt").read_text())
+
+    def test_a_screen_step_runs_once_and_reports_its_reason(self):
+        failure = ("app.avoska.e2e.screens.PairingSteps:\nError in addDevice(app.avoska.e2e.screens.PairingSteps):\n"
+                   "There was 1 failure:\n1) addDevice(app.avoska.e2e.screens.PairingSteps)\n"
+                   "java.lang.AssertionError: no element \"Add device\" on screen\n\tat ...\nTests run: 1,  Failures: 1\n")
+        for answer, reason in (
+            ((0, "app.avoska.e2e.screens.PairingSteps:.\n\nTime: 1.2\n\nOK (1 test)\n"), None),
+            ((0, failure), 'AssertionError: no element "Add device" on screen$'),
+            ((0, "INSTRUMENTATION_RESULT: shortMsg=Process crashed.\nINSTRUMENTATION_CODE: 0\n"), "Process crashed"),
+            ((None, ""), "gave no answer"),
+        ):
+            scenario = self.scenario()
+            calls = []
+
+            def adb(*args, **_):
+                calls.append(args)
+                if args[0] == "exec-out":
+                    return (0, sample_png()) if args[-1].endswith("png") else (0, b"<?xml version='1.0' ?>")
+                return answer if "instrument" in args[1] else (0, "")
+
+            with self.subTest(answer=answer), patch.object(scenario.device, "adb", side_effect=adb), \
+                 patch.object(scenario.device, "clear_focus", return_value="focus"):
+                if reason is None:
+                    scenario.screen.step("PairingSteps#addDevice", 5, deviceId="ID 1")
+                    self.assertEqual(len(calls), 1)
+                    self.assertIn("-e deviceId 'ID 1'", calls[0][1])
+                    self.assertFalse((self.out / "addDevice.png").exists())
+                else:
+                    with self.assertRaisesRegex(Failure, reason):
+                        scenario.screen.step("PairingSteps#addDevice", 5)
+                    self.assertEqual(sum("instrument" in call[1] for call in calls), 1)
+                    self.assertIn(("shell", "am", "force-stop", SCREENS), calls)
+                    self.assertEqual((self.out / "addDevice.png").read_bytes(), sample_png())
 
     def test_pairing_process_absence_requires_completed_pidof(self):
         scenario = self.scenario()
