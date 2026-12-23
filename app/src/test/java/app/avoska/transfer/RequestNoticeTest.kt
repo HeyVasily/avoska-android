@@ -1,6 +1,8 @@
 package app.avoska.transfer
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RequestNoticeTest {
@@ -17,6 +19,15 @@ class RequestNoticeTest {
     @Test
     fun aProcessThatEndedBeforeSavingFindsTheRequestInTheNotification() {
         assertEquals(RequestNotice(setOf("a"), alert = false, notified = setOf("a")), requestNotice(setOf("a"), emptySet(), setOf("a")))
+    }
+
+    /** "a" was answered; the process ended after "b" was saved as shown and before the notification lost "a". */
+    @Test
+    fun aNotificationThatWasNotReplacedInTimeIsReplacedSilentlyByTheNextRun() {
+        val notice = requestNotice(open = setOf("b"), notified = setOf("a", "b"), showing = setOf("b"))
+        assertFalse(notice.alert)
+        assertTrue(notice.replaces(showing = setOf("b"), outdated = true))
+        assertFalse(notice.replaces(showing = setOf("b"), outdated = false))
     }
 
     @Test

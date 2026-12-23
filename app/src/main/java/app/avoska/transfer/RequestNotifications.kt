@@ -26,7 +26,10 @@ private const val POST = "post"
 private const val LINES = 6
 
 /** What the notification of requests shows after a run. [alert]: one of them is new, so it makes a sound. */
-internal data class RequestNotice(val shown: Set<String>, val alert: Boolean, val notified: Set<String>)
+internal data class RequestNotice(val shown: Set<String>, val alert: Boolean, val notified: Set<String>) {
+    /** Whether to post it over the one [showing]; [outdated]: the process ended before that one was replaced. */
+    fun replaces(showing: Set<String>, outdated: Boolean) = alert || outdated || shown != showing
+}
 
 /**
  * Each request is new once: not [notified] before and not in the notification [showing] now. The
@@ -80,20 +83,16 @@ internal class RequestNotifications(
     fun update(requests: OpenRequests, onScreen: Boolean) {
         val lines = requests.lines()
         val notified = saved.getStringSet(NOTIFIED, null).orEmpty()
-        val showing = showing(notified)
+        val active = manager.activeNotifications.firstOrNull { it.id == NOTIFICATION_ID }?.notification
+        val outdated = active != null && active.extras.getLong(EXTRA_POST) != saved.getLong(POST, 0)
+        val held = if (active == null) emptySet() else saved.getStringSet(SHOWN, null).orEmpty()
+        // The process ended before the saved notification was posted: the one there has none of its new requests.
+        val showing = if (outdated) held intersect notified else held
         val notice = requestNotice(lines.keys, notified, showing, quiet = onScreen || !allowed())
         if (notice.shown.isEmpty()) clear()
-        else if (notice.alert || notice.shown != showing) show(lines.filterKeys { it in notice.shown }, notice.alert)
+        else if (notice.replaces(showing, outdated)) show(lines.filterKeys { it in notice.shown }, notice.alert)
         // Saved after the notification: a process that ends in between finds the requests in it.
         saved.edit().putStringSet(NOTIFIED, notice.notified).commit()
-    }
-
-    /** The requests in the notification, if it is still there. */
-    private fun showing(notified: Set<String>): Set<String> {
-        val active = manager.activeNotifications.firstOrNull { it.id == NOTIFICATION_ID } ?: return emptySet()
-        val shown = saved.getStringSet(SHOWN, null).orEmpty()
-        // The process ended before the next notification was posted: this is the one before, without the new ones.
-        return if (active.notification.extras.getLong(EXTRA_POST) == saved.getLong(POST, 0)) shown else shown intersect notified
     }
 
     /** One request: [title] says it alone, [text] stands under it, [line] says it in a list. */
