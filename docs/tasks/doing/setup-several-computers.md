@@ -23,10 +23,10 @@ A user with several computers sets up the phone in one pass. With three saved ID
 - **Restore from backup** on the first screen leads to the same waiting screen. A restore from Settings and Android's own restore keep their dialog.
 
 ## Steps
-- [ ] Paste, Nearby and the scanner add several computers.
-- [ ] The live screen, grouped folder offers and the Finish setup banner.
+- [x] Paste, Nearby and the scanner add several computers.
+- [x] The live screen, grouped folder offers and the Finish setup banner.
 - [ ] Unit and instrumented tests; end-to-end with two computers, one slow; the scanner test reads a code and stays open.
-- [ ] Update flows.md, ui.md and decisions.md; light and dark screenshots.
+- [x] Update flows.md, ui.md and decisions.md; light and dark screenshots.
 - [ ] `bash dev/check.sh` and the Emulator workflow green; independent review.
 
 ## Later
@@ -35,6 +35,9 @@ A user with several computers sets up the phone in one pass. With three saved ID
 - Receiving IDs through Share.
 
 ## Done
+- `SetupModel.kt` holds the rules, `SetupViewModel.kt` adds computers and accepts their folders, `ComputersScreen.kt` is the screen. Add a device, Confirm on your computer and their view models are gone.
+- `SetupModelTest`, `SetupViewModelTest`, `StartStackTest` and `ApprovalWatchTest` cover the rules; `ComputersScreenTest` and `AppNavigationTest` the screen; `QrScannerCameraTest` reads a code in the Emulator workflow and stays open.
+- `dev/e2e/run.py` has the case "two computers, one slow"; the backup scenarios check the first screen after a restore.
 
 ## Next
-Implementation.
+Run the Emulator workflow on the pushed head, then the independent review.

@@ -18,7 +18,7 @@ All decided on 2026-11-02.
 - **Google Play publishing (2026-12-19):** every release tag publishes the same signed App Bundle as the GitHub Release to Google Play, now to the closed testing track (`alpha`), production once Play grants access; no step or approval per release. The Release workflow authenticates through Workload Identity Federation in the `release` environment, and no service account key exists. One Google Cloud project `heyvasily-studio` with one pool and GitHub provider serves all apps; each app has its own service account (`avoska-publisher`) that only its repository's `release` environment can use and that has rights only on its own app in Play Console. The upload is a short `curl` script against the Android Publisher API, not a third-party action. Details: [ci.md](ci.md#google-play).
 - **Order of work:** app design first (approved), then the end-to-end prototype; the verification setup is built along with it.
 - **Verification setup (2026-12-04):** as documented in [verification.md](verification.md): host Go tests, the app build, the installed app with the real engine and a host peer on a yard emulator, and CI instrumented tests on API 34 with 4 KB pages and API 36 with 4 KB and 16 KB pages. This setup is not a project deliverable.
-- **Network levels (2026-11-14, levels 2026-12-21, setup on any network 2026-12-22):** offline mode: Syncthing does not run and the app uses no network. Online, two settings decide what may transfer: "Sync changes on" (the file list exchange, adds and deletes from the phone, and files up to the "Large file size") and "Download large files on" (files over it, both directions). Each is Local only, Wi-Fi, Wi-Fi + mobile or Everywhere; large files never go wider than changes. Defaults: changes on Wi-Fi + mobile, large files on Wi-Fi, large from 5 MB (1, 5, 20 or 100 MB). Wi-Fi means an unmetered default network, Wi-Fi + mobile a non-roaming one, Everywhere any default network. A paired computer on the same local network or the phone's hotspot is always allowed, in a local-only session. A file's class is its full size. On a network the levels do not allow, Download now and Send now (a large file from the phone too) ask once ("Download 3.5 GB over mobile data?", Change setting / Cancel / Download); the answer lets that Sync run on the current network and changes no setting; it ends with the Sync, on another network or with a change of the levels, and outlasts a pause. While Add a device or the wait for a computer's folder is on screen and Avoska is visible, changes are allowed on the current network whatever the levels say, roaming included and without a question, so pairing and the first file list work on any network; large files keep their level, and the exception ends when those screens close or Avoska leaves the foreground. Automatic runs never get either permission. Download now of a file or folder from its menu and tap to open ignore the levels; Download now asks first where its content would wait, and tap to open asks on a metered or unknown network. An earlier "Sync network" setting maps without widening network use.
+- **Network levels (2026-11-14, levels 2026-12-21, setup on any network 2026-12-22):** offline mode: Syncthing does not run and the app uses no network. Online, two settings decide what may transfer: "Sync changes on" (the file list exchange, adds and deletes from the phone, and files up to the "Large file size") and "Download large files on" (files over it, both directions). Each is Local only, Wi-Fi, Wi-Fi + mobile or Everywhere; large files never go wider than changes. Defaults: changes on Wi-Fi + mobile, large files on Wi-Fi, large from 5 MB (1, 5, 20 or 100 MB). Wi-Fi means an unmetered default network, Wi-Fi + mobile a non-roaming one, Everywhere any default network. A paired computer on the same local network or the phone's hotspot is always allowed, in a local-only session. A file's class is its full size. On a network the levels do not allow, Download now and Send now (a large file from the phone too) ask once ("Download 3.5 GB over mobile data?", Change setting / Cancel / Download); the answer lets that Sync run on the current network and changes no setting; it ends with the Sync, on another network or with a change of the levels, and outlasts a pause. While Your computers is on screen and Avoska is visible, changes are allowed on the current network whatever the levels say, roaming included and without a question, so the setup and the first file list work on any network; large files keep their level, and the exception ends when that screen closes or Avoska leaves the foreground. Automatic runs never get either permission. Download now of a file or folder from its menu and tap to open ignore the levels; Download now asks first where its content would wait, and tap to open asks on a metered or unknown network. An earlier "Sync network" setting maps without widening network use.
 - **Folder size (2026-11-14):** a folder row shows its total size. A partly selected row also shows the selected subtotal.
 - **Installing downloaded apps (2026-12-18):** Avoska declares `REQUEST_INSTALL_PACKAGES`, so Open hands a synced `.apk` to Android's package installer once the user allows Avoska in "Install unknown apps"; without the declaration the installer refuses the package silently. Avoska never installs anything itself. Google Play accepts this permission only with a Permissions Declaration; the Play listing declares it under the core use "File sharing, transfer or management": Avoska transfers files between the user's devices and opens the packages among them. See [flow 8](design/flows.md#8-opening-a-file).
 - **Application ID (2026-11-14):** `app.avoska`. It cannot change after the first Google Play release.
@@ -98,35 +98,42 @@ All decided on 2026-11-02.
   (`Settings.Global.DEVICE_NAME`), with the model as fallback, when Syncthing's own name is
   blank or matches the hostname default. A custom Syncthing name is preserved.
 
-- **First-run automatic folder acceptance:** the wait screen accepts the awaited trusted,
-  connected computer's sole offer after it stays eligible for one second. Offers that need
-  a folder password on either side, offers for previously removed folders, and multiple
-  offers from that computer stay on cards for manual handling. The app creates the
-  receive-only folder paused, installs ignore `*`, then resumes it and opens Files once the
-  folder is configured. Syncthing's Auto Accept flag stays off.
+- **Setup of computers (2026-12-23):** Your computers is the only screen that adds computers, also
+  from Settings. The computers the user adds or restores there form a setup, saved in the app's
+  settings and in no backup. A computer stays in it until it is ready (it shares a folder) and the
+  screen is closed, or until it is removed.
 
-- **First-run navigation follows the state (2026-12-13).** One pure reducer maps the engine's
-  state flow (configured computers with their connection state, pending folder offers per
-  computer, configured folders, whether the configuration and offers have been read) and the
-  user's back stack to the back stack the state requires. It runs on start, on restore, after
-  every navigation and on every change of that state. A configured folder gives Files; a
-  configured computer with a pending offer gives its wait screen, where the offer is accepted
-  automatically when eligible; configured computers without offers give Your computers, which
-  lists each with its connection state and last seen time from Syncthing's device statistics;
-  nothing configured gives Add a device. The app logs the state summary (counts, short device
-  IDs, connection states, offers) with the stack it chose on start, on restore and on each
-  change the state causes. The UI does not wait for particular events, so no
-  screen stays open once the state no longer calls for it. Settings stays reachable from every
-  first-run screen and stays open above the screen the state sets. Every screen above the one
-  the state sets is checked against the state on each pass and stays while the state supports
-  it. Each screen key records whether it was opened in pairing or from Settings, so the same
-  screen can be open in both places. The engine publishes when it has read Syncthing's pending
-  offers; until then a restored wait screen and its password form stay, and the form's Accept
-  waits for its offer. A manual accept re-reads the offer before writing: a new share needs the
-  current matching offer. Accepting a share that is already configured succeeds and keeps its
-  password and the computer's trust; only that computer's own interrupted accept still finishes
-  its setup. Pairing screens are
-  described in [flows.md](design/flows.md) flow 1.
+- **Automatic folder acceptance (2026-12-23):** a folder is accepted without a question when its
+  computer is in the setup, trusted and connected, neither side uses a folder password, the user
+  never removed the folder, and the phone has fewer than 64 folders. A computer joins a folder
+  the phone has only while nothing in it is selected, on the phone or waiting to be sent, because
+  its files then become part of one list; otherwise the phone asks and says so. The accepts run one
+  at a time, only while the app is on the screen, each after its offer has held for one second. The
+  engine checks every condition but the setup again on Syncthing's own configuration, connections
+  and pending folders before it writes. It creates the receive-only folder paused, installs ignore
+  `*`, then resumes it. Syncthing's Auto Accept flag stays off.
+
+- **A computer counts as connected once its cluster configuration arrived (2026-12-23).** A
+  computer that does not know the phone still completes the handshake and closes the connection a
+  second later, on every dial, so the link alone says nothing. That sequence, a connect and a
+  close without a cluster configuration, is what "Found. Waiting for approval" shows; it holds until
+  the computer connects or the session ends.
+
+- **Navigation follows the state (2026-12-13, one setup screen 2026-12-23).** One pure reducer maps the engine's
+  state (computers, pending offers, folders, whether the configuration and offers have been
+  read), the saved setup and the user's back stack to the back stack the state requires. It runs on
+  start, on restore, after every navigation and on every change of that state, and the UI waits for
+  no particular event. The bottom screen is Your computers without a folder and until the user leaves
+  an open setup for Files; otherwise Files or the folder list. Every screen above it is checked
+  on each pass and stays while the state supports it. A screen key records whether it was opened
+  from Your computers or from Settings, so the same screen can be open in both places. The app logs
+  the state summary (counts, short device IDs, connection states, offers, the setup) with the stack it
+  chose. The engine publishes when it has read Syncthing's pending offers; until then a restored
+  password form stays, and its Accept waits for its offer. A manual accept re-reads the offer
+  before writing: a new share needs the current matching offer. Accepting a share that is already
+  configured succeeds and keeps its password and the computer's trust; only that computer's own
+  interrupted accept still finishes its setup. The screens are described in
+  [flows.md](design/flows.md) flow 1.
 
 - **Device changes follow Syncthing (2026-12-10).** Add checks the running configuration and writes once. It uses PUT for a new computer and an empty PATCH for a computer with matching trust. Remove sends one DELETE in an active session. Only HTTP 200 confirms a save. Other responses show an error, and the device list follows the running configuration. On restart the app shows the devices Syncthing loaded. Device changes have no app journal.
 - **Saving a folder password.** The form follows Syncthing's GUI and reports the local configuration save. Syncthing gives a new folder password only to a computer's first connection and downloads through the others, so the app starts a new session after an accept, a change or a restore of one, once no transfer runs. A configured offer opens through the usual navigation. A later peer problem appears in the device row and on Files.
