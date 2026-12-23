@@ -489,9 +489,13 @@ class PairingRecoveryTest {
         fun response(call: Interceptor.Chain): Response {
             val request = call.request()
             polledSince.set(checkNotNull(request.url.queryParameter("since")).toLong())
-            val batch = events.poll(1, TimeUnit.SECONDS)
-            // The wait of a session that ended leaves the events to the next one.
-            if (batch != null && call.call().isCanceled()) events.addFirst(batch)
+            // One wait at a time: that of a session that ended can still take the first events of the
+            // next one. It puts them back before the next one reads, so they stay in order.
+            val batch = synchronized(events) {
+                val taken = events.poll(1, TimeUnit.SECONDS)
+                if (taken != null && call.call().isCanceled()) events.addFirst(taken)
+                taken
+            }
             return eventResponse(request, batch ?: "[]")
         }
 
