@@ -981,12 +981,17 @@ internal class RestSyncEngine(
     }
 
     private fun stillEligible(api: RestApi, config: ConfigSnapshot, offer: FolderOffer): Boolean {
-        if (config.folders.isNotEmpty() || offer.folderId in selection.removedFolders()) return false
-        if (config.devices.none { it.id == offer.deviceId && !it.untrusted }) return false
-        if (offer.deviceId !in parseConnectedDevices(api.get("rest", "system", "connections"))) return false
-        val offers = parsePendingFolders(api.get("rest", "cluster", "pending", "folders"))
-        return !offer.remoteEncrypted && !offer.receiveEncrypted && offers.singleOrNull { it.deviceId == offer.deviceId } == offer
+        // A connection to a computer that is about to refuse the phone does not count.
+        val connected = parseConnectedDevices(api.get("rest", "system", "connections")) intersect live.value.indexActivity.keys
+        val pending = parsePendingFolders(api.get("rest", "cluster", "pending", "folders"))
+        return automaticAcceptAllowed(config, pending, connected, offer, selection.removedFolders(), dataRoot) { id ->
+            inUse(id, selection.rules.value[id].orEmpty(), catalogue.entries(id).isNotEmpty())
+        }
     }
+
+    /** Something in the folder is selected, on the phone, or queued from the phone. */
+    private fun inUse(folderId: String, rules: Map<String, Boolean>, hasCopies: Boolean): Boolean =
+        hasCopies || true in rules.values || changes.guarded(folderId)?.isEmpty() != true
 
     override fun setFolderPassword(folderId: String, deviceId: String, password: String): Deferred<Boolean> {
         val key = folderId to deviceId
@@ -2261,7 +2266,10 @@ internal class RestSyncEngine(
                 else -> Connection.NoDevice
             },
             devices = devices,
-            folders = buildFolders(l),
+            folders = buildFolders(l).map { folder ->
+                val hasCopies = data[folder.id]?.local?.isNotEmpty() ?: catalogue.entries(folder.id).isNotEmpty()
+                folder.copy(inUse = inUse(folder.id, rules[folder.id].orEmpty(), hasCopies))
+            },
             pendingDevices = if (l.running && !offline) l.pendingDevices.filterNot { pending -> devices.any { it.id == pending.id } } else emptyList(),
             pendingOffers = if (l.running) l.offers.filterNot { it.folderId in l.removing } else emptyList(),
             offersRead = l.running && l.offersRead,

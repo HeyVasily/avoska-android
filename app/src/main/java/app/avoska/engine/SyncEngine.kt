@@ -179,7 +179,10 @@ interface SyncEngine {
     /** Accepts [offer]; [password] is the folder password, for an untrusted or encrypting device. */
     suspend fun acceptFolder(offer: FolderOffer, password: String? = null): Boolean
 
-    /** Rechecks first-run eligibility before applying the normal folder acceptance sequence. */
+    /**
+     * Accepts [offer] without a question if [automaticAcceptAllowed] still holds for Syncthing's
+     * own state. Only for a computer the user is setting up, with the app on the screen.
+     */
     suspend fun acceptFolderAutomatically(offer: FolderOffer): AutomaticFolderAcceptResult
 
     /** Submits the write in engine scope and returns its persistence result. */
@@ -308,6 +311,8 @@ data class SharedFolder(
      * current. Unlike [ListSource.LIVE], which says only that the phone's index was read.
      */
     val listCurrent: Boolean = false,
+    /** Something in it is selected, on the phone, or queued from the phone. */
+    val inUse: Boolean = false,
 ) {
     /** A trusted computer shares it: an encrypted-only device never confirms a change. */
     val takesChanges: Boolean get() = deviceIds.any { it !in passwordDeviceIds }

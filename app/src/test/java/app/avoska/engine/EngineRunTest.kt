@@ -269,6 +269,7 @@ class EngineRunTest {
 
         private fun folder(request: Request): JsonObject {
             val id = request.url.pathSegments.last()
+            if (request.method == "DELETE") return folders.remove(id) ?: JsonObject(emptyMap())
             val written = request.body?.let { body -> Json.parseToJsonElement(Buffer().also(body::writeTo).readUtf8()).jsonObject }
             if (written != null) folders[id] = JsonObject(folders[id].orEmpty() + written)
             return folders.getValue(id)

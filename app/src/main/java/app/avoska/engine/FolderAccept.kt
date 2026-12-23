@@ -184,3 +184,29 @@ internal fun newShareAllowed(config: ConfigSnapshot, pending: List<FolderOffer>,
     val needsPassword = current.remoteEncrypted || device.untrusted
     return !current.receiveEncrypted && needsPassword == !password.isNullOrEmpty()
 }
+
+/** The folders the phone may have before an offer that adds one more is no longer accepted by itself. */
+const val AUTOMATIC_FOLDER_LIMIT = 64
+
+/**
+ * Whether [offer] may be accepted without a question, by Syncthing's [config], [pending] offers
+ * and [connected] computers. The caller vouches that the user set up the computer.
+ */
+internal fun automaticAcceptAllowed(
+    config: ConfigSnapshot,
+    pending: List<FolderOffer>,
+    connected: Set<String>,
+    offer: FolderOffer,
+    removed: Set<String>,
+    dataRoot: File,
+    inUse: (String) -> Boolean,
+): Boolean {
+    if (offer.remoteEncrypted || offer.receiveEncrypted || offer.folderId in removed) return false
+    if (config.devices.none { it.id == offer.deviceId && !it.untrusted } || offer.deviceId !in connected) return false
+    // The same folder and computer, with the label and flags the user could see.
+    if (offer !in pending) return false
+    val folder = config.folders.firstOrNull { it.id == offer.folderId }
+        ?: return config.folders.size < AUTOMATIC_FOLDER_LIMIT
+    // The join adds the computer's files to a list the user already keeps files of: that is asked.
+    return isManagedFolder(folder, dataRoot) && !inUse(folder.id)
+}

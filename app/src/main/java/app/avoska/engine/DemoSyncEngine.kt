@@ -297,9 +297,12 @@ class DemoSyncEngine(
 
     override suspend fun acceptFolderAutomatically(offer: FolderOffer): AutomaticFolderAcceptResult = synchronized(lock) {
         val s = state.value
-        if (s.offline || s.folders.isNotEmpty() || offer.folderId in s.removedFolders ||
+        val folder = s.folders.firstOrNull { it.id == offer.folderId }
+        // The rule of automaticAcceptAllowed on the demo's state.
+        if (s.offline || offer.folderId in s.removedFolders ||
             s.devices.none { it.id == offer.deviceId && it.connected && !it.untrusted } ||
-            offer.remoteEncrypted || offer.receiveEncrypted || s.offers.singleOrNull { it.deviceId == offer.deviceId } != offer
+            offer.remoteEncrypted || offer.receiveEncrypted || offer !in s.offers ||
+            if (folder == null) s.folders.size >= AUTOMATIC_FOLDER_LIMIT else s.inUse(folder.id)
         ) {
             val observed = mutableStatus.value
             // The demo can publish its fresh observation immediately while holding the lock.
@@ -588,6 +591,9 @@ class DemoSyncEngine(
     }
 }
 
+private fun DemoState.inUse(folderId: String): Boolean =
+    files.values.any { it.ref.folderId == folderId && (it.keep || it.local != LocalCopy.NONE) }
+
 private val DemoState.canDownload: Boolean
     get() = !offline && !connecting && devices.any { it.connected }
 
@@ -650,7 +656,7 @@ private fun DemoState.toStatus(): EngineStatus {
         devices = if (offline) devices.map { it.copy(connected = false) } else devices,
         folders = folders.map { folder ->
             val current = !offline && !connecting && devices.any { it.connected && it.id in folder.deviceIds }
-            folder.copy(listCurrent = current, listConfirmedMillis = listConfirmed[folder.id])
+            folder.copy(listCurrent = current, listConfirmedMillis = listConfirmed[folder.id], inUse = inUse(folder.id))
         },
         pendingOffers = offers,
         pendingDevices = if (offline) emptyList() else pendingDevices,
