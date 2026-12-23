@@ -282,7 +282,11 @@ class Device:
                         or permission_dialog or volume_overlay or unexpected_system_ui):
                     raise Failure(f"system dialog is showing: {title}")
         ready = status_bar if system_ui else activity_focused
-        return focus[0].strip() if ready and focus_found else None
+        if ready and focus_found:
+            return focus[0].strip()
+        waits.failure(["adb", "shell", WINDOWS], "the screen is not ready" if not ready else
+                      "no window has focus" if focus is None else "the focused window is gone")
+        return None
 
     def system_ui_ready(self):
         boot = self.read("getprop sys.boot_completed")
@@ -363,7 +367,10 @@ class Device:
         if png:
             args.append("-p")
         status, raw = self.adb(*args, binary=True, clean_stderr=True)
-        if self.clear_focus() is None or status != 0 or not raw or (png and not complete_png(raw)):
+        if self.clear_focus() is None or status != 0:
+            return None
+        if not raw or (png and not complete_png(raw)):
+            waits.failure(["adb", *args], "incomplete screenshot")
             return None
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(raw)

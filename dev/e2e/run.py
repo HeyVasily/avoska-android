@@ -511,13 +511,12 @@ class Scenario:
     def screenshot(self, name):
         for theme, mode in (("light", "no"), ("dark", "yes")):
             self.night_mode(mode)
-            if self.device.capture(self.out / "screens" / f"real-{name}-{theme}.png") is None:
-                raise Failure(f"could not capture {name} in {theme} mode")
+            self.wait(15, f"a screenshot of {name} in {theme} mode", self.device.capture,
+                      self.out / "screens" / f"real-{name}-{theme}.png")
         self.night_mode("no")
 
     def transfer_screenshot(self, name):
-        if self.device.capture(self.out.parent / "screenshots" / f"{name}.png") is None:
-            raise Failure(f"could not capture {name}")
+        self.wait(15, f"a screenshot of {name}", self.device.capture, self.out.parent / "screenshots" / f"{name}.png")
 
     def device_millis(self):
         ns = self.device.read("date +%s%N")

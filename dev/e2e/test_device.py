@@ -541,6 +541,14 @@ class FakeDeviceTest(unittest.TestCase):
                 self.assertIs(self.device.capture(target), True if raw == png else None)
                 self.assertEqual(target.exists(), raw == png)
 
+    def test_a_screenshot_waits_for_a_window_with_focus(self):
+        scenario = self.scenario()
+        with patch.object(scenario.device, "clear_focus", side_effect=["focus", None, "focus", "focus"]), \
+             patch.object(scenario.device, "adb", return_value=(0, sample_png())) as adb:
+            scenario.transfer_screenshot("deselect-done")
+        self.assertEqual(adb.call_count, 2)
+        self.assertTrue((self.out.parent / "screenshots" / "deselect-done.png").exists())
+
     def test_pairing_types_and_logs_the_verified_device_id(self):
         scenario = self.scenario()
         typed = []
