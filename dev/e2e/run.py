@@ -15,6 +15,7 @@ import traceback
 
 from dev.e2e.backup import BackupCases, repeated_errors
 from dev.e2e.device import DEV, PKG, REFUSED, Device, Failure, evaluate, negate, waits
+from dev.e2e.screen import SCREENS, ScreenReader
 from dev.e2e.ui import UI
 from dev.resilience.peer import Peer, PeerExited, http_request
 
@@ -86,7 +87,8 @@ class Scenario:
         self.out = out
         self.device = Device(out)
         self.waits = waits.Waits(out / "waits.jsonl")
-        self.ui = UI(self.device, self.wait, self.log)
+        self.screen = ScreenReader(self.device, self.log)
+        self.ui = UI(self.device, self.wait, self.log, self.screen.read)
         self.peer_id = os.environ["PEER_ID"]
         self.peer_dir = Path(os.environ["PEER_DIR"])
         self.phone_id = ""
@@ -567,9 +569,12 @@ class Scenario:
         self.log_access()
         path = self.out / "crash.txt"
         path.write_text(self.device.require("logcat", "-d", "-b", "crash", "-v", "epoch").replace("\r", ""))
-        status, result = waits.run(
-            ["python3", "-I", str(DEV / "crash-coverage.py"), "check", str(path), self.marker, PKG], timeout=30
-        )
+        for package in (SCREENS, PKG):
+            status, result = waits.run(
+                ["python3", "-I", str(DEV / "crash-coverage.py"), "check", str(path), self.marker, package], timeout=30
+            )
+            if package == SCREENS and status == 1:
+                self.log("device: the screen reader crashed, see crash.txt: " + " / ".join(result.splitlines()[:3]))
         if status != 0:
             raise Failure(f"crash buffer check failed (status {status}): {result.strip()}")
 
@@ -1073,9 +1078,11 @@ class Scenario:
         pid = self.device.snapshot["pid"]
         if type(pid) is not int or pid <= 0:
             raise Failure(f"invalid app process ID {pid!r}")
-        maps = self.device.app_read("cat", f"/proc/{pid}/maps")
+        maps, why = waits.explain(lambda: self.device.app_read("cat", f"/proc/{pid}/maps"))
         if maps is None:
-            raise Failure("could not read the app memory mappings")
+            answer, unread = waits.explain(lambda: self.device.completed(f"pidof {PKG}"))
+            now = f"unknown: {unread}" if answer is None else answer[1].decode("utf-8", "replace").strip() or "none"
+            raise Failure(f"could not read the app memory mappings of pid {pid}: {why}; app processes now: {now}")
         (self.out / "maps.txt").write_text(maps)
         start, end = map(int, os.environ["GOJNI_RANGE"].split(":"))
         for line in maps.splitlines():
@@ -1560,6 +1567,11 @@ class Scenario:
         device.adb("uninstall", PKG)
         device.require("install", "-t", os.environ["APK"], timeout=300)
         self.check("debug APK installed")
+        self.screen.start()
+        self.wait(60, "the screen reader answers", self.ui.dump)
+        device.shell("am", "force-stop", SCREENS)
+        self.wait(60, "the screen reader answers again", self.ui.dump)
+        self.check("the screen reader comes back after its process is killed")
         device.shell("pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS")
         demo = ("am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command")
         device.shell(*demo, "enter")
@@ -1606,7 +1618,10 @@ def main():
     except (Failure, waits.Timeout) as error:
         scenario.log(f"CHECK FAILED: {error}")
     finally:
-        success = scenario.collect_diagnostics(success)
+        try:
+            success = scenario.collect_diagnostics(success)
+        finally:
+            scenario.screen.stop()
     if success:
         scenario.log("E2E PASSED")
     return 0 if success else 1

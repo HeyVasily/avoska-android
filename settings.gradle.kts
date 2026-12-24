@@ -48,3 +48,4 @@ dependencyResolutionManagement {
 rootProject.name = "avoska"
 include(":app")
 include(":baselineprofile")
+include(":e2e")

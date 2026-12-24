@@ -15,9 +15,10 @@ from unittest.mock import Mock, call, patch
 
 from dev.e2e.device import CLOSE_DIALOGS, Device, Failure, PACKAGES, PROBE_STATE, REFUSED, WINDOWS, negate, waits
 from dev.e2e.run import (
-    FOLDER, SERIES_FILES, Scenario, background_sync_restarted, background_transfer_finished, not_local,
+    FOLDER, SERIES_FILES, Scenario, background_sync_restarted, background_transfer_finished, main, not_local,
     sync_published_with_reuse,
 )
+from dev.e2e.screen import READ, START
 from dev.e2e.ui import UI
 from dev.e2e.vlc import CLIP, CLIP_PATH, Playback
 
@@ -441,6 +442,86 @@ class FakeDeviceTest(unittest.TestCase):
         with self.fake({**commands, "cat /sdcard/ui.xml": [dump[:-6], 0, ""]}):
             self.assertIsNone(ui.has("Notes.pdf"))
 
+    def test_unreadable_memory_mappings_say_why(self):
+        scenario = self.scenario()
+        scenario.device.snapshot = {"pid": 41}
+        maps, pidof = "run-as app.avoska cat /proc/41/maps", "pidof app.avoska"
+        for answer, running, expected in (
+            (["", 1, "stderr"], ["41\n", 0, ""],
+             r"pid 41: command wrote to stderr \(truncated read\); incomplete device read, remote status 1; app processes now: 41$"),
+            (["", 1, ""], ["57\n", 0, ""], r"pid 41: remote status 1; app processes now: 57$"),
+            (["7f", 0, "cut"], ["", 1, ""], r"pid 41: incomplete device read; app processes now: none$"),
+            (["", 0, "transport"], ["41", 0, "cut"],
+             r"exit code 255; incomplete device read, remote status 0; app processes now: unknown: incomplete device read$"),
+        ):
+            with self.subTest(answer=answer), self.fake({maps: answer, pidof: running}):
+                with self.assertRaisesRegex(Failure, expected):
+                    scenario.verify_engine_mapping()
+        timeout = subprocess.TimeoutExpired("adb", 20, stderr=b"")
+        with patch.object(waits.subprocess, "run", side_effect=timeout), self.assertRaisesRegex(
+                Failure, r"timed out after 20 s; incomplete device read; app processes now: unknown: timed out"):
+            scenario.verify_engine_mapping()
+
+    def test_an_unread_screen_is_unknown_and_says_why(self):
+        scenario = self.scenario()
+        tree = '<hierarchy><node text="Notes.pdf" bounds="[10,10][50,30]" /></hierarchy>'
+        for answer, expected, reason in (
+            ([tree, 0, ""], True, ""), (["busy", 0, ""], None, "busy"), (["incomplete", 0, ""], None, "incomplete"),
+            (["no active window", 0, ""], None, "no active window"), (["", 0, ""], None, "empty answer"),
+            ([tree, 0, "cut"], None, "incomplete device read"), ([tree[:-6], 0, ""], None, "unreadable elements: ParseError"),
+            (["<hierarchy />", 0, ""], None, "unreadable elements: ValueError: no elements"),
+            (["nc: connect: Connection refused", 1, ""], None, "remote status 1"),
+        ):
+            with self.subTest(answer=answer), self.fake({WINDOWS: [CLEAR_WINDOWS, 0, ""], READ: answer}):
+                self.assertIs(negate(scenario.ui.has)("Missing"), expected)
+                seen, why = waits.explain(lambda: scenario.ui.has("Notes.pdf"))
+                self.assertIs(seen, expected)
+                self.assertTrue(why.startswith(reason) and bool(why) == bool(reason), why)
+
+    def test_the_device_restarts_the_reader_until_it_is_uninstalled(self):
+        starts, package = self.out / "starts", self.out / "package"
+        for name, body in (("pm", f"cat {package}"), ("am", f'echo "$*" >> {starts}'), ("log", ":"), ("sleep", ":")):
+            tool = self.out / name
+            tool.write_text(f"#!/bin/sh\n{body}\n")
+            tool.chmod(0o700)
+        self.assertEqual(subprocess.run(["sh", "-c", START], capture_output=True, timeout=10).returncode, 1)
+        package.write_text("package:/data/app/one/base.apk")
+        started = subprocess.run(["sh", "-c", START + " echo $!"], capture_output=True, text=True, timeout=10)
+        pid = int(started.stdout)
+        wait = waits.Waits(self.out / "waits.jsonl")
+        try:
+            wait.wait(10, "a second start", lambda: starts.exists() and len(starts.read_text().splitlines()) > 1)
+            # Another installation has a loop of its own.
+            package.write_text("package:/data/app/two/base.apk")
+            wait.wait(10, "the loop ends", lambda: not Path(f"/proc/{pid}").exists())
+        finally:
+            package.unlink()
+        self.assertIn("instrument -w app.avoska.e2e.screens/.ScreenReader", starts.read_text())
+
+    def test_the_reader_is_stopped_after_the_diagnostics_whatever_the_result(self):
+        for failure, expected in ((None, 0), (Failure("a step"), 1)):
+            scenario = Mock()
+            scenario.run.side_effect = failure
+            scenario.collect_diagnostics.side_effect = lambda success: success
+            with self.subTest(failure=failure), patch("dev.e2e.run.Scenario", return_value=scenario), \
+                    patch.dict(os.environ, {"OUT": str(self.out)}):
+                self.assertEqual(main(), expected)
+            calls = [name for name, _, _ in scenario.mock_calls if name != "log"]
+            self.assertEqual(calls, ["run", "collect_diagnostics", "screen.stop"])
+
+    def test_a_crash_of_the_reader_is_logged_and_does_not_fail_the_run(self):
+        scenario = self.scenario()
+        scenario.marker, scenario.log = "crash-interval-1", Mock()
+        entry = "1765000001.2  7  9 {}\n"
+        dump = entry.format("I AvoskaCrashCheck: crash-interval-1") + entry.format(
+            "E AndroidRuntime: Process: app.avoska.e2e.screens, PID: 7")
+        scenario.device.require = Mock(return_value=dump)
+        scenario.verify_crash_buffer()
+        self.assertIn("the screen reader crashed", scenario.log.call_args[0][0])
+        scenario.device.require.return_value = dump + entry.format("F DEBUG   : pid: 7  >>> app.avoska <<<")
+        with self.assertRaisesRegex(Failure, "crash buffer check failed"):
+            scenario.verify_crash_buffer()
+
     def test_probe_advances_only_on_complete_snapshots(self):
         uri = "content read --uri 'content://app.avoska.e2e/await?"
         first = uri + "after=-1&boot=&timeout=1000'"
@@ -468,9 +549,7 @@ class FakeDeviceTest(unittest.TestCase):
               <node text="{reason}" bounds="[10,40][100,70]" />
             </hierarchy>"""
             with self.subTest(reason=reason), self.fake({
-                WINDOWS: [CLEAR_WINDOWS, 0, ""],
-                "uiautomator dump /sdcard/ui.xml": ["UI hierarchy dumped to: /sdcard/ui.xml", 0, ""],
-                "cat /sdcard/ui.xml": [xml, 0, ""],
+                WINDOWS: [CLEAR_WINDOWS, 0, ""], READ: [xml, 0, ""],
             }):
                 self.assertIs(scenario.paused_for_network(), expected)
 
@@ -556,9 +635,7 @@ class FakeDeviceTest(unittest.TestCase):
         typed = []
 
         def read(command):
-            if command == "uiautomator dump /sdcard/ui.xml":
-                return "UI hierarchy dumped to: /sdcard/ui.xml"
-            self.assertEqual(command, "cat /sdcard/ui.xml")
+            self.assertEqual(command, READ)
             field_text = "".join(typed)
             return ('<hierarchy><node class="android.widget.EditText" focused="true" '
                     f'text="{field_text}" bounds="[0,0][100,30]" /></hierarchy>')

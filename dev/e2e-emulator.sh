@@ -169,6 +169,7 @@ cd "$ROOT"
 ./gradlew --console=plain "${AVOSKA_GRADLE_INFO:--q}" --dependency-verification strict \
   ${AVOSKA_GRADLE_OFFLINE:+"--offline"} assembleDebug
 APK="$ROOT/app/build/outputs/apk/debug/app-debug.apk"
+SCREENS_APK="$ROOT/e2e/build/outputs/apk/debug/e2e-debug.apk"
 # Byte range of the x86_64 bridge library inside the APK, start:end, for the maps check.
 GOJNI_RANGE="$(python3 -I - "$APK" <<'PY'
 import struct, sys, zipfile
@@ -318,7 +319,7 @@ ENGINE_ANNOUNCE_TO="$PEER_ANNOUNCEMENT" ENGINE_ANNOUNCE="$PEER_ID $PEER_ANNOUNCE
 log "peer: device $PEER_ID, listening on tcp://$PEER_BEP, folder '$FOLDER_LABEL' with ${#PEER_FILES[@]} files"
 
 export E2E_TIMEOUT_SCALE="${E2E_TIMEOUT_SCALE:-1}"
-export APK GOJNI_RANGE GATE_PORT PEER_ID PEER_KEY PEER_GUI PEER_BEP PEER_ON_LINK PEER_ANNOUNCED PEER_ANNOUNCEMENT PEER_DIR OUT SCREENSHOTS PEER_FILE_COUNT
+export APK SCREENS_APK GOJNI_RANGE GATE_PORT PEER_ID PEER_KEY PEER_GUI PEER_BEP PEER_ON_LINK PEER_ANNOUNCED PEER_ANNOUNCEMENT PEER_DIR OUT SCREENSHOTS PEER_FILE_COUNT
 export BIND_IP HOST_IP PEER_RUN PEER_WAN_BEP WAN_GATE_PORT
 E2E_PEER_NAMES="$(printf '%s\n' "${PEER_FILES[@]%:*}")"
 E2E_SIZES="${SIZES[*]}"
