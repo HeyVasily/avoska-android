@@ -56,7 +56,7 @@ class ScreenReader : Instrumentation() {
                 return readOnce(deadline)
             } catch (_: ChildNotRead) {
                 Log.i("ScreenReader", "incomplete: an element could not be read")
-                if (SystemClock.uptimeMillis() >= deadline) return "incomplete"
+                if (SystemClock.uptimeMillis() + QUIET_MILLIS >= deadline) return "incomplete"
             }
         }
     }
