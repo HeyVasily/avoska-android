@@ -3,6 +3,8 @@ package app.avoska.backup
 import app.avoska.Preferences
 import app.avoska.engine.DemoData
 import app.avoska.engine.NetworkLevel
+import app.avoska.engine.NetworkMode
+import app.avoska.engine.NetworkServers
 import app.avoska.engine.SyncLevels
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -42,6 +44,30 @@ class BackupFileTest {
         val text = encrypted.toString(Charsets.ISO_8859_1)
         for (hidden in listOf(laptop, "movies", "test key", "folder password")) assertFalse(text.contains(hidden))
         assertFalse("every file has its own salt and nonce", encrypted.contentEquals(BackupFile(document, secrets).encode(password)))
+    }
+
+    @Test
+    fun aPlainFileLeavesOutTheSecretsOfDiscoveryAndRelayServersAndAnEncryptedOneKeepsThem() {
+        val servers = NetworkServers(
+            NetworkMode.CUSTOM,
+            discovery = listOf("https://user:hidden@discovery.example.org:8443/v2/?id=ABC&token=hidden&noannounce", "https://plain.example.org/@v2/"),
+            relays = listOf(
+                "relay://relay.example.org:22067/?id=DEF&token=hidden", "relay://relay.example.org:22067/?id=DEF&token=hidden-too",
+                "relay://relay.example.org:22067?%74oken=hidden#hidden", "dynamic+https://hidden@pool.example.org/endpoint?token=hidden;x",
+            ),
+            stun = listOf("stun.example.org:3478"),
+        )
+        val file = BackupFile(document.copy(settings = document.settings.copy(networkServers = servers)))
+        val plain = checkNotNull(file.encode(""))
+        assertFalse(plain.toString(Charsets.UTF_8).contains("hidden"))
+        assertEquals(
+            servers.copy(
+                discovery = listOf("https://discovery.example.org:8443/v2/?id=ABC&noannounce", "https://plain.example.org/@v2/"),
+                relays = listOf("relay://relay.example.org:22067/?id=DEF", "relay://relay.example.org:22067", "dynamic+https://pool.example.org/endpoint"),
+            ),
+            opened(plain).document.settings.networkServers,
+        )
+        assertEquals(file, opened(checkNotNull(file.encode("1")), "1"))
     }
 
     @Test

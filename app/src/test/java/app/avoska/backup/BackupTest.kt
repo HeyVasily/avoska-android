@@ -142,6 +142,9 @@ class BackupTest {
             good.replace("\"version\":2", "\"version\":1"),
             good.replace("\"keep\":{\"Trips\":true}", "\"keep\":{\"Trips\":\"yes\"}"),
             good.replace("\"untrusted\":true", "\"untrusted\":\"yes\""),
+            // Syncthing could not add a folder with such an ID, so the restore would never end.
+            good.replace("\"id\":\"movies\"", "\"id\":\"..\""),
+            good.replace("\"id\":\"movies\"", "\"id\":\"a/b\""),
             good + " ".repeat(BackupDocument.MAX_BYTES),
         )
         for (text in bad) assertNull(text.take(80), BackupDocument.decode(text.toByteArray()))
@@ -179,6 +182,28 @@ class BackupTest {
         assertEquals(BackupRecord.State(null, false), nextRecord(dated, enabled = false, BackupStep.Delete, encrypted = true, transfer = false, now = 2_000))
         assertEquals(BackupRecord.State(2_000, false), nextRecord(dated, enabled = true, write, encrypted = true, transfer = false, now = 2_000))
         assertNull(nextRecord(dated, enabled = true, write, encrypted = false, transfer = true, now = 2_000))
+    }
+
+    @Test
+    fun aLostSelectionLeavesTheCopyInTheBackupAsItIs() {
+        phone(tmp.root)
+        assertTrue(BackupSource(tmp.root).read() != null)
+        val file = File(tmp.root, "selection.json").apply { writeText("{not json") }
+        assertNull(BackupSource(tmp.root).read())
+        val selection = SelectionStore(file).apply { set("movies", "Series", keep = true) }
+        assertNull("the choices made since are not the whole selection", BackupSource(tmp.root).read())
+        assertTrue(selection.confirm())
+        assertEquals(mapOf("Series" to true), BackupSource(tmp.root).read()?.folders?.single()?.keep)
+    }
+
+    @Test
+    fun aRestoreGivesALostSelectionBackAlsoToAFolderThePhoneHas() {
+        phone(tmp.root)
+        val document = checkNotNull(BackupSource(tmp.root).read())
+        val file = File(tmp.root, "selection.json").apply { writeText("{not json") }
+        val selection = SelectionStore(file).apply { set("movies", "Series", keep = true) }
+        applyLocalRestore(document, AppSettings(), selection, hasFolder = { true }, hasComputer = { true })
+        assertEquals(mapOf("Trips" to true, "Series" to true), SelectionStore(file).snapshot("movies"))
     }
 
     @Test

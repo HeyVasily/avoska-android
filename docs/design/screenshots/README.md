@@ -15,6 +15,7 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Files, On device tab grouped by folder | `files-on-device-light.png` | `files-on-device-dark.png` | `files.html` |
 | Tap to open, downloading | `files-tap-download-light.png` | `files-tap-download-dark.png` | none |
 | Tap to open, metered confirmation | `files-metered-download-light.png` | `files-metered-download-dark.png` | none |
+| Files, syncing, on a 320 dp screen with text at twice its size | `files-syncing-small-light.png` | `files-syncing-small-dark.png` | none |
 | Files, syncing with the time left | `files-syncing-light.png` | `files-syncing-dark.png` | `files.html` |
 | File menu, file on the phone | `files-menu-light.png` | `files-menu-dark.png` | `files-states.html` |
 | Search with results from every folder | `files-search-light.png` | `files-search-dark.png` | none |
@@ -42,6 +43,7 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Pending changes with a computer that asks to connect | `pending-request-light.png` | `pending-request-dark.png` | none |
 | Your computers with a computer that asks to connect | `setup-request-light.png` | `setup-request-dark.png` | none |
 | Rename a computer | `computer-rename-light.png` | `computer-rename-dark.png` | none |
+| A computer with an ignored folder | `computer-ignored-light.png` | `computer-ignored-dark.png` | none |
 | Adding a file from another app | `share-light.png` | `share-dark.png` | none |
 | Built-in player, paused with the controls and system bars | `player-light.png` | `player-dark.png` | none |
 | Files with the bar of a video whose player closed | `player-bar-light.png` | `player-bar-dark.png` | none |
@@ -77,6 +79,7 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Your computers, one of two ready, with its folders | `setup-folders-light.png` | `setup-folders-dark.png` | none |
 | Your computers, offers that need an answer | `setup-offers-light.png` | `setup-offers-dark.png` | none |
 | The scanner after two codes (the emulator draws the camera picture) | `setup-scanner-light.png` | `setup-scanner-dark.png` | none |
+| Files after the selection was lost | `files-selection-lost-light.png` | `files-selection-lost-dark.png` | none |
 | The folder list with Finish setup | `files-finish-setup-light.png` | `files-finish-setup-dark.png` | none |
 
 The system notifications in `first-launch.html` show transfer states. Screens without a mockup follow [ui.md](../ui.md#other-screens).

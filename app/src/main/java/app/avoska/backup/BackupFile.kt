@@ -85,7 +85,7 @@ data class BackupSecrets(val identity: DeviceIdentity?, val passwordFolders: Lis
 
 /**
  * A backup file. Without a password it is the plain [document], as earlier versions exported it, and
- * holds no secrets. With one it is encrypted:
+ * holds no secrets, also not the token of a relay or discovery server. With one it is encrypted:
  *
  * | Bytes | Field |
  * | --- | --- |
@@ -105,7 +105,7 @@ data class BackupFile(val document: BackupDocument, val secrets: BackupSecrets? 
     fun encode(password: String): ByteArray? {
         if (password.isEmpty()) {
             require(secrets == null) { "a plain file holds no secrets" }
-            return document.encode().takeIf { BackupDocument.decode(it) != null }
+            return document.withoutServerSecrets().encode().takeIf { BackupDocument.decode(it) != null }
         }
         require(secrets == null || password.length >= MIN_SECRET_PASSWORD) { "the password is too short" }
         val payload = JsonObject(mapOf("document" to document.toJson()) + secrets?.toJson().orEmpty()).toString().toByteArray(Charsets.UTF_8)

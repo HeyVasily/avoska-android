@@ -44,6 +44,7 @@ import app.avoska.MainActivity
 import app.avoska.R
 import app.avoska.engine.FileRef
 import app.avoska.engine.OpenTarget
+import app.avoska.engine.RestSyncEngine
 import app.avoska.engine.waitUntil
 import app.avoska.open.FileOpener
 import app.avoska.open.OpenResult
@@ -223,6 +224,17 @@ class PlaybackTest {
         open(clip)
         turnScreenOff()
         waitUntil("the video pauses", 30_000) { sessionState() == "PAUSED" }
+    }
+
+    @Test
+    fun syncthingStopsForAVideoOpenedOverTheAppAndRunsAgainAfterIt() = inTheApp {
+        val engine = container.engine as RestSyncEngine
+        waitUntil("Syncthing runs for the app's screen", 60_000) { !engine.noSession.value }
+        open(clip)
+        waitUntil("Syncthing stops while only the video shows", 60_000) { engine.noSession.value }
+        back()
+        waitUntil("Syncthing runs again", 60_000) { !engine.noSession.value }
+        assertEquals("the sound goes on", "PLAYING", sessionState())
     }
 
     @Test

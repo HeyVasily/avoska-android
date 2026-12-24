@@ -3,10 +3,15 @@ package app.avoska.ui
 import android.content.res.Resources
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
@@ -14,14 +19,20 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.MultiParagraph
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.createFontFamilyResolver
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.unit.Density
@@ -42,6 +53,7 @@ import app.avoska.Setup
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FolderOffer
+import app.avoska.engine.MB
 import app.avoska.engine.PendingDevice
 import app.avoska.engine.computerName
 import app.avoska.ui.files.FilesScreen
@@ -57,6 +69,12 @@ import app.avoska.ui.settings.SettingsRow
 import app.avoska.ui.theme.AvoskaTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import app.avoska.ui.files.FilesTopBar
+import app.avoska.ui.files.SelectionLostBanner
+import app.avoska.ui.common.SettingsAction
+import app.avoska.engine.Connection
+import app.avoska.ui.files.ConnectionDetails
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -229,6 +247,106 @@ class LongLabelsTest {
         assertTrue(titleBounds.left == valueBounds.left)
     }
 
+    /** Files while a sync runs, on a small screen with the largest text: a whole row shows between the header and the bar. */
+    @Test
+    fun filesShowsAWholeRowAboveARunningSyncAtDoubleTextSize() {
+        show(width = 320.dp, height = 568.dp) {
+            val scope = rememberCoroutineScope()
+            val engine = remember {
+                val initial = DemoData.initialState()
+                DemoSyncEngine(scope, initial.copy(connecting = false), autoAdvance = false).apply {
+                    startSync()
+                    advance(2_300 * MB)
+                }
+            }
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                FilesScreen(
+                    viewModel { FilesViewModel(engine, AppSettings(), DemoData.FOLDER_ID, "") },
+                    onBack = {}, onOpenFolder = { _, _ -> }, onOpenSettings = {},
+                )
+            }
+        }
+        val header = compose.onNodeWithText(compose.activity.getString(R.string.tab_all_files)).getUnclippedBoundsInRoot()
+        val bar = compose.onNodeWithText("Syncing", substring = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+        val row = compose.onNode(hasText("Courses") and hasClickAction()).getUnclippedBoundsInRoot()
+        assertTrue("the row ${row.top}..${row.bottom} is not between ${header.bottom} and ${bar.top}", row.top >= header.bottom && row.bottom <= bar.top)
+    }
+
+    /** One line, never higher than the 64 dp of an empty top bar, so the list keeps its room. */
+    @Test
+    fun aFolderNameStaysOnOneLineAtDoubleTextSize() {
+        var name by mutableStateOf("Movies")
+        var style = TextStyle.Default
+        show(width = 320.dp) {
+            style = MaterialTheme.typography.titleLarge
+            FolderHeader(name, 2f)
+        }
+        val short = titleLayout(name)
+        val shortSize = shownSize(short, name, style)
+        assertOneLineInTheBar(short)
+        assertFalse("the whole name shows", short.isLineEllipsized(0))
+
+        name = LONG_NAME
+        val long = titleLayout(name)
+        val longSize = shownSize(long, name, style)
+        assertOneLineInTheBar(long)
+        assertTrue("$longSize sp is smaller than $shortSize sp", longSize < shortSize - 1)
+        // The width gives the size only to a few percent: glyph widths do not scale evenly.
+        assertEquals("the smallest size", 14f, longSize, 1f)
+        assertTrue("too long at the smallest size", long.isLineEllipsized(0))
+    }
+
+    @Test
+    fun aLongFolderNameShowsWholeAtNormalTextSize() {
+        show(width = 320.dp) { FolderHeader(LONG_NAME, 1f) }
+        val layout = titleLayout(LONG_NAME)
+        assertTrue("${layout.lineCount} lines", layout.lineCount > 1)
+        visibleText(LONG_NAME)
+    }
+
+    private fun assertOneLineInTheBar(title: TextLayoutResult) {
+        assertEquals("lines", 1, title.lineCount)
+        val height = with(title.layoutInput.density) { title.size.height.toDp() }
+        assertTrue("$height fits the top bar", height <= 64.dp)
+    }
+
+    @Composable
+    private fun FolderHeader(name: String, fontScale: Float) {
+        CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+            FilesTopBar(name, ConnectionDetails(Connection.Online(1, 1), emptyList(), canOpenDiscovery = false), {}, {}, {}, {}) {
+                // As many buttons as Files has.
+                repeat(2) { SettingsAction {} }
+            }
+        }
+    }
+
+    private fun titleLayout(name: String): TextLayoutResult {
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(name).assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        return layouts.single()
+    }
+
+    /**
+     * The font size, in sp, that [layout] of [name] was drawn with. The style in its input is the one before
+     * the size was fitted, so the size follows from the width of the whole name, against that of [style].
+     */
+    private fun shownSize(layout: TextLayoutResult, name: String, style: TextStyle): Float {
+        val density = layout.layoutInput.density
+        val full = TextMeasurer(createFontFamilyResolver(compose.activity), density, LayoutDirection.Ltr).measure(name, style)
+        val ratio = layout.multiParagraph.intrinsics.maxIntrinsicWidth / full.multiParagraph.intrinsics.maxIntrinsicWidth
+        return with(density) { (style.fontSize.toPx() * ratio).toSp().value }
+    }
+
+    @Test
+    fun aBannerWithItsActionBelowHasEvenSidesAndNoGap() {
+        show { SelectionLostBanner {} }
+        val viewport = compose.onNodeWithTag("label viewport").getUnclippedBoundsInRoot()
+        val text = visibleText(compose.activity.getString(R.string.selection_lost))
+        val done = visibleText(compose.activity.getString(R.string.done))
+        assertTrue("$text in $viewport", viewport.right - text.right >= text.left - viewport.left)
+        assertTrue("$done under $text", done.top >= text.bottom && done.top - text.bottom <= 20.dp)
+    }
+
     @Test
     fun onDeviceLabelFitsItsHalf() {
         val label = "Stored here · 123.45 GB"
@@ -243,6 +361,10 @@ class LongLabelsTest {
         val midpoint = (viewport.left + viewport.right) / 2f
         assertTrue("$labelBounds starts in the right half of $viewport", labelBounds.left >= midpoint)
         assertTrue("$labelBounds ends inside $viewport", labelBounds.right <= viewport.right)
+    }
+
+    private companion object {
+        const val LONG_NAME = "Films of the summer holidays"
     }
 
     private fun visibleText(text: String) = compose.onNodeWithText(text, useUnmergedTree = true)
@@ -268,7 +390,7 @@ class LongLabelsTest {
     }
 
     @Suppress("DEPRECATION")
-    private fun show(labels: Map<Int, String> = emptyMap(), width: Dp = 360.dp, content: @Composable () -> Unit) {
+    private fun show(labels: Map<Int, String> = emptyMap(), width: Dp = 360.dp, height: Dp? = null, content: @Composable () -> Unit) {
         val base = compose.activity.resources
         val resources = object : Resources(base.assets, base.displayMetrics, base.configuration) {
             override fun getString(id: Int) = labels[id] ?: base.getString(id)
@@ -276,7 +398,7 @@ class LongLabelsTest {
         }
         compose.setContent {
             CompositionLocalProvider(LocalResources provides resources) {
-                AvoskaTheme { Box(Modifier.requiredWidth(width).testTag("label viewport")) { content() } }
+                AvoskaTheme { Box(Modifier.requiredWidth(width).then(if (height == null) Modifier else Modifier.requiredHeight(height)).testTag("label viewport")) { content() } }
             }
         }
     }

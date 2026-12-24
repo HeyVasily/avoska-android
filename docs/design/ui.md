@@ -54,6 +54,11 @@ header moves it too, so a long header, such as several banners in landscape, can
 away. The status bar area stays covered. The header stays while the list is too short to
 scroll, in search, and over a message.
 
+With text at 1.5 times its size or larger, the connection status takes one line of its own under
+the title and the title stays on one line, smaller if it needs that and then cut short, the On device tab leaves out the size, and the transfer bar has
+less space around it, so a 320 dp screen with text at twice its size still shows a
+whole file row while a sync runs. A tap on the status says all of it.
+
 Pulling the list down, on either tab or on a message such as "Connect …", shows Material's pull to
 refresh indicator under the tabs until a computer of the folder sent its list, or for 30 seconds. The
 folder list has the same gesture under its top bar. Search has none.
@@ -99,7 +104,9 @@ gesture, shrinks the screen into the line. Pending changes lists every change, a
 the change on up to two lines ("Renaming A to B"), its folder and directory ("Movies · Series"), its
 state, and Cancel or Dismiss. With nothing left it says "No change from this phone waits for a
 computer."; while the queue cannot be read it says so instead of listing. An unreadable queue of
-changes shows a banner with Reset changes on Files, which asks first, in place of the line. The top bar, banners, tabs and the line share the screen
+changes shows a banner with Reset changes on Files, which asks first, in place of the line. After the selection was lost, a banner on Files and on the
+folder list says that the files on the phone stay and asks to turn on what else to keep; Done ends it.
+The top bar, banners, tabs and the line share the screen
 background, so the list never shows between them.
 
 While a computer asks to connect, the line stands out in the primary container colour and says "1
@@ -181,7 +188,8 @@ folder list show "1 computer is not ready yet." with Finish setup as a banner.
 Requests to connect show the same card on Your computers, My device ID and in the Devices section
 in Settings. Files shows the one-time introducer offer as a banner.
 A device sheet shows the Introducer switch, the name of the device that introduced it and Rename…,
-whose dialog says "The name on this phone. Leave it empty for the computer's own name."
+whose dialog says "The name on this phone. Leave it empty for the computer's own name." Under it is
+one line per folder whose offer was ignored, "Stop ignoring “Videos”"; the sheet scrolls when they need it.
 On My device ID, Share sends the device ID with the line “In Syncthing choose Add Remote
 Device and paste this ID”. Copy copies the ID alone.
 

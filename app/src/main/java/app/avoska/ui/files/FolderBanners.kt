@@ -1,5 +1,6 @@
 package app.avoska.ui.files
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.rememberScrollState
@@ -22,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.avoska.R
@@ -32,6 +34,8 @@ import app.avoska.ui.common.AppTopBar
 import app.avoska.ui.common.SettingsAction
 import app.avoska.ui.common.FolderAge
 import app.avoska.ui.common.folderAgeText
+import app.avoska.ui.common.isLargeText
+import app.avoska.ui.common.statusText
 import app.avoska.ui.common.TextAndActions
 import app.avoska.ui.settings.SettingsRow
 import app.avoska.ui.settings.passwordProblem
@@ -51,30 +55,47 @@ internal fun FilesTopBar(
 ) {
     val connection = details.connection
     var showStatus by rememberSaveable { mutableStateOf(false) }
-    AppTopBar(
-        title = title,
-        onBack = onBack,
-        subtitle = connectionText(connection),
-        subtitleSuffix = folderAgeText(age),
-        onSubtitleClick = { showStatus = true },
-        subtitleColor = if (connection is Connection.Online) {
-            LocalStatusColors.current.ok
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        actions = {
-            actions()
-            SettingsAction(onOpenSettings)
-        },
-    )
+    val status = connectionText(connection)
+    val ageText = folderAgeText(age)
+    val statusColor = if (connection is Connection.Online) LocalStatusColors.current.ok else MaterialTheme.colorScheme.onSurfaceVariant
+    // Beside the buttons a large text has room for a few letters per line, and the header would fill
+    // a small screen: the status then takes one line of its own, and its sheet says all of it.
+    val largeText = isLargeText()
+    Column {
+        AppTopBar(
+            title = title,
+            onBack = onBack,
+            subtitle = status.takeUnless { largeText },
+            subtitleSuffix = ageText,
+            onSubtitleClick = { showStatus = true },
+            subtitleColor = statusColor,
+            titleOnOneLine = largeText,
+            actions = {
+                actions()
+                SettingsAction(onOpenSettings)
+            },
+        )
+        if (largeText) {
+            Text(
+                statusText(status, ageText),
+                modifier = Modifier.fillMaxWidth().clickable { showStatus = true }.padding(horizontal = 16.dp),
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = statusColor,
+            )
+        }
+    }
     if (showStatus) {
         ModalBottomSheet(onDismissRequest = { showStatus = false }) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
                 Text(
-                    connectionText(connection),
+                    status,
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
+                if (largeText) ageText?.let { Text(it, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
                 details.advice?.let {
                     Text(stringResource(it), modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                 }
@@ -204,6 +225,7 @@ internal fun IntroducerBanner(offer: IntroducerOffer, onAnswer: (Boolean) -> Uni
         Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 10.dp)) {
             Text(
                 stringResource(R.string.introducer_offer, offer.deviceName),
+                modifier = Modifier.padding(end = 8.dp),
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -232,13 +254,14 @@ private fun Banner(text: String, actions: @Composable () -> Unit) {
             text = {
                 Text(
                     text,
-                    modifier = Modifier.padding(vertical = 10.dp),
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
             modifier = Modifier.padding(start = 16.dp, end = 4.dp),
+            textPadding = 10.dp,
+            textEnd = 12.dp,
             actions = actions,
         )
     }
@@ -249,5 +272,13 @@ private fun Banner(text: String, actions: @Composable () -> Unit) {
 internal fun ChangesUnreadableBanner(onReset: () -> Unit) {
     Banner(stringResource(R.string.changes_unreadable)) {
         TextButton(onClick = onReset) { Text(stringResource(R.string.reset_changes), fontSize = 15.sp) }
+    }
+}
+
+/** The selection could not be read: the user chooses again and says when that is done. */
+@Composable
+internal fun SelectionLostBanner(onDone: () -> Unit) {
+    Banner(stringResource(R.string.selection_lost)) {
+        TextButton(onClick = onDone) { Text(stringResource(R.string.done), fontSize = 15.sp) }
     }
 }

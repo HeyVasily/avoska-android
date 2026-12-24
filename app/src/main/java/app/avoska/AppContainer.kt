@@ -1,6 +1,7 @@
 package app.avoska
 
 import android.app.ActivityManager
+import android.app.Application
 import android.app.KeyguardManager
 import android.app.backup.BackupManager
 import android.content.Context
@@ -41,7 +42,6 @@ import app.avoska.engine.decide
 import app.avoska.player.BackgroundVideo
 import app.avoska.player.PlaybackPositions
 import app.avoska.transfer.AndroidTransferHost
-import app.avoska.transfer.HeldLock
 import app.avoska.transfer.localDiscoveryLock
 import app.avoska.transfer.TransferNetwork
 import app.avoska.transfer.RequestNotifications
@@ -251,22 +251,22 @@ class AppContainer(context: Context, demo: Boolean) {
             RequestNotifications(context).createChannel()
             transfers?.syncWaitingForNetwork?.collect(notifications::waitingForNetwork)
         }
-        // Syncthing runs while any activity is visible; the process lifecycle ignores rotation.
+        // Syncthing runs while any activity but the player is visible; the process lifecycle ignores rotation.
         appScope.launch(Dispatchers.Main.immediate) {
             ProcessLifecycleOwner.get().lifecycle.addObserver(
                 object : DefaultLifecycleObserver {
-                    /** Lets Syncthing hear the computers' local announcements while the app is on screen. */
-                    private var discovery: HeldLock? = null
+                    private val onScreen = AppOnScreen(appContext::localDiscoveryLock, engine::setPlayerOnly).also {
+                        (appContext as Application).registerActivityLifecycleCallbacks(it.screens.callbacks)
+                    }
 
                     override fun onStart(owner: LifecycleOwner) {
-                        discovery = appContext.localDiscoveryLock()
+                        onScreen.visible(true)
                         allowance.visible(true)
                         engine.setAppVisible(true)
                     }
 
                     override fun onStop(owner: LifecycleOwner) {
-                        discovery?.release()
-                        discovery = null
+                        onScreen.visible(false)
                         allowance.visible(false)
                         engine.setAppVisible(false)
                         noticeWaitingUpdate()
@@ -287,7 +287,7 @@ class AppContainer(context: Context, demo: Boolean) {
      */
     private fun periodDue(tier: UpdateTier): Boolean =
         updateAllowed(settings.preferences.value.let { it.copy(userHold = it.userHold?.takeIf(UserHold::paused)) }, tier) &&
-            real?.hasSelection() == true
+            real?.hasBackgroundWork() == true
 
     /**
      * The background check of [run] came, or its second try: it starts an automatic run if one is
@@ -298,7 +298,7 @@ class AppContainer(context: Context, demo: Boolean) {
     internal fun startPeriod(run: UpdateRun, internet: Boolean? = null): Boolean {
         if (host == null) return false
         if (run.again) {
-            return updateAllowed(run.tier) && real?.hasSelection() == true && host.startBackgroundUpdate(run)
+            return updateAllowed(run.tier) && real?.hasBackgroundWork() == true && host.startBackgroundUpdate(run)
         }
         val now = System.currentTimeMillis()
         background?.ran(run.tier, now)
@@ -327,7 +327,7 @@ class AppContainer(context: Context, demo: Boolean) {
             host.startBackgroundUpdate(UpdateRun(UpdateTier.URGENT))
         }
         val prefs = settings.preferences.value
-        if (action.notify && prefs.backgroundSync && !prefs.offlineMode && real?.hasSelection() == true) {
+        if (action.notify && prefs.backgroundSync && !prefs.offlineMode && real?.hasBackgroundWork() == true) {
             TransferNotifications(appContext).apply { createChannel() }.notSynced()
         }
     }
