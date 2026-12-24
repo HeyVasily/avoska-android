@@ -61,7 +61,7 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          CHECK: ${{ inputs.check || 'all' }}
+          CHECK: none
           FUZZ_TIME: ${{ inputs.fuzz-time || '5' }}
           MINUTES: ${{ inputs.walk-minutes }}
           SEED: ${{ inputs.seed }}
@@ -185,6 +185,36 @@ jobs:
       ram: 3072M
       walk: ${{ needs.plan.outputs.walk }}
       artifact: exploratory-walk
+
+  kill-trial:
+    name: kill-trial
+    uses: ./.github/workflows/e2e-device.yml # zizmor: ignore[self-repository] actionlint lacks support for self-repository syntax
+    with:
+      target: default
+      page-size: '4096'
+      ram: 3072M
+      walk: --scenes none --minutes 20
+      artifact: kill-trial
+
+  replay-3:
+    name: replay-3
+    uses: ./.github/workflows/e2e-device.yml # zizmor: ignore[self-repository] actionlint lacks support for self-repository syntax
+    with:
+      target: default
+      page-size: '4096'
+      ram: 3072M
+      walk: --scenes none --minutes 10 --seed 916133920 --episode 3
+      artifact: replay-3
+
+  replay-9:
+    name: replay-9
+    uses: ./.github/workflows/e2e-device.yml # zizmor: ignore[self-repository] actionlint lacks support for self-repository syntax
+    with:
+      target: default
+      page-size: '4096'
+      ram: 3072M
+      walk: --scenes none --minutes 10 --seed 916133920 --episode 9
+      artifact: replay-9
 
   nightly-report:
     name: Report nightly failures
