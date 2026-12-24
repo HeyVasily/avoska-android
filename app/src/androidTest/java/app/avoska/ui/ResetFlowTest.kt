@@ -1,5 +1,6 @@
 package app.avoska.ui
 
+import android.content.res.Configuration
 import android.os.ParcelFileDescriptor
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -46,10 +47,21 @@ class ResetFlowTest {
 
     private fun await(id: Int) = compose.waitUntil(30_000) { compose.onAllNodesWithText(text(id)).fetchSemanticsNodes().isNotEmpty() }
 
-    private fun flow() {
+    /** Opens an activity and waits until it has the configuration [ready] asks for; a change recreates it. */
+    private fun open(ready: (Configuration) -> Boolean): ActivityScenario<ComponentActivity> {
+        val scenario = ActivityScenario.launch(ComponentActivity::class.java)
+        compose.waitUntil(30_000) {
+            var matches = false
+            scenario.onActivity { matches = ready(it.resources.configuration) }
+            matches
+        }
+        return scenario
+    }
+
+    private fun flow(ready: (Configuration) -> Boolean) {
         val engine = DemoSyncEngine(scope, autoAdvance = false)
         engine.deleteEverywhere(DemoData.FOLDER_ID, "Notes.pdf")
-        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+        open(ready).use { scenario ->
             scenario.onActivity { activity ->
                 activity.setContent {
                     AvoskaTheme {
@@ -90,7 +102,7 @@ class ResetFlowTest {
     }
 
     @Test
-    fun theDialogsExplainOfferABackupAndConfirm() = flow()
+    fun theDialogsExplainOfferABackupAndConfirm() = flow { true }
 
     /** A dialog takes its density from the display, so the display itself changes. */
     @Test
@@ -99,13 +111,12 @@ class ResetFlowTest {
             shell("wm size 640x1136")
             shell("wm density 320")
             shell("settings put system font_scale 2.0")
-            compose.waitUntil(30_000) { resources.configuration.run { fontScale == 2f && screenWidthDp == 320 } }
-            flow()
+            flow { it.fontScale == 2f && it.screenWidthDp == 320 }
         } finally {
             shell("wm size reset")
             shell("wm density reset")
             shell("settings put system font_scale 1.0")
-            compose.waitUntil(30_000) { resources.configuration.run { fontScale == 1f && screenWidthDp != 320 } }
+            open { it.fontScale == 1f && it.screenWidthDp != 320 }.close()
         }
     }
 

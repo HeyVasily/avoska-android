@@ -12,8 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -24,9 +22,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -43,6 +41,7 @@ import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AppTopBar
 import app.avoska.ui.common.formatSize
 import app.avoska.ui.theme.LocalStatusColors
+import kotlinx.coroutines.flow.first
 
 @Composable
 internal fun SettingsScreen(
@@ -75,6 +74,13 @@ internal fun SettingsScreen(
     LaunchedEffect(viewModel, context) {
         viewModel.removalMessages.collect { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
     }
+    val scroll = rememberScrollState()
+    LaunchedEffect(viewModel) {
+        if (viewModel.revealEnd) {
+            viewModel.revealEnd = false
+            scroll.scrollTo(snapshotFlow { scroll.maxValue }.first { it != Int.MAX_VALUE })
+        }
+    }
     var showAbout by rememberSaveable { mutableStateOf(false) }
     Scaffold(
         topBar = { AppTopBar(stringResource(R.string.settings), onBack = onBack) },
@@ -83,7 +89,7 @@ internal fun SettingsScreen(
         Column(
             Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(padding)
                 .padding(bottom = 16.dp),
         ) {
@@ -195,16 +201,7 @@ internal fun SettingsScreen(
                     }
                 },
             )
-            val reveal = remember { BringIntoViewRequester() }
-            LaunchedEffect(viewModel) {
-                if (viewModel.revealReset) {
-                    viewModel.revealReset = false
-                    reveal.bringIntoView()
-                }
-            }
-            Column(Modifier.bringIntoViewRequester(reveal)) {
-                SettingsRow(title = stringResource(R.string.reset_avoska), onClick = onReset)
-            }
+            SettingsRow(title = stringResource(R.string.reset_avoska), onClick = onReset)
         }
     }
     sheet?.let {

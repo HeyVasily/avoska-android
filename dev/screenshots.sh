@@ -28,11 +28,15 @@ capture() {
   # SystemUI demo mode: fixed clock, full battery and Wi-Fi, no notification icons.
   adb shell settings put global sysui_demo_allowed 1
   local demo=(am broadcast -a com.android.systemui.demo -e command)
-  adb shell "${demo[@]}" enter >/dev/null
-  adb shell "${demo[@]}" clock -e hhmm 1200 >/dev/null
-  adb shell "${demo[@]}" battery -e level 100 -e plugged false >/dev/null
-  adb shell "${demo[@]}" network -e wifi show -e level 4 -e fully true >/dev/null
-  adb shell "${demo[@]}" notifications -e visible false >/dev/null
+  clean_status_bar() {
+    adb shell "${demo[@]}" enter >/dev/null
+    adb shell "${demo[@]}" clock -e hhmm 1200 >/dev/null
+    adb shell "${demo[@]}" battery -e level 100 -e plugged false >/dev/null
+    adb shell "${demo[@]}" network -e wifi show -e level 4 -e fully true >/dev/null
+    adb shell "${demo[@]}" notifications -e visible false >/dev/null
+  }
+  clean_status_bar
+  local screen=normal wanted
   for theme in light dark; do
     "${system_ui[@]}" check "$out"
     if [ "$theme" = dark ]; then adb shell cmd uimode night yes; else adb shell cmd uimode night no; fi
@@ -41,10 +45,18 @@ capture() {
       "${system_ui[@]}" check "$out"
       adb shell am force-stop app.avoska
       # The -small scenes: a screen 320 dp wide with text at twice its size.
-      case $scene in
-        *-small) adb shell 'wm size 640x1136; wm density 320; settings put system font_scale 2.0' ;;
-        *) adb shell 'wm size reset; wm density reset; settings put system font_scale 1.0' ;;
-      esac
+      case $scene in *-small) wanted=small ;; *) wanted=normal ;; esac
+      if [ "$wanted" != "$screen" ]; then
+        if [ "$wanted" = small ]; then
+          adb shell 'wm size 640x1136; wm density 320; settings put system font_scale 2.0'
+        else
+          adb shell 'wm size reset; wm density reset; settings put system font_scale 1.0'
+        fi
+        screen=$wanted
+        # System UI draws its bars again for the new screen and leaves demo mode.
+        sleep 5
+        clean_status_bar
+      fi
       adb shell am start -W -n app.avoska/.MainActivity --es scene "$scene" >/dev/null
       sleep 3
       "${system_ui[@]}" capture "$out/$scene-$theme.png"

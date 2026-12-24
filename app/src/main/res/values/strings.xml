@@ -204,7 +204,7 @@
     <!-- The last row of Settings and its two dialogs. -->
     <string name="reset_avoska">Reset Avoska…</string>
     <string name="reset_title">Reset Avoska?</string>
-    <string name="reset_text">Removes from this phone its device ID, computers, folders and their passwords, settings and downloaded files. Files on the computers stay.</string>
+    <string name="reset_text">This phone loses its device ID, computers, folders and their passwords, settings and downloaded files. Files on the computers stay.</string>
     <plurals name="reset_unsent">
         <item quantity="one">%1$d change not sent to a computer yet will be lost.</item>
         <item quantity="other">%1$d changes not sent to a computer yet will be lost.</item>

@@ -1,11 +1,13 @@
 package app.avoska.ui.settings
 
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -89,7 +91,8 @@ internal fun ResetFlow(viewModel: ResetViewModel, onSaveBackup: () -> Unit) {
             BodyText(stringResource(R.string.reset_text))
             if (shown.computers) BodyText(stringResource(R.string.reset_computers))
             if (shown.googleCopy) BodyText(stringResource(R.string.reset_google))
-            TextButton(onClick = onSaveBackup) { Text(stringResource(R.string.save_backup), fontSize = 15.sp) }
+            // Its text starts where the other lines do.
+            TextButton(onClick = onSaveBackup, contentPadding = PaddingValues(vertical = 8.dp)) { Text(stringResource(R.string.save_backup), fontSize = 15.sp) }
         }
         is ResetDialog.Confirm -> FlowDialog(
             R.string.reset_confirm_title, R.string.reset_action, enabled = !shown.busy, busy = shown.busy, canCancel = !shown.busy,

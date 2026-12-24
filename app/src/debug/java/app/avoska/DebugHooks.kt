@@ -312,7 +312,7 @@ object DebugHooks {
             }
             // dev/screenshots.sh takes the -small ones on a small screen with large text.
             "settings-reset", "reset", "reset-confirm", "reset-small", "reset-confirm-small" -> settings.also {
-                settingsAction = { it.revealReset = true }
+                settingsAction = { it.revealEnd = true }
                 val dialog = when (name.removeSuffix("-small")) {
                     "reset" -> ResetDialog.Explain(unsent = 2, googleCopy = true, computers = true)
                     "reset-confirm" -> ResetDialog.Confirm()

@@ -237,8 +237,8 @@ class SettingsViewModel(
     /** Scrolls the Backup section into view once; for screenshot scenes. */
     internal var revealBackup = false
 
-    /** The same for the last row. */
-    internal var revealReset = false
+    /** Scrolls to the last row once; for screenshot scenes. */
+    internal var revealEnd = false
 
     fun setBackupToGoogle(enabled: Boolean) = settings.setBackupToGoogle(enabled)
 }
