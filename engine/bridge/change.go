@@ -390,7 +390,7 @@ func validChange(c changeRequest) error {
 		if !fs.ValidPath(p) || p == "." || strings.ContainsRune(p, '\\') || !ignoreSafe(p) {
 			return fmt.Errorf("invalid change path %q", p)
 		}
-		// Syncthing skips a temporary name at any level with everything in it.
+		// Syncthing announces no file or folder with a temporary name, at any level of a path.
 		parts := strings.Split(p, "/")
 		if strings.HasPrefix(parts[0], ".st") || slices.ContainsFunc(parts, func(part string) bool {
 			return strings.HasPrefix(part, ".syncthing.") || strings.HasPrefix(part, "~syncthing~")
