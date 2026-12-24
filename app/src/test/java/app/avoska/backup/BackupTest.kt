@@ -142,6 +142,9 @@ class BackupTest {
             good.replace("\"version\":2", "\"version\":1"),
             good.replace("\"keep\":{\"Trips\":true}", "\"keep\":{\"Trips\":\"yes\"}"),
             good.replace("\"untrusted\":true", "\"untrusted\":\"yes\""),
+            // Syncthing could not add a folder with such an ID, so the restore would never end.
+            good.replace("\"id\":\"movies\"", "\"id\":\"..\""),
+            good.replace("\"id\":\"movies\"", "\"id\":\"a/b\""),
             good + " ".repeat(BackupDocument.MAX_BYTES),
         )
         for (text in bad) assertNull(text.take(80), BackupDocument.decode(text.toByteArray()))
