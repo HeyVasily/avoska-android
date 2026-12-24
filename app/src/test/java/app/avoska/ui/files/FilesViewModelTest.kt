@@ -725,6 +725,11 @@ class FilesViewModelTest {
         assertNull(viewModel.uiState.value.noPlayer)
         assertNull(viewModel.uiState.value.message)
 
+        // A share that found no app is not about playing the video.
+        viewModel.opened(OpenRequest(video, null, share = true), OpenResult.NO_APP)
+        assertEquals(FilesMessage.NoApp, withTimeout(TIMEOUT) { viewModel.uiState.first { it.message != null || it.noPlayer != null } }.message)
+        viewModel.messageShown()
+
         // An app package opens again once the user allowed installs in the system screen.
         val apk = OpenRequest(FileRef(DemoData.FOLDER_ID, "App.apk"), null, chooseApp = true)
         viewModel.opened(apk, OpenResult.INSTALL_NOT_ALLOWED)

@@ -623,7 +623,7 @@ class FilesViewModel(
         when (result) {
             OpenResult.OPENED -> it
             OpenResult.MISSING -> it.copy(message = FilesMessage.FileMissing)
-            OpenResult.NO_APP -> if (MimeTypes.isVideo(ref.path)) it.copy(noPlayer = NoPlayer(ref)) else it.copy(message = FilesMessage.NoApp)
+            OpenResult.NO_APP -> if (!request.share && MimeTypes.isVideo(ref.path)) it.copy(noPlayer = NoPlayer(ref)) else it.copy(message = FilesMessage.NoApp)
             OpenResult.INSTALL_NOT_ALLOWED -> it.copy(allowInstalls = AllowInstalls(request))
         }
     }
