@@ -1,6 +1,8 @@
 package app.avoska.ui.settings
 
 import app.avoska.AppSettings
+import app.avoska.R
+import app.avoska.ResetOutcome
 import app.avoska.backup.BackupRecord
 import app.avoska.backup.SettingsBackup
 import app.avoska.engine.DemoData
@@ -48,7 +50,7 @@ class ResetViewModelTest {
         var secure = true
         val engine = DemoSyncEngine(backgroundScope, autoAdvance = false)
         fun explain(shown: SyncEngine = engine): ResetDialog? {
-            val model = ResetViewModel(shown, SettingsBackup(settings, shown, record = record, deviceSecure = { secure }), { false })
+            val model = ResetViewModel(shown, SettingsBackup(settings, shown, record = record, deviceSecure = { secure }), { ResetOutcome.UNCHANGED })
             model.start()
             return model.dialog.value
         }
@@ -78,7 +80,8 @@ class ResetViewModelTest {
         val io = StandardTestDispatcher(testScheduler)
         val engine = DemoSyncEngine(backgroundScope, autoAdvance = false)
         var resets = 0
-        val model = ResetViewModel(engine, SettingsBackup(AppSettings(), engine), { resets++; false }, io)
+        var outcome = ResetOutcome.UNCHANGED
+        val model = ResetViewModel(engine, SettingsBackup(AppSettings(), engine), { resets++; outcome }, io)
         model.confirm()
         model.proceed()
         assertNull(model.dialog.value)
@@ -93,7 +96,11 @@ class ResetViewModelTest {
         assertEquals(ResetDialog.Confirm(busy = true), model.dialog.value)
         runCurrent()
         assertEquals(1, resets)
-        assertEquals(ResetDialog.Confirm(failed = true), model.dialog.value)
+        assertEquals(ResetDialog.Confirm(error = R.string.reset_failed), model.dialog.value)
+        outcome = ResetOutcome.AT_NEXT_START
+        model.confirm()
+        runCurrent()
+        assertEquals(ResetDialog.Confirm(error = R.string.reset_at_next_start), model.dialog.value)
         model.dismiss()
         assertNull(model.dialog.value)
     }

@@ -180,8 +180,8 @@ class AppContainer(context: Context, demo: Boolean) {
         restorePending = { real?.restoreSaved() },
     )
 
-    /** Reset Avoska…: true just before Android ends the process; false when nothing changed. */
-    internal val reset: () -> Boolean = if (demo) ({ false }) else AppReset.of(appContext)::start
+    /** Reset Avoska…; see [AppReset.start]. */
+    internal val reset: () -> ResetOutcome = if (demo) ({ ResetOutcome.UNCHANGED }) else AppReset.of(appContext)::start
 
     /**
      * Applies the local part of a restore that Android saved: the settings, the selection and the

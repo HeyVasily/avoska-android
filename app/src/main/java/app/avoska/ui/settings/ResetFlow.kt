@@ -13,6 +13,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import app.avoska.R
+import app.avoska.ResetOutcome
 import app.avoska.backup.SettingsBackup
 import app.avoska.engine.SyncEngine
 import kotlinx.coroutines.CoroutineDispatcher
@@ -31,15 +32,15 @@ internal sealed interface ResetDialog {
      */
     data class Explain(val unsent: Int?, val googleCopy: Boolean, val computers: Boolean) : ResetDialog
 
-    /** [busy] until Android ends the process. */
-    data class Confirm(val busy: Boolean = false, val failed: Boolean = false) : ResetDialog
+    /** [busy] until Android ends the process; [error]: the text that says how the reset failed. */
+    data class Confirm(val busy: Boolean = false, val error: Int? = null) : ResetDialog
 }
 
 class ResetViewModel(
     private val engine: SyncEngine,
     private val backup: SettingsBackup,
-    /** Clears the app; returns only false when nothing changed, or as the process ends. */
-    private val reset: () -> Boolean,
+    /** Clears the app; returns when that failed, or as the process ends. */
+    private val reset: () -> ResetOutcome,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val current = MutableStateFlow<ResetDialog?>(null)
@@ -70,7 +71,11 @@ class ResetViewModel(
         if ((current.value as? ResetDialog.Confirm)?.busy != false) return
         current.value = ResetDialog.Confirm(busy = true)
         viewModelScope.launch {
-            if (!withContext(io) { reset() }) current.value = ResetDialog.Confirm(failed = true)
+            when (withContext(io) { reset() }) {
+                ResetOutcome.STARTED -> Unit
+                ResetOutcome.UNCHANGED -> current.value = ResetDialog.Confirm(error = R.string.reset_failed)
+                ResetOutcome.AT_NEXT_START -> current.value = ResetDialog.Confirm(error = R.string.reset_at_next_start)
+            }
         }
     }
 }
@@ -99,7 +104,7 @@ internal fun ResetFlow(viewModel: ResetViewModel, onSaveBackup: () -> Unit) {
             viewModel::confirm, viewModel::dismiss,
         ) {
             BodyText(stringResource(R.string.reset_confirm_text))
-            if (shown.failed) BodyText(stringResource(R.string.reset_failed), error = true)
+            shown.error?.let { BodyText(stringResource(it), error = true) }
         }
         null -> Unit
     }

@@ -38,6 +38,7 @@ import app.avoska.AppSettings
 import app.avoska.backup.SettingsBackup
 import app.avoska.DebugHooks
 import app.avoska.R
+import app.avoska.ResetOutcome
 import app.avoska.engine.Connection
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.FolderOffer
@@ -250,7 +251,7 @@ internal fun AppNavigation(
     appScope: CoroutineScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Default) },
     backup: SettingsBackup = remember(engine, settings) { SettingsBackup(settings, engine) },
     /** Reset Avoska…; see [AppContainer.reset]. */
-    reset: () -> Boolean = { false },
+    reset: () -> ResetOutcome = { ResetOutcome.UNCHANGED },
     scanner: Scanner = CameraScanner,
     /** Taps on the notification of requests. */
     openRequests: Flow<Unit> = emptyFlow(),

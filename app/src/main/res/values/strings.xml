@@ -218,6 +218,7 @@
     <string name="reset_confirm_text">This cannot be undone. Avoska closes. Open it again to set it up.</string>
     <string name="reset_action">Reset</string>
     <string name="reset_failed">Android did not reset Avoska. Nothing has changed.</string>
+    <string name="reset_at_next_start">Android did not reset Avoska now. The reset goes on when Avoska next starts.</string>
     <string name="restore_notice_title">Accept this phone on your computers</string>
     <string name="restore_notice_text">A computer that does not know this phone\'s ID has to accept it once: in Syncthing on the computer, add the phone with its device ID, then share each folder with it.</string>
     <string name="add_device">Add device</string>

@@ -168,7 +168,8 @@ internal sealed interface IdentityStep {
     val state: String
 
     data object Delete : IdentityStep { override val state = NO_IDENTITY }
-    data class Keep(override val state: String) : IdentityStep
+    /** [current]: the backup holds the identity the phone runs with. */
+    data class Keep(override val state: String, val current: Boolean = false) : IdentityStep
     class Write(val entity: ByteArray, override val state: String) : IdentityStep
 }
 
@@ -191,8 +192,14 @@ internal fun identityStep(enabled: Boolean, encrypted: Boolean, transfer: Boolea
         PhoneIdentity.Unknown -> return keep
     }
     val hash = sha256(bytes)
-    return if (hash == oldState) keep else IdentityStep.Write(bytes, hash)
+    return if (hash == oldState) IdentityStep.Keep(hash, current = true) else IdentityStep.Write(bytes, hash)
 }
+
+/**
+ * After [step] the copy is of an identity from after the last reset, so a later loss of the data is no
+ * reset. If the run then fails, the phone still has the identity and the next run writes it.
+ */
+internal fun endsReset(step: IdentityStep) = step is IdentityStep.Write || step is IdentityStep.Keep && step.current
 
 /** What Android keeps from one backup run for the next: the state of each entity, empty when unknown. */
 internal data class BackupState(val settings: String = "", val identity: String = "") {

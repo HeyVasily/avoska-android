@@ -223,7 +223,7 @@ class BackupTest {
         val written = step("") as IdentityStep.Write
         assertEquals(entity, written.entity)
         val stored = written.state
-        assertEquals(IdentityStep.Keep(stored), step(stored))
+        assertEquals(IdentityStep.Keep(stored, current = true), step(stored))
         assertTrue("another identity", step("older") is IdentityStep.Write)
         assertEquals(IdentityStep.Keep(stored), step(stored, readable = false))
         // A transfer neither carries nor changes it, whatever else its transport says.
@@ -331,6 +331,44 @@ class BackupTest {
         assertEquals("a status without an ID", PhoneIdentity.Outdated, source.identity("phone", wasReset = true))
         StatusCache(status).save(CachedStatus(certificateId, emptyList(), emptyList()))
         assertTrue(source.identity("phone", wasReset = true) is PhoneIdentity.Current)
+    }
+
+    /** Backup runs of one phone as the agent makes them; a run that [fails] keeps Android's old state. */
+    @Test
+    fun aResetEndsOnceTheNewIdentityIsBackedUp() {
+        var files = tmp.newFolder("before the reset")
+        var stored = "old identity"
+        var wasReset = true
+        fun run(encrypted: Boolean = true, transfer: Boolean = false, fails: Boolean = false): IdentityStep {
+            val step = identityStep(enabled = true, encrypted, transfer, stored) { BackupSource(files).identity("phone", wasReset) }
+            if (!fails) stored = step.state
+            if (endsReset(step)) wasReset = false
+            return step
+        }
+        fun clearStorage() { files = tmp.newFolder() }
+
+        // Without a backup of the new identity the reset stands, also after another clear.
+        phoneWithIdentity(files)
+        run(transfer = true)
+        assertTrue("a transfer", wasReset)
+        run(encrypted = false, fails = true)
+        assertTrue("no encryption", wasReset)
+        clearStorage()
+        assertEquals(IdentityStep.Delete, run())
+        assertTrue(wasReset)
+
+        // A failed run is made up for by the next one, and then clearing the storage is no reset.
+        phoneWithIdentity(files)
+        assertTrue(run(fails = true) is IdentityStep.Write)
+        assertTrue(run() is IdentityStep.Write)
+        assertFalse(wasReset)
+        val copy = stored
+        clearStorage()
+        assertEquals(IdentityStep.Keep(copy), run())
+
+        // The next reset counts again.
+        wasReset = true
+        assertEquals(IdentityStep.Delete, run())
     }
 
     @Test

@@ -16,6 +16,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.avoska.AppSettings
 import app.avoska.R
+import app.avoska.ResetOutcome
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.ui.theme.AvoskaTheme
@@ -67,7 +68,7 @@ class ResetFlowTest {
                     AvoskaTheme {
                         AppNavigation(
                             engine, AppSettings(), listOf(Screen.Files(DemoData.FOLDER_ID), Screen.Settings), onExit = {},
-                            reset = { resets.incrementAndGet(); false },
+                            reset = { resets.incrementAndGet(); ResetOutcome.UNCHANGED },
                         )
                     }
                 }

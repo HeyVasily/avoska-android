@@ -11,6 +11,18 @@ import app.avoska.backup.ResetRecord
 import java.io.File
 import java.nio.file.Files
 
+/** How a reset the user asked for went. */
+enum class ResetOutcome {
+    /** Android clears the data and ends the process. */
+    STARTED,
+
+    /** Android refused, and everything is as it was. */
+    UNCHANGED,
+
+    /** Android refused, and the marker could not be taken back: the next process start resets. */
+    AT_NEXT_START,
+}
+
 /**
  * Reset Avoska: Android stops the app and clears its data, which it does not do in one step. A
  * [marker] outside the data that goes first therefore repeats a clear that was cut short at the next
@@ -31,8 +43,8 @@ internal class AppReset(private val marker: File, private val phone: Phone) {
         fun deleteData()
     }
 
-    /** Starts the reset; returns only when it failed, with everything as it was, or just before the process ends. */
-    fun start(): Boolean {
+    /** Starts the reset; returns when it failed, or just before the process ends. */
+    fun start(): ResetOutcome {
         var before = false
         val cleared = runCatching {
             before = phone.wasReset
@@ -41,11 +53,10 @@ internal class AppReset(private val marker: File, private val phone: Phone) {
             phone.requestBackup()
             phone.clear()
         }.onFailure { Log.w(TAG, "not cleared: ${it.javaClass.simpleName}") }.getOrDefault(false)
-        if (!cleared) {
-            marker.delete()
-            runCatching { phone.wasReset = before }
-        }
-        return cleared
+        if (cleared) return ResetOutcome.STARTED
+        if (!removeMarker()) return ResetOutcome.AT_NEXT_START
+        runCatching { phone.wasReset = before }
+        return ResetOutcome.UNCHANGED
     }
 
     /**
@@ -55,8 +66,13 @@ internal class AppReset(private val marker: File, private val phone: Phone) {
      */
     fun resume(): Boolean {
         if (!marker.exists()) return true
+        val text = runCatching { marker.readText() }.getOrNull()
+        if (text == "") {
+            marker.delete()
+            return true
+        }
         // A marker that cannot be read or counted up could repeat forever.
-        val tries = runCatching { marker.readText().toInt() }.getOrDefault(PLATFORM_TRIES)
+        val tries = text?.toIntOrNull() ?: PLATFORM_TRIES
         Log.i(TAG, "an interrupted reset goes on after $tries tries")
         runCatching {
             phone.wasReset = true
@@ -64,8 +80,14 @@ internal class AppReset(private val marker: File, private val phone: Phone) {
         }.onFailure { Log.w(TAG, "the backup does not know: ${it.javaClass.simpleName}") }
         if (tries < PLATFORM_TRIES && runCatching { write(tries + 1); phone.clear() }.getOrDefault(false)) return false
         phone.deleteData()
-        marker.delete()
+        if (!removeMarker()) Log.w(TAG, "the marker stays: the next start resets again")
         return true
+    }
+
+    /** Deletes the marker, or empties one that cannot be deleted: an empty marker asks for nothing. */
+    private fun removeMarker(): Boolean {
+        if (marker.delete() || !marker.exists()) return true
+        return runCatching { marker.outputStream().use { it.fd.sync() } }.isSuccess
     }
 
     private fun write(tries: Int) {

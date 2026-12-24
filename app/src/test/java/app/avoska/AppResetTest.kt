@@ -1,5 +1,6 @@
 package app.avoska
 
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -37,7 +38,7 @@ class AppResetTest {
     @Test
     fun theMarkerAndTheBackupRequestGoBeforeTheClear() {
         val phone = Phone()
-        assertTrue(AppReset(marker, phone).start())
+        assertEquals(ResetOutcome.STARTED, AppReset(marker, phone).start())
         assertEquals(listOf("backup", "clear 1"), phone.calls)
         assertTrue(phone.wasReset)
         assertTrue(marker.exists())
@@ -47,7 +48,7 @@ class AppResetTest {
     fun aRefusedClearLeavesEverythingAsItWas() {
         for (refusal in listOf({ false }, { throw SecurityException() })) for (before in listOf(false, true)) {
             val phone = Phone(refusal).apply { wasReset = before }
-            assertFalse(AppReset(marker, phone).start())
+            assertEquals(ResetOutcome.UNCHANGED, AppReset(marker, phone).start())
             assertEquals(before, phone.wasReset)
             assertFalse(marker.exists())
             assertTrue(AppReset(marker, phone).resume())
@@ -59,7 +60,7 @@ class AppResetTest {
     fun withoutAMarkerNothingIsCleared() {
         val phone = Phone()
         val nowhere = File(tmp.root, "missing/reset")
-        assertFalse(AppReset(nowhere, phone).start())
+        assertEquals(ResetOutcome.UNCHANGED, AppReset(nowhere, phone).start())
         assertFalse(phone.wasReset)
         assertTrue(AppReset(nowhere, phone).resume())
         assertEquals(emptyList<String>(), phone.calls)
@@ -81,13 +82,55 @@ class AppResetTest {
 
     @Test
     fun aRepeatThatAndroidRefusesOrAnUnreadableMarkerDeletesTheDataAtOnce() {
-        for ((text, clears) in listOf("1" to false, "" to true, "x" to true)) {
+        for ((text, clears) in listOf("1" to false, "x" to true)) {
             marker.writeText(text)
             val phone = Phone({ clears })
             assertTrue(AppReset(marker, phone).resume())
             assertEquals("delete", phone.calls.last())
             assertFalse(marker.exists())
         }
+    }
+
+    /** Files in the directory can then be written, not deleted; [content]: nor written. */
+    private fun lock(content: Boolean) {
+        assertTrue(tmp.root.setWritable(false))
+        if (content) assertTrue(marker.setWritable(false))
+    }
+
+    @After
+    fun unlock() {
+        tmp.root.setWritable(true)
+    }
+
+    @Test
+    fun aMarkerThatCannotBeDeletedIsEmptied() {
+        val refused = Phone({ lock(content = false); false })
+        assertEquals(ResetOutcome.UNCHANGED, AppReset(marker, refused).start())
+        assertFalse(refused.wasReset)
+        assertEquals("", marker.readText())
+        val next = Phone()
+        assertTrue(AppReset(marker, next).resume())
+        assertEquals("nothing is cleared", emptyList<String>(), next.calls)
+
+        // The same after the app deleted its data: the next start does not delete it again.
+        unlock()
+        marker.writeText("2")
+        lock(content = false)
+        assertTrue(AppReset(marker, next).resume())
+        assertTrue(AppReset(marker, next).resume())
+        assertEquals(1, next.calls.count { it == "delete" })
+        unlock()
+        assertTrue(AppReset(marker, next).resume())
+        assertFalse(marker.exists())
+    }
+
+    @Test
+    fun aRefusedResetThatCannotBeTakenBackIsAnnounced() {
+        val phone = Phone({ lock(content = true); false })
+        assertEquals(ResetOutcome.AT_NEXT_START, AppReset(marker, phone).start())
+        assertTrue("the backup knows of the coming reset", phone.wasReset)
+        unlock()
+        assertFalse(AppReset(marker, Phone()).resume())
     }
 
     @Test

@@ -116,6 +116,17 @@ class SettingsBackupAgentTest {
         backUpAChange("Shelf")
         assertNull("the identity stayed after a reset", identity())
 
+        // Once the new identity is in the backup the reset is over: clearing the storage keeps the copy.
+        File(files, "syncthing/cert.pem").writeText(CERTIFICATE)
+        File(files, "syncthing/key.pem").writeText("test key")
+        backUpAChange("Table")
+        checkNotNull(identity()) { "the new identity is not in the backup" }
+        assertFalse("the reset is not over", ResetRecord.isSet(context))
+        File(files, "syncthing/cert.pem").delete()
+        File(files, "syncthing/key.pem").delete()
+        backUpAChange("Lamp")
+        checkNotNull(identity()) { "clearing the storage after a finished reset lost the identity" }
+
         AppSettings(File(files, "settings.properties")).setBackupToGoogle(false)
         backUpUntil("the agent ran with the switch off") { record.read().lastMillis == null }
         assertNull("the copy stayed with the switch off", document())
