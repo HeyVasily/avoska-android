@@ -79,7 +79,7 @@ class Explorer:
         self.device = Device(OUT)
         self.waits = waits.Waits(OUT / "waits.jsonl")
         self.screen = ScreenReader(self.device, self.log)
-        self.ui = UI(self.device, self.waits.wait, self.log, self.screen.read)
+        self.ui = UI(self.device, self.wait, self.log, self.screen.read)
         self.found = []
         self.actions = Counter()
         self.trail = []
@@ -89,8 +89,11 @@ class Explorer:
         with (OUT / "result.txt").open("a") as out:
             print(message, file=out)
 
+    def wait(self, seconds, what, observer, *args):
+        return self.waits.wait(seconds, what, lambda: observer(*args))
+
     def setup(self):
-        device, wait = self.device, self.waits.wait
+        device, wait = self.device, self.wait
         wait(600, "the emulator settles after boot", device.settled)
         wait(600, "System UI ready", device.system_ui_ready)
         wait(30, "a navigation bar sized for this display", device.navigation_bar_ready)
@@ -136,7 +139,7 @@ class Explorer:
         """Brings the app back as the launcher does; the scene keeps a new process on the demo engine."""
         self.device.shell("am", "start", "-W", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER",
                           "-f", flags, "-n", f"{PKG}/.MainActivity", "--es", "scene", scene)
-        self.waits.wait(60, "the app has a process", self.has_process)
+        self.wait(60, "the app has a process", self.has_process)
 
     def has_process(self):
         self.pid = self.device.read(f"pidof {PKG} || true")
@@ -181,11 +184,11 @@ class Explorer:
         else:
             self.trail.append("home, end of the process, return" if kind == "kill" else "home, return")
             self.ui.key("HOME")
-            self.waits.wait(20, "the app left the screen", negate(self.ui.avoska_on_top))
+            self.wait(20, "the app left the screen", negate(self.ui.avoska_on_top))
             self.check_process()
             if kind == "kill":
                 self.device.app_read("kill", "-9", self.pid)
-                self.waits.wait(20, "the process ended", self.process_gone)
+                self.wait(20, "the process ended", self.process_gone)
             self.open(scene)
 
     def process_gone(self):
