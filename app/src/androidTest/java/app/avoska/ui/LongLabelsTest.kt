@@ -7,7 +7,11 @@ import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
@@ -23,8 +27,12 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.MultiParagraph
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.createFontFamilyResolver
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.unit.Density
@@ -66,6 +74,7 @@ import app.avoska.ui.files.SelectionLostBanner
 import app.avoska.ui.common.SettingsAction
 import app.avoska.engine.Connection
 import app.avoska.ui.files.ConnectionDetails
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -263,36 +272,68 @@ class LongLabelsTest {
         assertTrue("the row ${row.top}..${row.bottom} is not between ${header.bottom} and ${bar.top}", row.top >= header.bottom && row.bottom <= bar.top)
     }
 
+    /** One line, never higher than the 64 dp of an empty top bar, so the list keeps its room. */
     @Test
     fun aFolderNameStaysOnOneLineAtDoubleTextSize() {
-        val height = folderNameHeight("Movies", 2f)
-        assertTrue("$height is one line", height < 45.dp)
+        var name by mutableStateOf("Movies")
+        var style = TextStyle.Default
+        show(width = 320.dp) {
+            style = MaterialTheme.typography.titleLarge
+            FolderHeader(name, 2f)
+        }
+        val short = titleLayout(name)
+        val shortSize = shownSize(short, name, style)
+        assertOneLineInTheBar(short)
+        assertFalse("the whole name shows", short.isLineEllipsized(0))
+
+        name = LONG_NAME
+        val long = titleLayout(name)
+        val longSize = shownSize(long, name, style)
+        assertOneLineInTheBar(long)
+        assertTrue("$longSize sp is smaller than $shortSize sp", longSize < shortSize - 1)
+        assertEquals("the smallest size", 14f, longSize, 0.5f)
+        assertTrue("too long at the smallest size", long.isLineEllipsized(0))
     }
 
     @Test
-    fun aLongFolderNameStaysOnOneLineAtDoubleTextSize() {
-        val height = folderNameHeight(LONG_NAME, 2f)
-        assertTrue("$height is one line", height < 45.dp)
-    }
-
-    @Test
-    fun aLongFolderNameTakesTheLinesItNeedsAtNormalTextSize() {
-        val height = folderNameHeight(LONG_NAME, 1f)
-        assertTrue("$height is more than one line", height > 45.dp)
+    fun aLongFolderNameShowsWholeAtNormalTextSize() {
+        show(width = 320.dp) { FolderHeader(LONG_NAME, 1f) }
+        val layout = titleLayout(LONG_NAME)
+        assertTrue("${layout.lineCount} lines", layout.lineCount > 1)
         visibleText(LONG_NAME)
     }
 
-    private fun folderNameHeight(name: String, fontScale: Float): Dp {
-        show(width = 320.dp) {
-            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
-                FilesTopBar(name, ConnectionDetails(Connection.Online(1, 1), emptyList(), canOpenDiscovery = false), {}, {}, {}, {}) {
-                    // As many buttons as Files has.
-                    repeat(2) { SettingsAction {} }
-                }
+    private fun assertOneLineInTheBar(title: TextLayoutResult) {
+        assertEquals("lines", 1, title.lineCount)
+        val height = with(title.layoutInput.density) { title.size.height.toDp() }
+        assertTrue("$height fits the top bar", height <= 64.dp)
+    }
+
+    @Composable
+    private fun FolderHeader(name: String, fontScale: Float) {
+        CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+            FilesTopBar(name, ConnectionDetails(Connection.Online(1, 1), emptyList(), canOpenDiscovery = false), {}, {}, {}, {}) {
+                // As many buttons as Files has.
+                repeat(2) { SettingsAction {} }
             }
         }
-        val bounds = compose.onNodeWithText(name).assertIsDisplayed().getUnclippedBoundsInRoot()
-        return bounds.bottom - bounds.top
+    }
+
+    private fun titleLayout(name: String): TextLayoutResult {
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(name).assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        return layouts.single()
+    }
+
+    /**
+     * The font size, in sp, that [layout] of [name] was drawn with. The style in its input is the one before
+     * the size was fitted, so the size follows from the width of the whole name, against that of [style].
+     */
+    private fun shownSize(layout: TextLayoutResult, name: String, style: TextStyle): Float {
+        val density = layout.layoutInput.density
+        val full = TextMeasurer(createFontFamilyResolver(compose.activity), density, LayoutDirection.Ltr).measure(name, style)
+        val ratio = layout.multiParagraph.intrinsics.maxIntrinsicWidth / full.multiParagraph.intrinsics.maxIntrinsicWidth
+        return with(density) { (style.fontSize.toPx() * ratio).toSp().value }
     }
 
     @Test
