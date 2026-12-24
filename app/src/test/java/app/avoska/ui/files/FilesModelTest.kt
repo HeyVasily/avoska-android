@@ -222,4 +222,17 @@ class FilesModelTest {
         assertEquals(ChangesSummary(failedCopies = 1, copying = 1, waiting = 1), changesSummary(listOf(failed, copying, waiting)))
         assertEquals(3, changesSummary(listOf(failed, copying, waiting)).count)
     }
+
+    @Test
+    fun aChangeThatWasNotSentComesFirstAndTheBarOffersToTryAgain() {
+        fun change(id: String, state: PhoneChange.State, failures: Int) =
+            PhoneChange(id, DemoData.FOLDER_ID, PhoneChange.Kind.DELETE, from = id, state = state, failures = failures)
+        val rows = pendingChangeRows(
+            listOf(change("waits", PhoneChange.State.QUEUED, 0), change("sent", PhoneChange.State.CONFIRMED, 1), change("failed", PhoneChange.State.QUEUED, 1)),
+            emptyMap(),
+        )
+        assertEquals(listOf("failed", "waits", "sent"), rows.map { it.change.id })
+        assertEquals(ChangesSummary(sent = 1, waiting = 1, notSent = 1), changesSummary(rows))
+        assertEquals(BarAction.TRY_AGAIN, barAction(engine.status.value.copy(queuedChanges = 2, failedChanges = 1)))
+    }
 }

@@ -86,7 +86,7 @@ internal fun barAction(status: EngineStatus): BarAction? {
     val sends = status.queuedChanges > 0
     return when {
         !downloads && !sends -> null
-        status.failure != null && status.networkWaits.isEmpty() -> BarAction.TRY_AGAIN
+        (status.failure != null || status.failedChanges > 0) && status.networkWaits.isEmpty() -> BarAction.TRY_AGAIN
         downloads -> BarAction.DOWNLOAD_NOW
         else -> BarAction.SEND_NOW
     }

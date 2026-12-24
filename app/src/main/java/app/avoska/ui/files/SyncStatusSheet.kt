@@ -194,7 +194,11 @@ private fun sheetText(details: SyncDetails, labels: Map<String, String>): String
             SyncFailure.OUT_OF_SPACE, SyncFailure.OTHER -> R.string.sheet_failed_text
         },
     )
-    is SyncReason.ChangesFailed -> changeText(reason.change, labels[reason.change.folderId] ?: reason.change.folderId)
+    is SyncReason.ChangesFailed -> stringResource(
+        R.string.sheet_changes_failed_text,
+        changeText(reason.change, labels[reason.change.folderId] ?: reason.change.folderId),
+        changeProblemText(reason.change.problem),
+    )
 }
 
 /** The sheet's one button: its label and what it does; null while there is nothing to do. */

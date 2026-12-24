@@ -304,6 +304,7 @@ const (
 	refused    outcome = "refused"    // a path no longer holds the phone's copy
 	stopped    outcome = "stopped"    // the change is held after a stage
 	cancelled  outcome = "cancelled"
+	failed     outcome = "failed"
 )
 
 func (g *group) libPath(name string) string {
@@ -375,6 +376,8 @@ type changeProgress struct {
 	Held        bool
 	Reason      string
 	Error       string
+	SpaceNeeded int64
+	SpaceFree   int64
 	ConfirmedBy string
 	Partial     bool
 	Mine        []string
@@ -446,7 +449,7 @@ func (g *group) wait() outcome {
 	if p.Held {
 		return stopped
 	}
-	if p.State == "failed" {
+	if p.State == "failed" && p.Reason != "no-space" {
 		g.t.Fatalf("change failed: %+v", p)
 	}
 	if p.State == "applied" {
@@ -1527,6 +1530,33 @@ func TestPhoneChangeCancel(t *testing.T) {
 			assertRestored(t, g)
 		})
 	}
+}
+
+// A rename without room for its copy says how much it needs, leaves everything
+// as it was, and goes through once there is room.
+func TestPhoneChangeWithoutSpace(t *testing.T) {
+	files := map[string][]byte{"a.bin": randomData(20, 200<<10)}
+	g := newGroup(t, 1, files)
+	g.hold("a.bin")
+	before := snapshots(t, g)
+	size := int64(len(files["a.bin"]))
+	t.Cleanup(func() { bridge.SetFreeSpaceForTest(-1) })
+
+	bridge.SetFreeSpaceForTest(size - 1)
+	c := change{Kind: "rename", From: "a.bin", To: "b.bin"}
+	if got := g.apply(c, stageAll); got != failed || g.last.SpaceNeeded != size || g.last.SpaceFree != size-1 {
+		t.Fatalf("without space: %s %+v", got, g.last)
+	}
+	assertRestored(t, g)
+	assertPeers(t, g, before, nil, nil)
+
+	bridge.SetFreeSpaceForTest(size)
+	if got := g.apply(c, stageAll); got != applied {
+		t.Fatalf("with space: %s %+v", got, g.last)
+	}
+	g.waitSettled()
+	assertPeers(t, g, before, []string{"a.bin"}, map[string][]byte{"b.bin": files["a.bin"]})
+	assertRestored(t, g)
 }
 
 // The phone renames a file while a computer creates a newer file at the new

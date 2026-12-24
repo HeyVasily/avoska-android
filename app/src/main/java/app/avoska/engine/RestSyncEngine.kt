@@ -2120,13 +2120,13 @@ internal class RestSyncEngine(
                     // was not recorded, but a computer's newer file took the new one: the phone's
                     // copy is the only one left, so it goes under a conflict name.
                     val name = PhoneChanges.conflictName(checkNotNull(entry.to), wallClock(), live.value.deviceId.take(7))
-                    changes.update(entry.id) { it.copy(to = name) }
+                    changes.update(entry.id) { it.copy(to = name, failures = 0, problem = null) }
                     DiagnosticLog.info("A computer's file took the new name of a file renamed on the phone; it is sent under a conflict name")
                 }
                 entry.kind == PhoneChange.Kind.NEW -> {
                     // A computer's newer file took the name: the phone's file goes under a conflict name.
                     val name = PhoneChanges.conflictName(checkNotNull(entry.to), wallClock(), live.value.deviceId.take(7))
-                    changes.update(entry.id) { it.copy(to = name) }
+                    changes.update(entry.id) { it.copy(to = name, failures = 0, problem = null) }
                     DiagnosticLog.info("A computer's file took the name of a file added on the phone; it is sent under a conflict name")
                 }
                 else -> {
@@ -2140,7 +2140,7 @@ internal class RestSyncEngine(
             }
             "cancelled" -> Unit
             else -> {
-                changes.update(entry.id) { it.copy(failures = it.failures + 1) }
+                changes.update(entry.id) { it.copy(failures = it.failures + 1, problem = ChangeProblem.of(progress)) }
                 DiagnosticLog.info("Change from the phone not sent ($kind): ${progress.reason.ifEmpty { progress.error }}")
             }
         }
@@ -2397,6 +2397,7 @@ internal class RestSyncEngine(
             networkPending = networkPending,
             lastSyncMillis = l.lastSync,
             queuedChanges = availability.queued.size,
+            failedChanges = availability.queued.count { it.failures > 0 },
             waitingBytes = pending.filter { decision.classOf(it.size) in waits }.sumOf { it.size },
             waitingChanges = availability.queued.count { classOf(it, decision.largeBytes) in waits },
             waitingSendBytes = availability.queued

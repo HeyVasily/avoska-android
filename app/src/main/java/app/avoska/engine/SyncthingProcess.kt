@@ -93,6 +93,9 @@ data class ChangeProgress(
     val mine: List<String> = emptyList(),
     val reason: String = "",
     val error: String = "",
+    /** Of the reason no-space, when known before a copy began. */
+    val spaceNeeded: Long = 0,
+    val spaceFree: Long = 0,
     val partial: Boolean = false,
     val bytesDone: Long = 0,
     val bytesTotal: Long = 0,
@@ -211,6 +214,8 @@ internal object BridgeProcess : SyncthingProcess {
             mine = (item["mine"] as? JsonArray)?.map { it.jsonPrimitive.content }.orEmpty(),
             reason = item.text("reason"),
             error = item.text("error"),
+            spaceNeeded = item.number("spaceNeeded"),
+            spaceFree = item.number("spaceFree"),
             partial = item["partial"]?.jsonPrimitive?.booleanOrNull == true,
             bytesDone = item.number("bytesDone"),
             bytesTotal = item.number("bytesTotal"),

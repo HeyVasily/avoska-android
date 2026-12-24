@@ -466,6 +466,8 @@ data class EngineStatus(
     val offersRead: Boolean = listSource == ListSource.LIVE,
     /** Changes from the phone waiting to be sent: a Sync sends them even with nothing to download. */
     val queuedChanges: Int = 0,
+    /** Of [queuedChanges], those whose last attempt failed. */
+    val failedChanges: Int = 0,
     /** Bytes of the selected files whose class waits for its network ([networkWaits]). */
     val waitingBytes: Long = 0,
     /** Of [queuedChanges], those whose class waits for its network: all of them, or large new files. */

@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -169,11 +170,15 @@ type changeResult struct {
 }
 
 type changeProgress struct {
-	State       string `json:"state"` // running, applied, superseded, refused, cancelled, failed
-	Stage       string `json:"stage"`
-	Held        bool   `json:"held,omitempty"` // stopped by SetChangeHoldForTest
-	Reason      string `json:"reason,omitempty"`
-	Error       string `json:"error,omitempty"`
+	State  string `json:"state"` // running, applied, superseded, refused, cancelled, failed
+	Stage  string `json:"stage"`
+	Held   bool   `json:"held,omitempty"` // stopped by SetChangeHoldForTest
+	Reason string `json:"reason,omitempty"`
+	Error  string `json:"error,omitempty"`
+	// SpaceNeeded and SpaceFree are the bytes of a no-space failure, when
+	// the check before a copy found it.
+	SpaceNeeded int64  `json:"spaceNeeded,omitempty"`
+	SpaceFree   int64  `json:"spaceFree,omitempty"`
 	ConfirmedBy string `json:"confirmedBy,omitempty"`
 	Partial     bool   `json:"partial,omitempty"`
 	// Mine lists the paths whose global entry is the phone's result, when
@@ -233,7 +238,21 @@ var (
 	errScanTimeout = errors.New("a scan did not finish in time")
 	// holdStage is the stage after which a change waits, for tests.
 	holdStage string
+	// freeSpaceForTest replaces the free space a change finds, unless negative.
+	freeSpaceForTest atomic.Int64
 )
+
+func init() { freeSpaceForTest.Store(-1) }
+
+// spaceError is errNoSpace with the numbers the user can act on.
+type spaceError struct{ needed, free int64 }
+
+func (e *spaceError) Error() string { return errNoSpace.Error() }
+func (e *spaceError) Unwrap() error { return errNoSpace }
+
+// SetFreeSpaceForTest makes every later change find this much free space; a
+// negative number turns it off.
+func SetFreeSpaceForTest(bytes int64) { freeSpaceForTest.Store(bytes) }
 
 // SetChangeHoldForTest makes every later change wait after stage until
 // ResumeChangeForTest or a cancel; "" turns it off. The progress then
@@ -621,6 +640,10 @@ func (j *changeJob) run(ctx context.Context, r *running, holdAt string) {
 			j.progress.Reason = "syncthing-stopped"
 		case errors.Is(err, errNoSpace), errors.Is(err, unix.ENOSPC), errors.Is(err, unix.EDQUOT):
 			j.progress.Reason = "no-space"
+			var space *spaceError
+			if errors.As(err, &space) {
+				j.progress.SpaceNeeded, j.progress.SpaceFree = space.needed, space.free
+			}
 		default:
 			var pathErr *fs.PathError
 			if errors.As(err, &pathErr) {
@@ -978,12 +1001,16 @@ func (j *changeJob) checkSpace(need int64) error {
 	if need == 0 {
 		return nil
 	}
-	var st unix.Statfs_t
-	if err := unix.Statfs(j.dir, &st); err != nil {
-		return err
+	free := freeSpaceForTest.Load()
+	if free < 0 {
+		var st unix.Statfs_t
+		if err := unix.Statfs(j.dir, &st); err != nil {
+			return err
+		}
+		free = int64(st.Bavail) * int64(st.Bsize)
 	}
-	if int64(st.Bavail)*int64(st.Bsize) < need {
-		return errNoSpace
+	if free < need {
+		return &spaceError{needed: need, free: free}
 	}
 	return nil
 }

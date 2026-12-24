@@ -183,8 +183,13 @@ class PhoneChangeFinishTest {
         val entry = changes.add(PhoneChange("", FOLDER, PhoneChange.Kind.RENAME, from = "a.mkv", to = "b.mkv")).getOrThrow()
         val engine = engine(selection, catalogue, changes)
 
+        runBlocking { engine.endChange(entry, ChangeProgress("failed", reason = "no-space", spaceNeeded = 3, spaceFree = 2)) }
+        val failed = changes.changes.value.single()
+        assertEquals(1 to ChangeProblem(ChangeProblem.Reason.NO_SPACE, 3, 2), failed.failures to failed.problem)
+
         runBlocking { engine.endChange(entry, ChangeProgress("superseded", mine = listOf("a.mkv"))) }
         val requeued = changes.changes.value.single()
+        assertEquals("an attempt with a result ends the row of failures", 0 to null, requeued.failures to requeued.problem)
         assertEquals("a.mkv", requeued.from)
         assertTrue(requeued.to.orEmpty(), requeued.to.orEmpty().matches(Regex("""b\.sync-conflict-\d{8}-\d{6}-.*\.mkv""")))
         assertTrue("the only copy stays guarded", copy.exists())

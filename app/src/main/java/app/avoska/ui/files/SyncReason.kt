@@ -124,6 +124,6 @@ private fun workReason(status: EngineStatus, run: SyncStatus?, prefs: Preference
     }
     // Without the list the app does not know what waits.
     status.failure?.takeIf { waits || it == SyncFailure.LIST_UNREAD }?.let { return SyncReason.Failed(it) }
-    val failed = changes.filter { it.failures > 0 && it.state == PhoneChange.State.QUEUED }
+    val failed = changes.filter { it.notSent }
     return failed.firstOrNull()?.let { SyncReason.ChangesFailed(failed.size, it) }
 }

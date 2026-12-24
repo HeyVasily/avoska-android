@@ -149,6 +149,8 @@
     <string name="failure_refused_text">Android refused the download.</string>
     <!-- "Sync failed" without a cause the app can name. -->
     <string name="sheet_failed_text">The log has the details.</string>
+    <!-- %1$s is a change, as in "Deleting Plan.pdf"; %2$s is a change_problem text. -->
+    <string name="sheet_changes_failed_text">%1$s: %2$s.</string>
     <plurals name="sheet_changes_failed">
         <item quantity="one">%1$d change was not sent</item>
         <item quantity="other">%1$d changes were not sent</item>
@@ -915,6 +917,29 @@
     <string name="share_open_failed">A shared file could not be opened. Share it again from its app.</string>
     <string name="change_waiting">sent with the next Sync</string>
     <string name="change_confirmed">sent</string>
+    <!-- State of a change from the phone whose last attempt failed; the next Sync tries again. -->
+    <string name="change_not_sent">not sent</string>
+    <!-- %1$s is one of the change_problem texts, as in "not sent: no computer confirmed it". -->
+    <string name="change_not_sent_because">not sent: %1$s</string>
+    <!-- %1$s is what the change needs, %2$s what is free. -->
+    <string name="change_problem_space">%1$s of free space needed, %2$s is free</string>
+    <string name="change_problem_not_confirmed">no computer confirmed it</string>
+    <string name="change_problem_storage">the phone’s storage gave an error</string>
+    <string name="change_problem_other">Syncthing could not finish it</string>
+    <!-- The same on the one line of a row in Files, so in few words. -->
+    <string name="change_problem_space_short">not enough space</string>
+    <string name="change_problem_not_confirmed_short">not confirmed</string>
+    <string name="change_problem_storage_short">storage error</string>
+    <!-- Strip of changes from the phone on Files and the folder list: none of them was sent. One line. -->
+    <plurals name="changes_not_sent">
+        <item quantity="one">%1$d change not sent</item>
+        <item quantity="other">%1$d changes not sent</item>
+    </plurals>
+    <!-- Part of the strip of changes, as in "1 not sent · 2 wait for the next Sync". -->
+    <plurals name="changes_part_not_sent">
+        <item quantity="one">%1$d not sent</item>
+        <item quantity="other">%1$d not sent</item>
+    </plurals>
     <!-- Strip of changes from the phone on Files and the folder list: all of them wait for the next Sync. One line. -->
     <plurals name="changes_waiting">
         <item quantity="one">%1$d change waits for the next Sync</item>
