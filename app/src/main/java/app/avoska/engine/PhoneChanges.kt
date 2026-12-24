@@ -244,6 +244,8 @@ class PhoneChanges(
 
     private fun save(next: List<PhoneChange>): Exception? {
         if (!intact) return RefusedChange(ChangeRefusal.STORAGE)
+        // One entry that [load] refuses would make the whole queue unreadable.
+        if (!next.all(::validShape)) return RefusedChange(ChangeRefusal.INVALID_NAME)
         return try {
             write(file, toJson(next))
             mutable.value = next

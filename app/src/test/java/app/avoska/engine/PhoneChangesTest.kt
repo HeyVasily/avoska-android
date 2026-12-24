@@ -101,6 +101,27 @@ class PhoneChangesTest {
     }
 
     @Test
+    fun aChangeTheQueueCouldNotReadAgainIsRefusedAndTheQueueStaysReadable() {
+        val s = store()
+        val good = s.add(rename("a.mkv", "b.mkv")).getOrThrow()
+        val bad = listOf(
+            rename("c.mkv", "c.mkv"),
+            rename("Trip", "Archive").copy(directory = true),
+            rename("d.mkv", "e.mkv").copy(files = listOf("x")),
+            PhoneChange("", "media", PhoneChange.Kind.DELETE, from = "f.mkv", to = "g.mkv"),
+            PhoneChange("", "media", PhoneChange.Kind.NEW, from = "h.mkv", to = "i.mkv"),
+        )
+        for (change in bad) {
+            assertEquals("$change", ChangeRefusal.INVALID_NAME, (s.add(change).exceptionOrNull() as? PhoneChanges.RefusedChange)?.refusal)
+            assertFalse("$change", s.replace(good.id, listOf(change)))
+            assertFalse("$change", s.update(good.id) { change.copy(id = it.id) })
+        }
+        val again = store()
+        assertTrue(again.intact)
+        assertEquals(listOf(good), again.changes.value)
+    }
+
+    @Test
     fun anAttemptSurvivesARestart() {
         val s = store()
         val entry = s.add(rename("a.mkv", "b.mkv")).getOrThrow()
