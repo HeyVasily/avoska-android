@@ -22,6 +22,7 @@ import app.avoska.engine.PendingDevice
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.ExternalResource
@@ -169,17 +170,28 @@ class RequestNotificationsTest {
             compose.waitForIdle()
             // Without a computer Your computers is titled Add a device, on this first screen too.
             compose.onNodeWithText(context.getString(R.string.add_a_device)).assertIsDisplayed()
-            scenario.onActivity { assertFalse("a tap counts once", RequestNotifications.takeOpen(it.intent)) }
+            scenario.onActivity { assertFalse("a tap counts once", RequestNotifications.takeOpen(it, it.intent)) }
         }
     }
 
     @Test
     fun aTapCountsOnceAndNotFromTheListOfRecentApps() {
         val tap = RequestNotifications.openIntent(context)
-        assertEquals(listOf(true, false), List(2) { RequestNotifications.takeOpen(tap) })
+        assertEquals(listOf(true, false), List(2) { RequestNotifications.takeOpen(context, tap) })
         val recent = RequestNotifications.openIntent(context).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
-        assertEquals(false, RequestNotifications.takeOpen(recent))
-        assertEquals(false, RequestNotifications.takeOpen(Intent(Intent.ACTION_MAIN)))
+        assertEquals(false, RequestNotifications.takeOpen(context, recent))
+        assertEquals(false, RequestNotifications.takeOpen(context, Intent(Intent.ACTION_MAIN)))
+    }
+
+    @Test
+    fun anIntentOfAnotherAppOpensNothing() {
+        val own = RequestNotifications.openIntent(context)
+        // All that another app can copy: it does not know the token.
+        val names = checkNotNull(own.extras).keySet().filter { "token" in it.lowercase() }
+        assertEquals("the intent has one token", 1, names.size)
+        fun forged(token: String?) = Intent(own).apply { names.forEach { if (token == null) removeExtra(it) else putExtra(it, token) } }
+        for (token in listOf(null, "", "guess")) assertFalse("token $token", RequestNotifications.takeOpen(context, forged(token)))
+        assertTrue(RequestNotifications.takeOpen(context, own))
     }
 
     private fun Notification.title() = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()

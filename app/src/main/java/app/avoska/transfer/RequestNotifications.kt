@@ -143,15 +143,15 @@ internal class RequestNotifications(
 
     companion object {
         internal fun openIntent(context: Context): Intent =
-            Intent(context, MainActivity::class.java).setAction(ACTION_OPEN).putExtra(EXTRA_TAP, true)
+            TransferIntents.sign(context, Intent(context, MainActivity::class.java).setAction(ACTION_OPEN).putExtra(EXTRA_TAP, true))
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
         /**
          * Whether [intent] is a tap on the notification, true once. The activity is exported, so any
-         * app can send it: it only shows a screen.
+         * app can send an intent like it, but not the token.
          */
-        fun takeOpen(intent: Intent): Boolean {
-            if (intent.action != ACTION_OPEN || !intent.hasExtra(EXTRA_TAP)) return false
+        fun takeOpen(context: Context, intent: Intent): Boolean {
+            if (intent.action != ACTION_OPEN || !intent.hasExtra(EXTRA_TAP) || !TransferIntents.isOwn(context, intent)) return false
             intent.removeExtra(EXTRA_TAP)
             return intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
         }
