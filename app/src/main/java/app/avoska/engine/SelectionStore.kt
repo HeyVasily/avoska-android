@@ -91,6 +91,11 @@ class SelectionStore(
         val selects: Map<String, Map<String, Set<String>>> = emptyMap(),
         /** An earlier selection could not be read, and the user has not confirmed this one yet. */
         val lost: Boolean = false,
+        /**
+         * While [lost]: the paths the user turned on or off since, per folder. [rules] decide about
+         * everything under them, also where a deselect left no rule.
+         */
+        val chosen: Map<String, Set<String>> = emptyMap(),
     )
 
     private val lock = Any()
@@ -118,7 +123,7 @@ class SelectionStore(
     /** [cancellation]: of a deselect whose removal journal could not be written; kept in memory with the rule. */
     fun set(folderId: String, path: String, keep: Boolean, cancellation: Cancellation? = null) = synchronized(lock) {
         if (folderId in current.removingFolders) return@synchronized
-        val next = withCancellations(withRule(current, folderId, path, keep), folderId, listOfNotNull(cancellation))
+        val next = withCancellations(withChoice(current, folderId, path, keep), folderId, listOfNotNull(cancellation))
         if (next != current) update(next)
     }
 
@@ -129,7 +134,7 @@ class SelectionStore(
      */
     fun select(folderId: String, path: String, content: FileIdentity?, directory: Boolean = false) = synchronized(lock) {
         if (folderId in current.removingFolders) return@synchronized
-        var next = withoutCancellations(withRule(current, folderId, path, true), folderId, ended(current, folderId, path, content, directory))
+        var next = withoutCancellations(withChoice(current, folderId, path, true), folderId, ended(current, folderId, path, content, directory))
         val older = next.cancelled[folderId].orEmpty().keys
         if (content == null && !directory && older.isNotEmpty()) {
             next = next.copy(selects = withFolder(next.selects, folderId, next.selects[folderId].orEmpty() + (path to older)))
@@ -226,7 +231,7 @@ class SelectionStore(
         val generation = ++lastGeneration
         val removing = current.removing[folderId].orEmpty().filterKeys { !it.isAtOrUnderAny(requested) } +
             roots.associateWith { generation }
-        val next = withCancellations(current.copy(
+        val next = withCancellations(withChosen(current, folderId, roots).copy(
             rules = if (rules.isEmpty()) current.rules - folderId else current.rules + (folderId to rules),
             removing = current.removing + (folderId to removing),
         ), folderId, cancellations)
@@ -294,6 +299,18 @@ class SelectionStore(
         update(current.copy(rules = current.rules + (folderId to next)))
     }
 
+    private fun withChoice(base: Selection, folderId: String, path: String, keep: Boolean) =
+        withRule(withChosen(base, folderId, listOf(path)), folderId, path, keep)
+
+    /** Records that the user decided about [paths] after the selection was lost. */
+    private fun withChosen(base: Selection, folderId: String, paths: Collection<String>): Selection {
+        if (!base.lost) return base
+        val before = base.chosen[folderId].orEmpty()
+        val added = paths.filterTo(hashSetOf()) { !it.isAtOrUnderAny(before) }
+        if (added.isEmpty()) return base
+        return base.copy(chosen = base.chosen + (folderId to before.filterTo(hashSetOf()) { !it.isAtOrUnderAny(added) } + added))
+    }
+
     private fun withRule(base: Selection, folderId: String, path: String, keep: Boolean): Selection {
         val folder = base.rules[folderId].orEmpty()
         val outside = folder.filterKeys { !it.isAtOrUnder(path) }
@@ -343,15 +360,16 @@ class SelectionStore(
 
     /**
      * While the selection is [lost]: selects the copies on the phone, [held] by folder, so they stay
-     * with it through a rename and an update. Not those the user turned off since.
+     * with it through a rename and an update. Not those the user turned off since, also when a
+     * change from the phone keeps such a copy.
      */
     fun keepHeld(held: Map<String, Set<String>>) = synchronized(lock) {
         if (!current.lost) return@synchronized
         var rules = current.rules
         for ((folderId, names) in held - current.removingFolders) {
             val folder = rules[folderId].orEmpty()
-            val removing = current.removing[folderId].orEmpty().keys
-            val added = names.filter { !isKept(folder, it) && !it.isAtOrUnderAny(removing) }
+            val chosen = current.chosen[folderId].orEmpty()
+            val added = names.filter { !isKept(folder, it) && !it.isAtOrUnderAny(chosen) }
             if (added.isNotEmpty()) rules = rules + (folderId to folder + added.associateWith { true })
         }
         if (rules != current.rules) update(current.copy(rules = rules))
@@ -360,20 +378,23 @@ class SelectionStore(
     /** The user has chosen again after the selection was [lost]: from now on it is the whole one. False if not saved. */
     fun confirm(): Boolean = synchronized(lock) {
         if (!current.lost) return@synchronized true
-        runCatching { update(current.copy(lost = false), strict = true) }.onSuccess { intact = true }.isSuccess
+        runCatching { update(current.copy(lost = false, chosen = emptyMap()), strict = true) }.onSuccess { intact = true }.isSuccess
     }
 
     /**
      * Restores the [rules] of a folder that has none, durably; a folder with rules of its own, or
-     * one being removed, keeps them. While the selection is [lost], a folder gets those it has no
-     * choice for. Returns whether the rules were written.
+     * one being removed, keeps them. While the selection is [lost], a folder gets those outside what
+     * the user has chosen since. Returns whether the rules were written.
      */
     fun restore(folderId: String, rules: Map<String, Boolean>): Boolean = synchronized(lock) {
         val own = current.rules[folderId].orEmpty()
         if (folderId in current.removingFolders || (own.isNotEmpty() && !current.lost) || rules.isEmpty()) {
             return@synchronized false
         }
-        runCatching { update(current.copy(rules = current.rules + (folderId to rules + own)), strict = true) }.isSuccess
+        val chosen = current.chosen[folderId].orEmpty()
+        // A deselect left no rule where nothing above kept the path; one from the backup may keep it now.
+        val merged = rules.filterKeys { !it.isAtOrUnderAny(chosen) } + chosen.associateWith { isKept(own, it) } + own
+        runCatching { update(current.copy(rules = current.rules + (folderId to merged)), strict = true) }.isSuccess
     }
 
     fun beginFolderRemoval(folderId: String): Boolean = synchronized(lock) {
@@ -384,6 +405,7 @@ class SelectionStore(
                 removing = current.removing - folderId,
                 cancelled = current.cancelled - folderId,
                 selects = current.selects - folderId,
+                chosen = current.chosen - folderId,
                 removingFolders = current.removingFolders + folderId,
                 removedFolders = current.removedFolders + folderId,
             ), strict = true)
@@ -429,10 +451,13 @@ class SelectionStore(
             names.jsonObject.mapValues { (_, older) -> (older as JsonArray).map { (it as JsonPrimitive).content }.toSet() }
         }
         val lost = (root["lost"] as? JsonPrimitive)?.booleanOrNull == true
+        val chosen = root["chosen"]?.jsonObject.orEmpty().mapValues { (_, paths) ->
+            (paths as JsonArray).map { (it as JsonPrimitive).content }.toSet()
+        }
         Selection(
             rules - removingFolders, removing.filterValues { it.isNotEmpty() } - removingFolders, removingFolders, removedFolders,
             cancelled.filterValues { it.isNotEmpty() } - removingFolders, selects.filterValues { it.isNotEmpty() } - removingFolders,
-            lost,
+            lost, chosen - removingFolders,
         ).also { intact = !lost }
     }.getOrElse {
         unread = true
@@ -449,6 +474,7 @@ class SelectionStore(
         val json = buildJsonObject {
             put("version", 3)
             if (next.lost) put("lost", true)
+            if (next.chosen.isNotEmpty()) put("chosen", JsonObject(next.chosen.mapValues { (_, paths) -> JsonArray(paths.sorted().map(::JsonPrimitive)) }))
             if (next.removingFolders.isNotEmpty()) put("removingFolders", JsonArray(next.removingFolders.sorted().map(::JsonPrimitive)))
             if (next.removedFolders.isNotEmpty()) put("removedFolders", JsonArray(next.removedFolders.sorted().map(::JsonPrimitive)))
             put("folders", JsonObject(next.rules.mapValues { (_, rules) -> JsonObject(rules.mapValues { JsonPrimitive(it.value) }) }))

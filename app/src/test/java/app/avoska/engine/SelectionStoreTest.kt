@@ -151,6 +151,46 @@ class SelectionStoreTest {
     }
 
     @Test
+    fun aChoiceMadeAfterALossWinsOverABackupForAllThatIsUnderIt() {
+        val file = File(tmp.root, "selection.json").apply { writeText("{not json") }
+        store(file).run {
+            // Turned off, which leaves no rule: once with its copies removed, once in memory only.
+            assertTrue(beginRemoval("media", "Series/2.mkv"))
+            set("media", "Talks", false)
+            select("media", "Trips", content = null, directory = true)
+            assertTrue(beginRemoval("media", "Trips/2024"))
+        }
+        val s = store(file)
+        assertTrue(s.restore("media", mapOf(
+            "Series" to true, "Talks/1.mkv" to true, "Trips/1.mkv" to false, "Trips/2024/2.mkv" to true, "Music" to true, "Music/1.mp3" to false,
+        )))
+        for (kept in listOf(s, store(file))) {
+            fun kept(vararg paths: String) = paths.filter { kept.kept("media", it) }
+            assertEquals(listOf("Series/1.mkv", "Trips/1.mkv", "Music/2.mp3"), kept(
+                "Series/1.mkv", "Series/2.mkv", "Talks/1.mkv", "Trips/1.mkv", "Trips/2024/2.mkv", "Music/1.mp3", "Music/2.mp3",
+            ))
+        }
+        assertTrue(s.confirm())
+        assertFalse("nothing but the selection stays", "chosen" in file.readText())
+    }
+
+    /** Such as a file with a change from the phone that waits: its copy stays, and its removal is done. */
+    @Test
+    fun aFileTurnedOffAfterALossStaysOffWhenItsCopyStays() {
+        val file = File(tmp.root, "selection.json").apply { writeText("{not json") }
+        val held = mapOf("media" to setOf("Series/1.mkv", "Series/2.mkv"))
+        store(file).run {
+            keepHeld(held)
+            assertTrue(beginRemoval("media", "Series/2.mkv"))
+            endRemoval("media", "Series/2.mkv")
+        }
+        val again = store(file)
+        again.keepHeld(held)
+        assertFalse(again.kept("media", "Series/2.mkv"))
+        assertTrue(again.kept("media", "Series/1.mkv"))
+    }
+
+    @Test
     fun aLostFileThatCannotBeSetAsideStaysAndTheChoicesHoldInMemory() {
         val file = File(tmp.root, "selection.json").apply { writeText("{not json") }
         // A directory in the way of the copy.
