@@ -77,6 +77,28 @@ class EngineRunTest {
         }
     }
 
+    /** Syncthing is asked when the computer connects, and again by Look again. */
+    @Test
+    fun aFolderTheComputerPausedOrStoppedSharingSaysSo() = runBlocking {
+        withTimeout(60_000) {
+            syncthing.remoteState = "notSharing"
+            val engine = engine()
+            engine.setAppVisible(true)
+            suspend fun folder(matches: (SharedFolder) -> Boolean) =
+                engine.status.first { status -> status.folders.any { it.id == FOLDER && matches(it) } }
+            folder { it.notSharedBy == setOf(PEER) && it.pausedOn.isEmpty() }
+            syncthing.remoteState = "paused"
+            val looking = async { engine.refreshList(FOLDER) }
+            folder { it.pausedOn == setOf(PEER) && it.notSharedBy.isEmpty() }
+            syncthing.remoteState = "valid"
+            looking.await()
+            engine.refreshList(FOLDER)
+            folder { it.pausedOn.isEmpty() && it.notSharedBy.isEmpty() }
+            engine.setAppVisible(false)
+            Unit
+        }
+    }
+
     @Test
     fun aRunWithoutAComputersListDownloadsWhatItKnowsAndCountsAsNoSync() = runBlocking {
         withTimeout(60_000) { runsWithoutAList() }
@@ -559,6 +581,8 @@ class EngineRunTest {
         @Volatile var sendsList = true
         /** The computer has not accepted the phone: it closes each connection at once. */
         @Volatile var refuses = false
+        /** What the computer does with the folder, as Syncthing says it. */
+        @Volatile var remoteState = "valid"
         val starts = CopyOnWriteArrayList<String>()
         /** Sessions whose first events the engine handled: the connection, and the list if one came. */
         val connections = MutableStateFlow(0)
@@ -625,6 +649,7 @@ class EngineRunTest {
                         patch.jsonObject["ignoredFolders"]?.let { ignored = it.jsonArray }
                     }
                 }
+                "/rest/db/completion" -> """{"completion":100,"remoteState":"$remoteState"}"""
                 "/rest/system/connections" -> """{"connections":{"$PEER":{"connected":true,"isLocal":true}}}"""
                 "/rest/events" -> if (url.queryParameter("since") == "0") {
                     val list = """,{"id":2,"type":"ClusterConfigReceived","data":{"device":"$PEER"}}"""

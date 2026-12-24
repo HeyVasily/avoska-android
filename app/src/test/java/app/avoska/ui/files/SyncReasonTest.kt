@@ -64,7 +64,13 @@ class SyncReasonTest {
         val refused = pc.copy(password = PasswordCheck.WRONG)
         s = s.copy(devices = listOf(refused, nas), connection = Connection.Online(1, 2))
         next(SyncReason.Password(movies, refused, PasswordCheck.WRONG))
-        s = s.copy(devices = listOf(pc, nas))
+        val off = movies.copy(notSharedBy = setOf(pc.id))
+        s = s.copy(devices = listOf(pc, nas), folders = listOf(off, books))
+        next(SyncReason.NotShared(off, pc))
+        val paused = movies.copy(pausedOn = setOf(pc.id))
+        s = s.copy(folders = listOf(paused, books))
+        next(SyncReason.FolderPaused(paused, pc))
+        s = s.copy(folders = listOf(movies, books))
         next(SyncReason.HeldByUser(stopped = false, 5_000, 1))
         prefs = Preferences()
         next(SyncReason.NoSpace(4_000, 5_000, 1_000))
@@ -107,6 +113,15 @@ class SyncReasonTest {
         val dropped = s.copy(devices = listOf(pc.copy(connected = false), refused), connection = Connection.NoDevice)
         assertEquals(SyncReason.Password(both, refused, PasswordCheck.REQUIRED), reason(dropped))
         assertEquals(SyncReason.Password(both, refused, PasswordCheck.REQUIRED), reason(dropped, folder = null))
+    }
+
+    @Test
+    fun aFolderPausedOnOneComputerSyncsWithAnother() {
+        val both = movies.copy(deviceIds = listOf(pc.id, nas.id), pausedOn = setOf(pc.id))
+        val s = status(devices = listOf(pc, nas.copy(connected = true))).copy(folders = listOf(both))
+        assertEquals(null, reason(s))
+        assertEquals(SyncReason.FolderPaused(both, pc), reason(s.copy(devices = listOf(pc, nas))))
+        assertEquals("the folder list has no folder of its own", null, reason(s.copy(devices = listOf(pc, nas)), folder = null))
     }
 
     @Test

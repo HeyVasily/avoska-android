@@ -313,6 +313,13 @@ data class EventBatch(
     val discoveredDevices: Set<String> = emptySet(),
 )
 
+/** GET /rest/db/completion: whether the computer it was asked for shares the folder, or paused it. */
+fun parseRemoteFolder(json: JsonElement): RemoteFolder = when ((json as? JsonObject)?.str("remoteState")) {
+    "notSharing" -> RemoteFolder.NOT_SHARED
+    "paused" -> RemoteFolder.PAUSED
+    else -> RemoteFolder.SHARED
+}
+
 /** Connections, index exchanges and folder password failures ([EncryptionWatch]). */
 private val PEER_EVENTS =
     setOf("DeviceConnected", "DeviceDisconnected", "ClusterConfigReceived", "RemoteIndexUpdated", "Failure")
@@ -364,6 +371,8 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
 val WATCHED_EVENTS = listOf(
     "ConfigSaved", "DeviceConnected", "DeviceDisconnected", "DevicePaused", "DeviceResumed",
     "PendingFoldersChanged", "PendingDevicesChanged", "LocalIndexUpdated", "RemoteIndexUpdated", "FolderSummary",
+    // Tells which folders the computer shares and which it paused; see RemoteFolders.
+    "ClusterConfigReceived",
 )
 
 /** PUT /rest/config/devices/{id}: a new device from the defaults, found through discovery. */

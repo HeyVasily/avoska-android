@@ -34,6 +34,9 @@ sealed interface SyncReason {
     data class NotFound(val localOnly: Boolean) : SyncReason
     data class Password(val folder: SharedFolder, val computer: Device, val check: PasswordCheck) : SyncReason
 
+    data class NotShared(val folder: SharedFolder, val computer: Device) : SyncReason
+    data class FolderPaused(val folder: SharedFolder, val computer: Device) : SyncReason
+
     /** The user's Pause, or [stopped] Stop, holds back [pendingBytes] and [changes] from the phone. */
     data class HeldByUser(val stopped: Boolean, val pendingBytes: Long, val changes: Int) : SyncReason
 
@@ -98,8 +101,11 @@ private fun networkReason(status: EngineStatus): SyncReason? = when (status.chan
 /** Why [folderId] does not sync with the connected [computers]; null when one of them can serve it. */
 private fun folderReason(status: EngineStatus, computers: List<Device>, folderId: String): SyncReason? {
     val connected = computers.filter { it.connected }
-    if (connected.any { it.password == null }) return null
+    val folder = status.folders.firstOrNull { it.id == folderId } ?: return null
+    if (connected.any { it.password == null && it.id !in folder.notSharedBy && it.id !in folder.pausedOn }) return null
     return passwordReason(status, connected, folderId)
+        ?: connected.firstOrNull { it.id in folder.notSharedBy }?.let { SyncReason.NotShared(folder, it) }
+        ?: connected.firstOrNull { it.id in folder.pausedOn }?.let { SyncReason.FolderPaused(folder, it) }
 }
 
 /** Syncthing names only the computer of a refused password: without [folderId] a folder with a password is meant. */

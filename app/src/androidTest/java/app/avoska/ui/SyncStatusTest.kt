@@ -68,6 +68,7 @@ class SyncStatusTest {
         null, SyncReason.OfflineMode, SyncReason.EngineFailed(false), SyncReason.EngineFailed(true), SyncReason.NoNetwork,
         SyncReason.WaitingForWifi, SyncReason.MeteredWifi, SyncReason.Roaming, SyncReason.LocalOnly, SyncReason.NoComputers,
         SyncReason.Connecting, SyncReason.NotAccepted(computers.first()), SyncReason.NotFound(false), SyncReason.NotFound(true),
+        SyncReason.NotShared(movies, computers.first()), SyncReason.FolderPaused(movies, computers.first()),
         SyncReason.HeldByUser(false, 1_000, 1), SyncReason.HeldByUser(true, 1_000, 0), SyncReason.HeldByUser(true, 0, 2),
         SyncReason.NoSpace(1_000, 2_000, 1_000), SyncReason.ChangesFailed(2, change),
     ) + PasswordCheck.entries.map { SyncReason.Password(movies, computers.first(), it) } + SyncFailure.entries.map { SyncReason.Failed(it) }

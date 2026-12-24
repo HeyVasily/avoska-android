@@ -110,6 +110,8 @@ private fun statusWords(reason: SyncReason): Int = when (reason) {
         PasswordCheck.REQUIRED -> R.string.status_password_required
         PasswordCheck.NOT_ENCRYPTED, PasswordCheck.POSSIBLE -> R.string.status_password_check
     }
+    is SyncReason.NotShared -> R.string.status_not_shared
+    is SyncReason.FolderPaused -> R.string.status_folder_paused
     is SyncReason.HeldByUser -> if (reason.stopped) R.string.sync_stopped else R.string.sync_paused
     is SyncReason.NoSpace -> R.string.status_no_space
     is SyncReason.Failed -> if (reason.failure == SyncFailure.CONNECTION_LOST) R.string.status_connection_lost else R.string.failure_other
@@ -153,6 +155,8 @@ private fun sheetTitle(details: SyncDetails): String = when (val reason = detail
             PasswordCheck.NOT_ENCRYPTED, PasswordCheck.POSSIBLE -> R.string.sheet_password_check
         },
     )
+    is SyncReason.NotShared -> stringResource(R.string.sheet_not_shared, reason.computer.shownName, reason.folder.label)
+    is SyncReason.FolderPaused -> stringResource(R.string.sheet_folder_paused, reason.folder.label, reason.computer.shownName)
     is SyncReason.HeldByUser -> stringResource(if (reason.stopped) R.string.sheet_stopped else R.string.sheet_paused)
     is SyncReason.Failed -> stringResource(failureTitle(reason.failure))
     is SyncReason.ChangesFailed -> pluralStringResource(R.plurals.sheet_changes_failed, reason.count, reason.count)
@@ -182,6 +186,8 @@ private fun sheetText(details: SyncDetails, labels: Map<String, String>): String
             PasswordCheck.NOT_ENCRYPTED, PasswordCheck.POSSIBLE -> stringResource(R.string.sheet_password_check_text, folder, computer)
         }
     }
+    is SyncReason.NotShared -> stringResource(R.string.sheet_not_shared_text, reason.computer.shownName)
+    is SyncReason.FolderPaused -> stringResource(R.string.sheet_folder_paused_text)
     is SyncReason.HeldByUser -> stringResource(R.string.sheet_held_text, workText(reason.pendingBytes, reason.changes))
     is SyncReason.NoSpace -> stringResource(R.string.sheet_no_space_text, formatSize(reason.pendingBytes), formatSize(reason.freeBytes))
     is SyncReason.Failed -> stringResource(
@@ -215,6 +221,7 @@ private fun sheetButton(reason: SyncReason?, actions: StatusActions, onInternetS
     is SyncReason.NotFound ->
         if (reason.localOnly) R.string.once_change_setting to actions.onNetworkServers else R.string.look_again to actions.onLookAgain
     is SyncReason.Password -> R.string.password_banner_action to { actions.onFolderPassword(reason.folder.id, reason.computer.id) }
+    is SyncReason.NotShared, is SyncReason.FolderPaused -> R.string.look_again to actions.onLookAgain
     is SyncReason.HeldByUser -> when {
         !reason.stopped -> R.string.resume to actions.onResume
         reason.pendingBytes > 0 -> R.string.action_download_now to actions.onSync

@@ -76,6 +76,8 @@
     <string name="status_password_wrong">Wrong password</string>
     <string name="status_password_required">Password needed</string>
     <string name="status_password_check">Check password</string>
+    <string name="status_not_shared">Folder not shared</string>
+    <string name="status_folder_paused">Folder is paused</string>
     <string name="status_no_space">Not enough space</string>
     <string name="status_connection_lost">Connection lost</string>
     <string name="status_change_failed">Change not sent</string>
@@ -126,6 +128,13 @@
     <string name="sheet_password_check">Check the folder password</string>
     <!-- %1$s is a folder, %2$s a computer. -->
     <string name="sheet_password_check_text">%1$s does not sync with %2$s because of its password.</string>
+    <!-- %1$s is a computer, %2$s a folder. -->
+    <string name="sheet_not_shared">%1$s does not share %2$s now</string>
+    <!-- Sharing is the tab of a folder in Syncthing: use Syncthing’s own translation, see pairing_confirm_step. -->
+    <string name="sheet_not_shared_text">To share it again, open the folder in Syncthing on %1$s, then Sharing, and tick this phone.</string>
+    <!-- %1$s is a folder, %2$s a computer. -->
+    <string name="sheet_folder_paused">%1$s is paused on %2$s</string>
+    <string name="sheet_folder_paused_text">Resume the folder in Syncthing there.</string>
     <string name="sheet_paused">Sync is paused</string>
     <string name="sheet_stopped">Sync is stopped</string>
     <!-- What waits, as a sentence: %1$s is to_download, changes_to_send or both, such as "6.8 GB to download". -->

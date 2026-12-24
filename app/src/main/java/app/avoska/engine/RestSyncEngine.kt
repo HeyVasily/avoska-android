@@ -145,6 +145,7 @@ internal class RestSyncEngine(
         /** Direct addresses each computer last connected on ([knownAddresses]), dialed first at the next start. */
         val knownAddresses: Map<String, List<String>> = emptyMap(),
         val approval: ApprovalWatch = ApprovalWatch(),
+        val remoteFolders: RemoteFolders = RemoteFolders(),
     ) {
         /**
          * Connected computers that sent their cluster configuration. Syncthing also reports, for about
@@ -1334,6 +1335,7 @@ internal class RestSyncEngine(
                 live.update {
                     it.copy(running = false, listed = null, connected = emptySet(), offers = emptyList(), offersRead = false,
                         folderConnections = emptyMap(), indexActivity = emptyMap(), approval = ApprovalWatch(),
+                        remoteFolders = RemoteFolders(),
                         encryption = it.encryption.copy(connected = emptySet()))
                 }
                 peerLinks.value = PeerLinks.UNKNOWN
@@ -1356,6 +1358,7 @@ internal class RestSyncEngine(
                             indexActivity = indexActivityAfterEvents(current.indexActivity, batch.peerEvents, received),
                             encryption = current.encryption.reduce(batch.peerEvents),
                             approval = current.approval.reduce(batch.peerEvents),
+                            remoteFolders = current.remoteFolders.reduce(batch.peerEvents),
                             ownNames = current.ownNames + batch.peerEvents.mapNotNull { event ->
                                 event.device?.let { id -> event.deviceName?.let { id to computerName(it) } }
                             },
@@ -1393,6 +1396,23 @@ internal class RestSyncEngine(
                 DiagnosticLog.error("engine events", e)
                 delay(RETRY_MILLIS)
             }
+        }
+    }
+
+    /** Asks Syncthing which connected computers do not share a folder or have paused it; [folders] by ID, each with its computers. */
+    private fun readRemoteFolders(rest: RestApi, folders: Map<String, List<String>>) {
+        for (question in live.value.remoteFolders.questions(folders)) {
+            val answers = question.folders.mapNotNull { folder ->
+                try {
+                    val query = mapOf("folder" to folder, "device" to question.device)
+                    folder to parseRemoteFolder(rest.get("rest", "db", "completion", query = query))
+                } catch (e: IOException) {
+                    // The folder does not run yet, or the computer left: the next refresh asks again.
+                    Log.w(TAG, "read remote folder: ${DiagnosticText.reason(e)}")
+                    null
+                }
+            }
+            live.update { it.copy(remoteFolders = it.remoteFolders.with(question, answers.toMap())) }
         }
     }
 
@@ -1439,6 +1459,7 @@ internal class RestSyncEngine(
                     )
                 }
                 saveCache()
+                readRemoteFolders(rest, folderPeers)
                 val failedAccepts = resumeInterruptedAccepts(rest, config)
                 live.update { it.copy(failedAccepts = failedAccepts) }
                 val known = config.folders.associateBy { it.id }
@@ -2299,6 +2320,7 @@ internal class RestSyncEngine(
                 }
             }
         }
+        live.update { it.copy(remoteFolders = it.remoteFolders.forgotten()) }
         refreshRequests?.trySend(folderId?.let(::setOf))
         var settled = false
         while (!settled) {
@@ -2364,6 +2386,8 @@ internal class RestSyncEngine(
                 syncedAtMillis = l.syncedAt[folder.id],
                 listConfirmedMillis = l.listConfirmed[folder.id],
                 listCurrent = l.running && folder.deviceIds.any { it in l.indexActivity },
+                notSharedBy = l.remoteFolders.computers(folder.id, RemoteFolder.NOT_SHARED),
+                pausedOn = l.remoteFolders.computers(folder.id, RemoteFolder.PAUSED),
             )
         }
 
