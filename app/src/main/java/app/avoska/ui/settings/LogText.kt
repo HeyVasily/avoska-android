@@ -41,6 +41,7 @@ internal fun logText(resources: Resources, status: EngineStatus, event: Diagnost
         Kind.DOWNLOADED -> text(R.string.log_downloaded, subject, formatSize(notice.amount))
         Kind.CHANGE_NOT_SENT -> text(R.string.log_change_not_sent, subject, folder, reason)
         Kind.CHANGE_DROPPED -> text(R.string.log_change_dropped, subject, folder, reason)
+        Kind.NOT_PUT_BACK -> text(R.string.log_not_put_back)
     }
 }
 

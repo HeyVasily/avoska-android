@@ -38,6 +38,8 @@ internal data class LogNotice(
         /** Android stopped automatic sync over the limit on background use. */
         RESTRICTED,
         LEFT_FOR_LATER, DOWNLOADED, CHANGE_NOT_SENT, CHANGE_DROPPED,
+        /** The files of a deletion are still in Syncthing's folder. */
+        NOT_PUT_BACK,
     }
 
     enum class Subject { SYNC, DOWNLOAD_NOW, AUTOMATIC_SYNC, VIDEO, DOCUMENT, ADDITION, DELETION, RENAME, MOVE }

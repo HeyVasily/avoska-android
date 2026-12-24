@@ -313,6 +313,9 @@ func force(cfg config.Wrapper, apiKey string, network networkOptions, myID proto
 		o.CREnabled = false
 		o.AutoUpgradeIntervalH = 0
 		o.StartBrowser = false
+		// The default, 1 % of the storage, is over 1 GB on many phones. Below
+		// it Syncthing scans nothing, so a full phone could not even delete.
+		o.MinHomeDiskFree = config.Size{Value: 1, Unit: "MB"}
 		network.apply(o)
 		restrictDevices(c, myID, allowed)
 		// The phone's folders hold files only during a change from the

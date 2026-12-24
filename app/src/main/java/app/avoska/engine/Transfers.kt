@@ -175,6 +175,9 @@ internal interface TransferBackend {
 /** A change whose destination Syncthing never announces, so no attempt can send it. */
 class UnsendableChange : Exception("Syncthing never sends a file or folder of this name")
 
+/** A change with nothing left to send, which has ended already. */
+class ChangeDone : Exception("Nothing is left to send of the change")
+
 /**
  * The user's last Stop or Pause, of a transfer of [kind]. No automatic run starts while it holds: a
  * pause until Resume, Stop or another transfer the user starts, a Stop until the app opens or a
@@ -1124,6 +1127,8 @@ internal class Transfers(
                 withContext(NonCancellable) { backend.startChange(change).also { run.change = change to it } }
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: ChangeDone) {
+                continue
             } catch (e: Exception) {
                 backend.report(e)
                 DiagnosticLog.info("$label could not send a change from the phone: ${DiagnosticText.reason(e)}")

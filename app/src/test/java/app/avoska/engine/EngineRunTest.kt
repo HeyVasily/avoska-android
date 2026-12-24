@@ -228,6 +228,28 @@ class EngineRunTest {
         }
     }
 
+    /**
+     * A computer deleted the file while a deletion had it in Syncthing's folder, and the app was
+     * killed: neither place has it, and nothing is left to send.
+     */
+    @Test
+    fun aDeletionOfAFileAComputerDeletedMeanwhileEnds() = runBlocking {
+        withTimeout(60_000) {
+            assertEquals(TransferResult.Finished(2), engine().transfers.run(TransferRequest(SyncKind.SYNC)))
+            queue("""{"id":"1","folder":"$FOLDER","kind":"delete","from":"$A","size":4,"state":"queued","attempted":true}""")
+            assertTrue(File(tmp.root, "library").walk().single { it.name == A }.delete())
+            val changes = changes()
+            val engine = engine(changes = changes)
+            // Not on the computers' word yet: the entry stays.
+            engine.transfers.run(TransferRequest(SyncKind.SYNC))
+            assertEquals(1, changes.get("1")?.failures)
+            syncthing.deleted = setOf(A)
+            engine.transfers.run(TransferRequest(SyncKind.SYNC))
+            assertEquals(emptyList<PhoneChange>(), changes.changes.value)
+            assertEquals(emptyList<PhoneChange>(), syncthing.changes)
+        }
+    }
+
     private fun queue(vararg entries: String) =
         File(tmp.root, "changes.json").writeText("""{"version":1,"changes":[${entries.joinToString()}]}""")
 

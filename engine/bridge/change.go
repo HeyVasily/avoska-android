@@ -10,10 +10,15 @@ package bridge
 // paths again, applies the change on disk, scans the paths, waits until one
 // trusted computer has the result, and restores receive-only and "*".
 //
-// A journal in the engine home names the running change. The next start
-// restores receive-only and "*" and removes the copies before Syncthing runs
-// the folder; the app then runs the change again, which completes an earlier
-// attempt's result or makes the change anew.
+// A delete moves the library file into the folder instead of copying it, so it
+// needs no free space, and moves it back at the disk stage: the deletion that
+// the scan then announces is the file's absence from the folder. The library
+// has the file again before any computer is asked; the app deletes it there.
+//
+// A journal in the engine home names the running change. The next start moves
+// the files back, restores receive-only and "*" and removes the copies before
+// Syncthing runs the folder; the app then runs the change again, which
+// completes an earlier attempt's result or makes the change anew.
 
 import (
 	"bytes"
@@ -45,8 +50,10 @@ import (
 )
 
 const (
-	journalName    = "phone-change.json"
-	journalVersion = 1
+	journalName = "phone-change.json"
+	// journalVersion 2 lists moved files. Version 1, of release 0.8.0, has only
+	// copies.
+	journalVersion = 2
 	// confirmPoll is how often the confirm stage reads the index.
 	confirmPoll = 200 * time.Millisecond
 	// changeScanTimeout bounds each scan of a change. The folder holds only
@@ -152,7 +159,8 @@ func (c changeRequest) dirs() (old, made []string) {
 
 // changeJournal is what recovery needs: every path and directory the bridge
 // may have placed in the folder. It has no stage: recovery never depends on
-// how far an attempt got.
+// how far an attempt got. A file is in the folder instead of the library only
+// while a journal lists it as moved.
 type changeJournal struct {
 	Version int      `json:"version"`
 	ID      string   `json:"id"`
@@ -162,6 +170,22 @@ type changeJournal struct {
 	To      string   `json:"to,omitempty"`
 	Paths   []string `json:"paths"`
 	Dirs    []string `json:"dirs"`
+	movedFiles
+}
+
+// movedFiles are the library files a delete may have moved to their paths in
+// the folder.
+type movedFiles struct {
+	// Dir is the folder's directory, relative to the app-private directory
+	// that holds the engine home.
+	Dir   string      `json:"dir,omitempty"`
+	Moved []movedFile `json:"moved,omitempty"`
+}
+
+type movedFile struct {
+	Path string `json:"path"` // in the folder
+	// Source is the library file, relative to the app-private directory.
+	Source string `json:"source"`
 }
 
 type changeResult struct {
@@ -227,6 +251,11 @@ type changeJob struct {
 	// adopted is the global version of each held path at the adopt stage.
 	adopted map[string]protocol.Vector
 
+	// moved are the files of a delete that go into the folder by a rename
+	// inside private, the app-private directory.
+	moved   movedFiles
+	private string
+
 	mu       sync.Mutex
 	progress changeProgress
 }
@@ -240,6 +269,8 @@ var (
 	holdStage string
 	// freeSpaceForTest replaces the free space a change finds, unless negative.
 	freeSpaceForTest atomic.Int64
+	// renameFile moves a library file into the folder; tests replace it.
+	renameFile = (*os.Root).Rename
 )
 
 func init() { freeSpaceForTest.Store(-1) }
@@ -377,9 +408,36 @@ func StartChange(folder, changeJSON string) (id string, err error) {
 		phones:   phones,
 	}
 	job.oldDirs, job.madeDirs = req.dirs()
+	if err := job.planMoves(); err != nil {
+		cancel()
+		return "", err
+	}
 	r.change = job
 	go job.run(ctx, r, holdStage)
 	return job.id, nil
+}
+
+// planMoves lists the files a delete moves into the folder: all of them, as
+// long as the folder is in the app-private directory too, as the app's are.
+func (j *changeJob) planMoves() error {
+	private, err := canonicalPath(filepath.Dir(j.home))
+	if err != nil {
+		return err
+	}
+	j.private = private
+	dir, err := filepath.Rel(private, j.dir)
+	if j.req.Kind != "delete" || err != nil || !filepath.IsLocal(dir) {
+		return nil
+	}
+	j.moved.Dir = filepath.ToSlash(dir)
+	for _, it := range j.items {
+		source, err := filepath.Rel(private, it.source)
+		if err != nil {
+			return err
+		}
+		j.moved.Moved = append(j.moved.Moved, movedFile{Path: it.from, Source: filepath.ToSlash(source)})
+	}
+	return nil
 }
 
 func validChange(c changeRequest) error {
@@ -646,7 +704,8 @@ func (j *changeJob) run(ctx context.Context, r *running, holdAt string) {
 			}
 		default:
 			var pathErr *fs.PathError
-			if errors.As(err, &pathErr) {
+			var linkErr *os.LinkError
+			if errors.As(err, &pathErr) || errors.As(err, &linkErr) {
 				j.progress.Reason = "storage-error"
 			}
 		}
@@ -667,7 +726,7 @@ func (j *changeJob) apply(ctx context.Context, r *running, holdAt string) (state
 	paths := append(slices.Clone(files), explicit...)
 	journal := changeJournal{
 		Version: journalVersion, ID: j.req.ID, Folder: j.folder, Kind: j.req.Kind,
-		From: j.req.From, To: j.req.To, Paths: files, Dirs: dirs,
+		From: j.req.From, To: j.req.To, Paths: files, Dirs: dirs, movedFiles: j.moved,
 	}
 	data, err := json.Marshal(journal)
 	if err != nil {
@@ -847,7 +906,8 @@ func (it *changeItem) read(ctx context.Context) error {
 	return nil
 }
 
-// adopt copies each source to its paths the computers have as a file, makes
+// adopt copies each source to its paths the computers have as a file, or
+// moves it there for a delete once every file has the global content, makes
 // the existing directories, unignores the paths and directories, and scans
 // the folder while receive-only. A copy with the global content takes the
 // global version; anything else is a receive-only change, and the change is
@@ -878,8 +938,13 @@ func (j *changeJob) adopt(ctx context.Context, r *running, root *os.Root, files,
 			}
 			switch {
 			case ok && globalFileState(fi, ok) == "file":
+				if len(j.moved.Moved) == 0 {
+					need += it.size
+				} else if fi.Size != it.size || len(fi.BlocksHash) > 0 && !bytes.Equal(fi.BlocksHash, it.blocksHash) {
+					// The scan would refuse it too: an outdated file stays in the library.
+					return fmt.Errorf("%w: not-adopted", errRefused)
+				}
 				heldFiles = append(heldFiles, p)
-				need += it.size
 				j.adopted[p] = fi.Version
 				j.copyTime[p] = it.modTime
 				if p == it.to && it.phonesResult(fi, j.phones) {
@@ -906,6 +971,12 @@ func (j *changeJob) adopt(ctx context.Context, r *running, root *os.Root, files,
 	}
 	for _, p := range heldFiles {
 		it, _ := j.item(p)
+		if len(j.moved.Moved) > 0 {
+			if err := j.moveIn(ctx, root, it); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := copyFile(ctx, it.source, root, p, j.copyTime[p]); err != nil {
 			return err
 		}
@@ -945,6 +1016,35 @@ func (j *changeJob) adopt(ctx context.Context, r *running, root *os.Root, files,
 		}
 	}
 	return j.foreignEntries(r)
+}
+
+// moveIn renames the library file of a delete to its path in the folder, or
+// copies it when the two are on different file systems.
+func (j *changeJob) moveIn(ctx context.Context, root *os.Root, it *changeItem) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	private, err := os.OpenRoot(j.private)
+	if err != nil {
+		return err
+	}
+	defer private.Close()
+	source, err := filepath.Rel(j.private, it.source)
+	if err != nil {
+		return err
+	}
+	if err := root.MkdirAll(filepath.Dir(filepath.FromSlash(it.from)), 0o700); err != nil {
+		return err
+	}
+	to := filepath.Join(filepath.FromSlash(j.moved.Dir), filepath.FromSlash(it.from))
+	err = renameFile(private, source, to)
+	if !errors.Is(err, unix.EXDEV) {
+		return err
+	}
+	if err := j.checkSpace(it.size); err != nil {
+		return err
+	}
+	return copyFile(ctx, it.source, root, it.from, it.modTime)
 }
 
 // foreignEntries refuses a directory change when the index holds a live
@@ -1046,7 +1146,13 @@ func (j *changeJob) unchangedSinceAdopt(r *running, root *os.Root) error {
 // applyOnDisk makes the folder hold the result: each source gone, each
 // destination present with its source's content, the new directories made
 // and the old ones removed.
+//
+// The files of a delete go back to the library here, before the scan announces
+// that the folder has them no more.
 func (j *changeJob) applyOnDisk(root *os.Root) error {
+	if err := restoreMoved(j.private, j.moved); err != nil {
+		return err
+	}
 	for _, it := range j.items {
 		if err := j.applyItem(root, it); err != nil {
 			return err
@@ -1301,8 +1407,8 @@ func (it *changeItem) phonesResult(fi protocol.FileInfo, phones []protocol.Short
 		fi.Size == it.size && !fi.ModTime().Before(it.modTime) && bytes.Equal(fi.BlocksHash, it.blocksHash)
 }
 
-// restore sets "*" and receive-only, scans, removes the copies and ends the
-// journal. When Syncthing cannot be restored it is stopped, so the next
+// restore sets "*" and receive-only, scans, moves a delete's files back,
+// removes the copies and ends the journal. When Syncthing cannot be restored it is stopped, so the next
 // start restores the folder from the journal. A test hold at the restore
 // stage waits before the copies go; a cancel there still removes them.
 func (j *changeJob) restore(ctx context.Context, r *running, root *os.Root, journal changeJournal, holdAt string) error {
@@ -1319,7 +1425,9 @@ func (j *changeJob) restore(ctx context.Context, r *running, root *os.Root, jour
 		_ = j.hold(ctx, stageRestore, holdAt)
 	}
 	if err == nil && root != nil {
-		err = removeCopies(root, journal)
+		if err = restoreMoved(j.private, j.moved); err == nil {
+			err = removeCopies(root, journal)
+		}
 	}
 	if err == nil {
 		err = removeDurable(j.home, journalName)
@@ -1480,12 +1588,77 @@ func (c contextReader) Read(p []byte) (int, error) {
 	return c.r.Read(p)
 }
 
+// restoreMoved moves each file that is in the folder and not in the library
+// back to the library, and syncs the directories of both. It decides from the
+// disk alone, so it can run again after a kill at any point. A file in both
+// places is a copy, which removeCopies removes; a file in neither was deleted
+// by a computer. One file that cannot go back does not keep the others.
+func restoreMoved(private string, m movedFiles) error {
+	if len(m.Moved) == 0 {
+		return nil
+	}
+	root, err := os.OpenRoot(private)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	var errs []error
+	var dirs []string
+	sync := func(dir string) {
+		if !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	for _, f := range m.Moved {
+		at, source := filepath.Join(filepath.FromSlash(m.Dir), filepath.FromSlash(f.Path)), filepath.FromSlash(f.Source)
+		info, err := root.Lstat(at)
+		if errors.Is(err, fs.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
+			continue
+		}
+		if err == nil {
+			if _, err = root.Lstat(source); err == nil {
+				continue
+			}
+			if errors.Is(err, fs.ErrNotExist) {
+				err = root.MkdirAll(filepath.Dir(source), 0o700)
+			}
+		}
+		if err == nil {
+			err = root.Rename(at, source)
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		sync(filepath.Dir(at))
+		// The library directories may have just been made again.
+		for d := filepath.Dir(source); ; d = filepath.Dir(d) {
+			sync(d)
+			if d == "." {
+				break
+			}
+		}
+	}
+	for _, d := range dirs {
+		if err := syncDirectory(root, d); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // removeCopies removes what the journal says the bridge may have placed in
 // the folder: the files at its paths and its directories while empty,
-// deepest first. Symlinks are not followed.
+// deepest first. Symlinks are not followed. With them goes what a pull of a
+// computer's file left behind that the switch to send-only cut short, which
+// Syncthing itself would keep for a day.
 func removeCopies(root *os.Root, journal changeJournal) error {
+	var names []string
 	for _, p := range journal.Paths {
 		name := filepath.FromSlash(p)
+		names = append(names, name, stfs.TempName(name))
+	}
+	for _, name := range names {
 		info, err := root.Lstat(name)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -1548,29 +1721,96 @@ func syncDir(dir string) error {
 	return d.Sync()
 }
 
-// recoverChange runs at start, before Syncthing runs any folder. With a
-// journal it sets the folder receive-only, writes "*" as its ignores,
-// removes the copies and ends the journal. A journal that cannot be read
-// fails the start.
-func recoverChange(cfg config.Wrapper, home string) error {
-	data, err := os.ReadFile(filepath.Join(home, journalName))
-	if errors.Is(err, fs.ErrNotExist) {
+// RestoreMoved moves the files that a delete cut short left in the folder back
+// to the library, so that the app finds them there before it reads its list of
+// files. It needs no configuration and leaves the journal to the next Start.
+// home is the engine home. queuedJSON is what the app's own queue says about
+// its deletes, [{"dir","moved":[{"path","source"}]}] with dir and source
+// relative to the directory of home; it stands in for a journal that cannot be
+// read, which is still an error. Fails while Syncthing runs.
+func RestoreMoved(home, queuedJSON string) (err error) {
+	defer recoverTo(&err)
+	mu.Lock()
+	defer mu.Unlock()
+	if instance != nil {
+		return errors.New("Syncthing is running")
+	}
+	journal, err := readJournal(home)
+	if err == nil && journal == nil {
 		return nil
 	}
+	if err == nil {
+		return restoreMoved(filepath.Dir(home), journal.movedFiles)
+	}
+	var queued []movedFiles
+	if jerr := json.Unmarshal([]byte(queuedJSON), &queued); jerr != nil {
+		return errors.Join(err, jerr)
+	}
+	for _, m := range queued {
+		if merr := m.valid(); merr != nil {
+			err = errors.Join(err, merr)
+		} else {
+			err = errors.Join(err, restoreMoved(filepath.Dir(home), m))
+		}
+	}
+	return err
+}
+
+// valid checks that every path stays in the app-private directory.
+func (m movedFiles) valid() error {
+	if len(m.Moved) == 0 {
+		return nil
+	}
+	if !fs.ValidPath(m.Dir) || m.Dir == "." {
+		return fmt.Errorf("change journal: invalid directory %q", m.Dir)
+	}
+	for _, f := range m.Moved {
+		if !fs.ValidPath(f.Path) || f.Path == "." || !fs.ValidPath(f.Source) || f.Source == "." {
+			return fmt.Errorf("change journal: invalid move of %q to %q", f.Source, f.Path)
+		}
+	}
+	return nil
+}
+
+// readJournal returns the journal of a change cut short, or nil without one.
+func readJournal(home string) (*changeJournal, error) {
+	data, err := os.ReadFile(filepath.Join(home, journalName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return fmt.Errorf("change journal: %w", err)
+		return nil, fmt.Errorf("change journal: %w", err)
 	}
 	var journal changeJournal
 	if err := json.Unmarshal(data, &journal); err != nil {
-		return fmt.Errorf("change journal: %w", err)
+		return nil, fmt.Errorf("change journal: %w", err)
 	}
-	if journal.Version != journalVersion || journal.Folder == "" {
-		return fmt.Errorf("change journal: unknown version %d or no folder", journal.Version)
+	if journal.Version != 1 && journal.Version != journalVersion || journal.Folder == "" {
+		return nil, fmt.Errorf("change journal: unknown version %d or no folder", journal.Version)
 	}
 	for _, p := range append(slices.Clone(journal.Paths), journal.Dirs...) {
 		if !fs.ValidPath(p) || p == "." || !ignoreSafe(p) {
-			return fmt.Errorf("change journal: invalid path %q", p)
+			return nil, fmt.Errorf("change journal: invalid path %q", p)
 		}
+	}
+	if journal.Version == 1 {
+		journal.movedFiles = movedFiles{}
+	}
+	return &journal, journal.valid()
+}
+
+// recoverChange runs at start, before Syncthing runs any folder. With a
+// journal it moves a delete's files back, sets the folder receive-only, writes
+// "*" as its ignores, removes the copies and ends the journal. A journal that
+// cannot be read, or a file that cannot go back, fails the start. The renames
+// come first: they need no free space, unlike the configuration.
+func recoverChange(cfg config.Wrapper, home string) error {
+	journal, err := readJournal(home)
+	if err != nil || journal == nil {
+		return err
+	}
+	if err := restoreMoved(filepath.Dir(home), journal.movedFiles); err != nil {
+		return fmt.Errorf("move the files of a delete back: %w", err)
 	}
 	if folder, ok := cfg.Folder(journal.Folder); ok {
 		w, err := cfg.Modify(func(c *config.Configuration) {
@@ -1596,7 +1836,7 @@ func recoverChange(cfg config.Wrapper, home string) error {
 			if err := writeIgnoreAll(root); err != nil {
 				return err
 			}
-			if err := removeCopies(root, journal); err != nil {
+			if err := removeCopies(root, *journal); err != nil {
 				return err
 			}
 		}

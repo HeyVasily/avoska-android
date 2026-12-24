@@ -411,6 +411,7 @@
     <string name="log_failed">%1$s failed: %2$s</string>
     <!-- %2$s is a folder, as in "Sync failed in Movies: no connected computer could send a file". -->
     <string name="log_failed_in">%1$s failed in %2$s: %3$s</string>
+    <string name="log_not_put_back">The files of a deletion are not back on the phone yet. Avoska tries again when it next starts</string>
     <string name="log_restricted">Android stopped automatic sync: background use is limited</string>
     <!-- %1$s is a folder. -->
     <string name="log_left_for_later">%1$s left for later: no computer sent its files for 5 minutes</string>

@@ -23,7 +23,9 @@ import app.avoska.engine.BridgeProcess
 import app.avoska.engine.Catalogue
 import app.avoska.engine.Decision
 import app.avoska.engine.DemoSyncEngine
+import app.avoska.engine.FOLDERS_DIR
 import app.avoska.engine.GoCrashLog
+import app.avoska.engine.LIBRARY_DIR
 import app.avoska.engine.OpenTarget
 import app.avoska.engine.NetworkLevel
 import app.avoska.engine.LocalFound
@@ -32,12 +34,14 @@ import app.avoska.engine.level
 import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferClass
 import app.avoska.engine.PeerLinks
+import app.avoska.engine.PhoneChanges
 import app.avoska.engine.RestSyncEngine
 import app.avoska.engine.SelectionStore
 import app.avoska.engine.StatusCache
 import app.avoska.engine.SyncEngine
 import app.avoska.engine.UserHold
 import app.avoska.engine.UserHolds
+import app.avoska.engine.bringMovedFilesBack
 import app.avoska.engine.decide
 import app.avoska.player.BackgroundVideo
 import app.avoska.player.PlaybackPositions
@@ -368,14 +372,18 @@ class AppContainer(context: Context, demo: Boolean) {
     private fun realEngine(context: Context): RestSyncEngine {
         val files = context.filesDir
         GoCrashLog.install(files)
+        val home = File(files, "syncthing")
+        val changes = PhoneChanges(File(files, "changes.json"), File(files, "outbox"))
+        bringMovedFilesBack(BridgeProcess, home, changes.changes.value)
         return RestSyncEngine(
             scope = appScope,
             process = BridgeProcess,
-            home = File(files, "syncthing"),
-            dataRoot = File(files, "folders"),
+            home = home,
+            changes = changes,
+            dataRoot = File(files, FOLDERS_DIR),
             selection = checkNotNull(selection),
             cache = StatusCache(File(files, "status.json")),
-            catalogue = Catalogue(File(files, "catalogue.json"), File(files, "library"), onReadError = {
+            catalogue = Catalogue(File(files, "catalogue.json"), File(files, LIBRARY_DIR), onReadError = {
                 android.util.Log.w("AvoskaEngine", "Could not read the file catalogue", it)
             }),
             decisions = decisions,

@@ -1854,6 +1854,7 @@ internal class RestSyncEngine(
                     check(changes.update(current.id) { it.copy(to = name) }) { "Could not rename the change" }
                     current = current.copy(to = name)
                 }
+                current = withoutFilesDeletedMeanwhile(current) ?: throw ChangeDone()
                 // Each file's content: the outbox copy of a new file, otherwise the library copy.
                 val sources = current.moves.map { (from) -> catalogue.localPath(FileRef(current.folderId, from)) }
                     .ifEmpty { listOf(changes.outboxFile(current.id)) }
@@ -2087,6 +2088,29 @@ internal class RestSyncEngine(
 
     private fun deletedEverywhere(entry: PhoneChange): Boolean =
         entry.kind == PhoneChange.Kind.RENAME && process.globalFiles(entry.folderId, entry.moves.map { it.first }).any { it.state == IndexState.DELETED }
+
+    /**
+     * Called under [catalogueLock]: an attempt at a deletion has its files in Syncthing's folder for
+     * a moment, where Syncthing takes a computer's own deletion. After a kill then nothing is left to
+     * send of such a file: it leaves [entry], which ends, for null, when no other is left.
+     */
+    private fun withoutFilesDeletedMeanwhile(entry: PhoneChange): PhoneChange? {
+        if (entry.kind != PhoneChange.Kind.DELETE || !entry.attempted) return entry
+        val missing = entry.moves.map { it.first }.filter { catalogue.localPath(FileRef(entry.folderId, it))?.isFile != true }
+        if (missing.isEmpty()) return entry
+        val gone = process.globalFiles(entry.folderId, missing).filter { it.state == IndexState.DELETED }.map { it.name }.toSet()
+        val left = entry.moves.map { it.first } - gone
+        val now = when {
+            gone.isEmpty() -> return entry
+            left.isEmpty() -> entry.copy(state = PhoneChange.State.CONFIRMED)
+            else -> entry.copy(files = entry.files.filter { "${entry.from}/$it" in left })
+        }
+        check(changes.update(entry.id) { now }) { "Could not record a deletion by a computer" }
+        if (left.isNotEmpty()) return now
+        DiagnosticLog.info("Change from the phone ended: a computer had deleted the file too")
+        finishConfirmed(now)
+        return null
+    }
 
     override val selectionLost: StateFlow<Boolean> get() = selection.lost
 
