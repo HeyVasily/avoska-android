@@ -175,6 +175,19 @@ The same artifacts keep each attempt's host ADB server log (`adb-server.log`) an
 
 Every emulator job writes the emulator's own output (`-stdouterr-file`, with kernel messages) and its boot logcat (`-logcat-output`) to a directory per attempt, and its script marks the directory once the emulator has booted. When an attempt fails, `dev/emulator-attempts.sh diagnose` keeps the emulator output and boot logcat in `.build/emulator-boot/attempt-N/`. When the boot mark is absent, it also keeps runner diagnostics and stops what is left of the emulator. The job then runs once more and reports the first boot failure as a warning on the run. The artifact of the job holds the diagnostics: find the cause of every boot failure.
 
+## Large folders
+
+`.github/workflows/large-folders.yml` measures the app with a folder of many files: memory, folder reads, catalogue writes, stalls of the main thread, start time and the size of Syncthing's database. It starts only by hand and judges nothing: a crash of the app is a result, and a red job means that the measurement itself failed. Compare its numbers before and after a change to the folder read, the catalogue or the start.
+
+- **On demand,** **Actions → Large folders → Run workflow:** `files` and `ram` are lists, and each pair gets `repeat` jobs. `download` is the number of 2 KiB files to download. An emulator of 2048 MiB or less has Android's low-memory configuration.
+- **Folder:** `dev/large-folders/measure.py` makes it on a stock Syncthing on the host: photos in directories of 400, albums of 12, nested projects and notes in directories of 10. The names have a mean length of about 65 characters. Large files are sparse, so the index has all their blocks.
+- **Phases:** start without a folder, the first exchange of the index, start with the index, one folder read in steps, a selection, a download, leaving the app, start with the downloaded files. When the app crashes three times in one phase, the phase ends.
+- **Database:** a job of its own runs `TestDatabaseMaintenance` ([engine/README.md](../engine/README.md)) on the host.
+- **Limits:** the build is the debug one, on two virtual processors of a shared runner. Compare its times only with each other.
+- **Results:** each job's summary has the table. Its artifact, kept 30 days, has every reading in `result.json`.
+
+Locally, `bash dev/large-folders.sh --files 10000` measures on a connected emulator.
+
 ## Resilience
 
 `.github/workflows/resilience.yml` runs `dev/resilience.sh` ([verification.md](verification.md#resilience-suite)) on GitHub's hosted runners, one seed per job, on the images of the [instrumented jobs](#emulator): API 34 `aosp_atd` (4 KB pages, 2048 MiB, `-lowram`, deep idle enabled) and API 36 AOSP `default` (4 KB pages, 3072 MiB, deep idle enabled), with `fail-fast` off.
