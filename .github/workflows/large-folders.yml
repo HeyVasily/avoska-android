@@ -4,9 +4,6 @@ name: Large folders
 # time and the size of Syncthing's database (docs/ci.md, "Large folders"). Only started by hand. It
 # measures and judges nothing.
 on:
-  push:
-    branches:
-      - large-folders
   workflow_dispatch:
     inputs:
       files:
@@ -44,10 +41,10 @@ jobs:
       - name: Choose the runs
         id: plan
         env:
-          FILES: ${{ inputs.files || '10000 50000 100000 200000' }}
-          RAM: ${{ inputs.ram || '2048 4096' }}
-          DOWNLOAD: ${{ inputs.download || '2000' }}
-          REPEAT: ${{ inputs.repeat || '1' }}
+          FILES: ${{ inputs.files }}
+          RAM: ${{ inputs.ram }}
+          DOWNLOAD: ${{ inputs.download }}
+          REPEAT: ${{ inputs.repeat }}
         run: |
           python3 -I - <<'PY' >>"$GITHUB_OUTPUT"
           import json, os
@@ -59,9 +56,6 @@ jobs:
               raise SystemExit("download must be below files, repeat 1 to 5")
           runs = [{"files": f, "ram": r, "download": download, "attempt": n + 1}
                   for f in files for r in ram for n in range(repeat)]
-          if os.environ["GITHUB_EVENT_NAME"] == "push":  # Temporary
-              wanted = [(175000, 4096, 2000, 2)]
-              runs = [{"files": f, "ram": r, "download": d, "attempt": n + (11 if d == 10000 else 1)} for f, r, d, count in wanted for n in range(count)]
           print("runs=" + json.dumps(runs))
           PY
 
