@@ -190,7 +190,7 @@ class AppSettings(private val file: File? = null) {
         /** Written by earlier versions only; read once to upgrade. */
         const val KEY_LEGACY_NETWORK = "syncNetwork"
         const val KEY_CHANGES = "changesNetwork"
-        const val KEY_LARGE = "largeNetworkPlanted"
+        const val KEY_LARGE = "largeNetwork"
         const val KEY_LARGE_BYTES = "largeFileBytes"
         const val KEY_BACKGROUND = "backgroundSync"
         const val KEY_OFFLINE = "offlineMode"
