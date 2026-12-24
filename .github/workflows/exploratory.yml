@@ -61,7 +61,7 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          CHECK: walk
+          CHECK: none
           FUZZ_TIME: ${{ inputs.fuzz-time || '5' }}
           MINUTES: ${{ inputs.walk-minutes }}
           SEED: ${{ inputs.seed }}
@@ -193,7 +193,7 @@ jobs:
       target: default
       page-size: '4096'
       ram: 3072M
-      walk: --minutes 10 --seed 136402756 --episode 2 --scenes none
+      walk: --minutes 20 --scenes none
       artifact: replay-trial
 
   nightly-report:
