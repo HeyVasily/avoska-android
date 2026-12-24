@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Bundle
 import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -13,6 +14,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.datasource.FileDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -36,10 +38,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
+/** The video in the playback service while no player screen is open for it. [extras] open it again ([PlayerActivity.returnIntent]). */
+internal data class BackgroundVideo(val name: String, val playing: Boolean, val extras: Bundle)
+
+/**
+ * Whether a video goes on when its player screen closes: it plays, or would but for a moment of buffering,
+ * and is not [silent], with no sound to go on.
+ */
+internal fun playsOnWithoutScreen(playWhenReady: Boolean, playbackState: Int, silent: Boolean): Boolean =
+    playWhenReady && !silent && (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING)
+
 /**
  * Plays the video that [PlayerActivity] puts in its session and keeps playing when the screen turns
- * off or the app goes to the background. Media3 runs it in the foreground, with the media
- * notification, while a video plays; some time after a pause Android may end it.
+ * off, the app goes to the background or the player closes. Media3 runs it in the foreground, with the
+ * media notification, while a video plays; some time after a pause Android may end it.
  */
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
@@ -53,6 +65,8 @@ class PlaybackService : MediaSessionService() {
     private val notificationId = nextNotificationId()
     /** The service ends: its notification goes and Media3 posts it no more. */
     private var ending = false
+    /** No player screen is open for the video: it was closed, not only left. */
+    private var closed = false
 
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -86,6 +100,8 @@ class PlaybackService : MediaSessionService() {
         session = MediaSession.Builder(this, player).setCallback(callback).build()
         container.openVideo = ::open
         container.stopPlayback = ::end
+        container.leavePlayer = ::leave
+        container.playOrPause = { Util.handlePlayPauseButtonAction(player) }
         registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
     }
 
@@ -95,16 +111,43 @@ class PlaybackService : MediaSessionService() {
     override fun onTaskRemoved(rootIntent: Intent?) = end()
 
     /**
-     * Playback ends: the player was closed or the app swiped away. Android posts the notification of a
-     * foreground service on its own thread, so a post Media3 asked for while the video played can come
-     * after Media3 removed the notification at the service's end. Leaving the foreground with the
-     * notification removes it after any such post. A video opened before the service is destroyed
-     * lets Media3 post again ([open]).
+     * Playback ends: the player closed on a video that did not play, the video ended after that, or the user
+     * stopped it or swiped the app away. Android posts the notification of a foreground service on its own
+     * thread, so a post Media3 asked for while the video played can come after Media3 removed the
+     * notification at the service's end. Leaving the foreground with the notification removes it after any
+     * such post. A video opened before the service is destroyed lets Media3 post again ([open]).
      */
     private fun end() {
         ending = true
+        publish()
         stopForeground(STOP_FOREGROUND_REMOVE)
         pauseAllPlayersAndStopSelf()
+    }
+
+    /** The player screen closed. */
+    private fun leave() {
+        closed = true
+        if (!playsOnWithoutScreen(player.playWhenReady, player.playbackState, silent())) return end()
+        // Until Media3 has put it in the foreground, only the screen that closes keeps the service.
+        startService(Intent(this, PlaybackService::class.java))
+        decodeOnlySound()
+        publish()
+    }
+
+    /** False until the file is read and its tracks are known; [listener] asks again then. */
+    private fun silent() = player.currentTracks.let { !it.isEmpty && !it.isTypeSelected(C.TRACK_TYPE_AUDIO) }
+
+    private fun decodeOnlySound() {
+        player.trackSelectionParameters =
+            player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
+    }
+
+    /** Tells the app's screens which video plays, or waits, without a player screen. */
+    private fun publish() {
+        val item = player.currentMediaItem?.takeIf { closed && !ending }
+        container.backgroundVideo.value = item?.let {
+            BackgroundVideo(it.mediaMetadata.title?.toString().orEmpty(), !Util.shouldShowPlayButton(player), it.requestMetadata.extras ?: Bundle.EMPTY)
+        }
     }
 
     /** Here and not in onUpdateNotification: once Media3's own was called, it updates regardless. */
@@ -115,6 +158,9 @@ class PlaybackService : MediaSessionService() {
         ending = true
         container.openVideo = { _, _ -> false }
         container.stopPlayback = {}
+        container.leavePlayer = {}
+        container.playOrPause = {}
+        container.backgroundVideo.value = null
         unregisterReceiver(screenOff)
         scope.cancel()
         savePosition()
@@ -133,6 +179,8 @@ class PlaybackService : MediaSessionService() {
      */
     private suspend fun open(video: OpenTarget?, locale: Locale): Boolean {
         var spare: PinnedVideo? = null
+        closed = false
+        publish()
         try {
             if (video != null) withContext(Dispatchers.IO) { spare = PinnedVideo.open(video.file) }
             val opened = spare
@@ -190,6 +238,8 @@ class PlaybackService : MediaSessionService() {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             saving?.cancel()
             if (isPlaying) {
+                // Started from the notification, a headset or the app's bar, with nobody to see the picture.
+                if (!PlayerActivity.visible) decodeOnlySound()
                 saving = scope.launch {
                     while (isActive) {
                         delay(SAVE_MS)
@@ -203,6 +253,12 @@ class PlaybackService : MediaSessionService() {
 
         override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
             if (reason == Player.DISCONTINUITY_REASON_SEEK) savePosition()
+        }
+
+        override fun onEvents(player: Player, events: Player.Events) {
+            // Without a player screen there is nothing left to do with a video that is over, cannot play on or turns out silent.
+            val over = player.playbackState == Player.STATE_ENDED || player.playerError != null || silent()
+            if (closed && !ending && over) end() else publish()
         }
     }
 

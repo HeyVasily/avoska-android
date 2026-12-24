@@ -2,7 +2,6 @@ package app.avoska.player
 
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ImageButton
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -54,6 +53,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.ViewCompat
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -66,7 +66,6 @@ import app.avoska.ui.common.TextAndActions
 import app.avoska.ui.files.NoPlayerDialog
 import kotlinx.coroutines.delay
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 /** What keeps the video from playing in full. Only a missing file cannot open in another app either. */
 private enum class Problem(val text: Int) {
@@ -148,7 +147,8 @@ internal fun PlayerScreen(
         Insets(it.getLeft(density, LayoutDirection.Ltr), it.getTop(density), it.getRight(density, LayoutDirection.Ltr), it.getBottom(density))
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.displayCutout)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.displayCutout)) {
+        val playPause = placePlayPause(constraints.maxWidth, constraints.maxHeight, controlsInsets, density.density)
         // Controls and subtitles would do nothing for a video that cannot play.
         if (problem != Problem.CANNOT_PLAY && problem != Problem.MISSING) {
             AndroidView(
@@ -158,6 +158,9 @@ internal fun PlayerScreen(
                         setShowSubtitleButton(true)
                         setShowPreviousButton(false)
                         setShowNextButton(false)
+                        // Taps at the edges and the time bar seek.
+                        setShowRewindButton(false)
+                        setShowFastForwardButton(false)
                         setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                         setEnableComposeSurfaceSyncWorkaround(true)
                         setControllerVisibilityListener(
@@ -165,7 +168,9 @@ internal fun PlayerScreen(
                         )
                         // The shade behind the controls still covers the whole video, under the bars too.
                         findViewById<ViewGroup>(androidx.media3.ui.R.id.exo_controller)?.clipToPadding = false
-                        enlargePlayPause()
+                        findViewById<View>(androidx.media3.ui.R.id.exo_play_pause)
+                            ?.setBackgroundResource(R.drawable.player_play_pause_background)
+                        addSeekActions()
                         // So the controls and the bars show together whenever the screen opens.
                         showController()
                     }
@@ -175,6 +180,7 @@ internal fun PlayerScreen(
                     it.keepScreenOn = playing
                     it.findViewById<View>(androidx.media3.ui.R.id.exo_controller)
                         ?.setPadding(controlsInsets.left, controlsInsets.top, controlsInsets.right, controlsInsets.bottom)
+                    it.place(playPause)
                 },
                 onRelease = { it.player = null },
                 modifier = Modifier.fillMaxSize(),
@@ -214,28 +220,36 @@ internal fun PlayerScreen(
     }
 }
 
-/** Padding in pixels. */
-private data class Insets(val left: Int, val top: Int, val right: Int, val bottom: Int)
-
-/**
- * Media3's play and pause as a large round button that a thumb finds without looking: an 84 dp circle in a
- * 104 dp touch target, which still fits in the middle third, where taps do not seek.
- */
+/** Puts Media3's play and pause where [placePlayPause] says. */
 @OptIn(UnstableApi::class)
-private fun PlayerView.enlargePlayPause() {
-    val button = findViewById<ImageButton>(androidx.media3.ui.R.id.exo_play_pause) ?: return
-    fun px(dp: Int) = (dp * resources.displayMetrics.density).roundToInt()
+private fun PlayerView.place(place: PlayPausePlace) {
+    val button = findViewById<View>(androidx.media3.ui.R.id.exo_play_pause) ?: return
+    // Media3 moves the buttons in the middle only by their opacity, so this stays.
+    findViewById<View>(androidx.media3.ui.R.id.exo_center_controls)?.translationY = place.shift
+    if (button.layoutParams.width == place.size && button.layoutParams.height == place.size) return
     button.layoutParams = button.layoutParams.apply {
-        width = px(PLAY_PAUSE_DP)
-        height = px(PLAY_PAUSE_DP)
+        width = place.size
+        height = place.size
     }
-    button.setBackgroundResource(R.drawable.player_play_pause_background)
-    val padding = px((PLAY_PAUSE_DP - PLAY_PAUSE_ICON_DP) / 2)
-    button.setPadding(padding, padding, padding, padding)
+    button.setPadding(place.iconPadding, place.iconPadding, place.iconPadding, place.iconPadding)
 }
 
-private const val PLAY_PAUSE_DP = 104
-private const val PLAY_PAUSE_ICON_DP = 56
+/**
+ * TalkBack's swipes on the time bar move by a twentieth of the video, minutes in a film. Its actions menu
+ * offers the session's 10 seconds too.
+ */
+@OptIn(UnstableApi::class)
+private fun PlayerView.addSeekActions() {
+    val timeBar = findViewById<View>(androidx.media3.ui.R.id.exo_progress) ?: return
+    ViewCompat.addAccessibilityAction(timeBar, context.getString(R.string.player_back_10)) { _, _ ->
+        player?.seekBack()
+        true
+    }
+    ViewCompat.addAccessibilityAction(timeBar, context.getString(R.string.player_forward_10)) { _, _ ->
+        player?.seekForward()
+        true
+    }
+}
 
 /** The feedback of a [TapSeek] series: its side, signed amount so far, and the latest tap. */
 private data class SeekFeedback(val forward: Boolean, val total: Long, val tap: Offset, val taps: Int)

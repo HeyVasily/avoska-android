@@ -2,6 +2,7 @@ package app.avoska
 
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import android.provider.Settings
 import app.avoska.backup.BackupDocument
 import app.avoska.backup.BackupFile
@@ -33,6 +34,7 @@ import app.avoska.engine.SyncFailure
 import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferResult
 import app.avoska.open.OpenResult
+import app.avoska.player.BackgroundVideo
 import app.avoska.player.PlayerActivity
 import app.avoska.player.putTarget
 import app.avoska.probe.EngineProbe
@@ -125,7 +127,7 @@ object DebugHooks {
         "files-delete", "files-rename", "files-changes", "files-changes-menu", "pending-changes", "files-request", "pending-request", "setup-request", "computer-rename", "files-folder-menu", "files-folder-download", "files-folder-delete", "share",
         "files-bar-mobile", "files-bar-large-wait", "files-bar-send", "files-bar-failed", "files-once", "files-once-both", "files-once-send", "files-once-roaming",
         "settings", "settings-backup", "backup-save", "backup-save-id", "backup-password", "backup-restore", "backup-restore-refused", "backup-restore-first", "settings-reset", "reset", "reset-confirm", "reset-small", "reset-confirm-small", "restore-notice", "changes-network", "large-network", "large-file-size", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "setup-waiting", "setup-folders", "setup-offers", "setup-scanner", "files-finish-setup",
-        "folder-password", "folder-password-wrong", "files-stale-list", "files-refreshing", "player",
+        "folder-password", "folder-password-wrong", "files-stale-list", "files-refreshing", "player", "player-bar",
         // Google Play screenshots (docs/store/) on StoreDemoData's mixed files.
         "store-files", "store-files-syncing", "store-files-on-device", "store-files-menu", "store-files-search", "store-share",
     )
@@ -293,6 +295,10 @@ object DebugHooks {
                 context.assets.open("clip.mp4").use { input -> video.outputStream().use(input::copyTo) }
                 val extras = Intent().putTarget(OpenTarget(video, video.name)).extras!!
                 context.startActivity(PlayerActivity.returnIntent(context, extras))
+            }
+            // Files with the bar of a video that plays on after its player closed.
+            "player-bar" -> files.also {
+                container.backgroundVideo.value = BackgroundVideo("Altai trip 2024.mp4", playing = true, Bundle.EMPTY)
             }
             "files-allow-installs" -> files.also {
                 filesAction = { it.opened(OpenRequest(ref("Tools/Avoska.apk"), null), OpenResult.INSTALL_NOT_ALLOWED) }
