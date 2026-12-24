@@ -60,8 +60,7 @@ jobs:
           runs = [{"files": f, "ram": r, "download": download, "attempt": n + 1}
                   for f in files for r in ram for n in range(repeat)]
           if os.environ["GITHUB_EVENT_NAME"] == "push":  # Temporary
-              wanted = [(125000, 4096, 2000, 2), (150000, 4096, 2000, 2), (10000, 2048, 2000, 2), (10000, 4096, 2000, 2),
-                        (50000, 2048, 2000, 2), (50000, 4096, 2000, 2), (200000, 2048, 2000, 1), (200000, 4096, 2000, 1), (50000, 4096, 10000, 1)]
+              wanted = [(175000, 4096, 2000, 2)]
               runs = [{"files": f, "ram": r, "download": d, "attempt": n + (11 if d == 10000 else 1)} for f, r, d, count in wanted for n in range(count)]
           print("runs=" + json.dumps(runs))
           PY
