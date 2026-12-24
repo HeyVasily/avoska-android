@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,16 +36,23 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.avoska.R
 import app.avoska.ui.theme.LocalStatusColors
 
-/** Puts the actions below the text when they need more than the available width. */
+/**
+ * Puts the actions below the text when they need more than the available width. [textPadding] is above
+ * and below the text; buttons under it bring their own space, so they follow at once. [textEnd] is after
+ * the text when nothing is beside it.
+ */
 @Composable
 internal fun TextAndActions(
     text: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    textPadding: Dp = 0.dp,
+    textEnd: Dp = 0.dp,
     actions: @Composable () -> Unit,
 ) {
     Layout(
@@ -61,13 +69,15 @@ internal fun TextAndActions(
         val actionRow = buttons.measure(loose)
         val inlineWidth = width - actionRow.width - gap
         val stacked = buttonsWidth > width || text.maxIntrinsicWidth(Constraints.Infinity) > inlineWidth
-        val labels = text.measure(loose.copy(maxWidth = if (stacked) width else inlineWidth))
-        val height = if (stacked) labels.height + gap + actionRow.height else maxOf(labels.height, actionRow.height)
+        val padding = textPadding.roundToPx()
+        val labels = text.measure(loose.copy(maxWidth = if (stacked) width - textEnd.roundToPx() else inlineWidth))
+        val actionsTop = padding + labels.height + if (padding > 0) 0 else gap
+        val height = if (stacked) actionsTop + actionRow.height else maxOf(labels.height + 2 * padding, actionRow.height)
         layout(width, height) {
-            labels.placeRelative(0, if (stacked) 0 else (height - labels.height) / 2)
+            labels.placeRelative(0, if (stacked) padding else (height - labels.height) / 2)
             actionRow.placeRelative(
                 width - actionRow.width,
-                if (stacked) labels.height + gap else (height - actionRow.height) / 2,
+                if (stacked) actionsTop else (height - actionRow.height) / 2,
             )
         }
     }
@@ -85,14 +95,22 @@ fun AppTopBar(
     onSubtitleClick: (() -> Unit)? = null,
     /** Follows [subtitle] after a separator, in the secondary text colour. */
     subtitleSuffix: String? = null,
-    titleMaxLines: Int = Int.MAX_VALUE,
+    /** Keeps the title on one line: smaller when it needs that, then cut short. */
+    titleOnOneLine: Boolean = false,
     actions: @Composable () -> Unit = {},
 ) {
     TopAppBar(
         modifier = modifier,
         title = {
             Column {
-                Text(title, style = MaterialTheme.typography.titleLarge, maxLines = titleMaxLines, overflow = TextOverflow.Ellipsis)
+                val style = MaterialTheme.typography.titleLarge
+                Text(
+                    title,
+                    style = style,
+                    autoSize = if (titleOnOneLine) TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = style.fontSize) else null,
+                    maxLines = if (titleOnOneLine) 1 else Int.MAX_VALUE,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 if (subtitle != null) {
                     Text(
                         statusText(subtitle, subtitleSuffix),

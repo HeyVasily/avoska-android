@@ -69,7 +69,7 @@ internal fun FilesTopBar(
             subtitleSuffix = ageText,
             onSubtitleClick = { showStatus = true },
             subtitleColor = statusColor,
-            titleMaxLines = if (largeText) 2 else Int.MAX_VALUE,
+            titleOnOneLine = largeText,
             actions = {
                 actions()
                 SettingsAction(onOpenSettings)
@@ -225,6 +225,7 @@ internal fun IntroducerBanner(offer: IntroducerOffer, onAnswer: (Boolean) -> Uni
         Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 10.dp)) {
             Text(
                 stringResource(R.string.introducer_offer, offer.deviceName),
+                modifier = Modifier.padding(end = 8.dp),
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -253,13 +254,14 @@ private fun Banner(text: String, actions: @Composable () -> Unit) {
             text = {
                 Text(
                     text,
-                    modifier = Modifier.padding(vertical = 10.dp),
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
             modifier = Modifier.padding(start = 16.dp, end = 4.dp),
+            textPadding = 10.dp,
+            textEnd = 12.dp,
             actions = actions,
         )
     }

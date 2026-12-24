@@ -61,6 +61,11 @@ import app.avoska.ui.settings.SettingsRow
 import app.avoska.ui.theme.AvoskaTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import app.avoska.ui.files.FilesTopBar
+import app.avoska.ui.files.SelectionLostBanner
+import app.avoska.ui.common.SettingsAction
+import app.avoska.engine.Connection
+import app.avoska.ui.files.ConnectionDetails
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -240,9 +245,7 @@ class LongLabelsTest {
             val scope = rememberCoroutineScope()
             val engine = remember {
                 val initial = DemoData.initialState()
-                // Its name needs more than one line beside the buttons.
-                val folders = initial.folders.map { it.copy(label = "Films of the summer holidays") }
-                DemoSyncEngine(scope, initial.copy(connecting = false, folders = folders), autoAdvance = false).apply {
+                DemoSyncEngine(scope, initial.copy(connecting = false), autoAdvance = false).apply {
                     startSync()
                     advance(2_300 * MB)
                 }
@@ -261,6 +264,48 @@ class LongLabelsTest {
     }
 
     @Test
+    fun aFolderNameStaysOnOneLineAtDoubleTextSize() {
+        val height = folderNameHeight("Movies", 2f)
+        assertTrue("$height is one line", height < 45.dp)
+    }
+
+    @Test
+    fun aLongFolderNameStaysOnOneLineAtDoubleTextSize() {
+        val height = folderNameHeight(LONG_NAME, 2f)
+        assertTrue("$height is one line", height < 45.dp)
+    }
+
+    @Test
+    fun aLongFolderNameTakesTheLinesItNeedsAtNormalTextSize() {
+        val height = folderNameHeight(LONG_NAME, 1f)
+        assertTrue("$height is more than one line", height > 45.dp)
+        visibleText(LONG_NAME)
+    }
+
+    private fun folderNameHeight(name: String, fontScale: Float): Dp {
+        show(width = 320.dp) {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                FilesTopBar(name, ConnectionDetails(Connection.Online(1, 1), emptyList(), canOpenDiscovery = false), {}, {}, {}, {}) {
+                    // As many buttons as Files has.
+                    repeat(2) { SettingsAction {} }
+                }
+            }
+        }
+        val bounds = compose.onNodeWithText(name).assertIsDisplayed().getUnclippedBoundsInRoot()
+        return bounds.bottom - bounds.top
+    }
+
+    @Test
+    fun aBannerWithItsActionBelowHasEvenSidesAndNoGap() {
+        show { SelectionLostBanner {} }
+        val viewport = compose.onNodeWithTag("label viewport").getUnclippedBoundsInRoot()
+        val text = visibleText(compose.activity.getString(R.string.selection_lost))
+        val done = visibleText(compose.activity.getString(R.string.done))
+        assertTrue("$text in $viewport", viewport.right - text.right >= text.left - viewport.left)
+        assertTrue("$done under $text", done.top >= text.bottom && done.top - text.bottom <= 20.dp)
+    }
+
+    @Test
     fun onDeviceLabelFitsItsHalf() {
         val label = "Stored here · 123.45 GB"
         show(mapOf(R.string.tab_on_device to label, R.string.tab_on_device_plain to label)) {
@@ -274,6 +319,10 @@ class LongLabelsTest {
         val midpoint = (viewport.left + viewport.right) / 2f
         assertTrue("$labelBounds starts in the right half of $viewport", labelBounds.left >= midpoint)
         assertTrue("$labelBounds ends inside $viewport", labelBounds.right <= viewport.right)
+    }
+
+    private companion object {
+        const val LONG_NAME = "Films of the summer holidays"
     }
 
     private fun visibleText(text: String) = compose.onNodeWithText(text, useUnmergedTree = true)
