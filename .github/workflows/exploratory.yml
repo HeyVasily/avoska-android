@@ -5,6 +5,9 @@ name: Exploratory
 # app on an emulator. Nightly when the default branch has changed, and on demand. Not required for
 # pull requests. A nightly failure gets one issue per signature (docs/ci.md, "Exploratory").
 on:
+  push:
+    branches:
+      - exploratory-checks
   schedule:
     - cron: '23 3 * * *'
   workflow_dispatch:
