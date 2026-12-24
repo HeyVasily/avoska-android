@@ -107,6 +107,9 @@ class ResetFlowTest {
     /** A dialog takes its density from the display, so the display itself changes. */
     @Test
     fun theDialogsFitASmallScreenWithLargeText() {
+        // Some emulators are 320 dp wide already, so only their own width tells that the reset is done.
+        var width = 0
+        open { width = it.screenWidthDp; true }.close()
         try {
             shell("wm size 640x1136")
             shell("wm density 320")
@@ -116,7 +119,7 @@ class ResetFlowTest {
             shell("wm size reset")
             shell("wm density reset")
             shell("settings put system font_scale 1.0")
-            open { it.fontScale == 1f && it.screenWidthDp != 320 }.close()
+            open { it.fontScale == 1f && it.screenWidthDp == width }.close()
         }
     }
 
