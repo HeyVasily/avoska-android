@@ -9,6 +9,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
 import android.net.ConnectivityManager
@@ -276,17 +277,17 @@ class PlaybackTest {
         saveWindow(if (landscape) "player-landscape" else "player-portrait")
     }
 
-    /** The player's window without the video's own surface, for dev/instrumented-tests.sh to collect. */
+    /**
+     * The player's window without the video's own surface, for dev/instrumented-tests.sh to collect. Drawn
+     * here and not copied from the screen: the API 34 test image does not draw its windows.
+     */
     private fun saveWindow(name: String) {
-        val window = activity!!.window
-        val picture = Bitmap.createBitmap(window.decorView.width, window.decorView.height, Bitmap.Config.ARGB_8888)
-        // Right after a rotation the window's new surface has no frame yet.
-        waitUntil("the window has a picture", 30_000) {
-            val copied = CompletableFuture<Int>()
-            PixelCopy.request(window, picture, copied::complete, Handler(Looper.getMainLooper()))
-            copied.get(10, TimeUnit.SECONDS) == PixelCopy.SUCCESS
+        var picture: Bitmap? = null
+        instrumentation.runOnMainSync {
+            val view = activity!!.window.decorView
+            picture = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
         }
-        File(context.filesDir, "$name.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        File(context.filesDir, "$name.png").outputStream().use { picture!!.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     /** What TalkBack does on the time bar: a swipe up, and its actions menu. */

@@ -142,7 +142,7 @@ class PlayerScreenTest {
         override fun getState(): State = State.Builder()
             .setAvailableCommands(
                 Player.Commands.Builder()
-                    .addAll(Player.COMMAND_GET_TRACKS, Player.COMMAND_GET_TIMELINE, Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
+                    .addAll(Player.COMMAND_PLAY_PAUSE, Player.COMMAND_GET_TRACKS, Player.COMMAND_GET_TIMELINE, Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
                     .build(),
             )
             .setPlaylist(listOf(MediaItemData.Builder("clip").setTracks(tracks).setDurationUs(120_000_000).build()))
