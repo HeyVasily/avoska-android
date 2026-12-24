@@ -79,7 +79,7 @@ class CasesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             scenario = self.scenario(Path(directory))
             with patch.dict(os.environ, {"E2E_SCENARIOS": "backup", "E2E_VLC_APK": "vlc.apk"}):
-                with self.assertRaisesRegex(Failure, "without the backup scenarios"):
+                with self.assertRaisesRegex(Failure, "without the scenarios"):
                     Scenario.run(scenario)
             scenario.device_setup.assert_not_called()
 

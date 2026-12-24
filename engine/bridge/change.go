@@ -30,13 +30,17 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/syncthing/syncthing/lib/config"
+	stfs "github.com/syncthing/syncthing/lib/fs"
 	"github.com/syncthing/syncthing/lib/model"
 	"github.com/syncthing/syncthing/lib/protocol"
 	"github.com/syncthing/syncthing/lib/scanner"
 	"github.com/syncthing/syncthing/lib/svcutil"
 	"golang.org/x/sys/unix"
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -387,9 +391,23 @@ func validChange(c changeRequest) error {
 		if !fs.ValidPath(p) || p == "." || strings.ContainsRune(p, '\\') || !ignoreSafe(p) {
 			return fmt.Errorf("invalid change path %q", p)
 		}
-		first := strings.SplitN(p, "/", 2)[0]
-		if strings.HasPrefix(first, ".st") || strings.HasPrefix(path.Base(p), ".syncthing.") {
+		// The phone makes no name like Syncthing's own; a computer's name has only the real ones.
+		reserved := stfs.IsInternal(p)
+		if c.To != "" && isUnder(p, c.To) {
+			reserved = strings.HasPrefix(p, ".st")
+		}
+		// Syncthing announces no file with a temporary name. It does announce the files of a
+		// folder with one, which a change can delete and move, but never that folder: the phone
+		// makes one only inside a folder it moves.
+		if stfs.IsTemporary(p) && (p == c.To || !slices.Contains(old, p) && !slices.Contains(made, p)) {
+			reserved = true
+		}
+		if reserved {
 			return fmt.Errorf("change path %q is reserved for Syncthing", p)
+		}
+		// Syncthing composes its patterns and index names, but not the path it matches.
+		if !norm.NFC.IsNormalString(p) {
+			return fmt.Errorf("change path %q is not in composed Unicode form", p)
 		}
 		if seen[p] {
 			return fmt.Errorf("change path %q appears twice", p)
@@ -620,24 +638,8 @@ func (j *changeJob) apply(ctx context.Context, r *running, holdAt string) (state
 		return "", err
 	}
 	files := j.filePaths()
-	// Every parent directory and every directory the change names.
 	explicit := append(slices.Clone(j.oldDirs), j.madeDirs...)
-	var dirs []string
-	seen := map[string]bool{}
-	for _, p := range append(slices.Clone(files), explicit...) {
-		for _, d := range ancestors(p) {
-			if !seen[d] {
-				seen[d] = true
-				dirs = append(dirs, d)
-			}
-		}
-	}
-	for _, d := range explicit {
-		if !seen[d] {
-			seen[d] = true
-			dirs = append(dirs, d)
-		}
-	}
+	dirs := changeDirs(files, explicit)
 	// What the switch and the disk stage scan.
 	paths := append(slices.Clone(files), explicit...)
 	journal := changeJournal{
@@ -765,8 +767,9 @@ func (j *changeJob) filePaths() []string {
 // required lists the paths whose result a computer must have: every file
 // path and every directory the change makes. The old directories follow
 // on a computer only when it holds nothing it ignores in them, see confirm.
+// A directory with a temporary name is never announced.
 func (j *changeJob) required() []string {
-	return append(j.filePaths(), j.madeDirs...)
+	return append(j.filePaths(), slices.DeleteFunc(slices.Clone(j.madeDirs), stfs.IsTemporary)...)
 }
 
 // item returns the file of the change at path p, and whether p is its
@@ -1203,11 +1206,15 @@ func (j *changeJob) confirm(ctx context.Context, r *running) (string, error) {
 	}
 }
 
-// keptDirs lists the old directories whose deletion dev has not announced.
+// keptDirs lists the old directories whose deletion dev has not announced. One with a
+// temporary name has no entry to delete: a computer can keep it, empty.
 func (j *changeJob) keptDirs(r *running, dev protocol.DeviceID) ([]string, error) {
 	in := r.app.Internals
 	var kept []string
 	for _, d := range j.oldDirs {
+		if stfs.IsTemporary(d) {
+			continue
+		}
 		fi, ok, err := in.GlobalFileInfo(j.folder, d)
 		if err != nil {
 			return nil, err
@@ -1338,6 +1345,28 @@ func (j *changeJob) setType(r *running, typ config.FolderType) error {
 	return r.cfg.Save()
 }
 
+// changeDirs is every parent directory of files and explicit, then explicit
+// itself: the directories a change unignores.
+func changeDirs(files, explicit []string) []string {
+	var dirs []string
+	seen := map[string]bool{}
+	for _, p := range append(slices.Clone(files), explicit...) {
+		for _, d := range ancestors(p) {
+			if !seen[d] {
+				seen[d] = true
+				dirs = append(dirs, d)
+			}
+		}
+	}
+	for _, d := range explicit {
+		if !seen[d] {
+			seen[d] = true
+			dirs = append(dirs, d)
+		}
+	}
+	return dirs
+}
+
 // ignoreLines unignores exactly files and dirs, but nothing else inside
 // those directories. Syncthing applies the first matching line, and a line
 // for a directory also matches its contents.
@@ -1366,7 +1395,12 @@ func escapePattern(name string) string {
 		}
 		b.WriteRune(r)
 	}
-	return b.String()
+	pattern := b.String()
+	// Syncthing trims every line, and a parent directory can end in a space.
+	if last, size := utf8.DecodeLastRuneInString(pattern); unicode.IsSpace(last) {
+		return pattern[:len(pattern)-size] + "[" + string(last) + "]"
+	}
+	return pattern
 }
 
 // ancestors returns the parent directories of a folder-relative path,

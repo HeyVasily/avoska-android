@@ -170,6 +170,9 @@ internal interface TransferBackend {
     suspend fun changeEnded(change: PhoneChange, progress: ChangeProgress) = Unit
 }
 
+/** A change whose destination Syncthing never announces, so no attempt can send it. */
+class UnsendableChange : Exception("Syncthing never sends a file or folder of this name")
+
 /**
  * The user's last Stop or Pause, of a transfer of [kind]. No automatic run starts while it holds: a
  * pause until Resume, Stop or another transfer the user starts, a Stop until the app opens or a
@@ -1119,7 +1122,7 @@ internal class Transfers(
                 backend.report(e)
                 DiagnosticLog.info("$label could not send a change from the phone: ${DiagnosticText.reason(e)}")
                 backend.changeEnded(change, ChangeProgress("failed", error = e.message.orEmpty()))
-                skipped += change.folderId
+                if (e !is UnsendableChange) skipped += change.folderId
                 continue
             }
             DiagnosticLog.info("$label sending a change from the phone: ${change.kind.name.lowercase()}")

@@ -14,7 +14,8 @@
 #   E2E_HOST_IP overrides the address the emulator dials (default: 10.0.2.2 when connected,
 #   otherwise this host's source address for its default route).
 #   E2E_VLC_APK=path/to/vlc.apk runs the VLC scenario (dev/fetch-vlc.sh downloads the APK).
-#   E2E_SCENARIOS=main|backup runs one part of the suite (default: both).
+#   E2E_SCENARIOS=main|backup runs one part of the suite (default: both); upgrade instead installs
+#     this build over the last release (dev/build-previous-release.sh) and checks that it goes on.
 #   E2E_TIMEOUT_SCALE (default 1) multiplies every wait's timeout.
 #   E2E_DELAY_SEED replays seeded delays between device actions. E2E_LANE labels the result.
 # Results: .build/e2e/result.txt; waits and their headroom in .build/e2e/waits.jsonl and
@@ -172,7 +173,8 @@ cd "$ROOT"
 APK="$ROOT/app/build/outputs/apk/debug/app-debug.apk"
 SCREENS_APK="$ROOT/e2e/build/outputs/apk/debug/e2e-debug.apk"
 # Byte range of the x86_64 bridge library inside the APK, start:end, for the maps check.
-GOJNI_RANGE="$(python3 -I - "$APK" <<'PY'
+gojni_range() {
+  python3 -I - "$1" <<'PY'
 import struct, sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as z, open(sys.argv[1], "rb") as f:
     info = z.getinfo("lib/x86_64/libgojni.so")
@@ -181,7 +183,15 @@ with zipfile.ZipFile(sys.argv[1]) as z, open(sys.argv[1], "rb") as f:
     start = info.header_offset + 30 + name_len + extra_len
     print(f"{start}:{start + info.compress_size}")
 PY
-)"
+}
+GOJNI_RANGE="$(gojni_range "$APK")"
+if [ "${E2E_SCENARIOS:-}" = upgrade ]; then
+  bash dev/build-previous-release.sh
+  export NEW_APK="$APK" NEW_GOJNI_RANGE="$GOJNI_RANGE" OLD_VERSION
+  APK="$ROOT/.build/previous-release/app-debug.apk"
+  GOJNI_RANGE="$(gojni_range "$APK")"
+  OLD_VERSION="$(cat "$ROOT/.build/previous-release/tag")"
+fi
 (cd engine && go test -c -tags noassets -o "$OUT/peer.test" . && go build -o "$OUT/strelaysrv" github.com/syncthing/syncthing/cmd/strelaysrv)
 
 # The peer: the harness test binary in helper mode, i.e. stock Syncthing from the pinned module,
