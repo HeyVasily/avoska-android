@@ -170,6 +170,8 @@ internal class RestSyncEngine(
     private var playerOnly = false
     /** A screen that shows more than a video is on the display: the app's own session runs. */
     private val visible = MutableStateFlow(false)
+    /** The screens left while no run held the session, and none took it since. */
+    @Volatile private var leftWithoutRun = false
     private val offline = MutableStateFlow(false)
     private val restart = MutableStateFlow(0)
     private val sessionIdle = MutableStateFlow(true)
@@ -405,7 +407,7 @@ internal class RestSyncEngine(
     override fun setAppVisible(visible: Boolean) {
         val opened = visible && !appVisible
         appVisible = visible
-        this.visible.value = appVisible && !playerOnly
+        followScreens()
         if (opened) {
             transfers.appOpened()
             offerUpdates()
@@ -414,7 +416,14 @@ internal class RestSyncEngine(
 
     override fun setPlayerOnly(only: Boolean) {
         playerOnly = only
-        visible.value = appVisible && !playerOnly
+        followScreens()
+    }
+
+    private fun followScreens() = synchronized(sessionHolds.lock) {
+        val shows = appVisible && !playerOnly
+        if (shows == visible.value) return@synchronized
+        leftWithoutRun = !shows && sessionHolds.holds.value == 0
+        visible.value = shows
     }
 
     override fun setOffline(offline: Boolean) {
@@ -1304,8 +1313,9 @@ internal class RestSyncEngine(
                 } catch (e: Exception) {
                     Log.w(TAG, "reconcile before stop", e)
                 }
-                // A choice made just before is in no refresh yet; an automatic run then carries it.
-                offerUpdates()
+                // A choice made just before is in no refresh yet; an automatic run then carries it. Not after a
+                // run: one that failed, such as on a full phone, would start the next at once.
+                if (leftWithoutRun) offerUpdates()
                 forgetFailedAddresses(rest)
                 confirmLists(emptySet())
                 val apiAddress = session.apiAddress
@@ -1688,7 +1698,10 @@ internal class RestSyncEngine(
         }
 
         override suspend fun acquire(request: TransferRequest, mode: SessionMode, taken: () -> Unit) {
-            sessionHolds.take(request.kind, mode, taken)
+            sessionHolds.take(request.kind, mode) {
+                leftWithoutRun = false
+                taken()
+            }
             // Ready only counts for a session with the applied options and mode: one about to
             // restart is not used. The present values, ready last: combine can pair the ready of
             // the previous session with the next one. The hold keeps new restarts away.

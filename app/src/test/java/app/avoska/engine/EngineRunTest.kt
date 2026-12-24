@@ -242,7 +242,7 @@ class EngineRunTest {
     }
 
     @Test
-    fun openingAVideoCutsOffNeitherADownloadNorAChoiceMadeJustBefore() = runBlocking {
+    fun openingAVideoDoesNotCutOffADownload() = runBlocking {
         withTimeout(60_000) {
             val opened = CountDownLatch(1).also { syncthing.download = it }
             val engine = engine(selected = listOf(A))
@@ -257,14 +257,56 @@ class EngineRunTest {
             assertEquals("one session carried the whole download", listOf(1), syncthing.downloads.distinct())
             withTimeout(10_000) { engine.noSession.first { it } }
             assertEquals(stops + 1, syncthing.stops.get())
+        }
+    }
 
-            engine.setPlayerOnly(false)
+    @Test
+    fun aChoiceMadeJustBeforeAVideoOpensIsCarriedByAnAutomaticRun() = runBlocking {
+        withTimeout(60_000) {
+            val engine = engine(selected = emptyList())
+            engine.setAppVisible(true)
             engine.status.first { it.listSource == ListSource.LIVE }
-            val updates = host.updates
+            // Refreshes run one at a time: after a failed one, none that began earlier can still offer the choice.
+            syncthing.failConfig = true
+            engine.ignoreFolder(FolderOffer("photos", "Photos", PEER))
+            while (syncthing.failedConfigs.get() == 0) delay(20)
+
             assertTrue(engine.setKeep(FileRef(FOLDER, B), true))
+            assertEquals("no refresh offered it", 0, host.updates)
             engine.setPlayerOnly(true)
-            withTimeout(10_000) { engine.noSession.first { it } }
-            assertTrue("an automatic run downloads the file", host.updates > updates)
+            engine.noSession.first { it }
+            assertEquals(1, host.updates)
+        }
+    }
+
+    /** Otherwise a full phone would start Syncthing again and again. */
+    @Test
+    fun anAutomaticRunThatFindsNoSpaceStartsNoOther() = runBlocking {
+        withTimeout(60_000) {
+            syncthing.fileSize = 1L shl 60
+            val engine = engine()
+            assertEquals(TransferResult.Failed(SyncFailure.OUT_OF_SPACE), engine.transfers.run(TransferRequest(SyncKind.UPDATE)))
+            engine.noSession.first { it }
+            assertEquals(0, host.updates)
+        }
+    }
+
+    @Test
+    fun aRunThatFailsAfterTheScreensLeftStartsNoOther() = runBlocking {
+        withTimeout(60_000) {
+            val fails = CountDownLatch(1).also { syncthing.failDownload = it }
+            val engine = engine()
+            engine.setAppVisible(true)
+            engine.status.first { it.listSource == ListSource.LIVE }
+            val run = async { engine.transfers.run(TransferRequest(SyncKind.UPDATE)) }
+            // The run holds the session.
+            while (!syncthing.downloading) delay(20)
+            engine.setAppVisible(false)
+            val updates = host.updates
+            fails.countDown()
+            assertEquals(TransferResult.Failed(SyncFailure.OTHER), run.await())
+            engine.noSession.first { it }
+            assertEquals(updates, host.updates)
         }
     }
 
@@ -444,6 +486,8 @@ class EngineRunTest {
         val failedInstalls = AtomicInteger()
         /** Set: downloads stay running until it opens. */
         @Volatile var download: CountDownLatch? = null
+        /** Set: no download starts; the first waits until it opens. */
+        @Volatile var failDownload: CountDownLatch? = null
 
         override fun identityId(identity: DeviceIdentity) = identity.cert.takeIf { identity.key == "key of $it" }
 
@@ -491,6 +535,11 @@ class EngineRunTest {
         @Volatile var failIgnores = false
         /** The next write of a folder is applied and fails. */
         @Volatile var failFolderWrite = false
+        /** Every read of the config fails. */
+        @Volatile var failConfig = false
+        val failedConfigs = AtomicInteger()
+        /** The size of each file of the computer. */
+        @Volatile var fileSize = 4L
         /** Reads of the config fail while this folder is in it and runs. */
         @Volatile var failConfigWith: String? = null
         /** The passwords in the config when each session started, and the session of each download. */
@@ -508,7 +557,7 @@ class EngineRunTest {
             return folders.getValue(id)
         }
 
-        private fun identity(name: String) = FileIdentity(name, 4, "2026-01-01T00:00:00Z", "v1", "hash-$name")
+        private fun identity(name: String) = FileIdentity(name, fileSize, "2026-01-01T00:00:00Z", "v1", "hash-$name")
 
         val rest: OkHttpClient = OkHttpClient.Builder().addInterceptor { chain ->
             val url = chain.request().url
@@ -549,7 +598,9 @@ class EngineRunTest {
             val write = failFolderWrite && chain.request().method == "PATCH"
             if (write) failFolderWrite = false
             val config = url.encodedPath == "/rest/config" && failConfigWith?.let { folders[it]?.get("paused").toString() } == "false"
-            val fails = ignores || write || config
+            val anyConfig = url.encodedPath == "/rest/config" && failConfig
+            if (anyConfig) failedConfigs.incrementAndGet()
+            val fails = ignores || write || config || anyConfig
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(if (fails) 500 else 200).message("OK")
                 .body(body.toResponseBody()).build()
         }.build()
@@ -585,7 +636,7 @@ class EngineRunTest {
         override fun validateNetwork(networkJson: String): String? = null
         override fun globalTree(folderId: String): List<RemoteEntry> {
             if (!readable) throw IOException("index not readable")
-            return (listOf(A, B) - deleted).map { RemoteEntry(it, false, 4, 0) }
+            return (listOf(A, B) - deleted).map { RemoteEntry(it, false, fileSize, 0) }
         }
 
         override fun globalFiles(folderId: String, names: List<String>) =
@@ -602,6 +653,10 @@ class EngineRunTest {
         override fun startDownload(folderId: String, names: List<String>, target: File): String {
             batch = names
             downloads += starts.size
+            failDownload?.let {
+                it.await(30, TimeUnit.SECONDS)
+                throw IOException("cannot download")
+            }
             names.forEach { name -> File(target, name).apply { parentFile?.mkdirs() }.writeText("copy") }
             return "batch"
         }
