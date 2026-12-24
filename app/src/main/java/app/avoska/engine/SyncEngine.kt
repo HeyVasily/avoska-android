@@ -104,6 +104,12 @@ interface SyncEngine {
     fun setAppVisible(visible: Boolean)
 
     /**
+     * Whether the built-in player is all of the app that is on screen: Syncthing then runs as if the
+     * app had left the screen. The app stays open, so a return to it does not lift a Stop.
+     */
+    fun setPlayerOnly(only: Boolean) = Unit
+
+    /**
      * Checks network options as Syncthing's start would. Null when they are valid, otherwise the
      * reason, in English, for display under the form.
      */

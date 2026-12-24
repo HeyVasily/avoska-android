@@ -216,6 +216,59 @@ class EngineRunTest {
     }
 
     @Test
+    fun syncthingDoesNotRunForAVideoAndComesBackWithTheAppsOtherScreens() = runBlocking {
+        withTimeout(60_000) {
+            val holds = UserHoldInMemory()
+            val engine = engine(holds = holds)
+            engine.setAppVisible(true)
+            engine.status.first { it.listSource == ListSource.LIVE }
+            val stop = UserHold(SyncKind.UPDATE, paused = false)
+            holds.save(stop)
+
+            engine.setPlayerOnly(true)
+            withTimeout(10_000) { engine.noSession.first { it } }
+            assertFalse(syncthing.isRunning())
+            // Home and back into the video.
+            engine.setAppVisible(false)
+            engine.setAppVisible(true)
+            assertEquals("opening the app lifts a Stop", null, holds.current)
+            assertTrue(engine.noSession.value)
+
+            holds.save(stop)
+            engine.setPlayerOnly(false)
+            engine.status.first { it.listSource == ListSource.LIVE }
+            assertEquals("the app was open all the time", stop, holds.current)
+        }
+    }
+
+    @Test
+    fun openingAVideoCutsOffNeitherADownloadNorAChoiceMadeJustBefore() = runBlocking {
+        withTimeout(60_000) {
+            val opened = CountDownLatch(1).also { syncthing.download = it }
+            val engine = engine(selected = listOf(A))
+            engine.setAppVisible(true)
+            engine.status.first { it.listSource == ListSource.LIVE }
+            val run = async { engine.transfers.run(TransferRequest(SyncKind.SYNC)) }
+            while (!syncthing.downloading) delay(20)
+            val stops = syncthing.stops.get()
+            engine.setPlayerOnly(true)
+            opened.countDown()
+            assertEquals(TransferResult.Finished(1), run.await())
+            assertEquals("one session carried the whole download", listOf(1), syncthing.downloads.distinct())
+            withTimeout(10_000) { engine.noSession.first { it } }
+            assertEquals(stops + 1, syncthing.stops.get())
+
+            engine.setPlayerOnly(false)
+            engine.status.first { it.listSource == ListSource.LIVE }
+            val updates = host.updates
+            assertTrue(engine.setKeep(FileRef(FOLDER, B), true))
+            engine.setPlayerOnly(true)
+            withTimeout(10_000) { engine.noSession.first { it } }
+            assertTrue("an automatic run downloads the file", host.updates > updates)
+        }
+    }
+
+    @Test
     fun aComputerKeepsTheUsersNameAndAnEmptyOneReturnsItsOwn() = runBlocking {
         withTimeout(60_000) {
             val engine = engine()
@@ -253,7 +306,7 @@ class EngineRunTest {
     /** Moves the engine's clock ahead of real time. */
     @Volatile private var ahead = 0L
 
-    private fun engine(selected: List<String> = listOf(A, B), changes: PhoneChanges = changes()): RestSyncEngine {
+    private fun engine(selected: List<String> = listOf(A, B), changes: PhoneChanges = changes(), holds: UserHolds = UserHoldInMemory()): RestSyncEngine {
         val selection = SelectionStore(File(tmp.root, "selection.json"))
         selected.forEach { selection.set(FOLDER, it, true) }
         var clock = 1_000L
@@ -262,6 +315,7 @@ class EngineRunTest {
             StatusCache(File(tmp.root, "status.json")),
             Catalogue(File(tmp.root, "catalogue.json"), File(tmp.root, "library")), MutableStateFlow(Decision.ANYWHERE),
             transferHost = host,
+            userHolds = holds,
             deviceName = "Test phone",
             restApi = { RestApi(it, syncthing.rest) },
             wallClock = { ++clock },

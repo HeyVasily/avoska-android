@@ -24,6 +24,7 @@ The app follows the Syncthing model. It can be connected to any number of device
 - Offline mode on: Syncthing does not run and the app uses no network.
 - Global discovery, relays and STUN use Syncthing's public servers by default, as in stock Syncthing. Discovery and relays (flow 9) turns them off or replaces them with the user's own servers. Local discovery stays on. A change restarts Syncthing once no transfer holds it.
 - App leaves the screen with no sync running: Syncthing stops.
+- Only the built-in player on the screen: Syncthing follows the same rules as after leaving the app. A running job goes on, and a choice made just before goes to an automatic sync. The app's other screens start it again.
 - A background sync run (flow 5a) starts Syncthing without opening the app and stops it when the run ends.
 - Download job running: Syncthing runs inside the job until it finishes, is paused or is stopped.
 

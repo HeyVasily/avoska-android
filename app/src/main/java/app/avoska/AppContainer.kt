@@ -1,6 +1,7 @@
 package app.avoska
 
 import android.app.ActivityManager
+import android.app.Application
 import android.app.KeyguardManager
 import android.app.backup.BackupManager
 import android.content.Context
@@ -244,22 +245,39 @@ class AppContainer(context: Context, demo: Boolean) {
             RequestNotifications(context).createChannel()
             transfers?.syncWaitingForNetwork?.collect(notifications::waitingForNetwork)
         }
-        // Syncthing runs while any activity is visible; the process lifecycle ignores rotation.
+        // Syncthing runs while any activity but the player is visible; the process lifecycle ignores rotation.
         appScope.launch(Dispatchers.Main.immediate) {
             ProcessLifecycleOwner.get().lifecycle.addObserver(
                 object : DefaultLifecycleObserver {
                     /** Lets Syncthing hear the computers' local announcements while the app is on screen. */
                     private var discovery: HeldLock? = null
+                    private var visible = false
+                    private var playerOnly = false
+
+                    init {
+                        val screens = PlayerOnly {
+                            playerOnly = it
+                            listen()
+                            engine.setPlayerOnly(it)
+                        }
+                        (appContext as Application).registerActivityLifecycleCallbacks(screens.callbacks)
+                    }
+
+                    private fun listen() {
+                        discovery?.release()
+                        discovery = if (visible && !playerOnly) appContext.localDiscoveryLock() else null
+                    }
 
                     override fun onStart(owner: LifecycleOwner) {
-                        discovery = appContext.localDiscoveryLock()
+                        visible = true
+                        listen()
                         allowance.visible(true)
                         engine.setAppVisible(true)
                     }
 
                     override fun onStop(owner: LifecycleOwner) {
-                        discovery?.release()
-                        discovery = null
+                        visible = false
+                        listen()
                         allowance.visible(false)
                         engine.setAppVisible(false)
                         noticeWaitingUpdate()

@@ -31,11 +31,14 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.media3.ui.PlayerView
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.avoska.AvoskaApp
+import app.avoska.MainActivity
 import app.avoska.engine.FileRef
 import app.avoska.engine.OpenTarget
+import app.avoska.engine.RestSyncEngine
 import app.avoska.engine.waitUntil
 import app.avoska.open.FileOpener
 import app.avoska.open.OpenResult
@@ -199,6 +202,20 @@ class PlaybackTest {
         open(clip)
         turnScreenOff()
         waitUntil("the video pauses", 30_000) { sessionState() == "PAUSED" }
+    }
+
+    @Test
+    fun syncthingStopsForAVideoOpenedOverTheAppAndRunsAgainAfterIt() {
+        val engine = container.engine as RestSyncEngine
+        ActivityScenario.launch(MainActivity::class.java).use { files ->
+            waitUntil("Syncthing runs for the app's screen", 60_000) { !engine.noSession.value }
+            open(clip)
+            waitUntil("Syncthing stops while only the video shows", 60_000) { engine.noSession.value }
+            assertEquals("PLAYING", sessionState())
+            instrumentation.runOnMainSync { activity!!.onBackPressedDispatcher.onBackPressed() }
+            waitUntil("the app's screen is back", 30_000) { files.state == Lifecycle.State.RESUMED }
+            waitUntil("Syncthing runs again", 60_000) { !engine.noSession.value }
+        }
     }
 
     @Test

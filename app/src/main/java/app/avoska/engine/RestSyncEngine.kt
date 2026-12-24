@@ -166,6 +166,9 @@ internal class RestSyncEngine(
 
     private val cached = cache.load()
     private var lastCached = cached
+    private var appVisible = false
+    private var playerOnly = false
+    /** A screen that shows more than a video is on the display: the app's own session runs. */
     private val visible = MutableStateFlow(false)
     private val offline = MutableStateFlow(false)
     private val restart = MutableStateFlow(0)
@@ -400,12 +403,18 @@ internal class RestSyncEngine(
     }
 
     override fun setAppVisible(visible: Boolean) {
-        val opened = visible && !this.visible.value
-        this.visible.value = visible
+        val opened = visible && !appVisible
+        appVisible = visible
+        this.visible.value = appVisible && !playerOnly
         if (opened) {
             transfers.appOpened()
             offerUpdates()
         }
+    }
+
+    override fun setPlayerOnly(only: Boolean) {
+        playerOnly = only
+        visible.value = appVisible && !playerOnly
     }
 
     override fun setOffline(offline: Boolean) {
@@ -1295,6 +1304,8 @@ internal class RestSyncEngine(
                 } catch (e: Exception) {
                     Log.w(TAG, "reconcile before stop", e)
                 }
+                // A choice made just before is in no refresh yet; an automatic run then carries it.
+                offerUpdates()
                 forgetFailedAddresses(rest)
                 confirmLists(emptySet())
                 val apiAddress = session.apiAddress
