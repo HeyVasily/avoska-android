@@ -88,13 +88,15 @@ class PlaybackBarTest {
     fun onTheSmallestPhoneWithLargeTextInDarkTheme() = overFiles("player-bar-small-dark", DpSize(320.dp, 568.dp), fontScale = 2f, dark = true)
 
     @Test
-    fun onAPhoneOnItsSide() = overFiles("player-bar-landscape", DpSize(700.dp, 400.dp), scale = 0.55f)
+    fun onAPhoneOnItsSide() = overFiles("player-bar-landscape", DpSize(700.dp, 400.dp))
 
     @Test
-    fun onATablet() = overFiles("player-bar-tablet", DpSize(800.dp, 1_200.dp), scale = 0.5f)
+    fun onATablet() = overFiles("player-bar-tablet", DpSize(800.dp, 1_200.dp))
 
-    /** Files with something to download in a window of [size], drawn [scale] as large to fit the test's. */
-    private fun overFiles(name: String, size: DpSize, fontScale: Float = 1f, dark: Boolean = false, scale: Float = 1f) {
+    /** Files with something to download in a window of [size], drawn smaller where the test's own is. */
+    private fun overFiles(name: String, size: DpSize, fontScale: Float = 1f, dark: Boolean = false) {
+        val screen = compose.activity.resources.configuration
+        val scale = minOf(1f, screen.screenWidthDp / size.width.value, screen.screenHeightDp / size.height.value)
         val container = AppContainer(compose.activity.applicationContext, demo = true)
         (container.engine as DemoSyncEngine).run {
             autoAdvance = false

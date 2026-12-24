@@ -50,8 +50,8 @@ internal fun playsOnWithoutScreen(playWhenReady: Boolean, playbackState: Int, si
 
 /**
  * Plays the video that [PlayerActivity] puts in its session and keeps playing when the screen turns
- * off, the app goes to the background or the player closes. Media3 runs it in the foreground, with the media
- * notification, while a video plays; some time after a pause Android may end it.
+ * off, the app goes to the background or the player closes. Media3 runs it in the foreground, with the
+ * media notification, while a video plays; some time after a pause Android may end it.
  */
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
@@ -111,11 +111,11 @@ class PlaybackService : MediaSessionService() {
     override fun onTaskRemoved(rootIntent: Intent?) = end()
 
     /**
-     * Playback ends: the player was closed on a video that did not play, the user stopped it or swiped the app away. Android posts the notification of a
-     * foreground service on its own thread, so a post Media3 asked for while the video played can come
-     * after Media3 removed the notification at the service's end. Leaving the foreground with the
-     * notification removes it after any such post. A video opened before the service is destroyed
-     * lets Media3 post again ([open]).
+     * Playback ends: the player closed on a video that did not play, the video ended after that, or the user
+     * stopped it or swiped the app away. Android posts the notification of a foreground service on its own
+     * thread, so a post Media3 asked for while the video played can come after Media3 removed the
+     * notification at the service's end. Leaving the foreground with the notification removes it after any
+     * such post. A video opened before the service is destroyed lets Media3 post again ([open]).
      */
     private fun end() {
         ending = true

@@ -87,7 +87,8 @@ class PlayerScreenTest {
     @Test
     fun theOnlyButtonInTheMiddleFitsBetweenTheBarsAndLeavesTheEdgesToTaps() {
         var size by mutableStateOf(DpSize(400.dp, 700.dp))
-        val player = StillPlayer(sound = C.FORMAT_HANDLED)
+        // Paused, so the controls stay.
+        val player = StillPlayer(sound = C.FORMAT_HANDLED, playing = false)
         compose.setContent {
             AvoskaTheme {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
@@ -137,7 +138,7 @@ class PlayerScreenTest {
     private fun playerView(): PlayerView = compose.activity.findViewById<View>(androidx.media3.ui.R.id.exo_controller).parent as PlayerView
 
     /** Shows a video of two minutes; [sound] says whether the phone can decode its sound. */
-    private class StillPlayer(sound: Int) : SimpleBasePlayer(Looper.getMainLooper()) {
+    private class StillPlayer(sound: Int, private val playing: Boolean = true) : SimpleBasePlayer(Looper.getMainLooper()) {
         override fun getState(): State = State.Builder()
             .setAvailableCommands(
                 Player.Commands.Builder()
@@ -146,7 +147,7 @@ class PlayerScreenTest {
             )
             .setPlaylist(listOf(MediaItemData.Builder("clip").setTracks(tracks).setDurationUs(120_000_000).build()))
             .setPlaybackState(Player.STATE_READY)
-            .setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            .setPlayWhenReady(playing, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
             .build()
 
         override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> = Futures.immediateVoidFuture()

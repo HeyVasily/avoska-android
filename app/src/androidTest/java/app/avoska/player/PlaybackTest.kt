@@ -280,9 +280,12 @@ class PlaybackTest {
     private fun saveWindow(name: String) {
         val window = activity!!.window
         val picture = Bitmap.createBitmap(window.decorView.width, window.decorView.height, Bitmap.Config.ARGB_8888)
-        val copied = CompletableFuture<Int>()
-        PixelCopy.request(window, picture, copied::complete, Handler(Looper.getMainLooper()))
-        assertEquals(PixelCopy.SUCCESS, copied.get(10, TimeUnit.SECONDS))
+        // Right after a rotation the window's new surface has no frame yet.
+        waitUntil("the window has a picture", 30_000) {
+            val copied = CompletableFuture<Int>()
+            PixelCopy.request(window, picture, copied::complete, Handler(Looper.getMainLooper()))
+            copied.get(10, TimeUnit.SECONDS) == PixelCopy.SUCCESS
+        }
         File(context.filesDir, "$name.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
@@ -484,8 +487,10 @@ class PlaybackTest {
         waitUntil("the player is covered", 30_000) { player.lifecycle.currentState == Lifecycle.State.CREATED }
         // As a sync notification opens Files.
         context.startActivity(TransferIntents.activityIntent(context, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        waitUntil("the player is closed", 30_000) { player.lifecycle.currentState == Lifecycle.State.DESTROYED }
-        assertTrue("the video plays on", container.backgroundVideo.value?.playing == true)
+        // The lifecycle says destroyed before the player's own onDestroy has run.
+        waitUntil("the closed player leaves the video to the bar", 30_000) {
+            player.lifecycle.currentState == Lifecycle.State.DESTROYED && container.backgroundVideo.value?.playing == true
+        }
         assertEquals("PLAYING", sessionState())
         tap(text(R.string.playback_bar_stop))
         waitForPlaybackEnd("the bar's cross ends playback and its notification")
@@ -506,8 +511,12 @@ class PlaybackTest {
         assertNull(container.backgroundVideo.value)
     }
 
-    /** With the app's own screens under the player. */
-    private fun inTheApp(test: () -> Unit) = ActivityScenario.launch(MainActivity::class.java).use { test() }
+    /**
+     * With the app's own screens under the player. Started with a notification's intent: ActivityScenario
+     * loses an activity that later gets one unlike its first.
+     */
+    private fun inTheApp(test: () -> Unit) =
+        ActivityScenario.launch<MainActivity>(TransferIntents.activityIntent(context, null)).use { test() }
 
     private fun text(id: Int) = context.getString(id)
 
