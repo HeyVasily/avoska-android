@@ -123,7 +123,7 @@ object DebugHooks {
 
     val scenes = listOf(
         "files-tap-download", "files-metered-download", "files-partly-selected",
-        "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-syncing-small", "files-menu", "files-search", "folders-search", "files-sort-menu", "files-remove", "files-offline", "files-no-player", "files-allow-installs",
+        "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-syncing-small", "files-menu", "files-menu-small", "files-search", "folders-search", "files-sort-menu", "files-remove", "files-offline", "files-no-player", "files-allow-installs",
         "files-delete", "files-rename", "files-changes", "files-changes-menu", "pending-changes", "files-request", "pending-request", "setup-request", "computer-rename", "computer-ignored", "files-folder-menu", "files-folder-download", "files-folder-delete", "share",
         "files-bar-mobile", "files-bar-large-wait", "files-bar-send", "files-bar-failed", "files-once", "files-once-both", "files-once-send", "files-once-roaming",
         "settings", "settings-backup", "backup-save", "backup-save-id", "backup-password", "backup-restore", "backup-restore-refused", "backup-restore-first", "settings-reset", "reset", "reset-confirm", "reset-small", "reset-confirm-small", "restore-notice", "changes-network", "large-network", "large-file-size", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "setup-waiting", "setup-folders", "setup-offers", "setup-scanner", "files-finish-setup", "files-selection-lost",
@@ -174,7 +174,7 @@ object DebugHooks {
                 }
                 filesAction = { it.openFile(FileRow(entry), metered = name == "files-metered-download") }
             }
-            "files-menu" -> files.also { filesAction = { it.showMenu(ref("Altai trip 2024.mp4")) } }
+            "files-menu", "files-menu-small" -> files.also { filesAction = { it.showMenu(ref("Altai trip 2024.mp4")) } }
             "files-folder-menu" -> files.also { filesAction = { it.showMenu(ref("Series")) } }
             "files-folder-download" -> files.also { filesAction = { it.showMenu(ref("Courses")) } }
             // The bar on a network the levels keep work off, and the one-time question.

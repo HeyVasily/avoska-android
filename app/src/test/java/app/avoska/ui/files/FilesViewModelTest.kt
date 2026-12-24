@@ -984,6 +984,19 @@ class FilesViewModelTest {
     }
 
     @Test
+    fun shareHandsTheCopyOverAsItIsWithoutADownload() = runBlocking {
+        // An outdated copy: Share must not fetch the new version first.
+        val talk = row("Conference talk.mp4")
+        assertEquals(EntryState.Outdated, talk.entry.state)
+        val model = slowLookup(CompletableDeferred(Unit))
+        model.onMenuAction(talk, MenuAction.SHARE)
+        val request = withTimeout(TIMEOUT) { model.uiState.first { it.open != null } }.open
+        val target = OpenTarget(java.io.File("/library/Conference talk.mp4"), "Conference talk.mp4")
+        assertEquals(OpenRequest(talk.entry.ref, target, share = true), request)
+        assertNull(engine.status.value.sync)
+    }
+
+    @Test
     fun leavingTheScreenDuringTheLookupCancelsTheOpen() = runBlocking {
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
         val model = slowLookup(gate)

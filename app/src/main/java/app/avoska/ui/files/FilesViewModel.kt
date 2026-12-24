@@ -232,8 +232,10 @@ data class ChangeDialog(
 /** Identity matters: a new Remove press is a new request even for the same files. */
 class RemoveGroupRequest(val path: String, val refs: Set<FileRef>)
 
-/** A file to open and what the engine found for it: null when no copy is on the device. */
-data class OpenRequest(val ref: FileRef, val target: OpenTarget?, val chooseApp: Boolean = false)
+/**
+ * A file to open, or to [share], and what the engine found for it: null when no copy is on the device.
+ */
+data class OpenRequest(val ref: FileRef, val target: OpenTarget?, val chooseApp: Boolean = false, val share: Boolean = false)
 
 /** [showAddress] once neither a store app nor a browser could open VLC's page. */
 data class NoPlayer(val ref: FileRef, val showAddress: Boolean = false)
@@ -578,7 +580,7 @@ class FilesViewModel(
         if (local.value.tapDownload === download) setKeep(download.ref, false)
     }
 
-    private fun openFile(entry: Entry, chooseApp: Boolean = false) {
+    private fun openFile(entry: Entry, chooseApp: Boolean = false, share: Boolean = false) {
         // An outdated copy opens as it is. The download is requested in order with the selection
         // writes and, once queued, even if the screen is left: leaving ends only the open.
         val submitted = if (entry.hasLocalCopy) null
@@ -606,7 +608,7 @@ class FilesViewModel(
                     if (final != EntryState.OnDevice && state.first() != EntryState.OnDevice) return@launch
                 }
                 val target = withContext(Dispatchers.IO) { engine.openTarget(entry.ref) }
-                local.update { it.copy(open = OpenRequest(entry.ref, target, chooseApp)) }
+                local.update { it.copy(open = OpenRequest(entry.ref, target, chooseApp, share)) }
             } finally {
                 download?.let { tap -> local.update { if (it.tapDownload === tap) it.copy(tapDownload = null) else it } }
             }
@@ -674,6 +676,7 @@ class FilesViewModel(
             }
             MenuAction.OPEN -> openFile(row)
             MenuAction.OPEN_WITH -> openFile(row.entry, chooseApp = true)
+            MenuAction.SHARE -> openFile(row.entry, share = true)
             MenuAction.SAVE_TO_DOWNLOADS -> saveToDownloads(row.entry.ref)
             MenuAction.DELETE -> local.update { it.copy(delete = row.entry.ref) }
             MenuAction.RENAME -> local.update { it.copy(change = ChangeDialog(row.entry.ref, move = false)) }

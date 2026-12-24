@@ -4,6 +4,9 @@
         <activity
             android:name="app.avoska.open.ResilienceViewerActivity"
             android:exported="true" />
+        <activity
+            android:name="app.avoska.open.ShareReceiverActivity"
+            android:exported="true" />
         <provider
             android:name="app.avoska.ui.share.ForeignShareProvider"
             android:authorities="test.avoska.shared"

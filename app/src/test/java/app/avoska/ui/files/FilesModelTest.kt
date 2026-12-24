@@ -51,11 +51,11 @@ class FilesModelTest {
     fun menuOffersOnlyApplicableActions() {
         val rows = rootRows().associateBy { it.entry.name }
         assertEquals(
-            listOf(MenuAction.OPEN, MenuAction.OPEN_WITH, MenuAction.SAVE_TO_DOWNLOADS, MenuAction.DOWNLOAD_NOW, MenuAction.DETAILS),
+            listOf(MenuAction.OPEN, MenuAction.OPEN_WITH, MenuAction.SHARE, MenuAction.SAVE_TO_DOWNLOADS, MenuAction.DOWNLOAD_NOW, MenuAction.DETAILS),
             rows.getValue("Conference talk.mp4").menuActions,
         )
         assertEquals(listOf(MenuAction.DOWNLOAD_NOW, MenuAction.DETAILS), rows.getValue("Drone footage raw.mov").menuActions)
-        assertEquals(listOf(MenuAction.OPEN, MenuAction.OPEN_WITH, MenuAction.SAVE_TO_DOWNLOADS, MenuAction.DETAILS), rows.getValue("Notes.pdf").menuActions)
+        assertEquals(listOf(MenuAction.OPEN, MenuAction.OPEN_WITH, MenuAction.SHARE, MenuAction.SAVE_TO_DOWNLOADS, MenuAction.DETAILS), rows.getValue("Notes.pdf").menuActions)
         // Changes from the phone: only for a file on the phone, in a folder that takes them, with no
         // unconfirmed change, and with a name an ignore line can hold.
         val notes = rows.getValue("Notes.pdf")
@@ -69,6 +69,7 @@ class FilesModelTest {
         assertEquals(emptyList<MenuAction>(), FileRow(spaced, changes = true).menuActions.filter { it in changes })
         // A folder whose every file is on the phone takes them too; one with a file only on a computer does not.
         assertEquals(changes, rows.getValue("Series").copy(changes = true).menuActions.filter { it in changes })
+        assertFalse("a folder is not shared", MenuAction.SHARE in rows.getValue("Series").menuActions)
         assertEquals(emptyList<MenuAction>(), rows.getValue("Courses").copy(changes = true).menuActions.filter { it in changes })
         val series = rows.getValue("Series")
         assertEquals(emptyList<MenuAction>(), series.copy(entry = series.entry.copy(namesSafe = false), changes = true).menuActions.filter { it in changes })
@@ -82,7 +83,7 @@ class FilesModelTest {
     fun menuCanOpenAnEmptyCopyDuringAnUpdate() {
         val file = rootRows().single { it.entry.name == "Conference talk.mp4" }.entry
         val updating = file.copy(localBytes = 0, state = EntryState.Downloading(10, file.sizeBytes))
-        assertEquals(listOf(MenuAction.OPEN, MenuAction.OPEN_WITH, MenuAction.SAVE_TO_DOWNLOADS, MenuAction.DETAILS), FileRow(updating).menuActions)
+        assertEquals(listOf(MenuAction.OPEN, MenuAction.OPEN_WITH, MenuAction.SHARE, MenuAction.SAVE_TO_DOWNLOADS, MenuAction.DETAILS), FileRow(updating).menuActions)
     }
 
     @Test

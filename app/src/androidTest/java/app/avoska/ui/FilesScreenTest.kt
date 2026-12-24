@@ -110,7 +110,12 @@ class FilesScreenTest {
     }
 
     @Test
-    fun openWithFromTheFileMenuReportsAMissingCopy() {
+    fun openWithFromTheFileMenuReportsAMissingCopy() = missingCopyIsReportedBy(R.string.action_open_with)
+
+    @Test
+    fun shareFromTheFileMenuReportsAMissingCopy() = missingCopyIsReportedBy(R.string.action_share)
+
+    private fun missingCopyIsReportedBy(menuAction: Int) {
         val file = DemoData.files().first { it.ref.path == "Series/Episode 01.mkv" }
         compose.setContent {
             val scope = rememberCoroutineScope()
@@ -123,7 +128,7 @@ class FilesScreenTest {
         }
 
         val menu = compose.activity.getString(R.string.more_actions, file.ref.name)
-        val action = text(R.string.action_open_with)
+        val action = text(menuAction)
         val missing = text(R.string.message_file_missing)
         compose.waitUntil(10_000) {
             compose.onAllNodesWithText(file.ref.name).fetchSemanticsNodes().isNotEmpty()

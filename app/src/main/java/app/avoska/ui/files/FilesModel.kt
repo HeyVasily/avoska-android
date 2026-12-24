@@ -13,7 +13,7 @@ import app.avoska.open.MimeTypes
 
 enum class FilesTab { ALL, ON_DEVICE }
 
-enum class MenuAction { DOWNLOAD_NOW, OPEN, OPEN_WITH, SAVE_TO_DOWNLOADS, RENAME, MOVE, DELETE, CANCEL_CHANGE, DETAILS }
+enum class MenuAction { DOWNLOAD_NOW, OPEN, OPEN_WITH, SHARE, SAVE_TO_DOWNLOADS, RENAME, MOVE, DELETE, CANCEL_CHANGE, DETAILS }
 
 /** What a change from the phone does, as the user sees it: a new name in another directory is a move. */
 enum class ChangeKind { ADD, DELETE, RENAME, MOVE }
@@ -135,6 +135,7 @@ data class FileRow(
             if (onDevice && !entry.isFolder) {
                 add(MenuAction.OPEN)
                 add(MenuAction.OPEN_WITH)
+                add(MenuAction.SHARE)
                 add(MenuAction.SAVE_TO_DOWNLOADS)
             }
             if (entry.state != EntryState.OnDevice && entry.state !is EntryState.Downloading) add(MenuAction.DOWNLOAD_NOW)

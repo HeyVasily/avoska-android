@@ -76,13 +76,14 @@ first index is due. Without a connected folder peer, it asks the user to connect
 Offline mode, an unavailable list and a removed folder each have their own message.
 A successful empty browse shows "This folder is empty" after an index arrives or 30 seconds with a connected folder peer.
 
-Row menu actions are Download now, Open, Open with, Save to Downloads, Rename…, Move…, Delete…, the cancel of a change and Details.
-Open, Open with and Save to Downloads appear for files with a copy on the device. Rename…, Move… and
+Row menu actions are Download now, Open, Open with, Share…, Save to Downloads, Rename…, Move…, Delete…, the cancel of a change and Details.
+Open, Open with, Share… and Save to Downloads appear for files with a copy on the device. Rename…, Move… and
 Delete… appear for such files, and for folders shown On device, in a folder that takes changes from
 the phone, unless the file or something in the folder has a change no computer has confirmed or its
 name has control characters or spaces at its ends. A folder's Delete… says that the folder and
 everything in it are deleted; its Move… does not list the folder itself. The
-switch removes a copy from the device; the On device group keeps its Remove.
+switch removes a copy from the device; the On device group keeps its Remove. The menu scrolls when its
+lines do not fit, as on a small screen with large text.
 
 A change from the phone that no computer has confirmed shows in its row. The row keeps its name
 and its switch is greyed; under the name, what happens takes the place of the size, cut in the middle
