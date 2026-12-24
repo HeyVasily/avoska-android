@@ -179,7 +179,7 @@ Every emulator job writes the emulator's own output (`-stdouterr-file`, with ker
 
 `.github/workflows/large-folders.yml` measures the app with a folder of many files: memory, folder reads, catalogue writes, stalls of the main thread, start time and the size of Syncthing's database. It starts only by hand and judges nothing: a crash of the app is a result, and a red job means that the measurement itself failed. Compare its numbers before and after a change to the folder read, the catalogue or the start.
 
-- **On demand,** **Actions → Large folders → Run workflow:** `files` and `ram` are lists, and each pair gets `repeat` jobs. `download` is the number of 2 KiB files to download. An emulator of 2048 MiB or less has Android's low-memory configuration.
+- **On demand,** **Actions → Large folders → Run workflow:** `files` and `ram` are lists, and each pair gets `repeat` jobs. `download` is the number of 2 KiB files to download. The app's heap limit is 192 MiB with 2048 and with 4096 MiB; the API 36 image ignores the emulator's `-lowram`.
 - **Folder:** `dev/large-folders/measure.py` makes it on a stock Syncthing on the host: photos in directories of 400, albums of 12, nested projects and notes in directories of 10. The names have a mean length of about 65 characters. Large files are sparse, so the index has all their blocks.
 - **Phases:** start without a folder, the first exchange of the index, start with the index, one folder read in steps, a selection, a download, leaving the app, start with the downloaded files. When the app crashes three times in one phase, the phase ends.
 - **Database:** a job of its own runs `TestDatabaseMaintenance` ([engine/README.md](../engine/README.md)) on the host.

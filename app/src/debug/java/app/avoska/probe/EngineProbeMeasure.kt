@@ -78,7 +78,10 @@ internal object EngineProbeMeasure {
                 Thread.sleep(HEAP_MILLIS)
             }
         }
-        thread(name = "measure main", isDaemon = true) { watchMain() }
+        thread(name = "measure main", isDaemon = true) {
+            // With a full heap a sampler must not be what ends the app; it starts again.
+            while (true) try { watchMain() } catch (_: OutOfMemoryError) { }
+        }
         thread(name = "measure stacks", isDaemon = true) { watchStacks() }
     }
 
@@ -110,7 +113,6 @@ internal object EngineProbeMeasure {
     /** The app's code each running thread is in, sampled; shows what the CPU time goes to. */
     private fun watchStacks() {
         while (true) {
-            // With a full heap the sampler must not be what ends the app.
             val stacks = try { Thread.getAllStackTraces() } catch (_: OutOfMemoryError) { emptyMap() }
             for ((thread, stack) in stacks) {
                 if (thread.state != Thread.State.RUNNABLE || thread.name.startsWith("measure") || thread.name.startsWith("EngineProbe")) continue

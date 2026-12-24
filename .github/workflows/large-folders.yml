@@ -57,9 +57,12 @@ jobs:
               raise SystemExit("files must be 1000 to 1000000, ram 1536 to 8192")
           if not 0 < download < min(files) or not 1 <= repeat <= 5:
               raise SystemExit("download must be below files, repeat 1 to 5")
-          # Android gives a device this small its low-memory configuration.
-          runs = [{"files": f, "ram": r, "download": download, "attempt": n + 1, "memory-option": "-lowram" if r <= 2048 else ""}
+          runs = [{"files": f, "ram": r, "download": download, "attempt": n + 1}
                   for f in files for r in ram for n in range(repeat)]
+          if os.environ["GITHUB_EVENT_NAME"] == "push":  # Temporary
+              wanted = [(125000, 4096, 2000, 2), (150000, 4096, 2000, 2), (10000, 2048, 2000, 2), (10000, 4096, 2000, 2),
+                        (50000, 2048, 2000, 2), (50000, 4096, 2000, 2), (200000, 2048, 2000, 1), (200000, 4096, 2000, 1), (50000, 4096, 10000, 1)]
+              runs = [{"files": f, "ram": r, "download": d, "attempt": n + (11 if d == 10000 else 1)} for f, r, d, count in wanted for n in range(count)]
           print("runs=" + json.dumps(runs))
           PY
 
@@ -133,7 +136,7 @@ jobs:
           ram-size: ${{ matrix.ram }}M
           disk-size: 12288M
           emulator-boot-timeout: 600
-          emulator-options: ${{ matrix.memory-option }} -no-window -gpu swiftshader_indirect -feature -HardwareDecoder -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ github.workspace }}/.build/large-folders-emulator/emulator.log -logcat '*:I' -logcat-output ${{ github.workspace }}/.build/large-folders-emulator/logcat.txt
+          emulator-options: -no-window -gpu swiftshader_indirect -feature -HardwareDecoder -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ github.workspace }}/.build/large-folders-emulator/emulator.log -logcat '*:I' -logcat-output ${{ github.workspace }}/.build/large-folders-emulator/logcat.txt
           script: bash dev/large-folders.sh --files "$FILES" --download "$DOWNLOAD" --ram "$RAM"
       - name: Summarise the run
         if: always()
