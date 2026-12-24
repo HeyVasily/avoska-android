@@ -551,11 +551,11 @@ internal fun AppNavigation(
                                 Screen.ChangesNetwork -> NetworkLevelScreen(
                                     viewModel { SyncLevelsViewModel(settings) }, TransferClass.CHANGES, onBack = { pop() },
                                 )
-                                Screen.LargeNetwork -> androidx.activity.compose.BackHandler {}.also { NetworkLevelScreen(
-                                    viewModel { SyncLevelsViewModel(settings) }, TransferClass.LARGE, onBack = {},
-                                ) }
-                                Screen.LargeFileSize -> androidx.compose.material3.Text("planted dead end")
-                                Screen.DataUsed -> error("planted crash")
+                                Screen.LargeNetwork -> NetworkLevelScreen(
+                                    viewModel { SyncLevelsViewModel(settings) }, TransferClass.LARGE, onBack = { pop() },
+                                )
+                                Screen.LargeFileSize -> LargeFileSizeScreen(viewModel { SyncLevelsViewModel(settings) }, onBack = { pop() })
+                                Screen.DataUsed -> DataUsedScreen(viewModel { DataUsedViewModel(settings) }, onBack = { pop() })
                                 Screen.PendingChanges -> PendingChangesScreen(
                                     viewModel { PendingChangesViewModel(engine) }, onBack = { pop() },
                                     deviceRequests = deviceRequests.takeIf { connectRequests > 0 },

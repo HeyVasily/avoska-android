@@ -61,7 +61,7 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          CHECK: walk
+          CHECK: ${{ inputs.check || 'all' }}
           FUZZ_TIME: ${{ inputs.fuzz-time || '5' }}
           MINUTES: ${{ inputs.walk-minutes }}
           SEED: ${{ inputs.seed }}
@@ -78,7 +78,7 @@ jobs:
             fi
           }
           number fuzz-time "$FUZZ_TIME" 1 60
-          number walk-minutes "${MINUTES:=2}" 0 25
+          number walk-minutes "${MINUTES:=10}" 0 25
           walk="--minutes $MINUTES"
           if [ -n "$SEED" ]; then number seed "$SEED" 0 999999999; walk+=" --seed $SEED"; fi
           if [ -n "$EPISODE" ]; then number episode "$EPISODE" 1 999; walk+=" --episode $EPISODE --scenes none"; fi
