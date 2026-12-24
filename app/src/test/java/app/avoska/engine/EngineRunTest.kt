@@ -133,6 +133,30 @@ class EngineRunTest {
     }
 
     @Test
+    fun aChangeFromThePhoneIsBackgroundWorkAlsoWithNothingSelected() = runBlocking {
+        withTimeout(60_000) {
+            StatusCache(File(tmp.root, "status.json")).save(CachedStatus(
+                "PHONE", listOf(Device(PEER, "Home PC", connected = false)), listOf(SharedFolder(FOLDER, "Films", 1, listOf(PEER))),
+            ))
+            val changes = changes()
+            val engine = engine(selected = emptyList(), changes)
+            assertFalse("nothing to do", engine.hasBackgroundWork())
+            val added = changes.add(PhoneChange("", FOLDER, PhoneChange.Kind.NEW, to = "new.mkv", size = 4)).getOrThrow()
+            changes.outbox.mkdirs()
+            changes.outboxFile(added.id).writeText("copy")
+            assertTrue("the change waits", engine.hasBackgroundWork())
+
+            // The run that a check then starts sends it.
+            engine.transfers.run(TransferRequest(SyncKind.UPDATE))
+            assertEquals(listOf(added.id), syncthing.changes.map { it.id })
+
+            // A change that failed too often waits for a Sync by the user; a run would do nothing with it.
+            changes.update(added.id) { it.copy(failures = Transfers.MAX_CHANGE_FAILURES) }
+            assertFalse(engine.hasBackgroundWork())
+        }
+    }
+
+    @Test
     fun aComputerKeepsTheUsersNameAndAnEmptyOneReturnsItsOwn() = runBlocking {
         withTimeout(60_000) {
             val engine = engine()
@@ -170,9 +194,9 @@ class EngineRunTest {
     /** Moves the engine's clock ahead of real time. */
     @Volatile private var ahead = 0L
 
-    private fun engine(): RestSyncEngine {
+    private fun engine(selected: List<String> = listOf(A, B), changes: PhoneChanges = changes()): RestSyncEngine {
         val selection = SelectionStore(File(tmp.root, "selection.json"))
-        listOf(A, B).forEach { selection.set(FOLDER, it, true) }
+        selected.forEach { selection.set(FOLDER, it, true) }
         var clock = 1_000L
         return RestSyncEngine(
             scope, syncthing, File(tmp.root, "home"), File(tmp.root, "folders"), selection,
@@ -185,9 +209,12 @@ class EngineRunTest {
             monotonicMillis = { System.nanoTime() / 1_000_000 + ahead },
             decide = { decision() },
             localFound = found,
+            changes = changes,
             requestsRead = { if (requestsFail) throw IOException("not shown") else requests += it },
         )
     }
+
+    private fun changes() = PhoneChanges(File(tmp.root, "changes.json"), File(tmp.root, "outbox"))
 
     /** The saved times of the last sync and of the folder's. */
     private fun syncTimes(): Pair<Long?, Long?> =

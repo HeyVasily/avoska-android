@@ -280,7 +280,7 @@ class AppContainer(context: Context, demo: Boolean) {
      */
     private fun periodDue(tier: UpdateTier): Boolean =
         updateAllowed(settings.preferences.value.let { it.copy(userHold = it.userHold?.takeIf(UserHold::paused)) }, tier) &&
-            real?.hasSelection() == true
+            real?.hasBackgroundWork() == true
 
     /**
      * The background check of [run] came, or its second try: it starts an automatic run if one is
@@ -291,7 +291,7 @@ class AppContainer(context: Context, demo: Boolean) {
     internal fun startPeriod(run: UpdateRun, internet: Boolean? = null): Boolean {
         if (host == null) return false
         if (run.again) {
-            return updateAllowed(run.tier) && real?.hasSelection() == true && host.startBackgroundUpdate(run)
+            return updateAllowed(run.tier) && real?.hasBackgroundWork() == true && host.startBackgroundUpdate(run)
         }
         val now = System.currentTimeMillis()
         background?.ran(run.tier, now)
@@ -320,7 +320,7 @@ class AppContainer(context: Context, demo: Boolean) {
             host.startBackgroundUpdate(UpdateRun(UpdateTier.URGENT))
         }
         val prefs = settings.preferences.value
-        if (action.notify && prefs.backgroundSync && !prefs.offlineMode && real?.hasSelection() == true) {
+        if (action.notify && prefs.backgroundSync && !prefs.offlineMode && real?.hasBackgroundWork() == true) {
             TransferNotifications(appContext).apply { createChannel() }.notSynced()
         }
     }

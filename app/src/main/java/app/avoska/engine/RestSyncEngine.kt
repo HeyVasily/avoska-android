@@ -472,8 +472,14 @@ internal class RestSyncEngine(
     private fun visibleFolder(id: String): Boolean =
         id !in selection.folderRemovals() && buildFolders(live.value).any { it.id == id }
 
-    /** Whether anything is selected for the device: otherwise a background run has nothing to fetch. */
-    internal fun hasSelection(): Boolean = selection.rules.value.values.any { rules -> rules.values.any { it } }
+    /** Whether a background run has something to do: files selected for the phone, or a change to send. */
+    internal fun hasBackgroundWork(): Boolean =
+        selection.rules.value.values.any { rules -> rules.values.any { it } } ||
+            changes.changes.value.any { automatic(it) && changesAllowed(it.folderId) }
+
+    /** An automatic run sends [change]; one that failed too often waits for a Sync by the user. */
+    private fun automatic(change: PhoneChange) =
+        change.state == PhoneChange.State.QUEUED && change.failures < Transfers.MAX_CHANGE_FAILURES
 
     override fun setKeep(ref: FileRef, keep: Boolean): Boolean {
         if (!visibleFolder(ref.folderId)) return false
@@ -1517,10 +1523,8 @@ internal class RestSyncEngine(
         if (!offline.value && reachable.isNotEmpty()) {
             // Only what a run could carry on this network now: a large file waiting for Wi-Fi is no work.
             val decision = decide(SyncKind.UPDATE)
-            val queued = changes.changes.value.filter {
-                it.state == PhoneChange.State.QUEUED && it.failures < Transfers.MAX_CHANGE_FAILURES &&
-                    classOf(it, decision.largeBytes) in decision.classes
-            }.map { it.folderId }
+            val queued = changes.changes.value.filter { automatic(it) && classOf(it, decision.largeBytes) in decision.classes }
+                .map { it.folderId }
             transfers.offerUpdates(
                 folders.value.filter { (id, data) ->
                     id in reachable && data.pending.any { decision.classOf(it.sizeBytes) in decision.classes }
