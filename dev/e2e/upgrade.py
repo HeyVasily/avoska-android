@@ -13,6 +13,8 @@ RENAMED = "Renamed before the update.txt"
 ADDED = "Added before the update.bin"
 ADDED_BYTES = 300_000
 SETTINGS = "files/settings.properties"
+LEVELS = ("changesNetwork=", "largeNetwork=")
+WIFI_LEVELS = {name + "WIFI" for name in LEVELS}
 
 
 def lines(raw):
@@ -43,7 +45,8 @@ class Upgrade:
         s = self.s
         s.log(f"upgrade from {os.environ['OLD_VERSION']}")
         self.backup.paired()
-        s.set_levels("WIFI_MOBILE", "WIFI")
+        # Not the defaults, which a lost setting falls back to.
+        s.set_levels("EVERYWHERE", "WIFI_MOBILE")
         s.automatic_sync(False)
         s.wait_probe(25, "the first download has ended", lambda d: d["transfer"]["phase"] == "IDLE")
         s.hold_transfer()
@@ -92,15 +95,36 @@ class Upgrade:
         if s.phone_id != before["id"]:
             raise Failure("the phone has another device ID after the update")
         self.backup.folders_are_back()
-        for what, now in (("files", self.library()), ("settings", lines(self.device.app_read("cat", SETTINGS)))):
-            old = before["library" if what == "files" else what]
-            if now is None or not old <= now:
-                raise Failure(f"{what} changed in the update: {sorted(old - (now or set()))}")
+        files = self.library()
+        if files is None or not before["library"] <= files:
+            raise Failure(f"files changed in the update: {sorted(before['library'] - (files or set()))}")
         s.wait(20, "both changes still wait", self.changes_wait)
         s.wait(20, "Files shows the folder", s.ui.has, "Keep on device")
         if tree(s.peer_dir) != before["computer"]:
             raise Failure("the update changed the computer's files")
+        self.settings_stay(before["settings"])
         s.check("the ID, folders, selection, settings, files and waiting changes are as before the update")
+
+    def settings_stay(self, before):
+        """The app shows the levels, and keeps every other setting when it next writes them all."""
+        s = self.s
+        s.ui.tap("Settings")
+        s.wait(20, "Settings shows the levels from before the update", s.ui.query,
+               lambda: {"Everywhere", "Wi-Fi + mobile"} <= set(s.ui.texts))
+        s.ui.key("BACK")
+        s.wait(20, "Files after Settings", s.ui.has, "Keep on device")
+        s.set_levels("WIFI", "WIFI")
+        saved = set()
+
+        def levels_saved():
+            saved.clear()
+            saved.update(lines(self.device.app_read("cat", SETTINGS)) or ())
+            return WIFI_LEVELS <= saved if saved else None
+
+        s.wait(20, "the new levels are saved", levels_saved)
+        lost = {line for line in before - saved if not line.startswith(LEVELS)}
+        if lost:
+            raise Failure(f"settings changed in the update: {sorted(lost)}")
 
     def sync_goes_on(self):
         s = self.s

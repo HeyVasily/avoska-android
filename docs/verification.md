@@ -284,7 +284,7 @@ The run ends with a check of the whole device log: the same warning or error of 
 
 ### Upgrade
 
-`E2E_SCENARIOS=upgrade bash dev/e2e-emulator.sh` installs this build over the last release (`dev/e2e/upgrade.py`). `dev/build-previous-release.sh` builds the debug app of the last release tag before the commit on the same machine, so both have the same debug key. The release build pairs, downloads a file, changes a setting, gets part of a 64 MiB file and queues a rename and a new file while the computer is away. After `adb install -r` the device ID, folders with their computers, the selection, the settings, the bytes of every file and both waiting changes must be the same. Once the computer is back it must know the phone, the download must reuse its part, and the computer must get both changes.
+`E2E_SCENARIOS=upgrade bash dev/e2e-emulator.sh` installs this build over the last release (`dev/e2e/upgrade.py`). `dev/build-previous-release.sh` builds the debug app of the last release tag before the commit on the same machine, so both have the same debug key. The release build pairs, downloads a file, changes both network levels, gets part of a 64 MiB file and queues a rename and a new file while the computer is away. After `adb install -r` the device ID, folders with their computers, the selection, the bytes of every file and both waiting changes must be the same, Settings must show the levels, and the next write of the settings file must keep every other setting. Once the computer is back it must know the phone, the download must reuse its part, and the computer must get both changes.
 
 The scenario drives the release through its debug engine commands and reads its files, so a new command is usable here one release later.
 
