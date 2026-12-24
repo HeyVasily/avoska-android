@@ -136,10 +136,13 @@ class Explorer:
     # ---------------------------------------------------------------- actions
 
     def open(self, scene, flags="0x10200000"):
-        """Brings the app back as the launcher does; the scene keeps a new process on the demo engine."""
+        """Brings the app back as the launcher does. Only a new process gets the scene, which puts it
+        on the demo engine; a second setup of the scene in the same process would fail."""
+        new = not self.pid
         self.device.shell("am", "start", "-W", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER",
-                          "-f", flags, "-n", f"{PKG}/.MainActivity", "--es", "scene", scene)
-        self.wait(60, "the app has a process", self.has_process)
+                          "-f", flags, "-n", f"{PKG}/.MainActivity", *(("--es", "scene", scene) if new else ()))
+        if new:
+            self.wait(60, "the app has a process", self.has_process)
 
     def has_process(self):
         self.pid = self.device.read(f"pidof {PKG} || true")
@@ -149,6 +152,7 @@ class Explorer:
         self.trail = [f"open {scene}"]
         self.marker = f"explore-{secrets.token_hex(8)}"
         self.device.shell("am", "force-stop", PKG)
+        self.pid = ""
         status, _ = waits.run(["python3", "-I", str(DEV / "crash-coverage.py"), "mark", self.marker], timeout=90)
         if status != 0:
             raise Failure("could not mark the crash buffer")
@@ -189,6 +193,7 @@ class Explorer:
             if kind == "kill":
                 self.device.app_read("kill", "-9", self.pid)
                 self.wait(20, "the process ended", self.process_gone)
+                self.pid = ""
             self.open(scene)
 
     def process_gone(self):
