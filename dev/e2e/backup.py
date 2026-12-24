@@ -1,4 +1,4 @@
-"""Backups end to end: a reinstall with Google's backup, a backup file, and the states without either."""
+"""Backups end to end: a reinstall with Google's backup, a backup file, the states without either, and a reset."""
 
 from base64 import b64decode
 from collections import Counter
@@ -15,6 +15,9 @@ LOCAL_TRANSPORT = "com.android.localtransport/.LocalTransport"
 # Where that transport keeps the backup of the app; only root reads it.
 STORED = f"/data/data/com.android.localtransport/files/1/_delta/{PKG}"
 LIST_STORED = f"su 0 ls {STORED} 2>&1"
+# Outside the app's data, which a reset clears first (AppReset).
+RESET_FILES = f"/data/user_de/0/{PKG}/files"
+FOLDER = "e2e-media"
 DOWNLOADS = "/sdcard/Download"
 PLAIN = "avoska-backup.json"
 ENCRYPTED = "avoska-backup.avoska"
@@ -62,6 +65,11 @@ def repeated_errors(stream):
     return [line for line, count in counts.items() if count > 2]
 
 
+def no_library_files(listing):
+    """Whether a listing of the app's files, None if unread, has no library file."""
+    return None if listing is None else not any("/library/" in name for name in listing.splitlines())
+
+
 def tree(root):
     """Every file under [root] with its bytes' identity: size and modification time."""
     files = (path for path in Path(root).rglob("*") if path.is_file() and ".stfolder" not in path.parts)
@@ -80,6 +88,7 @@ class BackupCases:
     def cases(self):
         return (
             ("a reinstall with Google's encrypted backup keeps the ID", self.google_backup),
+            ("Reset Avoska, also interrupted", self.reset_avoska),
             ("Back up to Google off", self.switch_off),
             ("a transport without encryption", self.unencrypted_transport),
             ("a backup file with the ID and a folder password, Android's backup off", self.file_with_the_id),
@@ -129,12 +138,15 @@ class BackupCases:
         previous = self.s.phone_id
         self.s.wait(20, "the folders and the selection before the reinstall", self.remember)
         self.ui.go_home()
+        self.install_again()
+        self.s.start_pairing()
+        return previous
+
+    def install_again(self):
         if self.device.require("uninstall", PKG).strip() != "Success":
             raise Failure("could not uninstall the app")
         self.device.require("install", "-t", os.environ["APK"], timeout=300)
         self.device.shell("pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS")
-        self.s.start_pairing()
-        return previous
 
     def selection(self):
         """What the phone keeps, by folder and path."""
@@ -309,6 +321,91 @@ class BackupCases:
             previous = self.reinstall()
             self.same_id(previous)
             self.syncs_again(self.pairing_file, self.s.peer_dir, before)
+        finally:
+            self.reset()
+
+    # Reset Avoska.
+
+    def rename_unsent(self):
+        """A change the computer does not get: it is away."""
+        self.s.pause_peer()
+        self.s.wait(30, "the phone queues a rename", lambda: self.device.command(
+            "renameFile", folder=FOLDER, path=self.pairing_file, to="Renamed before the reset.txt"))
+
+    def reset_in_settings(self):
+        ui = self.ui
+        ui.scroll("up", "Settings")
+        ui.tap("Settings")
+        self.s.wait(20, "Settings screen", ui.has, "Offline mode")
+        ui.scroll("down", "Reset Avoska…")
+        ui.tap("Reset Avoska…")
+        self.s.wait(20, "the reset warns about the change not sent", ui.has, "1 change not sent to a computer yet will be lost.")
+        ui.tap("Continue")
+        self.s.wait(20, "the reset asks once more", ui.has, "Reset now?")
+        ui.tap("Reset")
+        self.s.wait(30, "Avoska closes", negate(ui.avoska_on_top))
+        self.s.wait(30, "the app process is gone", self.s.process_stopped)
+
+    def first_start(self, *previous):
+        """The app starts as after a first install, under an ID that is none of [previous]."""
+        self.s.start_pairing()
+        if self.s.phone_id in previous:
+            raise Failure("the phone kept or got back an ID from before the reset")
+        self.s.wait(30, "the first screen", self.ui.has, "Restore from backup…")
+        self.s.wait(20, "the phone has no computer", self.device.phone_holds, "/rest/config/devices",
+                    lambda devices: {device["deviceID"] for device in devices} == {self.s.phone_id})
+        self.s.wait(20, "the phone has no folder", self.device.phone_holds, "/rest/config/folders", lambda folders: folders == [])
+        self.s.wait(20, "the phone has no downloaded file", lambda: no_library_files(self.device.read(f"run-as {PKG} find files -type f")))
+        self.s.check("the app starts as after a first install, under a new ID")
+
+    def interrupt_reset(self, tries):
+        """
+        The state of a clear that was cut short after [tries] tries: the marker, and part of the data gone.
+        The app process has to be gone.
+        """
+        script = (f"mkdir -p {RESET_FILES} && printf {tries} > {RESET_FILES}/reset && rm -f /data/data/app.avoska/files/status.json"
+                  " /data/data/app.avoska/files/settings.properties /data/data/app.avoska/files/backup-record.properties"
+                  " && test -s files/syncthing/key.pem")
+        self.ui.go_home()
+        self.s.wait(20, "the app process is gone before the interrupted reset", self.stop_process)
+        self.device.shell("run-as", PKG, "sh", "-c", script)
+
+    def stop_process(self):
+        stopped = self.s.process_stopped()
+        if stopped is False:
+            self.s.kill_app_process()
+        return stopped
+
+    def reset_avoska(self):
+        try:
+            self.android_backup(encrypted=True)
+            self.paired()
+            before = tree(self.s.peer_dir)
+            self.back_up("Android stored an encrypted backup", lambda raw: record_says(raw, encrypted=True))
+            self.stores("settings", "identity")
+            self.rename_unsent()
+            old = self.s.phone_id
+            self.reset_in_settings()
+            self.s.open_peer_gate()
+            self.first_start(old)
+            new = self.s.phone_id
+
+            # The old ID is still in the backup. The next run starts the app's process, which finishes the clear.
+            self.interrupt_reset(1)
+            self.back_up("Android stored a backup of the cleared app", lambda raw: record_says(raw, encrypted=True))
+            self.stores("settings")
+            self.install_again()
+            self.first_start(old, new)
+            self.s.check("a reinstall after a backup run brings back neither the old ID nor the computers")
+
+            # The limit: the app deletes its data itself and stays open.
+            last = self.s.phone_id
+            self.interrupt_reset(2)
+            self.first_start(old, new, last)
+            if tree(self.s.peer_dir) != before:
+                raise Failure("a reset changed the computer's files")
+            self.s.check("the resets left the computer's files as they were")
+            self.s.peer_command("DELETE", f"/rest/config/devices/{old}")
         finally:
             self.reset()
 

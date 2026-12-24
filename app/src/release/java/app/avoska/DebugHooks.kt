@@ -8,6 +8,7 @@ import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.pairing.SetupViewModel
 import app.avoska.ui.settings.BackupFlowViewModel
 import app.avoska.ui.settings.NetworkServersViewModel
+import app.avoska.ui.settings.ResetViewModel
 import app.avoska.ui.settings.SettingsViewModel
 import app.avoska.ui.share.ShareViewModel
 
@@ -39,6 +40,9 @@ object DebugHooks {
     @Suppress("UNUSED_PARAMETER")
     internal fun onSetupViewModel(viewModel: SetupViewModel) = Unit
     fun onBackupFlowViewModel(viewModel: BackupFlowViewModel) = Unit
+
+    @Suppress("UNUSED_PARAMETER")
+    fun onResetViewModel(viewModel: ResetViewModel) = Unit
 
     @Suppress("UNUSED_PARAMETER")
     fun onFilesViewModel(viewModel: FilesViewModel) = Unit

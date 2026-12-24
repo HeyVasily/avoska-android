@@ -80,6 +80,10 @@ class SettingsBackup(
         }
     }
 
+    /** Android's backup can hold a copy that a reinstall brings back: a run is on record, or none has been since the install. */
+    fun googleCopyPossible(): Boolean =
+        record?.read()?.lastMillis != null || googleState(settings.preferences.value) is GoogleBackupState.NoneYet
+
     /** Changes from the phone that no computer has: a backup does not hold them. */
     fun hasUnsentChanges(): Boolean = engine.phoneChanges.value.isNotEmpty() || !engine.changeQueueReadable.value
 

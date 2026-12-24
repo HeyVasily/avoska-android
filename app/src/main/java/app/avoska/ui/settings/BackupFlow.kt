@@ -277,7 +277,7 @@ internal fun BackupFlow(viewModel: BackupFlowViewModel, firstRun: Boolean = fals
 
 @Composable
 private fun SaveDialog(state: BackupDialog.Save, viewModel: BackupFlowViewModel) = FlowDialog(
-    R.string.save_backup_title, R.string.save, state.canSave, state, viewModel::confirmSave, viewModel::dismiss,
+    R.string.save_backup_title, R.string.save, state.canSave, state.busy, state.canCancel, viewModel::confirmSave, viewModel::dismiss,
 ) {
     BodyText(stringResource(R.string.save_backup_text))
     if (state.unsentChanges) BodyText(stringResource(R.string.save_backup_unsent), error = true)
@@ -303,7 +303,7 @@ private fun SaveDialog(state: BackupDialog.Save, viewModel: BackupFlowViewModel)
 
 @Composable
 private fun PasswordDialog(state: BackupDialog.Password, viewModel: BackupFlowViewModel) = FlowDialog(
-    R.string.restore_password_title, R.string.restore_password_action, !state.busy && state.password.isNotEmpty(), state,
+    R.string.restore_password_title, R.string.restore_password_action, !state.busy && state.password.isNotEmpty(), state.busy, state.canCancel,
     viewModel::confirmPassword, viewModel::dismiss,
 ) {
     PasswordField(
@@ -314,7 +314,7 @@ private fun PasswordDialog(state: BackupDialog.Password, viewModel: BackupFlowVi
 
 @Composable
 private fun RestoreDialog(state: BackupDialog.Restore, viewModel: BackupFlowViewModel, firstRun: Boolean) = FlowDialog(
-    R.string.restore_title, R.string.restore_action, state.canRestore, state, viewModel::confirmRestore, viewModel::dismiss,
+    R.string.restore_title, R.string.restore_action, state.canRestore, state.busy, state.canCancel, viewModel::confirmRestore, viewModel::dismiss,
 ) {
     val parts = listOfNotNull(
         state.preview.computers.takeIf { it.isNotEmpty() }?.let {
@@ -351,11 +351,12 @@ private fun IdChoice(state: BackupDialog.Restore, viewModel: BackupFlowViewModel
 }
 
 @Composable
-private fun FlowDialog(
+internal fun FlowDialog(
     title: Int,
     action: Int,
     enabled: Boolean,
-    dialog: BackupDialog,
+    busy: Boolean,
+    canCancel: Boolean,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
     content: @Composable () -> Unit,
@@ -367,15 +368,15 @@ private fun FlowDialog(
     },
     confirmButton = {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (dialog.busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             TextButton(onClick = onConfirm, enabled = enabled) { Text(stringResource(action), fontSize = 15.sp) }
         }
     },
-    dismissButton = { TextButton(onClick = onDismiss, enabled = dialog.canCancel) { Text(stringResource(R.string.cancel), fontSize = 15.sp) } },
+    dismissButton = { TextButton(onClick = onDismiss, enabled = canCancel) { Text(stringResource(R.string.cancel), fontSize = 15.sp) } },
 )
 
 @Composable
-private fun BodyText(text: String, error: Boolean = false) = Text(
+internal fun BodyText(text: String, error: Boolean = false) = Text(
     text, fontSize = 15.sp, lineHeight = 22.sp,
     color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
 )
