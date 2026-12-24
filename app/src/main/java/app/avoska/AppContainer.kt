@@ -42,7 +42,6 @@ import app.avoska.engine.decide
 import app.avoska.player.BackgroundVideo
 import app.avoska.player.PlaybackPositions
 import app.avoska.transfer.AndroidTransferHost
-import app.avoska.transfer.HeldLock
 import app.avoska.transfer.localDiscoveryLock
 import app.avoska.transfer.TransferNetwork
 import app.avoska.transfer.RequestNotifications
@@ -256,35 +255,18 @@ class AppContainer(context: Context, demo: Boolean) {
         appScope.launch(Dispatchers.Main.immediate) {
             ProcessLifecycleOwner.get().lifecycle.addObserver(
                 object : DefaultLifecycleObserver {
-                    /** Lets Syncthing hear the computers' local announcements while the app is on screen. */
-                    private var discovery: HeldLock? = null
-                    private var visible = false
-                    private var playerOnly = false
-
-                    init {
-                        val screens = PlayerOnly {
-                            playerOnly = it
-                            listen()
-                            engine.setPlayerOnly(it)
-                        }
-                        (appContext as Application).registerActivityLifecycleCallbacks(screens.callbacks)
-                    }
-
-                    private fun listen() {
-                        discovery?.release()
-                        discovery = if (visible && !playerOnly) appContext.localDiscoveryLock() else null
+                    private val onScreen = AppOnScreen(appContext::localDiscoveryLock, engine::setPlayerOnly).also {
+                        (appContext as Application).registerActivityLifecycleCallbacks(it.screens.callbacks)
                     }
 
                     override fun onStart(owner: LifecycleOwner) {
-                        visible = true
-                        listen()
+                        onScreen.visible(true)
                         allowance.visible(true)
                         engine.setAppVisible(true)
                     }
 
                     override fun onStop(owner: LifecycleOwner) {
-                        visible = false
-                        listen()
+                        onScreen.visible(false)
                         allowance.visible(false)
                         engine.setAppVisible(false)
                         noticeWaitingUpdate()
