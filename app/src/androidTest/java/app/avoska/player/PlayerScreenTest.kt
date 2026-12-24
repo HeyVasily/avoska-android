@@ -1,13 +1,31 @@
 package app.avoska.player
 
+import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.Looper
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.annotation.OptIn
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
@@ -29,6 +47,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import kotlin.math.abs
 
 @OptIn(UnstableApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -44,7 +63,7 @@ class PlayerScreenTest {
                 PlayerScreen(
                     OpenTarget(File(compose.activity.filesDir, "Clip.mp4"), "Clip.mp4"),
                     missing = false,
-                    player = SoundlessPlayer(),
+                    player = StillPlayer(sound = C.FORMAT_UNSUPPORTED_SUBTYPE),
                     onBack = {},
                     onOpenWith = { OpenResult.OPENED },
                     onSystemBars = { bars = it },
@@ -64,17 +83,68 @@ class PlayerScreenTest {
         compose.onNodeWithContentDescription(compose.activity.getString(R.string.back)).assertDoesNotExist()
     }
 
+    /** Sizes of a common phone and of the smallest one, upright and on its side. A side can go past the test's window. */
+    @Test
+    fun theOnlyButtonInTheMiddleFitsBetweenTheBarsAndLeavesTheEdgesToTaps() {
+        var size by mutableStateOf(DpSize(400.dp, 700.dp))
+        val player = StillPlayer(sound = C.FORMAT_HANDLED)
+        compose.setContent {
+            AvoskaTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                    Box(Modifier.requiredSize(size).testTag("player")) {
+                        PlayerScreen(
+                            OpenTarget(File(compose.activity.filesDir, "Clip.mp4"), "A long name of a video from a trip.mp4"),
+                            missing = false, player = player, onBack = {}, onOpenWith = { OpenResult.OPENED }, onSystemBars = {},
+                        )
+                    }
+                }
+            }
+        }
+        val density = compose.density.density
+        listOf(DpSize(400.dp, 700.dp), DpSize(320.dp, 568.dp), DpSize(568.dp, 320.dp)).forEach { next ->
+            compose.runOnIdle { size = next }
+            compose.waitUntil("the player is $next", 10_000) { abs(playerView().width - next.width.value * density) < 2 }
+            compose.waitForIdle()
+            compose.runOnUiThread {
+                val view = playerView()
+                val button = bounds(view.findViewById(androidx.media3.ui.R.id.exo_play_pause))
+                val timeBar = bounds(view.findViewById(androidx.media3.ui.R.id.exo_progress))
+                val whole = bounds(view)
+                val at = "$next: button $button, time bar $timeBar, player $whole"
+                assertTrue(at, button.width() >= (if (next.width == 400.dp) 128 else 96) * density - 1)
+                assertTrue(at, button.left >= whole.left + whole.width() / 3 && button.right <= whole.right - whole.width() / 3)
+                assertTrue(at, button.bottom <= timeBar.top + 1)
+                listOf(androidx.media3.ui.R.id.exo_rew_with_amount, androidx.media3.ui.R.id.exo_ffwd_with_amount).forEach {
+                    assertTrue("no seek button beside it", view.findViewById<View>(it)?.isShown != true)
+                }
+            }
+            val back = compose.onNodeWithContentDescription(compose.activity.getString(R.string.back)).getUnclippedBoundsInRoot()
+            val root = IntArray(2)
+            compose.runOnUiThread {
+                compose.activity.findViewById<View>(android.R.id.content).getLocationInWindow(root)
+                val button = bounds(playerView().findViewById(androidx.media3.ui.R.id.exo_play_pause))
+                assertTrue("$next: under the top bar", button.top >= root[1] + back.bottom.value * density - 1)
+            }
+            if (next.width == 320.dp) {
+                val picture = compose.onNodeWithTag("player").captureToImage().asAndroidBitmap()
+                File(compose.activity.filesDir, "player-small.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+        }
+    }
+
+    private fun bounds(view: View) = IntArray(2).also(view::getLocationInWindow).let { (x, y) -> Rect(x, y, x + view.width, y + view.height) }
+
     private fun playerView(): PlayerView = compose.activity.findViewById<View>(androidx.media3.ui.R.id.exo_controller).parent as PlayerView
 
-    /** Plays a video whose sound the phone cannot decode. */
-    private class SoundlessPlayer : SimpleBasePlayer(Looper.getMainLooper()) {
+    /** Shows a video of two minutes; [sound] says whether the phone can decode its sound. */
+    private class StillPlayer(sound: Int) : SimpleBasePlayer(Looper.getMainLooper()) {
         override fun getState(): State = State.Builder()
             .setAvailableCommands(
                 Player.Commands.Builder()
                     .addAll(Player.COMMAND_GET_TRACKS, Player.COMMAND_GET_TIMELINE, Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
                     .build(),
             )
-            .setPlaylist(listOf(MediaItemData.Builder("clip").setTracks(tracks).build()))
+            .setPlaylist(listOf(MediaItemData.Builder("clip").setTracks(tracks).setDurationUs(120_000_000).build()))
             .setPlaybackState(Player.STATE_READY)
             .setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
             .build()
@@ -84,7 +154,7 @@ class PlayerScreenTest {
         private val tracks = Tracks(
             listOf(
                 group(MimeTypes.VIDEO_H264, C.FORMAT_HANDLED),
-                group(MimeTypes.AUDIO_AC4, C.FORMAT_UNSUPPORTED_SUBTYPE),
+                group(MimeTypes.AUDIO_AC4, sound),
             ),
         )
 

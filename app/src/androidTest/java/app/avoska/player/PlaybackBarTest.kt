@@ -1,0 +1,126 @@
+package app.avoska.player
+
+import android.graphics.Bitmap
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertTouchHeightIsEqualTo
+import androidx.compose.ui.test.assertTouchWidthIsEqualTo
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import app.avoska.AppContainer
+import app.avoska.R
+import app.avoska.engine.DemoData
+import app.avoska.engine.DemoSyncEngine
+import app.avoska.ui.AppNavigation
+import app.avoska.ui.Screen
+import app.avoska.ui.theme.AvoskaTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+
+/** The bar of a video that plays without its player screen, under the app's screens. */
+@RunWith(AndroidJUnit4::class)
+class PlaybackBarTest {
+    @get:Rule
+    val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private val video = BackgroundVideo("Altai trip 2024, Chuya highway and the Katun valley.mp4", playing = true, Bundle.EMPTY)
+
+    @Test
+    fun theBarControlsTheVideoAndGoesWithIt() {
+        var shown by mutableStateOf<BackgroundVideo?>(video)
+        val taps = mutableListOf<String>()
+        compose.setContent {
+            AvoskaTheme {
+                WithPlaybackBar(shown, { taps += it.name }, { taps += "play or pause" }, { taps += "stop" }) {
+                    Box(Modifier.fillMaxSize().testTag("screens"))
+                }
+            }
+        }
+        val bar = compose.onNodeWithText(video.name).getUnclippedBoundsInRoot()
+        assertTrue(compose.onNodeWithTag("screens").getUnclippedBoundsInRoot().bottom <= bar.top)
+        compose.onNodeWithText(video.name).performClick()
+        control(R.string.playback_bar_pause).performClick()
+        compose.runOnIdle { shown = video.copy(playing = false) }
+        control(R.string.playback_bar_play).performClick()
+        control(R.string.playback_bar_stop).performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(video.name, "play or pause", "play or pause", "stop"), taps)
+            shown = null
+        }
+        compose.onNodeWithText(video.name).assertDoesNotExist()
+        assertTrue("the screens take its place", compose.onNodeWithTag("screens").getUnclippedBoundsInRoot().bottom >= bar.bottom)
+    }
+
+    @Test
+    fun onAPhoneInLightTheme() = overFiles("player-bar-light", DpSize(400.dp, 700.dp))
+
+    @Test
+    fun onAPhoneInDarkTheme() = overFiles("player-bar-dark", DpSize(400.dp, 700.dp), dark = true)
+
+    @Test
+    fun onTheSmallestPhoneWithLargeTextInLightTheme() = overFiles("player-bar-small-light", DpSize(320.dp, 568.dp), fontScale = 2f)
+
+    @Test
+    fun onTheSmallestPhoneWithLargeTextInDarkTheme() = overFiles("player-bar-small-dark", DpSize(320.dp, 568.dp), fontScale = 2f, dark = true)
+
+    @Test
+    fun onAPhoneOnItsSide() = overFiles("player-bar-landscape", DpSize(700.dp, 400.dp), scale = 0.55f)
+
+    @Test
+    fun onATablet() = overFiles("player-bar-tablet", DpSize(800.dp, 1_200.dp), scale = 0.5f)
+
+    /** Files with something to download in a window of [size], drawn [scale] as large to fit the test's. */
+    private fun overFiles(name: String, size: DpSize, fontScale: Float = 1f, dark: Boolean = false, scale: Float = 1f) {
+        val container = AppContainer(compose.activity.applicationContext, demo = true)
+        (container.engine as DemoSyncEngine).run {
+            autoAdvance = false
+            connectPendingDevices()
+        }
+        container.backgroundVideo.value = video
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density * scale, fontScale)) {
+                Box(Modifier.requiredSize(size).testTag("window")) {
+                    AvoskaTheme(darkTheme = dark) { AppNavigation(container, listOf(Screen.Files(DemoData.FOLDER_ID)), onExit = {}) }
+                }
+            }
+        }
+        val bar = compose.onNodeWithText(video.name).getUnclippedBoundsInRoot()
+        val download = compose.onNodeWithText(compose.activity.getString(R.string.action_download_now)).getUnclippedBoundsInRoot()
+        assertTrue("the transfer bar at $download ends above the bar at $bar", download.bottom <= bar.top)
+        assertTrue("the bar is inside the window", bar.bottom <= compose.onNodeWithTag("window").getUnclippedBoundsInRoot().bottom)
+        assertTrue("the name leaves room for the buttons", bar.right <= control(R.string.playback_bar_pause).getUnclippedBoundsInRoot().left)
+        if (scale == 1f) listOf(R.string.playback_bar_pause, R.string.playback_bar_stop).forEach {
+            control(it).assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp)
+        }
+        val picture = compose.onNodeWithTag("window").captureToImage().asAndroidBitmap()
+        File(compose.activity.filesDir, "$name.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        compose.runOnIdle { container.backgroundVideo.value = null }
+        compose.onNodeWithText(video.name).assertDoesNotExist()
+    }
+
+    private fun control(description: Int) = compose.onNodeWithContentDescription(compose.activity.getString(description))
+}

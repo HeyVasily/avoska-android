@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The player's play and pause button: an 84 dp dark circle inside its 104 dp touch target. -->
-<inset xmlns:android="http://schemas.android.com/apk/res/android" android:inset="10dp">
+<!-- The player's play and pause button: a dark circle, 8 dp inside its touch target. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android" android:inset="8dp">
     <ripple android:color="#40FFFFFF">
         <item>
             <shape android:shape="oval">

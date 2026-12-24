@@ -144,7 +144,9 @@ instrument 900 "$OUT/instrument.txt" -e pageSize "$expected" -e gojniRange "$ran
 printf 'instrumented tests: %ds\n' "$(( $(date +%s) - start ))"
 grep -qE '^OK \([1-9][0-9]* tests?\)$' "$OUT/instrument.txt" || fail "instrumented tests failed (see above)"
 for screenshot in open-source-software-settings-light open-source-software-settings-dark \
-  open-source-software-light open-source-software-dark syncthing-license-light syncthing-license-dark; do
+  open-source-software-light open-source-software-dark syncthing-license-light syncthing-license-dark \
+  player-portrait player-landscape player-small player-bar-light player-bar-dark player-bar-small-light \
+  player-bar-small-dark player-bar-landscape player-bar-tablet; do
   adb exec-out run-as "$PKG" cat "files/$screenshot.png" > "$OUT/$screenshot.png" ||
     fail "could not collect $screenshot.png"
 done

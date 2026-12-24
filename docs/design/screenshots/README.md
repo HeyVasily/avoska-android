@@ -44,6 +44,7 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Rename a computer | `computer-rename-light.png` | `computer-rename-dark.png` | none |
 | Adding a file from another app | `share-light.png` | `share-dark.png` | none |
 | Built-in player, paused with the controls and system bars | `player-light.png` | `player-dark.png` | none |
+| Files with the bar of a video whose player closed | `player-bar-light.png` | `player-bar-dark.png` | none |
 | No player for a video | `files-no-player-light.png` | `files-no-player-dark.png` | none |
 | Opening an APK before installs are allowed | `files-allow-installs-light.png` | `files-allow-installs-dark.png` | none |
 | Settings | `settings-light.png` | `settings-dark.png` | `settings.html` |
