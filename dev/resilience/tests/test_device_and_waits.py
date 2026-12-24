@@ -525,11 +525,24 @@ class WaitsTest(unittest.TestCase):
             mock.call("global", "app_standby_enabled", "1"),
         ])
 
+    def test_a_round_without_a_planned_fault_fails(self):
+        runner = run.Run.__new__(run.Run)
+        runner.faults, runner.trace = {}, mock.Mock()
+        burst = [{"op": "kill"}, {"op": "sync"}, {"op": "wifi_off"}, {"op": "wifi_on"}]
+        for runner.round, extra in ((2, ()), (1, run.FIRST_ROUND_FAULTS)):
+            for fault in ("kill", *extra):
+                runner.injected(fault)
+            with self.assertRaisesRegex(run.Failure, "did not inject its planned faults"):
+                runner.require_faults(burst)
+            runner.injected("network loss")
+            runner.require_faults(burst)
+
     def kill_with_probe(self, state, shell):
         runner = run.Run.__new__(run.Run)
         runner.progress = None
         runner.w = self.w
         runner.app_pid = mock.Mock(return_value="1879")
+        runner.injected = mock.Mock()
         runner.probe = device.Probe()
         runner.probe.last = {"boot": "killed", "seq": 10}
         with (mock.patch.object(run, "time", mock.Mock(**{"time.side_effect": [10, 11]})),

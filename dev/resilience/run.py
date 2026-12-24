@@ -10,6 +10,7 @@ A failure prints the seed, the round, the invariant and the replay command.
 """
 
 import argparse
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -36,6 +37,12 @@ FOLDER = scenario.FOLDER_ID
 CONVERGE_SYNCS = 8
 FILLER = "/data/local/tmp/avoska-resilience-disk-fill"
 DISK_HEADROOM = 8 * 1024 * 1024
+# The peer's rate during the power states, so that one transfer outlasts them all.
+POWER_SEND_KBPS = 256
+# What round one injects beside its burst: the power states, the storage and network cases, and a
+# network loss and a kill while a change from the phone is held in its switch.
+FIRST_ROUND_FAULTS = ("reboot", "Doze", "Battery Saver", "restricted standby bucket", "full disk",
+                      "mobile data only", "storage low", "network loss", "kill")
 
 
 class Failure(Exception):
@@ -45,6 +52,12 @@ class Failure(Exception):
         super().__init__(message)
         self.kind = kind
         self.invariant = invariant
+
+
+def planned_faults(burst, first):
+    """The faults of a round, each as often as the plan has it."""
+    names = {"kill": "kill", "wifi_off": "network loss"}
+    return Counter([names[step["op"]] for step in burst if step["op"] in names] + list(FIRST_ROUND_FAULTS if first else ()))
 
 
 class Run:
@@ -66,7 +79,8 @@ class Run:
         self.round = 0
         self.t0 = time.monotonic()
         self.disrupted = 0
-        self.wifi_off = False
+        self.offline = False
+        self.faults = {}
         self.api = None
         self.request_history_id = None
         self.standby_setup_failure = None
@@ -82,6 +96,18 @@ class Run:
         event = {"t": round(time.monotonic() - self.t0, 3), "round": self.round, **event}
         with open(os.path.join(self.out, "trace.jsonl"), "a", encoding="utf-8") as f:
             f.write(json.dumps(event, ensure_ascii=False) + "\n")
+
+    def injected(self, fault, **evidence):
+        """Counts a fault of this round, called only once the device or the peer showed that it happened."""
+        self.faults.setdefault(self.round, Counter())[fault] += 1
+        self.trace(op="fault", fault=fault, **evidence)
+
+    def require_faults(self, burst):
+        """A round that did not inject every planned fault proves nothing about them."""
+        planned, done = planned_faults(burst, self.round == 1), self.faults.get(self.round, Counter())
+        if planned != done:
+            raise Failure("HARNESS", None, "the round did not inject its planned faults: "
+                          f"planned {dict(planned)}, injected {dict(done)}")
 
     def replay(self):
         """The seed reproduces the plan and every file's bytes; which file a step aimed at "the
@@ -396,11 +422,9 @@ class Run:
         elif op == "kill":
             record.update(self.kill())
         elif op == "wifi_off":
-            shell("svc wifi disable")
-            self.wait(20, "Wi-Fi is off", lambda: self.equals(device.wifi_on(), False), "HARNESS")
-            self.wifi_off = True
+            self.lose_network()
         elif op == "wifi_on":
-            self.wifi_on()
+            self.network_back()
         elif op == "download_now":
             path = step["path"]
             menu = f"More actions for {path}"
@@ -517,14 +541,26 @@ class Run:
             return answer, detail
 
         self.wait(30, "the new process's engine sees the app visible", relaunch)
+        self.injected("kill", pid=before)
         return {"pid": before}
 
-    def wifi_on(self):
-        # No new connection is due: where cellular is the default network, the link to the peer
-        # stays up while Wi-Fi is off.
-        shell("svc wifi enable")
-        self.wait(20, "Wi-Fi is on", lambda: self.equals(device.wifi_on(), True), "HARNESS")
-        self.wifi_off = False
+    def lose_network(self):
+        """Wi-Fi and mobile data go off: with one of them left, the link to the peer can stay up."""
+        self.device_command("svc wifi disable && svc data disable")
+        self.offline = True
+        self.wait(30, "the phone has no network", lambda: self.equals(device.default_transport(), "none"), "HARNESS")
+        self.injected("network loss", default_network="none")
+
+    def network_back(self):
+        self.device_command("svc wifi enable && svc data enable")
+        self.wait(60, "the phone has a network again",
+                  lambda: None if (now := device.default_transport()) is None else (now != "none", now), "HARNESS")
+        self.offline = False
+        # The phone could not close its connections, and the peer refuses new ones while it holds them.
+        self.disrupted = int(time.time()) + 1
+        self.wait(3, "the clock reaches the next second", lambda: time.time() >= self.disrupted, "HARNESS")
+        if not self.peer.drop_connections(self.phone_id, self.wait):
+            raise Failure("HARNESS", None, "the peer did not close its connections from before the network loss")
 
     def device_command(self, command, timeout=60):
         if shell(command, timeout=timeout) is None:
@@ -598,7 +634,7 @@ class Run:
         with open(os.path.join(self.out, "checkpoint-reboot.json"), "w", encoding="utf-8") as f:
             json.dump(disk, f, indent=1, ensure_ascii=False)
         reject_violations(oracle.check(disk))
-        self.trace(op="reboot", before=old_boot, after=boot["id"], snapshot="checkpoint-reboot.json")
+        self.injected("reboot", before=old_boot, after=boot["id"], snapshot="checkpoint-reboot.json")
         self.device_command("input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard")
         self.open_app()
         self.wait(90, "the app starts a new visible engine session after reboot",
@@ -623,18 +659,27 @@ class Run:
         return crashes
 
     def power_state(self, name, apply, undo, read, on, off):
+        """Holds a power state until the running transfer has worked under it, or Android stopped its job for it."""
         def observed(wanted):
             got = read()
             return self.equals(got, wanted), f"read {got!r}"
 
+        self.wait(15, f"a transfer runs before {name}", self.probe.holds(lambda d: d["transfer"]["phase"] == "RUNNING"), "HARNESS")
+        boot, stops = self.probe.last["boot"], self.probe.last["job"]["stops"]
         try:
             self.device_command(apply)
-            detail = self.wait(30, f"{name} is applied", lambda: observed(on), "HARNESS")
-            self.trace(op="power_state", state=name, applied=detail)
+            self.wait(30, f"{name} is applied", lambda: observed(on), "HARNESS")
+            self.wait(10, "the state probe answers", self.probe.holds(lambda d: True), "HARNESS")
+            checks = self.probe.last["transfer"]["checks"]
+            self.wait(30, f"the transfer checks its connection three times in {name}, or Android stops its job",
+                      self.probe.holds(lambda d: d["boot"] == boot and (
+                          d["transfer"]["checks"] >= checks + 3 or d["job"]["stops"] > stops)))
+            stopped = self.probe.last["job"]["stops"] > stops
+            detail = self.wait(10, f"{name} still holds", lambda: observed(on), "HARNESS")
+            self.injected(name, held=detail, job="stopped" if stopped else "running")
         finally:
             self.device_command(undo)
-            detail = self.wait(30, f"{name} is cleared", lambda: observed(off), "HARNESS")
-            self.trace(op="power_state", state=name, cleared=detail)
+            self.wait(30, f"{name} is cleared", lambda: observed(off), "HARNESS")
 
     def power_faults(self):
         # DeviceIdleController stores this override in memory. Apply it on the boot being tested.
@@ -645,6 +690,7 @@ class Run:
                              lambda: self.equals(device.field(deep_enabled, r"^([01])$"), "1"), "HARNESS")
         self.trace(op="deep_idle_enabled", before=initial, after=observed)
         self.device_command("dumpsys battery unplug")
+        self.peer_rate(POWER_SEND_KBPS)
         try:
             self.power_state("Doze", "cmd deviceidle force-idle deep", "cmd deviceidle unforce",
                              device.jobs_idle, "true", "false")
@@ -664,7 +710,12 @@ class Run:
                              lambda: device.field(f"am get-standby-bucket {PKG}", r"^(\d+)$"), "45", "10")
         finally:
             self.device_command("dumpsys battery reset")
+            self.peer_rate(self.peer.send_kbps)
         self.open_app()
+
+    def peer_rate(self, kbps):
+        if self.peer.rest("PATCH", "/rest/config/options", {"maxSendKbps": kbps}) is None:
+            raise Failure("HARNESS", None, f"the peer did not take the rate of {kbps} KiB/s")
 
     def full_disk(self, path):
         size = self.model.files[path]["size"]
@@ -684,7 +735,7 @@ class Run:
             self.wait(30, "the app reports out of space",
                       self.probe.holds(lambda d: d["transfer"]["phase"] == "IDLE" and
                                        d["transfer"]["failure"] == "OUT_OF_SPACE"))
-            self.trace(op="full_disk", path=path, available_before=free, available_after=remaining, accepted=ok, result=detail)
+            self.injected("full disk", path=path, available_before=free, available_after=remaining, accepted=ok, result=detail)
             # Keep the filesystem full until the old connection can no longer publish.
             self.device_command("input keyevent KEYCODE_HOME")
             self.wait(15, "Avoska is in the background before the network change", device.app_left)
@@ -733,7 +784,7 @@ class Run:
                 raise Failure("INVARIANT", "complete", f"Sync on cellular did not publish {path!r}")
             self.wait(15, "the default network is still cellular after Sync",
                       lambda: self.equals(device.default_transport(), "CELLULAR"), "HARNESS")
-            self.trace(op="mobile_only", path=path, transport="CELLULAR")
+            self.injected("mobile data only", path=path, transport="CELLULAR")
         finally:
             self.device_command(f"svc data {'enable' if data == '1' else 'disable'} && "
                                 f"svc wifi {'enable' if wifi else 'disable'}")
@@ -758,7 +809,7 @@ class Run:
             self.device_command("cmd devicestoragemonitor reset -f")
             self.wait(30, "JobScheduler receives the storage-ok signal",
                       lambda: self.equals(device.storage_not_low(), "true"), "HARNESS")
-        self.trace(op="storage_low", manual_sync=path, cleared=True)
+        self.injected("storage low", manual_sync=path)
         self.checkpoint(label="storage-mobile")
 
     def ui_position(self, *labels, limit=25):
@@ -967,38 +1018,25 @@ class Run:
         last = self.wait(120, f"a change from the phone is held in its switch ({fault} next)", observe, "HARNESS")
         self.trace(op="phone_change_fault", fault=fault, held=last[:200])
 
-    def wifi_loss_during_switch(self):
-        """Wi-Fi goes off during a held switch. Where Wi-Fi carried the link the run loses its
-        network and cancels the change; where another network carries it the change goes on."""
+    def network_loss_during_switch(self):
+        """The network goes away during a held switch: the run loses the computer and cancels the change."""
         self.step({"op": "wifi_off"})
 
-        def observe():
+        def ended():
             on, detail = self.switching()
-            if on is not True:
-                return (None if on is None else True), detail
-            transport = device.default_transport()
-            if transport is None:
-                return None, f"{detail}, default network unread"
-            if transport in ("none", "WIFI"):
-                return False, f"{detail}, default network {transport}"
-            connected, why = self.peer.connected_since(self.phone_id, 0)
-            return connected, f"{detail}, default network {transport}, peer {why}"
-        last = self.wait(120, "the switch ends without Wi-Fi, or goes on over another network", observe)
-        self.wifi_on()
-        self.trace(op="phone_change_fault", fault="wifi_off", outcome=last[:200])
+            return (None if on is None else not on), detail
+        self.wait(120, "the switch ends without a network", ended)
+        self.step({"op": "wifi_on"})
 
     def phone_changes(self):
         """Changes from the phone (docs/decisions.md, "Changes from the phone"): a new file, a
         rename and a delete of files on the phone. The change hold stops each change in its
-        switch, where Wi-Fi goes off and later the app is killed. Afterwards the peer holds exactly
+        switch, where the network goes away and later the app is killed. Afterwards the peer holds exactly
         the model: the phone's changes, and nothing the user did not delete is lost."""
-        case = self.scenario.get("phone")
-        if case is None:
-            return
+        case = self.scenario["phone"]
         settled = sorted(p for p in self.model.settled if p in self.model.files and p != self.model.anchor)
         if len(settled) < 2:
-            self.trace(op="phone_changes", skipped=f"{len(settled)} settled files")
-            return
+            raise Failure("HARNESS", None, f"changes from the phone need two settled files, not {len(settled)}")
         deleted = settled[min(int(case["delete"] * len(settled)), len(settled) - 1)]
         renamed = next(p for p in settled if p != deleted)
         new_name = self.model.new_path({"name_id": case["rename_id"], "move": True}, renamed)
@@ -1016,8 +1054,8 @@ class Run:
                     return None, "queue unreadable"
                 return bool(queue) and all(c.get("state") == "queued" for c in queue), f"queue {queue}"
             self.wait(60, "the added file is copied and every change is queued", queued)
-            self.switch_held("wifi_off")
-            self.wifi_loss_during_switch()
+            self.switch_held("network loss")
+            self.network_loss_during_switch()
             # The hold still stands in this process: the change, sent again, waits in its switch.
             self.switch_held("kill")
             self.kill()
@@ -1093,8 +1131,8 @@ class Run:
         return snapshot["transfer"]["phase"] == "RUNNING" and bool(parts), f"{snapshot['transfer']}, parts {parts}"
 
     def heal(self, reconnect_limit=120):
-        if self.wifi_off:
-            self.wifi_on()
+        if self.offline:
+            self.network_back()
         if device.app_on_top()[0] is not True:
             self.open_app()
         # Connected again, by a connection set up after the last kill or reopen.
@@ -1432,12 +1470,14 @@ class Run:
             done = time.monotonic()
             if self.standby_setup_failure is not None:
                 raise self.standby_setup_failure
+            self.require_faults(rnd["burst"])
             timings.append(round(done - t, 1))
             self.log(f"ROUND {i} ok in {done - t:.0f} s (kick-off and burst {t_burst - t:.0f} s, heal and converge "
                      f"{t_converge - t_burst:.0f} s with {syncs} Syncs, checkpoint {t_check - t_converge:.0f} s, "
                      f"fixed storage and app cases {t_cases - t_check:.0f} s, "
                      f"session end, checkpoint and reopen {done - t_cases:.0f} s); "
-                     f"{len(self.model.files)} files, {len(self.model.selected_paths())} selected")
+                     f"{len(self.model.files)} files, {len(self.model.selected_paths())} selected; "
+                     f"faults: {', '.join(f'{n} x {name}' for name, n in self.faults.get(i, {}).items()) or 'none'}")
         return timings
 
 
@@ -1542,6 +1582,7 @@ def main():
                 f"replay: {run.replay()}")
     finally:
         verdict["replay"] = run.replay()  # with the API the run observed
+        verdict["faults"] = dict(sum(run.faults.values(), Counter()))
         verdict["api"] = int(run.api) if run.api and run.api.isdecimal() else None
         replay.atomic_json(Path(args.out) / "verdict.json", verdict)
         if verdict.get("trace") and verdict["api"] in (34, 36, 37):

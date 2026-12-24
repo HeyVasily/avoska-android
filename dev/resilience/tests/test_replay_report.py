@@ -280,18 +280,22 @@ class ReportTest(unittest.TestCase):
             ("empty", "skipped", "", False, True),
         )
         prior = replay.carry_evidence(34, self.signature, full_trace(7), None, "revision", 16)
+        # The case of a closed issue ends; this run's own failures stay.
+        closed = replay.carry_evidence(36, "3" * 24, full_trace(7), None, "revision", 16)
+        issues = [[{"body": f"<!-- resilience-signature:{'3' * 24} -->", "state": "closed", "user": {"login": report.BOT}},
+                   {"body": self.marker, "state": "open", "user": {"login": report.BOT}}]]
         for lookup, restore, matched, file_present, ready in cases:
             with self.subTest(lookup=lookup, restore=restore, matched=matched, file_present=file_present):
                 root = Path(tempfile.mkdtemp(dir=self.root))
                 corpus, output = root / "corpus.json", root / "output"
                 if file_present:
-                    replay.atomic_json(corpus, [prior])
+                    replay.atomic_json(corpus, [prior, closed])
                 args = ["report.py", "--artifacts", str(root), "--corpus", str(corpus), "--default-branch", "master"]
                 env = dict(GITHUB_EVENT_NAME="schedule", GITHUB_REF="refs/heads/master", GITHUB_REPOSITORY=REPO,
                            GITHUB_RUN_ID="42", GITHUB_OUTPUT=str(output),
                            CORPUS_LOOKUP=lookup, CORPUS_RESTORE=restore, CORPUS_MATCHED_KEY=matched)
                 with (patch.dict("os.environ", env), patch.object(sys, "argv", args),
-                      patch.object(report, "gh", return_value=[{"jobs": self.jobs}]),
+                      patch.object(report, "gh", side_effect=[[{"jobs": self.jobs}], issues]),
                       patch.object(report, "publish", return_value=[]) as publish, patch("builtins.print")):
                     report.main()
                 publish.assert_called_once()
@@ -313,7 +317,7 @@ class ReportTest(unittest.TestCase):
 
     def test_dry_run_groups_both_failed_jobs_without_touching_the_api(self):
         api = Mock()
-        preview = report.publish(REPO, "42", self.groups, dry_run=True, request=api)
+        preview = report.publish(REPO, "42", self.groups, {}, dry_run=True, request=api)
         api.assert_not_called()
         self.assertEqual(len(preview), 1)
         self.assertEqual(preview[0]["occurrences"], 2)
@@ -324,8 +328,19 @@ class ReportTest(unittest.TestCase):
         signature = "2" * 24
         replay.atomic_json(artifact, {"signature": signature, "kind": "INVARIANT", "invariant": "copies"})
         groups = report.collect_failures(self.root, self.jobs)
-        self.assertEqual(groups[signature][0][1:], ("INVARIANT", "copies"))
+        self.assertEqual(groups[signature][0][1:], ("INVARIANT", "copies", None))
         self.assertEqual(len(groups[self.signature]), 1)
+
+    def test_an_exploratory_job_reports_each_finding_with_its_replay(self):
+        findings = [{"signature": digit * 24, "kind": "FUZZ", "invariant": name, "replay": f"replay {name}"}
+                    for digit, name in (("4", "FuzzA"), ("5", "FuzzB"))]
+        replay.atomic_json(self.root / "fuzz.verdict.json", {"result": "fail", "findings": findings})
+        job = {"name": "Exploratory (fuzz)", "conclusion": "failure", "html_url": "log", "steps": []}
+        groups = report.collect_failures(self.root, [job])
+        self.assertEqual(sorted(groups), ["4" * 24, "5" * 24])
+        preview = report.publish(REPO, "42", groups, {}, dry_run=True, workflow="Exploratory")
+        self.assertIn("Nightly Exploratory failure", preview[0]["body"])
+        self.assertIn("Replay: `replay FuzzA`", preview[0]["body"])
 
     def test_create_comment_on_closed_issue_and_skip_same_run(self):
         issue = {"number": 17, "body": self.marker, "state": "closed", "user": {"login": report.BOT}}
@@ -339,7 +354,8 @@ class ReportTest(unittest.TestCase):
                 ("42", [issue_page, [], {"html_url": "comment"}], [*commands, ("POST", f"{ISSUES}/17/comments")], "commented"),
                 ("42", [issue_page, [[{"body": "<!-- resilience-run:42 -->", "user": {"login": report.BOT}}]]], commands, None)):
             api = Mock(side_effect=answers)
-            changes = report.publish(REPO, run_id, self.groups, dry_run=False, request=api)
+            found = report.known_issues(REPO, api)
+            changes = report.publish(REPO, run_id, self.groups, found, dry_run=False, request=api)
             self.assertEqual([call.args[:2] for call in api.call_args_list], calls)
             self.assertEqual(changes[0]["action"] if changes else None, expected)
 
