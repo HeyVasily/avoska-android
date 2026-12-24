@@ -1266,6 +1266,10 @@ internal class RestSyncEngine(
                     if (process.isRunning()) catalogueLock.withLock {
                         val known = live.value.config?.folders.orEmpty().filterNot { it.id in selection.folderRemovals() }
                         val updates = known.mapNotNull { folder -> readFolder(folder, cleanup = true)?.let { folder.id to it } }
+                        // One line for all of them, without their names.
+                        catalogue.takeRemoved().takeIf { it > 0 }?.let {
+                            DiagnosticLog.info("Deleted or renamed on a computer, so removed from this phone: $it ${if (it == 1) "file" else "files"}")
+                        }
                         folders.update { (it + updates) - selection.folderRemovals() }
                         for (folder in known) {
                             removals.sweep(folder.id) { names ->

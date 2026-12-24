@@ -128,6 +128,11 @@ class Catalogue(
         flush()
     }
 
+    /** Copies the cleanups of [apply] deleted since the last [takeRemoved]. */
+    private var removed = 0
+
+    fun takeRemoved(): Int = synchronized(lock) { removed.also { removed = 0 } }
+
     /** Apply one reconcile result while the caller serializes it with index reads and transfers. */
     fun apply(folderId: String, result: Reconciliation, selection: SelectionStore, cleanup: Boolean = false) = synchronized(lock) {
         recoverMoves(selection)
@@ -155,6 +160,7 @@ class Catalogue(
                 val path = localPath(FileRef(folderId, name))
                 if (path?.isFile == true) {
                     Files.delete(path.toPath())
+                    removed++
                     syncDirectory(checkNotNull(path.parentFile))
                     pruneDirectories(path.parentFile, targetDirectory(folderId))
                 }

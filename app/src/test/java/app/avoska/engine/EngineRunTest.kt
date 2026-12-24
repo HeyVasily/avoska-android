@@ -2,6 +2,7 @@ package app.avoska.engine
 
 import androidx.work.ListenableWorker
 import app.avoska.backup.DeviceIdentity
+import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.transfer.NetworkState
 import app.avoska.transfer.workResult
 import kotlinx.coroutines.CoroutineScope
@@ -170,6 +171,21 @@ class EngineRunTest {
             assertTrue(engine.selectionLost.value)
             assertTrue(engine.confirmSelection())
             assertFalse(engine.selectionLost.value)
+        }
+    }
+
+    @Test
+    fun filesThatGoBecauseAComputerDeletedThemLeaveOneLineInTheLog() = runBlocking {
+        withTimeout(60_000) {
+            DiagnosticLog.open(tmp.newFolder("log"))
+            val engine = engine()
+            assertEquals(TransferResult.Finished(2), engine.transfers.run(TransferRequest(SyncKind.SYNC)))
+            suspend fun removed() = DiagnosticLog.events().map { it.message }.filter { "removed from this phone" in it }
+            assertEquals(emptyList<String>(), removed())
+            syncthing.deleted = setOf(A, B)
+            repeat(2) { engine.transfers.run(TransferRequest(SyncKind.UPDATE)) }
+            assertFalse(File(tmp.root, "library").walk().any { it.isFile })
+            assertEquals(listOf("Deleted or renamed on a computer, so removed from this phone: 2 files"), removed())
         }
     }
 
@@ -363,6 +379,8 @@ class EngineRunTest {
         }
 
         @Volatile var readable = true
+        /** Files a computer has deleted. */
+        @Volatile var deleted = emptySet<String>()
         @Volatile var sendsList = true
         /** The computer has not accepted the phone: it closes each connection at once. */
         @Volatile var refuses = false
@@ -484,11 +502,11 @@ class EngineRunTest {
         override fun validateNetwork(networkJson: String): String? = null
         override fun globalTree(folderId: String): List<RemoteEntry> {
             if (!readable) throw IOException("index not readable")
-            return listOf(A, B).map { RemoteEntry(it, false, 4, 0) }
+            return (listOf(A, B) - deleted).map { RemoteEntry(it, false, 4, 0) }
         }
 
         override fun globalFiles(folderId: String, names: List<String>) =
-            names.map { IndexedFile(it, IndexState.FILE, identity(it)) }
+            names.map { if (it in deleted) IndexedFile(it, IndexState.DELETED) else IndexedFile(it, IndexState.FILE, identity(it)) }
 
         /** The changes from the phone that were started; none ends with a result. */
         val changes = CopyOnWriteArrayList<PhoneChange>()
