@@ -118,8 +118,12 @@ internal class Removals(
         false
     }
 
-    /** Discards the folder's staged parts that are no longer selected, after their batch stopped. */
+    /**
+     * Discards the folder's staged parts that are no longer selected, after their batch stopped. While
+     * the selection is lost, only what the user turns off goes ([finish]).
+     */
     fun discardUnkept(folderId: String) {
+        if (selection.lost.value) return
         val kept = keeper(folderId) ?: return
         discard(folderId) { !kept(it) }
     }
@@ -127,10 +131,12 @@ internal class Removals(
     /**
      * At the end of a session: discards staged parts that are not selected or whose file is
      * explicitly deleted in the index, and parts no bitmap names. A file missing from the
-     * index keeps its part, since the index may be incomplete.
+     * index keeps its part, since the index may be incomplete. While the selection is lost, no
+     * part goes for not being selected.
      */
     fun sweep(folderId: String, tombstoned: (List<String>) -> Set<String>) {
-        val kept = keeper(folderId) ?: return
+        val selected = keeper(folderId) ?: return
+        val kept = if (selection.lost.value) { _ -> true } else selected
         val staged = list(folderId) ?: return
         val names = staged.map { it.name }
         val deleted = if (names.isEmpty()) emptySet() else tombstoned(names)

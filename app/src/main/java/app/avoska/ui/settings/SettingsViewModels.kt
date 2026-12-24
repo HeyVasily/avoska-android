@@ -144,6 +144,18 @@ class SettingsViewModel(
         }
     }
 
+    /** The computer then offers [folderId] again. */
+    fun stopIgnoring(folderId: String) {
+        val current = itemSheet.value?.takeUnless { it.busy || it.confirming || it.renaming } ?: return
+        val device = current.item as? SettingsItem.Device ?: return
+        val saving = current.copy(busy = true, error = null)
+        itemSheet.value = saving
+        viewModelScope.launch {
+            val saved = engine.stopIgnoringFolder(device.id, folderId)
+            itemSheet.update { if (it !== saving) it else saving.copy(busy = false, error = R.string.stop_ignoring_failed.takeUnless { saved }) }
+        }
+    }
+
     fun askRename() {
         itemSheet.update { current ->
             if (current?.item is SettingsItem.Device && !current.busy) current.copy(renaming = true, error = null) else current

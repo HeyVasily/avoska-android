@@ -89,7 +89,8 @@ class PendingRestore(private val file: File) {
 
 /**
  * Applies the local part of [document]: replaces the settings and restores the selection of each
- * folder the phone does not have ([hasFolder]), those of [secrets] included. Without a [cache] file,
+ * folder the phone does not have ([hasFolder]), or of every folder while its own selection is lost,
+ * those of [secrets] included. Without a [cache] file,
  * it seeds one with the computers and folders, so the app opens on Files before Syncthing adds
  * them. The restore notice then shows if a computer has to accept the phone: with a new ID each one
  * the document adds ([hasComputer]), with the previous one ([keepsId]) those the phone had before
@@ -109,7 +110,7 @@ internal fun applyLocalRestore(
     settings.restore(document.settings)
     val keeps = document.folders.associate { it.id to it.keep } + secrets?.passwordFolders.orEmpty().associate { it.id to it.keep }
     for ((id, keep) in keeps) {
-        if (!hasFolder(id)) selection.restore(id, keep)
+        if (!hasFolder(id) || selection.lost.value) selection.restore(id, keep)
     }
     if (cache != null && cache.load() == null) {
         runCatching {

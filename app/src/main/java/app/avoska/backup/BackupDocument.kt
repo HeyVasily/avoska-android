@@ -9,6 +9,7 @@ import app.avoska.engine.NetworkLevel
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.NetworkServers
 import app.avoska.engine.NetworkValidation
+import app.avoska.engine.RestApi
 import app.avoska.engine.SharedFolder
 import app.avoska.engine.SyncLevels
 import kotlinx.serialization.json.Json
@@ -98,6 +99,13 @@ data class BackupDocument(
                 put("keep", keepJson(f.keep))
             }
         }))
+    }
+
+    /** The document of a plain file: without what the addresses of discovery and relay servers keep secret. */
+    fun withoutServerSecrets(): BackupDocument = settings.networkServers.let { servers ->
+        copy(settings = settings.copy(networkServers = servers.copy(
+            discovery = servers.discovery.map(::publicAddress).distinct(), relays = servers.relays.map(::publicAddress).distinct(),
+        )))
     }
 
     fun encode(): ByteArray = toJson().toString().toByteArray(Charsets.UTF_8)
@@ -210,6 +218,23 @@ data class BackupDocument(
 internal const val MAX_TEXT = 1024
 private const val MAX_PATH = 4096
 
+/**
+ * What Syncthing reads from the query of a discovery or relay server's address, without the token. Any
+ * other parameter can be a secret of its server.
+ */
+private val PUBLIC_PARAMETERS = setOf("id", "insecure", "noannounce", "nolookup")
+
+/** [address] without a user name, a password, a fragment and every parameter but [PUBLIC_PARAMETERS]. */
+internal fun publicAddress(address: String): String {
+    val scheme = address.substringBefore("://", "")
+    val rest = address.substringBefore('#').removePrefix("$scheme://")
+    val end = rest.indexOfAny(charArrayOf('/', '?')).takeIf { it >= 0 } ?: rest.length
+    val host = rest.substring(0, end).substringAfterLast('@')
+    val path = rest.substring(end).substringBefore('?')
+    val query = rest.substringAfter('?', "").split('&').filter { it.substringBefore('=') in PUBLIC_PARAMETERS && ';' !in it }
+    return "$scheme://$host$path" + if (query.isEmpty()) "" else query.joinToString("&", "?")
+}
+
 private fun strings(values: List<String>) = JsonArray(values.map(::JsonPrimitive))
 
 internal fun keepJson(keep: Map<String, Boolean>) = JsonObject(keep.toSortedMap().mapValues { JsonPrimitive(it.value) })
@@ -218,7 +243,7 @@ internal fun JsonObject.text(key: String): String =
     (this[key] as JsonPrimitive).also { require(it.isString) }.content
 
 internal fun JsonObject.folderId(): String =
-    text("id").also { id -> require(id.isNotEmpty() && id.length <= MAX_TEXT && id.none { it.isISOControl() }) }
+    text("id").also { id -> require(RestApi.isPathSegment(id) && id.length <= MAX_TEXT && id.none { it.isISOControl() }) }
 
 internal fun JsonObject.keep(): Map<String, Boolean> = (this["keep"] as JsonObject).mapValues { (path, value) ->
     require(path.length <= MAX_PATH && !path.startsWith("/") && path.none { it == '\u0000' })

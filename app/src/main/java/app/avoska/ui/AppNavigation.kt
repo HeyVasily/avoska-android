@@ -46,6 +46,8 @@ import app.avoska.engine.TransferClass
 import app.avoska.engine.OpenTarget
 import app.avoska.engine.SyncEngine
 import app.avoska.open.DownloadsSaver
+import app.avoska.player.PlayerActivity
+import app.avoska.player.WithPlaybackBar
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -227,13 +229,22 @@ private fun backStackSaver(
  */
 @Composable
 fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () -> Unit) {
-    AppNavigation(
-        container.engine, container.settings, startStack, onExit, container.notificationDenials, container::isNetworkMetered,
-        appScope = container.appScope,
-        backup = container.backup,
-        reset = container.reset,
-        openRequests = container.openRequests,
-    )
+    val video by container.backgroundVideo.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    WithPlaybackBar(
+        video,
+        onReturn = { context.startActivity(PlayerActivity.returnIntent(context, it.extras)) },
+        onPlayOrPause = { container.playOrPause() },
+        onStop = { container.stopPlayback() },
+    ) {
+        AppNavigation(
+            container.engine, container.settings, startStack, onExit, container.notificationDenials, container::isNetworkMetered,
+            appScope = container.appScope,
+            backup = container.backup,
+            reset = container.reset,
+            openRequests = container.openRequests,
+        )
+    }
 }
 
 @Composable

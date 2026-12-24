@@ -82,6 +82,7 @@ class RestApi(private val session: SyncthingSession, private val client: OkHttpC
     }
 
     private fun url(segments: Array<out String>, query: Map<String, String> = emptyMap()): HttpUrl {
+        if (!segments.all(::isPathSegment)) throw IOException("Syncthing REST API cannot take this ID")
         val address = session.apiAddress
         if (address.isEmpty()) throw IOException("Syncthing REST API is not running")
         val (host, port) = address.split(':').let { it[0] to it[1].toInt() }
@@ -113,6 +114,13 @@ class RestApi(private val session: SyncthingSession, private val client: OkHttpC
     companion object {
         const val EVENT_TIMEOUT_SECONDS = 60L
         internal const val CONFIG_TIMEOUT_SECONDS = 30L
+
+        /**
+         * Whether [id] can stand in a request's path as one segment. A client resolves dots before it
+         * sends the path, and Syncthing's server reads an encoded slash as a separator.
+         */
+        fun isPathSegment(id: String): Boolean = id.isNotEmpty() && id != "." && id != ".." && '/' !in id
+
         private val JSON = "application/json".toMediaType()
         private val sharedClient = OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)

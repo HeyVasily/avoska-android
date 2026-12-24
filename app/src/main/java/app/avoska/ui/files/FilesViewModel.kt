@@ -762,6 +762,10 @@ class FilesViewModel(
         }
     }
 
+    /** The selection could not be read; the banner stays until a new one is confirmed and saved. */
+    val selectionLost: StateFlow<Boolean> = engine.selectionLost
+    fun confirmSelection() { viewModelScope.launch { engine.confirmSelection() } }
+
     fun confirmRemove() {
         local.value.remove?.let { setKeep(it, false) }
         local.update { it.copy(remove = null) }

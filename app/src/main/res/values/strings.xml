@@ -130,6 +130,14 @@
     <string name="player_seek_back">\u2212%1$d\u00a0s</string>
     <!-- Shown over the right side of the video while repeated taps there seek forward; %1$d is the number of seconds so far. "s" is the abbreviation of seconds. -->
     <string name="player_seek_forward">+%1$d\u00a0s</string>
+    <!-- Accessibility actions of the time bar in the video player. -->
+    <string name="player_back_10">Back 10 seconds</string>
+    <string name="player_forward_10">Forward 10 seconds</string>
+    <!-- Accessibility labels of the bar at the bottom of the app while a video plays without its screen. The first is what a tap on the video's name does. -->
+    <string name="playback_bar_return">Return to the video</string>
+    <string name="playback_bar_play">Play video</string>
+    <string name="playback_bar_pause">Pause video</string>
+    <string name="playback_bar_stop">Stop video</string>
     <!-- Name of the notification channel with the play and pause controls. -->
     <string name="notification_channel_playback">Video playback</string>
 
@@ -253,7 +261,7 @@
     <string name="privacy_policy">Privacy policy</string>
     <!-- Shown when no browser can open the privacy policy; %1$s is its web address. -->
     <string name="privacy_policy_no_browser">Open %1$s in a browser to read the privacy policy.</string>
-    <string name="about_text">Avoska %1$s, prototype build. A Syncthing client that runs Syncthing (MPL-2.0) inside the app. Open-source licences of Syncthing, OkHttp, kotlinx.serialization, AndroidX and QR Code generator will be listed here.</string>
+    <string name="about_text">Avoska %1$s. A Syncthing client that runs Syncthing (MPL-2.0) inside the app.</string>
     <string name="send_diagnostics">Send diagnostics</string>
     <string name="view_diagnostics">View report</string>
     <string name="diagnostics_details">Review a report of app activity, connection and sync state, and shared folder names. Sending opens an email draft.</string>
@@ -596,8 +604,8 @@
     <!-- Notification text under "Sync stopped": the phone ran out of storage space during a sync. What was downloaded is kept. -->
     <string name="notification_out_of_space_text">Not enough free space on this phone. Free up space, then open the app to continue.</string>
 
-    <!-- Notification text under "Sync failed". "Sync" is the button, as in the string sync. -->
-    <string name="notification_failed_text">Open the app and press Sync to try again.</string>
+    <!-- Notification text under "Sync failed". Tapping the notification opens the app, whose button is then "Try again". -->
+    <string name="notification_failed_text">Open the app to try again.</string>
 
     <!-- Files: messages -->
 
@@ -771,6 +779,10 @@
     <string name="license_source">View source</string>
     <!-- Under the field with the user\'s own name for a computer. -->
     <string name="rename_device_hint">The name on this phone. Leave it empty for the computer\'s own name.</string>
+    <!-- Lines in the sheet of a computer in Settings, one per folder whose offer the user answered with Ignore; %1$s is the folder's name. -->
+    <string name="stop_ignoring">Stop ignoring “%1$s”</string>
+    <string name="stop_ignoring_hint">The computer offers this folder again</string>
+    <string name="stop_ignoring_failed">This could not be saved. Try again.</string>
     <string name="rename_device_failed">The name could not be saved. Try again.</string>
     <string name="remove_device">Remove device</string>
     <string name="remove_device_confirm">Remove %1$s? Its folders stay on this phone.</string>
@@ -882,6 +894,8 @@
     <string name="move_title">Move “%1$s”</string>
     <string name="move_confirm">Move here</string>
     <string name="message_change_pending">Files with a change waiting for a computer stay on the phone.</string>
+    <!-- On the files screens after the app lost the list of what the user selected; "Done" is the button, as in the string done. -->
+    <string name="selection_lost">The list of files to keep on this phone could not be read. Files on the phone stay. Turn on what else to keep, then tap Done.</string>
     <string name="changes_unreadable">The list of changes from this phone could not be read. Nothing is removed from the phone until it is reset.</string>
     <string name="reset_changes">Reset changes</string>
     <string name="reset_changes_title">Reset changes?</string>

@@ -442,8 +442,20 @@ class FakeDeviceTest(unittest.TestCase):
         with self.fake({**commands, "cat /sdcard/ui.xml": [dump[:-6], 0, ""]}):
             self.assertIsNone(ui.has("Notes.pdf"))
 
+    def test_a_memory_map_unread_for_a_lost_connection_is_read_again(self):
+        scenario = self.scenario()
+        scenario.device.snapshot = {"pid": 41}
+        line = "7000-8000 r--p 00001000 fe:35 41 /data/app/app.avoska/base.apk"
+        with patch.dict(os.environ, {"GOJNI_RANGE": "4096:8192"}), \
+                patch.object(scenario.device, "app_read", side_effect=[None, line]) as app_read, \
+                patch.object(scenario.device, "completed", return_value=(0, b"41")):
+            scenario.verify_engine_mapping()
+        self.assertEqual(2, app_read.call_count)
+        self.assertEqual(line, (self.out / "maps.txt").read_text())
+
     def test_unreadable_memory_mappings_say_why(self):
         scenario = self.scenario()
+        scenario.waits.scale = 0.01
         scenario.device.snapshot = {"pid": 41}
         maps, pidof = "run-as app.avoska cat /proc/41/maps", "pidof app.avoska"
         for answer, running, expected in (

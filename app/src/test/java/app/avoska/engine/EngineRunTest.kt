@@ -2,6 +2,7 @@ package app.avoska.engine
 
 import androidx.work.ListenableWorker
 import app.avoska.backup.DeviceIdentity
+import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.transfer.NetworkState
 import app.avoska.transfer.workResult
 import kotlinx.coroutines.CoroutineScope
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -133,6 +135,182 @@ class EngineRunTest {
     }
 
     @Test
+    fun aChangeFromThePhoneIsBackgroundWorkAlsoWithNothingSelected() = runBlocking {
+        withTimeout(60_000) {
+            StatusCache(File(tmp.root, "status.json")).save(CachedStatus(
+                "PHONE", listOf(Device(PEER, "Home PC", connected = false)), listOf(SharedFolder(FOLDER, "Films", 1, listOf(PEER))),
+            ))
+            val changes = changes()
+            val engine = engine(selected = emptyList(), changes)
+            assertFalse("nothing to do", engine.hasBackgroundWork())
+            val added = changes.add(PhoneChange("", FOLDER, PhoneChange.Kind.NEW, to = "new.mkv", size = 4)).getOrThrow()
+            changes.outbox.mkdirs()
+            changes.outboxFile(added.id).writeText("copy")
+            assertTrue("the change waits", engine.hasBackgroundWork())
+
+            // The run that a check then starts sends it.
+            engine.transfers.run(TransferRequest(SyncKind.UPDATE))
+            assertEquals(listOf(added.id), syncthing.changes.map { it.id })
+
+            // A change that failed too often waits for a Sync by the user; a run would do nothing with it.
+            changes.update(added.id) { it.copy(failures = Transfers.MAX_CHANGE_FAILURES) }
+            assertFalse(engine.hasBackgroundWork())
+        }
+    }
+
+    @Test
+    fun afterTheSelectionIsLostTheCopiesOnThePhoneStaySelected() = runBlocking {
+        withTimeout(60_000) {
+            assertEquals(TransferResult.Finished(2), engine().transfers.run(TransferRequest(SyncKind.SYNC)))
+            File(tmp.root, "selection.json").writeText("{not json")
+            val engine = engine(selected = emptyList())
+            // The index lists both files: they are kept, current, and nothing is left to download.
+            engine.setAppVisible(true)
+            engine.status.first { it.listSource == ListSource.LIVE }
+            val files = engine.fileList(FOLDER, "").first { it.entries.size == 2 }
+            assertEquals(listOf(true, true), files.entries.map { it.keep })
+            assertTrue(engine.selectionLost.value)
+            assertTrue(engine.confirmSelection())
+            assertFalse(engine.selectionLost.value)
+        }
+    }
+
+    @Test
+    fun filesThatGoBecauseAComputerDeletedThemLeaveOneLineInTheLog() = runBlocking {
+        withTimeout(60_000) {
+            DiagnosticLog.open(tmp.newFolder("log"))
+            val engine = engine()
+            assertEquals(TransferResult.Finished(2), engine.transfers.run(TransferRequest(SyncKind.SYNC)))
+            suspend fun removed() = DiagnosticLog.events().map { it.message }.filter { "removed from this phone" in it }
+            assertEquals(emptyList<String>(), removed())
+            syncthing.deleted = setOf(A, B)
+            repeat(2) { engine.transfers.run(TransferRequest(SyncKind.UPDATE)) }
+            assertFalse(File(tmp.root, "library").walk().any { it.isFile })
+            assertEquals(listOf("Deleted or renamed on a computer, so removed from this phone: 2 files"), removed())
+        }
+    }
+
+    @Test
+    fun anIgnoredFolderIsListedAndOfferedAgainInANewSession() = runBlocking {
+        withTimeout(60_000) {
+            val engine = engine()
+            assertFalse("needs Syncthing", engine.stopIgnoringFolder(PEER, "photos"))
+            engine.setAppVisible(true)
+            engine.status.first { it.listSource == ListSource.LIVE }
+            engine.ignoreFolder(FolderOffer("photos", "Photos", PEER))
+            engine.ignoreFolder(FolderOffer("music", "Music", PEER))
+            suspend fun ignored(vararg labels: String) =
+                engine.status.first { s -> s.devices.single().ignoredFolders.map { it.label }.toSet() == labels.toSet() }
+            ignored("Photos", "Music")
+
+            // The computer names its folders at each connection: a new session brings the offer back.
+            val sessions = syncthing.connections.value
+            assertTrue(engine.stopIgnoringFolder(PEER, "photos"))
+            ignored("Music")
+            assertEquals(listOf("music"), syncthing.ignored.map { it.jsonObject.getValue("id").jsonPrimitive.content })
+            syncthing.connections.first { it > sessions }
+            engine.status.first { it.listSource == ListSource.LIVE }
+            ignored("Music")
+            Unit
+        }
+    }
+
+    @Test
+    fun syncthingDoesNotRunForAVideoAndComesBackWithTheAppsOtherScreens() = runBlocking {
+        withTimeout(60_000) {
+            val holds = UserHoldInMemory()
+            val engine = engine(holds = holds)
+            engine.setAppVisible(true)
+            engine.status.first { it.listSource == ListSource.LIVE }
+            val stop = UserHold(SyncKind.UPDATE, paused = false)
+            holds.save(stop)
+
+            engine.setPlayerOnly(true)
+            withTimeout(10_000) { engine.noSession.first { it } }
+            assertFalse(syncthing.isRunning())
+            // Home and back into the video.
+            engine.setAppVisible(false)
+            engine.setAppVisible(true)
+            assertEquals("opening the app lifts a Stop", null, holds.current)
+            assertTrue(engine.noSession.value)
+
+            holds.save(stop)
+            engine.setPlayerOnly(false)
+            engine.status.first { it.listSource == ListSource.LIVE }
+            assertEquals("the app was open all the time", stop, holds.current)
+        }
+    }
+
+    @Test
+    fun openingAVideoDoesNotCutOffADownload() = runBlocking {
+        withTimeout(60_000) {
+            val opened = CountDownLatch(1).also { syncthing.download = it }
+            val engine = engine(selected = listOf(A))
+            engine.setAppVisible(true)
+            engine.status.first { it.listSource == ListSource.LIVE }
+            val run = async { engine.transfers.run(TransferRequest(SyncKind.SYNC)) }
+            while (!syncthing.downloading) delay(20)
+            val stops = syncthing.stops.get()
+            engine.setPlayerOnly(true)
+            opened.countDown()
+            assertEquals(TransferResult.Finished(1), run.await())
+            assertEquals("one session carried the whole download", listOf(1), syncthing.downloads.distinct())
+            withTimeout(10_000) { engine.noSession.first { it } }
+            assertEquals(stops + 1, syncthing.stops.get())
+        }
+    }
+
+    @Test
+    fun aChoiceMadeJustBeforeAVideoOpensIsCarriedByAnAutomaticRun() = runBlocking {
+        withTimeout(60_000) {
+            val engine = engine(selected = emptyList())
+            engine.setAppVisible(true)
+            engine.status.first { it.listSource == ListSource.LIVE }
+            // Refreshes run one at a time: after a failed one, none that began earlier can still offer the choice.
+            syncthing.failConfig = true
+            engine.ignoreFolder(FolderOffer("photos", "Photos", PEER))
+            while (syncthing.failedConfigs.get() == 0) delay(20)
+
+            assertTrue(engine.setKeep(FileRef(FOLDER, B), true))
+            assertEquals("no refresh offered it", 0, host.updates)
+            engine.setPlayerOnly(true)
+            engine.noSession.first { it }
+            assertEquals(1, host.updates)
+        }
+    }
+
+    /** Otherwise a full phone would start Syncthing again and again. */
+    @Test
+    fun anAutomaticRunThatFindsNoSpaceStartsNoOther() = runBlocking {
+        withTimeout(60_000) {
+            syncthing.fileSize = 1L shl 60
+            val engine = engine()
+            assertEquals(TransferResult.Failed(SyncFailure.OUT_OF_SPACE), engine.transfers.run(TransferRequest(SyncKind.UPDATE)))
+            engine.noSession.first { it }
+            assertEquals(0, host.updates)
+        }
+    }
+
+    @Test
+    fun aRunThatFailsAfterTheScreensLeftStartsNoOther() = runBlocking {
+        withTimeout(60_000) {
+            val fails = CountDownLatch(1).also { syncthing.failDownload = it }
+            val engine = engine()
+            engine.setAppVisible(true)
+            engine.status.first { it.listSource == ListSource.LIVE }
+            val run = async { engine.transfers.run(TransferRequest(SyncKind.UPDATE)) }
+            // The run holds the session.
+            while (!syncthing.downloading) delay(20)
+            engine.setAppVisible(false)
+            val updates = host.updates
+            fails.countDown()
+            assertEquals(TransferResult.Failed(SyncFailure.OTHER), run.await())
+            engine.noSession.first { it }
+            assertEquals(updates, host.updates)
+        }
+    }
+
+    @Test
     fun aComputerKeepsTheUsersNameAndAnEmptyOneReturnsItsOwn() = runBlocking {
         withTimeout(60_000) {
             val engine = engine()
@@ -170,24 +348,28 @@ class EngineRunTest {
     /** Moves the engine's clock ahead of real time. */
     @Volatile private var ahead = 0L
 
-    private fun engine(): RestSyncEngine {
+    private fun engine(selected: List<String> = listOf(A, B), changes: PhoneChanges = changes(), holds: UserHolds = UserHoldInMemory()): RestSyncEngine {
         val selection = SelectionStore(File(tmp.root, "selection.json"))
-        listOf(A, B).forEach { selection.set(FOLDER, it, true) }
+        selected.forEach { selection.set(FOLDER, it, true) }
         var clock = 1_000L
         return RestSyncEngine(
             scope, syncthing, File(tmp.root, "home"), File(tmp.root, "folders"), selection,
             StatusCache(File(tmp.root, "status.json")),
             Catalogue(File(tmp.root, "catalogue.json"), File(tmp.root, "library")), MutableStateFlow(Decision.ANYWHERE),
             transferHost = host,
+            userHolds = holds,
             deviceName = "Test phone",
             restApi = { RestApi(it, syncthing.rest) },
             wallClock = { ++clock },
             monotonicMillis = { System.nanoTime() / 1_000_000 + ahead },
             decide = { decision() },
             localFound = found,
+            changes = changes,
             requestsRead = { if (requestsFail) throw IOException("not shown") else requests += it },
         )
     }
+
+    private fun changes() = PhoneChanges(File(tmp.root, "changes.json"), File(tmp.root, "outbox"))
 
     /** The saved times of the last sync and of the folder's. */
     private fun syncTimes(): Pair<Long?, Long?> =
@@ -304,6 +486,8 @@ class EngineRunTest {
         val failedInstalls = AtomicInteger()
         /** Set: downloads stay running until it opens. */
         @Volatile var download: CountDownLatch? = null
+        /** Set: no download starts; the first waits until it opens. */
+        @Volatile var failDownload: CountDownLatch? = null
 
         override fun identityId(identity: DeviceIdentity) = identity.cert.takeIf { identity.key == "key of $it" }
 
@@ -319,6 +503,8 @@ class EngineRunTest {
         }
 
         @Volatile var readable = true
+        /** Files a computer has deleted. */
+        @Volatile var deleted = emptySet<String>()
         @Volatile var sendsList = true
         /** The computer has not accepted the phone: it closes each connection at once. */
         @Volatile var refuses = false
@@ -337,6 +523,8 @@ class EngineRunTest {
         ))
         @Volatile var offers = "{}"
         @Volatile var pendingDevices = "{}"
+        /** The folders of the computer that the user ignores, as in the config. */
+        @Volatile var ignored = JsonArray(emptyList())
         /** The computer's name in the config, and the one it gives itself. */
         @Volatile var peerName = "Home PC"
 
@@ -347,6 +535,11 @@ class EngineRunTest {
         @Volatile var failIgnores = false
         /** The next write of a folder is applied and fails. */
         @Volatile var failFolderWrite = false
+        /** Every read of the config fails. */
+        @Volatile var failConfig = false
+        val failedConfigs = AtomicInteger()
+        /** The size of each file of the computer. */
+        @Volatile var fileSize = 4L
         /** Reads of the config fail while this folder is in it and runs. */
         @Volatile var failConfigWith: String? = null
         /** The passwords in the config when each session started, and the session of each download. */
@@ -364,20 +557,21 @@ class EngineRunTest {
             return folders.getValue(id)
         }
 
-        private fun identity(name: String) = FileIdentity(name, 4, "2026-01-01T00:00:00Z", "v1", "hash-$name")
+        private fun identity(name: String) = FileIdentity(name, fileSize, "2026-01-01T00:00:00Z", "v1", "hash-$name")
 
         val rest: OkHttpClient = OkHttpClient.Builder().addInterceptor { chain ->
             val url = chain.request().url
             // The first refresh waits for the events, so no run plans or ends before them.
             if (url.encodedPath == "/rest/config") check(connected.await(30, TimeUnit.SECONDS)) { "no events were handled" }
             val body = when (url.encodedPath) {
-                "/rest/config" -> """{"devices":[{"deviceID":"$PEER","name":"$peerName"}],"folders":${folders.values}}"""
+                "/rest/config" -> """{"devices":[{"deviceID":"$PEER","name":"$peerName","ignoredFolders":$ignored}],"folders":${folders.values}}"""
                 "/rest/cluster/pending/folders" -> offers
                 "/rest/cluster/pending/devices" -> pendingDevices
-                "/rest/config/devices/$PEER" -> "{}".also {
+                "/rest/config/devices/$PEER" -> """{"ignoredFolders":$ignored}""".also {
                     if (chain.request().method == "PATCH") {
                         val patch = Json.parseToJsonElement(Buffer().also(checkNotNull(chain.request().body)::writeTo).readUtf8())
-                        peerName = patch.jsonObject.getValue("name").jsonPrimitive.content
+                        patch.jsonObject["name"]?.let { peerName = it.jsonPrimitive.content }
+                        patch.jsonObject["ignoredFolders"]?.let { ignored = it.jsonArray }
                     }
                 }
                 "/rest/system/connections" -> """{"connections":{"$PEER":{"connected":true,"isLocal":true}}}"""
@@ -404,7 +598,9 @@ class EngineRunTest {
             val write = failFolderWrite && chain.request().method == "PATCH"
             if (write) failFolderWrite = false
             val config = url.encodedPath == "/rest/config" && failConfigWith?.let { folders[it]?.get("paused").toString() } == "false"
-            val fails = ignores || write || config
+            val anyConfig = url.encodedPath == "/rest/config" && failConfig
+            if (anyConfig) failedConfigs.incrementAndGet()
+            val fails = ignores || write || config || anyConfig
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(if (fails) 500 else 200).message("OK")
                 .body(body.toResponseBody()).build()
         }.build()
@@ -440,11 +636,11 @@ class EngineRunTest {
         override fun validateNetwork(networkJson: String): String? = null
         override fun globalTree(folderId: String): List<RemoteEntry> {
             if (!readable) throw IOException("index not readable")
-            return listOf(A, B).map { RemoteEntry(it, false, 4, 0) }
+            return (listOf(A, B) - deleted).map { RemoteEntry(it, false, fileSize, 0) }
         }
 
         override fun globalFiles(folderId: String, names: List<String>) =
-            names.map { IndexedFile(it, IndexState.FILE, identity(it)) }
+            names.map { if (it in deleted) IndexedFile(it, IndexState.DELETED) else IndexedFile(it, IndexState.FILE, identity(it)) }
 
         /** The changes from the phone that were started; none ends with a result. */
         val changes = CopyOnWriteArrayList<PhoneChange>()
@@ -457,6 +653,10 @@ class EngineRunTest {
         override fun startDownload(folderId: String, names: List<String>, target: File): String {
             batch = names
             downloads += starts.size
+            failDownload?.let {
+                it.await(30, TimeUnit.SECONDS)
+                throw IOException("cannot download")
+            }
             names.forEach { name -> File(target, name).apply { parentFile?.mkdirs() }.writeText("copy") }
             return "batch"
         }

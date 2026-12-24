@@ -104,6 +104,12 @@ interface SyncEngine {
     fun setAppVisible(visible: Boolean)
 
     /**
+     * Whether the built-in player is all of the app that is on screen: Syncthing then runs as if the
+     * app had left the screen. The app stays open, so a return to it does not lift a Stop.
+     */
+    fun setPlayerOnly(only: Boolean) = Unit
+
+    /**
      * Checks network options as Syncthing's start would. Null when they are valid, otherwise the
      * reason, in English, for display under the form.
      */
@@ -166,6 +172,15 @@ interface SyncEngine {
      */
     suspend fun resetChanges(): Boolean = false
 
+    /**
+     * True after the list of files to keep could not be read, until [confirmSelection]: the copies on
+     * the phone are selected, and no partial download goes unless the user turns it off.
+     */
+    val selectionLost: StateFlow<Boolean> get() = NOT_LOST
+
+    /** The user has chosen again what to keep. False when that could not be saved. */
+    suspend fun confirmSelection(): Boolean = false
+
     suspend fun removeDevice(deviceId: String): Boolean = false
 
     suspend fun ignoreDevice(deviceId: String): Boolean
@@ -204,6 +219,9 @@ interface SyncEngine {
     suspend fun restoreFolderPassword(folderId: String, deviceId: String, forOffer: Boolean): FolderPasswordRestore
 
     fun ignoreFolder(offer: FolderOffer)
+
+    /** Undoes [ignoreFolder]: the computer offers the folder again when it next connects, which this brings about. */
+    suspend fun stopIgnoringFolder(deviceId: String, folderId: String): Boolean = false
 }
 
 sealed interface FolderPasswordRestore {
@@ -293,7 +311,11 @@ data class Device(
      * ([ApprovalWatch]). False says nothing: a computer can also refuse without an answer.
      */
     val awaitingApproval: Boolean = false,
+    /** The folders it offers that the user chose to ignore, while Syncthing's configuration is known. */
+    val ignoredFolders: List<IgnoredFolder> = emptyList(),
 )
+
+data class IgnoredFolder(val id: String, val label: String)
 
 data class SharedFolder(
     val id: String,
@@ -466,6 +488,7 @@ internal fun listingForBrowse(receipt: Boolean, tree: List<RemoteEntry>?): Listi
 
 private val NO_PHONE_CHANGES: StateFlow<List<PhoneChange>> = kotlinx.coroutines.flow.MutableStateFlow(emptyList())
 private val NO_COPIES: StateFlow<Map<String, CopyProgress>> = kotlinx.coroutines.flow.MutableStateFlow(emptyMap())
+private val NOT_LOST: StateFlow<Boolean> = kotlinx.coroutines.flow.MutableStateFlow(false)
 private val READABLE: StateFlow<Boolean> = kotlinx.coroutines.flow.MutableStateFlow(true)
 
 /**

@@ -87,6 +87,8 @@ import app.avoska.engine.NetworkWait
 import app.avoska.engine.TransferClass
 import app.avoska.engine.TransferPause
 import app.avoska.open.FileOpener
+import app.avoska.player.LocalPlaybackBarPlace
+import app.avoska.player.playbackBarEdges
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AccentOutlinedButton
 import app.avoska.ui.common.TextAndActions
@@ -94,6 +96,7 @@ import app.avoska.ui.common.ThinProgress
 import app.avoska.ui.common.formatProgress
 import app.avoska.ui.common.formatSelection
 import app.avoska.ui.common.formatSize
+import app.avoska.ui.common.isLargeText
 import app.avoska.ui.common.percent
 import app.avoska.ui.common.timeLeftText
 import app.avoska.ui.theme.LocalStatusColors
@@ -216,6 +219,8 @@ fun FilesScreen(
                         viewModel.folderId, state.connection, state.offers, state.passwordProblem, viewModel::turnOffOfflineMode,
                         viewModel::acceptOffer, viewModel::ignoreOffer, onFolderPassword,
                     )
+                    val selectionLost by viewModel.selectionLost.collectAsStateWithLifecycle()
+                    if (selectionLost) SelectionLostBanner(viewModel::confirmSelection)
                     if (!state.changesReadable) ChangesUnreadableBanner(viewModel::requestResetChanges)
                     state.introducerOffer?.let { offer ->
                         IntroducerBanner(offer) { accept -> viewModel.answerIntroducerOffer(offer.deviceId, accept) }
@@ -405,7 +410,7 @@ private fun Tabs(state: FilesUiState, onSelect: (FilesTab) -> Unit) {
     ) {
         val labels = listOf(
             stringResource(R.string.tab_all_files),
-            state.onDeviceBytes?.let { stringResource(R.string.tab_on_device, formatSize(it)) }
+            state.onDeviceBytes?.takeUnless { isLargeText() }?.let { stringResource(R.string.tab_on_device, formatSize(it)) }
                 ?: stringResource(R.string.tab_on_device_plain),
         )
         FilesTab.entries.forEachIndexed { i, tab ->
@@ -652,16 +657,28 @@ internal fun SyncBottomBar(
 ) {
     // Only when there is work, or as the first hint while nothing is chosen.
     if (bar is SyncBar.Idle && bar.action == null && !bar.showSelectionHint) return
+    val place = LocalPlaybackBarPlace.current
+    DisposableEffect(place?.transferBars) {
+        place?.run { transferBars.intValue++ }
+        onDispose { place?.run { transferBars.intValue-- } }
+    }
+    val video = place?.beside
+    val low = video != null || isLargeText()
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)) {
-        Column(
-            Modifier
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
+        Row(
+            Modifier.windowInsetsPadding(if (video == null) WindowInsets.navigationBars else playbackBarEdges),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            when (bar) {
-                is SyncBar.Idle -> IdleBar(bar, onSync)
-                is SyncBar.Running -> RunningBar(bar, onPause, onResume, onStop, onSyncNetwork)
+            Column(
+                Modifier.weight(3f)
+                    .padding(start = 20.dp, end = 16.dp, top = if (low) 8.dp else 16.dp, bottom = if (low) 8.dp else 24.dp),
+            ) {
+                when (bar) {
+                    is SyncBar.Idle -> IdleBar(bar, onSync)
+                    is SyncBar.Running -> RunningBar(bar, onPause, onResume, onStop, onSyncNetwork)
+                }
             }
+            video?.invoke(Modifier.weight(2f))
         }
     }
 }

@@ -27,7 +27,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState != null) {
             TransferIntents.discardResume(intent)
-            RequestNotifications.takeOpen(intent)
+            RequestNotifications.takeOpen(this, intent)
         }
         container = (application as AvoskaApp).container(demo = DebugHooks.wantsDemo(intent))
         val debugStack = if (savedInstanceState == null) DebugHooks.startStack(container, intent) else null
@@ -72,7 +72,7 @@ class MainActivity : ComponentActivity() {
 
     /** What a tap on a notification asks for. */
     private fun follow(intent: Intent) {
-        if (RequestNotifications.takeOpen(intent)) container.requestsTapped()
+        if (RequestNotifications.takeOpen(this, intent)) container.requestsTapped()
         val request = TransferIntents.takeResume(this, intent) ?: return
         container.transfers?.request(request)
     }

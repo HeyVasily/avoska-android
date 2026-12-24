@@ -105,6 +105,107 @@ class SelectionStoreTest {
     }
 
     @Test
+    fun aCorruptFileIsSetAsideAtTheNextChangeAndStaysRecognisedAsCorrupt() {
+        val file = File(tmp.root, "selection.json").apply { writeText("{not json") }
+        val aside = File(tmp.root, "selection.json.unreadable")
+        assertFalse(store(file).intact)
+        assertEquals("reading changes nothing", "{not json", file.readText())
+
+        store(file).set("media", "Series", true)
+        assertEquals("{not json", aside.readText())
+        val again = store(file)
+        assertTrue("the new choice counts", again.kept("media", "Series"))
+        assertFalse("the rest of the selection is still lost", again.intact)
+        again.set("media", "Movies", true)
+        assertFalse(store(file).intact)
+        assertEquals("the lost file is not replaced", "{not json", aside.readText())
+
+        assertTrue(again.lost.value)
+        assertTrue(again.confirm())
+        val confirmed = store(file)
+        assertTrue(again.intact && confirmed.intact)
+        assertFalse(again.lost.value || confirmed.lost.value)
+        assertTrue(confirmed.kept("media", "Movies"))
+    }
+
+    @Test
+    fun afterALossTheCopiesOnThePhoneAreSelectedAndABackupAddsItsRules() {
+        val file = File(tmp.root, "selection.json").apply { writeText("{not json") }
+        val held = mapOf("media" to setOf("Series/1.mkv", "Series/2.mkv"))
+        val s = store(file)
+        s.keepHeld(held)
+        assertTrue(s.kept("media", "Series/1.mkv") && s.kept("media", "Series/2.mkv"))
+        // Turned off since: the next start, still before the user confirms, leaves it off.
+        assertTrue(s.beginRemoval("media", "Series/2.mkv"))
+        val again = store(file)
+        again.keepHeld(held)
+        assertFalse(again.kept("media", "Series/2.mkv"))
+
+        assertTrue(again.restore("media", mapOf("Series" to true, "Series/1.mkv" to false)))
+        assertTrue(again.kept("media", "Series/3.mkv"))
+        assertTrue("the phone's own choice wins", again.kept("media", "Series/1.mkv"))
+        assertTrue(again.confirm())
+        assertFalse("a folder with rules keeps them", again.restore("media", mapOf("Movies" to true)))
+        again.keepHeld(mapOf("media" to setOf("Other.mkv")))
+        assertFalse(store(file).kept("media", "Other.mkv"))
+    }
+
+    @Test
+    fun aChoiceMadeAfterALossWinsOverABackupForAllThatIsUnderIt() {
+        val file = File(tmp.root, "selection.json").apply { writeText("{not json") }
+        store(file).run {
+            // Turned off, which leaves no rule: once with its copies removed, once in memory only.
+            assertTrue(beginRemoval("media", "Series/2.mkv"))
+            set("media", "Talks", false)
+            select("media", "Trips", content = null, directory = true)
+            assertTrue(beginRemoval("media", "Trips/2024"))
+        }
+        val s = store(file)
+        assertTrue(s.restore("media", mapOf(
+            "Series" to true, "Talks/1.mkv" to true, "Trips/1.mkv" to false, "Trips/2024/2.mkv" to true, "Music" to true, "Music/1.mp3" to false,
+        )))
+        for (kept in listOf(s, store(file))) {
+            fun kept(vararg paths: String) = paths.filter { kept.kept("media", it) }
+            assertEquals(listOf("Series/1.mkv", "Trips/1.mkv", "Music/2.mp3"), kept(
+                "Series/1.mkv", "Series/2.mkv", "Talks/1.mkv", "Trips/1.mkv", "Trips/2024/2.mkv", "Music/1.mp3", "Music/2.mp3",
+            ))
+        }
+        assertTrue(s.confirm())
+        assertFalse("nothing but the selection stays", "chosen" in file.readText())
+    }
+
+    /** Such as a file with a change from the phone that waits: its copy stays, and its removal is done. */
+    @Test
+    fun aFileTurnedOffAfterALossStaysOffWhenItsCopyStays() {
+        val file = File(tmp.root, "selection.json").apply { writeText("{not json") }
+        val held = mapOf("media" to setOf("Series/1.mkv", "Series/2.mkv"))
+        store(file).run {
+            keepHeld(held)
+            assertTrue(beginRemoval("media", "Series/2.mkv"))
+            endRemoval("media", "Series/2.mkv")
+        }
+        val again = store(file)
+        again.keepHeld(held)
+        assertFalse(again.kept("media", "Series/2.mkv"))
+        assertTrue(again.kept("media", "Series/1.mkv"))
+    }
+
+    @Test
+    fun aLostFileThatCannotBeSetAsideStaysAndTheChoicesHoldInMemory() {
+        val file = File(tmp.root, "selection.json").apply { writeText("{not json") }
+        // A directory in the way of the copy.
+        File(tmp.root, "selection.json.unreadable/x").mkdirs()
+        val s = store(file)
+        s.set("media", "Series", true)
+        assertTrue(s.kept("media", "Series"))
+        assertFalse(s.saved)
+        assertFalse(s.beginRemoval("media", "Series"))
+        assertFalse(s.confirm())
+        assertTrue(s.lost.value)
+        assertEquals("{not json", file.readText())
+    }
+
+    @Test
     fun aMoveKeepsTheSelectionAndAnOlderManualListIsIgnored() {
         val file = File(tmp.root, "selection.json")
         file.writeText("""{"version":3,"folders":{"media":{"Series":true}},"manual":{"media":["Series"]}}""")

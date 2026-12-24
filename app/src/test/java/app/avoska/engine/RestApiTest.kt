@@ -32,6 +32,29 @@ class RestApiTest {
         assertThrows(IOException::class.java) { api.get("rest", "system", "status") }
     }
 
+    /** A computer or a backup file chooses a folder's ID: whatever it is, no request goes to another path. */
+    @Test
+    fun aFolderIdNeverChangesThePathOfARequest() {
+        val sent = mutableListOf<List<String>>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            sent += chain.request().url.pathSegments
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").body("{}".toResponseBody()).build()
+        }.build()
+        val api = RestApi(SyncthingSession("127.0.0.1:1", "fixture", "fixture"), client)
+        for (id in listOf("media", "...", "%2e%2e", "a b", "a?b#c", "a\\b", ".a", "\u043c", "a%2Fb")) {
+            sent.clear()
+            api.delete("rest", "config", "folders", id)
+            assertEquals(listOf(listOf("rest", "config", "folders", id)), sent)
+        }
+        sent.clear()
+        // Syncthing's server resolves dots and decodes slashes before it picks what a path means.
+        for (id in listOf("", ".", "..", "/", "a/b", "../devices", "a/..")) {
+            assertThrows("<$id>", IOException::class.java) { api.delete("rest", "config", "folders", id) }
+            assertThrows("<$id>", IOException::class.java) { api.put("rest", "config", "folders", id, body = buildJsonObject {}) }
+        }
+        assertEquals(emptyList<List<String>>(), sent)
+    }
+
     @Test
     fun configWritesRequireHttp200() {
         val client = OkHttpClient.Builder().addInterceptor { chain ->

@@ -92,6 +92,10 @@ class FoldersViewModel(
 
     fun retryEngineStart() = engine.retryEngineStart()
 
+    /** The selection could not be read; the banner stays until a new one is confirmed and saved. */
+    val selectionLost: StateFlow<Boolean> = engine.selectionLost
+    fun confirmSelection() { viewModelScope.launch { engine.confirmSelection() } }
+
     /** Every folder's changes from the phone that no computer has confirmed, for the strip that opens them. */
     val changesSummary = pendingChangesSummary(engine, viewModelScope)
     private val listRefresh = ListRefresh(engine, viewModelScope, folderId = null)
@@ -217,6 +221,10 @@ fun FoldersScreen(
                     PendingChangesStrip(changes, connectRequests, onOpenChanges)
                 }
                 if (status.connection == Connection.Disabled) item { OfflineBanner(viewModel::turnOffOffline) }
+                item {
+                    val selectionLost by viewModel.selectionLost.collectAsStateWithLifecycle()
+                    if (selectionLost) SelectionLostBanner(viewModel::confirmSelection)
+                }
                 item { FinishSetupBanner(status.notReady(prefs.setup).size, onFinishSetup) }
                 items(status.offerItems(status.offerPlan(prefs.setup, accepts).asked)) { offer ->
                     PendingFolderBanner(offer, viewModel::accept, viewModel::ignore, onFolderPassword)

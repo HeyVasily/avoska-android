@@ -166,7 +166,12 @@ internal class RestSyncEngine(
 
     private val cached = cache.load()
     private var lastCached = cached
+    private var appVisible = false
+    private var playerOnly = false
+    /** A screen that shows more than a video is on the display: the app's own session runs. */
     private val visible = MutableStateFlow(false)
+    /** The screens left while no run held the session, and none took it since. */
+    @Volatile private var leftWithoutRun = false
     private val offline = MutableStateFlow(false)
     private val restart = MutableStateFlow(0)
     private val sessionIdle = MutableStateFlow(true)
@@ -325,6 +330,10 @@ internal class RestSyncEngine(
                         }
                     }
                     .onFailure { Log.w(TAG, "finish interrupted removals", it) }
+                if (selection.lost.value) {
+                    DiagnosticLog.info("The list of files to keep on this phone could not be read; copies and partial downloads stay")
+                    selection.keepHeld(catalogue.held())
+                }
                 // Then changes a computer confirmed whose library update a stop interrupted.
                 if (!changes.intact) DiagnosticLog.info("The queue of changes from the phone could not be read; nothing in the library is removed")
                 // A copy a stop interrupted cannot go on: its source was another app's grant.
@@ -396,12 +405,25 @@ internal class RestSyncEngine(
     }
 
     override fun setAppVisible(visible: Boolean) {
-        val opened = visible && !this.visible.value
-        this.visible.value = visible
+        val opened = visible && !appVisible
+        appVisible = visible
+        followScreens()
         if (opened) {
             transfers.appOpened()
             offerUpdates()
         }
+    }
+
+    override fun setPlayerOnly(only: Boolean) {
+        playerOnly = only
+        followScreens()
+    }
+
+    private fun followScreens() = synchronized(sessionHolds.lock) {
+        val shows = appVisible && !playerOnly
+        if (shows == visible.value) return@synchronized
+        leftWithoutRun = !shows && sessionHolds.holds.value == 0
+        visible.value = shows
     }
 
     override fun setOffline(offline: Boolean) {
@@ -472,8 +494,14 @@ internal class RestSyncEngine(
     private fun visibleFolder(id: String): Boolean =
         id !in selection.folderRemovals() && buildFolders(live.value).any { it.id == id }
 
-    /** Whether anything is selected for the device: otherwise a background run has nothing to fetch. */
-    internal fun hasSelection(): Boolean = selection.rules.value.values.any { rules -> rules.values.any { it } }
+    /** Whether a background run has something to do: files selected for the phone, or a change to send. */
+    internal fun hasBackgroundWork(): Boolean =
+        selection.rules.value.values.any { rules -> rules.values.any { it } } ||
+            changes.changes.value.any { automatic(it) && changesAllowed(it.folderId) }
+
+    /** An automatic run sends [change]; one that failed too often waits for a Sync by the user. */
+    private fun automatic(change: PhoneChange) =
+        change.state == PhoneChange.State.QUEUED && change.failures < Transfers.MAX_CHANGE_FAILURES
 
     override fun setKeep(ref: FileRef, keep: Boolean): Boolean {
         if (!visibleFolder(ref.folderId)) return false
@@ -1098,7 +1126,22 @@ internal class RestSyncEngine(
     override fun ignoreFolder(offer: FolderOffer) = command("ignore folder") { api ->
         val device = api.get("rest", "config", "devices", offer.deviceId)
         api.patch("rest", "config", "devices", offer.deviceId, body = ignoreFolderPatch(device, offer, Instant.now()))
+        refreshRequests?.trySend(null)
     }
+
+    /** A computer names its folders once per connection, and Syncthing keeps no list of ignored ones: hence a new session. */
+    override suspend fun stopIgnoringFolder(deviceId: String, folderId: String): Boolean = writeDeviceSetting("stop ignoring a folder") { rest ->
+        val patch = stopIgnoringFolderPatch(rest.get("rest", "config", "devices", deviceId), folderId)
+        if (patch != null) rest.patch("rest", "config", "devices", deviceId, body = patch)
+        live.update { current ->
+            current.copy(config = current.config?.let { config ->
+                config.copy(devices = config.devices.map { d ->
+                    if (d.id == deviceId) d.copy(ignoredFolders = d.ignoredFolders.filter { it.id != folderId }) else d
+                })
+            })
+        }
+        true
+    }.also { saved -> if (saved) restartWhenIdle() }
 
     /**
      * Runs a pairing command in the current Syncthing session, or queues it until the next one
@@ -1256,6 +1299,10 @@ internal class RestSyncEngine(
                     if (process.isRunning()) catalogueLock.withLock {
                         val known = live.value.config?.folders.orEmpty().filterNot { it.id in selection.folderRemovals() }
                         val updates = known.mapNotNull { folder -> readFolder(folder, cleanup = true)?.let { folder.id to it } }
+                        // One line for all of them, without their names.
+                        catalogue.takeRemoved().takeIf { it > 0 }?.let {
+                            DiagnosticLog.info("Deleted or renamed on a computer, so removed from this phone: $it ${if (it == 1) "file" else "files"}")
+                        }
                         folders.update { (it + updates) - selection.folderRemovals() }
                         for (folder in known) {
                             removals.sweep(folder.id) { names ->
@@ -1266,6 +1313,9 @@ internal class RestSyncEngine(
                 } catch (e: Exception) {
                     Log.w(TAG, "reconcile before stop", e)
                 }
+                // A choice made just before is in no refresh yet; an automatic run then carries it. Not after a
+                // run: one that failed, such as on a full phone, would start the next at once.
+                if (leftWithoutRun) offerUpdates()
                 forgetFailedAddresses(rest)
                 confirmLists(emptySet())
                 val apiAddress = session.apiAddress
@@ -1517,10 +1567,8 @@ internal class RestSyncEngine(
         if (!offline.value && reachable.isNotEmpty()) {
             // Only what a run could carry on this network now: a large file waiting for Wi-Fi is no work.
             val decision = decide(SyncKind.UPDATE)
-            val queued = changes.changes.value.filter {
-                it.state == PhoneChange.State.QUEUED && it.failures < Transfers.MAX_CHANGE_FAILURES &&
-                    classOf(it, decision.largeBytes) in decision.classes
-            }.map { it.folderId }
+            val queued = changes.changes.value.filter { automatic(it) && classOf(it, decision.largeBytes) in decision.classes }
+                .map { it.folderId }
             transfers.offerUpdates(
                 folders.value.filter { (id, data) ->
                     id in reachable && data.pending.any { decision.classOf(it.sizeBytes) in decision.classes }
@@ -1650,7 +1698,10 @@ internal class RestSyncEngine(
         }
 
         override suspend fun acquire(request: TransferRequest, mode: SessionMode, taken: () -> Unit) {
-            sessionHolds.take(request.kind, mode, taken)
+            sessionHolds.take(request.kind, mode) {
+                leftWithoutRun = false
+                taken()
+            }
             // Ready only counts for a session with the applied options and mode: one about to
             // restart is not used. The present values, ready last: combine can pair the ready of
             // the previous session with the next one. The hold keeps new restarts away.
@@ -1991,6 +2042,10 @@ internal class RestSyncEngine(
         }
     }
 
+    override val selectionLost: StateFlow<Boolean> get() = selection.lost
+
+    override suspend fun confirmSelection(): Boolean = withContext(Dispatchers.IO) { selection.confirm() }
+
     override val changeQueueReadable: StateFlow<Boolean> get() = changes.readable
 
     override suspend fun resetChanges(): Boolean = withContext(Dispatchers.IO) {
@@ -2258,6 +2313,7 @@ internal class RestSyncEngine(
                 introducedBy = it.introducedBy,
                 lastSeen = lastSeenOf(l.lastSeen, it.id, cached?.devices?.firstOrNull { cached -> cached.id == it.id }?.lastSeen),
                 awaitingApproval = it.id in l.approval.awaiting,
+                ignoredFolders = it.ignoredFolders,
             )
         }
     } ?: cached?.devices.orEmpty()

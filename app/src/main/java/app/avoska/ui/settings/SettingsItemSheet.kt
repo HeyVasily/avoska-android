@@ -3,7 +3,9 @@ package app.avoska.ui.settings
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -51,7 +53,7 @@ internal fun SettingsItemSheet(
         onDismissRequest = viewModel::closeItem,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
-        Column(Modifier.padding(bottom = 16.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             MenuLine(
                 icon = if (folder == null) R.drawable.ic_pc else R.drawable.ic_folder,
                 title = title,
@@ -110,6 +112,12 @@ internal fun SettingsItemSheet(
                         (device.untrusted || passwordProblem(device.password) != null || device.id in shared.passwordDeviceIds)
                 }) {
                 MenuLine(R.drawable.ic_gear, stringResource(R.string.folder_password)) { onFolderPassword(device.id) }
+            }
+            device?.ignoredFolders?.forEach { ignored ->
+                MenuLine(
+                    R.drawable.ic_folder, stringResource(R.string.stop_ignoring, ignored.label), stringResource(R.string.stop_ignoring_hint),
+                    enabled = state.canEditDevices && !sheet.busy,
+                ) { viewModel.stopIgnoring(ignored.id) }
             }
             MenuLine(
                 R.drawable.ic_trash,

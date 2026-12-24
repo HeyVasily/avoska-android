@@ -6,7 +6,8 @@
 # or, with E2E_VLC_APK, opening and seeking a video in VLC. See docs/verification.md.
 #
 # Usage: bash dev/e2e-emulator.sh [--screenshots]
-#   --screenshots  also saves docs/design/screenshots/real-*.png (light and dark)
+#   --screenshots  also saves docs/design/screenshots/real-*.png (light and dark) and,
+#                  with E2E_CONNECTED=1, the player scenes of dev/screenshots.sh
 # Env: ANDROID_HOME, ANDROID_NDK_HOME (as for dev/build-app.sh).
 #   E2E_API (default 36) selects the android-broker image.
 #   E2E_CONNECTED=1 uses a connected x86_64 emulator (select with ANDROID_SERIAL).
@@ -341,6 +342,8 @@ else
 fi
 
 if [ "$SCREENSHOTS" = 1 ]; then
+  # The demo scenes of the player too, on the same emulator.
+  [ "$DEVICE_TOOL" != adb ] || bash "$ROOT/dev/screenshots.sh" --capture "$APK" "$OUT/screens" player player-bar
   for png in "$OUT"/screens/*.png; do
     convert "$png" -resize 540x960 -strip -colors 256 "PNG8:$ROOT/docs/design/screenshots/$(basename "$png")"
   done

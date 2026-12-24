@@ -95,6 +95,21 @@ class FilesScreenTest {
     }
 
     @Test
+    fun theLostSelectionIsSaidUntilTheUserHasChosenAgain() {
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            val engine = remember {
+                DemoSyncEngine(scope, DemoData.initialState().copy(connecting = false), autoAdvance = false).apply { loseSelection() }
+            }
+            val model = viewModel { FilesViewModel(engine, AppSettings(), DemoData.FOLDER_ID, dir = "") }
+            AvoskaTheme { FilesScreen(model, onBack = {}, onOpenFolder = { _, _ -> }, onOpenSettings = {}) }
+        }
+        compose.onNodeWithText(text(R.string.selection_lost)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.done)).performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(text(R.string.selection_lost)).fetchSemanticsNodes().isEmpty() }
+    }
+
+    @Test
     fun openWithFromTheFileMenuReportsAMissingCopy() {
         val file = DemoData.files().first { it.ref.path == "Series/Episode 01.mkv" }
         compose.setContent {
