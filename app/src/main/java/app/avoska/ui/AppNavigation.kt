@@ -452,6 +452,8 @@ internal fun AppNavigation(
                                     onOpenChanges = { push(Screen.PendingChanges) },
                                     connectRequests = connectRequests,
                                     onFinishSetup = { push(Screen.Computers) },
+                                    onViewLog = { push(Screen.ViewLog) },
+                                    onStorage = { if (key != Screen.StorageFolders) storageScreen(engine.status.value)?.let(::push) },
                                     active = active,
                                     notificationDenials = notificationDenials,
                                 )
@@ -477,6 +479,7 @@ internal fun AppNavigation(
                                     onOpenChanges = { push(Screen.PendingChanges) },
                                     connectRequests = connectRequests,
                                     onFinishSetup = { push(Screen.Computers) },
+                                    onViewLog = { push(Screen.ViewLog) },
                                 )
                                 is Screen.Search -> FilesScreen(
                                     viewModel = viewModel {
@@ -497,6 +500,10 @@ internal fun AppNavigation(
                                     onOpenNetworkServers = { push(Screen.NetworkServers()) },
                                     onSyncNetwork = { push(Screen.ChangesNetwork) },
                                     onLargeNetwork = { push(Screen.LargeNetwork) },
+                                    onFolderPassword = { folderId, deviceId, forOffer -> push(Screen.FolderPassword(folderId, deviceId, forOffer)) },
+                                    onOpenChanges = { push(Screen.PendingChanges) },
+                                    onFinishSetup = { push(Screen.Computers) },
+                                    onViewLog = { push(Screen.ViewLog) },
                                     notificationDenials = notificationDenials,
                                 )
                                 Screen.Settings -> {

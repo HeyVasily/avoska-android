@@ -126,7 +126,7 @@ class FilesModelTest {
         // No network: nothing to ask for, the bar says why.
         val wifiOnly = engine.status.value.copy(networkWaits = mapOf(TransferClass.CHANGES to NetworkWait.WIFI))
         val blocked = syncBar(wifiOnly) as SyncBar.Idle
-        assertEquals(SyncBlock.NETWORK_NOT_ALLOWED to NetworkWait.WIFI, blocked.block to blocked.networkWait)
+        assertEquals(SyncBlock.NETWORK_NOT_ALLOWED, blocked.block)
         // On mobile data Download now asks once for what waits, then runs on this network.
         val mobile = wifiOnly.copy(network = NetworkLevel.WIFI_MOBILE, waitingBytes = 3_500 * MB)
         val asks = syncBar(mobile) as SyncBar.Idle

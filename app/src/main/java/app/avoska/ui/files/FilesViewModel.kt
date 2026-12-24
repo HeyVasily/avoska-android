@@ -5,7 +5,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.avoska.AppSettings
 import app.avoska.R
-import app.avoska.engine.Device
 import app.avoska.Preferences
 import app.avoska.SortOrder
 import app.avoska.engine.Connection
@@ -19,7 +18,6 @@ import app.avoska.engine.ListSource
 import app.avoska.engine.OpenTarget
 import app.avoska.engine.PasswordCheck
 import app.avoska.engine.SyncEngine
-import app.avoska.engine.SyncFailure
 import app.avoska.engine.RunStage
 import app.avoska.engine.SyncKind
 import app.avoska.engine.SyncStatus
@@ -71,10 +69,6 @@ sealed interface SyncBar {
         val pendingBytes: Long,
         val freeBytes: Long,
         val block: SyncBlock?,
-        val failure: SyncFailure?,
-        val spaceRequired: Long = pendingBytes,
-        /** What changes wait for on this network. */
-        val networkWait: NetworkWait? = null,
         val showSelectionHint: Boolean = false,
         /** The button; null when there is no work, and then no bar. */
         val action: BarAction? = null,
@@ -97,8 +91,6 @@ sealed interface SyncBar {
         val kind: SyncKind = SyncKind.SYNC,
         val starting: Boolean = false,
         val waitingForDevice: Boolean = false,
-        /** What changes wait for on this network. */
-        val networkWait: NetworkWait? = null,
         /** Seconds left at the recent download rate, null while the rate is not known. */
         val secondsLeft: Long? = null,
         /** Changes from the phone this run is sending now; files download after them. */
@@ -140,38 +132,11 @@ data class PasswordProblem(val deviceId: String, val deviceName: String, val che
 
 data class IntroducerOffer(val deviceId: String, val deviceName: String, val saving: Boolean = false, val failed: Boolean = false)
 
-data class ConnectionDetails(
-    val connection: Connection,
-    val devices: List<Device>,
-    val canOpenDiscovery: Boolean,
-) {
-    val canRetry: Boolean get() = connection is Connection.Failed
-
-    val advice: Int? get() = when (connection) {
-        Connection.Connecting -> R.string.status_advice_connecting
-        Connection.NoDevice -> if (devices.isEmpty()) R.string.status_advice_add else R.string.status_advice_connect
-        Connection.Disabled -> R.string.status_advice_offline
-        is Connection.Failed -> if (canOpenDiscovery) R.string.network_servers_unreadable else R.string.status_advice_retry
-        is Connection.Online -> if (devices.any { !it.connected }) R.string.status_advice_connect else null
-    }
-}
-
-/** Of the computers that can bring [folderId]'s files; of every computer for the folder list, without one. */
-internal fun EngineStatus.connectionDetails(prefs: Preferences, folderId: String? = null): ConnectionDetails {
-    val computers = computersOf(folderId)
-    val connected = computers.count { it.connected }
-    val own = when {
-        connection !is Connection.Online -> connection
-        connected > 0 -> Connection.Online(connected, computers.size)
-        settling && computers.isNotEmpty() -> Connection.Connecting
-        else -> Connection.NoDevice
-    }
-    return ConnectionDetails(own, computers, connection is Connection.Failed && prefs.networkUnreadable)
-}
-
 data class FilesUiState(
     val title: String,
-    val connectionDetails: ConnectionDetails,
+    val details: SyncDetails,
+    /** Offline mode is on. */
+    val offline: Boolean = false,
     /** How old the list is while no computer confirms it, otherwise when this folder was last synced. */
     val age: FolderAge? = null,
     val tab: FilesTab = FilesTab.ALL,
@@ -194,7 +159,9 @@ data class FilesUiState(
     val confirmRemoveGroup: OnDeviceGroup? = null,
     /** The shared folder's label, the heading of its root files on the On device tab. */
     val folderLabel: String = title,
-    val details: FileRow? = null,
+    /** The name of every shared folder by ID. */
+    val folderLabels: Map<String, String> = emptyMap(),
+    val fileDetails: FileRow? = null,
     val message: FilesMessage? = null,
     val confirmDownload: Entry? = null,
     val tapDownload: TapDownload? = null,
@@ -221,7 +188,6 @@ data class FilesUiState(
     /** The question before something runs once on a network its levels do not allow. */
     val once: OnceConfirm? = null,
 ) {
-    val connection: Connection get() = connectionDetails.connection
     val rows: List<FileRow>? get() = (list as? FilesList.Rows)?.entries
 }
 
@@ -494,6 +460,9 @@ class FilesViewModel(
         settings.setSortOrder(sort)
         local.update { it.copy(sort = null, sortMenu = false) }
     }
+
+    /** To free up space: the files on the phone, the largest first, for this visit. */
+    fun showLargestOnDevice() = local.update { it.copy(tab = FilesTab.ON_DEVICE, sort = SortOrder.SIZE) }
 
     fun showSortMenu() = local.update { it.copy(sortMenu = true) }
     fun dismissSortMenu() = local.update { it.copy(sortMenu = false) }
@@ -828,6 +797,11 @@ class FilesViewModel(
         }
     }
 
+    /** The status sheet's Resume: a pause can outlast the sync it ended, which then starts again. */
+    fun resumeHeld() {
+        if (!engine.resumeSync()) sync()
+    }
+
     fun stop() = reportChange(engine.stopSync())
 
     private fun reportChange(saved: Boolean) {
@@ -938,7 +912,9 @@ class FilesViewModel(
             (list as? FilesList.Rows)?.entries.orEmpty().associateBy { it.entry.ref }
         return FilesUiState(
             title = if (dir.isEmpty()) label else dir.substringAfterLast('/'),
-            connectionDetails = status.connectionDetails(prefs, folderId),
+            // The search of its own has no folder: like the folder list, it looks at every computer.
+            details = status.syncDetails(prefs, folderId.takeUnless { searchOnly }, queue?.map { it.change }.orEmpty()),
+            offline = status.connection == Connection.Disabled,
             age = folderAge(folder),
             tab = ui.tab,
             sort = sort,
@@ -962,7 +938,8 @@ class FilesViewModel(
                     ?.takeIf { it.rows.isNotEmpty() }
             },
             folderLabel = label,
-            details = ui.details?.let(byRef::get),
+            folderLabels = status.folders.associate { it.id to it.label },
+            fileDetails = ui.details?.let(byRef::get),
             message = ui.message,
             confirmDownload = ui.confirmDownload,
             tapDownload = ui.tapDownload,
@@ -1028,7 +1005,6 @@ internal fun syncBar(status: EngineStatus): SyncBar {
             kind = run.kind,
             starting = run.starting,
             waitingForDevice = run.waitingForDevice,
-            networkWait = status.changesWait,
             secondsLeft = run.secondsLeft.takeUnless { run.paused || run.starting || run.waitingForDevice },
             changesLeft = run.changesLeft,
         )
@@ -1044,7 +1020,7 @@ internal fun syncBar(status: EngineStatus): SyncBar {
         else -> null
     }
     return SyncBar.Idle(
-        status.pendingBytes, status.freeBytes, block, status.failure, status.spaceRequired, status.changesWait,
+        status.pendingBytes, status.freeBytes, block,
         showSelectionHint = !status.hasSelectionOrCopies,
         action = barAction(status),
         confirm = confirm.takeIf { block == null },

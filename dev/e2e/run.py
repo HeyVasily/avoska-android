@@ -384,7 +384,7 @@ class Scenario:
 
     def paused_for_network(self):
         def paused():
-            reasons = {"Changes sync on Wi-Fi", "No network connection"}
+            reasons = {"Waiting for Wi-Fi", "No network"}
             return self.ui.named("Sync paused") is not None and any(
                 reasons.intersection(text.splitlines()) for text in self.ui.texts
             )
@@ -648,7 +648,7 @@ class Scenario:
         self.wait(25, "resume fixture stages its first blocks", device.has_part)
         self.pause_peer()
         self.wait(15, "waiting notification after pausing the peer",
-                  self.running_notification_matches, r"android\.text=.*Waiting for a device")
+                  self.running_notification_matches, r"android\.text=.*Waiting for a computer")
         ui.go_home()
         ui.open_shade()
         self.wait(15, "notification Stop action", ui.has, "Stop")
@@ -992,7 +992,7 @@ class Scenario:
             for size in sizes:
                 self.wait(120, f"Sizes/{size}.bin arrives over mobile data", self.matches_peer_file, f"Sizes/{size}.bin")
             self.wait_probe(60, "the automatic run has ended", TRANSFER_IDLE)
-            self.wait(30, "the bar says large files wait for Wi-Fi", ui.has, "Large files download on Wi-Fi")
+            self.wait(30, "the bar says large files wait for Wi-Fi", ui.has, "Large files wait for Wi-Fi")
             for name in large:
                 self.wait(10, f"{name} waits for Wi-Fi", negate(device.library_has), name)
             self.check("on mobile data small files arrive by themselves and large files wait for Wi-Fi")

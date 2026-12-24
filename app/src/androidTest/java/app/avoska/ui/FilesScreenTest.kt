@@ -6,6 +6,7 @@ import android.app.Instrumentation.ActivityResult
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +47,10 @@ import app.avoska.engine.TransferPause
 import app.avoska.open.FileOpener
 import app.avoska.ui.files.FileMenuSheet
 import app.avoska.ui.files.FileRow
+import app.avoska.ui.files.StatusActions
+import app.avoska.ui.files.SyncDetails
+import app.avoska.ui.files.SyncReason
+import app.avoska.ui.files.SyncStatusSheet
 import app.avoska.ui.files.FilesScreen
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.files.SyncBar
@@ -165,19 +170,27 @@ class FilesScreenTest {
 
     /** The sheet's window draws the system bars: light ones under a dark menu would stand out. */
     @Test
-    fun theSystemBarsUnderTheFileMenuFollowTheTheme() {
+    fun theSystemBarsUnderASheetFollowTheTheme() {
         val file = DemoData.files().first { it.ref.path == "Series/Episode 01.mkv" }
         val entry = Entry(
             ref = file.ref, kind = FileKind.VIDEO, sizeBytes = MB, modifiedMillis = 0, keep = true,
             state = EntryState.OnDevice, localBytes = MB, hasLocalCopy = true,
         )
+        val sheets: List<Pair<Int, @Composable () -> Unit>> = listOf(
+            R.string.action_open to { FileMenuSheet(FileRow(entry), canDownload = true, onAction = {}, onDismiss = {}) },
+            R.string.sheet_no_network_text to {
+                SyncStatusSheet(SyncDetails(SyncReason.NoNetwork, emptyList()), StatusActions(), emptyMap(), ageText = null, onDismiss = {})
+            },
+        )
         var dark by mutableStateOf(false)
-        compose.setContent {
-            key(dark) { AvoskaTheme(darkTheme = dark) { FileMenuSheet(FileRow(entry), canDownload = true, onAction = {}, onDismiss = {}) } }
-        }
-        for (theme in listOf(false, true)) {
-            compose.runOnIdle { dark = theme }
-            val open = text(R.string.action_open)
+        var shown by mutableStateOf(sheets.first())
+        compose.setContent { key(dark, shown) { AvoskaTheme(darkTheme = dark) { shown.second() } } }
+        for ((sheet, theme) in sheets.flatMap { listOf(it to false, it to true) }) {
+            compose.runOnIdle {
+                shown = sheet
+                dark = theme
+            }
+            val open = text(sheet.first)
             compose.waitUntil(5_000) { compose.onAllNodesWithText(open).fetchSemanticsNodes().size == 1 }
             val view = (compose.onNodeWithText(open).fetchSemanticsNode().root as ViewRootForTest).view
             val window = generateSequence(view.parent) { it.parent }.filterIsInstance<DialogWindowProvider>().first().window

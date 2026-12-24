@@ -254,7 +254,7 @@ internal fun changeStateColor(row: PendingChangeRow) =
 
 /** "Deleting Notes.pdf", "Renaming A to B", "Moving A to Movies / Courses". */
 @Composable
-private fun changeText(change: PhoneChange, label: String): String {
+internal fun changeText(change: PhoneChange, label: String): String {
     val name = (change.from ?: change.to).orEmpty().substringAfterLast('/')
     return when (change.shownKind) {
         ChangeKind.ADD -> stringResource(R.string.change_new, name)
