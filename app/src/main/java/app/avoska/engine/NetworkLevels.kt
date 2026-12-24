@@ -82,6 +82,8 @@ data class Decision(
     val largeBytes: Long,
     /** The level the default network needs, null without one. */
     val network: NetworkLevel? = null,
+    /** The default network is Wi-Fi, metered or not. */
+    val onWifi: Boolean = false,
 ) {
     fun wait(transferClass: TransferClass): NetworkWait? = waits[transferClass]
 
@@ -123,6 +125,7 @@ fun decide(levels: SyncLevels, network: NetworkState?, local: Boolean, override:
         networkKey = network?.key,
         largeBytes = levels.largeBytes,
         network = level,
+        onWifi = network?.wifi == true,
     )
 }
 

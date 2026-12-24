@@ -2402,6 +2402,8 @@ internal class RestSyncEngine(
             waitingSendBytes = availability.queued
                 .filter { it.kind == PhoneChange.Kind.NEW && classOf(it, decision.largeBytes) in waits }.sumOf { it.size },
             network = decision.network,
+            onWifi = decision.onWifi,
+            settling = l.running && !l.settled,
         )
     }
 

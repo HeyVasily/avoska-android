@@ -22,6 +22,7 @@ import app.avoska.engine.SyncEngine
 import app.avoska.engine.SyncFailure
 import app.avoska.engine.RunStage
 import app.avoska.engine.SyncKind
+import app.avoska.engine.SyncStatus
 import app.avoska.engine.runStage
 import app.avoska.engine.NetworkWait
 import app.avoska.engine.TransferClass
@@ -155,8 +156,18 @@ data class ConnectionDetails(
     }
 }
 
-internal fun EngineStatus.connectionDetails(prefs: Preferences) =
-    ConnectionDetails(connection, devices, connection is Connection.Failed && prefs.networkUnreadable)
+/** Of the computers that can bring [folderId]'s files; of every computer for the folder list, without one. */
+internal fun EngineStatus.connectionDetails(prefs: Preferences, folderId: String? = null): ConnectionDetails {
+    val computers = computersOf(folderId)
+    val connected = computers.count { it.connected }
+    val own = when {
+        connection !is Connection.Online -> connection
+        connected > 0 -> Connection.Online(connected, computers.size)
+        settling && computers.isNotEmpty() -> Connection.Connecting
+        else -> Connection.NoDevice
+    }
+    return ConnectionDetails(own, computers, connection is Connection.Failed && prefs.networkUnreadable)
+}
 
 data class FilesUiState(
     val title: String,
@@ -927,7 +938,7 @@ class FilesViewModel(
             (list as? FilesList.Rows)?.entries.orEmpty().associateBy { it.entry.ref }
         return FilesUiState(
             title = if (dir.isEmpty()) label else dir.substringAfterLast('/'),
-            connectionDetails = status.connectionDetails(prefs),
+            connectionDetails = status.connectionDetails(prefs, folderId),
             age = folderAge(folder),
             tab = ui.tab,
             sort = sort,
@@ -992,11 +1003,15 @@ private fun connectionBlock(status: EngineStatus): SyncBlock? = when (status.con
     is Connection.Online -> null
 }
 
+/** The run the screens show; an automatic one that waits for Android to start it, or to try again, is none. */
+internal val EngineStatus.shownRun: SyncStatus?
+    get() = sync?.takeUnless {
+        it.kind == SyncKind.UPDATE && (it.starting || (it.pauseReason == TransferPause.NETWORK && changesWait == null))
+    }
+
 internal fun syncBar(status: EngineStatus): SyncBar {
     val allowed = status.changesWait == null
-    status.sync?.takeUnless {
-        it.kind == SyncKind.UPDATE && (it.starting || (it.pauseReason == TransferPause.NETWORK && allowed))
-    }?.let { run ->
+    status.shownRun?.let { run ->
         val block = when {
             status.connection == Connection.Disabled -> SyncBlock.OFFLINE_MODE
             run.kind != SyncKind.SINGLE_DOWNLOAD && !allowed -> SyncBlock.NETWORK_NOT_ALLOWED

@@ -462,6 +462,10 @@ data class EngineStatus(
     val waitingSendBytes: Long = 0,
     /** The level the default network needs, null without one: what a one-time permission covers. */
     val network: NetworkLevel? = null,
+    /** The default network is Wi-Fi: a metered one is another phone's hotspot or limited, not mobile data. */
+    val onWifi: Boolean = false,
+    /** The session is young: computers that are not connected yet can still be connecting. */
+    val settling: Boolean = false,
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
 

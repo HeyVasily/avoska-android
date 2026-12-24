@@ -260,6 +260,24 @@ class FilesViewModelTest {
         assertFalse(details.canOpenDiscovery)
     }
 
+    /** A connected computer that does not have this folder cannot bring its files. */
+    @Test
+    fun filesLooksAtTheComputersOfItsOwnFolder() {
+        val status = engine.status.value.let { s ->
+            s.copy(
+                devices = s.devices.map { it.copy(connected = it.id == DemoData.HOME_PC_ID) },
+                folders = s.folders.map { if (it.id == DemoData.FOLDER_ID) it.copy(deviceIds = listOf(DemoData.LAPTOP_ID, DemoData.NAS_ID)) else it },
+                connection = Connection.Online(1, 3),
+            )
+        }
+        val wrapped = object : SyncEngine by engine {
+            override val status = MutableStateFlow(status)
+        }
+        val details = modelFor(wrapped, AppSettings(), DemoData.FOLDER_ID, "").uiState.value.connectionDetails
+        assertEquals(listOf(DemoData.LAPTOP_ID, DemoData.NAS_ID), details.devices.map { it.id })
+        assertEquals(Connection.NoDevice, details.connection)
+    }
+
     @Test
     fun startupFailureCanRetryAndOffersDiscoveryForAnUnreadableChoice() {
         val wrapped = object : SyncEngine by engine {

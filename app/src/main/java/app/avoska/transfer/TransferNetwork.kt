@@ -7,6 +7,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED
 import android.net.NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING
+import android.net.NetworkCapabilities.TRANSPORT_WIFI
 import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import app.avoska.engine.NetworkLevel
@@ -20,9 +21,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The default network. [key] names it with its addresses and routes: it changes when Android
- * switches the default network or the network's links change.
+ * switches the default network or the network's links change. [wifi] tells a metered Wi-Fi, such as
+ * another phone's hotspot, from mobile data.
  */
-data class NetworkState(val metered: Boolean, val roaming: Boolean, val key: String = "")
+data class NetworkState(val metered: Boolean, val roaming: Boolean, val key: String = "", val wifi: Boolean = false)
 
 /** The one network constraint of a job for [this] level; null: any network, the session decides. */
 fun NetworkLevel.capability(): Int? = when (this) {
@@ -96,6 +98,7 @@ class TransferNetwork(context: Context) {
         metered = !hasCapability(NET_CAPABILITY_NOT_METERED),
         roaming = !hasCapability(NET_CAPABILITY_NOT_ROAMING),
         key = networkKey(network.networkHandle, link),
+        wifi = hasTransport(TRANSPORT_WIFI),
     )
 }
 
