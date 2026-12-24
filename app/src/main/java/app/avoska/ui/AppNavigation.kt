@@ -287,7 +287,7 @@ internal fun AppNavigation(
         mutableStateListOf<Screen>().apply { addAll(start) }
     }
     val requests = viewModel { DeviceRequestsViewModel(engine) }
-    val setup = viewModel { SetupViewModel(engine, settings).also(DebugHooks::onSetupViewModel) }
+    val setup = viewModel { SetupViewModel(engine, settings, searchMillis = DebugHooks.searchMillis).also(DebugHooks::onSetupViewModel) }
     val requestAction by requests.actions.collectAsStateWithLifecycle()
     val context = LocalContext.current
     // The view models outlive the activity, so they hold the application's context.

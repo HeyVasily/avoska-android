@@ -43,10 +43,25 @@ the folder list.
 
 From top to bottom:
 
-1. Top bar: folder name, connection status with "Synced … ago" after it, or "List from … ago" while no computer of the folder has confirmed the list on its current connection, then Search, Sort and Settings. The back arrow appears in a subfolder or when the folder list is beneath Files.
+1. Top bar: folder name, the status line with a small chevron, under it "Synced … ago", or "List from … ago" while no computer of the folder has confirmed the list on its current connection, then Search, Sort and Settings. The back arrow appears in a subfolder or when the folder list is beneath Files.
 2. Tabs: "All files" and "On device" with the size kept on the device, then the line of pending changes while any waits or a computer asks to connect.
 3. File rows: type icon, name, size and state, a "keep on device" switch, a menu button.
 4. Bottom bar: size waiting for download, free space and Sync. With no selection or local copies it says "Turn on what you want on this phone. It downloads by itself." During a sync, started with Sync or by itself, it shows progress, Pause and Stop. While the sync sends changes from the phone, it says "Sending changes from the phone" over the number of changes left; until it has files to download, "Starting sync…".
+
+The status line is green with nothing to solve, "2 of 3 connected", and counts the computers of
+the folder; on the folder list, every computer. When something holds the sync back it names the
+first reason instead, in the warning colour: "Waiting for Wi-Fi", "No computer found", "Folder is
+paused", "Not enough space", "Sync failed". "Offline mode" and "Connecting…" are grey. The title and
+the status are one touch target that opens a sheet: the reason as a headline, one or two sentences,
+one button that solves it or leads there, then every computer with "Connected", "Last seen 3 h ago",
+"Never connected", "Not accepted yet" or its password problem. While Background sync is off, or
+Android limits Avoska in the background, a last row says that files sync while Avoska is open and
+opens that setting. The sheet scrolls when it does not fit. Which reason shows first is in
+[flows.md](flows.md#2-opening-the-app).
+
+The detail line of the Sync bar uses the words of the status line and opens the same sheet. It says
+more where it has room: "1.8 GB more space needed", "No computer could send a file". Large files
+that wait for their network are named only there.
 
 The top bar, banners and tabs form one header that scrolls away as the file list scrolls down
 and comes back as soon as it scrolls up; a fling takes it fully away or back. A drag on the
@@ -57,7 +72,7 @@ scroll, in search, and over a message.
 With text at 1.5 times its size or larger, the connection status takes one line of its own under
 the title and the title stays on one line, smaller if it needs that and then cut short, the On device tab leaves out the size, and the transfer bar has
 less space around it, so a 320 dp screen with text at twice its size still shows a
-whole file row while a sync runs. A tap on the status says all of it.
+whole file row while a sync runs. The status line has 48 dp there, and the sheet has the age.
 
 Pulling the list down, on either tab or on a message such as "Connect …", shows Material's pull to
 refresh indicator under the tabs until a computer of the folder sent its list, or for 30 seconds. The
@@ -88,8 +103,9 @@ lines do not fit, as on a small screen with large text.
 A change from the phone that no computer has confirmed shows in its row. The row keeps its name
 and its switch is greyed; under the name, what happens takes the place of the size, cut in the middle
 when the names are long ("Deleting everywhere", "Renaming to …", "Moving to Movies / Courses"), and
-the state follows in the accent colour: "sent with the next Sync", "sent", "copying… 40%", or "could
-not copy" in the error colour. A file inside a folder with such a change says "Deleting with Series",
+the state follows in the accent colour: "sent with the next Sync", "sent", "copying… 40%", or in the error colour "could
+not copy" and "not sent: not enough space", "not sent: not confirmed" or "not sent: storage error"
+after a failed try. A file inside a folder with such a change says "Deleting with Series",
 "Renaming with Series" or "Moving with Series". A file added from another app is a row of its
 directory before any computer has it, with the switch on and greyed and "Adding from this phone";
 a tap opens its menu. Once the tab lists that name, also in another case, its listed row shows the change. On the
@@ -99,11 +115,12 @@ the change; a file inside a changed folder cancels the folder's change.
 
 While any change waits, a single line under the tabs, and at the top of the folder list, counts
 every folder's changes: "3 changes wait for the next Sync" when all are in one state, or a count
-per state, such as "1 sent · 1 waits for the next Sync", with a chevron. Tapping it opens Pending
+per state, such as "1 sent · 1 waits for the next Sync", with a chevron. Changes that were not sent
+come first, "1 not sent · 2 wait for the next Sync", in the error colour. Tapping it opens Pending
 changes in a container transform: the line grows into the screen, and Back, also the predictive
-gesture, shrinks the screen into the line. Pending changes lists every change, a failed copy first:
+gesture, shrinks the screen into the line. Pending changes lists every change, a failed copy first and then those not sent:
 the change on up to two lines ("Renaming A to B"), its folder and directory ("Movies · Series"), its
-state, and Cancel or Dismiss. With nothing left it says "No change from this phone waits for a
+state, and Cancel or Dismiss. The state of a change that was not sent has the whole reason: "not sent: 3.1 GB of free space needed, 1.2 GB is free". With nothing left it says "No change from this phone waits for a
 computer."; while the queue cannot be read it says so instead of listing. An unreadable queue of
 changes shows a banner with Reset changes on Files, which asks first, in place of the line. After the selection was lost, a banner on Files and on the
 folder list says that the files on the phone stay and asks to turn on what else to keep; Done ends it.
@@ -173,6 +190,10 @@ With computers, from top to bottom:
   identicon and the first seven characters while the name is not known, the state under the name
   in the status colour once connected, and at the end a spinner, a check mark or Try again, then
   the cross. Name and state are one item for a screen reader, and only the count is announced.
+  A computer looked for in vain for a minute says "Not found yet", without a network "No network".
+- "Check on the computer", a card while a computer is not found yet: it is on and online with
+  Syncthing running, its ID starts with the characters shown, this phone is not paused or ignored
+  there. "Avoska keeps looking while this screen is open." Look again gives every computer another minute.
 - Folders, "added as your computers share them": the label over the names of its computers, a
   check mark or a spinner, and the cross. Under them "Nothing is downloaded until you turn on files
   or folders."

@@ -76,9 +76,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.Role
 import app.avoska.ui.common.folderAgeText
 import app.avoska.R
@@ -206,7 +203,6 @@ fun FilesScreen(
     val showsRows = query == null && !viewModel.searchOnly && state.list is FilesList.Rows
     SideEffect { if (!showsRows) header.show() }
 
-    var showStatus by rememberSaveable { mutableStateOf(false) }
     Scaffold(
         topBar = {
             // Opaque: nothing behind the header shows around or between its banners.
@@ -216,7 +212,7 @@ fun FilesScreen(
                     SearchTopBar(typed, viewModel.search::type, closeSearch, sortMenu)
                 } else {
                     FilesTopBar(
-                        state.title, state.details, onBack, onOpenSettings, onOpenStatus = { showStatus = true }, state.age,
+                        state.title, state.details, onBack, onOpenSettings, onOpenStatus = viewModel::showStatus, state.age,
                     ) {
                         SearchAction(viewModel.search::open)
                         SortMenu(sortMenu)
@@ -253,7 +249,7 @@ fun FilesScreen(
                 onSyncNetwork = onSyncNetwork,
                 onStop = viewModel::stop,
                 reason = state.details.reason,
-                onOpenStatus = { showStatus = true },
+                onOpenStatus = viewModel::showStatus,
             )
         },
         snackbarHost = {
@@ -323,7 +319,7 @@ fun FilesScreen(
         }
     }
 
-    if (showStatus) {
+    if (state.statusSheet) {
         SyncStatusSheet(
             state.details,
             StatusActions(
@@ -343,7 +339,7 @@ fun FilesScreen(
             ),
             state.folderLabels,
             ageText = folderAgeText(state.age).takeIf { isLargeText() },
-            onDismiss = { showStatus = false },
+            onDismiss = viewModel::dismissStatus,
         )
     }
     state.menu?.let { row ->

@@ -142,6 +142,8 @@ data class FilesUiState(
     val tab: FilesTab = FilesTab.ALL,
     val sort: SortOrder = SortOrder.NAME,
     val sortMenu: Boolean = false,
+    /** The sheet of the status line is open. */
+    val statusSheet: Boolean = false,
     val list: FilesList = FilesList.Getting(),
     val onDeviceBytes: Long? = null,
     val bar: SyncBar,
@@ -227,6 +229,7 @@ private data class LocalUi(
     /** Storage's size order for this screen; otherwise the saved order applies. */
     val sort: SortOrder? = null,
     val sortMenu: Boolean = false,
+    val statusSheet: Boolean = false,
     val menu: FileRef? = null,
     val remove: FileRef? = null,
     /** The On device group to remove and the files it held when the user pressed Remove. */
@@ -466,6 +469,9 @@ class FilesViewModel(
 
     fun showSortMenu() = local.update { it.copy(sortMenu = true) }
     fun dismissSortMenu() = local.update { it.copy(sortMenu = false) }
+
+    fun showStatus() = local.update { it.copy(statusSheet = true) }
+    fun dismissStatus() = local.update { it.copy(statusSheet = false) }
 
     fun toggleKeep(row: FileRow, keep: Boolean) {
         when {
@@ -919,6 +925,7 @@ class FilesViewModel(
             tab = ui.tab,
             sort = sort,
             sortMenu = ui.sortMenu,
+            statusSheet = ui.statusSheet,
             list = list,
             onDeviceBytes = onDevice?.takeUnless { searchOnly }?.sumOf { it.localBytes },
             bar = syncBar(status),

@@ -71,6 +71,8 @@ data class DemoState(
     val queuedChanges: Int = 0,
     /** The size of the new files among [queuedChanges]. */
     val queuedSendBytes: Long = 0,
+    /** How many of [queuedChanges] failed. */
+    val failedChanges: Int = 0,
 )
 
 /**
@@ -548,6 +550,12 @@ class DemoSyncEngine(
         copying.value = copying.value + (id to CopyProgress(0, change.size, failed = true, folderId = change.folderId, path = change.to.orEmpty()))
     }
 
+    /** Simulation: every queued change of [path] failed with [problem] and waits for another try. */
+    fun failChange(path: String, problem: ChangeProblem) {
+        changes.value = changes.value.map { if (path in it.paths) it.copy(failures = 1, problem = problem) else it }
+        mutate { it.copy(queuedChanges = changes.value.size, failedChanges = changes.value.count { change -> change.failures > 0 }) }
+    }
+
     /** Simulation: a Sync that is sending the queued changes from the phone, before any download. */
     fun sendChanges() = mutate { s ->
         s.copy(active = DemoRun(SyncKind.SYNC, emptyList(), paused = false, id = ++lastRunId, changesLeft = changes.value.size))
@@ -716,6 +724,7 @@ private fun DemoState.toStatus(): EngineStatus {
         networkWaits = networkWaits,
         network = network,
         queuedChanges = queuedChanges,
+        failedChanges = failedChanges,
         waitingChanges = if (TransferClass.CHANGES in networkWaits) queuedChanges else 0,
         waitingSendBytes = if (TransferClass.CHANGES in networkWaits) queuedSendBytes else 0,
         waitingBytes = files.values.filter { it.needsDownload }
