@@ -122,7 +122,8 @@ private fun workReason(status: EngineStatus, run: SyncStatus?, prefs: Preference
     if (missing > 0 || (waits && status.failure == SyncFailure.OUT_OF_SPACE)) {
         return SyncReason.NoSpace(missing, status.pendingBytes, status.freeBytes)
     }
-    status.failure?.takeIf { waits }?.let { return SyncReason.Failed(it) }
+    // Without the list the app does not know what waits.
+    status.failure?.takeIf { waits || it == SyncFailure.LIST_UNREAD }?.let { return SyncReason.Failed(it) }
     val failed = changes.filter { it.failures > 0 && it.state == PhoneChange.State.QUEUED }
     return failed.firstOrNull()?.let { SyncReason.ChangesFailed(failed.size, it) }
 }

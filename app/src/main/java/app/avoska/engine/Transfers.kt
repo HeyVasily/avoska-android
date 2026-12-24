@@ -422,10 +422,11 @@ internal class Transfers(
         } else {
             scheduled = pending
             scheduledId = previousId
+            val failure = if (scheduledNow) SyncFailure.OTHER else SyncFailure.REFUSED
             // A refused resume keeps the paused transfer shown, so it can be resumed again.
             mutable.value = if (active == null && pending == null && waitingSync.value == null && previous.phase != TransferPhase.PAUSED) {
-                TransferState(failure = SyncFailure.OTHER)
-            } else previous.copy(failure = SyncFailure.OTHER)
+                TransferState(failure = failure)
+            } else previous.copy(failure = failure)
         }
         val scheduling = when {
             accepted -> "scheduled"
@@ -1206,7 +1207,7 @@ internal class Transfers(
                 if (!read.complete) {
                     if (++incompleteReads >= MAX_READ_ATTEMPTS) {
                         problem = "a folder could not be read"
-                        return TransferResult.Failed(SyncFailure.OTHER)
+                        return TransferResult.Failed(SyncFailure.LIST_UNREAD)
                     }
                     waitForChange(run)
                     continue
@@ -1320,6 +1321,8 @@ internal class Transfers(
                     return when (progress.reason) {
                         "index-changed" -> null
                         "no-space" -> TransferResult.Failed(SyncFailure.OUT_OF_SPACE)
+                        "peers-failed" -> TransferResult.Failed(SyncFailure.NOT_SENT)
+                        "storage-error" -> TransferResult.Failed(SyncFailure.STORAGE)
                         else -> TransferResult.Failed(SyncFailure.OTHER)
                     }
                 }

@@ -138,6 +138,16 @@
     <string name="free_up_space">Free up space</string>
     <string name="sheet_connection_lost">The connection was lost</string>
     <string name="sheet_connection_lost_text">No computer was connected for 10 minutes.</string>
+    <!-- Why a sync failed: title of the sheet, line of the sync bar and text of the notification "Sync failed". -->
+    <string name="failure_not_sent">No computer could send a file</string>
+    <string name="failure_not_sent_text">A computer is connected, but did not send it. It may be missing or still changing there.</string>
+    <string name="failure_storage">The phone could not save a file</string>
+    <string name="failure_storage_text">Its storage gave an error.</string>
+    <string name="failure_list_unread">The file list could not be read</string>
+    <string name="failure_list_unread_text">Syncthing did not give the list of a folder.</string>
+    <string name="failure_refused">Android did not start the sync</string>
+    <string name="failure_refused_text">Android refused the download.</string>
+    <!-- "Sync failed" without a cause the app can name. -->
     <string name="sheet_failed_text">The log has the details.</string>
     <plurals name="sheet_changes_failed">
         <item quantity="one">%1$d change was not sent</item>
@@ -687,11 +697,8 @@
     <!-- Notification title when a sync ended because of a lost connection or missing space, not because the user pressed Stop. If your language allows, use a word that differs from the Stop button. One line: keep under 30 characters. -->
     <string name="sync_stopped">Sync stopped</string>
 
-    <!-- Notification text under "Sync stopped": none of the user's other devices was reachable for several minutes. What was downloaded is kept. Tapping the notification opens the app. -->
-    <string name="notification_connection_lost_text">Connection to your other devices was lost. Open the app to continue.</string>
-
-    <!-- Notification text under "Sync stopped": the phone ran out of storage space during a sync. What was downloaded is kept. -->
-    <string name="notification_out_of_space_text">Not enough free space on this phone. Free up space, then open the app to continue.</string>
+    <!-- Notification text under "Sync stopped": the phone ran out of storage space during a sync. What was downloaded is kept. %1$s is the missing amount, such as "1.8 GB". -->
+    <string name="notification_out_of_space_text">%1$s more space needed on this phone.</string>
 
     <!-- Notification text under "Sync failed". Tapping the notification opens the app, whose button is then "Try again". -->
     <string name="notification_failed_text">Open the app to try again.</string>

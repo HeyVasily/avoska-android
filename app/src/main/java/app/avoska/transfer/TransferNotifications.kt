@@ -19,8 +19,10 @@ import app.avoska.engine.TransferPause
 import app.avoska.engine.TransferRequest
 import app.avoska.engine.TransferResult
 import app.avoska.ui.common.formatProgress
+import app.avoska.ui.common.formatSize
 import app.avoska.ui.common.percent
 import app.avoska.ui.common.timeLeftText
+import app.avoska.ui.files.failureTitle
 
 private const val PAUSE = "app.avoska.transfer.PAUSE"
 private const val STOP = "app.avoska.transfer.STOP"
@@ -147,12 +149,13 @@ internal class TransferNotifications(private val context: Context) {
                 // WorkManager tries an automatic run again; only a lack of space needs the user.
                 if (request.kind == SyncKind.UPDATE && result.reason != SyncFailure.OUT_OF_SPACE) return
                 val (title, body) = when (result.reason) {
-                    SyncFailure.CONNECTION_LOST -> R.string.sync_stopped to R.string.notification_connection_lost_text
-                    SyncFailure.OUT_OF_SPACE -> R.string.sync_stopped to R.string.notification_out_of_space_text
-                    SyncFailure.OTHER -> R.string.failure_other to R.string.notification_failed_text
+                    SyncFailure.CONNECTION_LOST -> R.string.sync_stopped to context.getString(R.string.sheet_connection_lost_text)
+                    SyncFailure.OUT_OF_SPACE -> R.string.sync_stopped to outOfSpaceText()
+                    SyncFailure.OTHER -> R.string.failure_other to context.getString(R.string.notification_failed_text)
+                    else -> R.string.failure_other to context.getString(failureTitle(result.reason))
                 }
                 builder(title).apply {
-                    text(context.getString(body))
+                    text(body)
                     setAutoCancel(true)
                 }
             }
@@ -160,6 +163,14 @@ internal class TransferNotifications(private val context: Context) {
             TransferResult.Busy, TransferResult.Stopped, is TransferResult.Continued, TransferResult.Unreachable -> return
         }
         show(id, notification.build())
+    }
+
+    /** The missing amount as the status sheet names it, unless space was freed meanwhile. */
+    private fun outOfSpaceText(): String {
+        val status = (context.applicationContext as AvoskaApp).container().engine.status.value
+        val missing = status.spaceRequired - status.freeBytes
+        return if (missing > 0) context.getString(R.string.notification_out_of_space_text, formatSize(missing))
+            else context.getString(R.string.status_no_space)
     }
 
     private fun paused(request: TransferRequest, reason: TransferPause, status: SyncStatus?): Notification.Builder {

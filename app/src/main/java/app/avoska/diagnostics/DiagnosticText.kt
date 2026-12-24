@@ -59,7 +59,7 @@ internal object DiagnosticText {
             is TransferResult.Failed -> when (result.reason) {
                 SyncFailure.CONNECTION_LOST -> "failed: no connection to a computer"
                 SyncFailure.OUT_OF_SPACE -> "failed: not enough free space"
-                SyncFailure.OTHER -> "failed: ${problem ?: "unexpected error"}"
+                else -> "failed: ${problem ?: "unexpected error"}"
             }
             TransferResult.Stopped -> "stopped"
             is TransferResult.Continued -> "used its time"

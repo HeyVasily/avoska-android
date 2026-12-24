@@ -412,7 +412,19 @@ fun runStage(starting: Boolean, changesLeft: Int, fileCount: Int): RunStage = wh
 }
 
 /** Flow 7: why the last sync ended without finishing. */
-enum class SyncFailure { CONNECTION_LOST, OUT_OF_SPACE, OTHER }
+enum class SyncFailure {
+    CONNECTION_LOST,
+    OUT_OF_SPACE,
+    /** A connected computer did not send a file: missing there, still changing, or unreadable. */
+    NOT_SENT,
+    /** The phone's storage failed. */
+    STORAGE,
+    /** Syncthing did not give the list of a folder. */
+    LIST_UNREAD,
+    /** Android did not take the job. */
+    REFUSED,
+    OTHER,
+}
 
 data class EngineStatus(
     val thisDeviceId: String,

@@ -129,6 +129,12 @@ class SyncReasonTest {
     }
 
     @Test
+    fun aFailureCountsWhileSomethingWaitsOrTheListIsUnknown() {
+        assertEquals(null, reason(status().copy(failure = SyncFailure.NOT_SENT)))
+        assertEquals(SyncReason.Failed(SyncFailure.LIST_UNREAD), reason(status().copy(failure = SyncFailure.LIST_UNREAD)))
+    }
+
+    @Test
     fun aStopCountsOnlyWhileSomethingWaits() {
         val prefs = Preferences(userHold = UserHold(SyncKind.SYNC, paused = false))
         assertEquals(null, reason(status(), prefs))

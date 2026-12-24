@@ -1333,7 +1333,7 @@ class TransfersTest {
         f.host.accept = false
         assertFalse(f.transfers.request(SYNC))
         assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
-        assertEquals(SyncFailure.OTHER, f.transfers.state.value.failure)
+        assertEquals(SyncFailure.REFUSED, f.transfers.state.value.failure)
 
         f.host.accept = true
         assertTrue(f.transfers.request(SYNC))
@@ -2014,13 +2014,14 @@ class TransfersTest {
         f.backend.available = 1
         assertEquals(TransferResult.Failed(SyncFailure.OUT_OF_SPACE), f.transfers.run(UPDATE))
         f.backend.available = Long.MAX_VALUE
-        for (reason in listOf("peers-failed", "storage-error")) {
+        for ((reason, failure) in listOf("peers-failed" to SyncFailure.NOT_SENT, "storage-error" to SyncFailure.STORAGE)) {
             f.backend.terminal += TransferProgress("failed", reason, emptyList())
-            assertEquals(TransferResult.Failed(SyncFailure.OTHER), f.transfers.run(UPDATE))
+            assertEquals(TransferResult.Failed(failure), f.transfers.run(UPDATE))
+            assertEquals(failure, f.transfers.state.value.failure)
         }
         f.backend.indexRead = false
         f.backend.catalogue += ONE
-        assertEquals(TransferResult.Failed(SyncFailure.OTHER), f.transfers.run(UPDATE))
+        assertEquals(TransferResult.Failed(SyncFailure.LIST_UNREAD), f.transfers.run(UPDATE))
         assertTrue(f.transfers.request(SYNC))
         // WorkManager tries a deferred run again and again: one entry.
         repeat(2) { assertEquals(TransferResult.Busy, f.transfers.run(UPDATE)) }

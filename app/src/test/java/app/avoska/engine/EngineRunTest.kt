@@ -485,7 +485,7 @@ class EngineRunTest {
         // The list cannot be read: that is no finished sync, and WorkManager tries an automatic run again.
         syncthing.readable = false
         val unread = engine.transfers.run(sync)
-        assertEquals(TransferResult.Failed(SyncFailure.OTHER), unread)
+        assertEquals(TransferResult.Failed(SyncFailure.LIST_UNREAD), unread)
         assertEquals(ListenableWorker.Result.retry(), workResult(unread))
         assertEquals(synced, StatusCache(File(tmp.root, "status.json")).load()?.lastSyncMillis)
         syncthing.readable = true

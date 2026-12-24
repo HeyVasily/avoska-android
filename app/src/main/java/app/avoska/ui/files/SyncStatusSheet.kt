@@ -120,7 +120,20 @@ private fun statusWords(reason: SyncReason): Int = when (reason) {
 @Composable
 internal fun barDetail(reason: SyncReason): String = when {
     reason is SyncReason.NoSpace && reason.missing > 0 -> stringResource(R.string.space_needed, formatSize(reason.missing))
+    reason is SyncReason.Failed && reason.failure != SyncFailure.CONNECTION_LOST -> stringResource(failureTitle(reason.failure))
     else -> stringResource(statusWords(reason))
+}
+
+/** What went wrong in the last sync: the title of the sheet and the text of the notification. */
+@StringRes
+internal fun failureTitle(failure: SyncFailure): Int = when (failure) {
+    SyncFailure.CONNECTION_LOST -> R.string.sheet_connection_lost
+    SyncFailure.OUT_OF_SPACE -> R.string.status_no_space
+    SyncFailure.NOT_SENT -> R.string.failure_not_sent
+    SyncFailure.STORAGE -> R.string.failure_storage
+    SyncFailure.LIST_UNREAD -> R.string.failure_list_unread
+    SyncFailure.REFUSED -> R.string.failure_refused
+    SyncFailure.OTHER -> R.string.failure_other
 }
 
 @Composable
@@ -141,7 +154,7 @@ private fun sheetTitle(details: SyncDetails): String = when (val reason = detail
         },
     )
     is SyncReason.HeldByUser -> stringResource(if (reason.stopped) R.string.sheet_stopped else R.string.sheet_paused)
-    is SyncReason.Failed -> stringResource(if (reason.failure == SyncFailure.CONNECTION_LOST) R.string.sheet_connection_lost else R.string.failure_other)
+    is SyncReason.Failed -> stringResource(failureTitle(reason.failure))
     is SyncReason.ChangesFailed -> pluralStringResource(R.plurals.sheet_changes_failed, reason.count, reason.count)
     else -> barDetail(reason)
 }
@@ -172,7 +185,14 @@ private fun sheetText(details: SyncDetails, labels: Map<String, String>): String
     is SyncReason.HeldByUser -> stringResource(R.string.sheet_held_text, workText(reason.pendingBytes, reason.changes))
     is SyncReason.NoSpace -> stringResource(R.string.sheet_no_space_text, formatSize(reason.pendingBytes), formatSize(reason.freeBytes))
     is SyncReason.Failed -> stringResource(
-        if (reason.failure == SyncFailure.CONNECTION_LOST) R.string.sheet_connection_lost_text else R.string.sheet_failed_text,
+        when (reason.failure) {
+            SyncFailure.CONNECTION_LOST -> R.string.sheet_connection_lost_text
+            SyncFailure.NOT_SENT -> R.string.failure_not_sent_text
+            SyncFailure.STORAGE -> R.string.failure_storage_text
+            SyncFailure.LIST_UNREAD -> R.string.failure_list_unread_text
+            SyncFailure.REFUSED -> R.string.failure_refused_text
+            SyncFailure.OUT_OF_SPACE, SyncFailure.OTHER -> R.string.sheet_failed_text
+        },
     )
     is SyncReason.ChangesFailed -> changeText(reason.change, labels[reason.change.folderId] ?: reason.change.folderId)
 }
@@ -198,7 +218,7 @@ private fun sheetButton(reason: SyncReason?, actions: StatusActions, onInternetS
     }
     is SyncReason.NoSpace -> R.string.free_up_space to actions.onFreeSpace
     is SyncReason.Failed ->
-        if (reason.failure == SyncFailure.CONNECTION_LOST) R.string.try_again to actions.onSync else R.string.view_log to actions.onViewLog
+        if (reason.failure == SyncFailure.OTHER) R.string.view_log to actions.onViewLog else R.string.try_again to actions.onSync
     is SyncReason.ChangesFailed -> R.string.pending_changes_open to actions.onChanges
 }
 
