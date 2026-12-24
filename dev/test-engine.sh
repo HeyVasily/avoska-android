@@ -51,9 +51,14 @@ fi
 start=$(date +%s)
 status=0
 if [ "$race" = 1 ]; then
-  (cd bridge && "${wrap[@]}" "$OUT/bridge-race.test" -test.shuffle=on -test.count=3 -test.timeout=15m "$@") 2>&1 |
-    tee "$OUT/race.log" || status=$?
-  exec python3 -B "$ROOT/dev/explore/findings.py" race "$OUT/race.log" "$status" "$OUT/race.verdict.json"
+  # A process for each pass, so one that crashes or hangs leaves the others and its exit code.
+  passes=3
+  for pass in $(seq "$passes"); do
+    status=0
+    (cd bridge && "${wrap[@]}" "$OUT/bridge-race.test" -test.shuffle=on -test.timeout=8m "$@") 2>&1 || status=$?
+    printf '\nrace pass %d exited %d\n' "$pass" "$status"
+  done | tee "$OUT/race.log"
+  exec python3 -B "$ROOT/dev/explore/findings.py" race "$OUT/race.log" "$passes" "$OUT/race.verdict.json"
 fi
 # Run the bridge package tests first, then the host integration suite.
 {

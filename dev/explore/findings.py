@@ -1,6 +1,7 @@
 """Findings of the exploratory Go runs, from their logs (docs/verification.md, "Exploratory checks").
 
-  python3 dev/explore/findings.py race|fuzz LOG STATUS VERDICT
+  python3 dev/explore/findings.py race LOG PASSES VERDICT
+  python3 dev/explore/findings.py fuzz LOG STATUS VERDICT
 
 Prints each finding with its replay, writes them to VERDICT for the nightly report
 (dev/resilience/report.py) and exits with 1 when there is one.
@@ -24,6 +25,7 @@ KNOWN_RACES = {
     ("github.com/syncthing/syncthing/lib/stun.(*Service).runStunForServer",
      "github.com/syncthing/syncthing/lib/stun.(*Service).runStunForServer.func1"),
 }
+RACED = "race detected during execution of test"
 RACE_REPLAY = "bash dev/test-engine.sh --race"
 
 
@@ -56,21 +58,56 @@ def failed_tests(log):
     return [(name, lines) for name, lines in tests.items() if not any(other.startswith(name + "/") for other in tests)]
 
 
-def races(log):
+def own_failures(log):
+    """The failed tests with the lines each logged itself; for a parent also "", when a subtest failed."""
+    tests, stack = {}, []
+    for line in log.splitlines():
+        indent = len(line) - len(line.lstrip(" "))
+        head = re.match(r" *--- (?:FAIL|PASS|SKIP): (\S+)", line)
+        while stack and (indent <= stack[-1][0] or not line.strip()):
+            stack.pop()
+        if head:
+            if "--- FAIL" in line:
+                if stack:
+                    tests[stack[-1][1]].append("")
+                tests.setdefault(head[1], [])
+                stack.append((indent, head[1]))
+        elif stack:
+            tests[stack[-1][1]].append(line.strip())
+    return tests
+
+
+def races(log, passes):
+    """The findings of the race job: its log has a "race pass N exited CODE" line after each pass."""
     found, known = {}, 0
-    for report in re.findall(r"^WARNING: DATA RACE\n(.*?)^={10,}$", log, re.MULTILINE | re.DOTALL):
-        pair = race_pair(report)
-        if pair in KNOWN_RACES:
-            known += 1
-        else:
-            found[pair] = finding("RACE", " and ".join(pair), "data race", RACE_REPLAY)
+    parts = re.split(r"^race pass \d+ exited (\d+)\n", log, flags=re.MULTILINE)
+    runs = list(zip(parts[::2], map(int, parts[1::2])))
+    if len(runs) != passes:
+        found["passes"] = finding("RUN", "race", f"{len(runs)} of {passes} passes ran", RACE_REPLAY)
+    for run, status in runs:
+        reports = re.findall(r"^WARNING: DATA RACE\n(.*?)^={10,}$", run, re.MULTILINE | re.DOTALL)
+        for pair in map(race_pair, reports):
+            if pair in KNOWN_RACES:
+                known += 1
+            else:
+                found[pair] = finding("RACE", " and ".join(pair), "data race", RACE_REPLAY)
+        # The detector fails the test it reports in, with one line of its own. That race is judged
+        # above; any other line is another cause. A test must therefore log nothing else when it
+        # passes: t.Log looks like t.Error here.
+        failures = own_failures(run)
+        for name, lines in failures.items():
+            raced = any(RACED in line for line in lines)
+            others = [line for line in lines if line and RACED not in line]
+            if others or not lines or (raced and not reports):
+                found[name] = finding("TEST", name, "failed under the race detector", RACE_REPLAY)
+        # Go's test binary ends with this word; a panic, a timeout or an exit from the code does not.
+        ended = status in (0, 1) and re.search(r"^(PASS|FAIL)$", run, re.MULTILINE)
+        if not ended or (status == 1 and not failures and not reports):
+            cause = next((line for line in run.splitlines() if line.startswith(("panic:", "fatal error:"))), f"a pass ended with exit code {status}")
+            found[cause] = finding("RUN", "race", cause, RACE_REPLAY)
     if known:
         print(f"{known} known races inside Syncthing (dev/explore/findings.py)")
-    tests = failed_tests(log)
-    # The race detector fails the test it reports in; that race is judged above.
-    failures = [finding("TEST", name, "failed under the race detector", RACE_REPLAY)
-                for name, lines in tests if "race detected during execution of test" not in lines]
-    return [*found.values(), *failures], bool(known or tests)
+    return list(found.values())
 
 
 def fuzzing(log):
@@ -82,15 +119,18 @@ def fuzzing(log):
         saved = re.search(rf"testdata/fuzz/{target}/(\w+)", lines)
         case = f"{target}/{saved[1]}" if saved else name
         found.append(finding("FUZZ", target, message, f"go test -tags noassets ./bridge -run '{case}'"))
-    return found, bool(found)
+    return found
 
 
 def main():
-    kind, log, status, verdict = sys.argv[1], Path(sys.argv[2]).read_text(errors="replace"), int(sys.argv[3]), Path(sys.argv[4])
-    found, explained = (races if kind == "race" else fuzzing)(log)
-    if status != 0 and not explained:
-        cause = next((line for line in log.splitlines() if line.startswith(("panic:", "fatal error:"))), "the run failed")
-        found.append(finding("RUN", kind, cause, RACE_REPLAY if kind == "race" else "bash dev/fuzz-engine.sh"))
+    kind, log, number, verdict = sys.argv[1], Path(sys.argv[2]).read_text(errors="replace"), int(sys.argv[3]), Path(sys.argv[4])
+    if kind == "race":
+        found = races(log, passes=number)
+    else:
+        found = fuzzing(log)
+        if number != 0 and not found:
+            cause = next((line for line in log.splitlines() if line.startswith(("panic:", "fatal error:"))), "the run failed")
+            found.append(finding("RUN", kind, cause, "bash dev/fuzz-engine.sh"))
     for item in found:
         print(f"FINDING {item['kind']} {item['invariant']}: {item['message']}\n  replay: {item['replay']}")
     write_verdict(verdict, found)

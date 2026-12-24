@@ -202,7 +202,9 @@ func TestStartStop(t *testing.T) {
 			t.Fatalf("cycle %d: running=%v id=%q", cycle, Running(), DeviceID())
 		}
 		addr := APIAddress()
-		t.Logf("cycle %d: start to REST %v", cycle, time.Since(t0))
+		if testing.Verbose() {
+			t.Logf("cycle %d: start to REST %v", cycle, time.Since(t0))
+		}
 
 		t0 = time.Now()
 		if err := Stop(); err != nil {
@@ -249,7 +251,9 @@ func TestRESTNeedsKey(t *testing.T) {
 			csrfHeader, csrfToken = "X-"+c.Name, c.Value
 		}
 	}
-	t.Logf("GET /: %s, CSRF cookie: %v", resp.Status, csrfToken != "")
+	if testing.Verbose() {
+		t.Logf("GET /: %s, CSRF cookie: %v", resp.Status, csrfToken != "")
+	}
 
 	for _, withCSRF := range []bool{false, true} {
 		for _, m := range []struct{ method, path, body string }{
