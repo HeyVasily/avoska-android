@@ -192,8 +192,10 @@ class Explorer:
             self.open(scene)
 
     def process_gone(self):
-        pid = self.device.read(f"pidof {PKG} || true")
-        return None if pid is None else pid != self.pid
+        """Activity Manager has dropped the process. `pidof` loses it earlier, and a start sent in
+        between goes to the dead process and ends with the app's task removed."""
+        dump = self.device.dump("dumpsys activity processes")
+        return None if dump is None else f" {self.pid.strip()}:{PKG}/" not in dump
 
     def leave(self):
         """Back leads out of the app within BACKS presses."""
