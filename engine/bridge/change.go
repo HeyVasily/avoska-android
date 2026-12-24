@@ -620,24 +620,8 @@ func (j *changeJob) apply(ctx context.Context, r *running, holdAt string) (state
 		return "", err
 	}
 	files := j.filePaths()
-	// Every parent directory and every directory the change names.
 	explicit := append(slices.Clone(j.oldDirs), j.madeDirs...)
-	var dirs []string
-	seen := map[string]bool{}
-	for _, p := range append(slices.Clone(files), explicit...) {
-		for _, d := range ancestors(p) {
-			if !seen[d] {
-				seen[d] = true
-				dirs = append(dirs, d)
-			}
-		}
-	}
-	for _, d := range explicit {
-		if !seen[d] {
-			seen[d] = true
-			dirs = append(dirs, d)
-		}
-	}
+	dirs := changeDirs(files, explicit)
 	// What the switch and the disk stage scan.
 	paths := append(slices.Clone(files), explicit...)
 	journal := changeJournal{
@@ -1336,6 +1320,28 @@ func (j *changeJob) setType(r *running, typ config.FolderType) error {
 	}
 	w.Wait()
 	return r.cfg.Save()
+}
+
+// changeDirs is every parent directory of files and explicit, then explicit
+// itself: the directories a change unignores.
+func changeDirs(files, explicit []string) []string {
+	var dirs []string
+	seen := map[string]bool{}
+	for _, p := range append(slices.Clone(files), explicit...) {
+		for _, d := range ancestors(p) {
+			if !seen[d] {
+				seen[d] = true
+				dirs = append(dirs, d)
+			}
+		}
+	}
+	for _, d := range explicit {
+		if !seen[d] {
+			seen[d] = true
+			dirs = append(dirs, d)
+		}
+	}
+	return dirs
 }
 
 // ignoreLines unignores exactly files and dirs, but nothing else inside
