@@ -186,6 +186,17 @@ jobs:
       walk: ${{ needs.plan.outputs.walk }}
       artifact: exploratory-walk
 
+  upgrade-trial:
+    name: Upgrade trial
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/e2e-device.yml # zizmor: ignore[self-repository] actionlint lacks support for self-repository syntax
+    with:
+      target: default
+      page-size: '4096'
+      ram: 3072M
+      scenarios: upgrade
+      artifact: upgrade-trial
+
   nightly-report:
     name: Report nightly failures
     needs: [race, fuzz, walk]
