@@ -44,8 +44,8 @@ jobs:
       - name: Choose the runs
         id: plan
         env:
-          FILES: ${{ inputs.files || '10000 200000' }}
-          RAM: ${{ inputs.ram || '4096' }}
+          FILES: ${{ inputs.files || '10000 50000 100000 200000' }}
+          RAM: ${{ inputs.ram || '2048 4096' }}
           DOWNLOAD: ${{ inputs.download || '2000' }}
           REPEAT: ${{ inputs.repeat || '1' }}
         run: |
@@ -67,9 +67,10 @@ jobs:
     name: ${{ matrix.files }} files, ${{ matrix.ram }} MiB, run ${{ matrix.attempt }}
     needs: plan
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 240
     strategy:
       fail-fast: false
+      max-parallel: 6
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.runs) }}
     steps:

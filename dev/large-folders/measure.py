@@ -35,7 +35,7 @@ MB = 1024 * 1024
 STARTS = 5
 READS = 5
 QUIET = 6  # seconds without a folder read that end a phase
-MAX_CRASHES = 5
+MAX_CRASHES = 3  # in one phase, or in one start
 
 
 def names(count, small):
@@ -132,10 +132,11 @@ class Measurement:
         text = shell("logcat -b crash -d -t 400") or ""
         reasons = [line.split(": ", 1)[-1].strip() for line in text.splitlines()
                    if re.search(r"OutOfMemoryError|FATAL EXCEPTION|Fatal signal|fatal error|lowmemorykiller", line)]
+        frames = [line.split("at ", 1)[-1].strip() for line in text.splitlines() if "at app.avoska." in line]
         exits = shell(f"dumpsys activity exit-info {PKG}") or ""
         reason = re.search(r"reason=\d+ \(([^)]*)\)[^\n]*", exits)
         entry = {"phase": phase, "at": round(time.monotonic() - self.run.t0, 1), "exit": reason[0][:300] if reason else None,
-                 "log": reasons[-3:]}
+                 "log": reasons[-3:], "in": frames[-6:]}
         self.result["crashes"].append(entry)
         self.log(f"the app ended in {phase}: {entry['exit']}; {reasons[-2:]}")
         self.save()
@@ -160,27 +161,30 @@ class Measurement:
     def follow(self, phase, limit, done, every=2):
         """Reads the app every `every` seconds until done(snapshot) or `limit`. A crash opens the app again.
         Returns the last reading, those before each crash, and how it ended."""
-        start, last, crashed = time.monotonic(), None, []
+        start, last, crashed, seen = time.monotonic(), None, [], device.pid()
+
+        def result(end):
+            return {"last": last, "crashed": crashed, "end": end, "seconds": round(time.monotonic() - start, 1)}
         while time.monotonic() - start < limit:
-            snapshot = self.snapshot()
+            # The process first: reading a dead app's probe starts a process without a screen.
             pid = device.pid()
-            if snapshot and snapshot.get("on"):
-                if last and last["pid"] != snapshot["pid"]:
-                    crashed.append(last)
-                    self.crash(phase)
-                last = snapshot
-                if done(snapshot):
-                    return {"last": last, "crashed": crashed, "end": "done", "seconds": round(time.monotonic() - start, 1)}
-            elif pid == "":
-                if last:
-                    crashed.append(last)
+            seen = seen or pid
+            if pid is not None and pid != seen:
+                crashed.append(last)
                 self.crash(phase)
                 last = None
-                if len(crashed) >= MAX_CRASHES or len([c for c in self.result["crashes"] if c["phase"] == phase]) >= MAX_CRASHES:
-                    return {"last": None, "crashed": crashed, "end": "crashed", "seconds": round(time.monotonic() - start, 1)}
-                self.open()
+                if len(crashed) >= MAX_CRASHES:
+                    return result("crashed")
+                self.stop_app()
+                _, seen = self.open()
+                continue
+            snapshot = self.snapshot()
+            if snapshot and snapshot.get("on") and str(snapshot["pid"]) == str(seen):
+                last = snapshot
+                if done(snapshot):
+                    return result("done")
             time.sleep(every)
-        return {"last": last, "crashed": crashed, "end": "time limit", "seconds": round(time.monotonic() - start, 1)}
+        return result("time limit")
 
     @staticmethod
     def quiet(snapshot):
@@ -195,14 +199,14 @@ class Measurement:
             self.stop_app()
             total, _ = self.open()
             if entries:
-                ended = self.follow(name, 300, lambda s: self.quiet(s) and s["reads"][-1]["entries"] >= entries)
+                ended = self.follow(name, 900, lambda s: self.quiet(s) and s["reads"][-1]["entries"] >= entries)
             else:
                 time.sleep(8)
                 ended = {"last": self.snapshot(), "crashed": [], "end": "done"}
             snapshot = ended["last"]
             shown = [e["at"] for e in snapshot["lists"] if e["rows"] >= self.roots] if snapshot and entries else []
             found.append({"first_frame": total, "shown": shown[0] if shown else None, "end": ended["end"],
-                          "crashes": len(ended["crashed"]), "snapshot": snapshot})
+                          "crashed": ended["crashed"], "snapshot": snapshot})
             self.log(f"{name} {n + 1}: first frame {total} ms, list {shown[:1]} ms, {ended['end']}, "
                      f"reads {[r['end'] - r['start'] for r in snapshot['reads']] if snapshot else None}, "
                      f"stalls {sorted((s['ms'] for s in snapshot['stalls']), reverse=True)[:3] if snapshot else None}")
@@ -270,10 +274,10 @@ class Measurement:
         self.save()
 
     def download(self):
-        ok, detail = self.run.command("select", folder=FOLDER, path=SMALL)
-        self.follow("download", 200, self.quiet)
         before = self.snapshot(reset=True)
-        published = ((self.run.probe.read() or {}).get("downloads") or {}).get("published", 0)
+        published = (device.probe_snapshot(device.PROBE_STATE) or {}).get("downloads", {}).get("published", 0)
+        # An automatic run may take the selection before the Sync: the files count from here.
+        ok, detail = self.run.command("select", folder=FOLDER, path=SMALL)
         started = self.run.command("sync")
         start = time.monotonic()
         progress = []
@@ -282,7 +286,7 @@ class Measurement:
             probe = device.probe_snapshot(device.PROBE_STATE) or {}
             done = probe.get("downloads", {}).get("published", 0) - published
             progress.append((round(time.monotonic() - start, 1), done))
-            return probe.get("transfer", {}).get("phase") == "IDLE" and done > 0 and self.quiet(snapshot)
+            return probe.get("transfer", {}).get("phase") == "IDLE" and done >= self.args.download and self.quiet(snapshot)
         ended = self.follow("download", self.args.download_limit, fetched, every=3)
         ended.update(select=[ok, detail], sync=started, before=before, progress=progress, meminfo=self.meminfo())
         self.result["phases"]["download"] = ended
@@ -332,7 +336,7 @@ class Measurement:
         self.stop_app()
         self.open()
         self.exchange()
-        if self.result["phases"]["exchange"]["end"] != "done":
+        if self.result["phases"]["exchange"]["index_seconds"] is None:
             return
         self.starts("start_index", args.files)
         if self.result["phases"]["start_index"][-1]["end"] != "done":
@@ -357,6 +361,7 @@ class Measurement:
         for name, label in (("start_empty", "without a folder"), ("start_index", "with the index"), ("start_catalogue", "with the index and the downloaded files")):
             found = phases.get(name) or []
             snapshots = [f["snapshot"] for f in found]
+            row(f"Start {label}: crashes", f"{sum(len(f['crashed']) for f in found)} in {len(found)} starts")
             row(f"Start {label}: first frame, ms", spread([f["first_frame"] for f in found]))
             if name != "start_empty":
                 row(f"Start {label}: list shown, ms", spread([f["shown"] for f in found]))
@@ -365,7 +370,7 @@ class Measurement:
             row(f"Start {label}: longest stall, ms", of(snapshots, lambda s: max([x["ms"] for x in s["stalls"]], default=0)))
             row(f"Start {label}: peak heap, MiB", of(snapshots, lambda s: s["heap"]["peak"] / MB))
         if exchange := phases.get("exchange"):
-            all_of = [*exchange["crashed"], *([exchange["last"]] if exchange["last"] else [])]
+            all_of = [s for s in [*exchange["crashed"], exchange["last"]] if s]
             row("First exchange: end", f"{exchange['end']}, {len(exchange['crashed'])} crashes")
             row("First exchange: index complete, s", exchange["index_seconds"])
             row("First exchange: until quiet, s", exchange["seconds"])
@@ -387,6 +392,9 @@ class Measurement:
                 row("Download: catalogue bytes, MiB", f"{sum(w['bytes'] for w in last['writes']) / MB:.1f}")
                 row("Download: one catalogue write, ms", spread([w["ms"] for w in last["writes"]]))
                 row("Download: longest stall, ms", max([x["ms"] for x in last["stalls"]], default=0))
+                fetched = [at for at, done in download["progress"] if done >= r["download"]]
+                row(f"Download: {r['download']:,} files, s", fetched[0] if fetched else None)
+                row("Download: written by the app, MiB", f"{(last['process'].get('write_bytes', 0) - (download['before'] or last)['process'].get('write_bytes', 0)) / MB:.0f}")
                 row("Download: CPU, s", f"{(last['cpu'] - (download['before'] or last)['cpu']) / 1000:.0f}")
         if leave := phases.get("leave"):
             row("Leaving: Syncthing stopped, s", spread([f["seconds"] for f in leave]))
@@ -404,7 +412,7 @@ def main():
     parser.add_argument("--out", required=True)
     parser.add_argument("--host-ip", default="10.0.2.2")
     parser.add_argument("--bind-ip", default="127.0.0.1")
-    parser.add_argument("--exchange-limit", type=int, default=2400)
+    parser.add_argument("--exchange-limit", type=int, default=3600)
     parser.add_argument("--download-limit", type=int, default=1200)
     args = parser.parse_args()
     if not 0 < args.download < args.files:

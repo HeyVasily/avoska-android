@@ -110,7 +110,9 @@ internal object EngineProbeMeasure {
     /** The app's code each running thread is in, sampled; shows what the CPU time goes to. */
     private fun watchStacks() {
         while (true) {
-            for ((thread, stack) in Thread.getAllStackTraces()) {
+            // With a full heap the sampler must not be what ends the app.
+            val stacks = try { Thread.getAllStackTraces() } catch (_: OutOfMemoryError) { emptyMap() }
+            for ((thread, stack) in stacks) {
                 if (thread.state != Thread.State.RUNNABLE || thread.name.startsWith("measure") || thread.name.startsWith("EngineProbe")) continue
                 val own = stack.filter { it.className.startsWith("app.avoska.") }
                 if (own.isEmpty()) continue
