@@ -37,6 +37,7 @@ import (
 	"github.com/syncthing/syncthing/lib/scanner"
 	"github.com/syncthing/syncthing/lib/svcutil"
 	"golang.org/x/sys/unix"
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -388,8 +389,12 @@ func validChange(c changeRequest) error {
 			return fmt.Errorf("invalid change path %q", p)
 		}
 		first := strings.SplitN(p, "/", 2)[0]
-		if strings.HasPrefix(first, ".st") || strings.HasPrefix(path.Base(p), ".syncthing.") {
+		if strings.HasPrefix(first, ".st") || strings.HasPrefix(path.Base(p), ".syncthing.") || strings.HasPrefix(path.Base(p), "~syncthing~") {
 			return fmt.Errorf("change path %q is reserved for Syncthing", p)
+		}
+		// Syncthing composes its patterns and index names, but not the path it matches.
+		if !norm.NFC.IsNormalString(p) {
+			return fmt.Errorf("change path %q is not in composed Unicode form", p)
 		}
 		if seen[p] {
 			return fmt.Errorf("change path %q appears twice", p)

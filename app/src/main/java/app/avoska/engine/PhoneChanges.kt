@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.io.IOException
+import java.text.Normalizer
 import java.util.Locale
 import java.util.UUID
 
@@ -356,6 +357,12 @@ class PhoneChanges(
         fun destinationProblem(path: String): ChangeRefusal? =
             nameProblem(path) ?: ChangeRefusal.INVALID_NAME.takeUnless { ignoreSafe(path) }
 
+        /**
+         * [path] in the Unicode form of every name in Syncthing's index. Files from a Mac can carry
+         * decomposed names, which its ignore patterns never match.
+         */
+        fun composed(path: String): String = Normalizer.normalize(path, Normalizer.Form.NFC)
+
         /** Case-insensitive comparison, as on a computer with a case-insensitive filesystem. */
         fun foldCase(path: String): String = path.lowercase(Locale.ROOT)
 
@@ -368,7 +375,8 @@ class PhoneChanges(
         fun nameProblem(path: String): ChangeRefusal? {
             if (path.isEmpty() || path.startsWith("/") || path.endsWith("/")) return ChangeRefusal.INVALID_NAME
             val parts = path.split('/')
-            if (parts.first().startsWith(".st") || parts.last().startsWith(".syncthing.")) return ChangeRefusal.INVALID_NAME
+            if (parts.first().startsWith(".st") || parts.last().startsWith(".syncthing.") ||
+                parts.last().startsWith("~syncthing~")) return ChangeRefusal.INVALID_NAME
             for (part in parts) {
                 if (part.isEmpty() || part == "." || part == "..") return ChangeRefusal.INVALID_NAME
                 if (part.any { it.code < 0x20 || it.code == 0x7f || it in "<>:\"\\|?*" }) return ChangeRefusal.INVALID_NAME

@@ -113,7 +113,7 @@ class PhoneChangesTest {
     @Test
     fun namesAComputerCannotCreateAreRefused() {
         for (bad in listOf("", "/a", "a/", "a//b", "../a", "a/./b", "con", "Com1.txt", "lpt9.mkv", "a.", "a ", "a?b", "a:b", "a\\b",
-            "a|b", "a\"b", "a<b", "a*b", "tab\there", "line\nbreak", ".stignore", ".stfolder/x", "d/.syncthing.x.tmp")) {
+            "a|b", "a\"b", "a<b", "a*b", "tab\there", "line\nbreak", ".stignore", ".stfolder/x", "d/.syncthing.x.tmp", "~syncthing~x")) {
             assertEquals(bad, ChangeRefusal.INVALID_NAME, PhoneChanges.nameProblem(bad))
         }
         for (good in listOf("a.mkv", "[1080p] x {1}.mkv", "dir/sub/a b.mkv", "Console.txt", "com10.txt", ".hidden")) {

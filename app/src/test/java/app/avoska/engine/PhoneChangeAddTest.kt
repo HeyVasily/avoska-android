@@ -88,6 +88,10 @@ class PhoneChangeAddTest {
         // A queued file takes its name too.
         assertTrue(add("new.mkv") is AddFilesResult.Queued)
         assertEquals(ChangeRefusal.NAME_TAKEN, engine.newFileRefusal(FOLDER, "NEW.mkv"))
+        // Syncthing composes names, so a decomposed one is the same name and is queued composed.
+        assertTrue(add("Cafe\u0301.txt") is AddFilesResult.Queued)
+        assertEquals("Caf\u00e9.txt", changes.changes.value.last().to)
+        assertEquals(ChangeRefusal.NAME_TAKEN, engine.newFileRefusal(FOLDER, "cafe\u0301.txt"))
     }
 
     @Test

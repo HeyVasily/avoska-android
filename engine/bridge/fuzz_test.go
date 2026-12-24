@@ -43,6 +43,8 @@ func FuzzIgnoreLines(f *testing.F) {
 	f.Add(uint8(2), `(?i)a/!b/#include c`, "", "", "(?i)A/!b/#include c")
 	f.Add(uint8(3), "dir", "moved/dir", "f\nsub/g[1]", "dir/other")
 	f.Add(uint8(4), "dir", "", "f\nsub/deep/g", "dir/sub/deep")
+	f.Add(uint8(0), "", "cafe\u0301.txt", "", "other")
+	f.Add(uint8(0), "", "~syncthing~notes.txt", "", "other")
 	f.Fuzz(func(t *testing.T, kind uint8, from, to, names, probe string) {
 		req := changeRequest{Kind: []string{"new", "rename", "delete", "rename", "delete"}[kind%5], From: from, To: to, Directory: kind%5 > 2}
 		if req.Directory {
