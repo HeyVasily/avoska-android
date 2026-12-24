@@ -14,6 +14,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.File
+import java.nio.file.Files
 
 /**
  * A restore that has not finished: the document, the [secrets] of an encrypted file or Google's copy
@@ -42,6 +43,9 @@ class PendingRestore(private val file: File) {
     }
 
     fun exists(): Boolean = file.exists()
+
+    /** Certainly no restore; false also when that cannot be told. */
+    fun isAbsent(): Boolean = Files.notExists(file.toPath())
 
     fun write(document: BackupDocument, localApplied: Boolean, secrets: BackupSecrets? = null) =
         write(Pending(document, localApplied, secrets))

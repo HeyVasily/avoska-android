@@ -40,7 +40,7 @@ class SettingsBackupAgent : BackupAgent() {
             is BackupStep.Keep -> Unit
         }
         val anyTransfer = flags and (FLAG_DEVICE_TO_DEVICE_TRANSFER or IOS_TRANSFER) != 0
-        val identity = identityStep(enabled, encrypted, anyTransfer, old.identity) { source.identity(androidId()) }
+        val identity = identityStep(enabled, encrypted, anyTransfer, old.identity) { source.identity(androidId(), ResetRecord.isSet(this)) }
         when (identity) {
             IdentityStep.Delete -> data.writeEntityHeader(IDENTITY_KEY, -1)
             is IdentityStep.Write -> data.entity(IDENTITY_KEY, identity.entity)
@@ -49,6 +49,7 @@ class SettingsBackupAgent : BackupAgent() {
         FileOutputStream(newState.fileDescriptor).use {
             it.write(BackupState(step.state, identity.state).encode().toByteArray(Charsets.UTF_8))
         }
+        if (endsReset(identity)) runCatching { if (ResetRecord.isSet(this)) ResetRecord.set(this, false) }
         Log.i(TAG, "backup: settings ${step::class.simpleName}, identity ${identity::class.simpleName}, flags $flags")
         val record = BackupRecord(File(filesDir, RECORD_FILE))
         nextRecord(record.read(), enabled, step, encrypted, transfer, System.currentTimeMillis())?.let(record::record)

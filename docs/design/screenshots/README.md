@@ -55,6 +55,11 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Restore from backup in Settings | `backup-restore-light.png` | `backup-restore-dark.png` | none |
 | Restore from backup, the ID cannot be used | `backup-restore-refused-light.png` | `backup-restore-refused-dark.png` | none |
 | Restore from backup on the first screen | `backup-restore-first-light.png` | `backup-restore-first-dark.png` | none |
+| Settings, Reset Avoska… | `settings-reset-light.png` | `settings-reset-dark.png` | none |
+| Reset Avoska…, what it removes | `reset-light.png` | `reset-dark.png` | none |
+| Reset Avoska…, confirmation | `reset-confirm-light.png` | `reset-confirm-dark.png` | none |
+| The same on a 320 dp screen with text at twice its size | `reset-small-light.png` | `reset-small-dark.png` | none |
+| The confirmation on that screen | `reset-confirm-small-light.png` | `reset-confirm-small-dark.png` | none |
 | Notice after a restore | `restore-notice-light.png` | `restore-notice-dark.png` | none |
 | Sync changes on | `changes-network-light.png` | `changes-network-dark.png` | `settings.html` |
 | Download large files on | `large-network-light.png` | `large-network-dark.png` | none |

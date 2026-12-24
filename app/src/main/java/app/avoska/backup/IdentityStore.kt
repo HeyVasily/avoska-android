@@ -2,6 +2,7 @@ package app.avoska.backup
 
 import app.avoska.engine.SyncthingProcess
 import java.io.File
+import java.nio.file.Files
 
 /**
  * The phone's identity in Syncthing's [home]: the only code in the app that reads or replaces it. One
@@ -20,6 +21,14 @@ class IdentityStore(private val home: File, private val restore: PendingRestore)
             }
             DeviceIdentity(cert, key)
         }.getOrNull()
+    }
+
+    /**
+     * The phone certainly has no identity: no file of it and no pending restore. False also when that
+     * cannot be told.
+     */
+    fun isAbsent(): Boolean = synchronized(LOCK) {
+        restore.isAbsent() && listOf("cert.pem", "key.pem").all { Files.notExists(File(home, it).toPath()) }
     }
 
     /**

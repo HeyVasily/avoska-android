@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -27,6 +28,10 @@ import (
 	"github.com/HeyVasily/avoska-android/engine/bridge"
 	"github.com/syncthing/syncthing/lib/config"
 )
+
+// cutOffQuiet is how long the computers must stay unchanged after the phone
+// is gone; they exchange what they have within a second.
+const cutOffQuiet = 1500 * time.Millisecond
 
 // group is a phone and computers sharing folderID. The computers share it
 // with each other too, as a user's computers do.
@@ -564,6 +569,58 @@ func assertPeers(t *testing.T, g *group, before []map[string]fileState, removed 
 	}
 }
 
+// contents returns the SHA-256 of every file in n's folder; false when one
+// went away while it was read.
+func contents(n *node) (map[string][32]byte, bool) {
+	out := map[string][32]byte{}
+	for name := range walkFiles(n.dir) {
+		data, err := os.ReadFile(n.path(name))
+		if err != nil {
+			return nil, false
+		}
+		out[name] = sha256.Sum256(data)
+	}
+	return out, true
+}
+
+// assertCutOff checks what a change leaves on the computers when the phone
+// is killed and never comes back, as after a reset of the app: each running
+// computer settles on its files from before or on the whole change, never on
+// a part of it.
+func assertCutOff(t *testing.T, g *group, before []map[string]fileState, removed []string, added map[string][]byte) {
+	t.Helper()
+	whole := func(i int, p *node) bool {
+		now, ok := contents(p)
+		if !ok {
+			return false
+		}
+		old, done := map[string][32]byte{}, map[string][32]byte{}
+		for name, was := range before[i] {
+			old[name] = was.sum
+			if !slices.Contains(removed, name) {
+				done[name] = was.sum
+			}
+		}
+		for name, data := range added {
+			done[name] = sha256.Sum256(data)
+		}
+		return maps.Equal(now, old) || maps.Equal(now, done)
+	}
+	var since time.Time
+	waitFor(t, waitTimeout, "the computers to hold the old files or the whole change", func() bool {
+		for i, p := range g.peers {
+			if p.running() && !whole(i, p) {
+				since = time.Time{}
+				return false
+			}
+		}
+		if since.IsZero() {
+			since = time.Now()
+		}
+		return time.Since(since) > cutOffQuiet
+	})
+}
+
 // assertRestored checks the phone's steady state: receive-only, "*", no
 // copies in the folder and no journal.
 func assertRestored(t *testing.T, g *group) {
@@ -1005,11 +1062,12 @@ type changeChild struct {
 // Out, starts the change, writes "held" to Out.held once the change is held,
 // and waits to be killed.
 func TestPhoneChangeChild(t *testing.T) {
-	data := os.Getenv(changeChildEnv)
-	if data == "" {
+	file := os.Getenv(changeChildEnv)
+	if file == "" {
 		t.Skip("subprocess entry point")
 	}
-	job := decodeBridge[changeChild](t, data, nil)
+	data, err := os.ReadFile(file)
+	job := decodeBridge[changeChild](t, string(data), err)
 	if err := bridge.Start(job.Home, job.Network, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -1065,6 +1123,8 @@ func (g *group) applyInChild(c change, hold stage) {
 	if err != nil {
 		g.t.Fatal(err)
 	}
+	// A change with many files does not fit in an environment variable.
+	writeAtomic(g.t, out+".job", job)
 	exe, err := os.Executable()
 	if err != nil {
 		g.t.Fatal(err)
@@ -1074,7 +1134,7 @@ func (g *group) applyInChild(c change, hold stage) {
 		g.t.Fatal(err)
 	}
 	cmd := exec.Command(exe, "-test.run=^TestPhoneChangeChild$")
-	cmd.Env = append(os.Environ(), changeChildEnv+"="+string(job))
+	cmd.Env = append(os.Environ(), changeChildEnv+"="+out+".job")
 	cmd.Stdout, cmd.Stderr = logf, logf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	if err := cmd.Start(); err != nil {
@@ -1125,7 +1185,8 @@ func must[T any](v T, err error) T {
 // the change again, which completes an earlier attempt's result or makes the
 // change anew. Also a kill once both computers have the change, and once
 // only one computer has it while the other is off: then the change runs
-// again and is confirmed by that one.
+// again and is confirmed by that one. Until the phone is back, each computer
+// holds the old files or the whole change.
 func TestPhoneChangeKill(t *testing.T) {
 	defer setCloseTimeout(time.Second)()
 	files := map[string][]byte{"keep.bin": randomData(1, 1000)}
@@ -1177,6 +1238,7 @@ func TestPhoneChangeKill(t *testing.T) {
 					g.applyInChild(c, stages[i])
 				}
 				g.phone.kill()
+				assertCutOff(t, g, before, removed, added)
 				g.phone.startBridge()
 				if typ := g.phone.folderType(); typ != "receiveonly" {
 					t.Fatalf("phone started %s", typ)
@@ -1732,6 +1794,9 @@ func TestPhoneChangeFolderKill(t *testing.T) {
 				g.waitSettled()
 			}
 			g.phone.kill()
+			removed := []string{from + "/a.bin", from + "/sub/b.bin"}
+			added := map[string][]byte{to + "/a.bin": files["photos/a.bin"], to + "/sub/b.bin": files["photos/sub/b.bin"]}
+			assertCutOff(t, g, before, removed, added)
 			g.phone.startBridge()
 			assertOnlyIgnore(t, g.phone)
 			assertNoDirs(t, g.phone)
@@ -1740,8 +1805,7 @@ func TestPhoneChangeFolderKill(t *testing.T) {
 				t.Fatalf("run again: %s %+v", got, g.last)
 			}
 			g.waitSettled()
-			assertPeers(t, g, before, []string{from + "/a.bin", from + "/sub/b.bin"},
-				map[string][]byte{to + "/a.bin": files["photos/a.bin"], to + "/sub/b.bin": files["photos/sub/b.bin"]})
+			assertPeers(t, g, before, removed, added)
 			for _, p := range g.peers {
 				if p.has(from) || !isDir(p, to+"/empty") {
 					t.Errorf("%s: directories not moved", p.name)
@@ -1750,6 +1814,60 @@ func TestPhoneChangeFolderKill(t *testing.T) {
 			assertRestored(t, g)
 		})
 		from = to
+	}
+}
+
+// A large folder takes several index messages. The phone is killed right
+// after its scan, while they are on their way, and never comes back: every
+// file is still on every computer, under its old or its new name.
+func TestPhoneChangeLargeFolderCutOff(t *testing.T) {
+	const count = 1200
+	files := map[string][]byte{"other.bin": randomData(1, 1000)}
+	var names []string
+	for i := range count {
+		name := fmt.Sprintf("%04d.bin", i)
+		names = append(names, name)
+		files["photos/"+name] = fmt.Appendf(nil, "file %d", i)
+	}
+	g := newGroup(t, 2, files)
+	for _, name := range names {
+		g.hold("photos/" + name)
+	}
+	g.applyInChild(change{Kind: "rename", From: "photos", To: "moved", Directory: true, Files: names}, stageScan)
+	g.phone.kill()
+
+	var last map[string][32]byte
+	var since time.Time
+	waitFor(t, waitTimeout, "the computers to come to rest", func() bool {
+		all := map[string][32]byte{}
+		for _, p := range g.peers {
+			now, ok := contents(p)
+			if !ok || !p.synced() && len(now) == 0 {
+				return false
+			}
+			for name, sum := range now {
+				all[p.name+"/"+name] = sum
+			}
+		}
+		if !maps.Equal(all, last) {
+			last, since = all, time.Now()
+		}
+		return time.Since(since) > 2*cutOffQuiet
+	})
+	for _, p := range g.peers {
+		old, moved := 0, 0
+		now, _ := contents(p)
+		for name, data := range files {
+			sum := sha256.Sum256(data)
+			if now[name] == sum {
+				old++
+			} else if now["moved/"+strings.TrimPrefix(name, "photos/")] == sum {
+				moved++
+			} else {
+				t.Errorf("%s lost %s", p.name, name)
+			}
+		}
+		result(t, "%s: %d files under the old name, %d only under the new one", p.name, old, moved)
 	}
 }
 

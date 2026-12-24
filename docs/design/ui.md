@@ -140,6 +140,10 @@ why it cannot: Offline mode, Syncthing is starting or could not start, or a sync
 before a restored ID goes in. After a restore that leaves computers which do not know the phone's
 ID, a one-time dialog says each has to accept the phone once, with Show my device ID.
 The first screen has Restore from backup… beside Show my device ID.
+Reset Avoska… is the last row, after Privacy policy. Its first dialog puts the warning about changes
+not sent yet on top, in the error colour, and ends with a Save backup… button; Continue opens the
+second, with Reset. Both scroll, and their buttons stay in view on a 320 dp screen with text at twice
+its size.
 Tapping a device or folder in Settings opens a bottom sheet with the item name, icon, ID and
 state. The device ID is selectable. Folder sheets show how much data is on the phone and
 have an Open action. Remove opens a confirmation dialog. For a folder, the dialog gives the

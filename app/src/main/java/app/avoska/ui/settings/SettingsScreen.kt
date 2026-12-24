@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -40,6 +41,7 @@ import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AppTopBar
 import app.avoska.ui.common.formatSize
 import app.avoska.ui.theme.LocalStatusColors
+import kotlinx.coroutines.flow.first
 
 @Composable
 internal fun SettingsScreen(
@@ -62,6 +64,7 @@ internal fun SettingsScreen(
     onOpenFolder: (folderId: String) -> Unit = {},
     onSaveBackup: () -> Unit = {},
     onRestoreBackup: () -> Unit = {},
+    onReset: () -> Unit = {},
     deviceRequests: @Composable () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -71,6 +74,13 @@ internal fun SettingsScreen(
     LaunchedEffect(viewModel, context) {
         viewModel.removalMessages.collect { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
     }
+    val scroll = rememberScrollState()
+    LaunchedEffect(viewModel) {
+        if (viewModel.revealEnd) {
+            viewModel.revealEnd = false
+            scroll.scrollTo(snapshotFlow { scroll.maxValue }.first { it != Int.MAX_VALUE })
+        }
+    }
     var showAbout by rememberSaveable { mutableStateOf(false) }
     Scaffold(
         topBar = { AppTopBar(stringResource(R.string.settings), onBack = onBack) },
@@ -79,7 +89,7 @@ internal fun SettingsScreen(
         Column(
             Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(padding)
                 .padding(bottom = 16.dp),
         ) {
@@ -191,6 +201,7 @@ internal fun SettingsScreen(
                     }
                 },
             )
+            SettingsRow(title = stringResource(R.string.reset_avoska), onClick = onReset)
         }
     }
     sheet?.let {

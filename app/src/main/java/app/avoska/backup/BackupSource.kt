@@ -8,6 +8,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.Properties
 
@@ -45,15 +46,22 @@ internal class BackupSource(private val files: File) {
     }
 
     /**
-     * The identity entity of this phone ([androidId]), or null when there is no identity to keep: none
-     * yet, one that a restore replaces, or one Syncthing has not started with.
+     * The identity of this phone ([androidId]) for the backup. The stored one is outdated only after a
+     * reset ([wasReset]), while the phone has no identity or a new one Syncthing has not reported yet.
+     * A phone without an identity that was not reset can have lost a restore: the copy stays.
      */
-    fun identity(androidId: String?): ByteArray? {
-        if (androidId.isNullOrBlank()) return null
-        val identity = IdentityStore(File(files, "syncthing"), pending).read() ?: return null
-        val id = DeviceIds.ofCertificate(identity.cert) ?: return null
-        if (id != StatusCache(File(files, "status.json")).load()?.thisDeviceId) return null
-        return IdentityEntity.encode(identity, androidId)
+    fun identity(androidId: String?, wasReset: Boolean): PhoneIdentity {
+        val store = IdentityStore(File(files, "syncthing"), pending)
+        val identity = store.read()
+            ?: return if (wasReset && store.isAbsent()) PhoneIdentity.Outdated else PhoneIdentity.Unknown
+        val id = DeviceIds.ofCertificate(identity.cert) ?: return PhoneIdentity.Unknown
+        val statusFile = File(files, "status.json")
+        val reported = StatusCache(statusFile).load()?.thisDeviceId
+        if (id == reported) {
+            return if (androidId.isNullOrBlank()) PhoneIdentity.Unknown else PhoneIdentity.Current(IdentityEntity.encode(identity, androidId))
+        }
+        val notReported = reported?.isEmpty() ?: Files.notExists(statusFile.toPath())
+        return if (wasReset && notReported && pending.isAbsent()) PhoneIdentity.Outdated else PhoneIdentity.Unknown
     }
 
     /**
@@ -143,12 +151,25 @@ internal object IdentityEntity {
     private fun phone(androidId: String) = sha256("avoska-identity-$VERSION:$androidId".toByteArray(Charsets.UTF_8))
 }
 
+/** What the phone has for the identity entity. */
+internal sealed interface PhoneIdentity {
+    /** The identity Syncthing runs with. */
+    class Current(val entity: ByteArray) : PhoneIdentity
+
+    /** The backup's copy is of an identity that a reset removed. */
+    data object Outdated : PhoneIdentity
+
+    /** Unreadable, being restored, or possibly not restored: nothing to conclude from. */
+    data object Unknown : PhoneIdentity
+}
+
 /** What one backup run does with the identity entity. */
 internal sealed interface IdentityStep {
     val state: String
 
     data object Delete : IdentityStep { override val state = NO_IDENTITY }
-    data class Keep(override val state: String) : IdentityStep
+    /** [current]: the backup holds the identity the phone runs with. */
+    data class Keep(override val state: String, val current: Boolean = false) : IdentityStep
     class Write(val entity: ByteArray, override val state: String) : IdentityStep
 }
 
@@ -156,18 +177,29 @@ private const val NO_IDENTITY = "none"
 
 /**
  * One backup run for the identity, which leaves the phone only encrypted on it, for the backup: never
- * in a [transfer], where the new phone would share it. With the switch off or without encryption
- * the copy in the backup goes, unless [oldState] says there is none.
+ * in a [transfer], where the new phone would share it. With the switch off, without encryption or after
+ * a reset the copy in the backup goes, unless [oldState] says there is none.
  */
-internal fun identityStep(enabled: Boolean, encrypted: Boolean, transfer: Boolean, oldState: String, entity: () -> ByteArray?): IdentityStep {
+internal fun identityStep(enabled: Boolean, encrypted: Boolean, transfer: Boolean, oldState: String, phone: () -> PhoneIdentity): IdentityStep {
     val keep = IdentityStep.Keep(oldState)
-    if (!enabled) return if (oldState == NO_IDENTITY) keep else IdentityStep.Delete
+    val delete = if (oldState == NO_IDENTITY) keep else IdentityStep.Delete
+    if (!enabled) return delete
     if (transfer) return keep
-    if (!encrypted) return if (oldState == NO_IDENTITY) keep else IdentityStep.Delete
-    val bytes = entity() ?: return keep
+    if (!encrypted) return delete
+    val bytes = when (val identity = phone()) {
+        is PhoneIdentity.Current -> identity.entity
+        PhoneIdentity.Outdated -> return delete
+        PhoneIdentity.Unknown -> return keep
+    }
     val hash = sha256(bytes)
-    return if (hash == oldState) keep else IdentityStep.Write(bytes, hash)
+    return if (hash == oldState) IdentityStep.Keep(hash, current = true) else IdentityStep.Write(bytes, hash)
 }
+
+/**
+ * After [step] the copy is of an identity from after the last reset, so a later loss of the data is no
+ * reset. If the run then fails, the phone still has the identity and the next run writes it.
+ */
+internal fun endsReset(step: IdentityStep) = step is IdentityStep.Write || step is IdentityStep.Keep && step.current
 
 /** What Android keeps from one backup run for the next: the state of each entity, empty when unknown. */
 internal data class BackupState(val settings: String = "", val identity: String = "") {

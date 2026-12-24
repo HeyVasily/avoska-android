@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.WindowInsets
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTouchHeightIsEqualTo
 import androidx.compose.ui.test.assertTouchWidthIsEqualTo
 import androidx.compose.ui.test.captureToImage
@@ -28,6 +29,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
@@ -90,6 +92,28 @@ class PlaybackBarTest {
         }
         compose.onNodeWithText(video.name).assertDoesNotExist()
         assertTrue("the screens take its place", compose.onNodeWithTag("screens").getUnclippedBoundsInRoot().bottom >= bar.bottom)
+    }
+
+    /** Reset Avoska… is the last row, so the bar is right under it. */
+    @Test
+    fun theDialogsOfAResetOpenOverTheBar() {
+        val container = AppContainer(compose.activity.applicationContext, demo = true)
+        container.backgroundVideo.value = video
+        compose.setContent { AvoskaTheme { AppNavigation(container, listOf(Screen.Files(DemoData.FOLDER_ID), Screen.Settings), onExit = {}) } }
+        fun text(id: Int) = compose.onNodeWithText(compose.activity.getString(id))
+        text(R.string.reset_avoska).performScrollTo()
+        val row = text(R.string.reset_avoska).getUnclippedBoundsInRoot()
+        val bar = compose.onNodeWithText(video.name).getUnclippedBoundsInRoot()
+        assertTrue("the row at $row ends above the bar at $bar", row.bottom <= bar.top)
+        text(R.string.reset_avoska).performClick()
+        text(R.string.reset_title).assertIsDisplayed()
+        text(R.string.reset_continue).assertIsDisplayed().performClick()
+        text(R.string.reset_confirm_title).assertIsDisplayed()
+        text(R.string.reset_action).assertIsDisplayed()
+        text(R.string.cancel).assertIsDisplayed().performClick()
+        text(R.string.reset_confirm_title).assertDoesNotExist()
+        compose.onNodeWithText(video.name).assertIsDisplayed()
+        control(R.string.playback_bar_pause).assertIsDisplayed()
     }
 
     @Test

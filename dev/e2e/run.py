@@ -13,13 +13,12 @@ import urllib.parse
 from time import monotonic
 import traceback
 
-from dev.e2e.backup import BackupCases, repeated_errors
+from dev.e2e.backup import FOLDER, BackupCases, repeated_errors
 from dev.e2e.device import DEV, PKG, REFUSED, Device, Failure, evaluate, negate, waits
 from dev.e2e.screen import SCREENS, ScreenReader
 from dev.e2e.ui import UI
 from dev.resilience.peer import Peer, PeerExited, http_request
 
-FOLDER = "e2e-media"
 LABEL = "Test media"
 # A second folder of the slow computer.
 MORE_FOLDER = "e2e-more"

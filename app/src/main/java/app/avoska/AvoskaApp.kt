@@ -1,6 +1,7 @@
 package app.avoska
 
 import android.app.Application
+import android.content.Context
 import androidx.work.Configuration
 import app.avoska.diagnostics.DiagnosticLog
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +14,12 @@ class AvoskaApp : Application(), Configuration.Provider {
         // behind them: on a phone with two cores two such runs would wait forever.
         .setTaskExecutor(Dispatchers.IO.asExecutor())
         .build()
+
+    /** Before the content providers and any store, also in the process of the backup agent. */
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        AppReset.resume(base)
+    }
 
     override fun onCreate() {
         super.onCreate()
