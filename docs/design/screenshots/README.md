@@ -15,6 +15,7 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Files, On device tab grouped by folder | `files-on-device-light.png` | `files-on-device-dark.png` | `files.html` |
 | Tap to open, downloading | `files-tap-download-light.png` | `files-tap-download-dark.png` | none |
 | Tap to open, metered confirmation | `files-metered-download-light.png` | `files-metered-download-dark.png` | none |
+| Files, syncing, on a 320 dp screen with text at twice its size | `files-syncing-small-light.png` | `files-syncing-small-dark.png` | none |
 | Files, syncing with the time left | `files-syncing-light.png` | `files-syncing-dark.png` | `files.html` |
 | File menu, file on the phone | `files-menu-light.png` | `files-menu-dark.png` | `files-states.html` |
 | Search with results from every folder | `files-search-light.png` | `files-search-dark.png` | none |

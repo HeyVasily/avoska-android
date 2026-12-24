@@ -1,5 +1,6 @@
 package app.avoska.ui.files
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.rememberScrollState
@@ -20,8 +21,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.avoska.R
@@ -32,9 +35,13 @@ import app.avoska.ui.common.AppTopBar
 import app.avoska.ui.common.SettingsAction
 import app.avoska.ui.common.FolderAge
 import app.avoska.ui.common.folderAgeText
+import app.avoska.ui.common.statusText
 import app.avoska.ui.common.TextAndActions
 import app.avoska.ui.settings.SettingsRow
 import app.avoska.ui.settings.passwordProblem
+
+/** The text size, as Android's font scale, from which the header of Files is laid out for large text. */
+private const val LARGE_TEXT = 1.5f
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -51,30 +58,47 @@ internal fun FilesTopBar(
 ) {
     val connection = details.connection
     var showStatus by rememberSaveable { mutableStateOf(false) }
-    AppTopBar(
-        title = title,
-        onBack = onBack,
-        subtitle = connectionText(connection),
-        subtitleSuffix = folderAgeText(age),
-        onSubtitleClick = { showStatus = true },
-        subtitleColor = if (connection is Connection.Online) {
-            LocalStatusColors.current.ok
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        actions = {
-            actions()
-            SettingsAction(onOpenSettings)
-        },
-    )
+    val status = connectionText(connection)
+    val ageText = folderAgeText(age)
+    val statusColor = if (connection is Connection.Online) LocalStatusColors.current.ok else MaterialTheme.colorScheme.onSurfaceVariant
+    // Beside the buttons a large text has room for a few letters per line, and the header would fill
+    // a small screen: the status then takes one line of its own, and its sheet says all of it.
+    val largeText = LocalDensity.current.fontScale >= LARGE_TEXT
+    Column {
+        AppTopBar(
+            title = title,
+            onBack = onBack,
+            subtitle = status.takeUnless { largeText },
+            subtitleSuffix = ageText,
+            onSubtitleClick = { showStatus = true },
+            subtitleColor = statusColor,
+            titleMaxLines = if (largeText) 2 else Int.MAX_VALUE,
+            actions = {
+                actions()
+                SettingsAction(onOpenSettings)
+            },
+        )
+        if (largeText) {
+            Text(
+                statusText(status, ageText),
+                modifier = Modifier.fillMaxWidth().clickable { showStatus = true }.padding(horizontal = 16.dp),
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = statusColor,
+            )
+        }
+    }
     if (showStatus) {
         ModalBottomSheet(onDismissRequest = { showStatus = false }) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
                 Text(
-                    connectionText(connection),
+                    status,
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
+                if (largeText) ageText?.let { Text(it, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
                 details.advice?.let {
                     Text(stringResource(it), modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                 }

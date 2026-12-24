@@ -28,6 +28,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
@@ -82,21 +84,17 @@ fun AppTopBar(
     onSubtitleClick: (() -> Unit)? = null,
     /** Follows [subtitle] after a separator, in the secondary text colour. */
     subtitleSuffix: String? = null,
+    titleMaxLines: Int = Int.MAX_VALUE,
     actions: @Composable () -> Unit = {},
 ) {
     TopAppBar(
         modifier = modifier,
         title = {
             Column {
-                Text(title, style = MaterialTheme.typography.titleLarge)
+                Text(title, style = MaterialTheme.typography.titleLarge, maxLines = titleMaxLines, overflow = TextOverflow.Ellipsis)
                 if (subtitle != null) {
-                    val separator = stringResource(R.string.separator)
-                    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
                     Text(
-                        buildAnnotatedString {
-                            append(subtitle)
-                            if (subtitleSuffix != null) withStyle(SpanStyle(color = secondary)) { append(separator + subtitleSuffix) }
-                        },
+                        statusText(subtitle, subtitleSuffix),
                         modifier = if (onSubtitleClick != null) Modifier.clickable(onClick = onSubtitleClick) else Modifier,
                         fontSize = 13.sp,
                         lineHeight = 18.sp,
@@ -115,6 +113,17 @@ fun AppTopBar(
         actions = { actions() },
         colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
     )
+}
+
+/** [status], then [suffix] after a separator in the secondary text colour. */
+@Composable
+internal fun statusText(status: String, suffix: String?): AnnotatedString {
+    val separator = stringResource(R.string.separator)
+    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    return buildAnnotatedString {
+        append(status)
+        if (suffix != null) withStyle(SpanStyle(color = secondary)) { append(separator + suffix) }
+    }
 }
 
 /** The gear that opens Settings, at the end of a top bar. */

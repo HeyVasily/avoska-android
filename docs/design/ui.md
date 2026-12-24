@@ -54,6 +54,10 @@ header moves it too, so a long header, such as several banners in landscape, can
 away. The status bar area stays covered. The header stays while the list is too short to
 scroll, in search, and over a message.
 
+With text at 1.5 times its size or larger, the connection status takes one line of its own under
+the title and the title at most two, so a 320 dp screen with text at twice its size still shows a
+whole file row while a sync runs. A tap on the status says all of it.
+
 Pulling the list down, on either tab or on a message such as "Connect …", shows Material's pull to
 refresh indicator under the tabs until a computer of the folder sent its list, or for 30 seconds. The
 folder list has the same gesture under its top bar. Search has none.
@@ -183,7 +187,8 @@ folder list show "1 computer is not ready yet." with Finish setup as a banner.
 Requests to connect show the same card on Your computers, My device ID and in the Devices section
 in Settings. Files shows the one-time introducer offer as a banner.
 A device sheet shows the Introducer switch, the name of the device that introduced it and Rename…,
-whose dialog says "The name on this phone. Leave it empty for the computer's own name."
+whose dialog says "The name on this phone. Leave it empty for the computer's own name." Under it is
+one line per folder whose offer was ignored, "Stop ignoring “Videos”"; the sheet scrolls when they need it.
 On My device ID, Share sends the device ID with the line “In Syncthing choose Add Remote
 Device and paste this ID”. Copy copies the ID alone.
 
