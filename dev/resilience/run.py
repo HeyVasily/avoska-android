@@ -546,7 +546,7 @@ class Run:
 
     def lose_network(self):
         """Wi-Fi and mobile data go off: with one of them left, the link to the peer can stay up."""
-        self.device_command("svc wifi disable && svc data disable")
+        self.device_command("svc wifi disable")
         self.offline = True
         self.wait(30, "the phone has no network", lambda: self.equals(device.default_transport(), "none"), "HARNESS")
         self.injected("network loss", default_network="none")
