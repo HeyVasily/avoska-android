@@ -375,8 +375,7 @@ class PhoneChanges(
         fun nameProblem(path: String): ChangeRefusal? {
             if (path.isEmpty() || path.startsWith("/") || path.endsWith("/")) return ChangeRefusal.INVALID_NAME
             val parts = path.split('/')
-            if (parts.first().startsWith(".st") || parts.last().startsWith(".syncthing.") ||
-                parts.last().startsWith("~syncthing~")) return ChangeRefusal.INVALID_NAME
+            if (parts.first().startsWith(".st") || parts.any { it.startsWith(".syncthing.") || it.startsWith("~syncthing~") }) return ChangeRefusal.INVALID_NAME
             for (part in parts) {
                 if (part.isEmpty() || part == "." || part == "..") return ChangeRefusal.INVALID_NAME
                 if (part.any { it.code < 0x20 || it.code == 0x7f || it in "<>:\"\\|?*" }) return ChangeRefusal.INVALID_NAME

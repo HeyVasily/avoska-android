@@ -30,6 +30,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/syncthing/syncthing/lib/config"
 	"github.com/syncthing/syncthing/lib/model"
@@ -388,8 +390,11 @@ func validChange(c changeRequest) error {
 		if !fs.ValidPath(p) || p == "." || strings.ContainsRune(p, '\\') || !ignoreSafe(p) {
 			return fmt.Errorf("invalid change path %q", p)
 		}
-		first := strings.SplitN(p, "/", 2)[0]
-		if strings.HasPrefix(first, ".st") || strings.HasPrefix(path.Base(p), ".syncthing.") || strings.HasPrefix(path.Base(p), "~syncthing~") {
+		// Syncthing skips a temporary name at any level with everything in it.
+		parts := strings.Split(p, "/")
+		if strings.HasPrefix(parts[0], ".st") || slices.ContainsFunc(parts, func(part string) bool {
+			return strings.HasPrefix(part, ".syncthing.") || strings.HasPrefix(part, "~syncthing~")
+		}) {
 			return fmt.Errorf("change path %q is reserved for Syncthing", p)
 		}
 		// Syncthing composes its patterns and index names, but not the path it matches.
@@ -1377,7 +1382,12 @@ func escapePattern(name string) string {
 		}
 		b.WriteRune(r)
 	}
-	return b.String()
+	pattern := b.String()
+	// Syncthing trims every line, and a parent directory can end in a space.
+	if last, size := utf8.DecodeLastRuneInString(pattern); unicode.IsSpace(last) {
+		return pattern[:len(pattern)-size] + "[" + string(last) + "]"
+	}
+	return pattern
 }
 
 // ancestors returns the parent directories of a folder-relative path,

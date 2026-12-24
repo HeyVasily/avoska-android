@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/syncthing/syncthing/lib/discover"
 	"github.com/syncthing/syncthing/lib/fs"
@@ -60,7 +61,8 @@ func FuzzIgnoreLines(f *testing.F) {
 				}
 			}
 		}
-		if len(from)+len(to)+len(names) > 2000 || validChange(req) != nil {
+		// Syncthing's glob library panics on invalid UTF-8, which no path in the index has.
+		if len(from)+len(to)+len(names) > 2000 || !utf8.ValidString(probe) || validChange(req) != nil {
 			t.Skip()
 		}
 		var files []string
