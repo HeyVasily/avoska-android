@@ -11,13 +11,17 @@ import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -38,6 +42,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.core.app.ActivityOptionsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -60,6 +66,7 @@ import app.avoska.ui.pairing.KeepScreenOnWhileWaiting
 import app.avoska.ui.pairing.ScannedCode
 import app.avoska.ui.pairing.SetupViewModel
 import app.avoska.ui.theme.AvoskaTheme
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -212,6 +219,34 @@ class ComputersScreenTest {
         compose.onNodeWithText(label(R.string.try_again)).performScrollTo().performClick()
         compose.onNodeWithText(label(R.string.computer_not_saved), substring = true).assertDoesNotExist()
         compose.onNodeWithText(label(R.string.computer_looking), substring = true).performScrollTo().assertIsDisplayed()
+    }
+
+    /** The card stands in the way of nothing: all of it can be read and its button tapped at 320 dp with large text. */
+    @Test
+    fun aComputerNobodyFoundShowsWhatToCheckOnASmallScreenWithLargeText() {
+        val refreshes = AtomicInteger()
+        val demo = demo(empty.copy(devices = listOf(Device(DemoData.SCANNED_DEVICE_ID, null, connected = false))))
+        val engine = object : SyncEngine by demo {
+            override suspend fun refreshList(folderId: String?): Boolean = false.also { refreshes.incrementAndGet() }
+        }
+        settings.updateSetup { Setup(setOf(DemoData.SCANNED_DEVICE_ID)) }
+        val model = SetupViewModel(engine, settings, searchMillis = 0)
+        compose.setContent {
+            AvoskaTheme {
+                Box(Modifier.requiredSize(320.dp, 568.dp)) {
+                    CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                        ComputersScreen(model, onBack = null, onOpenFiles = {}, onShowDeviceId = {}, onOfferPassword = { _, _ -> })
+                    }
+                }
+            }
+        }
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(label(R.string.checks_title)).fetchSemanticsNodes().isNotEmpty() }
+        val id = DeviceIds.short(DemoData.SCANNED_DEVICE_ID)
+        for (text in listOf(label(R.string.checks_online), label(R.string.checks_id, id), label(R.string.checks_paused), label(R.string.checks_keeps_looking))) {
+            compose.onNodeWithText(text).performScrollTo().assertIsDisplayed()
+        }
+        compose.onNodeWithText(label(R.string.look_again)).performScrollTo().performClick()
+        compose.waitUntil(10_000) { refreshes.get() == 1 }
     }
 
     @Test

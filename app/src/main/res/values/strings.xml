@@ -482,6 +482,17 @@
     <!-- A computer's state on Your computers. -->
     <string name="computer_adding">Adding…</string>
     <string name="computer_looking">Looking for it…</string>
+    <!-- After a minute; the search goes on, and a card below says what to check. -->
+    <string name="computer_not_found">Not found yet</string>
+    <!-- Card under the computers on Your computers while one is not found: what to check on it. -->
+    <string name="checks_title">Check on the computer</string>
+    <string name="checks_online">1. It is on and online, and Syncthing is running.</string>
+    <!-- Actions and Show ID are the menu and its item in Syncthing: use Syncthing’s own translation, see pairing_confirm_step. %1$s is the first seven characters of the device ID. -->
+    <string name="checks_id">2. Its ID starts with %1$s. To see it, open Actions, then Show ID.</string>
+    <!-- The same when several computers are not found. -->
+    <string name="checks_ids">2. Its ID matches the one here. To see it, open Actions, then Show ID.</string>
+    <string name="checks_paused">3. This phone is not paused or ignored in its Syncthing.</string>
+    <string name="checks_keeps_looking">Avoska keeps looking while this screen is open.</string>
     <string name="computer_awaiting_approval">Found. Waiting for approval</string>
     <plurals name="computer_ready">
         <item quantity="one">Ready · %1$d folder</item>

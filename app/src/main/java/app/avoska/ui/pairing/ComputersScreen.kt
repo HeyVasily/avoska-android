@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -477,10 +478,42 @@ private fun Computers(state: SetupUiState, viewModel: SetupViewModel) {
         Modifier.semantics { liveRegion = LiveRegionMode.Polite },
     )
     state.computers.forEach { ComputerItem(it, onSaveAgain = { viewModel.saveAgain(it.id) }, onRemove = { viewModel.remove(setOf(it.id)) }) }
+    val notFound = state.computers.filter { it.state == ComputerState.NOT_FOUND }
     val waiting = listOf(ComputerState.CONNECTING, ComputerState.LOOKING, ComputerState.AWAITING_APPROVAL)
     when {
+        notFound.isNotEmpty() -> ComputerChecks(notFound.singleOrNull()?.id, viewModel::lookAgain)
         state.computers.any { it.state in waiting } -> Hint(stringResource(R.string.pairing_keep_open))
         state.computers.any { it.state == ComputerState.CONNECTED } -> Hint(stringResource(R.string.computers_share_folder))
+    }
+}
+
+/** What to check on a computer nobody found: [id] is it, or null when there are several. */
+@Composable
+private fun ComputerChecks(id: String?, onLookAgain: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+    ) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                stringResource(R.string.checks_title),
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            Text(stringResource(R.string.checks_online))
+            Text(id?.let { stringResource(R.string.checks_id, DeviceIds.short(it)) } ?: stringResource(R.string.checks_ids))
+            Text(stringResource(R.string.checks_paused))
+            Text(
+                stringResource(R.string.checks_keeps_looking),
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = onLookAgain, contentPadding = PaddingValues(0.dp), modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(stringResource(R.string.look_again), fontSize = 16.sp)
+            }
+        }
     }
 }
 
@@ -498,6 +531,8 @@ private fun ComputerItem(row: ComputerRow, onSaveAgain: () -> Unit, onRemove: ()
                     ComputerState.CONNECTING -> stringResource(R.string.status_connecting)
                     ComputerState.NOT_CONNECTED -> stringResource(R.string.computer_never_connected)
                     ComputerState.LOOKING -> stringResource(R.string.computer_looking)
+                    ComputerState.NOT_FOUND -> stringResource(R.string.computer_not_found)
+                    ComputerState.NO_NETWORK -> stringResource(R.string.status_no_network)
                     ComputerState.AWAITING_APPROVAL -> stringResource(R.string.computer_awaiting_approval)
                     ComputerState.CONNECTED -> stringResource(R.string.connected)
                     ComputerState.READY -> pluralStringResource(R.plurals.computer_ready, row.folders, row.folders)
@@ -509,6 +544,7 @@ private fun ComputerItem(row: ComputerRow, onSaveAgain: () -> Unit, onRemove: ()
                 color = when (row.state) {
                     ComputerState.CONNECTED, ComputerState.READY -> LocalStatusColors.current.ok
                     ComputerState.NOT_SAVED -> MaterialTheme.colorScheme.error
+                    ComputerState.NOT_FOUND, ComputerState.NO_NETWORK -> LocalStatusColors.current.warn
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
             )
