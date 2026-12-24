@@ -34,6 +34,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/syncthing/syncthing/lib/config"
+	stfs "github.com/syncthing/syncthing/lib/fs"
 	"github.com/syncthing/syncthing/lib/model"
 	"github.com/syncthing/syncthing/lib/protocol"
 	"github.com/syncthing/syncthing/lib/scanner"
@@ -390,11 +391,18 @@ func validChange(c changeRequest) error {
 		if !fs.ValidPath(p) || p == "." || strings.ContainsRune(p, '\\') || !ignoreSafe(p) {
 			return fmt.Errorf("invalid change path %q", p)
 		}
-		// Syncthing announces no file or folder with a temporary name, at any level of a path.
-		parts := strings.Split(p, "/")
-		if strings.HasPrefix(parts[0], ".st") || slices.ContainsFunc(parts, func(part string) bool {
-			return strings.HasPrefix(part, ".syncthing.") || strings.HasPrefix(part, "~syncthing~")
-		}) {
+		// The phone makes no name like Syncthing's own; a computer's name has only the real ones.
+		reserved := stfs.IsInternal(p)
+		if c.To != "" && isUnder(p, c.To) {
+			reserved = strings.HasPrefix(p, ".st")
+		}
+		// Syncthing announces no file with a temporary name. It does announce the files of a
+		// folder with one, which a change can delete and move, but never that folder: the phone
+		// makes one only inside a folder it moves.
+		if stfs.IsTemporary(p) && (p == c.To || !slices.Contains(old, p) && !slices.Contains(made, p)) {
+			reserved = true
+		}
+		if reserved {
 			return fmt.Errorf("change path %q is reserved for Syncthing", p)
 		}
 		// Syncthing composes its patterns and index names, but not the path it matches.
@@ -759,8 +767,9 @@ func (j *changeJob) filePaths() []string {
 // required lists the paths whose result a computer must have: every file
 // path and every directory the change makes. The old directories follow
 // on a computer only when it holds nothing it ignores in them, see confirm.
+// A directory with a temporary name is never announced.
 func (j *changeJob) required() []string {
-	return append(j.filePaths(), j.madeDirs...)
+	return append(j.filePaths(), slices.DeleteFunc(slices.Clone(j.madeDirs), stfs.IsTemporary)...)
 }
 
 // item returns the file of the change at path p, and whether p is its
@@ -1197,11 +1206,15 @@ func (j *changeJob) confirm(ctx context.Context, r *running) (string, error) {
 	}
 }
 
-// keptDirs lists the old directories whose deletion dev has not announced.
+// keptDirs lists the old directories whose deletion dev has not announced. One with a
+// temporary name has no entry to delete: a computer can keep it, empty.
 func (j *changeJob) keptDirs(r *running, dev protocol.DeviceID) ([]string, error) {
 	in := r.app.Internals
 	var kept []string
 	for _, d := range j.oldDirs {
+		if stfs.IsTemporary(d) {
+			continue
+		}
 		fi, ok, err := in.GlobalFileInfo(j.folder, d)
 		if err != nil {
 			return nil, err

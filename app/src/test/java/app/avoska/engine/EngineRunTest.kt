@@ -159,6 +159,57 @@ class EngineRunTest {
     }
 
     @Test
+    fun aRenameIsQueuedUnderTheNameSyncthingAnnounces() = runBlocking {
+        withTimeout(60_000) {
+            val changes = changes()
+            val engine = engine(changes = changes)
+            assertEquals(TransferResult.Finished(2), engine.transfers.run(TransferRequest(SyncKind.SYNC)))
+            engine.setAppVisible(true)
+            engine.status.first { it.listSource == ListSource.LIVE }
+            engine.fileList(FOLDER, "").first { it.entries.size == 2 }
+            assertEquals(null, engine.renameFile(FOLDER, A, "Cafe\u0301.mkv"))
+            assertEquals("Caf\u00e9.mkv", changes.changes.value.single().to)
+        }
+    }
+
+    /** Release 0.8.0 queued temporary names, which Syncthing never announces. */
+    @Test
+    fun aQueuedTemporaryNameFailsAloneAndCanBeCancelled() = runBlocking {
+        withTimeout(60_000) {
+            assertEquals(TransferResult.Finished(2), engine().transfers.run(TransferRequest(SyncKind.SYNC)))
+            queue(
+                """{"id":"1","folder":"$FOLDER","kind":"new","to":"~syncthing~n.mkv","size":4,"state":"queued"}""",
+                """{"id":"2","folder":"$FOLDER","kind":"delete","from":"$A","size":4,"state":"queued"}""",
+            )
+            val changes = changes()
+            changes.outbox.mkdirs()
+            changes.outboxFile("1").writeText("copy")
+            val engine = engine(changes = changes)
+            engine.transfers.run(TransferRequest(SyncKind.SYNC))
+            assertEquals(listOf("2"), syncthing.changes.map { it.id })
+            assertEquals(1 to false, changes.get("1")?.let { it.failures to it.attempted })
+            assertTrue(engine.cancelChange("1"))
+            assertEquals(null, changes.get("1"))
+        }
+    }
+
+    /** An attempt of 0.8.0 deleted the old name on the computers: the phone has the only copy. */
+    @Test
+    fun aRenameToATemporaryNameWhoseOldNameIsGoneIsSentUnderAConflictName() = runBlocking {
+        withTimeout(60_000) {
+            assertEquals(TransferResult.Finished(2), engine().transfers.run(TransferRequest(SyncKind.SYNC)))
+            queue("""{"id":"1","folder":"$FOLDER","kind":"rename","from":"$A","to":"~syncthing~a.mkv","size":4,"state":"queued","attempted":true}""")
+            syncthing.deleted = setOf(A)
+            engine(changes = changes()).transfers.run(TransferRequest(SyncKind.SYNC))
+            val sent = checkNotNull(syncthing.changes.single().to)
+            assertTrue(sent, Regex("a\\.sync-conflict-.*\\.mkv").matches(sent))
+        }
+    }
+
+    private fun queue(vararg entries: String) =
+        File(tmp.root, "changes.json").writeText("""{"version":1,"changes":[${entries.joinToString()}]}""")
+
+    @Test
     fun afterTheSelectionIsLostTheCopiesOnThePhoneStaySelected() = runBlocking {
         withTimeout(60_000) {
             assertEquals(TransferResult.Finished(2), engine().transfers.run(TransferRequest(SyncKind.SYNC)))

@@ -442,7 +442,7 @@ These runs look for defects that no other check names. They run at night in the 
 
 ### Race detector
 
-`bash dev/test-engine.sh --race` runs the bridge's tests three times in random order under Go's race detector. `dev/explore/findings.py` reads the log: a race is a finding unless both of its functions are a pair in `KNOWN_RACES`, races inside the pinned Syncthing that were looked at. Check that list when the pin moves. The log names the seed of the order; add `-test.shuffle=<seed>` to repeat it.
+`bash dev/test-engine.sh --race` runs the bridge's tests three times in random order under Go's race detector. `dev/explore/findings.py` reads the log: a race is a finding unless both of its functions are a pair in `KNOWN_RACES`, races inside the pinned Syncthing that were looked at. Check that list when the pin moves. A known race explains only the failure of the test it was reported in: a test with any other line in its report is a finding, so the bridge's tests log only in verbose runs (`testing.Verbose()`). Each pass is a process of its own, and one that crashed, timed out or did not run is a finding too. The log names the seed of the order; add `-test.shuffle=<seed>` to repeat it.
 
 ### Fuzzing
 

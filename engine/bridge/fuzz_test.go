@@ -46,6 +46,7 @@ func FuzzIgnoreLines(f *testing.F) {
 	f.Add(uint8(4), "dir", "", "f\nsub/deep/g", "dir/sub/deep")
 	f.Add(uint8(0), "", "cafe\u0301.txt", "", "other")
 	f.Add(uint8(0), "", "~syncthing~notes.txt", "", "other")
+	f.Add(uint8(3), "~syncthing~d", "dir", "f\n.syncthing.e/g", "~syncthing~d/h")
 	f.Fuzz(func(t *testing.T, kind uint8, from, to, names, probe string) {
 		req := changeRequest{Kind: []string{"new", "rename", "delete", "rename", "delete"}[kind%5], From: from, To: to, Directory: kind%5 > 2}
 		if req.Directory {
@@ -79,7 +80,8 @@ func FuzzIgnoreLines(f *testing.F) {
 		}
 		listed := append(slices.Clone(files), dirs...)
 		for _, p := range listed {
-			if matcher.Match(p).IsIgnored() {
+			// Syncthing goes into a folder with a temporary name before it asks the matcher.
+			if matcher.Match(p).IsIgnored() && !(slices.Contains(dirs, p) && fs.IsTemporary(p)) {
 				t.Errorf("%q is part of the change and stays ignored by %q", p, lines)
 			}
 		}

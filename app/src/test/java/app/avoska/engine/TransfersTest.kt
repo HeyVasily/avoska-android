@@ -2254,6 +2254,17 @@ class TransfersTest {
     }
 
     @Test
+    fun aChangeThatCanNeverBeSentDoesNotHoldUpItsFolder() = runTest {
+        val f = fixture(ONE)
+        f.backend.changes += listOf(change("a", ONE.folderId), change("b", ONE.folderId))
+        f.backend.unsendable = "a"
+        assertTrue(f.transfers.request(SYNC))
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+        assertEquals(listOf("a" to "failed", "b" to "applied"), f.backend.changeEnds)
+        assertEquals(listOf("a" to 1), f.backend.changes.map { it.id to it.failures })
+    }
+
+    @Test
     fun downloadNowAndASyncWaitingForItsNetworkSendNoChange() = runTest {
         val f = fixture(ONE, TWO)
         f.backend.changes += change("a", ONE.folderId)
@@ -2629,7 +2640,11 @@ class TransfersTest {
 
         override fun pendingChanges() = changes.toList()
 
+        /** The change whose destination Syncthing never announces. */
+        var unsendable: String? = null
+
         override suspend fun startChange(change: PhoneChange): String {
+            if (change.id == unsendable) throw UnsendableChange()
             changeStarts += change.id
             return "job-${change.id}".also { jobs[it] = change }
         }
