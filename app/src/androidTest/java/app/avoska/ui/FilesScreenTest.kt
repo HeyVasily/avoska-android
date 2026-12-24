@@ -1,8 +1,18 @@
 package app.avoska.ui
 
+import android.app.Activity
+import android.app.Instrumentation.ActivityMonitor
+import android.app.Instrumentation.ActivityResult
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -13,25 +23,37 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import app.avoska.AppSettings
 import app.avoska.R
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoFile
 import app.avoska.engine.DemoSyncEngine
+import app.avoska.engine.Entry
+import app.avoska.engine.EntryState
+import app.avoska.engine.FileKind
 import app.avoska.engine.FileRef
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.LocalCopy
 import app.avoska.engine.MB
+import app.avoska.engine.OpenTarget
 import app.avoska.engine.SyncEngine
 import app.avoska.engine.TransferPause
+import app.avoska.open.FileOpener
+import app.avoska.ui.files.FileMenuSheet
+import app.avoska.ui.files.FileRow
 import app.avoska.ui.files.FilesScreen
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.files.SyncBar
 import app.avoska.ui.files.SyncBlock
 import app.avoska.ui.files.SyncBottomBar
 import app.avoska.ui.theme.AvoskaTheme
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -110,7 +132,12 @@ class FilesScreenTest {
     }
 
     @Test
-    fun openWithFromTheFileMenuReportsAMissingCopy() {
+    fun openWithFromTheFileMenuReportsAMissingCopy() = missingCopyIsReportedBy(R.string.action_open_with)
+
+    @Test
+    fun shareFromTheFileMenuReportsAMissingCopy() = missingCopyIsReportedBy(R.string.action_share)
+
+    private fun missingCopyIsReportedBy(menuAction: Int) {
         val file = DemoData.files().first { it.ref.path == "Series/Episode 01.mkv" }
         compose.setContent {
             val scope = rememberCoroutineScope()
@@ -122,18 +149,87 @@ class FilesScreenTest {
             AvoskaTheme { FilesScreen(model, onBack = {}, onOpenFolder = { _, _ -> }, onOpenSettings = {}) }
         }
 
-        val menu = compose.activity.getString(R.string.more_actions, file.ref.name)
-        val action = text(R.string.action_open_with)
         val missing = text(R.string.message_file_missing)
-        compose.waitUntil(10_000) {
-            compose.onAllNodesWithText(file.ref.name).fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithContentDescription(menu).performClick()
+        tapInMenu(file.ref.name, text(menuAction))
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(missing).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(missing).assertIsDisplayed()
+    }
+
+    private fun tapInMenu(name: String, action: String) {
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(name).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription(compose.activity.getString(R.string.more_actions, name)).performClick()
         // The sheet's actions reach the merged tree only once it has slid in.
         compose.waitUntil(5_000) { compose.onAllNodesWithText(action).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(action).performClick()
-        compose.waitUntil(5_000) { compose.onAllNodesWithText(missing).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText(missing).assertIsDisplayed()
+    }
+
+    /** The sheet's window draws the system bars: light ones under a dark menu would stand out. */
+    @Test
+    fun theSystemBarsUnderTheFileMenuFollowTheTheme() {
+        val file = DemoData.files().first { it.ref.path == "Series/Episode 01.mkv" }
+        val entry = Entry(
+            ref = file.ref, kind = FileKind.VIDEO, sizeBytes = MB, modifiedMillis = 0, keep = true,
+            state = EntryState.OnDevice, localBytes = MB, hasLocalCopy = true,
+        )
+        var dark by mutableStateOf(false)
+        compose.setContent {
+            key(dark) { AvoskaTheme(darkTheme = dark) { FileMenuSheet(FileRow(entry), canDownload = true, onAction = {}, onDismiss = {}) } }
+        }
+        for (theme in listOf(false, true)) {
+            compose.runOnIdle { dark = theme }
+            val open = text(R.string.action_open)
+            compose.waitUntil(5_000) { compose.onAllNodesWithText(open).fetchSemanticsNodes().size == 1 }
+            val view = (compose.onNodeWithText(open).fetchSemanticsNode().root as ViewRootForTest).view
+            val window = generateSequence(view.parent) { it.parent }.filterIsInstance<DialogWindowProvider>().first().window
+            val bars = compose.runOnIdle {
+                WindowCompat.getInsetsController(window, view).run { isAppearanceLightNavigationBars to isAppearanceLightStatusBars }
+            }
+            assertEquals("light navigation and status bars, dark theme $theme", !theme to !theme, bars)
+        }
+    }
+
+    /** Opened instead of shared, a video would start the built-in player. */
+    @Test
+    fun shareInTheMenuOfAVideoOpensTheShareSheetForIt() {
+        val file = DemoData.files().first { it.ref.path == "Series/Episode 01.mkv" }
+        val copy = File(compose.activity.filesDir, "library/share-screen-test/${file.ref.name}")
+        copy.parentFile!!.mkdirs()
+        copy.writeText("video")
+        val started = CopyOnWriteArrayList<Intent>()
+        // Records every activity the app starts and lets none of them show.
+        val monitor = object : ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): ActivityResult {
+                started += intent
+                return ActivityResult(Activity.RESULT_OK, null)
+            }
+        }
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.addMonitor(monitor)
+        try {
+            compose.setContent {
+                val scope = rememberCoroutineScope()
+                val engine = remember {
+                    val state = DemoData.initialState().copy(connecting = false, files = mapOf(file.ref to file))
+                    object : SyncEngine by DemoSyncEngine(scope, state, autoAdvance = false) {
+                        override fun openTarget(ref: FileRef) = OpenTarget(copy, ref.name, ref = ref).takeIf { ref == file.ref }
+                    }
+                }
+                val model = viewModel { FilesViewModel(engine, AppSettings(), DemoData.FOLDER_ID, dir = "Series") }
+                AvoskaTheme { FilesScreen(model, onBack = {}, onOpenFolder = { _, _ -> }, onOpenSettings = {}) }
+            }
+            tapInMenu(file.ref.name, text(R.string.action_share))
+            compose.waitUntil(5_000) { started.isNotEmpty() }
+            compose.waitForIdle()
+
+            val chooser = started.single()
+            assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+            val send = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+            assertEquals(Intent.ACTION_SEND, send?.action)
+            assertEquals(FileOpener.uri(compose.activity, copy), send?.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java))
+        } finally {
+            instrumentation.removeMonitor(monitor)
+            copy.parentFile!!.deleteRecursively()
+        }
     }
 
     @Test

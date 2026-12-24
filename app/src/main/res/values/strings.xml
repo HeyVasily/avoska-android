@@ -75,6 +75,8 @@
     <!-- Files: menu and dialogs -->
     <string name="action_open">Open</string>
     <string name="action_open_with">Open with</string>
+    <!-- Menu of a file: sends it to another app, such as a messenger or mail, through Android's share sheet. -->
+    <string name="action_share">Share…</string>
     <string name="action_save_to_downloads">Save to Downloads</string>
     <string name="tap_downloading">Downloading… opens when ready</string>
     <string name="metered_download_title">Download on this network?</string>

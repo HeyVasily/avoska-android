@@ -122,6 +122,10 @@ class BackupTest(unittest.TestCase):
         self.assertEqual(repeated_errors(log(*warnings)), ["W AvoskaEngine: refresh failed after # ms"])
         self.assertEqual(repeated_errors(log(*warnings[:2])), [])
         self.assertEqual(len(repeated_errors(log(*["I AvoskaDiag: Error during restore: IOException"] * 3))), 1)
+        # One exception's stack trace holds the same frame several times: that is one error.
+        trace = ["W AvoskaEngine: read discovery", *["W AvoskaEngine: \tat okhttp3.Chain.proceed(Chain.kt:332)"] * 5, "W AvoskaEngine: \t... 25 more"]
+        self.assertEqual(repeated_errors(log(*trace)), [])
+        self.assertEqual(repeated_errors(log(*trace * 3)), ["W AvoskaEngine: read discovery"])
         for other in ("I AvoskaDiag: Computer connected", "E GoLog   : bind attrib 1", "W dumpsys : about Avoska"):
             self.assertEqual(repeated_errors(log(*[other] * 5)), [])
 
