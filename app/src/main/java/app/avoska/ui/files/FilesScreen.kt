@@ -87,6 +87,8 @@ import app.avoska.engine.NetworkWait
 import app.avoska.engine.TransferClass
 import app.avoska.engine.TransferPause
 import app.avoska.open.FileOpener
+import app.avoska.player.LocalPlaybackBarPlace
+import app.avoska.player.playbackBarEdges
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AccentOutlinedButton
 import app.avoska.ui.common.TextAndActions
@@ -652,16 +654,27 @@ internal fun SyncBottomBar(
 ) {
     // Only when there is work, or as the first hint while nothing is chosen.
     if (bar is SyncBar.Idle && bar.action == null && !bar.showSelectionHint) return
+    val place = LocalPlaybackBarPlace.current
+    DisposableEffect(place?.transferBars) {
+        place?.run { transferBars.intValue++ }
+        onDispose { place?.run { transferBars.intValue-- } }
+    }
+    val video = place?.beside
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)) {
-        Column(
-            Modifier
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
+        Row(
+            Modifier.windowInsetsPadding(if (video == null) WindowInsets.navigationBars else playbackBarEdges),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            when (bar) {
-                is SyncBar.Idle -> IdleBar(bar, onSync)
-                is SyncBar.Running -> RunningBar(bar, onPause, onResume, onStop, onSyncNetwork)
+            Column(
+                Modifier.weight(3f)
+                    .padding(start = 20.dp, end = 16.dp, top = if (video == null) 16.dp else 8.dp, bottom = if (video == null) 24.dp else 8.dp),
+            ) {
+                when (bar) {
+                    is SyncBar.Idle -> IdleBar(bar, onSync)
+                    is SyncBar.Running -> RunningBar(bar, onPause, onResume, onStop, onSyncNetwork)
+                }
             }
+            video?.invoke(Modifier.weight(2f))
         }
     }
 }

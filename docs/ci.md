@@ -71,7 +71,7 @@ detail, and check the source link and Back in both themes. On a successful run t
 `open-source-software-settings-{light,dark}.png`, `open-source-software-{light,dark}.png`, and
 `syncthing-license-{light,dark}.png`. The same artifacts hold `player-*.png`: the player upright, on its
 side and on the smallest screen, and the bar of a video whose player closed on a phone in both themes,
-on the smallest phone with 2x text, on its side and on a tablet.
+on the smallest phone with 2x text (`-none`: the same without the bar), on its side and on a tablet.
 
 ### Gradle dependency cache
 

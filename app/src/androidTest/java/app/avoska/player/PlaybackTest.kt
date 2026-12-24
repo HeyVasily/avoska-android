@@ -1,7 +1,9 @@
 package app.avoska.player
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.app.Instrumentation.ActivityMonitor
+import android.app.Instrumentation.ActivityResult
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
@@ -45,9 +47,14 @@ import app.avoska.engine.OpenTarget
 import app.avoska.engine.waitUntil
 import app.avoska.open.FileOpener
 import app.avoska.open.OpenResult
+import app.avoska.open.ResilienceViewerActivity
 import app.avoska.transfer.TransferIntents
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -86,6 +93,10 @@ class PlaybackTest {
     fun setUp() {
         // A screen left off or locked would keep the player from starting.
         turnScreenOn()
+        // A run of its own in dev/instrumented-tests.sh.
+        if (InstrumentationRegistry.getArguments().getString("notifications") == "denied") {
+            assertFalse("notifications are denied", context.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
+        }
         dir.mkdirs()
         context.assets.open("clip.mp4").use { input -> clip.file.outputStream().use(input::copyTo) }
         foreign.writeText("1\n00:00:00,000 --> 00:02:00,000\nNot the phone's language\n")
@@ -441,6 +452,106 @@ class PlaybackTest {
             instrumentation.uiAutomation.rootInActiveWindow?.packageName == context.packageName && node(clip.name) == null
         }
         assertTrue("the position is kept", savedPosition() >= paused)
+    }
+
+    @Test
+    fun theNotificationReturnsToAVideoThatPlaysOnAfterBack() = inTheApp {
+        open(clip)
+        player { it.seekTo(60_000) }
+        waitUntil("the video is at one minute", 30_000) { savedPosition() >= 60_000 && sessionState() == "PLAYING" }
+        back()
+        waitUntil("the notification stays", 30_000) { notifications().any { it.notification.channelId == PlaybackService.CHANNEL } }
+        opened { playbackNotification().contentIntent.send() }
+        waitUntil("the player shows the video", 30_000) { sessionState() == "PLAYING" && showsPicture() }
+        assertTrue("it plays on where it was", player { it.currentPosition } >= 60_000)
+        assertNull("no bar while the player is open", container.backgroundVideo.value)
+    }
+
+    @Test
+    fun backWhileTheVideoIsFirstReadLeavesItsSoundPlaying() = inTheApp {
+        leaveWhileReading(clip)
+        waitUntil("the sound plays", 30_000) { sessionState() == "PLAYING" && savedPosition() > 60_000 }
+        tap(text(R.string.playback_bar_stop))
+        waitForPlaybackEnd("the bar's cross ends playback and its notification")
+    }
+
+    @Test
+    fun aVideoThatTurnsOutSilentAfterBackEndsWhereItWas() = inTheApp {
+        makeClipSilent()
+        leaveWhileReading(clip)
+        waitForPlaybackEnd("playback and its notification end once the file is read")
+        assertNull(container.backgroundVideo.value)
+        // Not at the video's end, which would drop the position.
+        assertTrue("the position is kept, not ${savedPosition()}", savedPosition() in 60_000L..70_000L)
+    }
+
+    /**
+     * Opens the video at one minute and closes the player in one task of the main thread, as Back does
+     * during the first buffering: Media3 tells the service what the file holds in a later task.
+     */
+    private fun leaveWhileReading(target: OpenTarget) {
+        key = PinnedVideo.open(target.file)!!.use { it.key }.also(keys::add)
+        container.playbackPositions.set(key, 60_000, null)
+        // Starts the service, as the player screen does.
+        val controller = MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java)))
+            .buildAsync().get(30, TimeUnit.SECONDS)
+        val left = CompletableFuture<BackgroundVideo?>()
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                assertTrue("the video opens", container.openVideo(target, language))
+                container.playOrPause()
+                container.leavePlayer()
+                left.complete(container.backgroundVideo.value)
+            } catch (e: Throwable) {
+                left.completeExceptionally(e)
+            } finally {
+                controller.release()
+            }
+        }
+        assertEquals("the video goes on until its sound is known", true, left.get(30, TimeUnit.SECONDS)?.playing)
+    }
+
+    /** The player offers Open with for a video whose sound the phone cannot decode. */
+    @Test
+    fun openWithEndsPlaybackAsTheOtherAppTakesOver() {
+        makeClipSilent()
+        open(clip)
+        player { it.seekTo(60_000) }
+        waitUntil("the video plays at one minute", 30_000) { savedPosition() >= 60_000 && sessionState() == "PLAYING" }
+        val stub = File(context.filesDir, "debug-resilience-viewer")
+        assertTrue(stub.createNewFile())
+        // The system's chooser does not open: its buttons differ between devices.
+        val chooser = CompletableFuture<Intent>()
+        val monitor = object : ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): ActivityResult? {
+                if (intent.action != Intent.ACTION_CHOOSER) return null
+                chooser.complete(intent)
+                return ActivityResult(Activity.RESULT_OK, null)
+            }
+        }
+        instrumentation.addMonitor(monitor)
+        try {
+            tap(text(R.string.action_open_with))
+            val chosen = chooser.get(30, TimeUnit.SECONDS).getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+            assertEquals(ComponentName(instrumentation.context, ResilienceViewerActivity::class.java), chosen?.component)
+        } finally {
+            instrumentation.removeMonitor(monitor)
+            assertTrue(stub.delete())
+        }
+        waitForPlaybackEnd("playback and its notification end with the player")
+        assertNull(container.backgroundVideo.value)
+        waitUntil("the player is closed", 30_000) { activity!!.lifecycle.currentState == Lifecycle.State.DESTROYED }
+        assertTrue("the position is kept", savedPosition() >= 60_000)
+    }
+
+    /** Marks the clip's sound as DTS, which Android has no decoder for; the picture stays. */
+    private fun makeClipSilent() {
+        val bytes = clip.file.readBytes()
+        val esds = String(bytes, Charsets.ISO_8859_1).indexOf("esds")
+        // MPEG-4's object type of the sound: AAC becomes DTS.
+        assertEquals(0x40.toByte(), bytes[esds + 15])
+        bytes[esds + 15] = 0xA9.toByte()
+        clip.file.writeBytes(bytes)
     }
 
     @Test

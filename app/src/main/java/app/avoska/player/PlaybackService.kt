@@ -127,14 +127,15 @@ class PlaybackService : MediaSessionService() {
     /** The player screen closed. */
     private fun leave() {
         closed = true
-        // The tracks are not known until the file is read.
-        val silent = player.currentTracks.let { !it.isEmpty && !it.isTypeSelected(C.TRACK_TYPE_AUDIO) }
-        if (!playsOnWithoutScreen(player.playWhenReady, player.playbackState, silent)) return end()
+        if (!playsOnWithoutScreen(player.playWhenReady, player.playbackState, silent())) return end()
         // Until Media3 has put it in the foreground, only the screen that closes keeps the service.
         startService(Intent(this, PlaybackService::class.java))
         decodeOnlySound()
         publish()
     }
+
+    /** False until the file is read and its tracks are known; [listener] asks again then. */
+    private fun silent() = player.currentTracks.let { !it.isEmpty && !it.isTypeSelected(C.TRACK_TYPE_AUDIO) }
 
     private fun decodeOnlySound() {
         player.trackSelectionParameters =
@@ -255,8 +256,9 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onEvents(player: Player, events: Player.Events) {
-            // Without a player screen there is nothing left to do with a video that is over or cannot play on.
-            if (closed && !ending && (player.playbackState == Player.STATE_ENDED || player.playerError != null)) end() else publish()
+            // Without a player screen there is nothing left to do with a video that is over, cannot play on or turns out silent.
+            val over = player.playbackState == Player.STATE_ENDED || player.playerError != null || silent()
+            if (closed && !ending && over) end() else publish()
         }
     }
 

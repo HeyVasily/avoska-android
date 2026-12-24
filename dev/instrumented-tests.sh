@@ -146,10 +146,20 @@ grep -qE '^OK \([1-9][0-9]* tests?\)$' "$OUT/instrument.txt" || fail "instrument
 for screenshot in open-source-software-settings-light open-source-software-settings-dark \
   open-source-software-light open-source-software-dark syncthing-license-light syncthing-license-dark \
   player-portrait player-landscape player-small player-bar-light player-bar-dark player-bar-small-light \
-  player-bar-small-dark player-bar-landscape player-bar-tablet; do
+  player-bar-small-light-none player-bar-small-dark player-bar-landscape player-bar-tablet; do
   adb exec-out run-as "$PKG" cat "files/$screenshot.png" > "$OUT/$screenshot.png" ||
     fail "could not collect $screenshot.png"
 done
+
+# The bar of a video that plays on works without the permission for notifications. Taking the
+# permission away ends the app's process, so this test runs on its own.
+if adb shell pm revoke "$PKG" android.permission.POST_NOTIFICATIONS; then
+  instrument 180 "$OUT/instrument-denied.txt" -e notifications denied \
+    -e class app.avoska.player.PlaybackTest#aVideoPlaysOnAfterBackAndTheAppsBarControlsIt
+  grep -qxF 'OK (1 test)' "$OUT/instrument-denied.txt" || fail "the playback bar failed without notifications (see above)"
+else
+  fail "could not deny notifications"
+fi
 
 # Select indexed work with the peer disconnected before each UIDT test group.
 # SyncJobTest clears its selection in cleanup.
