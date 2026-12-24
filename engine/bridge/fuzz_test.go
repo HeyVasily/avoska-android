@@ -62,7 +62,8 @@ func FuzzIgnoreLines(f *testing.F) {
 			}
 		}
 		// Syncthing's glob library panics on invalid UTF-8, which no path in the index has.
-		if len(from)+len(to)+len(names) > 2000 || !utf8.ValidString(probe) || validChange(req) != nil {
+		// Every rune adds two probes, so the length keeps an input far below Go's limit of 10 seconds.
+		if len(from)+len(to)+len(names) > 400 || !utf8.ValidString(probe) || validChange(req) != nil {
 			t.Skip()
 		}
 		var files []string
