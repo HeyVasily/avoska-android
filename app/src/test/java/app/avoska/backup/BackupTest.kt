@@ -185,6 +185,28 @@ class BackupTest {
     }
 
     @Test
+    fun aLostSelectionLeavesTheCopyInTheBackupAsItIs() {
+        phone(tmp.root)
+        assertTrue(BackupSource(tmp.root).read() != null)
+        val file = File(tmp.root, "selection.json").apply { writeText("{not json") }
+        assertNull(BackupSource(tmp.root).read())
+        val selection = SelectionStore(file).apply { set("movies", "Series", keep = true) }
+        assertNull("the choices made since are not the whole selection", BackupSource(tmp.root).read())
+        assertTrue(selection.confirm())
+        assertEquals(mapOf("Series" to true), BackupSource(tmp.root).read()?.folders?.single()?.keep)
+    }
+
+    @Test
+    fun aRestoreGivesALostSelectionBackAlsoToAFolderThePhoneHas() {
+        phone(tmp.root)
+        val document = checkNotNull(BackupSource(tmp.root).read())
+        val file = File(tmp.root, "selection.json").apply { writeText("{not json") }
+        val selection = SelectionStore(file).apply { set("movies", "Series", keep = true) }
+        applyLocalRestore(document, AppSettings(), selection, hasFolder = { true }, hasComputer = { true })
+        assertEquals(mapOf("Trips" to true, "Series" to true), SelectionStore(file).snapshot("movies"))
+    }
+
+    @Test
     fun aBackupDuringAPendingRestoreKeepsWhatTheRestoreStillAdds() {
         phone(tmp.root)
         val source = BackupSource(tmp.root)

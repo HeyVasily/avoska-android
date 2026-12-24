@@ -325,6 +325,10 @@ internal class RestSyncEngine(
                         }
                     }
                     .onFailure { Log.w(TAG, "finish interrupted removals", it) }
+                if (selection.lost.value) {
+                    DiagnosticLog.info("The list of files to keep on this phone could not be read; copies and partial downloads stay")
+                    selection.keepHeld(catalogue.held())
+                }
                 // Then changes a computer confirmed whose library update a stop interrupted.
                 if (!changes.intact) DiagnosticLog.info("The queue of changes from the phone could not be read; nothing in the library is removed")
                 // A copy a stop interrupted cannot go on: its source was another app's grant.
@@ -1992,6 +1996,10 @@ internal class RestSyncEngine(
             fromKept && toFree
         }
     }
+
+    override val selectionLost: StateFlow<Boolean> get() = selection.lost
+
+    override suspend fun confirmSelection(): Boolean = withContext(Dispatchers.IO) { selection.confirm() }
 
     override val changeQueueReadable: StateFlow<Boolean> get() = changes.readable
 

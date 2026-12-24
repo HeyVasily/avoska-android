@@ -124,7 +124,7 @@ object DebugHooks {
         "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-search", "folders-search", "files-sort-menu", "files-remove", "files-offline", "files-no-player", "files-allow-installs",
         "files-delete", "files-rename", "files-changes", "files-changes-menu", "pending-changes", "files-request", "pending-request", "setup-request", "computer-rename", "files-folder-menu", "files-folder-download", "files-folder-delete", "share",
         "files-bar-mobile", "files-bar-large-wait", "files-bar-send", "files-bar-failed", "files-once", "files-once-both", "files-once-send", "files-once-roaming",
-        "settings", "settings-backup", "backup-save", "backup-save-id", "backup-password", "backup-restore", "backup-restore-refused", "backup-restore-first", "settings-reset", "reset", "reset-confirm", "reset-small", "reset-confirm-small", "restore-notice", "changes-network", "large-network", "large-file-size", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "setup-waiting", "setup-folders", "setup-offers", "setup-scanner", "files-finish-setup",
+        "settings", "settings-backup", "backup-save", "backup-save-id", "backup-password", "backup-restore", "backup-restore-refused", "backup-restore-first", "settings-reset", "reset", "reset-confirm", "reset-small", "reset-confirm-small", "restore-notice", "changes-network", "large-network", "large-file-size", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "setup-waiting", "setup-folders", "setup-offers", "setup-scanner", "files-finish-setup", "files-selection-lost",
         "folder-password", "folder-password-wrong", "files-stale-list", "files-refreshing", "player",
         // Google Play screenshots (docs/store/) on StoreDemoData's mixed files.
         "store-files", "store-files-syncing", "store-files-on-device", "store-files-menu", "store-files-search", "store-share",
@@ -284,6 +284,7 @@ object DebugHooks {
                 engine.confirmList(DemoData.FOLDER_ID, System.currentTimeMillis() - 2 * 60 * 60_000L)
                 if (name == "files-refreshing") filesAction = { it.refresh() }
             }
+            "files-selection-lost" -> files.also { engine.loseSelection() }
             "files-offline" -> files.also { container.settings.setOfflineMode(true) }
             "files-no-player" -> files.also { filesAction = { it.showNoPlayer(ref("Conference talk.mp4")) } }
             // The built-in player over Files, paused at the start of the debug app's clip, with its controls.

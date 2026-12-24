@@ -555,6 +555,16 @@ class DemoSyncEngine(
         next.copy(freeBytes = s.freeBytes - used).finishRunsWithoutWork()
     }
 
+    private val lost = MutableStateFlow(false)
+    override val selectionLost: StateFlow<Boolean> = lost.asStateFlow()
+
+    fun loseSelection() { lost.value = true }
+
+    override suspend fun confirmSelection(): Boolean {
+        lost.value = false
+        return true
+    }
+
     private fun mutate(transform: (DemoState) -> DemoState) {
         synchronized(lock) {
             val current = state.value

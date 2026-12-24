@@ -216,6 +216,8 @@ fun FilesScreen(
                         viewModel.folderId, state.connection, state.offers, state.passwordProblem, viewModel::turnOffOfflineMode,
                         viewModel::acceptOffer, viewModel::ignoreOffer, onFolderPassword,
                     )
+                    val selectionLost by viewModel.selectionLost.collectAsStateWithLifecycle()
+                    if (selectionLost) SelectionLostBanner(viewModel::confirmSelection)
                     if (!state.changesReadable) ChangesUnreadableBanner(viewModel::requestResetChanges)
                     state.introducerOffer?.let { offer ->
                         IntroducerBanner(offer) { accept -> viewModel.answerIntroducerOffer(offer.deviceId, accept) }

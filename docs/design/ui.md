@@ -99,7 +99,9 @@ gesture, shrinks the screen into the line. Pending changes lists every change, a
 the change on up to two lines ("Renaming A to B"), its folder and directory ("Movies · Series"), its
 state, and Cancel or Dismiss. With nothing left it says "No change from this phone waits for a
 computer."; while the queue cannot be read it says so instead of listing. An unreadable queue of
-changes shows a banner with Reset changes on Files, which asks first, in place of the line. The top bar, banners, tabs and the line share the screen
+changes shows a banner with Reset changes on Files, which asks first, in place of the line. After the selection was lost, a banner on Files and on the
+folder list says that the files on the phone stay and asks to turn on what else to keep; Done ends it.
+The top bar, banners, tabs and the line share the screen
 background, so the list never shows between them.
 
 While a computer asks to connect, the line stands out in the primary container colour and says "1

@@ -84,6 +84,9 @@ class Catalogue(
         return bytes
     }
 
+    /** The names of [entries] in every folder. */
+    fun held(): Map<String, Set<String>> = synchronized(lock) { folders.keys.associateWith { entries(it).keys } }
+
     fun entries(folderId: String): Map<String, FileIdentity> = synchronized(lock) {
         folders[folderId].orEmpty().values.filter {
             it.from == null && localPath(FileRef(folderId, it.identity.name))?.isFile == true

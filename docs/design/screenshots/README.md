@@ -76,6 +76,7 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Your computers, one of two ready, with its folders | `setup-folders-light.png` | `setup-folders-dark.png` | none |
 | Your computers, offers that need an answer | `setup-offers-light.png` | `setup-offers-dark.png` | none |
 | The scanner after two codes (the emulator draws the camera picture) | `setup-scanner-light.png` | `setup-scanner-dark.png` | none |
+| Files after the selection was lost | `files-selection-lost-light.png` | `files-selection-lost-dark.png` | none |
 | The folder list with Finish setup | `files-finish-setup-light.png` | `files-finish-setup-dark.png` | none |
 
 The system notifications in `first-launch.html` show transfer states. Screens without a mockup follow [ui.md](../ui.md#other-screens).

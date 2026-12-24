@@ -882,6 +882,8 @@
     <string name="move_title">Move “%1$s”</string>
     <string name="move_confirm">Move here</string>
     <string name="message_change_pending">Files with a change waiting for a computer stay on the phone.</string>
+    <!-- On the files screens after the app lost the list of what the user selected; "Done" is the button, as in the string done. -->
+    <string name="selection_lost">The list of files to keep on this phone could not be read. Files on the phone stay. Turn on what else to keep, then tap Done.</string>
     <string name="changes_unreadable">The list of changes from this phone could not be read. Nothing is removed from the phone until it is reset.</string>
     <string name="reset_changes">Reset changes</string>
     <string name="reset_changes_title">Reset changes?</string>

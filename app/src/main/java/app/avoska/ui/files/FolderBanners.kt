@@ -251,3 +251,11 @@ internal fun ChangesUnreadableBanner(onReset: () -> Unit) {
         TextButton(onClick = onReset) { Text(stringResource(R.string.reset_changes), fontSize = 15.sp) }
     }
 }
+
+/** The selection could not be read: the user chooses again and says when that is done. */
+@Composable
+internal fun SelectionLostBanner(onDone: () -> Unit) {
+    Banner(stringResource(R.string.selection_lost)) {
+        TextButton(onClick = onDone) { Text(stringResource(R.string.done), fontSize = 15.sp) }
+    }
+}

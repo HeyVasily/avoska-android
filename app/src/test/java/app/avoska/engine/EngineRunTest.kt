@@ -157,6 +157,23 @@ class EngineRunTest {
     }
 
     @Test
+    fun afterTheSelectionIsLostTheCopiesOnThePhoneStaySelected() = runBlocking {
+        withTimeout(60_000) {
+            assertEquals(TransferResult.Finished(2), engine().transfers.run(TransferRequest(SyncKind.SYNC)))
+            File(tmp.root, "selection.json").writeText("{not json")
+            val engine = engine(selected = emptyList())
+            // The index lists both files: they are kept, current, and nothing is left to download.
+            engine.setAppVisible(true)
+            engine.status.first { it.listSource == ListSource.LIVE }
+            val files = engine.fileList(FOLDER, "").first { it.entries.size == 2 }
+            assertEquals(listOf(true, true), files.entries.map { it.keep })
+            assertTrue(engine.selectionLost.value)
+            assertTrue(engine.confirmSelection())
+            assertFalse(engine.selectionLost.value)
+        }
+    }
+
+    @Test
     fun aComputerKeepsTheUsersNameAndAnEmptyOneReturnsItsOwn() = runBlocking {
         withTimeout(60_000) {
             val engine = engine()
