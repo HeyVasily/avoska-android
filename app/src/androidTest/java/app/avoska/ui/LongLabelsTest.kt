@@ -291,7 +291,8 @@ class LongLabelsTest {
         val longSize = shownSize(long, name, style)
         assertOneLineInTheBar(long)
         assertTrue("$longSize sp is smaller than $shortSize sp", longSize < shortSize - 1)
-        assertEquals("the smallest size", 14f, longSize, 0.5f)
+        // The width gives the size only to a few percent: glyph widths do not scale evenly.
+        assertEquals("the smallest size", 14f, longSize, 1f)
         assertTrue("too long at the smallest size", long.isLineEllipsized(0))
     }
 

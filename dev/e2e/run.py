@@ -1077,7 +1077,14 @@ class Scenario:
         pid = self.device.snapshot["pid"]
         if type(pid) is not int or pid <= 0:
             raise Failure(f"invalid app process ID {pid!r}")
-        maps, why = waits.explain(lambda: self.device.app_read("cat", f"/proc/{pid}/maps"))
+        def read():
+            return waits.explain(lambda: self.device.app_read("cat", f"/proc/{pid}/maps"))
+        maps, why = read()
+        if maps is None:
+            # adb can lose its connection to the emulator for a moment; then the read says nothing of the app.
+            self.waits.until(30, "the device answers after an unread memory map",
+                             lambda: None if self.device.completed(f"pidof {PKG}") is None else True)
+            maps, why = read()
         if maps is None:
             answer, unread = waits.explain(lambda: self.device.completed(f"pidof {PKG}"))
             now = f"unknown: {unread}" if answer is None else answer[1].decode("utf-8", "replace").strip() or "none"
