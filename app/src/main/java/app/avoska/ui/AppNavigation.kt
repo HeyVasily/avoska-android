@@ -544,6 +544,7 @@ internal fun AppNavigation(
                                 }
                                 Screen.ViewLog -> ViewLogScreen(
                                     loadEvents = { Diagnostics.recentEvents(engine.status.value, settings.preferences.value) },
+                                    status = status,
                                     onBack = { pop() },
                                 )
                                 Screen.OpenSourceLicenses -> OpenSourceLicensesScreen(

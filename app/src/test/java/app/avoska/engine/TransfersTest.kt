@@ -1,6 +1,7 @@
 package app.avoska.engine
 
 import app.avoska.diagnostics.DiagnosticLog
+import app.avoska.diagnostics.LogNotice
 import app.avoska.transfer.NetworkState
 import app.avoska.transfer.UPDATE_BUDGET_MILLIS
 import app.avoska.transfer.UpdateRun
@@ -2036,6 +2037,11 @@ class TransfersTest {
                 "Automatic sync not started: another transfer is running or waiting",
             ),
             DiagnosticLog.events().map { it.message }.filter { "failed" in it || "ended" in it || "not started" in it },
+        )
+        // View log names the folder; what interrupted its download is the failure that follows.
+        assertEquals(
+            listOf(LogNotice.Reason.NOT_SENT, LogNotice.Reason.STORAGE).map { LogNotice(LogNotice.Kind.FAILED, LogNotice.Subject.AUTOMATIC_SYNC, it, ONE.folderId) },
+            DiagnosticLog.events().mapNotNull { it.notice }.filter { it.folder != null },
         )
     }
 

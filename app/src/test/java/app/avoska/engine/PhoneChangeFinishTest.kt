@@ -1,5 +1,6 @@
 package app.avoska.engine
 
+import app.avoska.diagnostics.DiagnosticLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -182,6 +183,14 @@ class PhoneChangeFinishTest {
         val copy = publish(catalogue, "a.mkv")
         val entry = changes.add(PhoneChange("", FOLDER, PhoneChange.Kind.RENAME, from = "a.mkv", to = "b.mkv")).getOrThrow()
         val engine = engine(selection, catalogue, changes)
+
+        // The bridge's error can hold a path; the log never holds a name of a file.
+        DiagnosticLog.open(tmp.root)
+        runBlocking { engine.endChange(entry, ChangeProgress("failed", error = "rename a.mkv b.mkv: invalid argument")) }
+        val events = runBlocking { DiagnosticLog.events() }
+        assertEquals(listOf("Change from the phone not sent (rename): unexpected error"), events.map { it.message }.filter { "not sent" in it })
+        assertFalse(File(tmp.root, "events.log").readText().contains(".mkv"))
+        assertTrue(changes.update(entry.id) { it.copy(failures = 0) })
 
         runBlocking { engine.endChange(entry, ChangeProgress("failed", reason = "no-space", spaceNeeded = 3, spaceFree = 2)) }
         val failed = changes.changes.value.single()

@@ -7,6 +7,7 @@ import androidx.work.WorkerParameters
 import app.avoska.AvoskaApp
 import app.avoska.DebugHooks
 import app.avoska.diagnostics.DiagnosticLog
+import app.avoska.diagnostics.LogNotice
 import app.avoska.engine.TransferPause
 import app.avoska.engine.TransferPhase
 import app.avoska.engine.TransferResult
@@ -111,7 +112,7 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
 }
 
 /** What the log says when an automatic run is cancelled for [stopReason]; null when it [replaced] itself. */
-internal fun updateInterruption(stopReason: Int, replaced: Boolean): String? {
+internal fun updateInterruption(stopReason: Int, replaced: Boolean): Pair<String, LogNotice?>? {
     val reason = when (stopReason) {
         WorkInfo.STOP_REASON_TIMEOUT -> "time limit"
         WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY -> "no allowed network"
@@ -123,5 +124,6 @@ internal fun updateInterruption(stopReason: Int, replaced: Boolean): String? {
         WorkInfo.STOP_REASON_BACKGROUND_RESTRICTION -> "background use restricted"
         else -> "Android stop reason $stopReason"
     }
-    return "Automatic sync interrupted: $reason"
+    val restricted = LogNotice(LogNotice.Kind.RESTRICTED).takeIf { stopReason == WorkInfo.STOP_REASON_BACKGROUND_RESTRICTION }
+    return "Automatic sync interrupted: $reason" to restricted
 }

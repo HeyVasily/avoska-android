@@ -2,6 +2,8 @@ package app.avoska.engine
 
 import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.diagnostics.DiagnosticText
+import app.avoska.diagnostics.LogNotice
+import app.avoska.diagnostics.TransferProblem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -258,7 +260,7 @@ internal class Transfers(
     private var lastId = 0L
     private var cancelledStart: Pair<TransferRequest, TransferResult>? = null
     /** Why the running transfer fails, for the log, where its result does not say. */
-    @Volatile private var problem: String? = null
+    @Volatile private var problem: TransferProblem? = null
     /** An automatic run was deferred, and the log says so, since the last run started. */
     private var deferred = false
     private var updatesEnabled = true
@@ -374,7 +376,10 @@ internal class Transfers(
             if (active == null || active.request.kind == SyncKind.UPDATE) {
                 mutable.value = mutable.value.copy(failure = SyncFailure.OUT_OF_SPACE)
             }
-            DiagnosticLog.info("${DiagnosticText.transfer(request.kind)} failed: not enough free space for $estimate bytes")
+            DiagnosticLog.info(
+                "${DiagnosticText.transfer(request.kind)} failed: not enough free space for $estimate bytes",
+                LogNotice(LogNotice.Kind.STOPPED, LogNotice.subject(request.kind), LogNotice.Reason.NO_SPACE),
+            )
             return null
         }
         val previous = mutable.value
@@ -886,7 +891,7 @@ internal class Transfers(
             throw e
         } catch (e: Exception) {
             backend.report(e)
-            problem = DiagnosticText.reason(e)
+            problem = TransferProblem(e)
             result = instruction(run) ?: gate(run)?.let { TransferResult.Paused(it) }
                 ?: TransferResult.Failed(SyncFailure.OTHER)
         } finally {
@@ -900,7 +905,7 @@ internal class Transfers(
                     }
                 } catch (e: Exception) {
                     backend.report(e)
-                    problem = DiagnosticText.reason(e)
+                    problem = TransferProblem(e)
                     if (result is TransferResult.Finished) result = TransferResult.Failed(SyncFailure.OTHER)
                 } finally {
                     try {
@@ -910,7 +915,7 @@ internal class Transfers(
                         if (run.holdTaken) backend.release()
                     } catch (e: Exception) {
                         backend.report(e)
-                        problem = DiagnosticText.reason(e)
+                        problem = TransferProblem(e)
                         if (result is TransferResult.Finished) result = TransferResult.Failed(SyncFailure.OTHER)
                     } finally {
                         synchronized(lock) {
@@ -1206,7 +1211,7 @@ internal class Transfers(
                 // A folder that could not be read may have files left: look again, and never call that finished.
                 if (!read.complete) {
                     if (++incompleteReads >= MAX_READ_ATTEMPTS) {
-                        problem = "a folder could not be read"
+                        problem = TransferProblem("a folder could not be read")
                         return TransferResult.Failed(SyncFailure.LIST_UNREAD)
                     }
                     waitForChange(run)
@@ -1251,7 +1256,7 @@ internal class Transfers(
                 clearActiveBatch()
                 if (needsReplan(run, priorities, files)) continue
                 backend.report(e)
-                problem = DiagnosticText.reason(e)
+                problem = TransferProblem(e)
                 if (++startFailures >= MAX_START_ATTEMPTS) return TransferResult.Failed(SyncFailure.OTHER)
                 continue
             }
@@ -1287,7 +1292,10 @@ internal class Transfers(
             val stalled = run.request.kind == SyncKind.UPDATE && nowMillis() - progressAt >= CONNECTION_TIMEOUT_MILLIS
             if (stalled) {
                 run.stalled += batch.folder
-                DiagnosticLog.info("${DiagnosticText.transfer(run.request.kind)} set a folder aside: no computer sent its files for 5 minutes")
+                DiagnosticLog.info(
+                    "${DiagnosticText.transfer(run.request.kind)} set a folder aside: no computer sent its files for 5 minutes",
+                    LogNotice(LogNotice.Kind.LEFT_FOR_LATER, folder = batch.folder),
+                )
             }
             if (elsewhere || stalled || needsReplan(run, priorities, batch.files)) {
                 cancelBatch(run)
@@ -1313,11 +1321,11 @@ internal class Transfers(
                     val reason = when (progress.reason) {
                         "index-changed" -> "the file list changed"
                         "no-space" -> "not enough free space"
-                        "peers-failed" -> "no computer could send a file".also { problem = it }
-                        "storage-error" -> "the phone could not read or write a file".also { problem = it }
-                        else -> "Syncthing could not download a file".also { problem = it }
+                        "peers-failed" -> "no computer could send a file".also { problem = TransferProblem(it, batch.folder) }
+                        "storage-error" -> "the phone could not read or write a file".also { problem = TransferProblem(it, batch.folder) }
+                        else -> "Syncthing could not download a file".also { problem = TransferProblem(it, batch.folder) }
                     }
-                    DiagnosticLog.info("${DiagnosticText.transfer(run.request.kind)} download interrupted: $reason")
+                    DiagnosticLog.info("${DiagnosticText.transfer(run.request.kind)} download interrupted: $reason", LogNotice.REPORT_ONLY)
                     return when (progress.reason) {
                         "index-changed" -> null
                         "no-space" -> TransferResult.Failed(SyncFailure.OUT_OF_SPACE)
@@ -1372,7 +1380,7 @@ internal class Transfers(
         if (run.batch == null && orphaned(run.request)) return TransferResult.Stopped
         gate(run)?.let { return TransferResult.Paused(it) }
         if (!starting && !backend.alive()) {
-            problem = "Syncthing stopped"
+            problem = TransferProblem("Syncthing stopped")
             return TransferResult.Failed(SyncFailure.OTHER)
         }
         if (!starting && run.deadline != null && nowMillis() >= run.deadline) return TransferResult.Continued(run.stalled.toSet())
@@ -1481,7 +1489,7 @@ internal class Transfers(
     }
 
     private fun logOutcome(request: TransferRequest?, result: TransferResult) {
-        DiagnosticLog.info(DiagnosticText.outcome(request?.kind, result, problem))
+        DiagnosticLog.info(DiagnosticText.outcome(request?.kind, result, problem?.text), LogNotice.of(request?.kind, result, problem))
         problem = null
     }
 

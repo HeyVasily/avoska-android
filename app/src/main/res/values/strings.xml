@@ -384,6 +384,50 @@
     <string name="view_log">View log</string>
     <string name="view_log_empty">Nothing has been logged yet.</string>
     <string name="view_log_failed">Could not read the log.</string>
+    <!-- Lines of View log. %1$s is a computer's name. -->
+    <string name="log_connected">%1$s connected</string>
+    <string name="log_disconnected">%1$s disconnected</string>
+    <!-- %1$s is a folder, %2$s a computer, %3$s one of the log_reason texts, as in "Could not add Photos from Home PC: Syncthing refused it". -->
+    <string name="log_folder_not_added">Could not add %1$s from %2$s: %3$s</string>
+    <!-- What the lines below begin with: a kind of sync, or action_download_now. -->
+    <string name="log_sync">Sync</string>
+    <string name="log_automatic_sync">Automatic sync</string>
+    <string name="log_finished">%1$s finished</string>
+    <plurals name="log_finished_files">
+        <item quantity="one">%1$s finished: %2$d file downloaded</item>
+        <item quantity="other">%1$s finished: %2$d files downloaded</item>
+    </plurals>
+    <!-- %2$s is one of the log_reason texts, as in "Automatic sync stopped: no computer was found". -->
+    <string name="log_stopped">%1$s stopped: %2$s</string>
+    <string name="log_failed">%1$s failed: %2$s</string>
+    <!-- %2$s is a folder, as in "Sync failed in Movies: no connected computer could send a file". -->
+    <string name="log_failed_in">%1$s failed in %2$s: %3$s</string>
+    <string name="log_restricted">Android stopped automatic sync: background use is limited</string>
+    <!-- %1$s is a folder. -->
+    <string name="log_left_for_later">%1$s left for later: no computer sent its files for 5 minutes</string>
+    <!-- %1$s is log_video or log_document, %2$s its size, as in "Video downloaded, 1.2 GB". -->
+    <string name="log_downloaded">%1$s downloaded, %2$s</string>
+    <string name="log_video">Video</string>
+    <string name="log_document">Document</string>
+    <!-- A change from the phone: %1$s is one of the four words below, %2$s a folder, %3$s a log_reason or change_problem text. -->
+    <string name="log_change_not_sent">%1$s in %2$s not sent: %3$s</string>
+    <string name="log_change_dropped">%1$s in %2$s dropped: %3$s</string>
+    <string name="log_addition">New file</string>
+    <string name="log_deletion">Deletion</string>
+    <string name="log_rename">Rename</string>
+    <string name="log_move">Move</string>
+    <!-- Why it failed, after a colon. -->
+    <string name="log_reason_no_computer">no computer was found</string>
+    <string name="log_reason_no_space">not enough free space</string>
+    <!-- %1$s is what was needed, %2$s what was free. -->
+    <string name="log_reason_space">%1$s of free space needed, %2$s was free</string>
+    <string name="log_reason_not_sent">no connected computer could send a file</string>
+    <string name="log_reason_list_unread">the file list could not be read</string>
+    <string name="log_reason_no_answer">Syncthing did not answer</string>
+    <string name="log_reason_refused">Syncthing refused it</string>
+    <string name="log_reason_file_changed">the file changed on a computer first</string>
+    <string name="log_reason_folder_changed">the folder changed on a computer first</string>
+    <string name="log_reason_newer_change">a newer change on a computer won</string>
 
     <!-- Network levels of the "Sync changes on" and "Download large files on" screens, each with its hint. -->
     <string name="level_local">Local only</string>

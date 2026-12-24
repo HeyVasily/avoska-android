@@ -10,6 +10,8 @@ import app.avoska.backup.BackupSettings
 import app.avoska.backup.RestorePreview
 import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.diagnostics.DiagnosticText
+import app.avoska.diagnostics.LogNotice
+import app.avoska.diagnostics.TransferProblem
 import app.avoska.engine.AddFilesResult
 import app.avoska.engine.DataUsed
 import app.avoska.engine.DemoData
@@ -58,6 +60,7 @@ import app.avoska.ui.share.ShareActivity
 import app.avoska.ui.share.ShareViewModel
 import java.io.File
 import java.io.FileOutputStream
+import java.net.SocketTimeoutException
 import java.time.Instant
 import java.time.YearMonth
 import kotlin.io.path.createTempDirectory
@@ -466,19 +469,34 @@ object DebugHooks {
     /** Replaces this process's log with one that holds a few days of fixed events. */
     private fun logDemoEvents() {
         DiagnosticLog.open(createTempDirectory("demo-log").toFile())
-        fun log(time: String, message: String) =
-            DiagnosticLog.record(DiagnosticLog.TAG, message, Instant.parse(time).toEpochMilli())
-        val laptop = DiagnosticText.shortId(DemoData.LAPTOP_ID)
-        log("2026-12-11T18:02:00Z", "Computer $laptop added")
-        log("2026-12-11T18:02:20Z", "Computer $laptop connected")
-        log("2026-12-11T18:05:00Z", "Download published: ${DiagnosticText.file("talk.mp4", 1_200 * MB)}, blocks reused=0, fetched=600")
-        log("2026-12-11T18:05:10Z", DiagnosticText.outcome(SyncKind.SYNC, TransferResult.Finished(1)))
-        log("2026-12-12T02:10:00Z", DiagnosticText.outcome(SyncKind.UPDATE, TransferResult.Failed(SyncFailure.CONNECTION_LOST)))
-        log("2026-12-13T02:11:00Z", DiagnosticText.outcome(SyncKind.UPDATE, TransferResult.Failed(SyncFailure.OUT_OF_SPACE)))
-        log("2026-12-13T09:40:00Z", "Error during accepting a folder: RestHttpError HTTP 500")
-        log("2026-12-14T02:08:00Z", "Computer $laptop connected")
-        log("2026-12-14T02:09:00Z", "Computer $laptop disconnected")
-        log("2026-12-14T02:09:30Z", DiagnosticText.outcome(SyncKind.UPDATE, TransferResult.Failed(SyncFailure.OTHER), "SocketTimeoutException"))
+        fun log(time: String, message: String, notice: LogNotice? = null) =
+            DiagnosticLog.record(DiagnosticLog.TAG, message, Instant.parse(time).toEpochMilli(), notice)
+        fun run(time: String, kind: SyncKind, result: TransferResult, problem: TransferProblem? = null) =
+            log(time, DiagnosticText.outcome(kind, result, problem?.text), LogNotice.of(kind, result, problem))
+        val pc = DiagnosticText.shortId(DemoData.HOME_PC_ID)
+        val connected = LogNotice(LogNotice.Kind.CONNECTED, device = pc)
+        log("2026-12-11T18:02:20Z", "Computer $pc connected", connected)
+        run("2026-12-11T18:05:10Z", SyncKind.SYNC, TransferResult.Finished(1))
+        run("2026-12-12T02:10:00Z", SyncKind.UPDATE, TransferResult.Failed(SyncFailure.CONNECTION_LOST))
+        run("2026-12-13T02:11:00Z", SyncKind.UPDATE, TransferResult.Failed(SyncFailure.OUT_OF_SPACE))
+        log(
+            "2026-12-13T09:40:00Z", "Error during accepting a folder: RestHttpError HTTP 500",
+            LogNotice(LogNotice.Kind.FOLDER_NOT_ADDED, reason = LogNotice.Reason.REFUSED, folder = "Photos", device = pc),
+        )
+        log("2026-12-14T02:08:00Z", "Computer $pc connected", connected)
+        log("2026-12-14T02:09:00Z", "Computer $pc disconnected", LogNotice(LogNotice.Kind.DISCONNECTED, device = pc))
+        run("2026-12-14T02:09:30Z", SyncKind.UPDATE, TransferResult.Failed(SyncFailure.OTHER), TransferProblem(SocketTimeoutException()))
+        log(
+            "2026-12-14T08:10:00Z", "Change from the phone not sent (rename): no-space",
+            LogNotice(
+                LogNotice.Kind.CHANGE_NOT_SENT, LogNotice.Subject.RENAME, LogNotice.Reason.NO_SPACE,
+                DemoData.FOLDER_ID, amount = 3_100 * MB, free = 1_200 * MB,
+            ),
+        )
+        run(
+            "2026-12-14T08:12:00Z", SyncKind.SYNC, TransferResult.Failed(SyncFailure.NOT_SENT),
+            TransferProblem("no computer could send a file", DemoData.FOLDER_ID),
+        )
     }
 
     /**

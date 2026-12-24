@@ -5,6 +5,7 @@ import app.avoska.backup.IdentityStore
 import app.avoska.backup.PendingRestore
 import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.diagnostics.DiagnosticText
+import app.avoska.diagnostics.LogNotice
 import app.avoska.open.MimeTypes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -387,17 +388,23 @@ internal class RestSyncEngine(
         scope.launch {
             var previous = emptySet<String>()
             live.map { it.confirmed }.distinctUntilChanged().collect { connected ->
-                (connected - previous).forEach { DiagnosticLog.info("Computer ${DiagnosticText.field(DiagnosticText.shortId(it))} connected") }
-                (previous - connected).forEach { DiagnosticLog.info("Computer ${DiagnosticText.field(DiagnosticText.shortId(it))} disconnected") }
+                (connected - previous).forEach { id ->
+                    val short = DiagnosticText.shortId(id)
+                    DiagnosticLog.info("Computer ${DiagnosticText.field(short)} connected", LogNotice(LogNotice.Kind.CONNECTED, device = short))
+                }
+                (previous - connected).forEach { id ->
+                    val short = DiagnosticText.shortId(id)
+                    DiagnosticLog.info("Computer ${DiagnosticText.field(short)} disconnected", LogNotice(LogNotice.Kind.DISCONNECTED, device = short))
+                }
                 previous = connected
             }
         }
-        scope.launch { peerLinks.collect { DiagnosticLog.info("Peer links: $it") } }
+        scope.launch { peerLinks.collect { DiagnosticLog.info("Peer links: $it", LogNotice.REPORT_ONLY) } }
         // When each computer's cluster configuration arrived on its connection: a run waits for it.
         scope.launch {
             var previous = emptySet<String>()
             live.map { it.indexActivity.keys }.distinctUntilChanged().collect { sent ->
-                (sent - previous).forEach { DiagnosticLog.info("Computer ${DiagnosticText.field(DiagnosticText.shortId(it))} sent its cluster configuration") }
+                (sent - previous).forEach { DiagnosticLog.info("Computer ${DiagnosticText.field(DiagnosticText.shortId(it))} sent its cluster configuration", LogNotice.REPORT_ONLY) }
                 previous = sent
             }
         }
@@ -1032,7 +1039,9 @@ internal class RestSyncEngine(
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "accept folder failed", e)
-                DiagnosticLog.error("accepting a folder", e)
+                DiagnosticLog.error("accepting a folder", e, LogNotice.reason(e)?.let {
+                    LogNotice(LogNotice.Kind.FOLDER_NOT_ADDED, reason = it, folder = offer.folderId, device = DiagnosticText.shortId(offer.deviceId))
+                })
                 AutomaticFolderAcceptResult.Failed
             } finally {
                 refreshRequests?.trySend(null)
@@ -1670,7 +1679,7 @@ internal class RestSyncEngine(
                     process.probeLocal(ids, PROBE_MILLIS)
                 } catch (e: Exception) {
                     // A session started meanwhile, or the port is taken: the run goes on per levels.
-                    DiagnosticLog.info("Local probe: ${e.message ?: e}")
+                    DiagnosticLog.info("Local probe: ${e.message ?: e}", LogNotice.REPORT_ONLY)
                     null
                 }
             } ?: return
@@ -1678,7 +1687,7 @@ internal class RestSyncEngine(
             if (sessionStarts.get() != starts) return
             val subnets = heard.values.flatten().distinct()
             localFound.value = if (subnets.isEmpty()) null else LocalFound(key, subnets)
-            DiagnosticLog.info("Local probe: ${heard.size} of ${ids.size} computers in ${monotonicMillis() - t0} ms")
+            DiagnosticLog.info("Local probe: ${heard.size} of ${ids.size} computers in ${monotonicMillis() - t0} ms", LogNotice.REPORT_ONLY)
         }
 
         override fun passes(request: TransferRequest): List<Pass> =
@@ -1765,6 +1774,11 @@ internal class RestSyncEngine(
                 DiagnosticLog.info(
                     "Download published: ${DiagnosticText.file(file.name, file.bytesTotal)}, " +
                         "blocks reused=${file.blocksReused}, fetched=${file.blocksFetched}",
+                    LogNotice(
+                        LogNotice.Kind.DOWNLOADED,
+                        if (MimeTypes.isVideo(file.name)) LogNotice.Subject.VIDEO else LogNotice.Subject.DOCUMENT,
+                        amount = file.bytesTotal,
+                    ),
                 )
                 trace.published(file.name, file.blocksReused, file.blocksFetched)
                 true
@@ -2107,12 +2121,17 @@ internal class RestSyncEngine(
                             to = PhoneChanges.conflictName(to, wallClock(), live.value.deviceId.take(7)), size = held[from]?.size ?: 0)
                     }
                     changes.replace(entry.id, again)
+                    val dropped = when {
+                        progress.reason == "folder-changed" -> LogNotice.Reason.FOLDER_CHANGED
+                        progress.state == "refused" -> LogNotice.Reason.FILE_CHANGED
+                        else -> LogNotice.Reason.NEWER_CHANGE
+                    }
                     DiagnosticLog.info(when {
                         again.isNotEmpty() -> "A computer's files took new names of a folder changed on the phone; they are sent under conflict names"
                         progress.reason == "folder-changed" -> "Change from the phone dropped: the folder changed on a computer first ($kind)"
                         progress.state == "refused" -> "Change from the phone dropped: a file of the folder changed on a computer first ($kind)"
                         else -> "Change from the phone dropped: a newer change on a computer won ($kind of a folder)"
-                    })
+                    }, LogNotice.dropped(entry, dropped).takeIf { again.isEmpty() })
                 }
                 entry.kind == PhoneChange.Kind.RENAME && !progress.partial &&
                     entry.from in progress.mine && entry.to !in progress.mine -> {
@@ -2135,13 +2154,20 @@ internal class RestSyncEngine(
                         progress.partial -> "Renamed on the computers, but an edit there kept the old name too"
                         progress.state == "refused" -> "Change from the phone dropped: the file changed on a computer first ($kind)"
                         else -> "Change from the phone dropped: a newer change on a computer won ($kind)"
-                    })
+                    }, LogNotice.dropped(entry, if (progress.state == "refused") LogNotice.Reason.FILE_CHANGED else LogNotice.Reason.NEWER_CHANGE)
+                        .takeUnless { progress.partial })
                 }
             }
             "cancelled" -> Unit
             else -> {
-                changes.update(entry.id) { it.copy(failures = it.failures + 1, problem = ChangeProblem.of(progress)) }
-                DiagnosticLog.info("Change from the phone not sent ($kind): ${progress.reason.ifEmpty { progress.error }}")
+                val problem = ChangeProblem.of(progress)
+                changes.update(entry.id) { it.copy(failures = it.failures + 1, problem = problem) }
+                // The bridge's error can hold the path of a file.
+                if (progress.reason.isEmpty()) Log.w(TAG, "change not sent: ${progress.error}")
+                DiagnosticLog.info(
+                    "Change from the phone not sent ($kind): ${progress.reason.ifEmpty { "unexpected error" }}",
+                    LogNotice.notSent(entry, problem),
+                )
             }
         }
     }
