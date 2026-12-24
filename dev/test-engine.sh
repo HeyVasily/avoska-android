@@ -5,6 +5,9 @@
 #
 # Usage: bash dev/test-engine.sh [go test flags, e.g. -test.run 'TestPaused']
 #
+#   --race runs the bridge package three times in random order with Go's race detector instead
+#   (docs/verification.md, "Exploratory checks"); go test flags follow it.
+#
 # Heavier runs (see engine/README.md):
 #   ENGINE_CYCLES=50                     start/stop cycles (default 20)
 #   ENGINE_INDEX_SCALE=1                opt in to the 20 GB index test
@@ -16,9 +19,16 @@ OUT="$ROOT/.build/engine"
 mkdir -p "$OUT"
 cd "$ROOT/engine"
 
-go vet -tags noassets ./...
-go test -c -tags noassets -o "$OUT/engine.test" .
-go test -c -tags noassets -o "$OUT/bridge.test" ./bridge
+race=0
+if [ "${1:-}" = --race ]; then
+  race=1
+  shift
+  go test -c -race -tags noassets -o "$OUT/bridge-race.test" ./bridge
+else
+  go vet -tags noassets ./...
+  go test -c -tags noassets -o "$OUT/engine.test" .
+  go test -c -tags noassets -o "$OUT/bridge.test" ./bridge
+fi
 # The relay server from the pinned module, for the local peer tests.
 go build -o "$OUT/strelaysrv" github.com/syncthing/syncthing/cmd/strelaysrv
 export ENGINE_RELAY_BIN="$OUT/strelaysrv"
@@ -40,6 +50,11 @@ fi
 
 start=$(date +%s)
 status=0
+if [ "$race" = 1 ]; then
+  (cd bridge && "${wrap[@]}" "$OUT/bridge-race.test" -test.shuffle=on -test.count=3 -test.timeout=15m "$@") 2>&1 |
+    tee "$OUT/race.log" || status=$?
+  exec python3 -B "$ROOT/dev/explore/findings.py" race "$OUT/race.log" "$status" "$OUT/race.verdict.json"
+fi
 # Run the bridge package tests first, then the host integration suite.
 {
   (cd bridge && "${wrap[@]}" "$OUT/bridge.test" -test.v -test.count=1 -test.timeout=5m) || exit 1

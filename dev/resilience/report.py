@@ -11,7 +11,7 @@ import replay
 import waits
 
 MARKER = re.compile(r"<!-- resilience-signature:([0-9a-f]{24}) -->")
-TITLE = re.compile(r"Resilience \(API (\d+), seed (\d+), ([a-z0-9 ]+)\)|Exploratory \(([a-z]+)\)")
+TITLE = re.compile(r"Resilience \(API (\d+), seed (\d+), ([a-z0-9 ]+)\)|Exploratory \(([a-z]+)\)(?: / Device scenario)?")
 BOT = "github-actions[bot]"
 CORPUS_LIMIT = 12
 

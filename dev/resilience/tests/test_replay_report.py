@@ -336,8 +336,10 @@ class ReportTest(unittest.TestCase):
                     for digit, name in (("4", "FuzzA"), ("5", "FuzzB"))]
         replay.atomic_json(self.root / "fuzz.verdict.json", {"result": "fail", "findings": findings})
         job = {"name": "Exploratory (fuzz)", "conclusion": "failure", "html_url": "log", "steps": []}
-        groups = report.collect_failures(self.root, [job])
-        self.assertEqual(sorted(groups), ["4" * 24, "5" * 24])
+        walk = dict(job, name="Exploratory (walk) / Device scenario")
+        groups = report.collect_failures(self.root, [job, walk])
+        self.assertEqual(len(groups), 3)
+        self.assertLess({"4" * 24, "5" * 24}, set(groups))
         preview = report.publish(REPO, "42", groups, {}, dry_run=True, workflow="Exploratory")
         self.assertIn("Nightly Exploratory failure", preview[0]["body"])
         self.assertIn("Replay: `replay FuzzA`", preview[0]["body"])

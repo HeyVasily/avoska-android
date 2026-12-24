@@ -23,5 +23,7 @@ printf '== end-to-end host tests\n'
 python3 -B -m unittest discover -s dev/e2e || failed+=("end-to-end host tests")
 printf '== resilience host tests\n'
 python3 -B -m unittest discover -s dev/resilience/tests -t dev/resilience/tests || failed+=("resilience host tests")
+printf '== exploratory host tests\n'
+python3 -B -m unittest dev.explore.test_explore || failed+=("exploratory host tests")
 [ "${#failed[@]}" -eq 0 ] || { printf 'failed: %s\n' "${failed[*]}" >&2; exit 1; }
 printf 'all checks passed\n'
