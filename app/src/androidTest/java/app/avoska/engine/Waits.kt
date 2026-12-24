@@ -33,7 +33,7 @@ fun deliverPendingBroadcasts() = shell("am wait-for-broadcast-barrier")
  */
 fun ActivityScenario<out Activity>.goHome() {
     shell("input keyevent KEYCODE_HOME")
-    waitUntil("the activity stops after Home", 30_000) { state == Lifecycle.State.CREATED }
+    waitUntil("the activity stops after Home", 30_000) { stateNow() == Lifecycle.State.CREATED }
 }
 
 /** Brings the activity back after [goHome]. */
@@ -41,7 +41,17 @@ fun ActivityScenario<out Activity>.returnToApp() {
     onActivity { activity ->
         activity.getSystemService(ActivityManager::class.java).appTasks.single { it.taskInfo?.taskId == activity.taskId }.moveToFront()
     }
-    waitUntil("the activity resumes", 30_000) { state == Lifecycle.State.RESUMED }
+    waitUntil("the activity resumes", 30_000) { stateNow() == Lifecycle.State.RESUMED }
+}
+
+/**
+ * The activity's state, or null in the middle of a transition: `state` throws while the activity is
+ * in a passing stage such as RESTARTED (seen on API 36 on the way back from Home).
+ */
+private fun ActivityScenario<out Activity>.stateNow(): Lifecycle.State? = try {
+    state
+} catch (_: NullPointerException) {
+    null
 }
 
 internal fun shell(command: String) {
