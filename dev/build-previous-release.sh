@@ -9,7 +9,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 OUT="$ROOT/.build/previous-release"
-tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 'HEAD^')"
+# The highest release in this commit's history, also through a merged branch, but not this commit.
+tag="$(git tag --list 'v[0-9]*' --merged HEAD --no-contains HEAD --sort=-version:refname | sed -n 1p)"
+[ -n "$tag" ] || { printf 'no release tag before this commit\n' >&2; exit 1; }
 python3 -I - "$OUT" <<'PY'
 from pathlib import Path
 from shutil import rmtree
