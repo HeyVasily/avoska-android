@@ -3,6 +3,7 @@ package app.avoska.ui
 import android.content.res.Resources
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -14,6 +15,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -42,6 +45,7 @@ import app.avoska.Setup
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FolderOffer
+import app.avoska.engine.MB
 import app.avoska.engine.PendingDevice
 import app.avoska.engine.computerName
 import app.avoska.ui.files.FilesScreen
@@ -229,6 +233,30 @@ class LongLabelsTest {
         assertTrue(titleBounds.left == valueBounds.left)
     }
 
+    /** Files while a sync runs, on a small screen with the largest text: a whole row shows between the header and the bar. */
+    @Test
+    fun filesShowsAWholeRowAboveARunningSyncAtDoubleTextSize() {
+        show(width = 320.dp, height = 568.dp) {
+            val scope = rememberCoroutineScope()
+            val engine = remember {
+                DemoSyncEngine(scope, DemoData.initialState().copy(connecting = false), autoAdvance = false).apply {
+                    startSync()
+                    advance(2_300 * MB)
+                }
+            }
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                FilesScreen(
+                    viewModel { FilesViewModel(engine, AppSettings(), DemoData.FOLDER_ID, "") },
+                    onBack = {}, onOpenFolder = { _, _ -> }, onOpenSettings = {},
+                )
+            }
+        }
+        val header = compose.onNodeWithText(compose.activity.getString(R.string.tab_all_files)).getUnclippedBoundsInRoot()
+        val bar = compose.onNodeWithText("Syncing", substring = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+        val row = compose.onNode(hasText("Courses") and hasClickAction()).getUnclippedBoundsInRoot()
+        assertTrue("the row ${row.top}..${row.bottom} is not between ${header.bottom} and ${bar.top}", row.top >= header.bottom && row.bottom <= bar.top)
+    }
+
     @Test
     fun onDeviceLabelFitsItsHalf() {
         val label = "Stored here · 123.45 GB"
@@ -268,7 +296,7 @@ class LongLabelsTest {
     }
 
     @Suppress("DEPRECATION")
-    private fun show(labels: Map<Int, String> = emptyMap(), width: Dp = 360.dp, content: @Composable () -> Unit) {
+    private fun show(labels: Map<Int, String> = emptyMap(), width: Dp = 360.dp, height: Dp? = null, content: @Composable () -> Unit) {
         val base = compose.activity.resources
         val resources = object : Resources(base.assets, base.displayMetrics, base.configuration) {
             override fun getString(id: Int) = labels[id] ?: base.getString(id)
@@ -276,7 +304,7 @@ class LongLabelsTest {
         }
         compose.setContent {
             CompositionLocalProvider(LocalResources provides resources) {
-                AvoskaTheme { Box(Modifier.requiredWidth(width).testTag("label viewport")) { content() } }
+                AvoskaTheme { Box(Modifier.requiredWidth(width).then(if (height == null) Modifier else Modifier.requiredHeight(height)).testTag("label viewport")) { content() } }
             }
         }
     }
