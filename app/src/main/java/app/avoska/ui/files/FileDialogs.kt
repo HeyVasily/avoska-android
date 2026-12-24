@@ -60,6 +60,9 @@ fun FileMenuSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        // Also picks light or dark system bars. The default is looked up by the container's value, which
+        // surfaceVariant shares, and so would be the grey onSurfaceVariant: light bars in the dark theme.
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         FileMenu(row, canDownload, onAction)
     }

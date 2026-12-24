@@ -6,8 +6,13 @@ import android.app.Instrumentation.ActivityResult
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -18,6 +23,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -26,6 +33,9 @@ import app.avoska.R
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoFile
 import app.avoska.engine.DemoSyncEngine
+import app.avoska.engine.Entry
+import app.avoska.engine.EntryState
+import app.avoska.engine.FileKind
 import app.avoska.engine.FileRef
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.LocalCopy
@@ -34,6 +44,8 @@ import app.avoska.engine.OpenTarget
 import app.avoska.engine.SyncEngine
 import app.avoska.engine.TransferPause
 import app.avoska.open.FileOpener
+import app.avoska.ui.files.FileMenuSheet
+import app.avoska.ui.files.FileRow
 import app.avoska.ui.files.FilesScreen
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.files.SyncBar
@@ -149,6 +161,31 @@ class FilesScreenTest {
         // The sheet's actions reach the merged tree only once it has slid in.
         compose.waitUntil(5_000) { compose.onAllNodesWithText(action).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(action).performClick()
+    }
+
+    /** The sheet's window draws the system bars: light ones under a dark menu would stand out. */
+    @Test
+    fun theSystemBarsUnderTheFileMenuFollowTheTheme() {
+        val file = DemoData.files().first { it.ref.path == "Series/Episode 01.mkv" }
+        val entry = Entry(
+            ref = file.ref, kind = FileKind.VIDEO, sizeBytes = MB, modifiedMillis = 0, keep = true,
+            state = EntryState.OnDevice, localBytes = MB, hasLocalCopy = true,
+        )
+        var dark by mutableStateOf(false)
+        compose.setContent {
+            key(dark) { AvoskaTheme(darkTheme = dark) { FileMenuSheet(FileRow(entry), canDownload = true, onAction = {}, onDismiss = {}) } }
+        }
+        for (theme in listOf(false, true)) {
+            compose.runOnIdle { dark = theme }
+            val open = text(R.string.action_open)
+            compose.waitUntil(5_000) { compose.onAllNodesWithText(open).fetchSemanticsNodes().size == 1 }
+            val view = (compose.onNodeWithText(open).fetchSemanticsNode().root as ViewRootForTest).view
+            val window = generateSequence(view.parent) { it.parent }.filterIsInstance<DialogWindowProvider>().first().window
+            val bars = compose.runOnIdle {
+                WindowCompat.getInsetsController(window, view).run { isAppearanceLightNavigationBars to isAppearanceLightStatusBars }
+            }
+            assertEquals("light navigation and status bars, dark theme $theme", !theme to !theme, bars)
+        }
     }
 
     /** Opened instead of shared, a video would start the built-in player. */
