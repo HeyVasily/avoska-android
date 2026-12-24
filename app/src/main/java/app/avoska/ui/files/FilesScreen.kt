@@ -96,6 +96,7 @@ import app.avoska.ui.common.ThinProgress
 import app.avoska.ui.common.formatProgress
 import app.avoska.ui.common.formatSelection
 import app.avoska.ui.common.formatSize
+import app.avoska.ui.common.isLargeText
 import app.avoska.ui.common.percent
 import app.avoska.ui.common.timeLeftText
 import app.avoska.ui.theme.LocalStatusColors
@@ -409,7 +410,7 @@ private fun Tabs(state: FilesUiState, onSelect: (FilesTab) -> Unit) {
     ) {
         val labels = listOf(
             stringResource(R.string.tab_all_files),
-            state.onDeviceBytes?.let { stringResource(R.string.tab_on_device, formatSize(it)) }
+            state.onDeviceBytes?.takeUnless { isLargeText() }?.let { stringResource(R.string.tab_on_device, formatSize(it)) }
                 ?: stringResource(R.string.tab_on_device_plain),
         )
         FilesTab.entries.forEachIndexed { i, tab ->
@@ -662,6 +663,7 @@ internal fun SyncBottomBar(
         onDispose { place?.run { transferBars.intValue-- } }
     }
     val video = place?.beside
+    val low = video != null || isLargeText()
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)) {
         Row(
             Modifier.windowInsetsPadding(if (video == null) WindowInsets.navigationBars else playbackBarEdges),
@@ -669,7 +671,7 @@ internal fun SyncBottomBar(
         ) {
             Column(
                 Modifier.weight(3f)
-                    .padding(start = 20.dp, end = 16.dp, top = if (video == null) 16.dp else 8.dp, bottom = if (video == null) 24.dp else 8.dp),
+                    .padding(start = 20.dp, end = 16.dp, top = if (low) 8.dp else 16.dp, bottom = if (low) 8.dp else 24.dp),
             ) {
                 when (bar) {
                     is SyncBar.Idle -> IdleBar(bar, onSync)

@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -114,6 +115,13 @@ fun AppTopBar(
         colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
     )
 }
+
+/**
+ * Whether the text is so large that Files is laid out to leave room for its list on a small screen:
+ * from 1.5 times the usual size.
+ */
+@Composable
+internal fun isLargeText(): Boolean = LocalDensity.current.fontScale >= 1.5f
 
 /** [status], then [suffix] after a separator in the secondary text colour. */
 @Composable

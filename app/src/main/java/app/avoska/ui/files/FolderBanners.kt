@@ -21,7 +21,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -35,13 +34,11 @@ import app.avoska.ui.common.AppTopBar
 import app.avoska.ui.common.SettingsAction
 import app.avoska.ui.common.FolderAge
 import app.avoska.ui.common.folderAgeText
+import app.avoska.ui.common.isLargeText
 import app.avoska.ui.common.statusText
 import app.avoska.ui.common.TextAndActions
 import app.avoska.ui.settings.SettingsRow
 import app.avoska.ui.settings.passwordProblem
-
-/** The text size, as Android's font scale, from which the header of Files is laid out for large text. */
-private const val LARGE_TEXT = 1.5f
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -63,7 +60,7 @@ internal fun FilesTopBar(
     val statusColor = if (connection is Connection.Online) LocalStatusColors.current.ok else MaterialTheme.colorScheme.onSurfaceVariant
     // Beside the buttons a large text has room for a few letters per line, and the header would fill
     // a small screen: the status then takes one line of its own, and its sheet says all of it.
-    val largeText = LocalDensity.current.fontScale >= LARGE_TEXT
+    val largeText = isLargeText()
     Column {
         AppTopBar(
             title = title,

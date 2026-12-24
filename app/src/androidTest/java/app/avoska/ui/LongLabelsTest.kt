@@ -239,7 +239,10 @@ class LongLabelsTest {
         show(width = 320.dp, height = 568.dp) {
             val scope = rememberCoroutineScope()
             val engine = remember {
-                DemoSyncEngine(scope, DemoData.initialState().copy(connecting = false), autoAdvance = false).apply {
+                val initial = DemoData.initialState()
+                // Its name needs more than one line beside the buttons.
+                val folders = initial.folders.map { it.copy(label = "Films of the summer holidays") }
+                DemoSyncEngine(scope, initial.copy(connecting = false, folders = folders), autoAdvance = false).apply {
                     startSync()
                     advance(2_300 * MB)
                 }

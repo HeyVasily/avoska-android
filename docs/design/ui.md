@@ -55,7 +55,8 @@ away. The status bar area stays covered. The header stays while the list is too 
 scroll, in search, and over a message.
 
 With text at 1.5 times its size or larger, the connection status takes one line of its own under
-the title and the title at most two, so a 320 dp screen with text at twice its size still shows a
+the title and the title at most two, the On device tab leaves out the size, and the transfer bar has
+less space around it, so a 320 dp screen with text at twice its size still shows a
 whole file row while a sync runs. A tap on the status says all of it.
 
 Pulling the list down, on either tab or on a message such as "Connect …", shows Material's pull to
