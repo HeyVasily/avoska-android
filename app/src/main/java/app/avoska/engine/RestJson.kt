@@ -24,6 +24,7 @@ data class ConfigDevice(
     val untrusted: Boolean = false,
     val introducer: Boolean = false,
     val introducedBy: String? = null,
+    val ignoredFolders: List<IgnoredFolder> = emptyList(),
 )
 
 data class ConfigFolder(
@@ -60,6 +61,8 @@ fun parseConfig(json: JsonElement): ConfigSnapshot {
             ConfigDevice(
                 o.str("deviceID"), computerName(o.str("name")), o.bool("untrusted"),
                 o.bool("introducer"), o.str("introducedBy").ifEmpty { null },
+                o.arr("ignoredFolders").map { it.jsonObject }
+                    .map { f -> IgnoredFolder(f.str("id"), f.str("label").ifEmpty { f.str("id") }) },
             )
         },
         folders = root.arr("folders").map { f ->
@@ -448,6 +451,13 @@ fun ignoreFolderPatch(device: JsonElement, offer: FolderOffer, now: Instant): Js
         put("label", offer.label)
     }
     return buildJsonObject { put("ignoredFolders", JsonArray(existing + added)) }
+}
+
+/** PATCH /rest/config/devices/{id} body without [folderId] among the device's ignored folders; null when it is not there. */
+fun stopIgnoringFolderPatch(device: JsonElement, folderId: String): JsonObject? {
+    val existing = (device.jsonObject["ignoredFolders"] as? JsonArray).orEmpty()
+    val left = existing.filter { (it as? JsonObject)?.str("id") != folderId }
+    return if (left.size == existing.size) null else buildJsonObject { put("ignoredFolders", JsonArray(left)) }
 }
 
 private fun JsonArray?.orEmpty(): List<JsonElement> = this ?: emptyList()

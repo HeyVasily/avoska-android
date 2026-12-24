@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -186,6 +187,31 @@ class EngineRunTest {
             repeat(2) { engine.transfers.run(TransferRequest(SyncKind.UPDATE)) }
             assertFalse(File(tmp.root, "library").walk().any { it.isFile })
             assertEquals(listOf("Deleted or renamed on a computer, so removed from this phone: 2 files"), removed())
+        }
+    }
+
+    @Test
+    fun anIgnoredFolderIsListedAndOfferedAgainInANewSession() = runBlocking {
+        withTimeout(60_000) {
+            val engine = engine()
+            assertFalse("needs Syncthing", engine.stopIgnoringFolder(PEER, "photos"))
+            engine.setAppVisible(true)
+            engine.status.first { it.listSource == ListSource.LIVE }
+            engine.ignoreFolder(FolderOffer("photos", "Photos", PEER))
+            engine.ignoreFolder(FolderOffer("music", "Music", PEER))
+            suspend fun ignored(vararg labels: String) =
+                engine.status.first { s -> s.devices.single().ignoredFolders.map { it.label }.toSet() == labels.toSet() }
+            ignored("Photos", "Music")
+
+            // The computer names its folders at each connection: a new session brings the offer back.
+            val sessions = syncthing.connections.value
+            assertTrue(engine.stopIgnoringFolder(PEER, "photos"))
+            ignored("Music")
+            assertEquals(listOf("music"), syncthing.ignored.map { it.jsonObject.getValue("id").jsonPrimitive.content })
+            syncthing.connections.first { it > sessions }
+            engine.status.first { it.listSource == ListSource.LIVE }
+            ignored("Music")
+            Unit
         }
     }
 
@@ -399,6 +425,8 @@ class EngineRunTest {
         ))
         @Volatile var offers = "{}"
         @Volatile var pendingDevices = "{}"
+        /** The folders of the computer that the user ignores, as in the config. */
+        @Volatile var ignored = JsonArray(emptyList())
         /** The computer's name in the config, and the one it gives itself. */
         @Volatile var peerName = "Home PC"
 
@@ -433,13 +461,14 @@ class EngineRunTest {
             // The first refresh waits for the events, so no run plans or ends before them.
             if (url.encodedPath == "/rest/config") check(connected.await(30, TimeUnit.SECONDS)) { "no events were handled" }
             val body = when (url.encodedPath) {
-                "/rest/config" -> """{"devices":[{"deviceID":"$PEER","name":"$peerName"}],"folders":${folders.values}}"""
+                "/rest/config" -> """{"devices":[{"deviceID":"$PEER","name":"$peerName","ignoredFolders":$ignored}],"folders":${folders.values}}"""
                 "/rest/cluster/pending/folders" -> offers
                 "/rest/cluster/pending/devices" -> pendingDevices
-                "/rest/config/devices/$PEER" -> "{}".also {
+                "/rest/config/devices/$PEER" -> """{"ignoredFolders":$ignored}""".also {
                     if (chain.request().method == "PATCH") {
                         val patch = Json.parseToJsonElement(Buffer().also(checkNotNull(chain.request().body)::writeTo).readUtf8())
-                        peerName = patch.jsonObject.getValue("name").jsonPrimitive.content
+                        patch.jsonObject["name"]?.let { peerName = it.jsonPrimitive.content }
+                        patch.jsonObject["ignoredFolders"]?.let { ignored = it.jsonArray }
                     }
                 }
                 "/rest/system/connections" -> """{"connections":{"$PEER":{"connected":true,"isLocal":true}}}"""

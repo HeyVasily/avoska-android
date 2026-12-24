@@ -213,6 +213,9 @@ interface SyncEngine {
     suspend fun restoreFolderPassword(folderId: String, deviceId: String, forOffer: Boolean): FolderPasswordRestore
 
     fun ignoreFolder(offer: FolderOffer)
+
+    /** Undoes [ignoreFolder]: the computer offers the folder again when it next connects, which this brings about. */
+    suspend fun stopIgnoringFolder(deviceId: String, folderId: String): Boolean = false
 }
 
 sealed interface FolderPasswordRestore {
@@ -302,7 +305,11 @@ data class Device(
      * ([ApprovalWatch]). False says nothing: a computer can also refuse without an answer.
      */
     val awaitingApproval: Boolean = false,
+    /** The folders it offers that the user chose to ignore, while Syncthing's configuration is known. */
+    val ignoredFolders: List<IgnoredFolder> = emptyList(),
 )
+
+data class IgnoredFolder(val id: String, val label: String)
 
 data class SharedFolder(
     val id: String,

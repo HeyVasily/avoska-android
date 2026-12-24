@@ -5,6 +5,7 @@ import app.avoska.AppSettings
 import app.avoska.R
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
+import app.avoska.engine.FolderOffer
 import app.avoska.engine.SyncEngine
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +54,36 @@ class SettingsViewModelTest {
             model.rename("")
             runCurrent()
             assertEquals(own, name())
+        } finally {
+            model.viewModelScope.cancel()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun anIgnoredFolderComesBackAsAnOfferFromTheSheetOfItsComputer() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val demo = DemoSyncEngine(backgroundScope, autoAdvance = false)
+        val offer = FolderOffer("videos", "Videos", DemoData.HOME_PC_ID)
+        demo.ignoreFolder(offer)
+        val engine = object : SyncEngine by demo {
+            var saves = false
+            override suspend fun stopIgnoringFolder(deviceId: String, folderId: String) = saves && demo.stopIgnoringFolder(deviceId, folderId)
+        }
+        val model = SettingsViewModel(engine, AppSettings())
+        fun ignored() = demo.status.value.devices.single { it.id == DemoData.HOME_PC_ID }.ignoredFolders.map { it.label }
+        try {
+            model.openItem(SettingsItem.Device(DemoData.HOME_PC_ID))
+            model.stopIgnoring("videos")
+            runCurrent()
+            assertEquals(R.string.stop_ignoring_failed, model.sheet.value?.error)
+            assertEquals(listOf("Videos"), ignored())
+            engine.saves = true
+            model.stopIgnoring("videos")
+            runCurrent()
+            assertEquals(ItemSheet(SettingsItem.Device(DemoData.HOME_PC_ID)), model.sheet.value)
+            assertEquals(emptyList<String>(), ignored())
+            assertTrue(offer in demo.status.value.pendingOffers)
         } finally {
             model.viewModelScope.cancel()
             Dispatchers.resetMain()

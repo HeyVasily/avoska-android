@@ -349,6 +349,15 @@ class RestJsonTest {
     }
 
     @Test
+    fun ignoredFoldersAreReadAndOneIsTakenOut() {
+        val device = json("""{"deviceID":"$peer","ignoredFolders":[{"id":"a","label":"Films"},{"id":"b","label":""}]}""")
+        val config = parseConfig(json("""{"devices":[$device],"folders":[]}"""))
+        assertEquals(listOf(IgnoredFolder("a", "Films"), IgnoredFolder("b", "b")), config.devices.single().ignoredFolders)
+        assertEquals(listOf("b"), stopIgnoringFolderPatch(device, "a")!!["ignoredFolders"]!!.jsonArray.map { it.jsonObject.str("id") })
+        assertEquals(null, stopIgnoringFolderPatch(device, "c"))
+    }
+
+    @Test
     fun ignoringAFolderAddsItOnceToTheDevice() {
         val now = Instant.parse("2026-11-14T18:00:00Z")
         val offer = FolderOffer("e2e-media", "E2E Media", peer)

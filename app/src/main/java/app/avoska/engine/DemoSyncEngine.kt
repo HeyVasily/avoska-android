@@ -378,7 +378,24 @@ class DemoSyncEngine(
         s.copy(devices = s.devices.map { if (it.id == deviceId) it.copy(password = problem) else it })
     }
 
-    override fun ignoreFolder(offer: FolderOffer) = mutate { s -> s.copy(offers = s.offers - offer) }
+    override fun ignoreFolder(offer: FolderOffer) = mutate { s ->
+        s.copy(offers = s.offers - offer, devices = s.devices.map {
+            if (it.id != offer.deviceId) it
+            else it.copy(ignoredFolders = it.ignoredFolders.filter { f -> f.id != offer.folderId } + IgnoredFolder(offer.folderId, offer.label))
+        })
+    }
+
+    override suspend fun stopIgnoringFolder(deviceId: String, folderId: String): Boolean = synchronized(lock) {
+        val ignored = state.value.devices.firstOrNull { it.id == deviceId }?.ignoredFolders?.firstOrNull { it.id == folderId }
+        if (state.value.offline || ignored == null) return@synchronized false
+        mutate { s ->
+            s.copy(
+                offers = s.offers + FolderOffer(folderId, ignored.label, deviceId),
+                devices = s.devices.map { if (it.id == deviceId) it.copy(ignoredFolders = it.ignoredFolders - ignored) else it },
+            )
+        }
+        true
+    }
 
     /** Simulation: finishes connecting, and new devices connect and offer a folder. */
     fun connectPendingDevices() = mutate { s ->

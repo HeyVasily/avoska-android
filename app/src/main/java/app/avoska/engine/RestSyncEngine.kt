@@ -1108,7 +1108,22 @@ internal class RestSyncEngine(
     override fun ignoreFolder(offer: FolderOffer) = command("ignore folder") { api ->
         val device = api.get("rest", "config", "devices", offer.deviceId)
         api.patch("rest", "config", "devices", offer.deviceId, body = ignoreFolderPatch(device, offer, Instant.now()))
+        refreshRequests?.trySend(null)
     }
+
+    /** A computer names its folders once per connection, and Syncthing keeps no list of ignored ones: hence a new session. */
+    override suspend fun stopIgnoringFolder(deviceId: String, folderId: String): Boolean = writeDeviceSetting("stop ignoring a folder") { rest ->
+        val patch = stopIgnoringFolderPatch(rest.get("rest", "config", "devices", deviceId), folderId)
+        if (patch != null) rest.patch("rest", "config", "devices", deviceId, body = patch)
+        live.update { current ->
+            current.copy(config = current.config?.let { config ->
+                config.copy(devices = config.devices.map { d ->
+                    if (d.id == deviceId) d.copy(ignoredFolders = d.ignoredFolders.filter { it.id != folderId }) else d
+                })
+            })
+        }
+        true
+    }.also { saved -> if (saved) restartWhenIdle() }
 
     /**
      * Runs a pairing command in the current Syncthing session, or queues it until the next one
@@ -2272,6 +2287,7 @@ internal class RestSyncEngine(
                 introducedBy = it.introducedBy,
                 lastSeen = lastSeenOf(l.lastSeen, it.id, cached?.devices?.firstOrNull { cached -> cached.id == it.id }?.lastSeen),
                 awaitingApproval = it.id in l.approval.awaiting,
+                ignoredFolders = it.ignoredFolders,
             )
         }
     } ?: cached?.devices.orEmpty()

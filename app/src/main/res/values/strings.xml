@@ -771,6 +771,10 @@
     <string name="license_source">View source</string>
     <!-- Under the field with the user\'s own name for a computer. -->
     <string name="rename_device_hint">The name on this phone. Leave it empty for the computer\'s own name.</string>
+    <!-- Lines in the sheet of a computer in Settings, one per folder whose offer the user answered with Ignore; %1$s is the folder's name. -->
+    <string name="stop_ignoring">Stop ignoring “%1$s”</string>
+    <string name="stop_ignoring_hint">The computer offers this folder again</string>
+    <string name="stop_ignoring_failed">This could not be saved. Try again.</string>
     <string name="rename_device_failed">The name could not be saved. Try again.</string>
     <string name="remove_device">Remove device</string>
     <string name="remove_device_confirm">Remove %1$s? Its folders stay on this phone.</string>

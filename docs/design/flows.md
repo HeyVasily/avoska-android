@@ -68,6 +68,8 @@ Each introduced device approves the phone once. A device that needs a folder pas
 is added by hand. The Settings device sheet shows the Introducer switch and, for an
 introduced device, the name of its introducer.
 
+**Ignore** on an offered folder can be undone: the sheet of its computer in Settings lists each ignored folder with "Stop ignoring “Videos”". Syncthing then connects to the computers again, once no transfer runs, and the offer shows as before. Like the Introducer switch, it needs Syncthing running.
+
 **Rename…** in the device sheet gives a computer the user's own name. The name stays on the phone and shows everywhere the computer does, also after a reconnect, a restart and a restore from a backup. An empty name returns the computer's own: at once if the computer has connected since the app started, otherwise when it next connects. Like the Introducer switch, it needs Syncthing running.
 
 ### 2. Opening the app

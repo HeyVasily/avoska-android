@@ -42,6 +42,7 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Pending changes with a computer that asks to connect | `pending-request-light.png` | `pending-request-dark.png` | none |
 | Your computers with a computer that asks to connect | `setup-request-light.png` | `setup-request-dark.png` | none |
 | Rename a computer | `computer-rename-light.png` | `computer-rename-dark.png` | none |
+| A computer with an ignored folder | `computer-ignored-light.png` | `computer-ignored-dark.png` | none |
 | Adding a file from another app | `share-light.png` | `share-dark.png` | none |
 | Built-in player, paused with the controls and system bars | `player-light.png` | `player-dark.png` | none |
 | No player for a video | `files-no-player-light.png` | `files-no-player-dark.png` | none |
