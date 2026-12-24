@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -22,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,6 +65,7 @@ internal fun SettingsScreen(
     onOpenFolder: (folderId: String) -> Unit = {},
     onSaveBackup: () -> Unit = {},
     onRestoreBackup: () -> Unit = {},
+    onReset: () -> Unit = {},
     deviceRequests: @Composable () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -191,6 +195,16 @@ internal fun SettingsScreen(
                     }
                 },
             )
+            val reveal = remember { BringIntoViewRequester() }
+            LaunchedEffect(viewModel) {
+                if (viewModel.revealReset) {
+                    viewModel.revealReset = false
+                    reveal.bringIntoView()
+                }
+            }
+            Column(Modifier.bringIntoViewRequester(reveal)) {
+                SettingsRow(title = stringResource(R.string.reset_avoska), onClick = onReset)
+            }
         }
     }
     sheet?.let {

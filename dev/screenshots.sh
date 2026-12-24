@@ -10,7 +10,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 all_scenes=(files-tap-download files-metered-download files-partly-selected folders files files-first files-getting-list files-empty files-on-device files-syncing files-menu files-search folders-search files-sort-menu files-remove files-offline files-no-player files-allow-installs
   files-delete files-rename files-changes files-changes-menu pending-changes files-request pending-request setup-request computer-rename files-folder-menu files-folder-download files-folder-delete share
   files-bar-mobile files-bar-large-wait files-bar-send files-bar-failed files-once files-once-both files-once-send files-once-roaming
-  settings settings-backup backup-save backup-save-id backup-password backup-restore backup-restore-refused backup-restore-first restore-notice changes-network large-network large-file-size data-used view-log network-servers network-servers-addresses network-servers-custom device-id add-device setup-waiting setup-folders setup-offers setup-scanner files-finish-setup
+  settings settings-backup backup-save backup-save-id backup-password backup-restore backup-restore-refused backup-restore-first settings-reset reset reset-confirm reset-small reset-confirm-small restore-notice changes-network large-network large-file-size data-used view-log network-servers network-servers-addresses network-servers-custom device-id add-device setup-waiting setup-folders setup-offers setup-scanner files-finish-setup
   folder-password folder-password-wrong files-stale-list files-refreshing player)
 
 # Runs on the leased emulator: android-broker sets ANDROID_SERIAL and ADB_SERVER_SOCKET.
@@ -40,13 +40,18 @@ capture() {
     for scene in "$@"; do
       "${system_ui[@]}" check "$out"
       adb shell am force-stop app.avoska
+      # The -small scenes: a screen 320 dp wide with text at twice its size.
+      case $scene in
+        *-small) adb shell 'wm size 640x1136; wm density 320; settings put system font_scale 2.0' ;;
+        *) adb shell 'wm size reset; wm density reset; settings put system font_scale 1.0' ;;
+      esac
       adb shell am start -W -n app.avoska/.MainActivity --es scene "$scene" >/dev/null
       sleep 3
       "${system_ui[@]}" capture "$out/$scene-$theme.png"
       printf 'captured %s-%s\n' "$scene" "$theme"
     done
   done
-  adb shell cmd uimode night no
+  adb shell 'cmd uimode night no; wm size reset; wm density reset; settings put system font_scale 1.0'
   adb shell "${demo[@]}" exit >/dev/null
   if adb logcat -d -b crash | grep 'app.avoska' >/dev/null; then
     adb logcat -d -b crash

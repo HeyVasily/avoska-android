@@ -79,6 +79,8 @@ import app.avoska.ui.settings.SettingsScreen
 import app.avoska.ui.settings.SettingsViewModel
 import app.avoska.ui.settings.BackupFlow
 import app.avoska.ui.settings.BackupFlowViewModel
+import app.avoska.ui.settings.ResetFlow
+import app.avoska.ui.settings.ResetViewModel
 import app.avoska.ui.settings.DataUsedScreen
 import app.avoska.ui.settings.DataUsedViewModel
 import app.avoska.ui.settings.LargeFileSizeScreen
@@ -228,6 +230,7 @@ fun AppNavigation(container: AppContainer, startStack: List<Screen>, onExit: () 
         container.engine, container.settings, startStack, onExit, container.notificationDenials, container::isNetworkMetered,
         appScope = container.appScope,
         backup = container.backup,
+        reset = container.reset,
         openRequests = container.openRequests,
     )
 }
@@ -246,6 +249,8 @@ internal fun AppNavigation(
     /** Work that outlives the screens, such as Save to Downloads. */
     appScope: CoroutineScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Default) },
     backup: SettingsBackup = remember(engine, settings) { SettingsBackup(settings, engine) },
+    /** Reset Avoska…; see [AppContainer.reset]. */
+    reset: () -> Boolean = { false },
     scanner: Scanner = CameraScanner,
     /** Taps on the notification of requests. */
     openRequests: Flow<Unit> = emptyFlow(),
@@ -484,6 +489,10 @@ internal fun AppNavigation(
                                 )
                                 Screen.Settings -> {
                                     val backupFlow = viewModel { BackupFlowViewModel(backup).also(DebugHooks::onBackupFlowViewModel) }
+                                    val resetFlow = viewModel { ResetViewModel(engine, backup, reset).also(DebugHooks::onResetViewModel) }
+                                    // Save backup… starts from the reset dialog too, which comes back after it.
+                                    val saving by backupFlow.dialog.collectAsStateWithLifecycle()
+                                    if (saving == null) ResetFlow(resetFlow, onSaveBackup = backupFlow::startSave)
                                     BackupFlow(backupFlow)
                                     SettingsScreen(
                                         viewModel = viewModel { SettingsViewModel(engine, settings, backup).also(DebugHooks::onSettingsViewModel) },
@@ -510,6 +519,7 @@ internal fun AppNavigation(
                                         shareDiagnostics = { report -> shareDiagnostics(context, report) },
                                         onSaveBackup = backupFlow::startSave,
                                         onRestoreBackup = backupFlow::startRestore,
+                                        onReset = resetFlow::start,
                                         onFolderPassword = { deviceId -> push(Screen.FolderPassword("", deviceId, forOffer = false)) },
                                     )
                                 }

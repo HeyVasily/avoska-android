@@ -24,7 +24,7 @@ import java.util.zip.GZIPInputStream
 /**
  * The backup agent through Android's backup manager, on its local transport: an encrypted run
  * stores the document with the computers and without the phone's own ID, and the identity apart
- * from it; a run without encryption removes the identity, and with the switch off nothing stays. Reading the transport's files takes
+ * from it; a run without encryption or after a reset removes the identity, and with the switch off nothing stays. Reading the transport's files takes
  * a root shell (`su 0`), which the CI emulators have. Runs in its own instrumentation, so no
  * engine of this process writes the stores meanwhile (dev/instrumented-tests.sh).
  */
@@ -57,6 +57,7 @@ class SettingsBackupAgentTest {
         shell("settings delete secure backup_local_transport_parameters")
         if (transport.isNotEmpty()) shell("bmgr transport $transport")
         shell("bmgr enable $enabled")
+        ResetRecord.set(context, false)
         saved.forEach { (name, bytes) -> File(files, name).let { if (bytes == null) it.delete() else it.writeBytes(bytes) } }
     }
 
@@ -98,6 +99,22 @@ class SettingsBackupAgentTest {
         encryption(true)
         backUpUntil("the agent made another encrypted backup") { !record.read().unencrypted }
         checkNotNull(identity()) { "the identity did not come back" }
+
+        // Without an identity on the phone the stored one goes only after a reset: a reinstall whose
+        // restore failed looks the same.
+        val status = StatusCache(File(files, "status.json"))
+        val kept = checkNotNull(status.load())
+        fun backUpAChange(name: String) {
+            status.save(kept.copy(devices = listOf(Device(LAPTOP, name, connected = false))))
+            backUpUntil("the backup holds $name") { document()?.contains(name) == true }
+        }
+        File(files, "syncthing/cert.pem").delete()
+        File(files, "syncthing/key.pem").delete()
+        backUpAChange("Desk")
+        checkNotNull(identity()) { "a phone that was not reset lost its stored identity" }
+        ResetRecord.set(context, true)
+        backUpAChange("Shelf")
+        assertNull("the identity stayed after a reset", identity())
 
         AppSettings(File(files, "settings.properties")).setBackupToGoogle(false)
         backUpUntil("the agent ran with the switch off") { record.read().lastMillis == null }

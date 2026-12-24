@@ -48,6 +48,8 @@ import app.avoska.ui.pairing.SetupViewModel
 import app.avoska.ui.settings.BackupDialog
 import app.avoska.ui.settings.BackupFlowViewModel
 import app.avoska.ui.settings.NetworkServersViewModel
+import app.avoska.ui.settings.ResetDialog
+import app.avoska.ui.settings.ResetViewModel
 import app.avoska.ui.settings.SettingsItem
 import app.avoska.ui.settings.SettingsViewModel
 import app.avoska.ui.share.ShareActivity
@@ -100,6 +102,9 @@ object DebugHooks {
     /** Applied to the next screen that can save or restore a backup, then cleared. */
     private var backupAction: ((BackupFlowViewModel) -> Unit)? = null
 
+    /** Applied to the next Settings screen, then cleared. */
+    private var resetAction: ((ResetViewModel) -> Unit)? = null
+
     /** Applied to the setup of computers, then cleared. */
     private var setupAction: ((SetupViewModel) -> Unit)? = null
 
@@ -119,7 +124,7 @@ object DebugHooks {
         "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-menu", "files-search", "folders-search", "files-sort-menu", "files-remove", "files-offline", "files-no-player", "files-allow-installs",
         "files-delete", "files-rename", "files-changes", "files-changes-menu", "pending-changes", "files-request", "pending-request", "setup-request", "computer-rename", "files-folder-menu", "files-folder-download", "files-folder-delete", "share",
         "files-bar-mobile", "files-bar-large-wait", "files-bar-send", "files-bar-failed", "files-once", "files-once-both", "files-once-send", "files-once-roaming",
-        "settings", "settings-backup", "backup-save", "backup-save-id", "backup-password", "backup-restore", "backup-restore-refused", "backup-restore-first", "restore-notice", "changes-network", "large-network", "large-file-size", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "setup-waiting", "setup-folders", "setup-offers", "setup-scanner", "files-finish-setup",
+        "settings", "settings-backup", "backup-save", "backup-save-id", "backup-password", "backup-restore", "backup-restore-refused", "backup-restore-first", "settings-reset", "reset", "reset-confirm", "reset-small", "reset-confirm-small", "restore-notice", "changes-network", "large-network", "large-file-size", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "setup-waiting", "setup-folders", "setup-offers", "setup-scanner", "files-finish-setup",
         "folder-password", "folder-password-wrong", "files-stale-list", "files-refreshing", "player",
         // Google Play screenshots (docs/store/) on StoreDemoData's mixed files.
         "store-files", "store-files-syncing", "store-files-on-device", "store-files-menu", "store-files-search", "store-share",
@@ -304,6 +309,16 @@ object DebugHooks {
                     else -> null
                 }
                 backupAction = dialog?.let { { model -> model.show(it) } }
+            }
+            // dev/screenshots.sh takes the -small ones on a small screen with large text.
+            "settings-reset", "reset", "reset-confirm", "reset-small", "reset-confirm-small" -> settings.also {
+                settingsAction = { it.revealReset = true }
+                val dialog = when (name.removeSuffix("-small")) {
+                    "reset" -> ResetDialog.Explain(unsent = 2, googleCopy = true, computers = true)
+                    "reset-confirm" -> ResetDialog.Confirm()
+                    else -> null
+                }
+                resetAction = dialog?.let { { model -> model.show(it) } }
             }
             // After a restore that added computers.
             "restore-notice" -> files.also { container.settings.setRestoreNotice(true) }
@@ -492,6 +507,11 @@ object DebugHooks {
     fun onBackupFlowViewModel(viewModel: BackupFlowViewModel) {
         backupAction?.invoke(viewModel)
         backupAction = null
+    }
+
+    fun onResetViewModel(viewModel: ResetViewModel) {
+        resetAction?.invoke(viewModel)
+        resetAction = null
     }
 
     fun onFilesViewModel(viewModel: FilesViewModel) {

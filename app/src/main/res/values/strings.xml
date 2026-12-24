@@ -201,6 +201,23 @@
         <item quantity="one">%1$d folder</item>
         <item quantity="other">%1$d folders</item>
     </plurals>
+    <!-- The last row of Settings and its two dialogs. -->
+    <string name="reset_avoska">Reset Avoska…</string>
+    <string name="reset_title">Reset Avoska?</string>
+    <string name="reset_text">Removes from this phone its device ID, computers, folders and their passwords, settings and downloaded files. Files on the computers stay.</string>
+    <plurals name="reset_unsent">
+        <item quantity="one">%1$d change not sent to a computer yet will be lost.</item>
+        <item quantity="other">%1$d changes not sent to a computer yet will be lost.</item>
+    </plurals>
+    <!-- In place of the number when the list of changes cannot be read. -->
+    <string name="reset_unsent_unknown">Changes not sent to a computer yet will be lost.</string>
+    <string name="reset_computers">The computers still list the old ID. You can remove it there.</string>
+    <string name="reset_google">Reinstalling Avoska before Android\'s next backup can bring the old ID and computers back.</string>
+    <string name="reset_continue">Continue</string>
+    <string name="reset_confirm_title">Reset now?</string>
+    <string name="reset_confirm_text">This cannot be undone. Avoska closes. Open it again to set it up.</string>
+    <string name="reset_action">Reset</string>
+    <string name="reset_failed">Android did not reset Avoska. Nothing has changed.</string>
     <string name="restore_notice_title">Accept this phone on your computers</string>
     <string name="restore_notice_text">A computer that does not know this phone\'s ID has to accept it once: in Syncthing on the computer, add the phone with its device ID, then share each folder with it.</string>
     <string name="add_device">Add device</string>

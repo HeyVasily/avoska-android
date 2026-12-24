@@ -40,7 +40,7 @@ class SettingsBackupAgent : BackupAgent() {
             is BackupStep.Keep -> Unit
         }
         val anyTransfer = flags and (FLAG_DEVICE_TO_DEVICE_TRANSFER or IOS_TRANSFER) != 0
-        val identity = identityStep(enabled, encrypted, anyTransfer, old.identity) { source.identity(androidId()) }
+        val identity = identityStep(enabled, encrypted, anyTransfer, old.identity) { source.identity(androidId(), ResetRecord.isSet(this)) }
         when (identity) {
             IdentityStep.Delete -> data.writeEntityHeader(IDENTITY_KEY, -1)
             is IdentityStep.Write -> data.entity(IDENTITY_KEY, identity.entity)
