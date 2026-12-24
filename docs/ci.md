@@ -196,7 +196,7 @@ The workflow is optional for merging. A red run is a defect to fix at its root c
 
 `.github/workflows/exploratory.yml` runs the [exploratory checks](verification.md#exploratory-checks) at 03:23 UTC when `master` has changed since the last completed scheduled run, and on demand. No pull request needs it.
 
-- **Measured:** the race detector takes about 4 minutes, fuzzing 15 (5 for each of the three targets), and the walk about 30: 16 for all scenes, 10 for the walk itself, the rest for the build and the boot.
+- **Measured:** the race detector takes about 4 minutes, fuzzing 16 (5 for each of the three targets), and the walk about 30: 15 for all scenes, 10 for the walk itself, the rest for the build and the boot.
 - **On demand,** **Actions → Exploratory → Run workflow:** `check` chooses one job, `fuzz-time` the minutes for each target and `walk-minutes` those of the walk. `seed` and `episode` repeat a finding of the walk.
 - **Fuzz inputs:** inputs that reached new code stay in the `go-fuzz-v1-` Actions cache, so each night goes on from the last. A failing input is in the job's artifact, under `testdata/fuzz/`.
 - **Nightly reports:** the reporter of [Resilience](#resilience) opens one issue per failure signature, with the replay command. A run can report several findings.

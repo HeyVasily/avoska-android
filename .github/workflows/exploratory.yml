@@ -5,9 +5,6 @@ name: Exploratory
 # app on an emulator. Nightly when the default branch has changed, and on demand. Not required for
 # pull requests. A nightly failure gets one issue per signature (docs/ci.md, "Exploratory").
 on:
-  push:
-    branches:
-      - exploratory-checks
   schedule:
     - cron: '23 3 * * *'
   workflow_dispatch:
@@ -185,17 +182,6 @@ jobs:
       ram: 3072M
       walk: ${{ needs.plan.outputs.walk }}
       artifact: exploratory-walk
-
-  upgrade-trial:
-    name: Upgrade trial
-    if: github.event_name == 'push'
-    uses: ./.github/workflows/e2e-device.yml # zizmor: ignore[self-repository] actionlint lacks support for self-repository syntax
-    with:
-      target: default
-      page-size: '4096'
-      ram: 3072M
-      scenarios: upgrade
-      artifact: upgrade-trial
 
   nightly-report:
     name: Report nightly failures
