@@ -39,6 +39,7 @@ import app.avoska.engine.SyncEngine
 import app.avoska.engine.UserHold
 import app.avoska.engine.UserHolds
 import app.avoska.engine.decide
+import app.avoska.player.BackgroundVideo
 import app.avoska.player.PlaybackPositions
 import app.avoska.transfer.AndroidTransferHost
 import app.avoska.transfer.HeldLock
@@ -93,6 +94,12 @@ class AppContainer(context: Context, demo: Boolean) {
     internal var openVideo: suspend (OpenTarget?, Locale) -> Boolean = { _, _ -> false }
     /** Pauses the video and ends the playback service; nothing while it does not run. Main thread. */
     internal var stopPlayback: () -> Unit = {}
+    /** The player screen closed: a video that plays goes on with its sound, any other ends as [stopPlayback]. Main thread. */
+    internal var leavePlayer: () -> Unit = {}
+    /** Plays or pauses the video in the playback service, as its notification does. Main thread. */
+    internal var playOrPause: () -> Unit = {}
+    /** The video whose player screen closed, as the running playback service has it; null without one. */
+    internal val backgroundVideo = MutableStateFlow<BackgroundVideo?>(null)
     // Activity starts, stops and user transfer results are handled on the main thread.
     internal var visibleActivities = 0
     internal var requestNotificationPermission: () -> Unit = {}

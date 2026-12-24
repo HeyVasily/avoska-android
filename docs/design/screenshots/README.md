@@ -46,6 +46,7 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | A computer with an ignored folder | `computer-ignored-light.png` | `computer-ignored-dark.png` | none |
 | Adding a file from another app | `share-light.png` | `share-dark.png` | none |
 | Built-in player, paused with the controls and system bars | `player-light.png` | `player-dark.png` | none |
+| Files with the bar of a video whose player closed | `player-bar-light.png` | `player-bar-dark.png` | none |
 | No player for a video | `files-no-player-light.png` | `files-no-player-dark.png` | none |
 | Opening an APK before installs are allowed | `files-allow-installs-light.png` | `files-allow-installs-dark.png` | none |
 | Settings | `settings-light.png` | `settings-dark.png` | `settings.html` |
@@ -105,7 +106,7 @@ runs, pauses after a network change and fails after a forced timeout. These are 
 
 ## How they were taken
 
-Run `bash dev/screenshots.sh` (or `bash dev/screenshots.sh <scene>...` for some of them). It builds the debug APK, leases an emulator from `android-broker`, opens each scene in the light and the dark theme, and saves the PNGs here at 540 x 960 with an 8-bit palette. It needs ImageMagick.
+Run `bash dev/screenshots.sh` (or `bash dev/screenshots.sh <scene>...` for some of them). It builds the debug APK, leases an emulator from `android-broker`, opens each scene in the light and the dark theme, and saves the PNGs here at 540 x 960 with an 8-bit palette. It needs ImageMagick. The `player` and `player-bar` scenes also come from the end-to-end run in CI with `screenshots`, in its artifact's `screens` folder.
 
 - Build the demo with AGP from the [version catalog](../../../gradle/libs.versions.toml), Gradle 9.9.2, Kotlin 2.4.21, Compose BOM 2026.11.01 (Material 3 1.5.0), compileSdk 37.2 and targetSdk 36.
 - Emulator: `android-broker` phone profile, API 36 `google_apis` x86_64 image (build `BE2A.250530.026.F3`), 1080 x 1920 at 420 dpi, software GLES.
