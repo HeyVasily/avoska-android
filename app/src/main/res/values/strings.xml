@@ -253,7 +253,7 @@
     <string name="privacy_policy">Privacy policy</string>
     <!-- Shown when no browser can open the privacy policy; %1$s is its web address. -->
     <string name="privacy_policy_no_browser">Open %1$s in a browser to read the privacy policy.</string>
-    <string name="about_text">Avoska %1$s, prototype build. A Syncthing client that runs Syncthing (MPL-2.0) inside the app. Open-source licences of Syncthing, OkHttp, kotlinx.serialization, AndroidX and QR Code generator will be listed here.</string>
+    <string name="about_text">Avoska %1$s. A Syncthing client that runs Syncthing (MPL-2.0) inside the app.</string>
     <string name="send_diagnostics">Send diagnostics</string>
     <string name="view_diagnostics">View report</string>
     <string name="diagnostics_details">Review a report of app activity, connection and sync state, and shared folder names. Sending opens an email draft.</string>
@@ -596,8 +596,8 @@
     <!-- Notification text under "Sync stopped": the phone ran out of storage space during a sync. What was downloaded is kept. -->
     <string name="notification_out_of_space_text">Not enough free space on this phone. Free up space, then open the app to continue.</string>
 
-    <!-- Notification text under "Sync failed". "Sync" is the button, as in the string sync. -->
-    <string name="notification_failed_text">Open the app and press Sync to try again.</string>
+    <!-- Notification text under "Sync failed". Tapping the notification opens the app, whose button is then "Try again". -->
+    <string name="notification_failed_text">Open the app to try again.</string>
 
     <!-- Files: messages -->
 
