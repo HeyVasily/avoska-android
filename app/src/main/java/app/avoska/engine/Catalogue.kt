@@ -32,6 +32,8 @@ class Catalogue(
     private val file: File,
     libraryRoot: File,
     private val onReadError: (Exception) -> Unit = {},
+    /** The file was written, by a flush that began at this System.nanoTime. */
+    private val onWritten: (File, Long) -> Unit = { _, _ -> },
     /** Writes the file atomically; tests pass one that counts or fails. */
     private val write: (File, JsonObject) -> Unit = ::writeAtomicJson,
 ) {
@@ -338,6 +340,7 @@ class Catalogue(
 
     fun flush() = synchronized(lock) {
         if (!dirty) return@synchronized
+        val start = System.nanoTime()
         val json = buildJsonObject {
             put("version", 1)
             put("folders", JsonObject(folders.filterValues { it.isNotEmpty() }.mapValues { (_, copies) ->
@@ -356,6 +359,7 @@ class Catalogue(
         }
         write(file, json)
         dirty = false
+        onWritten(file, start)
     }
 
     private fun finishMoves(folderId: String, copies: MutableMap<String, Record>, selection: SelectionStore) {

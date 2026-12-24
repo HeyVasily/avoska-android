@@ -38,6 +38,7 @@ import app.avoska.player.BackgroundVideo
 import app.avoska.player.PlayerActivity
 import app.avoska.player.putTarget
 import app.avoska.probe.EngineProbe
+import app.avoska.probe.EngineProbeMeasure
 import app.avoska.ui.Screen
 import app.avoska.ui.startStack
 import app.avoska.ui.files.FileRow
@@ -529,5 +530,6 @@ object DebugHooks {
     fun onFilesViewModel(viewModel: FilesViewModel) {
         filesAction?.invoke(viewModel)
         filesAction = null
+        EngineProbeMeasure.filesOpened(viewModel)
     }
 }

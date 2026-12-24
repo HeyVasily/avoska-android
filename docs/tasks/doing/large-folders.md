@@ -20,4 +20,4 @@ A folder with 200,000 files opens and syncs without a crash, and the work after 
 
 ## Next
 
-The measurement.
+Read the results of the Large folders workflow and set the targets.

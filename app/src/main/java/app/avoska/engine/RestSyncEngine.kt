@@ -1534,9 +1534,10 @@ internal class RestSyncEngine(
     /** Called with catalogueLock held. Index errors leave held copies intact. */
     private fun readFolder(folder: ConfigFolder, cleanup: Boolean = false): FolderData? = try {
         val id = folder.id
+        trace.folderReadStarted()
         val indexReceived = id in live.value.indexedFolders
         // Shutdown can run after Android has restricted the app's network access.
-        val tree = process.globalTree(id)
+        val tree = process.globalTree(id).also { trace.folderTreeRead(it.size) }
             .filter { catalogue.localPath(FileRef(id, it.path)) != null }
         val active = transfers.state.value.active.filter { it.folderId == id }.map { it.path }.toSet()
         val result = reconcileFolder(id, tree, active, catalogue, selection, cleanup, changes.guarded(id)) { names -> process.globalFiles(id, names) }
@@ -1555,6 +1556,8 @@ internal class RestSyncEngine(
         Log.w(TAG, "folder ${folder.id}: $e")
         DiagnosticLog.error("folder index read", e)
         null
+    } finally {
+        trace.folderReadEnded()
     }
 
     /**

@@ -377,7 +377,7 @@ class AppContainer(context: Context, demo: Boolean) {
             cache = StatusCache(File(files, "status.json")),
             catalogue = Catalogue(File(files, "catalogue.json"), File(files, "library"), onReadError = {
                 android.util.Log.w("AvoskaEngine", "Could not read the file catalogue", it)
-            }),
+            }, onWritten = DebugHooks.engineTrace::catalogueWritten),
             decisions = decisions,
             transferHost = checkNotNull(host),
             userHolds = settings.userHolds(),
