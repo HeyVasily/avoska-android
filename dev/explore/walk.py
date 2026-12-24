@@ -34,7 +34,7 @@ STEPS = 25
 # Files, a screen of Settings, its dialog and the keyboard are four; a deep walk adds some.
 BACKS = 15
 MAX_FINDINGS = 5
-ACTIONS = {"tap": 70, "back": 8, "swipe": 8, "type": 8, "home": 3, "kill": 60}
+ACTIONS = {"tap": 70, "back": 8, "swipe": 8, "type": 8, "home": 3, "kill": 3}
 TEXTS = ("co", "a/b", "..", "Notes.pdf", "0", "x" * 80)
 # The reset ends the demo: Android clears the app's data and stops it.
 RESET_QUESTION, RESET_BUTTON = "Reset now?", "Reset"

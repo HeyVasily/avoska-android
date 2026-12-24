@@ -5,9 +5,6 @@ name: Exploratory
 # app on an emulator. Nightly when the default branch has changed, and on demand. Not required for
 # pull requests. A nightly failure gets one issue per signature (docs/ci.md, "Exploratory").
 on:
-  push:
-    branches:
-      - exploratory-checks
   schedule:
     - cron: '23 3 * * *'
   workflow_dispatch:
@@ -61,7 +58,7 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          CHECK: none
+          CHECK: ${{ inputs.check || 'all' }}
           FUZZ_TIME: ${{ inputs.fuzz-time || '5' }}
           MINUTES: ${{ inputs.walk-minutes }}
           SEED: ${{ inputs.seed }}
@@ -185,36 +182,6 @@ jobs:
       ram: 3072M
       walk: ${{ needs.plan.outputs.walk }}
       artifact: exploratory-walk
-
-  kill-trial:
-    name: kill-trial
-    uses: ./.github/workflows/e2e-device.yml # zizmor: ignore[self-repository] actionlint lacks support for self-repository syntax
-    with:
-      target: default
-      page-size: '4096'
-      ram: 3072M
-      walk: --scenes none --minutes 20
-      artifact: kill-trial
-
-  replay-3:
-    name: replay-3
-    uses: ./.github/workflows/e2e-device.yml # zizmor: ignore[self-repository] actionlint lacks support for self-repository syntax
-    with:
-      target: default
-      page-size: '4096'
-      ram: 3072M
-      walk: --scenes none --minutes 10 --seed 916133920 --episode 3
-      artifact: replay-3
-
-  replay-9:
-    name: replay-9
-    uses: ./.github/workflows/e2e-device.yml # zizmor: ignore[self-repository] actionlint lacks support for self-repository syntax
-    with:
-      target: default
-      page-size: '4096'
-      ram: 3072M
-      walk: --scenes none --minutes 10 --seed 916133920 --episode 9
-      artifact: replay-9
 
   nightly-report:
     name: Report nightly failures
