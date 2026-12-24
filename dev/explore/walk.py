@@ -38,6 +38,9 @@ ACTIONS = {"tap": 70, "back": 8, "swipe": 8, "type": 8, "home": 3, "kill": 3}
 TEXTS = ("co", "a/b", "..", "Notes.pdf", "0", "x" * 80)
 # The reset ends the demo: Android clears the app's data and stops it.
 RESET_QUESTION, RESET_BUTTON = "Reset now?", "Reset"
+# Back closes this question and keeps the edits, so only its answer leads out.
+DISCARD_QUESTION = "Discard changes?"
+LAUNCHERS = {"com.android.launcher3", "com.google.android.apps.nexuslauncher"}
 
 
 class Broken(Exception):
@@ -129,10 +132,10 @@ class Explorer:
 
     # ---------------------------------------------------------------- actions
 
-    def open(self, scene):
-        """Starts the scene in a new process, or brings the open one back; both keep the demo engine."""
+    def open(self, scene, flags="0x10200000"):
+        """Brings the app back as the launcher does; the scene keeps a new process on the demo engine."""
         self.device.shell("am", "start", "-W", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER",
-                          "-f", "0x10200000", "-n", f"{PKG}/.MainActivity", "--es", "scene", scene)
+                          "-f", flags, "-n", f"{PKG}/.MainActivity", "--es", "scene", scene)
         self.waits.wait(60, "the app has a process", self.has_process)
 
     def has_process(self):
@@ -146,7 +149,8 @@ class Explorer:
         status, _ = waits.run(["python3", "-I", str(DEV / "crash-coverage.py"), "mark", self.marker], timeout=90)
         if status != 0:
             raise Failure("could not mark the crash buffer")
-        self.open(scene)
+        # In a new task: another app's screen can lie on top of the old one.
+        self.open(scene, "0x10008000")
         if not self.look():
             raise Broken("SCENE", "the scene is not on the screen")
 
@@ -193,10 +197,28 @@ class Explorer:
         for _ in range(BACKS):
             if not self.look():
                 return
-            self.trail.append("back")
-            self.ui.key("BACK")
+            if DISCARD_QUESTION in self.ui.texts:
+                self.trail.append("discard")
+                self.ui.tap("Discard")
+            else:
+                self.trail.append("back")
+                self.ui.key("BACK")
         if self.look():
             raise Broken("BACK", "Back does not lead out of the app")
+
+    def return_to_app(self, scene):
+        """From another app's screen with Back, from the launcher as a user does."""
+        for _ in range(3):
+            if self.ui.nodes[0].get("package") in LAUNCHERS:
+                break
+            self.trail.append("back from another app")
+            self.ui.key("BACK")
+            if self.look():
+                return
+        self.trail.append("return")
+        self.open(scene)
+        if not self.look():
+            raise Broken("SCENE", "the app does not come back to the screen")
 
     # ---------------------------------------------------------------- runs
 
@@ -215,13 +237,8 @@ class Explorer:
         self.start(scene)
         for _ in range(STEPS):
             self.act(rng, scene)
-            if self.look():
-                continue
-            # Another app or the launcher: come back the way a user does.
-            self.trail.append("return")
-            self.open(scene)
             if not self.look():
-                raise Broken("SCENE", "the app does not come back to the screen")
+                self.return_to_app(scene)
         self.leave()
 
     def judge(self, name, replay, run, *args):
