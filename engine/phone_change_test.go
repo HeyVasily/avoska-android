@@ -126,6 +126,7 @@ func appFolderSettings(f *config.FolderConfiguration) {
 	f.RescanIntervalS = 0
 	f.IgnorePerms = true
 	f.MaxConflicts = 0
+	f.Versioning = config.VersioningConfiguration{Type: "trashcan"}
 }
 
 func (g *group) all() []*node { return append([]*node{g.phone}, g.peers...) }
@@ -825,15 +826,17 @@ func TestPhoneChangeHeldFileAnnouncesNothing(t *testing.T) {
 func TestPhoneChangeFolderSettings(t *testing.T) {
 	g := newGroup(t, 1, map[string][]byte{"c.mkv": randomData(5, 1000)}, func(f *config.FolderConfiguration) {
 		f.FSWatcherEnabled, f.RescanIntervalS, f.IgnorePerms, f.MaxConflicts = true, 3600, false, 10
+		f.Versioning = config.VersioningConfiguration{}
 	})
 	var f struct {
 		FSWatcherEnabled bool `json:"fsWatcherEnabled"`
 		RescanIntervalS  int  `json:"rescanIntervalS"`
 		IgnorePerms      bool `json:"ignorePerms"`
 		MaxConflicts     int  `json:"maxConflicts"`
+		Versioning       struct{ Type string }
 	}
 	g.phone.get("/rest/config/folders/"+folderID, &f)
-	if f.FSWatcherEnabled || f.RescanIntervalS != 0 || !f.IgnorePerms || f.MaxConflicts != 0 {
+	if f.FSWatcherEnabled || f.RescanIntervalS != 0 || !f.IgnorePerms || f.MaxConflicts != 0 || f.Versioning.Type != "trashcan" {
 		t.Fatalf("folder settings %+v", f)
 	}
 	g.hold("c.mkv")
@@ -1387,7 +1390,8 @@ func TestPhoneChangeAdoptWindow(t *testing.T) {
 				t.Fatalf("change after a pull: %s %+v", got, g.last)
 			}
 			if c.Kind == "delete" {
-				assertInLibrary(t, g, c.From, theirs)
+				// The phone's own copy, not half of an update that the app knows nothing of.
+				assertInLibrary(t, g, c.From, files[c.From])
 			}
 			g.waitSettled()
 			assertPeers(t, g, before, nil, nil)
@@ -1401,6 +1405,98 @@ func TestPhoneChangeAdoptWindow(t *testing.T) {
 				}
 			}
 			assertRestored(t, g)
+		})
+	}
+}
+
+// A computer renames or deletes the file while a delete has it in the folder:
+// Syncthing takes the computer's deletion there, and the phone still has its
+// copy afterwards, with its time, which Syncthing compares at the next change.
+func TestPhoneChangeComputerDeletesInTheWindow(t *testing.T) {
+	data := randomData(1, 200<<10)
+	g := newGroup(t, 1, map[string][]byte{"s/d.bin": data})
+	computer := g.peers[0]
+	g.hold("s/d.bin")
+	before, err := os.Stat(g.libPath("s/d.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := g.apply(change{Kind: "delete", From: "s/d.bin"}, stageAdopt); got != stopped {
+		t.Fatalf("adopt: %s", got)
+	}
+	if err := os.Rename(computer.path("s/d.bin"), computer.path("e.bin")); err != nil {
+		t.Fatal(err)
+	}
+	computer.scan()
+	waitFor(t, waitTimeout, "the phone takes the deletion of the old name", func() bool {
+		return !exists(t, g.phone.path("s/d.bin"))
+	})
+	if got := g.resume(); got != refused || g.last.Reason != "changed-before-switch" {
+		t.Fatalf("delete: %s %+v", got, g.last)
+	}
+	assertInLibrary(t, g, "s/d.bin", data)
+	after, err := os.Stat(g.libPath("s/d.bin"))
+	if err != nil || !after.ModTime().Equal(before.ModTime()) {
+		t.Fatalf("the copy has another time: %v", err)
+	}
+	g.waitSettled()
+	assertRestored(t, g)
+	if !computer.has("e.bin") {
+		t.Fatal("the computer lost the renamed file")
+	}
+}
+
+// The folder cannot be restored: Syncthing stops, the cancel says that it
+// failed, and the file of a delete is back in the library without a new start,
+// which then restores the folder.
+func TestPhoneChangeRestoreFails(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		damage, mend func(*testing.T, *node)
+	}{
+		{"scan", func(t *testing.T, phone *node) {
+			if err := os.RemoveAll(phone.path(".stfolder")); err != nil {
+				t.Fatal(err)
+			}
+		}, func(t *testing.T, phone *node) {
+			if err := os.Mkdir(phone.path(".stfolder"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"ignores", func(t *testing.T, phone *node) {
+			if err := os.Remove(phone.path(".stignore")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(phone.path(".stignore/x"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, func(t *testing.T, phone *node) {
+			if err := os.RemoveAll(phone.path(".stignore")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := randomData(1, 200<<10)
+			g := newGroup(t, 1, map[string][]byte{"d.bin": data})
+			g.hold("d.bin")
+			before := snapshots(t, g)
+			if got := g.apply(change{Kind: "delete", From: "d.bin"}, stageAdopt); got != stopped {
+				t.Fatalf("adopt: %s", got)
+			}
+			tc.damage(t, g.phone)
+			if err := bridge.CancelChange(g.job); err == nil {
+				t.Error("the cancel reports no failure")
+			}
+			assertInLibrary(t, g, "d.bin", data)
+			waitFor(t, waitTimeout, "Syncthing stops", func() bool { return !bridge.Running() })
+			tc.mend(t, g.phone)
+			g.phone.stop()
+			g.phone.startBridge()
+			g.waitSettled()
+			assertRestored(t, g)
+			assertInLibrary(t, g, "d.bin", data)
+			assertPeers(t, g, before, nil, nil)
 		})
 	}
 }
@@ -1636,15 +1732,17 @@ func TestPhoneChangeWithoutSpace(t *testing.T) {
 	size := int64(len(files["a.bin"]))
 	t.Cleanup(func() { bridge.SetFreeSpaceForTest(-1) })
 
-	bridge.SetFreeSpaceForTest(size - 1)
 	c := change{Kind: "rename", From: "a.bin", To: "b.bin"}
-	if got := g.apply(c, stageAll); got != failed || g.last.SpaceNeeded != size || g.last.SpaceFree != size-1 {
-		t.Fatalf("without space: %s %+v", got, g.last)
+	for _, free := range []int64{0, size + changeReserve - 1} {
+		bridge.SetFreeSpaceForTest(free)
+		if got := g.apply(c, stageAll); got != failed || g.last.SpaceNeeded <= free || g.last.SpaceFree != free {
+			t.Fatalf("without space: %s %+v", got, g.last)
+		}
+		assertRestored(t, g)
+		assertPeers(t, g, before, nil, nil)
 	}
-	assertRestored(t, g)
-	assertPeers(t, g, before, nil, nil)
 
-	bridge.SetFreeSpaceForTest(size)
+	bridge.SetFreeSpaceForTest(size + changeReserve)
 	if got := g.apply(c, stageAll); got != applied {
 		t.Fatalf("with space: %s %+v", got, g.last)
 	}
@@ -1653,7 +1751,32 @@ func TestPhoneChangeWithoutSpace(t *testing.T) {
 	assertRestored(t, g)
 }
 
-// A delete needs no room: a file and a folder go everywhere from a full phone.
+// changeReserve is the bridge's: what a change leaves free for Syncthing.
+const changeReserve = 4 << 20
+
+// Below what Syncthing's scan and database need a delete is refused before
+// anything moves, and Syncthing runs on.
+func TestPhoneChangeDeleteWithoutTheReserve(t *testing.T) {
+	data := randomData(20, 200<<10)
+	g := newGroup(t, 1, map[string][]byte{"a.bin": data})
+	g.hold("a.bin")
+	before := snapshots(t, g)
+	t.Cleanup(func() { bridge.SetFreeSpaceForTest(-1) })
+	bridge.SetFreeSpaceForTest(changeReserve - 1)
+	// Held after adopt if the file got that far.
+	if got := g.apply(change{Kind: "delete", From: "a.bin"}, stageAdopt); got != failed || g.last.Reason != "no-space" ||
+		g.last.SpaceNeeded != changeReserve || g.last.SpaceFree != changeReserve-1 {
+		t.Fatalf("delete: %s %+v", got, g.last)
+	}
+	if !bridge.Running() {
+		t.Fatal("Syncthing stopped")
+	}
+	assertInLibrary(t, g, "a.bin", data)
+	assertRestored(t, g)
+	assertPeers(t, g, before, nil, nil)
+}
+
+// A delete needs no room for its files: a file and a folder go everywhere from a full phone.
 // Whoever has the file open reads on, since it is moved and never copied.
 func TestPhoneChangeDeleteOnAFullPhone(t *testing.T) {
 	files := map[string][]byte{"a.bin": randomData(20, 200<<10), "dir/b.bin": randomData(21, 200<<10), "dir/sub/c.bin": randomData(22, 200<<10)}
@@ -1663,7 +1786,7 @@ func TestPhoneChangeDeleteOnAFullPhone(t *testing.T) {
 	}
 	before := snapshots(t, g)
 	t.Cleanup(func() { bridge.SetFreeSpaceForTest(-1) })
-	bridge.SetFreeSpaceForTest(0)
+	bridge.SetFreeSpaceForTest(changeReserve)
 	reader, err := os.Open(g.libPath("a.bin"))
 	if err != nil {
 		t.Fatal(err)

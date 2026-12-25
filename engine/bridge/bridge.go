@@ -315,6 +315,7 @@ func force(cfg config.Wrapper, apiKey string, network networkOptions, myID proto
 		o.StartBrowser = false
 		// The default, 1 % of the storage, is over 1 GB on many phones. Below
 		// it Syncthing scans nothing, so a full phone could not even delete.
+		// A change needs a little more, see changeReserve.
 		o.MinHomeDiskFree = config.Size{Value: 1, Unit: "MB"}
 		network.apply(o)
 		restrictDevices(c, myID, allowed)
@@ -327,6 +328,9 @@ func force(cfg config.Wrapper, apiKey string, network networkOptions, myID proto
 			f.RescanIntervalS = 0
 			f.IgnorePerms = true
 			f.MaxConflicts = 0
+			// During a delete the phone's own file is in the folder, and a pull
+			// must not destroy it, see restoreMoved. Nothing else is ever there.
+			f.Versioning = config.VersioningConfiguration{Type: "trashcan"}
 		}
 	})
 	if err != nil {

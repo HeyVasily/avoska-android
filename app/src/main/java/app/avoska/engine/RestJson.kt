@@ -385,7 +385,7 @@ fun newDeviceConfig(defaults: JsonElement, deviceId: String): JsonObject =
  * are `*`, so accepting it downloads nothing. The folder holds files only during a change from
  * the phone, which scans exactly its paths: no watcher and no periodic rescans. Permissions are
  * ignored, so a library copy (0600) matches the computers' file, and Syncthing makes no conflict
- * copies in it.
+ * copies in it. Its trash can keeps the phone's own file when a computer deletes it during a change.
  */
 fun newFolderConfig(defaults: JsonElement, offer: FolderOffer, path: String, password: String? = null): JsonObject =
     folderConfig(defaults, offer.folderId, offer.label, path, listOf(folderDevice(offer.deviceId, password)))
@@ -406,6 +406,7 @@ private fun folderConfig(defaults: JsonElement, id: String, label: String, path:
             "rescanIntervalS" to JsonPrimitive(0),
             "ignorePerms" to JsonPrimitive(true),
             "maxConflicts" to JsonPrimitive(0),
+            "versioning" to JsonObject(mapOf("type" to JsonPrimitive("trashcan"), "cleanupIntervalS" to JsonPrimitive(0))),
             "devices" to JsonArray(devices),
         ),
     )

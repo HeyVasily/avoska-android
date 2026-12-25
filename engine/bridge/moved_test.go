@@ -4,6 +4,8 @@ package bridge
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -71,6 +73,22 @@ func TestRestoreMovedGoesOnAfterAFailure(t *testing.T) {
 	}
 }
 
+// The cause of a failure goes to a log, which must not name a file.
+func TestCauseHasNoNames(t *testing.T) {
+	j := &changeJob{home: "/data/engine", dir: "/data/folders/x", items: []*changeItem{{from: "trip/Plan.pdf"}}}
+	missing := &os.PathError{Op: "open", Path: "/data/library/x/trip/Plan.pdf", Err: unix.ENOENT}
+	for want, err := range map[string]error{
+		"no such file or directory": fmt.Errorf("source: %w", missing),
+		"restore failed, folder marker missing (search the docs/forum)": fmt.Errorf("%w: %w", errRestoreFail,
+			errors.Join(errors.New("folder marker missing (search the docs/forum)"), errRestoreFail)),
+		"*errors.errorString": errors.Join(errors.New("Plan.pdf changed"), errors.New("rename /elsewhere")),
+	} {
+		if got := j.cause(err); got != want {
+			t.Errorf("%v: %q, want %q", err, got, want)
+		}
+	}
+}
+
 // Between two file systems the file is copied, if there is room, and stays in
 // the library.
 func TestMoveInCopiesBetweenFileSystems(t *testing.T) {
@@ -88,11 +106,11 @@ func TestMoveInCopiesBetweenFileSystems(t *testing.T) {
 	defer root.Close()
 	j := &changeJob{dir: dir, private: private, moved: movedFiles{Dir: "folders/x", Moved: []movedFile{{Path: "d/1", Source: "library/x/d/1"}}}}
 	it := &changeItem{from: "d/1", source: filepath.Join(private, "library/x/d/1"), size: 3, modTime: time.Now()}
-	SetFreeSpaceForTest(2)
+	SetFreeSpaceForTest(changeReserve + 2)
 	if err := j.moveIn(context.Background(), root, it); err == nil || read("folders/x/d/1") != "" {
 		t.Fatalf("copied without room: %v", err)
 	}
-	SetFreeSpaceForTest(3)
+	SetFreeSpaceForTest(changeReserve + 3)
 	if err := j.moveIn(context.Background(), root, it); err != nil {
 		t.Fatal(err)
 	}

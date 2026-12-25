@@ -17,6 +17,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -2123,6 +2124,17 @@ class TransfersTest {
         assertEquals(listOf<Int?>(2, 1), left)
         assertEquals(emptyList<PhoneChange>(), f.backend.changes)
         assertEquals(listOf(listOf(ONE)), f.backend.starts)
+    }
+
+    /** The bridge could not restore the folder after the change and stopped Syncthing: automatic runs give up as after any failure. */
+    @Test
+    fun aChangeThatStopsSyncthingCountsAsFailed() = runTest {
+        val f = fixture(ONE)
+        f.backend.changes += change("a", ONE.folderId)
+        f.backend.changeAnswer = { throw IOException("Syncthing is not running") }
+        repeat(Transfers.MAX_CHANGE_FAILURES + 2) { f.transfers.run(UPDATE) }
+        assertEquals(List(Transfers.MAX_CHANGE_FAILURES) { "a" }, f.backend.changeStarts)
+        assertEquals(Transfers.MAX_CHANGE_FAILURES, f.backend.changes.single().failures)
     }
 
     @Test

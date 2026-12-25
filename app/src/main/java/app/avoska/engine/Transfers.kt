@@ -1152,7 +1152,7 @@ internal class Transfers(
                     cancelChange(run)
                     continue@sending
                 }
-                progress = backend.changeProgress(id)
+                progress = changeProgress(run, change, id)
                 if (progress.state != "running") break
                 val now = nowMillis()
                 // Without its computer the change waits for the connection, not for progress.
@@ -1188,13 +1188,33 @@ internal class Transfers(
     private suspend fun cancelChange(run: Run, timedOut: Boolean = false): ChangeProgress? {
         val (change, id) = run.change ?: return null
         return withContext(NonCancellable) {
-            backend.cancelChange(id)
+            try {
+                backend.cancelChange(id)
+            } catch (e: Exception) {
+                // The change has ended all the same, and may even be applied: its progress says how.
+                backend.report(e)
+            }
+            var progress = changeProgress(run, change, id)
             run.change = null
-            var progress = backend.changeProgress(id)
             if (timedOut && progress.state == "cancelled") progress = progress.copy(state = "failed", reason = "no-confirmation")
             backend.changeEnded(change, progress)
             progress
         }
+    }
+
+    /**
+     * The progress of [run]'s [change]. Without an answer Syncthing has stopped, perhaps over
+     * the change, whose end is then unknown: it counts as a failure, so that automatic runs do not stop
+     * Syncthing with it again and again.
+     */
+    private suspend fun changeProgress(run: Run, change: PhoneChange, id: String): ChangeProgress = try {
+        backend.changeProgress(id)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        run.change = null
+        withContext(NonCancellable) { backend.changeEnded(change, ChangeProgress("failed", reason = "syncthing-stopped")) }
+        throw e
     }
 
     private suspend fun execute(run: Run): TransferResult {

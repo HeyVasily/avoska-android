@@ -11,10 +11,9 @@ The bridge runs one Syncthing instance per process. `Start(home, networkJSON)`
 forces a fresh loopback REST address and API key, enables GUI authentication,
 turns off usage and crash reporting and upgrades, and sets the protocol close
 timeout to one second. Every folder gets no watcher, no periodic rescans,
-`ignorePerms` and no conflict copies. Syncthing scans down to 1 MB of free
-storage instead of 1 %, so that a deletion works on a full phone. With a change
-journal in the home,
-`Start` first recovers the folder (see Changes from the phone); a journal it
+`ignorePerms`, no conflict copies and Syncthing's trash can. Syncthing scans
+down to 1 MB of free storage instead of 1 %, so that a deletion works on a full
+phone. With a change journal in the home, `Start` first recovers the folder (see Changes from the phone); a journal it
 cannot read fails the start. `Start` also deletes what an `InstallIdentity`
 cut short left beside the pair. `Stop` waits for downloads, a change and
 Syncthing to stop.
@@ -66,11 +65,14 @@ identical copy takes the global version; anything else is refused. `switch`:
 send-only, a scan of the paths (it queues behind the restart's full scan),
 then each path is checked again, since Syncthing could pull a computer's file
 until the switch. `disk`: the rename, removal or copy. `scan`: the paths.
+Every change needs 4 MB free beside its copies, for the scans, the database and
+the journal, else it fails with `no-space` before anything moves.
 A delete renames its source into the folder instead of copying it, so it needs
-no free space; only a file with the indexed size and blocks is moved. `disk`
+no other space; only a file with the indexed size and blocks is moved. `disk`
 renames it back and syncs both directories before `scan` announces that the
 folder has it no more, and the app deletes it once the change is applied. On two
-file systems it is copied as in a rename.
+file systems it is copied as in a rename. A file that a pull deleted or replaced
+in the folder before the switch comes back from the trash can.
 A directory change (`"directory": true`) deletes or renames a directory with
 the files and subdirectories it lists, each file with its own source, in one
 switch: every directory is unignored exactly too, the index may hold nothing
@@ -85,7 +87,9 @@ device, since a computer keeps one that holds files it ignores. If
 a computer's change won for a path, the paths that are the phone's result
 still reach a computer first. `restore`: `*`, receive-only, full scan, the
 moved files back in the library, the copies and the temporary files of a pull
-cut short removed, the journal deleted. With a journal, `Start` moves the files
+cut short removed, the journal deleted. If that fails, `restore` stops Syncthing,
+moves the files back and keeps the journal; `CancelChange` then returns the
+error. With a journal, `Start` moves the files
 back, sets the folder receive-only with `*`, removes the copies and deletes the
 journal before any folder runs, and fails if a file cannot go back; the app then runs the change again, which completes an earlier
 attempt's result or makes the change anew.
