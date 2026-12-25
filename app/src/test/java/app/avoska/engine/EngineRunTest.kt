@@ -41,6 +41,7 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -554,6 +555,14 @@ class EngineRunTest {
         }
 
         @Volatile var readable = true
+        /** Events about the folder to report, each with the number of events lost before it. */
+        val events = LinkedBlockingQueue<Pair<String, Int>>()
+        /** The files of the index; others are absent from it, except [deleted] ones. Null: [A] and [B]. */
+        @Volatile var files: List<String>? = null
+        /** Runs in each read of the index, with the revision the engine knows. */
+        @Volatile var onRead: (String?) -> Unit = {}
+        /** Reads that returned a list, not those that found it unchanged. */
+        val lists = AtomicInteger()
         /** Files a computer has deleted. */
         @Volatile var deleted = emptySet<String>()
         @Volatile var sendsList = true
@@ -639,8 +648,8 @@ class EngineRunTest {
                         connected.countDown()
                         connections.value++
                     }
-                    Thread.sleep(100)
-                    "[]"
+                    val since = url.queryParameter("since")!!.toLong()
+                    events.poll(100, TimeUnit.MILLISECONDS)?.let { (type, lost) -> """[{"id":${since + 1 + lost},"type":"$type","data":{"folder":"$FOLDER"}}]""" } ?: "[]"
                 }
                 else -> if (url.encodedPath.startsWith("/rest/config/folders/")) folder(chain.request()).toString() else "{}"
             }
@@ -687,11 +696,16 @@ class EngineRunTest {
         override fun validateNetwork(networkJson: String): String? = null
         override fun readIndex(folderId: String, known: String?): RemoteIndex? {
             if (!readable) throw IOException("index not readable")
-            return remoteIndex((listOf(A, B) - deleted).map { RemoteEntry(it, false, fileSize, 0) }, known)
+            onRead(known)
+            return remoteIndex((files ?: listOf(A, B) - deleted).map { RemoteEntry(it, false, fileSize, 0) }, known)?.also { lists.incrementAndGet() }
         }
 
         override fun globalFiles(folderId: String, names: List<String>) =
-            names.map { if (it in deleted) IndexedFile(it, IndexState.DELETED) else IndexedFile(it, IndexState.FILE, identity(it)) }
+            names.map {
+                val present = files?.contains(it) != false
+                if (it in deleted) IndexedFile(it, IndexState.DELETED)
+                else if (present) IndexedFile(it, IndexState.FILE, identity(it)) else IndexedFile(it, IndexState.ABSENT)
+            }
 
         /** The changes from the phone that were started; none ends with a result. */
         val changes = CopyOnWriteArrayList<PhoneChange>()

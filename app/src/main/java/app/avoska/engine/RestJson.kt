@@ -281,6 +281,8 @@ data class EventBatch(
     val peerEvents: List<SyncthingEvent> = emptyList(),
     val remoteIndexes: Map<String, Long> = emptyMap(),
     val discoveredDevices: Set<String> = emptySet(),
+    /** Events between the last batch and this one are gone: Syncthing keeps the last 1,000. */
+    val missed: Boolean = false,
 )
 
 /** Connections, index exchanges and folder password failures ([EncryptionWatch]). */
@@ -293,6 +295,7 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
     val discovered = mutableSetOf<String>()
     val events = json as? JsonArray ?: return EventBatch(since, 0, emptySet(), false)
     var last = since
+    var first = Long.MAX_VALUE
     var count = 0
     val folders = mutableSetOf<String>()
     val remoteIndexes = mutableMapOf<String, Long>()
@@ -302,6 +305,7 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
         val o = e as? JsonObject ?: continue
         val id = o.long("id")
         last = maxOf(last, id)
+        first = minOf(first, id)
         val type = o.str("type")
         if (type in WATCHED_EVENTS) count++
         if (type in INDEX_EVENTS) {
@@ -324,7 +328,7 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
             )
         }
     }
-    return EventBatch(last, count, folders, config, peerEvents, remoteIndexes, discovered)
+    return EventBatch(last, count, folders, config, peerEvents, remoteIndexes, discovered, missed = last > since && first > since + 1)
 }
 
 /**

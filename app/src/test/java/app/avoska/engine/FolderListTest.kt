@@ -1,0 +1,229 @@
+package app.avoska.engine
+
+import app.avoska.engine.EngineRunTest.Companion.A
+import app.avoska.engine.EngineRunTest.Companion.B
+import app.avoska.engine.EngineRunTest.Companion.FOLDER
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** When the engine reads a folder's list, and that a list it could not read changes and removes nothing. */
+class FolderListTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val syncthing = EngineRunTest.FakeSyncthing()
+
+    /** Moves the engine's clock ahead of real time. */
+    @Volatile private var ahead = 0L
+
+    /** Times the folder was brought up to date, with or without a read. */
+    private val passes = MutableStateFlow(0)
+
+    @After
+    fun tearDown() = scope.cancel()
+
+    private fun engine() = RestSyncEngine(
+        scope, syncthing, File(tmp.root, "home"), File(tmp.root, "folders"),
+        SelectionStore(File(tmp.root, "selection.json")).apply { listOf(A, B).forEach { set(FOLDER, it, true) } },
+        StatusCache(File(tmp.root, "status.json")),
+        Catalogue(File(tmp.root, "catalogue.json"), File(tmp.root, "library")), MutableStateFlow(Decision.ANYWHERE),
+        transferHost = EngineRunTest.Host(),
+        deviceName = "Test phone",
+        restApi = { RestApi(it, syncthing.rest) },
+        monotonicMillis = { System.nanoTime() / 1_000_000 + ahead },
+        trace = object : EngineTrace {
+            override fun folderReadEnded() { passes.value++ }
+        },
+    )
+
+    private fun test(block: suspend () -> Unit) = runBlocking { withTimeout(60_000) { block() } }
+
+    private suspend fun RestSyncEngine.open() {
+        setAppVisible(true)
+        status.first { it.listSource == ListSource.LIVE }
+    }
+
+    private suspend fun RestSyncEngine.close() {
+        setAppVisible(false)
+        noSession.first { it }
+    }
+
+    private suspend fun RestSyncEngine.shows(vararg names: String) =
+        fileList(FOLDER, "").first { list -> list.entries.map { it.ref.path }.toSet() == names.toSet() }
+
+    private suspend fun sync(engine: RestSyncEngine, files: Int) =
+        assertEquals(TransferResult.Finished(files), engine.transfers.run(TransferRequest(SyncKind.SYNC)))
+
+    private fun copies() = File(tmp.root, "library").walk().filter { it.isFile }.map { it.name }.toSet()
+
+    private suspend fun nextPass(change: () -> Unit) {
+        val before = passes.value
+        change()
+        passes.first { it > before }
+    }
+
+    @Test
+    fun aListIsReadOnlyWhenTheIndexChanged() = test {
+        val engine = engine()
+        engine.open()
+        assertEquals(1, syncthing.lists.get())
+        nextPass { assertTrue(engine.setKeep(FileRef(FOLDER, A), false)) }
+        assertFalse(engine.shows(A, B).entries.single { it.ref.path == A }.keep)
+        nextPass { assertTrue(engine.setKeep(FileRef(FOLDER, A), true)) }
+        // An event that changed nothing for the phone: the index is compared, not read.
+        nextPass { syncthing.events += "FolderSummary" to 0 }
+        sync(engine, 2)
+        assertEquals(1, syncthing.lists.get())
+
+        syncthing.files = listOf(A, B, "new.txt")
+        syncthing.events += "RemoteIndexUpdated" to 0
+        engine.shows(A, B, "new.txt")
+        assertEquals(2, syncthing.lists.get())
+        // The end of the session needs no list, and the next session reads the whole one.
+        syncthing.files = listOf(A, B)
+        engine.close()
+        assertEquals(2, syncthing.lists.get())
+        val known = CopyOnWriteArrayList<String?>()
+        syncthing.onRead = { known += it }
+        engine.open()
+        engine.shows(A, B)
+        assertEquals(null, known.first())
+    }
+
+    @Test
+    fun aChangeWhoseEventWasLostIsFoundWithTheNextEvent() = test {
+        val engine = engine()
+        engine.open()
+        engine.shows(A, B)
+        syncthing.files = listOf(A, B, "new.txt")
+        // It says nothing about the folder, but its number tells that others are missing.
+        syncthing.events += "DeviceResumed" to 3
+        engine.shows(A, B, "new.txt")
+        syncthing.files = listOf(A)
+        // So does any change of the configuration.
+        syncthing.events += "ConfigSaved" to 0
+        engine.shows(A)
+    }
+
+    @Test
+    fun anUnreadableListChangesNothingAndIsReadWholeLater() = test {
+        val engine = engine()
+        sync(engine, 2)
+        engine.open()
+        engine.shows(A, B)
+        for (failure in listOf(IOException("a page of the file list is cut off"), OutOfMemoryError("test"))) {
+            val known = CopyOnWriteArrayList<String?>()
+            syncthing.files = listOf("new.txt")
+            syncthing.onRead = {
+                known += it
+                throw failure
+            }
+            nextPass { syncthing.events += "RemoteIndexUpdated" to 0 }
+            passes.value.let { seen -> if (failure is IOException) passes.first { it > seen } }
+            assertEquals(setOf(A, B), engine.fileList(FOLDER, "").first().onDevice.map { it.ref.path }.toSet())
+            engine.shows(A, B)
+            assertEquals(setOf(A, B), copies())
+            // After running out of memory the next read waits.
+            if (failure is OutOfMemoryError) assertEquals(1, known.size) else assertEquals(null, known[1])
+            syncthing.onRead = {}
+            ahead += 30_000
+            engine.shows(A, B, "new.txt")
+            syncthing.files = listOf(A, B)
+            syncthing.events += "RemoteIndexUpdated" to 0
+            engine.shows(A, B)
+        }
+        assertEquals(setOf(A, B), copies())
+    }
+
+    /** During an exchange events come all the time: the next read waits nine times as long as the last one took. */
+    @Test
+    fun anEventAfterASlowReadWaitsForABoundedTime() = test {
+        val engine = engine()
+        engine.open()
+        syncthing.onRead = { ahead += 5_000 }
+        syncthing.files = listOf(A, "1.txt")
+        syncthing.events += "RemoteIndexUpdated" to 0
+        engine.shows(A, "1.txt")
+        val reads = syncthing.lists.get()
+        syncthing.onRead = { ahead += 100 }
+        syncthing.files = listOf(A, "2.txt")
+        syncthing.events += "RemoteIndexUpdated" to 0
+        // A choice of the user does not wait for the list, nor read it.
+        nextPass { assertTrue(engine.setKeep(FileRef(FOLDER, "1.txt"), true)) }
+        assertTrue(engine.shows(A, "1.txt").entries.single { it.ref.path == "1.txt" }.keep)
+        assertEquals(reads, syncthing.lists.get())
+        ahead += 45_000
+        syncthing.events += "FolderSummary" to 0
+        engine.shows(A, "2.txt")
+
+        // Without another event it is read when the wait ends.
+        syncthing.files = listOf(A, "3.txt")
+        syncthing.events += "RemoteIndexUpdated" to 0
+        engine.shows(A, "3.txt")
+
+        // A run never works with a list that waits.
+        syncthing.onRead = { ahead += 5_000 }
+        syncthing.files = listOf(A, "4.txt")
+        syncthing.events += "RemoteIndexUpdated" to 0
+        engine.shows(A, "4.txt")
+        syncthing.files = listOf(A, B)
+        sync(engine, 2)
+    }
+
+    /** The computer went away with half of its index sent: a copy whose name is not in it stays. */
+    @Test
+    fun aCopyThatHalfAnIndexLacksStays() = test {
+        val engine = engine()
+        sync(engine, 2)
+        syncthing.files = listOf("half.txt")
+        engine.open()
+        engine.shows(A, B, "half.txt")
+        syncthing.events += "DeviceDisconnected" to 0
+        syncthing.events += "RemoteIndexUpdated" to 0
+        engine.close()
+        assertEquals(setOf(A, B), copies())
+        assertEquals(setOf(A, B), engine.fileList(FOLDER, "").first().onDevice.map { it.ref.path }.toSet())
+    }
+
+    @Test
+    fun theEndOfASessionReadsTheListBeforeItRemovesACopy() = test {
+        val engine = engine()
+        sync(engine, 2)
+        engine.open()
+        engine.shows(A, B)
+        syncthing.files = listOf(B, "new.txt")
+        syncthing.deleted = setOf(A)
+        // No event about it came. The read of the end fails: nothing is removed.
+        syncthing.onRead = { throw IOException("syncthing is not running") }
+        engine.close()
+        assertEquals(setOf(A, B), copies())
+
+        syncthing.onRead = {}
+        engine.open()
+        engine.shows(B, "new.txt")
+        // Hidden at once, removed at the end.
+        assertEquals(setOf(A, B), copies())
+        val lists = syncthing.lists.get()
+        syncthing.files = listOf(B, "new.txt", "newer.txt")
+        engine.close()
+        assertEquals(lists + 1, syncthing.lists.get())
+        assertEquals(setOf(B), copies())
+        engine.shows(B, "new.txt", "newer.txt")
+    }
+}

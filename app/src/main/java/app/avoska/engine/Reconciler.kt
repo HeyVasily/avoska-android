@@ -136,6 +136,12 @@ internal fun reconcileFolder(
     cleanup: Boolean,
     /** Paths of unfinished changes from the phone; null when they are unknown, which turns the cleanup off. */
     guarded: Set<String>? = emptySet(),
+    /**
+     * The whole list at the present state of the index. Asked before a cleanup deletes a copy, since
+     * the file may be under another name there; [tree] can be older then. It throws rather than
+     * return part of the list.
+     */
+    current: () -> List<RemoteEntry> = { tree },
     lookup: (List<String>) -> List<IndexedFile>,
 ): Reconciliation {
     val held = catalogue.entries(folderId)
@@ -144,10 +150,12 @@ internal fun reconcileFolder(
     val indexed = lookup((held.keys + unresolved + selection.pendingSelects(folderId)).distinct()).associateBy { it.name }
     selection.resolveCancellations(folderId) { Cancellation.resolve(it.name, indexed[it.name], held, indexed) }
     selection.resolveSelects(folderId, indexed)
-    val candidates = Reconciler.matchCandidates(tree, held.filterKeys { it !in guarded.orEmpty() }, indexed, active + guarded.orEmpty())
+    val removes = cleanup && guarded != null && held.keys.any { it !in guarded && indexed[it]?.state == IndexState.DELETED }
+    val listed = if (removes) current() else tree
+    val candidates = Reconciler.matchCandidates(listed, held.filterKeys { it !in guarded.orEmpty() }, indexed, active + guarded.orEmpty())
     val matches = if (candidates.isEmpty()) emptyMap() else lookup(candidates).associateBy { it.name }
     val result = Reconciler.plan(
-        tree, held, indexed + matches, selection.snapshot(folderId), active, selection.cancellations(folderId), guarded.orEmpty(),
+        listed, held, indexed + matches, selection.snapshot(folderId), active, selection.cancellations(folderId), guarded.orEmpty(),
     ).copy(selects = selection.pendingSelects(folderId))
     catalogue.apply(folderId, result, selection, cleanup && guarded != null)
     return result

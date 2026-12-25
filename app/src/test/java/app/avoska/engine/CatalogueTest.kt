@@ -127,6 +127,29 @@ class CatalogueTest {
         assertEquals(File(root, "new/[x] #1.txt"), library.localPath(FileRef("media", "new/[x] #1.txt")))
     }
 
+    /** The list the plan has is older than the deletion: the file is under a new name in the present one. */
+    @Test
+    fun aCleanupLooksForADeletedFileInThePresentListAndRemovesNothingWithoutOne() {
+        val catalogue = catalogue()
+        val old = publish(catalogue, "old")
+        val selection = selection().apply { set("media", "old", true) }
+        val moved = identity("new")
+        val lookup = { names: List<String> ->
+            names.map { if (it == "old") IndexedFile(it, IndexState.DELETED) else IndexedFile(it, IndexState.FILE, moved) }
+        }
+        fun cleanup(current: () -> List<RemoteEntry>) =
+            reconcileFolder("media", listOf(RemoteEntry("old", false, 3, 0)), emptySet(), catalogue, selection, cleanup = true, current = current, lookup = lookup)
+
+        assertTrue(runCatching { cleanup { throw IOException("a page of the file list is cut off") } }.isFailure)
+        assertTrue(old.isFile)
+        assertEquals(setOf("old"), catalogue.entries("media").keys)
+
+        cleanup { listOf(RemoteEntry("new", false, 3, 0)) }
+        assertEquals(setOf("new"), catalogue.entries("media").keys)
+        assertTrue(File(old.parentFile, "new").isFile)
+        assertFalse(old.exists())
+    }
+
     /** A list is judged by its names and directories; whatever touches a file judges the file again. */
     @Test
     fun namesOfAListFollowNoSymlinkedDirectoryAndRowsNoSymlinkedFile() {

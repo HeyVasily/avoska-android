@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.cancelChildren
@@ -192,6 +193,19 @@ internal class RestSyncEngine(
         knownAddresses = cached?.knownAddresses.orEmpty(),
     ))
     private val folders = MutableStateFlow<Map<String, FolderData>>(emptyMap())
+
+    /** A folder's list as this session last read it whole; [againAt]: an event asks for the next read no earlier. */
+    private class FolderList(val index: RemoteIndex, val againAt: Long)
+
+    /**
+     * The lists of this session, under [catalogueLock]. A failed read drops the folder's, so the next
+     * one reads it whole.
+     */
+    private val lists = HashMap<String, FolderList>()
+    private var memoryShortUntil = Long.MIN_VALUE
+
+    /** Folders whose index may have changed since their list was read. */
+    private val stale: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val sessionHolds = SessionHolds(decide) { localFound.value }
     /** Counts session starts, so a probe that a start interrupted leaves no result. */
     private val sessionStarts = AtomicInteger()
@@ -733,6 +747,7 @@ internal class RestSyncEngine(
             catalogueLock.withLock {
                 check(removals.removeFolderData(id)) { "Could not delete local folder data" }
                 folders.update { it - id }
+                lists.remove(id)
             }
             if (rest == null) {
                 removalDone(id, "", true)
@@ -1249,6 +1264,7 @@ internal class RestSyncEngine(
                 indexActivity = emptyMap())
         }
         verified = emptySet()
+        catalogueLock.withLock { lists.clear() }
         restoreFailureLogged = false
         refreshRequests = requests
         api.value = rest
@@ -1269,6 +1285,7 @@ internal class RestSyncEngine(
                     }
                 }
                 requests.send(null)
+                var later: Job? = null
                 for (first in requests) {
                     // Events come in bursts; one refresh covers a burst. null means everything.
                     delay(REFRESH_DELAY_MILLIS)
@@ -1282,6 +1299,13 @@ internal class RestSyncEngine(
                     if (!refresh(rest, changed)) {
                         delay(RETRY_MILLIS)
                         requests.trySend(if (live.value.listed == true) changed else emptySet())
+                    }
+                    later?.cancel()
+                    nextListRead()?.let { millis ->
+                        later = launch {
+                            delay(millis)
+                            requests.trySend(emptySet())
+                        }
                     }
                 }
                 // The channel closes only when Syncthing stopped by itself.
@@ -1304,6 +1328,7 @@ internal class RestSyncEngine(
                             DiagnosticLog.info("Deleted or renamed on a computer, so removed from this phone: $it ${if (it == 1) "file" else "files"}")
                         }
                         folders.update { (it + updates) - selection.folderRemovals() }
+                        lists.clear()
                         for (folder in known) {
                             removals.sweep(folder.id) { names ->
                                 process.globalFiles(folder.id, names).filter { it.state == IndexState.DELETED }.map { it.name }.toSet()
@@ -1368,7 +1393,9 @@ internal class RestSyncEngine(
                 if (batch.discoveredDevices.isNotEmpty()) {
                     live.update { it.copy(locallyDiscovered = it.locallyDiscovered + batch.discoveredDevices) }
                 }
-                if (batch.count > 0) requests.send(if (batch.configChanged) null else batch.changedFolders)
+                stale += batch.changedFolders
+                // An event that never came could be about anything.
+                if (batch.missed || batch.configChanged) requests.send(null) else if (batch.count > 0) requests.send(emptySet())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1387,7 +1414,11 @@ internal class RestSyncEngine(
         }
     }
 
-    /** Reads devices, connections and offers, then the file lists of [changed] folders (null: all). */
+    /**
+     * Reads devices, connections and offers, then brings the folders up to date whose index changed
+     * and the [changed] ones, whose selection or copies did. Null: all, and the index of each is
+     * compared now, whether an event about it came or not.
+     */
     private suspend fun refresh(rest: RestApi, changed: Set<String>?): Boolean = withContext(Dispatchers.IO) {
         var reconnect = false
         if (changed == null) verified = emptySet()
@@ -1438,10 +1469,13 @@ internal class RestSyncEngine(
                     val current = folders.value
                     val removing = selection.folderRemovals()
                     val requested = known.values.filter {
-                        it.id !in removing && (firstPass || changed == null || it.id in changed || current[it.id]?.listing == null)
+                        it.id !in removing && (firstPass || changed == null || it.id in changed || current[it.id]?.listing == null || readDue(it.id))
                     }
-                    val updates = requested.mapNotNull { f -> readFolder(f)?.let { f.id to it } }.toMap()
-                    verified = verified - requested.map { it.id }.toSet() + updates.keys
+                    lists.keys.retainAll(known.keys)
+                    // A list whose next read waits is not the current one.
+                    val waiting = if (changed == null) emptySet() else stale.filterNotTo(hashSetOf(), ::readDue)
+                    val updates = requested.mapNotNull { f -> readFolder(f, now = changed == null)?.let { f.id to it } }.toMap()
+                    verified = verified - requested.map { it.id }.toSet() + updates.keys - waiting
                     folders.update { data -> (data.filterKeys { it in known } + updates) - selection.folderRemovals() }
                     requested.size == updates.size
                 }
@@ -1531,38 +1565,80 @@ internal class RestSyncEngine(
     private fun acceptInterrupted(folder: ConfigFolder, deviceId: String): Boolean =
         isManagedFolder(folder, dataRoot) && isAcceptInterrupted(folder, deviceId)
 
-    /** Called with catalogueLock held. Index errors leave held copies intact. */
-    private fun readFolder(folder: ConfigFolder, cleanup: Boolean = false): FolderData? = try {
+    /** An event about [id]'s index came, and its list may be read again. */
+    private fun readDue(id: String) = id in stale && lists[id]?.let { it.againAt <= monotonicMillis() } != false
+
+    /** Milliseconds until the next list that waits for its read, or null when none waits. */
+    private suspend fun nextListRead(): Long? = catalogueLock.withLock {
+        lists.filterKeys { it in stale }.values.minOfOrNull { it.againAt }?.let { (it - monotonicMillis()).coerceAtLeast(1) }
+    }
+
+    /** The list of [id] at the present state of the index, read only when that changed. Throws when it cannot be read whole. */
+    private fun currentList(id: String): RemoteIndex {
+        // An event from now on marks the folder again.
+        stale -= id
+        val index = process.readIndex(id, lists[id]?.index?.revision)?.also { trace.folderTreeRead(it.entries.size) }
+            ?: lists.getValue(id).index
+        lists[id] = FolderList(index, againAt = 0)
+        return index
+    }
+
+    /** Asks for the list of [id] at the next refresh, without the wait of an event. Called with catalogueLock held. */
+    private fun readSoon(id: String) {
+        stale += id
+        lists[id]?.let { lists[id] = FolderList(it.index, againAt = 0) }
+    }
+
+    /**
+     * Brings [folder] up to date with its index, the catalogue and the selection. Called with
+     * catalogueLock held. A list that is not whole changes nothing: the held copies and what the
+     * screen shows stay. Without [now], an index that no event is about is not asked, and an event
+     * waits after a slow read ([listWait]).
+     */
+    private fun readFolder(folder: ConfigFolder, now: Boolean = false, cleanup: Boolean = false): FolderData? = try {
         val id = folder.id
+        if (!cleanup && monotonicMillis() < memoryShortUntil) return null
+        val start = monotonicMillis()
         trace.folderReadStarted()
         val indexReceived = id in live.value.indexedFolders
-        // Shutdown can run after Android has restricted the app's network access.
+        val known = lists[id]
+        // The end of a session reads no list only to end: one without a copy to delete does not need it.
+        val read = if (cleanup) false else known == null || now || readDue(id)
         val inLibrary = catalogue.libraryNames(id)
-        val tree = checkNotNull(process.readIndex(id, null)).entries.also { trace.folderTreeRead(it.size) }.filter { inLibrary(it.path) }
+        fun usable(index: RemoteIndex) = index.entries.filter { inLibrary(it.path) }.let { if (it.size == index.entries.size) index.entries else it }
+        var tree = usable(if (read) currentList(id) else known?.index ?: RemoteIndex("", emptyList()))
         val active = transfers.state.value.active.filter { it.folderId == id }.map { it.path }.toSet()
-        val result = reconcileFolder(id, tree, active, catalogue, selection, cleanup, changes.guarded(id)) { names -> process.globalFiles(id, names) }
+        val result = reconcileFolder(id, tree, active, catalogue, selection, cleanup, changes.guarded(id),
+            current = { usable(currentList(id)).also { tree = it } }) { names -> process.globalFiles(id, names) }
         trace.reconciled(id, result.moves.size, result.pending.size)
         val current = catalogue.entries(id)
-        val visibleTree = tree.filterNot { it.path in result.tombstones }.toMutableList()
-        val listed = visibleTree.mapTo(hashSetOf()) { it.path }
-        current.values.filter { it.name !in listed && it.name !in result.tombstones }.forEach { entry ->
-            visibleTree.add(RemoteEntry(entry.name, false, entry.size, entry.modifiedMillis))
-        }
-        FolderData(visibleTree, result.local.filterKeys { it in current }, current, result.pending,
+        val listed = tree.mapTo(hashSetOf()) { it.path }
+        val added = current.values.filter { it.name !in listed && it.name !in result.tombstones }
+        val visibleTree = if (added.isEmpty() && result.tombstones.none { it in listed }) tree
+            else tree.filterNot { it.path in result.tombstones } + added.map { RemoteEntry(it.name, false, it.size, it.modifiedMillis) }
+        if (read) lists[id]?.let { lists[id] = FolderList(it.index, monotonicMillis().let { end -> end + listWait(end - start) }) }
+        // Without a list of this session there is none to show.
+        if (lists[id] == null) null
+        else FolderData(visibleTree, result.local.filterKeys { it in current }, current, result.pending,
             readStagedBytes(id), listing = listingForBrowse(indexReceived, tree))
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        Log.w(TAG, "folder ${folder.id}: $e")
-        DiagnosticLog.error("folder index read", e)
-        null
+        listFailed(folder.id, e)
     } catch (e: OutOfMemoryError) {
         // What the read held is free again: the app goes on with the list it shows.
-        Log.w(TAG, "folder ${folder.id}: $e")
-        DiagnosticLog.error("folder index read", IOException("out of memory"))
-        null
+        memoryShortUntil = monotonicMillis() + MEMORY_WAIT_MILLIS
+        listFailed(folder.id, e)
     } finally {
         trace.folderReadEnded()
+    }
+
+    private fun listFailed(id: String, error: Throwable): FolderData? {
+        lists.remove(id)
+        stale += id
+        Log.w(TAG, "folder $id: $error")
+        DiagnosticLog.error("folder index read", error as? Exception ?: IOException("out of memory"))
+        return null
     }
 
     /**
@@ -2080,6 +2156,7 @@ internal class RestSyncEngine(
         catalogueLock.withLock {
             runningChange = null
             recordChange(change, progress)
+            readSoon(change.folderId)
         }
         refreshRequests?.trySend(setOf(change.folderId))
         Unit
@@ -2281,7 +2358,11 @@ internal class RestSyncEngine(
                 }
             }
         }
-        refreshRequests?.trySend(folderId?.let(::setOf))
+        suspend fun readNow() {
+            if (folderId != null) catalogueLock.withLock { readSoon(folderId) }
+            refreshRequests?.trySend(folderId?.let(::setOf))
+        }
+        readNow()
         var settled = false
         while (!settled) {
             val l = live.value
@@ -2290,6 +2371,8 @@ internal class RestSyncEngine(
             settled = listSettled(l.indexActivity, peers, monotonicMillis(), LIST_QUIET_MILLIS)
             if (!settled) delay(LIST_POLL_MILLIS)
         }
+        // What arrived meanwhile does not wait for its turn.
+        if (folderId?.let { it in stale } ?: stale.isNotEmpty()) readNow()
         true
     } ?: false
 
@@ -2428,6 +2511,13 @@ internal class RestSyncEngine(
         const val LIST_POLL_MILLIS = 250L
         const val REFRESH_DELAY_MILLIS = 250L
         const val RETRY_MILLIS = 1_000L
+
+        /** How long an event about the index waits after a read of [millis], so that reads take a tenth of the time. */
+        fun listWait(millis: Long) = (9 * millis).coerceAtMost(LIST_WAIT_MILLIS)
+        const val LIST_WAIT_MILLIS = 60_000L
+
+        /** How long no list is read after a read ran out of memory. */
+        const val MEMORY_WAIT_MILLIS = 30_000L
         const val DATA_USAGE_MILLIS = 10 * 60_000L
         const val COPY_BUFFER = 256 * 1024
         const val COPY_PROGRESS_MILLIS = 200L

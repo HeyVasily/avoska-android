@@ -20,7 +20,10 @@ internal interface EngineTrace {
     /** The running transfer checked its device connection and instructions, about once a second. */
     fun transferChecked() = Unit
 
-    /** Reading the file list of a folder began; [entries] came from Syncthing; the read ended, also when it failed. */
+    /**
+     * Bringing a folder up to date began; its list was read, with [entries], unless the index had not
+     * changed; it ended, also when it failed.
+     */
     fun folderReadStarted() = Unit
     fun folderTreeRead(entries: Int) = Unit
     fun folderReadEnded() = Unit
