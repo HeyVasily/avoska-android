@@ -93,9 +93,10 @@ type changeItem struct {
 	from, to, source string
 
 	// Of the source, read before the change starts.
-	size       int64
-	modTime    time.Time
-	blocksHash []byte
+	size    int64
+	modTime time.Time
+	// hashes are the source's blocks hashes by block size, see blocksHash.
+	hashes map[int][]byte
 	// toModTime is the destination's modification time: the source's, or
 	// later than a deletion recorded for the destination, so the phone's
 	// file wins over that deletion.
@@ -787,7 +788,8 @@ func (j *changeJob) item(p string) (*changeItem, bool) {
 	return it, it != nil && it.from == p
 }
 
-// readSources reads each source's size, modification time and blocks hash.
+// readSources reads each source's size, modification time and the blocks hash
+// for its size.
 func (j *changeJob) readSources(ctx context.Context) error {
 	var total int64
 	for _, it := range j.items {
@@ -805,23 +807,48 @@ func (j *changeJob) readSources(ctx context.Context) error {
 }
 
 func (it *changeItem) read(ctx context.Context) error {
-	f, err := os.Open(it.source)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	info, err := f.Stat()
+	info, err := os.Stat(it.source)
 	if err != nil {
 		return err
 	}
 	it.size, it.modTime = info.Size(), info.ModTime()
 	it.toModTime = it.modTime
-	blocks, err := scanner.Blocks(ctx, f, protocol.BlockSize(info.Size()), info.Size(), nil)
-	if err != nil {
-		return err
+	_, err = it.blocksHash(ctx, protocol.BlockSize(it.size))
+	return err
+}
+
+// blocksHash returns the source's blocks hash for a block size, and reads the
+// source once for each.
+func (it *changeItem) blocksHash(ctx context.Context, blockSize int) ([]byte, error) {
+	if hash, ok := it.hashes[blockSize]; ok {
+		return hash, nil
 	}
-	it.blocksHash = protocol.BlocksHash(blocks)
-	return nil
+	f, err := os.Open(it.source)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	blocks, err := scanner.Blocks(ctx, f, blockSize, it.size, nil)
+	if err != nil {
+		return nil, err
+	}
+	if it.hashes == nil {
+		it.hashes = map[int][]byte{}
+	}
+	it.hashes[blockSize] = protocol.BlocksHash(blocks)
+	return it.hashes[blockSize], nil
+}
+
+// hasContentOf reports whether fi has the source's content. It compares with
+// the block size of fi: a scan keeps the size of the path's earlier entry, a
+// deletion too, when it is half or twice the one for the file's size.
+func (it *changeItem) hasContentOf(fi protocol.FileInfo) (bool, error) {
+	if fi.Size != it.size || !slices.Contains(protocol.BlockSizes, fi.BlockSize()) {
+		return false, nil
+	}
+	// Not cut short by a cancel, which looks once more for the result.
+	hash, err := it.blocksHash(context.Background(), fi.BlockSize())
+	return err == nil && bytes.Equal(fi.BlocksHash, hash), err
 }
 
 // adopt copies each source to its paths the computers have as a file, makes
@@ -859,7 +886,12 @@ func (j *changeJob) adopt(ctx context.Context, r *running, root *os.Root, files,
 				need += it.size
 				j.adopted[p] = fi.Version
 				j.copyTime[p] = it.modTime
-				if p == it.to && it.phonesResult(fi, j.phones) {
+				if p != it.to {
+					continue
+				}
+				if made, err := it.phonesResult(fi, j.phones); err != nil {
+					return err
+				} else if made {
 					// An earlier attempt's result: its copy takes that time.
 					it.toModTime = fi.ModTime()
 					j.copyTime[p] = fi.ModTime()
@@ -1129,7 +1161,11 @@ func (j *changeJob) confirm(ctx context.Context, r *running) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			if j.intended(p, fi, ok) {
+			intended, err := j.intended(p, fi, ok)
+			if err != nil {
+				return "", err
+			}
+			if intended {
 				mine = append(mine, p)
 			}
 			globals[p] = fi
@@ -1243,7 +1279,11 @@ func (j *changeJob) mineNow(r *running) []string {
 		if err != nil {
 			return nil
 		}
-		if j.intended(p, fi, ok) {
+		intended, err := j.intended(p, fi, ok)
+		if err != nil {
+			return nil
+		}
+		if intended {
 			mine = append(mine, p)
 		}
 	}
@@ -1254,24 +1294,28 @@ func (j *changeJob) mineNow(r *running) []string {
 // a source deleted, a destination the phone's file with its source's
 // content, a new directory present. A retry can find an earlier attempt's
 // result, so it does not compare versions.
-func (j *changeJob) intended(p string, fi protocol.FileInfo, ok bool) bool {
+func (j *changeJob) intended(p string, fi protocol.FileInfo, ok bool) (bool, error) {
 	it, isFrom := j.item(p)
 	switch {
+	case !ok:
+		return false, nil
 	case it == nil:
-		return ok && !fi.IsDeleted() && !fi.IsInvalid() && fi.IsDirectory()
+		return !fi.IsDeleted() && !fi.IsInvalid() && fi.IsDirectory(), nil
 	case isFrom:
-		return ok && fi.IsDeleted() && !fi.IsInvalid()
+		return fi.IsDeleted() && !fi.IsInvalid(), nil
 	default:
-		return ok && it.phonesResult(fi, j.phones)
+		return it.phonesResult(fi, j.phones)
 	}
 }
 
 // phonesResult reports whether fi is a file the phone made with the source's
 // content, under any of its device IDs. Its time is the source's or later, see
 // toModTime.
-func (it *changeItem) phonesResult(fi protocol.FileInfo, phones []protocol.ShortID) bool {
-	return globalFileState(fi, true) == "file" && slices.Contains(phones, fi.ModifiedBy) &&
-		fi.Size == it.size && !fi.ModTime().Before(it.modTime) && bytes.Equal(fi.BlocksHash, it.blocksHash)
+func (it *changeItem) phonesResult(fi protocol.FileInfo, phones []protocol.ShortID) (bool, error) {
+	if globalFileState(fi, true) != "file" || !slices.Contains(phones, fi.ModifiedBy) || fi.ModTime().Before(it.modTime) {
+		return false, nil
+	}
+	return it.hasContentOf(fi)
 }
 
 // restore sets "*" and receive-only, scans, removes the copies and ends the
