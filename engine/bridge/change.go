@@ -842,12 +842,11 @@ func (it *changeItem) blocksHash(ctx context.Context, blockSize int) ([]byte, er
 // hasContentOf reports whether fi has the source's content. It compares with
 // the block size of fi: a scan keeps the size of the path's earlier entry, a
 // deletion too, when it is half or twice the one for the file's size.
-func (it *changeItem) hasContentOf(fi protocol.FileInfo) (bool, error) {
+func (it *changeItem) hasContentOf(ctx context.Context, fi protocol.FileInfo) (bool, error) {
 	if fi.Size != it.size || !slices.Contains(protocol.BlockSizes, fi.BlockSize()) {
 		return false, nil
 	}
-	// Not cut short by a cancel, which looks once more for the result.
-	hash, err := it.blocksHash(context.Background(), fi.BlockSize())
+	hash, err := it.blocksHash(ctx, fi.BlockSize())
 	return err == nil && bytes.Equal(fi.BlocksHash, hash), err
 }
 
@@ -889,7 +888,7 @@ func (j *changeJob) adopt(ctx context.Context, r *running, root *os.Root, files,
 				if p != it.to {
 					continue
 				}
-				if made, err := it.phonesResult(fi, j.phones); err != nil {
+				if made, err := it.phonesResult(ctx, fi, j.phones); err != nil {
 					return err
 				} else if made {
 					// An earlier attempt's result: its copy takes that time.
@@ -1151,9 +1150,15 @@ func (j *changeJob) confirm(ctx context.Context, r *running) (string, error) {
 	defer ticker.Stop()
 	hasSince := map[protocol.DeviceID]time.Time{}
 	// After a cancel the index is read once more: a computer may have
-	// taken the result since the last reading.
-	final := false
+	// taken the result since the last reading. That last look reads the
+	// source to its end if it must.
+	final := ctx.Err() != nil
+	look := ctx
+poll:
 	for {
+		if final {
+			look = context.WithoutCancel(ctx)
+		}
 		globals := map[string]protocol.FileInfo{}
 		var mine []string // paths whose global entry is the phone's result
 		for _, p := range required {
@@ -1161,7 +1166,11 @@ func (j *changeJob) confirm(ctx context.Context, r *running) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			intended, err := j.intended(p, fi, ok)
+			intended, err := j.intended(look, p, fi, ok)
+			if err != nil && !final && ctx.Err() != nil {
+				final = true
+				continue poll
+			}
 			if err != nil {
 				return "", err
 			}
@@ -1279,7 +1288,8 @@ func (j *changeJob) mineNow(r *running) []string {
 		if err != nil {
 			return nil
 		}
-		intended, err := j.intended(p, fi, ok)
+		// Not cut short by a cancel: the app needs the list to go on.
+		intended, err := j.intended(context.Background(), p, fi, ok)
 		if err != nil {
 			return nil
 		}
@@ -1294,7 +1304,7 @@ func (j *changeJob) mineNow(r *running) []string {
 // a source deleted, a destination the phone's file with its source's
 // content, a new directory present. A retry can find an earlier attempt's
 // result, so it does not compare versions.
-func (j *changeJob) intended(p string, fi protocol.FileInfo, ok bool) (bool, error) {
+func (j *changeJob) intended(ctx context.Context, p string, fi protocol.FileInfo, ok bool) (bool, error) {
 	it, isFrom := j.item(p)
 	switch {
 	case !ok:
@@ -1304,18 +1314,18 @@ func (j *changeJob) intended(p string, fi protocol.FileInfo, ok bool) (bool, err
 	case isFrom:
 		return fi.IsDeleted() && !fi.IsInvalid(), nil
 	default:
-		return it.phonesResult(fi, j.phones)
+		return it.phonesResult(ctx, fi, j.phones)
 	}
 }
 
 // phonesResult reports whether fi is a file the phone made with the source's
 // content, under any of its device IDs. Its time is the source's or later, see
 // toModTime.
-func (it *changeItem) phonesResult(fi protocol.FileInfo, phones []protocol.ShortID) (bool, error) {
+func (it *changeItem) phonesResult(ctx context.Context, fi protocol.FileInfo, phones []protocol.ShortID) (bool, error) {
 	if globalFileState(fi, true) != "file" || !slices.Contains(phones, fi.ModifiedBy) || fi.ModTime().Before(it.modTime) {
 		return false, nil
 	}
-	return it.hasContentOf(fi)
+	return it.hasContentOf(ctx, fi)
 }
 
 // restore sets "*" and receive-only, scans, removes the copies and ends the

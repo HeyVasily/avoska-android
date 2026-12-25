@@ -176,9 +176,16 @@ func TestPhoneChangeKeptBlockSize(t *testing.T) {
 		apply(t, change{Kind: "delete", From: "shrunk.bin"}, applied)
 		gone(t, "shrunk.bin")
 	})
-	// The phone's scan hashes small.bin with the block size of the deleted
-	// file. The cancel comes before the change first looks for its result.
+	// The phone's scan hashes a file with the block size of the deleted file
+	// whose name it takes.
 	t.Run("name of a deleted file", func(t *testing.T) {
+		g.useT(t)
+		apply(t, change{Kind: "rename", From: "renamed2.bin", To: "deleted.bin"}, applied)
+		gone(t, "renamed2.bin")
+		holds(t, "deleted.bin", 11, aboveLimit)
+	})
+	// The cancel comes before the change first looks for its result.
+	t.Run("name of a deleted file, cancel", func(t *testing.T) {
 		g.useT(t)
 		if got := g.apply(change{Kind: "rename", From: "small.bin", To: "shrunk.bin"}, stageScan); got != stopped {
 			t.Fatalf("%s %+v", got, g.last)
@@ -191,5 +198,33 @@ func TestPhoneChangeKeptBlockSize(t *testing.T) {
 		gone(t, "small.bin")
 		holds(t, "shrunk.bin", 20, belowLimit)
 		assertRestored(t, g)
+	})
+	// The computer has the change, but the phone cannot read its file to
+	// recognise that: the next attempt does.
+	t.Run("name of a deleted file, retry", func(t *testing.T) {
+		g.useT(t)
+		c := change{Kind: "rename", From: "new/moved.bin", To: "renamed.bin"}
+		if got := g.apply(c, stageScan); got != stopped {
+			t.Fatalf("%s %+v", got, g.last)
+		}
+		g.waitSettled()
+		source, hidden := g.libPath(c.From), g.libPath("hidden.bin")
+		if err := os.Rename(source, hidden); err != nil {
+			t.Fatal(err)
+		}
+		if err := bridge.ResumeChangeForTest(g.job); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, waitTimeout, "the change to end", func() bool { return g.progress().State != "running" })
+		if p := g.progress(); p.State != "failed" || p.Reason != "storage-error" {
+			t.Fatalf("without its file: %+v", p)
+		}
+		assertRestored(t, g)
+		if err := os.Rename(hidden, source); err != nil {
+			t.Fatal(err)
+		}
+		apply(t, c, applied)
+		gone(t, "new/moved.bin")
+		holds(t, "renamed.bin", 12, aboveLimit)
 	})
 }
