@@ -414,7 +414,7 @@ class Catalogue(
     }
 
     private companion object {
-        const val FLUSH_BYTES_PER_SECOND = 8 * 1024L
+        const val FLUSH_BYTES_PER_SECOND = 4 * 1024L
         const val MAX_FLUSH_MILLIS = 5 * 60_000L
     }
 

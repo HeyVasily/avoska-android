@@ -62,10 +62,10 @@ func TestListRevision(t *testing.T) {
 	if again, _ := listed(t, file("a", 1), file("b", 2)); again != base {
 		t.Fatal("the same index has two revisions")
 	}
-	deleted, flagged := file("b", 2), file("b", 2)
-	deleted.deleted, flagged.flags = true, protocol.FlagLocalReceiveOnly
+	deleted, invalid := file("b", 2), file("b", 2)
+	deleted.deleted, invalid.invalid = true, true
 	for name, rows := range map[string][]indexedRow{
-		"stored again": {file("a", 1), file("b", 3)}, "deleted": {file("a", 1), deleted}, "flags": {file("a", 1), flagged},
+		"stored again": {file("a", 1), file("b", 3)}, "deleted": {file("a", 1), deleted}, "invalid": {file("a", 1), invalid},
 		"fewer": {file("a", 1)}, "more": {file("a", 1), file("b", 2), file("c", 3)}, "empty": nil,
 	} {
 		if revision, _ := listed(t, rows...); revision == base {

@@ -29,7 +29,6 @@ type indexedRow struct {
 	sequence int64
 	modTime  time.Time
 	size     int64
-	flags    protocol.FlagLocal
 	kind     protocol.FileInfoType
 	deleted  bool
 	invalid  bool
@@ -78,7 +77,7 @@ func ReadIndex(folder, known string) (list *IndexList, err error) {
 	all, failed := r.app.Internals.AllGlobalFiles(folder)
 	rows := func(yield func(indexedRow) bool) {
 		for f := range all {
-			if !yield(indexedRow{filepath.ToSlash(f.Name), f.Sequence, f.ModTime(), f.Size, f.LocalFlags, f.Type, f.Deleted, f.IsInvalid()}) {
+			if !yield(indexedRow{filepath.ToSlash(f.Name), f.Sequence, f.ModTime(), f.Size, f.Type, f.Deleted, f.IsInvalid()}) {
 				return
 			}
 		}
@@ -98,8 +97,10 @@ func ReadIndex(folder, known string) (list *IndexList, err error) {
 
 // listRows makes the list and its revision from the global rows in the order
 // of their names. Syncthing gives each row it stores a new sequence and then
-// changes only the flags, so a different index has a different revision, also
+// changes only its flags, so a different list has a different revision, also
 // when an event about it was lost or a computer sent its whole index again.
+// Of the flags only the invalid ones count: Syncthing clears "needed" on one
+// ignored file after the other for a long time after an exchange.
 func listRows(ctx context.Context, rows iter.Seq[indexedRow]) (string, []listEntry, error) {
 	digest := sha256.New()
 	var entries []listEntry
@@ -126,12 +127,14 @@ func listRows(ctx context.Context, rows iter.Seq[indexedRow]) (string, []listEnt
 		if err := ctx.Err(); err != nil {
 			return "", nil, errStopped
 		}
-		var key [18]byte
+		var key [11]byte
 		binary.LittleEndian.PutUint64(key[:], uint64(row.sequence))
-		binary.LittleEndian.PutUint64(key[8:], uint64(row.flags))
-		key[16] = byte(row.kind)
+		key[8] = byte(row.kind)
 		if row.deleted {
-			key[17] = 1
+			key[9] = 1
+		}
+		if row.invalid {
+			key[10] = 1
 		}
 		digest.Write(key[:])
 		if row.deleted || row.invalid {
