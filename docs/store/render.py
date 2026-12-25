@@ -1,11 +1,12 @@
 """Render the Google Play graphics in docs/store/ from the app's own sources.
 
-    python3 docs/store/render.py [icon] [framed] [feature] [check]   (default: all four)
+    python3 docs/store/render.py [icon] [framed] [feature] [og] [check]   (default: all)
 
 - icon: icon-512.png, the adaptive launcher icon (ic_launcher_background colour under
   ic_launcher_foreground.xml) converted from the VectorDrawable to SVG and rasterised;
 - framed: screenshots/framed/*.png, each plain screenshot under a caption from SHOTS;
 - feature: feature-graphic.png, 1024 x 500, from the icon, the name, the tagline and a screenshot;
+- og: site/img/og.png, 1200 x 630, the same picture for links to the landing page;
 - check: lists every image with its format and size and checks it against Play's rules.
 
 Needs Python 3 with Pillow and Chromium's headless shell (Playwright's `chromium_headless_shell`
@@ -254,7 +255,7 @@ h1 {{ position: absolute; left: 90px; right: 90px; top: 0; height: 330px; margin
 
 
 # ---- Feature graphic ------------------------------------------------------------------------
-def render_feature():
+def render_feature(width=1024, height=500, out=os.path.join(STORE, "feature-graphic.png")):
     icon = os.path.join(STORE, "icon-512.png")
     if not os.path.exists(icon):
         render_icon()
@@ -262,8 +263,9 @@ def render_feature():
     if not os.path.exists(shot):
         sys.exit(f"missing {os.path.relpath(shot, REPO)}; run docs/store/capture.sh")
     html = f"""<!doctype html><html><head><style>{font_css()}
-body {{ width: 1024px; height: 500px; position: relative;
+body {{ width: {width}px; height: {height}px; position: relative;
         background: linear-gradient(120deg, {ICON_BG} 0%, {PRIMARY_CONTAINER} 100%); }}
+.art {{ position: absolute; inset: 0; width: 1024px; height: 500px; zoom: {width / 1024}; }}
 .icon {{ position: absolute; left: 72px; top: 82px; width: 136px; height: 136px; border-radius: 34px;
          box-shadow: 0 10px 28px rgba(60, 40, 160, 0.22); }}
 .name {{ position: absolute; left: 70px; top: 238px; font-size: 92px; font-weight: 700;
@@ -274,13 +276,17 @@ body {{ width: 1024px; height: 500px; position: relative;
 .phone {{ position: absolute; left: 666px; top: 44px; width: 300px; height: 533px; padding: 8px;
           border-radius: 30px; background: #FFFFFF; box-shadow: 0 18px 44px rgba(20, 24, 60, 0.30); }}
 .phone img {{ display: block; width: 300px; height: 533px; border-radius: 22px; }}
-</style></head><body>
+</style></head><body><div class="art">
 <img class="icon" src="file://{icon}">
 <div class="name">Avoska</div>
 <div class="tag">{TAGLINE}</div>
 <div class="phone"><img src="file://{shot}"></div>
-</body></html>"""
-    screenshot(html, 1024, 500, os.path.join(STORE, "feature-graphic.png"))
+</div></body></html>"""
+    screenshot(html, width, height, out)
+
+
+def render_og():
+    render_feature(1200, 630, os.path.join(REPO, "site", "img", "og.png"))
 
 
 # ---- Play requirements ----------------------------------------------------------------------
@@ -324,7 +330,7 @@ def check():
 
 
 if __name__ == "__main__":
-    steps = {"icon": render_icon, "framed": render_framed, "feature": render_feature, "check": check}
+    steps = {"icon": render_icon, "framed": render_framed, "feature": render_feature, "og": render_og, "check": check}
     wanted = sys.argv[1:] or list(steps)
     for name in wanted:
         if name not in steps:

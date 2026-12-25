@@ -141,8 +141,8 @@ object DebugHooks {
         "status-wifi", "status-not-found", "status-not-found-small", "status-folder-paused", "files-failed", "pending-changes-failed", "setup-not-found", "setup-not-found-small",
         "settings", "settings-backup", "backup-save", "backup-save-id", "backup-password", "backup-restore", "backup-restore-refused", "backup-restore-first", "settings-reset", "reset", "reset-confirm", "reset-small", "reset-confirm-small", "restore-notice", "changes-network", "large-network", "large-file-size", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "setup-waiting", "setup-folders", "setup-offers", "setup-scanner", "files-finish-setup", "files-selection-lost",
         "folder-password", "folder-password-wrong", "files-stale-list", "files-refreshing", "player", "player-bar",
-        // Google Play screenshots (docs/store/) on StoreDemoData's mixed files.
-        "store-files", "store-files-syncing", "store-files-on-device", "store-files-menu", "store-files-search", "store-share",
+        // Google Play and landing page screenshots (docs/store/) on StoreDemoData's mixed files.
+        "store-files", "store-files-syncing", "store-files-on-device", "store-files-menu", "store-files-search", "store-share", "store-setup", "store-status",
     )
 
     /** Scenes run on the demo engine; without a scene the debug build uses real Syncthing. */
@@ -444,8 +444,7 @@ object DebugHooks {
     }
 
     /** The demo with no computer connected, each last [seen] so long ago, or never. */
-    private fun awayFrom(vararg seen: Duration?): DemoState {
-        val start = DemoData.initialState()
+    private fun awayFrom(vararg seen: Duration?, start: DemoState = DemoData.initialState()): DemoState {
         return start.copy(
             connecting = false,
             devices = start.devices.zip(seen) { device, ago -> device.copy(connected = false, lastSeen = ago?.let { Instant.now() - it }) },
@@ -457,7 +456,9 @@ object DebugHooks {
      * connected and one is still to accept the phone.
      */
     private fun setupStack(container: AppContainer, engine: DemoSyncEngine, name: String): List<Screen> {
-        val folders = listOf(
+        val folders = if (name == "store-setup") {
+            listOf(SharedFolder(StoreDemoData.FOLDER_ID, StoreDemoData.FOLDER_LABEL, 1, listOf(DemoData.HOME_PC_ID)))
+        } else listOf(
             SharedFolder(DemoData.OFFERED_FOLDER_ID, DemoData.OFFERED_FOLDER_LABEL, 1, listOf(DemoData.HOME_PC_ID)),
             SharedFolder("music", "Music", 1, listOf(DemoData.HOME_PC_ID)),
         ).takeIf { name != "setup-waiting" }.orEmpty()
@@ -469,7 +470,7 @@ object DebugHooks {
                     Device(DemoData.HOME_PC_ID, "Home PC", connected = true), laptop,
                     // Without it the instruction is closed, and the folders are on the screen.
                     Device(DemoData.SCANNED_DEVICE_ID, null, connected = false, awaitingApproval = name != "setup-waiting")
-                        .takeIf { name != "setup-folders" },
+                        .takeIf { name != "setup-folders" && name != "store-setup" },
                 ),
                 folders = folders,
                 offers = listOf(
@@ -493,6 +494,12 @@ object DebugHooks {
             "store-files-syncing" -> files.also {
                 engine.startSync()
                 engine.advance(320 * MB)
+            }
+            "store-setup" -> setupStack(container, engine, name)
+            "store-status" -> files.also {
+                engine.reset(awayFrom(Duration.ofMinutes(25), Duration.ofHours(3), Duration.ofDays(12), start = StoreDemoData.initialState()))
+                engine.showNetwork(NetworkLevel.WIFI_MOBILE, mapOf(TransferClass.CHANGES to NetworkWait.WIFI, TransferClass.LARGE to NetworkWait.WIFI))
+                filesAction = { it.showStatus() }
             }
             "store-files-on-device" -> files.also { filesAction = { it.selectTab(FilesTab.ON_DEVICE) } }
             "store-files-menu" -> (files + Screen.Files(StoreDemoData.FOLDER_ID, "Tickets")).also {

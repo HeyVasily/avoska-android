@@ -1,5 +1,5 @@
 <p align="center"><img src="docs/design/logo/avoska-store-512.png" width="120" alt="Avoska logo: a string bag with a folder, a photo, a document and a cloud"></p>
-<h1 align="center"><a href="https://heyvasily.com/#avoska">Avoska</a></h1>
+<h1 align="center"><a href="https://heyvasily.com/avoska-android/">Avoska</a></h1>
 <p align="center"><b>A Syncthing client for Android that carries just the files you pick.</b></p>
 
 Avoska brings files from the [Syncthing](https://syncthing.net) folders on your computers to your phone. Browse everything they share, switch on what you want with you, and open it offline. An *avoska* is a string bag: light, always at hand, filled with exactly what you choose.
@@ -21,14 +21,16 @@ For Android 14 and newer. Feedback goes to [Issues](https://github.com/HeyVasily
 
 | Choose what to keep | It syncs by itself | On the networks you allow |
 |:---:|:---:|:---:|
-| <img src="docs/design/screenshots/files-light.png" width="250" alt="File list with a switch on every file and folder"> | <img src="docs/design/screenshots/files-syncing-dark.png" width="250" alt="Sync in progress with Pause and Stop, dark theme"> | <img src="docs/design/screenshots/sync-network-light.png" width="250" alt="Sync network setting with Wi-Fi selected"> |
+| <img src="docs/design/screenshots/files-light.png" width="250" alt="File list with a switch on every file and folder"> | <img src="docs/design/screenshots/files-syncing-dark.png" width="250" alt="Sync in progress with Pause and Stop, dark theme"> | <img src="docs/design/screenshots/changes-network-light.png" width="250" alt="Sync changes on: Wi-Fi + mobile selected"> |
 
 ## What it does
 
-- **Speaks Syncthing.** Stock Syncthing runs inside the app and pairs with Syncthing on your computers. Scan the computer's device ID QR code or paste its ID, then confirm the phone and share a folder in Syncthing on the computer. On first launch, Files opens automatically for the awaited trusted computer's sole eligible offer. Offers that need a decision stay available for manual acceptance. You can show the phone's own ID as a QR code. Encrypted devices with a folder password and your own discovery and relay servers are supported.
-- **Syncs what you choose.** The whole folder is there to browse. The files and folders you switch on download to the phone by themselves, and so do new versions of them, with the app open or closed. Sync starts a download at once.
+- **Speaks Syncthing.** Stock Syncthing runs inside the app and pairs with Syncthing on your computers. Scan a computer's device ID QR code or paste its ID, then approve the phone and share a folder in Syncthing on the computer. Folders of the computers you set up appear by themselves; a folder with a password and one from another computer ask first. Encrypted devices and your own discovery and relay servers are supported.
+- **Syncs what you choose.** The whole folder is there to browse. The files and folders you switch on download to the phone by themselves, and so do new versions of them, with the app open or closed. Download now starts at once.
+- **Runs in short jobs.** A sync is an Android job that ends when its work is done, and Syncthing stops with it. On charge Avoska looks for your computers about once an hour; on battery it syncs 12 hours after the last sync. Changes and small files use Wi-Fi and mobile data, large files Wi-Fi; both are settings. [A day with Avoska](https://heyvasily.com/avoska-android/#day) shows how it goes.
+- **Says what it waits for.** Files names what holds a sync back, such as "Waiting for Wi-Fi" or "No computer found", with a button for the next step.
+- **Changes from the phone.** Share a file to Avoska from another app, or delete, rename and move a file that is on the phone: your computers get the change.
 - **Video, offline.** Videos kept on the phone play in Avoska wherever you are, with the screen on or off, or open in another player, such as VLC.
-- **Respects your phone.** A sync is a short Android job that finishes and leaves. It runs on the networks you allow (Wi-Fi by default), background sync runs mostly while the phone charges on Wi-Fi, and the notification offers Pause and Stop.
 
 **Next:** F-Droid.
 
@@ -44,6 +46,7 @@ The build needs a JDK, the Android SDK, Go and NDK r30. [docs/ci.md](docs/ci.md)
 
 - [Requirements](docs/requirements.md) and [decisions](docs/decisions.md): what ships and why.
 - [Design](docs/design/): screens, flows and [more screenshots](docs/design/screenshots/README.md).
+- [Syncthing apps for Android](docs/comparison.md): what each one does, with sources.
 - [Verification](docs/verification.md) and [tasks](docs/tasks/): how changes are tested and what is open.
 
 Avoska is an independent project built on [Syncthing](https://syncthing.net), which it bundles under the MPL-2.0. [MIT license](LICENSE).

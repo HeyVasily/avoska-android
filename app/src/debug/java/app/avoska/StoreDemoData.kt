@@ -12,7 +12,7 @@ import app.avoska.engine.SharedFolder
 import app.avoska.open.MimeTypes
 
 /**
- * Demo content for the Google Play screenshots (docs/store/): one shared folder with files of
+ * Demo content for the Google Play and landing page screenshots (docs/store/): one shared folder with files of
  * every kind, some on the phone, some not. The design scenes keep [DemoData].
  */
 object StoreDemoData {
@@ -53,7 +53,7 @@ object StoreDemoData {
             file("Books/Pride and Prejudice.epub", 800_000, daysAgo = 210, keep = true, local = on),
             file("Books/War and Peace.epub", 2_400_000, daysAgo = 220, keep = true, local = on),
             file("Books/Atlas of remote islands.pdf", 48 * MB, daysAgo = 90, keep = true),
-            file("Apps/Avoska 0.5.0.apk", 112 * MB, daysAgo = 1, keep = true, local = on),
+            file("Apps/Avoska.apk", 112 * MB, daysAgo = 1, keep = true, local = on),
             file("Apps/Home budget 1.8.apk", 24 * MB, daysAgo = 30, keep = true, local = on),
             file("Apps/Offline maps 14.1.apk", 118 * MB, daysAgo = 16, keep = true, local = on),
             file("Movies/Holiday in Lisbon 2025.mp4", 3_400 * MB, daysAgo = 60, keep = true, local = on),
