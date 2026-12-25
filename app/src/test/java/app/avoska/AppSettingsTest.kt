@@ -107,12 +107,14 @@ class AppSettingsTest {
     }
 
     @Test
-    fun sortOrderSurvivesRestartAndAnUnknownOneFallsBackToName() {
+    fun sortSurvivesRestartAndAnUnknownOrderFallsBackToName() {
         val file = File(tmp.root, "settings.properties")
-        AppSettings(file).setSortOrder(SortOrder.SIZE)
-        assertEquals(SortOrder.SIZE, AppSettings(file).preferences.value.sortOrder)
+        for (sort in listOf(Sort(SortOrder.SIZE, reversed = true), Sort(SortOrder.SIZE))) {
+            AppSettings(file).setSort(sort)
+            assertEquals(sort, AppSettings(file).preferences.value.sort)
+        }
         file.writeText(file.readText().replace("sortOrder=SIZE", "sortOrder=COLOUR"))
-        assertEquals(SortOrder.NAME, AppSettings(file).preferences.value.sortOrder)
+        assertEquals(Sort(), AppSettings(file).preferences.value.sort)
     }
 
     @Test

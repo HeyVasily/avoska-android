@@ -1,6 +1,6 @@
 package app.avoska.ui.files
 
-import app.avoska.SortOrder
+import app.avoska.Sort
 import app.avoska.engine.Entry
 import app.avoska.engine.FileList
 import app.avoska.engine.NameSearch
@@ -117,7 +117,7 @@ class FileSearch(
 internal fun searchResults(
     matches: SearchMatches,
     tab: FilesTab,
-    sort: SortOrder,
+    sort: Sort,
     /**
      * The row of an entry, on the On device tab or not: as the screen shows it, with a selection
      * change that is still being saved and what its folder allows.

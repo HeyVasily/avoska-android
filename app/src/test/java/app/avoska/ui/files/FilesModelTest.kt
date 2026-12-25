@@ -1,6 +1,7 @@
 package app.avoska.ui.files
 
 import app.avoska.R
+import app.avoska.Sort
 import app.avoska.SortOrder
 import app.avoska.engine.CopyProgress
 import app.avoska.engine.DemoData
@@ -41,10 +42,21 @@ class FilesModelTest {
                 "Courses", "Series", "Altai trip 2024.mp4", "Conference talk.mp4", "Drone footage raw.mov",
                 "Family archive 1998.mkv", "Notes.pdf",
             ),
-            sortRows(rows, SortOrder.NAME).map { it.entry.name },
+            sortRows(rows, Sort()).map { it.entry.name },
         )
-        assertEquals(listOf("Series", "Courses", "Drone footage raw.mov"), sortRows(rows, SortOrder.SIZE).take(3).map { it.entry.name })
-        assertEquals("Conference talk.mp4", sortRows(rows, SortOrder.DATE)[2].entry.name)
+        assertEquals(listOf("Series", "Courses", "Drone footage raw.mov"), sortRows(rows, Sort(SortOrder.SIZE)).take(3).map { it.entry.name })
+        assertEquals("Conference talk.mp4", sortRows(rows, Sort(SortOrder.DATE))[2].entry.name)
+
+        fun reversed(order: SortOrder) = sortRows(rows, Sort(order, reversed = true)).map { it.entry.name }
+        assertEquals(
+            listOf(
+                "Series", "Courses", "Notes.pdf", "Family archive 1998.mkv", "Drone footage raw.mov",
+                "Conference talk.mp4", "Altai trip 2024.mp4",
+            ),
+            reversed(SortOrder.NAME),
+        )
+        assertEquals(listOf("Courses", "Series", "Notes.pdf", "Conference talk.mp4"), reversed(SortOrder.SIZE).take(4))
+        assertEquals(listOf("Altai trip 2024.mp4", "Drone footage raw.mov"), reversed(SortOrder.DATE).drop(2).take(2))
     }
 
     @Test
@@ -106,15 +118,26 @@ class FilesModelTest {
     @Test
     fun onDeviceIsGroupedByParentFolderInTheChosenOrder() {
         val onDevice = runBlocking { engine.fileList(DemoData.FOLDER_ID, "").first().onDevice }.map { FileRow(it, onDeviceTab = true) }
-        val byName = groupOnDevice(sortRows(onDevice, SortOrder.NAME), SortOrder.NAME)
+        val byName = groupOnDevice(sortRows(onDevice, Sort()), Sort())
         assertEquals(listOf("", "Series"), byName.map { it.path })
         assertEquals(listOf("Altai trip 2024.mp4", "Conference talk.mp4", "Notes.pdf"), byName[0].rows.map { it.entry.name })
         assertEquals(14_200 * MB, byName[1].localBytes)
         // Sizes: the season first, its largest episodes first; dates: the newest file's group first.
-        val bySize = groupOnDevice(sortRows(onDevice, SortOrder.SIZE), SortOrder.SIZE)
+        val bySize = groupOnDevice(sortRows(onDevice, Sort(SortOrder.SIZE)), Sort(SortOrder.SIZE))
         assertEquals(listOf("Series", ""), bySize.map { it.path })
         assertEquals(1_900 * MB, bySize[0].rows.first().entry.sizeBytes)
-        assertEquals(listOf("", "Series"), groupOnDevice(sortRows(onDevice, SortOrder.DATE), SortOrder.DATE).map { it.path })
+        assertEquals(listOf("", "Series"), groupOnDevice(sortRows(onDevice, Sort(SortOrder.DATE)), Sort(SortOrder.DATE)).map { it.path })
+
+        fun reversed(order: SortOrder) = Sort(order, reversed = true).let { groupOnDevice(sortRows(onDevice, it), it) }
+        assertEquals(listOf("Series", ""), reversed(SortOrder.NAME).map { it.path })
+        assertEquals(listOf("", "Series"), reversed(SortOrder.SIZE).map { it.path })
+        assertEquals(
+            "equal sizes stay A to Z",
+            listOf("07", "02", "05", "01", "04", "06", "03", "08").map { "Episode $it.mkv" },
+            reversed(SortOrder.SIZE)[1].rows.map { it.entry.name },
+        )
+        assertEquals(listOf("Series", ""), reversed(SortOrder.DATE).map { it.path })
+
         assertEquals("Movies", groupTitle("", "Movies"))
         assertEquals("Series / Season 1", groupTitle("Series/Season 1", "Movies"))
     }

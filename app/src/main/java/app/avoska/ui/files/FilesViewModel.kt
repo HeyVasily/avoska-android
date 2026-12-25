@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import app.avoska.AppSettings
 import app.avoska.R
 import app.avoska.Preferences
+import app.avoska.Sort
 import app.avoska.SortOrder
 import app.avoska.engine.Connection
 import app.avoska.engine.FileList
@@ -140,7 +141,7 @@ data class FilesUiState(
     /** How old the list is while no computer confirms it, otherwise when this folder was last synced. */
     val age: FolderAge? = null,
     val tab: FilesTab = FilesTab.ALL,
-    val sort: SortOrder = SortOrder.NAME,
+    val sort: Sort = Sort(),
     val sortMenu: Boolean = false,
     /** The sheet of the status line is open. */
     val statusSheet: Boolean = false,
@@ -227,7 +228,7 @@ private data class LocalUi(
     val accepted: FolderOffer? = null,
     val tab: FilesTab = FilesTab.ALL,
     /** Storage's size order for this screen; otherwise the saved order applies. */
-    val sort: SortOrder? = null,
+    val sort: Sort? = null,
     val sortMenu: Boolean = false,
     val statusSheet: Boolean = false,
     val menu: FileRef? = null,
@@ -284,7 +285,7 @@ class FilesViewModel(
     private val local = MutableStateFlow(
         when {
             dir.isNotEmpty() -> LocalUi()
-            fromStorage -> LocalUi(tab = FilesTab.ON_DEVICE, sort = SortOrder.SIZE)
+            fromStorage -> LocalUi(tab = FilesTab.ON_DEVICE, sort = Sort(SortOrder.SIZE))
             // Without a network only the files on the device open.
             settings.preferences.value.offlineMode || isNetworkMetered() == null -> LocalUi(tab = FilesTab.ON_DEVICE)
             else -> LocalUi()
@@ -459,13 +460,13 @@ class FilesViewModel(
         }
     }
 
-    fun selectSort(sort: SortOrder) {
-        settings.setSortOrder(sort)
+    fun selectSort(order: SortOrder) {
+        settings.setSort((local.value.sort ?: settings.preferences.value.sort).select(order))
         local.update { it.copy(sort = null, sortMenu = false) }
     }
 
     /** To free up space: the files on the phone, the largest first, for this visit. */
-    fun showLargestOnDevice() = local.update { it.copy(tab = FilesTab.ON_DEVICE, sort = SortOrder.SIZE) }
+    fun showLargestOnDevice() = local.update { it.copy(tab = FilesTab.ON_DEVICE, sort = Sort(SortOrder.SIZE)) }
 
     fun showSortMenu() = local.update { it.copy(sortMenu = true) }
     fun dismissSortMenu() = local.update { it.copy(sortMenu = false) }
@@ -870,7 +871,7 @@ class FilesViewModel(
         val onDevice = listing?.onDevice?.let { files ->
             if (dir.isEmpty()) files else files.filter { it.ref.path.startsWith("$dir/") }
         }
-        val sort = ui.sort ?: prefs.sortOrder
+        val sort = ui.sort ?: prefs.sort
         fun shown(entry: Entry) = ui.keeps[entry.ref]?.let { entry.copy(keep = it.keep) } ?: entry
         // Search results can come from every folder: each row takes its own folder's rules.
         val takesChanges = status.folders.filter { it.takesChanges }.mapTo(mutableSetOf()) { it.id }

@@ -3,6 +3,7 @@ package app.avoska.ui.files
 import androidx.lifecycle.viewModelScope
 import app.avoska.AppSettings
 import app.avoska.Setup
+import app.avoska.Sort
 import app.avoska.SortOrder
 import app.avoska.engine.Connection
 import app.avoska.ui.pairing.AcceptMemory
@@ -100,19 +101,22 @@ class FilesViewModelTest {
         val settings = AppSettings()
         val root = modelFor(engine, settings, DemoData.FOLDER_ID, "")
         root.selectSort(SortOrder.SIZE)
-        assertEquals(SortOrder.SIZE, settings.preferences.value.sortOrder)
+        assertEquals(Sort(SortOrder.SIZE), settings.preferences.value.sort)
+        // The chosen order again turns the direction around.
+        root.selectSort(SortOrder.SIZE)
+        val smallestFirst = Sort(SortOrder.SIZE, reversed = true)
+        assertEquals(smallestFirst, settings.preferences.value.sort)
         val series = modelFor(engine, settings, DemoData.FOLDER_ID, "Series")
         val rows = runBlocking { withTimeout(TIMEOUT) { series.uiState.first { !it.rows.isNullOrEmpty() } } }
-        assertEquals(SortOrder.SIZE, rows.sort)
-        assertEquals(sortRows(rows.rows!!, SortOrder.SIZE), rows.rows)
-        // Storage shows sizes first without changing the saved order; a choice there is saved.
-        settings.setSortOrder(SortOrder.DATE)
+        assertEquals(smallestFirst, rows.sort)
+        assertEquals(sortRows(rows.rows!!, smallestFirst), rows.rows)
+        // Storage shows the largest first without changing the saved sort; a choice there is saved.
         val storage = modelFor(engine, settings, DemoData.FOLDER_ID, "", fromStorage = true)
-        assertEquals(SortOrder.SIZE, storage.uiState.value.sort)
-        assertEquals(SortOrder.DATE, settings.preferences.value.sortOrder)
+        assertEquals(Sort(SortOrder.SIZE), storage.uiState.value.sort)
+        assertEquals(smallestFirst, settings.preferences.value.sort)
         storage.selectSort(SortOrder.NAME)
-        assertEquals(SortOrder.NAME, settings.preferences.value.sortOrder)
-        assertEquals(SortOrder.NAME, runBlocking { withTimeout(TIMEOUT) { storage.uiState.first { it.sort == SortOrder.NAME } } }.sort)
+        assertEquals(Sort(), settings.preferences.value.sort)
+        assertEquals(Sort(), runBlocking { withTimeout(TIMEOUT) { storage.uiState.first { it.sort == Sort() } } }.sort)
     }
 
     @Test
@@ -1157,9 +1161,9 @@ class FilesViewModelTest {
 
         val back = launch(Dispatchers.Default) { model.uiState.collect {} }
         withTimeout(TIMEOUT) { reads.first { it > before } }
-        settings.setSortOrder(SortOrder.DATE)
-        val returned = withTimeout(TIMEOUT) { model.uiState.first { it.sort == SortOrder.DATE } }
-        assertEquals(sortRows(rows!!, SortOrder.DATE), returned.rows)
+        settings.setSort(Sort(SortOrder.DATE))
+        val returned = withTimeout(TIMEOUT) { model.uiState.first { it.sort == Sort(SortOrder.DATE) } }
+        assertEquals(sortRows(rows!!, Sort(SortOrder.DATE)), returned.rows)
         back.cancel()
     }
 
