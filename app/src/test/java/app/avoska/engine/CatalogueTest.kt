@@ -17,6 +17,7 @@ class CatalogueTest {
     private val file get() = File(tmp.root, "catalogue.json")
     private val library get() = File(tmp.root, "library")
     private fun catalogue(onReadError: (Exception) -> Unit = {}) = Catalogue(file, library, onReadError)
+    private fun reload(saved: Catalogue) = saved.flush().let { catalogue() }
     private fun selection() = SelectionStore(File(tmp.root, "selection.json"))
     private fun identity(name: String) = FileIdentity(name, 3, "2026-01-01T00:00:00Z", "v1", "hash")
 
@@ -124,6 +125,37 @@ class CatalogueTest {
             assertNull(name, library.localPath(FileRef("media", name)))
         }
         assertEquals(File(root, "new/[x] #1.txt"), library.localPath(FileRef("media", "new/[x] #1.txt")))
+    }
+
+    /** A list is judged by its names and directories; whatever touches a file judges the file again. */
+    @Test
+    fun namesOfAListFollowNoSymlinkedDirectoryAndRowsNoSymlinkedFile() {
+        val catalogue = catalogue()
+        for (name in listOf("dir/sub/kept", "dir/replaced", "swapped/copy", "file")) publish(catalogue, name)
+        val root = catalogue.targetDirectory("media")
+        val outside = tmp.newFolder("outside").apply { File(this, "copy").writeText("one") }
+        Files.delete(File(root, "dir/replaced").toPath())
+        Files.createSymbolicLink(File(root, "dir/replaced").toPath(), File(outside, "copy").toPath())
+        assertTrue(File(root, "swapped").deleteRecursively())
+        Files.createSymbolicLink(File(root, "swapped").toPath(), outside.toPath())
+
+        val inLibrary = catalogue.libraryNames("media")
+        for (name in listOf("", "../escape", "/absolute", "a//b", "a/./b", "a/..", "a/", "null\u0000path", "swapped/copy", "swapped/a/b", "file/under")) {
+            assertFalse(name, inLibrary(name))
+            assertNull(name, catalogue.localPath(FileRef("media", name)))
+        }
+        for (name in listOf("dir", "dir/sub/kept", "dir/sub/new", "not/yet/there", "not/yet/here", "..a/b..", "file")) {
+            assertTrue(name, inLibrary(name))
+        }
+        assertEquals(setOf("dir/sub/kept", "file"), catalogue.entries("media").keys)
+        assertNull(catalogue.localPath(FileRef("media", "dir/replaced")))
+        assertEquals(setOf("dir/sub/kept", "file"), reload(catalogue).entries("media").keys)
+
+        // The library itself is a symlink.
+        assertTrue(root.deleteRecursively())
+        Files.createSymbolicLink(root.toPath(), outside.toPath())
+        assertFalse(catalogue.libraryNames("media")("copy"))
+        assertTrue(catalogue.entries("media").isEmpty())
     }
 
     @Test

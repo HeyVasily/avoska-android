@@ -52,8 +52,8 @@ class Catalogue(
      * app storage path must never be symlinks. A directory can be missing before a download.
      */
     fun localPath(ref: FileRef): File? {
+        if (!isLibraryName(ref.path)) return null
         val parts = ref.path.split('/')
-        if (parts.any { it.isEmpty() || it == "." || it == ".." || '\u0000' in it }) return null
         val directory = targetDirectory(ref.folderId)
         if (!directoryCandidate(root) || !directoryCandidate(directory)) return null
         var path = directory
@@ -63,6 +63,42 @@ class Catalogue(
         }
         val destination = File(path, parts.last())
         return destination.takeUnless { Files.isSymbolicLink(it.toPath()) }
+    }
+
+    private fun isLibraryName(path: String) =
+        '\u0000' !in path && path.splitToSequence('/').none { it.isEmpty() || it == "." || it == ".." }
+
+    /**
+     * Which of many names of [folderId] can be in the library, for one read of its list or its rows:
+     * the text of the name and its directory, which is looked at once. It says nothing about the
+     * file itself; whatever reads or changes one asks [localPath] then.
+     */
+    internal fun libraryNames(folderId: String): (String) -> Boolean = LibraryNames(folderId)::accepts
+
+    private inner class LibraryNames(folderId: String) {
+        val folder = targetDirectory(folderId)
+
+        /** Directories by path: true when it exists, false when it does not, null when it can hold nothing. */
+        private val directories = HashMap<String, Boolean?>().apply {
+            put("", if (directoryCandidate(root) && directoryCandidate(folder)) folder.exists() else null)
+        }
+
+        fun accepts(path: String) = isLibraryName(path) && directory(path.parentPath()) != null
+
+        /** Whether [path] is a regular file reached without a symlink. */
+        fun isFile(path: String) = isLibraryName(path) && directory(path.parentPath()) == true &&
+            Files.isRegularFile(File(folder, path).toPath(), NOFOLLOW_LINKS)
+
+        private fun directory(path: String): Boolean? {
+            if (path in directories) return directories[path]
+            val state = when (directory(path.parentPath())) {
+                null -> null
+                false -> false
+                true -> File(folder, path).let { if (directoryCandidate(it)) it.exists() else null }
+            }
+            directories[path] = state
+            return state
+        }
     }
 
     private fun directoryCandidate(file: File): Boolean {
@@ -90,9 +126,9 @@ class Catalogue(
     fun held(): Map<String, Set<String>> = synchronized(lock) { folders.keys.associateWith { entries(it).keys } }
 
     fun entries(folderId: String): Map<String, FileIdentity> = synchronized(lock) {
-        folders[folderId].orEmpty().values.filter {
-            it.from == null && localPath(FileRef(folderId, it.identity.name))?.isFile == true
-        }.associate { it.identity.name to it.identity }
+        val names = LibraryNames(folderId)
+        folders[folderId].orEmpty().values.filter { it.from == null && names.isFile(it.identity.name) }
+            .associate { it.identity.name to it.identity }
     }
 
     /**
@@ -412,9 +448,8 @@ class Catalogue(
     }
 
     private fun dropMissing(folderId: String, copies: MutableMap<String, Record>) {
-        if (copies.entries.removeAll { (name, record) ->
-            record.from == null && localPath(FileRef(folderId, name))?.isFile != true
-        }) dirty = true
+        val names = LibraryNames(folderId)
+        if (copies.entries.removeAll { (name, record) -> record.from == null && !names.isFile(name) }) dirty = true
     }
 
     private fun pruneDirectories(start: File, folder: File) {
@@ -450,8 +485,9 @@ class Catalogue(
                     Record(identity, field("from"), (row["carry"] as? JsonPrimitive)?.booleanOrNull)
                 }.associateBy { it.identity.name }.toMutableMap().also { records ->
                     val moveSources = records.values.mapNotNull { it.from }.toSet()
+                    val names = LibraryNames(folderId)
                     records.entries.removeAll { (name, record) ->
-                        record.from == null && name !in moveSources && localPath(FileRef(folderId, name))?.isFile != true
+                        record.from == null && name !in moveSources && !names.isFile(name)
                     }
                 }
             }.toMutableMap()
