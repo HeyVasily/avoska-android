@@ -158,7 +158,7 @@ internal class RestSyncEngine(
          * newer than the answer; each brings another one, which decides.
          */
         fun afterMissedEvents(asked: Live, answer: Set<String>): Live {
-            if (!asked.eventsMissed || encryption != asked.encryption || indexActivity != asked.indexActivity) return this
+            if (!asked.eventsMissed || encryption.connected != asked.encryption.connected || indexActivity != asked.indexActivity) return this
             val gone = (encryption.connected + indexActivity.keys - answer).map { SyncthingEvent("DeviceDisconnected", it) }
             return copy(
                 eventsMissed = false,
@@ -2381,7 +2381,7 @@ internal class RestSyncEngine(
                 // The folder's rules move with it, and it stays kept at its new place.
                 selection.moveTree(folderId, checkNotNull(entry.from), checkNotNull(entry.to))
                 val results = entry.results.associateBy { it.name }
-                for ((from, to) in entry.moves) catalogue.moveLocal(folderId, from, checkNotNull(results[to]) { "No result for a moved file" }, selection)
+                catalogue.moveLocal(folderId, entry.moves.map { (from, to) -> from to checkNotNull(results[to]) { "No result for a moved file" } }, selection)
             }
             entry.kind == PhoneChange.Kind.NEW -> {
                 val result = checkNotNull(entry.result)

@@ -491,4 +491,133 @@ class CatalogueTest {
         assertEquals("one", outdated.readText())
         assertEquals(mapOf("new" to identity("new")), catalogue().entries("media"))
     }
+
+    private class Killed : Error()
+
+    /** What a rename of `old` to `new` on a computer meets in [catalogue]. */
+    private fun follow(catalogue: Catalogue, new: FileIdentity = identity("new")) = reconcileFolder(
+        "media", listOf(RemoteEntry("new", false, 3, 0)), emptySet(), catalogue, selection().apply { set("media", "", true) }, cleanup = false,
+    ) { names ->
+        names.map { if (it == "new") IndexedFile(it, IndexState.FILE, new) else IndexedFile(it, IndexState.DELETED) }
+    }
+
+    /**
+     * `old` was renamed to `new`: the journal is on the storage, and [end] is what comes of the write
+     * after it. With [outdated], the phone had an older version under the new name.
+     */
+    private fun renamed(outdated: Boolean = false, killedBeforeTheMove: Boolean = false, new: FileIdentity = identity("new"), end: () -> Unit = {}): Catalogue {
+        var writes = 0
+        val catalogue = Catalogue(file, library, write = { target, json ->
+            if (writes++ == 2) end()
+            writeAtomicJson(target, json)
+            if (writes == 2 && killedBeforeTheMove) throw Killed()
+        })
+        publish(catalogue, "old").setLastModified(1_000_000)
+        if (outdated) {
+            publish(catalogue, "new").apply { writeText("two") }.setLastModified(2_000_000)
+            catalogue.put("media", identity("new").copy(blocksHash = "outdated"))
+        }
+        catalogue.flush()
+        try {
+            follow(catalogue, new)
+        } catch (_: Killed) {
+        }
+        return catalogue
+    }
+
+    private fun disk(name: String) = File(catalogue().targetDirectory("media"), name)
+
+    /** The next start of the app, with the rows it then knows. */
+    private fun restarted() = catalogue().also { it.recoverMoves(selection()) }.entries("media")
+
+    /** A journal that could not be cleared names a file, not whatever its old name holds later. */
+    @Test
+    fun aMoveThatWasMadeIsNotRepeatedWithAnotherFileOfTheOldName() {
+        for (removed in listOf(false, true)) {
+            val catalogue = renamed(end = { throw IOException("No space left on device") })
+            assertFalse(disk("old").exists())
+            if (removed) assertTrue(disk("new").delete())
+            // The computer has another file of the old name, which the phone downloads.
+            disk("old").writeText("TWO")
+            catalogue.put("media", identity("old").copy(blocksHash = "another"))
+            val rows = restarted()
+            assertEquals("TWO", disk("old").readText())
+            assertFalse(rows["old"]?.blocksHash == "hash")
+            assertEquals(!removed, disk("new").exists())
+            assertEquals(if (removed) null else identity("new"), rows["new"])
+            if (!removed) assertEquals("one", disk("new").readText())
+            assertEquals(rows, catalogue().entries("media"))
+            assertTrue(library.deleteRecursively() && file.delete())
+        }
+    }
+
+    @Test
+    fun aMoveCutShortByAKillIsMadeOnce() {
+        for (outdated in listOf(false, true)) for (beforeTheMove in listOf(true, false)) {
+            renamed(outdated, killedBeforeTheMove = beforeTheMove, end = { throw Killed() })
+            assertEquals(beforeTheMove, disk("old").exists())
+            assertEquals(mapOf("new" to identity("new")), restarted())
+            assertFalse(disk("old").exists())
+            assertEquals("one", disk("new").readText())
+            assertTrue(library.deleteRecursively() && file.delete())
+        }
+    }
+
+    /** The row of a file can change without the file: the journal goes by the file. */
+    @Test
+    fun aMoveAfterAnUpdateOfTheRowIsRepeated() {
+        val new = identity("new").copy(modTime = "2026-12-01T00:00:00Z", version = "v7")
+        renamed(killedBeforeTheMove = true, new = new)
+        assertEquals(mapOf("new" to new), restarted())
+        assertEquals("one", disk("new").readText())
+    }
+
+    /** The copy went while its move waited: the older version under the new name is not the renamed file. */
+    @Test
+    fun aMoveWhoseFileIsGoneIsNotRecorded() {
+        renamed(outdated = true, killedBeforeTheMove = true)
+        assertTrue(disk("old").delete())
+        assertNull(restarted()["new"])
+        assertEquals("two", disk("new").readText())
+    }
+
+    /** A row for another file of the old name stays when the journalled move ends. */
+    @Test
+    fun theRowOfAnotherFileOfTheOldNameStays() {
+        renamed(killedBeforeTheMove = true)
+        disk("old").writeText("TWO")
+        val id = checkNotNull(Regex("\"id\":\"([^\"]+)\"").find(file.readText())).groupValues[1]
+        added.writeText("""{"id":"$id"}
+{"folder":"media","name":"old","size":3,"modTime":"2026-01-01T00:00:00Z","version":"v2","blocksHash":"another"}
+""")
+        assertEquals(mapOf("old" to identity("old").copy(version = "v2", blocksHash = "another")), restarted())
+        assertEquals("TWO", disk("old").readText())
+    }
+
+    /** Release 0.8.0 wrote no stamp. */
+    @Test
+    fun aJournalOfAnEarlierReleaseGoesByTheNames() {
+        renamed(killedBeforeTheMove = true)
+        file.writeText(file.readText().replace(Regex(",\"stamp\":[0-9]+"), ""))
+        assertFalse("stamp" in file.readText())
+        assertEquals(mapOf("new" to identity("new")), restarted())
+        assertEquals("one", disk("new").readText())
+    }
+
+    /** Files deleted or renamed as one folder do not write the catalogue once each. */
+    @Test
+    fun manyFilesOfAChangeFromThePhoneNeedFewWrites() {
+        var writes = 0
+        val catalogue = Catalogue(file, library, write = { target, json -> writes++; writeAtomicJson(target, json) })
+        for (n in 1..50) publish(catalogue, "Album/$n")
+        catalogue.flush()
+        writes = 0
+        catalogue.moveLocal("media", (1..50).map { "Album/$it" to identity("Moved/$it") }, selection().apply { set("media", "", true) })
+        assertEquals(2, writes)
+        assertEquals((1..50).map { "Moved/$it" }.toSet(), catalogue().entries("media").keys)
+        writes = 0
+        for (n in 1..50) catalogue.forget("media", "Moved/$n")
+        assertEquals(0, writes)
+        assertTrue(catalogue().entries("media").isEmpty())
+    }
 }

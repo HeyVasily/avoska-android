@@ -46,8 +46,15 @@ class Catalogue(
     /** Writes the file atomically; tests pass one that counts or fails. */
     private val write: (File, JsonObject) -> Unit = ::writeAtomicJson,
 ) {
-    /** [from]: a journalled move; [carry]: it takes the old name's selection, as planned (null in rows of release 0.2.0). */
-    private data class Record(val identity: FileIdentity, val from: String? = null, val carry: Boolean? = null)
+    /**
+     * [from]: a journalled move; [carry]: it takes the old name's selection, as planned (null in rows of release 0.2.0);
+     * [stamp]: the time of the file that moves, which with its size tells it from a later one of either name
+     * (null in rows up to release 0.8.0).
+     */
+    private data class Record(val identity: FileIdentity, val from: String? = null, val carry: Boolean? = null, val stamp: Long? = null) {
+        /** Whether [file] is the one that moves. */
+        fun moves(file: File) = file.isFile && (stamp == null || (file.lastModified() == stamp && file.length() == identity.size))
+    }
 
     private val lock = Any()
     private val root = libraryRoot.absoluteFile
@@ -65,9 +72,6 @@ class Catalogue(
 
     /** Rows put since the last write of either file. */
     private val added = mutableListOf<Pair<String, Record>>()
-
-    /** Folder and name of the rows that neither file has in any version: after a kill nothing knows their files. */
-    private val unsaved = mutableSetOf<Pair<String, String>>()
 
     /**
      * What [addedFile] is: without rows of this [file], open for more of them, or with rows of an
@@ -183,7 +187,7 @@ class Catalogue(
     fun put(folderId: String, file: FileIdentity) = synchronized(lock) {
         if (localPath(FileRef(folderId, file.name))?.isFile == true) {
             val record = Record(file)
-            if (store(folderId, folders.getOrPut(folderId) { mutableMapOf() }, record)) added += folderId to record
+            if (store(folders.getOrPut(folderId) { mutableMapOf() }, record)) added += folderId to record
         }
     }
 
@@ -221,19 +225,17 @@ class Catalogue(
         }
     }
 
-    /** [flush] at the end of a run. It fails only when a file has no row on the storage. */
+    /** [flush] at the end of a run. It fails only when the row of a finished download is not on the storage. */
     fun save() = synchronized(lock) {
-        unsaved.removeAll { (folderId, name) -> folders[folderId]?.containsKey(name) != true }
-        if (unsaved.isEmpty()) flushIfPossible() else flush()
+        if (added.none { (folderId, record) -> folders[folderId]?.get(record.identity.name) == record }) flushIfPossible() else flush()
     }
 
     /**
-     * Before [names] of [folderId] leave the library for a while: each has a row on the storage, so a
-     * kill meanwhile does not make the app forget its file. Writes only when one has none, and throws
-     * when that fails.
+     * [saveAdded] before [names] of [folderId] leave the library for a while, so a kill meanwhile does
+     * not make the app forget their files. Without a new row among them nothing is written.
      */
     fun saveRows(folderId: String, names: Collection<String>) = synchronized(lock) {
-        if (names.any { folderId to it in unsaved }) flush()
+        if (added.any { (id, record) -> id == folderId && record.identity.name in names }) saveAdded()
     }
 
     /** Copies the cleanups of [apply] deleted since the last [takeRemoved]. */
@@ -250,7 +252,7 @@ class Catalogue(
         recoverMoves(selection)
         val copies = folders.getOrPut(folderId) { mutableMapOf() }
         result.metadata.forEach { identity ->
-            if (copies[identity.name]?.identity?.sameContent(identity) == true) store(folderId, copies, Record(identity))
+            if (copies[identity.name]?.identity?.sameContent(identity) == true) store(copies, Record(identity))
         }
 
         val moves = result.moves.filter { move ->
@@ -296,13 +298,11 @@ class Catalogue(
     /** Writes the planned [moves] before any file moves. When that fails, the rows are as before. */
     private fun journal(folderId: String, copies: MutableMap<String, Record>, moves: List<Record>) {
         val before = moves.associate { it.identity.name to copies[it.identity.name] }
-        val known = unsaved.toSet()
-        for (move in moves) store(folderId, copies, move)
+        for (move in moves) store(copies, move.copy(stamp = localPath(FileRef(folderId, checkNotNull(move.from)))?.lastModified()))
         try {
             flush()
         } catch (e: IOException) {
             for ((name, record) in before) if (record == null) copies.remove(name) else copies[name] = record
-            unsaved.retainAll(known)
             throw e
         }
     }
@@ -413,7 +413,7 @@ class Catalogue(
             syncDirectory(checkNotNull(outbox.parentFile))
         }
         if (!destination.isFile) return@synchronized false
-        store(folderId, folders.getOrPut(folderId) { mutableMapOf() }, Record(identity))
+        store(folders.getOrPut(folderId) { mutableMapOf() }, Record(identity))
         flush()
         true
     }
@@ -423,24 +423,31 @@ class Catalogue(
      * journal; the selection follows it, which the caller made keep [to]. Repeating it after a
      * crash finds the copy at [to] and records its row.
      */
-    fun moveLocal(folderId: String, from: String, to: FileIdentity, selection: SelectionStore) = synchronized(lock) {
+    fun moveLocal(folderId: String, from: String, to: FileIdentity, selection: SelectionStore) =
+        moveLocal(folderId, listOf(from to to), selection)
+
+    /** [moveLocal] for the files of a folder, with one journal for all. */
+    fun moveLocal(folderId: String, moves: List<Pair<String, FileIdentity>>, selection: SelectionStore) = synchronized(lock) {
         recoverMoves(selection)
         val copies = folders.getOrPut(folderId) { mutableMapOf() }
-        val source = localPath(FileRef(folderId, from))
-        val destination = localPath(FileRef(folderId, to.name)) ?: throw IOException("Invalid library name")
-        if (source?.isFile == true) {
-            journal(folderId, copies, listOf(Record(to, from = from, carry = true)))
-            finishMoves(folderId, copies, selection)
-        } else if (destination.isFile) {
-            store(folderId, copies, Record(to))
+        val (waiting, moved) = moves.partition { (from) -> localPath(FileRef(folderId, from))?.isFile == true }
+        for ((from, to) in moved) {
+            val destination = localPath(FileRef(folderId, to.name)) ?: throw IOException("Invalid library name")
+            if (!destination.isFile) continue
+            store(copies, Record(to))
             if (copies.remove(from) != null) dirty = true
+        }
+        if (waiting.isNotEmpty()) {
+            journal(folderId, copies, waiting.map { (from, to) -> Record(to, from = from, carry = true) })
+            finishMoves(folderId, copies, selection)
         }
         flush()
     }
 
     /**
      * Deletes the copy at [path] and its row, for a delete made on the phone, whatever the
-     * selection keeps. Repeating it finds nothing left.
+     * selection keeps. Repeating it finds nothing left. A row without a file means nothing to a
+     * start, so the next write is soon enough.
      */
     fun forget(folderId: String, path: String) = synchronized(lock) {
         val file = localPath(FileRef(folderId, path))
@@ -449,7 +456,6 @@ class Catalogue(
             pruneDirectories(checkNotNull(file.parentFile), targetDirectory(folderId))
         }
         if (folders[folderId]?.remove(path) != null) dirty = true
-        flushIfPossible()
     }
 
     private fun syncParents(file: File) {
@@ -486,7 +492,6 @@ class Catalogue(
         }
         if (first) syncDirectory(checkNotNull(addedFile.absoluteFile.parentFile))
         addedState = Added.OPEN
-        unsaved -= added.map { (folderId, record) -> folderId to record.identity.name }.toSet()
         added.clear()
         onWritten(bytes.size.toLong(), start)
     }
@@ -508,7 +513,6 @@ class Catalogue(
         write(file, json)
         id = next
         dirty = false
-        unsaved.clear()
         added.clear()
         addedState = Added.NONE
         addedFile.delete()
@@ -523,6 +527,7 @@ class Catalogue(
         put("blocksHash", identity.blocksHash)
         from?.let { put("from", it) }
         carry?.let { put("carry", it) }
+        stamp?.let { put("stamp", it) }
     }
 
     private fun finishMoves(folderId: String, copies: MutableMap<String, Record>, selection: SelectionStore) {
@@ -531,8 +536,12 @@ class Catalogue(
             val fromName = checkNotNull(record.from)
             val from = localPath(FileRef(folderId, fromName))
             val to = localPath(FileRef(folderId, name))
-            if (from == null || to == null || from == to || (!from.isFile && !to.isFile)) {
+            val here = from != null && record.moves(from)
+            // A later file of the old name can have a row of its own.
+            val sourceRow = here || copies[fromName]?.identity?.sameContent(record.identity) == true
+            if (from == null || to == null || from == to || (!here && !record.moves(to))) {
                 copies.remove(name)
+                if (sourceRow && !here) copies.remove(fromName)
                 dirty = true
                 continue
             }
@@ -540,42 +549,30 @@ class Catalogue(
             // the copy stays at its old name, which the cleanup removes. A copy already renamed got its
             // rule durably first, so the decision there stays yes unless the selection file was lost;
             // then the copy stays where it is.
-            if (!selection.followMove(folderId, record.identity, fromName, record.carry) && from.isFile) {
+            if (!selection.followMove(folderId, record.identity, fromName, record.carry) && here) {
                 copies.remove(name)
                 dirty = true
                 continue
             }
-            if (from.isFile) {
+            if (here) {
                 val parent = checkNotNull(to.parentFile)
                 Files.createDirectories(parent.toPath())
                 Files.move(from.toPath(), to.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
             }
-            if (to.isFile) {
-                // Both directory entries must survive a crash before the journal is cleared.
-                val folder = targetDirectory(folderId)
-                var parent = to.parentFile
-                while (parent != null && parent != root.parentFile) {
-                    syncDirectory(parent)
-                    parent = parent.parentFile
-                }
-                val oldParent = checkNotNull(from.parentFile)
-                if (oldParent.isDirectory) syncDirectory(oldParent)
-                store(folderId, copies, Record(record.identity))
-                copies.remove(fromName)
-                pruneDirectories(oldParent, folder)
-            } else {
-                copies.remove(name)
-            }
+            // Both directory entries must survive a crash before the journal is cleared.
+            syncParents(to)
+            val oldParent = checkNotNull(from.parentFile)
+            if (oldParent.isDirectory) syncDirectory(oldParent)
+            store(copies, Record(record.identity))
+            if (sourceRow) copies.remove(fromName)
+            pruneDirectories(oldParent, targetDirectory(folderId))
             dirty = true
         }
     }
 
     /** False when the row was there already. */
-    private fun store(folderId: String, copies: MutableMap<String, Record>, record: Record): Boolean {
-        val before = copies.put(record.identity.name, record)
-        if (before == null) unsaved += folderId to record.identity.name
-        return (before != record).also { if (it) dirty = true }
-    }
+    private fun store(copies: MutableMap<String, Record>, record: Record): Boolean =
+        (copies.put(record.identity.name, record) != record).also { if (it) dirty = true }
 
     private fun dropMissing(folderId: String, copies: MutableMap<String, Record>) {
         val names = LibraryNames(folderId)
@@ -653,7 +650,7 @@ class Catalogue(
             version = requireNotNull(field("version")),
             blocksHash = requireNotNull(field("blocksHash")),
         )
-        return Record(identity, field("from"), (row["carry"] as? JsonPrimitive)?.booleanOrNull)
+        return Record(identity, field("from"), (row["carry"] as? JsonPrimitive)?.booleanOrNull, (row["stamp"] as? JsonPrimitive)?.longOrNull)
     }
 }
 

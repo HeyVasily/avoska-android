@@ -740,6 +740,8 @@ class EngineRunTest {
         }
         /** Whether the connection is in Syncthing's answer; events report it in any case. */
         @Volatile var answersConnected = true
+        /** Runs once, before the next answer about connections is sent. */
+        @Volatile var beforeAnswer: (() -> Unit)? = null
         val starts = CopyOnWriteArrayList<String>()
         /** Sessions whose first events the engine handled: the connection, and the list if one came. */
         val connections = MutableStateFlow(0)
@@ -807,7 +809,12 @@ class EngineRunTest {
                     }
                 }
                 "/rest/db/completion" -> """{"completion":100,"remoteState":"$remoteState"}"""
-                "/rest/system/connections" -> """{"connections":{"$PEER":{"connected":$answersConnected,"isLocal":true}}}"""
+                "/rest/system/connections" -> """{"connections":{"$PEER":{"connected":$answersConnected,"isLocal":true}}}""".also {
+                    beforeAnswer?.let { run ->
+                        beforeAnswer = null
+                        run()
+                    }
+                }
                 "/rest/events" -> if (url.queryParameter("since") == "0") {
                     val list = """,{"id":2,"type":"ClusterConfigReceived","data":{"device":"$PEER"}}"""
                     val close = """,{"id":2,"type":"DeviceDisconnected","data":{"id":"$PEER","error":"EOF"}}"""
@@ -825,7 +832,7 @@ class EngineRunTest {
                     val event = events.poll(100, TimeUnit.MILLISECONDS)
                     if (event != null) {
                         val (type, lost) = event
-                        """[{"id":${since + 1 + lost},"type":"$type","data":{"folder":"$FOLDER"}}]"""
+                        """[{"id":${since + 1 + lost},"type":"$type","data":${if (type == "Failure") "\"different encryption passwords used\"" else """{"folder":"$FOLDER"}"""}}]"""
                     } else if (configurations.getAndUpdate { maxOf(it - 1, 0) } > 0) {
                         """[{"id":${since + 1},"type":"ClusterConfigReceived","data":{"device":"$PEER"}}]"""
                     } else {

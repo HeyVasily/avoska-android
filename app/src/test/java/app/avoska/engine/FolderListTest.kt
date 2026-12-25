@@ -473,6 +473,11 @@ class FolderListTest {
         engine.open()
         engine.status.first { s -> s.devices.any { it.connected } }
         syncthing.answersConnected = false
+        // An event that says nothing about connections comes while Syncthing answers.
+        syncthing.beforeAnswer = {
+            syncthing.events += "Failure" to 0
+            runBlocking { withTimeout(30_000) { engine.status.first { s -> s.devices.any { it.password != null } } } }
+        }
         syncthing.events += "FolderSummary" to 3
         engine.status.first { s -> s.devices.none { it.connected } }
     }
