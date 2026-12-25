@@ -57,7 +57,7 @@ internal fun FilesTopBar(
                 StatusLine(details)
                 ageText?.let {
                     Text(
-                        it, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        it, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -89,8 +89,8 @@ private fun StatusLine(details: SyncDetails, modifier: Modifier = Modifier, chev
             modifier = Modifier.weight(1f, fill = chevronAtEnd),
             fontSize = 13.sp,
             lineHeight = 18.sp,
-            // Beside three buttons on a narrow screen the longest words need a second line.
-            maxLines = if (chevronAtEnd) 1 else 2,
+            // Beside the back arrow and three buttons a narrow screen has room for one word per line.
+            maxLines = if (chevronAtEnd) 1 else 3,
             overflow = TextOverflow.Ellipsis,
             color = statusColor(details.reason),
         )

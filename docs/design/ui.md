@@ -60,7 +60,7 @@ opens that setting. The sheet scrolls when it does not fit. Which reason shows f
 [flows.md](flows.md#2-opening-the-app).
 
 Below 1.5 times the usual text size the top bar grows with its lines, and the status and the age take
-a second line where the buttons leave them too little room.
+up to three lines where the buttons leave them too little room.
 
 The detail line of the Sync bar uses the words of the status line and opens the same sheet. It says
 more where it has room: "1.8 GB more space needed", "No computer could send a file". Large files
