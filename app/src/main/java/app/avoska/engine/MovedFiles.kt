@@ -12,7 +12,8 @@ import java.io.File
  * Brings back to the library the files that a deletion cut short left in Syncthing's folders. A
  * deletion moves its files there for Syncthing's scan. This runs before the [Catalogue] is read,
  * which drops the row of a missing file. With a file that cannot go back the app starts all the
- * same, and the next start tries again; until then the bridge starts no Syncthing.
+ * same, and the next start tries again; until then the bridge starts no Syncthing. It also runs
+ * after each session, for a change whose end failed.
  */
 internal fun bringMovedFilesBack(process: SyncthingProcess, home: File, changes: List<PhoneChange>) {
     // Without a journal nothing was moved, and the native library need not load yet.

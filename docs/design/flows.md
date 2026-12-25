@@ -42,7 +42,7 @@ Your computers is the only screen that sets up computers: the home screen while 
 
    Paste, Nearby and the scanner offer Undo, which takes the computers of that step off the phone, until the user leaves the screen. A failed save keeps its row with Try again and stops no other.
 2. **Approve the phone on every computer.** One instruction serves all: in Syncthing's New Device notice find the phone's name, match its ID, click Add Device, open Sharing, tick the folders and click Save. The screen shows the phone's name and ID and stays awake for up to 10 minutes while a computer is not ready.
-3. **Each computer has a row with its state:** Adding, Looking for it, Not found yet after a minute, No network, Found. Waiting for approval, Connected, Ready with its number of folders. For computers not found yet a card says what to check on them; the search goes on, and Look again dials them at once. Found means that the computer answered in this session and closed the connection because it does not know the phone. A computer that shares no folder has a cross that removes it.
+3. **Each computer has a row with its state:** Adding, Looking for it, Not found yet after a minute, No network, Found. Waiting for approval, Connected, Ready with its number of folders. For computers not found yet a card says what to check on them, and the approval steps close unless another computer still waits for approval, so that the card is in view; the search goes on, and Look again dials them at once. Found means that the computer answered in this session and closed the connection because it does not know the phone. A computer that shares no folder has a cross that removes it.
 4. **Folders come by themselves** from the computers of the setup, one at a time, each after its offer has held for a second and only while the app is on the screen. Nothing downloads until the user turns on files. Folders are receive-only with ignore `*` and an empty selection; Syncthing's Auto Accept stays off. A folder shared by several computers is one row. A folder with nothing selected, on the phone or waiting to be sent has a cross that removes it without a question. A failed accept has Try again.
 5. **These offers are asked,** with the folder and its computer, on Your computers, Files and the folder list:
    - from a computer that is not in the setup;
@@ -92,13 +92,13 @@ takes its place:
 2. Syncthing did not start, or stopped.
 3. No network.
 4. The network setting: the changes level does not allow this network, and no computer is connected on the local one. Not while a transfer the user asked for runs on it.
-5. No computer is added.
+5. No computer is added, or none has the folder any more.
 6. Connecting, for up to 15 seconds.
 7. No computer is connected: one answered but has not accepted the phone, one closed the connection over a folder password, or none was found.
-8. The connected computers cannot serve the folder: its password, a folder they no longer share, a folder paused there. The folder list skips these.
+8. The connected computers cannot serve the folder: its password, a folder they no longer share, a folder paused there. Until Syncthing has said whether they share it, the status stays "Connecting…". The folder list skips these.
 9. The user's Pause or Stop, while something waits.
 10. Not enough space.
-11. The last sync failed.
+11. The last sync failed, also over space that is free again.
 12. A change from the phone was not sent.
 
 Tapping the status or the bar's detail line opens a sheet with the reason, what to do about it, one
@@ -120,7 +120,7 @@ button, and each computer with when it was last seen.
 - Each row shows name, size and state. Folders show their total size. A partly selected folder shows how much of the total is selected.
 - Each row has a "keep on device" toggle. Toggling a folder applies to everything inside it, including files added to it later.
 - File states: not selected, selected and waiting for sync, downloading, on device, update available.
-- The bottom bar shows "Turn on what you want on this phone. It downloads by itself." when the selection and local library are empty. While bytes remain to download it shows the pending size. When the selected files are on the phone it says "Everything is on the device". The second line shows free space, or what holds the sync back.
+- The bottom bar shows "Turn on what you want on this phone. It downloads by itself." when the selection and local library are empty. While bytes remain to download it shows the pending size. With nothing to download or send there is no bar. The second line shows free space, or what holds the sync back.
 - An empty All files tab distinguishes a first index wait, Offline mode, a missing folder connection, an unavailable list and a removed folder. A successful empty browse shows "This folder is empty" after an index arrives or after about 30 seconds with a connected folder peer.
 - Each row has a menu: Download now (flow 6), Open, Open with, Share…, Save to Downloads, Rename…, Move…, Delete…, Details. Only the actions that apply to the file's state are shown. The switch removes a copy from the device (flow 4).
 - Changes from the phone, for a file on the phone in its current version (not one with an update available, which the computers would refuse) in a folder that takes them (a trusted computer shares it), with a name that has no control characters and no spaces at its ends, and for a folder whose every file is such a file (its row is On device):
@@ -149,7 +149,7 @@ The bottom bar shows only when there is work: the size to download or the number
 4. The user may leave the app. Sync continues.
 5. On completion the bar returns to idle. The notification shows “Sync finished” for about 3 seconds while the app is visible. If Sync finishes in the background, the notification disappears after 30 seconds or when Avoska opens.
 
-Without any network Sync pauses with “Waiting for an allowed network” and goes on when a network returns. If the network changes to one the levels do not allow, Sync ends without a message, and the automatic runs (flow 5a) take its work; the bar offers Download now again. Large files that wait while changes may go are left for their network, and the bar names their level ("Large files download on Wi-Fi").
+Without any network Sync pauses with “Waiting for an allowed network” and goes on when a network returns. If the network changes to one the levels do not allow, Sync ends without a message, and the automatic runs (flow 5a) take its work; the bar offers Download now again. Large files that wait while changes may go are left for their network, and the bar names their level ("Large files wait for Wi-Fi").
 
 Files that changed on other devices and are selected on the phone are downloaded again in the same sync.
 

@@ -25,6 +25,9 @@ sealed interface SyncReason {
     data object Roaming : SyncReason
     data object LocalOnly : SyncReason
     data object NoComputers : SyncReason
+
+    /** The phone has computers, and none of them has the folder any more. */
+    data object FolderWithoutComputers : SyncReason
     data object Connecting : SyncReason
 
     /** The computer answered, and has not accepted the phone. */
@@ -40,7 +43,6 @@ sealed interface SyncReason {
     /** The user's Pause, or [stopped] Stop, holds back [pendingBytes] and [changes] from the phone. */
     data class HeldByUser(val stopped: Boolean, val pendingBytes: Long, val changes: Int) : SyncReason
 
-    /** [missing] is 0 when a sync ran out of space that is free again. */
     data class NoSpace(val missing: Long, val pendingBytes: Long, val freeBytes: Long) : SyncReason
     data class Failed(val failure: SyncFailure) : SyncReason
 
@@ -77,7 +79,7 @@ internal fun syncReason(
     val moving = run != null && !run.paused && !run.waitingForDevice && !run.starting
     // A download the user asked for goes over a network the setting does not allow.
     if (!(moving && status.connection is Connection.Online)) networkReason(status)?.let { return it }
-    if (computers.isEmpty()) return SyncReason.NoComputers
+    if (computers.isEmpty()) return if (status.devices.isEmpty()) SyncReason.NoComputers else SyncReason.FolderWithoutComputers
     if (!online) {
         if (status.connection == Connection.Connecting || status.settling) return SyncReason.Connecting
         computers.firstOrNull { it.awaitingApproval }?.let { return SyncReason.NotAccepted(it) }
@@ -102,7 +104,9 @@ private fun networkReason(status: EngineStatus): SyncReason? = when (status.chan
 private fun folderReason(status: EngineStatus, computers: List<Device>, folderId: String): SyncReason? {
     val connected = computers.filter { it.connected }
     val folder = status.folders.firstOrNull { it.id == folderId } ?: return null
-    if (connected.any { it.password == null && it.id !in folder.notSharedBy && it.id !in folder.pausedOn }) return null
+    val serving = connected.filter { it.password == null && it.id !in folder.notSharedBy && it.id !in folder.pausedOn }
+    // Syncthing answers in a moment: until then nothing says that files can come.
+    if (serving.isNotEmpty()) return SyncReason.Connecting.takeIf { serving.all { it.id in folder.sharingUnknown } }
     return passwordReason(status, connected, folderId)
         ?: connected.firstOrNull { it.id in folder.notSharedBy }?.let { SyncReason.NotShared(folder, it) }
         ?: connected.firstOrNull { it.id in folder.pausedOn }?.let { SyncReason.FolderPaused(folder, it) }
@@ -125,9 +129,7 @@ private fun workReason(status: EngineStatus, run: SyncStatus?, prefs: Preference
     if (paused && (waits || run != null)) return SyncReason.HeldByUser(stopped = false, status.pendingBytes, status.queuedChanges)
     if (prefs.userHold != null && waits) return SyncReason.HeldByUser(stopped = true, status.pendingBytes, status.queuedChanges)
     val missing = if (status.hasPendingFiles) (status.spaceRequired - status.freeBytes).coerceAtLeast(0) else 0
-    if (missing > 0 || (waits && status.failure == SyncFailure.OUT_OF_SPACE)) {
-        return SyncReason.NoSpace(missing, status.pendingBytes, status.freeBytes)
-    }
+    if (missing > 0) return SyncReason.NoSpace(missing, status.pendingBytes, status.freeBytes)
     // Without the list the app does not know what waits.
     status.failure?.takeIf { waits || it == SyncFailure.LIST_UNREAD }?.let { return SyncReason.Failed(it) }
     val failed = changes.filter { it.notSent }

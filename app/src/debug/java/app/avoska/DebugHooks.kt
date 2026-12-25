@@ -16,6 +16,7 @@ import app.avoska.engine.AddFilesResult
 import app.avoska.engine.ChangeProblem
 import app.avoska.engine.DataUsed
 import app.avoska.engine.DemoData
+import app.avoska.engine.DemoState
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.Device
 import app.avoska.engine.EngineTrace
@@ -191,6 +192,8 @@ object DebugHooks {
             // The bar on a network the levels keep work off, and the one-time question.
             "files-bar-mobile", "files-bar-mobile-small", "status-wifi", "files-once", "files-once-both" -> files.also {
                 val waits = mapOf(TransferClass.CHANGES to NetworkWait.WIFI, TransferClass.LARGE to NetworkWait.WIFI)
+                // Over mobile data the app connects to no computer until the user says so.
+                if (!name.startsWith("files-once")) engine.reset(awayFrom(Duration.ofMinutes(25), Duration.ofHours(3), Duration.ofDays(12)))
                 if (name == "files-once-both") {
                     // A 50 MB video added on the phone waits with the downloads.
                     engine.showNetwork(NetworkLevel.WIFI_MOBILE, waits, queuedChanges = 1, queuedSendBytes = 50_000_000L)
@@ -221,14 +224,7 @@ object DebugHooks {
             "files-bar-failed" -> files.also { engine.showNetwork(NetworkLevel.WIFI, emptyMap(), failure = SyncFailure.CONNECTION_LOST) }
             // The computers were last seen a while ago, and one never connected; Background sync is off.
             "status-not-found", "status-not-found-small" -> files.also {
-                val seen = listOf(Duration.ofHours(3), Duration.ofDays(12), null)
-                val start = DemoData.initialState()
-                engine.reset(
-                    start.copy(
-                        connecting = false,
-                        devices = start.devices.zip(seen) { device, ago -> device.copy(connected = false, lastSeen = ago?.let { Instant.now() - it }) },
-                    ),
-                )
+                engine.reset(awayFrom(Duration.ofHours(3), Duration.ofDays(12), null))
                 container.settings.setBackgroundSync(false)
                 filesAction = { it.showStatus() }
             }
@@ -444,6 +440,15 @@ object DebugHooks {
             }
             else -> files
         }
+    }
+
+    /** The demo with no computer connected, each last [seen] so long ago, or never. */
+    private fun awayFrom(vararg seen: Duration?): DemoState {
+        val start = DemoData.initialState()
+        return start.copy(
+            connecting = false,
+            devices = start.devices.zip(seen) { device, ago -> device.copy(connected = false, lastSeen = ago?.let { Instant.now() - it }) },
+        )
     }
 
     /**

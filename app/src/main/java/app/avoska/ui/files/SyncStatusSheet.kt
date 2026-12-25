@@ -101,7 +101,7 @@ private fun statusWords(reason: SyncReason): Int = when (reason) {
     SyncReason.MeteredWifi -> R.string.status_metered_wifi
     SyncReason.Roaming -> R.string.status_roaming
     SyncReason.LocalOnly -> R.string.status_local_only
-    SyncReason.NoComputers -> R.string.status_no_computers
+    SyncReason.NoComputers, SyncReason.FolderWithoutComputers -> R.string.status_no_computers
     SyncReason.Connecting -> R.string.status_connecting
     is SyncReason.NotAccepted -> R.string.status_not_accepted
     is SyncReason.NotFound -> R.string.status_not_found
@@ -121,10 +121,13 @@ private fun statusWords(reason: SyncReason): Int = when (reason) {
 /** The sync bar's detail line: the status line's words, or a few more where the bar has room for the cause. */
 @Composable
 internal fun barDetail(reason: SyncReason): String = when {
-    reason is SyncReason.NoSpace && reason.missing > 0 -> stringResource(R.string.space_needed, formatSize(reason.missing))
-    reason is SyncReason.Failed && reason.failure != SyncFailure.CONNECTION_LOST -> stringResource(failureTitle(reason.failure))
+    reason is SyncReason.NoSpace -> stringResource(R.string.space_needed, formatSize(reason.missing))
+    reason is SyncReason.Failed && reason.failure != SyncFailure.CONNECTION_LOST -> stringResource(pastFailure(reason.failure))
     else -> stringResource(statusWords(reason))
 }
+
+/** [failureTitle] once the sync is over: space that it lacked is free again, else [SyncReason.NoSpace] shows. */
+private fun pastFailure(failure: SyncFailure): Int = failureTitle(failure.takeIf { it != SyncFailure.OUT_OF_SPACE } ?: SyncFailure.OTHER)
 
 /** What went wrong in the last sync: the title of the sheet and the text of the notification. */
 @StringRes
@@ -147,6 +150,7 @@ private fun sheetTitle(details: SyncDetails): String = when (val reason = detail
     SyncReason.Roaming -> stringResource(R.string.sheet_roaming)
     SyncReason.LocalOnly -> stringResource(R.string.sheet_local_only)
     SyncReason.NoComputers -> stringResource(R.string.sheet_no_computers)
+    SyncReason.FolderWithoutComputers -> stringResource(R.string.sheet_folder_without_computers)
     is SyncReason.NotAccepted -> stringResource(R.string.sheet_not_accepted, reason.computer.shownName)
     is SyncReason.Password -> stringResource(
         when (reason.check) {
@@ -158,7 +162,7 @@ private fun sheetTitle(details: SyncDetails): String = when (val reason = detail
     is SyncReason.NotShared -> stringResource(R.string.sheet_not_shared, reason.computer.shownName, reason.folder.label)
     is SyncReason.FolderPaused -> stringResource(R.string.sheet_folder_paused, reason.folder.label, reason.computer.shownName)
     is SyncReason.HeldByUser -> stringResource(if (reason.stopped) R.string.sheet_stopped else R.string.sheet_paused)
-    is SyncReason.Failed -> stringResource(failureTitle(reason.failure))
+    is SyncReason.Failed -> stringResource(pastFailure(reason.failure))
     is SyncReason.ChangesFailed -> pluralStringResource(R.plurals.sheet_changes_failed, reason.count, reason.count)
     else -> barDetail(reason)
 }
@@ -175,6 +179,7 @@ private fun sheetText(details: SyncDetails, labels: Map<String, String>): String
     SyncReason.Roaming -> stringResource(R.string.sheet_roaming_text)
     SyncReason.LocalOnly -> stringResource(R.string.sheet_local_only_text)
     SyncReason.NoComputers -> stringResource(R.string.sheet_no_computers_text)
+    SyncReason.FolderWithoutComputers -> stringResource(R.string.sheet_folder_without_computers_text)
     SyncReason.Connecting -> stringResource(R.string.sheet_connecting_text)
     is SyncReason.NotAccepted -> stringResource(R.string.sheet_not_accepted_text)
     is SyncReason.NotFound -> stringResource(if (reason.localOnly) R.string.sheet_not_found_local_text else R.string.sheet_not_found_text)
@@ -208,8 +213,8 @@ private fun sheetText(details: SyncDetails, labels: Map<String, String>): String
 }
 
 /** The sheet's one button: its label and what it does; null while there is nothing to do. */
-private fun sheetButton(reason: SyncReason?, actions: StatusActions, onInternetSettings: () -> Unit): Pair<Int, () -> Unit>? = when (reason) {
-    null, SyncReason.Connecting -> null
+internal fun sheetButton(reason: SyncReason?, actions: StatusActions, onInternetSettings: () -> Unit): Pair<Int, () -> Unit>? = when (reason) {
+    null, SyncReason.Connecting, SyncReason.FolderWithoutComputers -> null
     SyncReason.OfflineMode -> R.string.turn_off to actions.onTurnOffOffline
     is SyncReason.EngineFailed ->
         if (reason.serversUnreadable) R.string.choose_again to actions.onNetworkServers else R.string.try_again to actions.onRetryStart

@@ -1,6 +1,7 @@
 package app.avoska.engine
 
 import app.avoska.diagnostics.DiagnosticLog
+import app.avoska.diagnostics.DiagnosticText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -18,6 +19,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.time.Instant
 
 /** Finishing confirmed changes from the phone and guarding unfinished ones, without Syncthing running. */
 class PhoneChangeFinishTest {
@@ -190,6 +192,10 @@ class PhoneChangeFinishTest {
         val events = runBlocking { DiagnosticLog.events() }
         assertEquals(listOf("Change from the phone not sent (rename): unexpected error"), events.map { it.message }.filter { "not sent" in it })
         assertFalse(File(tmp.root, "events.log").readText().contains(".mkv"))
+        runBlocking { engine.endChange(entry, ChangeProgress("failed", error = "chmod b.mkv: x", cause = "scan: folder marker missing")) }
+        val caused = runBlocking { DiagnosticLog.events() }.last()
+        assertEquals("Change from the phone not sent (rename): unexpected error, scan: folder marker missing", caused.message)
+        assertTrue(DiagnosticText.logs(listOf(caused), Instant.EPOCH).contains("scan: folder marker missing"))
         assertTrue(changes.update(entry.id) { it.copy(failures = 0) })
 
         runBlocking { engine.endChange(entry, ChangeProgress("failed", reason = "no-space", spaceNeeded = 3, spaceFree = 2)) }

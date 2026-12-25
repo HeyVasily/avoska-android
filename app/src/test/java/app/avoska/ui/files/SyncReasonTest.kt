@@ -54,6 +54,9 @@ class SyncReasonTest {
         next(SyncReason.WaitingForWifi)
         s = s.copy(networkWaits = emptyMap())
         next(SyncReason.NoComputers)
+        s = s.copy(devices = listOf(nas), folders = listOf(movies.copy(deviceIds = emptyList()), books))
+        next(SyncReason.FolderWithoutComputers)
+        s = s.copy(folders = listOf(movies, books))
         val waiting = pc.copy(connected = false, awaitingApproval = true)
         s = s.copy(devices = listOf(waiting, nas))
         next(SyncReason.Connecting)
@@ -99,8 +102,8 @@ class SyncReasonTest {
         assertEquals(null, reason(status(), folder = movies.id))
         assertEquals(SyncReason.NotFound(localOnly = false), reason(status(), folder = books.id))
         assertEquals(SyncReason.Connecting, reason(status().copy(settling = true), folder = books.id))
-        // A folder no computer has any more.
-        assertEquals(SyncReason.NoComputers, reason(status().copy(folders = listOf(movies.copy(deviceIds = emptyList())))))
+        // The phone has computers, and none of them this folder.
+        assertEquals(SyncReason.FolderWithoutComputers, reason(status().copy(folders = listOf(movies.copy(deviceIds = emptyList())))))
     }
 
     @Test
@@ -122,6 +125,29 @@ class SyncReasonTest {
         assertEquals(null, reason(s))
         assertEquals(SyncReason.FolderPaused(both, pc), reason(s.copy(devices = listOf(pc, nas))))
         assertEquals("the folder list has no folder of its own", null, reason(s.copy(devices = listOf(pc, nas)), folder = null))
+    }
+
+    /** Files is not green before Syncthing said whether the computer shares the folder, unless another one does. */
+    @Test
+    fun anUnansweredQuestionAboutTheFolderIsStillConnecting() {
+        val both = movies.copy(deviceIds = listOf(pc.id, nas.id), sharingUnknown = setOf(pc.id))
+        val s = status(devices = listOf(pc, nas)).copy(folders = listOf(both))
+        assertEquals(SyncReason.Connecting, reason(s))
+        assertEquals(null, reason(s, folder = null))
+        val online = s.copy(devices = listOf(pc, nas.copy(connected = true)))
+        assertEquals(null, reason(online))
+        val off = both.copy(notSharedBy = setOf(nas.id))
+        assertEquals("the other one may still have it", SyncReason.Connecting, reason(online.copy(folders = listOf(off))))
+        assertEquals(SyncReason.NotShared(off.copy(sharingUnknown = emptySet()), online.devices[1]),
+            reason(online.copy(devices = online.devices.drop(1), folders = listOf(off.copy(sharingUnknown = emptySet())))))
+    }
+
+    /** A sync ran out of space that is free again: the reason does not claim a lack of it. */
+    @Test
+    fun aPastLackOfSpaceIsAFailureToTryAgain() {
+        val s = status().copy(failure = SyncFailure.OUT_OF_SPACE, pendingBytes = 1, spaceRequired = 1, hasPendingFiles = true)
+        assertEquals(SyncReason.Failed(SyncFailure.OUT_OF_SPACE), reason(s))
+        assertEquals(SyncReason.NoSpace(1, 1, 0), reason(s.copy(freeBytes = 0)))
     }
 
     @Test

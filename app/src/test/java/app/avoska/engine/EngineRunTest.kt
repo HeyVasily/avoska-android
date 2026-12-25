@@ -15,6 +15,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -77,7 +78,7 @@ class EngineRunTest {
         }
     }
 
-    /** Syncthing is asked when the computer connects, and again by Look again. */
+    /** Syncthing is asked when the computer connects and after each of its cluster configurations; Look again asks nothing. */
     @Test
     fun aFolderTheComputerPausedOrStoppedSharingSaysSo() = runBlocking {
         withTimeout(60_000) {
@@ -87,13 +88,51 @@ class EngineRunTest {
             suspend fun folder(matches: (SharedFolder) -> Boolean) =
                 engine.status.first { status -> status.folders.any { it.id == FOLDER && matches(it) } }
             folder { it.notSharedBy == setOf(PEER) && it.pausedOn.isEmpty() }
+            val asked = syncthing.asked.get()
+            assertTrue(engine.refreshList(FOLDER))
+            folder { it.notSharedBy == setOf(PEER) }
+            assertEquals(asked, syncthing.asked.get())
             syncthing.remoteState = "paused"
-            val looking = async { engine.refreshList(FOLDER) }
+            syncthing.newConfiguration()
             folder { it.pausedOn == setOf(PEER) && it.notSharedBy.isEmpty() }
             syncthing.remoteState = "valid"
-            looking.await()
-            engine.refreshList(FOLDER)
-            folder { it.pausedOn.isEmpty() && it.notSharedBy.isEmpty() }
+            syncthing.newConfiguration()
+            folder { it.pausedOn.isEmpty() && it.notSharedBy.isEmpty() && it.sharingUnknown.isEmpty() }
+            engine.setAppVisible(false)
+            Unit
+        }
+    }
+
+    /** Syncthing stopped over a deletion it could not end: its file goes back when the session ends, not at the next start of the app. */
+    @Test
+    fun theEndOfASessionBringsBackTheFilesOfADeletion() = runBlocking {
+        withTimeout(60_000) {
+            val engine = engine()
+            engine.setAppVisible(true)
+            engine.status.first { it.listSource == ListSource.LIVE }
+            assertEquals(0, syncthing.broughtBack.get())
+            File(tmp.root, "home").mkdirs()
+            File(tmp.root, "home/phone-change.json").writeText("{}")
+            engine.setAppVisible(false)
+            engine.noSession.first { it }
+            assertEquals(1, syncthing.broughtBack.get())
+        }
+    }
+
+    /** Syncthing does not answer yet: nothing says that the folder syncs, and the app asks again without an event. */
+    @Test
+    fun aFolderNobodyAnsweredForIsUnknownAndAskedAboutAgain() = runBlocking {
+        withTimeout(60_000) {
+            syncthing.remoteState = "paused"
+            syncthing.failCompletions = 2
+            val engine = engine()
+            engine.setAppVisible(true)
+            val states = engine.status.mapNotNull { status ->
+                status.folders.firstOrNull { it.id == FOLDER }?.let { it to status.devices.any { device -> device.connected } }
+            }
+            states.first { (folder, connected) -> connected && folder.sharingUnknown == setOf(PEER) }
+            states.first { (folder) -> folder.pausedOn == setOf(PEER) && folder.sharingUnknown.isEmpty() }
+            assertEquals(3, syncthing.asked.get())
             engine.setAppVisible(false)
             Unit
         }
@@ -605,6 +644,15 @@ class EngineRunTest {
         @Volatile var refuses = false
         /** What the computer does with the folder, as Syncthing says it. */
         @Volatile var remoteState = "valid"
+        /** How often it was asked, and how many of the next questions fail. */
+        val asked = AtomicInteger()
+        @Volatile var failCompletions = 0
+        private val configurations = AtomicInteger()
+
+        /** The computer sends a new cluster configuration, as after a change of a folder. */
+        fun newConfiguration() {
+            configurations.incrementAndGet()
+        }
         val starts = CopyOnWriteArrayList<String>()
         /** Sessions whose first events the engine handled: the connection, and the list if one came. */
         val connections = MutableStateFlow(0)
@@ -687,7 +735,8 @@ class EngineRunTest {
                         connections.value++
                     }
                     Thread.sleep(100)
-                    "[]"
+                    val since = checkNotNull(url.queryParameter("since")).toInt()
+                    if (configurations.getAndUpdate { maxOf(it - 1, 0) } > 0) """[{"id":${since + 1},"type":"ClusterConfigReceived","data":{"device":"$PEER"}}]""" else "[]"
                 }
                 else -> if (url.encodedPath.startsWith("/rest/config/folders/")) folder(chain.request()).toString() else "{}"
             }
@@ -698,7 +747,8 @@ class EngineRunTest {
             val config = url.encodedPath == "/rest/config" && failConfigWith?.let { folders[it]?.get("paused").toString() } == "false"
             val anyConfig = url.encodedPath == "/rest/config" && failConfig
             if (anyConfig) failedConfigs.incrementAndGet()
-            val fails = ignores || write || config || anyConfig
+            val completion = url.encodedPath == "/rest/db/completion" && asked.incrementAndGet() <= failCompletions
+            val fails = ignores || write || config || anyConfig || completion
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(if (fails) 500 else 200).message("OK")
                 .body(body.toResponseBody()).build()
         }.build()
@@ -728,6 +778,11 @@ class EngineRunTest {
             stopping?.await(30, TimeUnit.SECONDS)
             running = false
             journal += "stop $deviceId"
+        }
+        val broughtBack = AtomicInteger()
+        override fun restoreMoved(home: File, queued: String) {
+            check(!running) { "Syncthing is running" }
+            broughtBack.incrementAndGet()
         }
         override fun isRunning() = running
         override fun failure() = ""

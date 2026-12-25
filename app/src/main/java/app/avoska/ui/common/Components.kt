@@ -19,15 +19,21 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -97,12 +103,17 @@ fun AppTopBar(
     titleOnOneLine: Boolean = false,
     actions: @Composable () -> Unit = {},
 ) {
+    // The bar gives its title no more than its height, and three lines are higher from 1.15 times the text size.
+    val density = LocalDensity.current
+    var titleHeight by remember { mutableStateOf(0.dp) }
     TopAppBar(
         modifier = modifier,
+        expandedHeight = maxOf(TopAppBarDefaults.TopAppBarExpandedHeight, titleHeight),
         title = {
+            val whole = Modifier.wrapContentHeight(unbounded = true).onSizeChanged { titleHeight = with(density) { it.height.toDp() } }
             Column(
-                if (onTitleClick == null) Modifier
-                else Modifier.heightIn(min = 48.dp).clickable(onClickLabel = titleClickLabel, role = Role.Button, onClick = onTitleClick),
+                if (onTitleClick == null) whole
+                else whole.heightIn(min = 48.dp).clickable(onClickLabel = titleClickLabel, role = Role.Button, onClick = onTitleClick),
                 verticalArrangement = Arrangement.Center,
             ) {
                 val style = MaterialTheme.typography.titleLarge

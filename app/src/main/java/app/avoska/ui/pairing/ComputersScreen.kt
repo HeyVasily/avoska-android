@@ -55,6 +55,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
@@ -210,7 +211,13 @@ internal fun ComputersScreen(
         Column(
             Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding(),
         ) {
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            val scroll = rememberScrollState()
+            val notFound = state.computers.filter { it.state == ComputerState.NOT_FOUND }
+            // The help takes the place of the approval steps when a computer is not found. Someone who has
+            // scrolled down by then is reading: nothing above that place moves, and the card stands below the rows.
+            val helpFirst = remember(notFound.isNotEmpty()) { notFound.isNotEmpty() && Snapshot.withoutReadObservation { scroll.value == 0 } }
+            val awaiting = state.computers.any { it.state == ComputerState.AWAITING_APPROVAL }
+            Column(Modifier.weight(1f).verticalScroll(scroll)) {
                 onTurnOffOffline?.let { OfflineBanner(it, R.string.pairing_offline_banner) }
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     onRetryStart?.let { PairingStartupFailure(it, onOpenDiscovery) }
@@ -234,8 +241,13 @@ internal fun ComputersScreen(
                         if (state.nearby.isNotEmpty()) Hint(stringResource(R.string.nearby_devices_hint))
                         NeedsSyncthing()
                     } else {
-                        ApprovalSteps(state)
-                        Computers(state, viewModel)
+                        val checks = @Composable { ComputerChecks(notFound.singleOrNull()?.id, viewModel::lookAgain) }
+                        val checksOnTop = helpFirst && awaiting
+                        if (checksOnTop) checks()
+                        ApprovalSteps(state, needed = awaiting || !helpFirst && state.computers.any {
+                            !state.keptId && it.state != ComputerState.READY && it.state != ComputerState.CONNECTED
+                        })
+                        Computers(state, viewModel, checks.takeIf { notFound.isNotEmpty() && !checksOnTop }, notFound.isNotEmpty())
                         Folders(state, viewModel)
                         SectionTitle(stringResource(R.string.add_more))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
@@ -440,14 +452,10 @@ private fun Nearby(ids: List<String>, enabled: Boolean, onAdd: (String) -> Unit)
     }
 }
 
-/** What to do on each computer; open while one still has to accept the phone. */
+/** What to do on each computer; open while [needed], unless the user chose. */
 @Composable
-private fun ApprovalSteps(state: SetupUiState) {
+private fun ApprovalSteps(state: SetupUiState, needed: Boolean) {
     if (state.phoneId.isEmpty()) return
-    val needed = state.computers.any {
-        it.state == ComputerState.AWAITING_APPROVAL ||
-            (!state.keptId && it.state != ComputerState.READY && it.state != ComputerState.CONNECTED)
-    }
     var chosen by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val open = chosen ?: needed
     Surface(
@@ -470,7 +478,7 @@ private fun ApprovalSteps(state: SetupUiState) {
 }
 
 @Composable
-private fun Computers(state: SetupUiState, viewModel: SetupViewModel) {
+private fun Computers(state: SetupUiState, viewModel: SetupViewModel, checks: (@Composable () -> Unit)?, notFound: Boolean) {
     SectionTitle(
         stringResource(R.string.computers_section),
         stringResource(R.string.computers_ready, state.ready, state.computers.size),
@@ -478,10 +486,9 @@ private fun Computers(state: SetupUiState, viewModel: SetupViewModel) {
         Modifier.semantics { liveRegion = LiveRegionMode.Polite },
     )
     state.computers.forEach { ComputerItem(it, onSaveAgain = { viewModel.saveAgain(it.id) }, onRemove = { viewModel.remove(setOf(it.id)) }) }
-    val notFound = state.computers.filter { it.state == ComputerState.NOT_FOUND }
     val waiting = listOf(ComputerState.CONNECTING, ComputerState.LOOKING, ComputerState.AWAITING_APPROVAL)
     when {
-        notFound.isNotEmpty() -> ComputerChecks(notFound.singleOrNull()?.id, viewModel::lookAgain)
+        notFound -> checks?.invoke()
         state.computers.any { it.state in waiting } -> Hint(stringResource(R.string.pairing_keep_open))
         state.computers.any { it.state == ComputerState.CONNECTED } -> Hint(stringResource(R.string.computers_share_folder))
     }

@@ -59,6 +59,9 @@ Android limits Avoska in the background, a last row says that files sync while A
 opens that setting. The sheet scrolls when it does not fit. Which reason shows first is in
 [flows.md](flows.md#2-opening-the-app).
 
+Below 1.5 times the usual text size the top bar grows with its lines, and the status and the age take
+a second line where the buttons leave them too little room.
+
 The detail line of the Sync bar uses the words of the status line and opens the same sheet. It says
 more where it has room: "1.8 GB more space needed", "No computer could send a file". Large files
 that wait for their network are named only there.
@@ -185,7 +188,9 @@ With computers, from top to bottom:
   like on Files.
 - "How to approve this phone", a card that opens and closes: the phone's name, its full ID and
   the three steps. It is open while a computer may still have to accept the phone, until the user
-  closes it.
+  closes it. When a computer is not found it closes, unless the user opened it, so that the card with
+  what to check is in view under the rows. While another computer waits for approval it stays open and
+  that card stands above it. For someone who has scrolled down by then, nothing above moves.
 - Computers, with "2 of 3 ready" at the end of the heading. A row has a computer icon, or the
   identicon and the first seven characters while the name is not known, the state under the name
   in the status colour once connected, and at the end a spinner, a check mark or Try again, then

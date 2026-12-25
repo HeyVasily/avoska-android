@@ -32,6 +32,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -219,6 +220,82 @@ class ComputersScreenTest {
         compose.onNodeWithText(label(R.string.try_again)).performScrollTo().performClick()
         compose.onNodeWithText(label(R.string.computer_not_saved), substring = true).assertDoesNotExist()
         compose.onNodeWithText(label(R.string.computer_looking), substring = true).performScrollTo().assertIsDisplayed()
+    }
+
+    private val home = Device(DemoData.HOME_PC_ID, "Home PC", connected = true)
+    private val lost = Device(DemoData.SCANNED_DEVICE_ID, null, connected = false)
+
+    /** Your computers with [devices] on a screen of [width] by [height] dp, where a computer that does not answer is not found at once. */
+    private fun showComputers(devices: List<Device>, width: Int, height: Int, fontScale: Float = 1f): DemoSyncEngine {
+        val demo = demo(empty.copy(devices = devices))
+        settings.updateSetup { Setup(devices.map { it.id }.toSet()) }
+        val model = SetupViewModel(demo, settings, searchMillis = 0)
+        compose.setContent {
+            AvoskaTheme {
+                Box(Modifier.requiredSize(width.dp, height.dp)) {
+                    CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                        ComputersScreen(model, onBack = null, onOpenFiles = {}, onShowDeviceId = {}, onOfferPassword = { _, _ -> })
+                    }
+                }
+            }
+        }
+        return demo
+    }
+
+    private fun waitForText(id: Int) =
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(label(id), substring = true).fetchSemanticsNodes().isNotEmpty() }
+
+    private fun bounds(id: Int) = compose.onNodeWithText(label(id), substring = true, useUnmergedTree = true).getUnclippedBoundsInRoot()
+
+    /** The user who waits sees what to check without scrolling: the approval steps close. */
+    @Test
+    fun theHelpForAComputerNotFoundIsInViewOnAUsualScreen() {
+        showComputers(listOf(home, lost), 411, 731)
+        waitForText(R.string.checks_title)
+        compose.onNodeWithText(label(R.string.pairing_share_step)).assertDoesNotExist()
+        val end = bounds(R.string.waiting_for_computers).top
+        for (id in listOf(R.string.computer_not_found, R.string.checks_title, R.string.checks_paused, R.string.look_again)) {
+            assertTrue("${label(id)} is below the button", bounds(id).bottom <= end)
+        }
+    }
+
+    @Test
+    fun aComputerNotFoundIsInViewOnASmallScreenWithLargeText() {
+        showComputers(listOf(home, lost), 320, 568, fontScale = 2f)
+        waitForText(R.string.checks_title)
+        assertTrue(bounds(R.string.computer_not_found).bottom <= bounds(R.string.waiting_for_computers).top)
+    }
+
+    /** Another computer waits for approval: its steps stay open, under the help. */
+    @Test
+    fun theHelpStandsAboveTheApprovalStepsThatAreStillNeeded() {
+        showComputers(listOf(home.copy(connected = false, awaitingApproval = true), lost), 411, 731)
+        waitForText(R.string.checks_title)
+        compose.onNodeWithText(label(R.string.pairing_share_step)).assertExists()
+        assertTrue(bounds(R.string.look_again).bottom <= bounds(R.string.approve_phone_title).top)
+    }
+
+    /** Someone who scrolled down keeps the place when the help comes, and steps opened by hand stay open. */
+    @Test
+    fun theHelpMovesNothingUnderAReader() {
+        val engine = showComputers(listOf(home, lost.copy(awaitingApproval = true)), 320, 568, fontScale = 2f)
+        waitForText(R.string.computer_awaiting_approval)
+        compose.onNodeWithText(label(R.string.enter_id_by_hand)).performScrollTo()
+        val row = bounds(R.string.connected)
+        compose.runOnIdle { engine.reset(empty.copy(devices = listOf(home, lost))) }
+        waitForText(R.string.checks_title)
+        assertEquals(row, bounds(R.string.connected))
+        compose.onNodeWithText(label(R.string.pairing_share_step)).assertExists()
+    }
+
+    @Test
+    fun approvalStepsOpenedByHandStayOpen() {
+        val engine = showComputers(listOf(home, lost.copy(connected = true)), 411, 731)
+        compose.onNodeWithText(label(R.string.pairing_share_step)).assertDoesNotExist()
+        compose.onNodeWithText(label(R.string.approve_phone_title)).performClick()
+        compose.runOnIdle { engine.reset(empty.copy(devices = listOf(home, lost))) }
+        waitForText(R.string.checks_title)
+        compose.onNodeWithText(label(R.string.pairing_share_step)).assertExists()
     }
 
     /** The card stands in the way of nothing: all of it can be read and its button tapped at 320 dp with large text. */

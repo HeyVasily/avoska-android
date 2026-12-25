@@ -108,6 +108,9 @@
     <string name="sheet_local_only_text">Avoska is set to Local only: it syncs with computers on the same network or hotspot.</string>
     <string name="sheet_no_computers">No computers added</string>
     <string name="sheet_no_computers_text">Add a computer to get its files.</string>
+    <!-- The phone has computers, and none of them has this folder any more. -->
+    <string name="sheet_folder_without_computers">No computer has this folder</string>
+    <string name="sheet_folder_without_computers_text">Share the folder from a computer to sync it again.</string>
     <string name="add_a_computer">Add a computer</string>
     <string name="sheet_connecting_text">Looking for your computers.</string>
     <!-- %1$s is a computer\'s name. -->
@@ -411,7 +414,7 @@
     <string name="log_failed">%1$s failed: %2$s</string>
     <!-- %2$s is a folder, as in "Sync failed in Movies: no connected computer could send a file". -->
     <string name="log_failed_in">%1$s failed in %2$s: %3$s</string>
-    <string name="log_not_put_back">The files of a deletion are not back on the phone yet. Avoska tries again when it next starts</string>
+    <string name="log_not_put_back">A file you are deleting is not back in its place yet. Avoska tries again when it next starts</string>
     <string name="log_restricted">Android stopped automatic sync: background use is limited</string>
     <!-- %1$s is a folder. -->
     <string name="log_left_for_later">%1$s left for later: no computer sent its files for 5 minutes</string>

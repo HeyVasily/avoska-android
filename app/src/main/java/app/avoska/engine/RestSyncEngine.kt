@@ -1292,6 +1292,11 @@ internal class RestSyncEngine(
                     if (!refresh(rest, changed)) {
                         delay(RETRY_MILLIS)
                         requests.trySend(if (live.value.listed == true) changed else emptySet())
+                    } else if (live.value.let { l -> l.remoteFolders.askAgain(l.config?.folders.orEmpty().associate { it.id to it.deviceIds }) }) {
+                        launch {
+                            delay(RETRY_MILLIS)
+                            requests.trySend(emptySet())
+                        }
                     }
                 }
                 // The channel closes only when Syncthing stopped by itself.
@@ -1331,6 +1336,8 @@ internal class RestSyncEngine(
                 val apiAddress = session.apiAddress
                 process.stop()
                 Log.i(TAG, "Syncthing stopped in ${millisSince(t1)} ms")
+                // Only after a change whose end failed: the bridge tried already, and the log says if it could not.
+                bringMovedFilesBack(process, home, changes.changes.value)
                 trace.stopped(apiAddress)
                 live.update {
                     it.copy(running = false, listed = null, connected = emptySet(), offers = emptyList(), offersRead = false,
@@ -1407,7 +1414,7 @@ internal class RestSyncEngine(
                     val query = mapOf("folder" to folder, "device" to question.device)
                     folder to parseRemoteFolder(rest.get("rest", "db", "completion", query = query))
                 } catch (e: IOException) {
-                    // The folder does not run yet, or the computer left: the next refresh asks again.
+                    // The folder does not run yet, or the computer left: asked again, see RemoteFolders.askAgain.
                     Log.w(TAG, "read remote folder: ${DiagnosticText.reason(e)}")
                     null
                 }
@@ -2210,7 +2217,8 @@ internal class RestSyncEngine(
                 // The bridge's error can hold the path of a file.
                 if (progress.reason.isEmpty()) Log.w(TAG, "change not sent: ${progress.error}")
                 DiagnosticLog.info(
-                    "Change from the phone not sent ($kind): ${progress.reason.ifEmpty { "unexpected error" }}",
+                    "Change from the phone not sent ($kind): ${progress.reason.ifEmpty { "unexpected error" }}" +
+                        progress.cause.takeIf { it.isNotEmpty() }?.let { ", $it" }.orEmpty(),
                     LogNotice.notSent(entry, problem),
                 )
             }
@@ -2344,7 +2352,6 @@ internal class RestSyncEngine(
                 }
             }
         }
-        live.update { it.copy(remoteFolders = it.remoteFolders.forgotten()) }
         refreshRequests?.trySend(folderId?.let(::setOf))
         var settled = false
         while (!settled) {
@@ -2412,6 +2419,7 @@ internal class RestSyncEngine(
                 listCurrent = l.running && folder.deviceIds.any { it in l.indexActivity },
                 notSharedBy = l.remoteFolders.computers(folder.id, RemoteFolder.NOT_SHARED),
                 pausedOn = l.remoteFolders.computers(folder.id, RemoteFolder.PAUSED),
+                sharingUnknown = l.remoteFolders.unknown(folder.id),
             )
         }
 

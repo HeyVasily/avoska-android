@@ -341,6 +341,8 @@ data class SharedFolder(
     /** Connected computers that do not share it with the phone any more, and those that paused it. */
     val notSharedBy: Set<String> = emptySet(),
     val pausedOn: Set<String> = emptySet(),
+    /** Connected computers of which Syncthing has not said yet whether they do either. */
+    val sharingUnknown: Set<String> = emptySet(),
 ) {
     /** A trusted computer shares it: an encrypted-only device never confirms a change. */
     val takesChanges: Boolean get() = deviceIds.any { it !in passwordDeviceIds }

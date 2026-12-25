@@ -3,9 +3,11 @@ package app.avoska.ui
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -26,7 +28,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.text.MultiParagraph
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -39,6 +43,8 @@ import app.avoska.engine.PasswordCheck
 import app.avoska.engine.PhoneChange
 import app.avoska.engine.SyncEngine
 import app.avoska.engine.SyncFailure
+import app.avoska.ui.common.FolderAge
+import app.avoska.ui.common.SettingsAction
 import app.avoska.ui.files.FilesScreen
 import app.avoska.ui.files.FilesTopBar
 import app.avoska.ui.files.FilesViewModel
@@ -67,6 +73,7 @@ class SyncStatusTest {
     private val reasons = listOf(
         null, SyncReason.OfflineMode, SyncReason.EngineFailed(false), SyncReason.EngineFailed(true), SyncReason.NoNetwork,
         SyncReason.WaitingForWifi, SyncReason.MeteredWifi, SyncReason.Roaming, SyncReason.LocalOnly, SyncReason.NoComputers,
+        SyncReason.FolderWithoutComputers,
         SyncReason.Connecting, SyncReason.NotAccepted(computers.first()), SyncReason.NotFound(false), SyncReason.NotFound(true),
         SyncReason.NotShared(movies, computers.first()), SyncReason.FolderPaused(movies, computers.first()),
         SyncReason.HeldByUser(false, 1_000, 1), SyncReason.HeldByUser(true, 1_000, 0), SyncReason.HeldByUser(true, 0, 2),
@@ -92,6 +99,40 @@ class SyncStatusTest {
                 .mapNotNull(::layout).filter { it.layoutInput.text.text != "Movies" }
             assertEquals("the status of $next", 1, texts.size)
             assertFalse("'${texts.single().layoutInput.text}' is cut", texts.single().isLineEllipsized(0))
+        }
+    }
+
+    /** Below the sizes with a header of their own, the bar grows with its three lines. */
+    @Test
+    fun theHeaderShowsItsThreeLinesWholeAtEveryTextSize() {
+        var scale by mutableFloatStateOf(1f)
+        var width by mutableStateOf(320.dp)
+        val age = FolderAge.ListFrom(System.currentTimeMillis() - 25 * 60_000)
+        compose.setContent {
+            AvoskaTheme {
+                Box(Modifier.requiredWidth(width).testTag("header")) {
+                    CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                        FilesTopBar("Movies", SyncDetails(SyncReason.NotFound(false), computers), {}, {}, {}, age) { repeat(2) { SettingsAction {} } }
+                    }
+                }
+            }
+        }
+        for (nextWidth in listOf(320.dp, 411.dp)) for (nextScale in listOf(1f, 1.15f, 1.3f, 1.45f)) {
+            compose.runOnIdle {
+                scale = nextScale
+                width = nextWidth
+            }
+            val header = compose.onNodeWithTag("header").fetchSemanticsNode().size.height
+            val nodes = compose.onAllNodes(hasAnyAncestor(hasTestTag("header")), useUnmergedTree = true).fetchSemanticsNodes()
+            val texts = nodes.mapNotNull { node -> layout(node)?.let { node to it } }
+            assertEquals("texts at $nextScale on $nextWidth", 3, texts.size)
+            for ((node, text) in texts) {
+                val whole = MultiParagraph(text.multiParagraph.intrinsics, Constraints(maxWidth = text.size.width), text.layoutInput.maxLines)
+                val what = "'${text.layoutInput.text}' at $nextScale on $nextWidth"
+                assertFalse("$what is cut short", whole.didExceedMaxLines)
+                assertTrue("$what has ${node.size.height} of ${whole.height} px", node.size.height >= whole.height - 1)
+            }
+            assertTrue("the lines need more than $header px at $nextScale on $nextWidth", header >= texts.sumOf { it.first.size.height })
         }
     }
 
