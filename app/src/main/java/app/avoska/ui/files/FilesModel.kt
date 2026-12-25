@@ -1,5 +1,6 @@
 package app.avoska.ui.files
 
+import app.avoska.Sort
 import app.avoska.SortOrder
 import app.avoska.engine.CopyProgress
 import app.avoska.engine.Entry
@@ -161,15 +162,21 @@ data class FileRow(
         }
 }
 
-/** Folders first, then by the chosen order: name A to Z, size largest first, date newest first. */
-fun sortRows(rows: List<FileRow>, order: SortOrder): List<FileRow> {
+/** Folders first in both directions, then by [sort]. */
+fun sortRows(rows: List<FileRow>, sort: Sort): List<FileRow> {
     val byName = compareBy<FileRow, String>(String.CASE_INSENSITIVE_ORDER) { it.entry.name }
-    val byOrder: Comparator<FileRow> = when (order) {
+    val bySort = sort.comparator(byName, { it.entry.sizeBytes }, { it.entry.modifiedMillis })
+    return rows.sortedWith(compareByDescending<FileRow> { it.entry.isFolder }.then(bySort))
+}
+
+/** Equal sizes and dates go by name A to Z in both directions. */
+private fun <T> Sort.comparator(byName: Comparator<T>, size: (T) -> Long, date: (T) -> Long): Comparator<T> {
+    val byOrder = when (order) {
         SortOrder.NAME -> byName
-        SortOrder.SIZE -> compareByDescending<FileRow> { it.entry.sizeBytes }.then(byName)
-        SortOrder.DATE -> compareByDescending<FileRow> { it.entry.modifiedMillis }.then(byName)
+        SortOrder.SIZE -> compareBy(size)
+        SortOrder.DATE -> compareBy(date)
     }
-    return rows.sortedWith(compareByDescending<FileRow> { it.entry.isFolder }.then(byOrder))
+    return (if (ascending) byOrder else byOrder.reversed()).then(byName)
 }
 
 /** A row's full size, with a selected subtotal for partly selected folders. */
@@ -194,18 +201,12 @@ data class OnDeviceGroup(val path: String, val rows: List<FileRow>) {
 
 /**
  * Sorted On device rows grouped by parent folder, rows keeping their order. Groups follow the same
- * order: path A to Z with the root first, the most bytes on the device first, or the newest file first.
+ * [sort]: by path with the root before the folders in it, by the bytes on the device, or by the newest file.
  */
-fun groupOnDevice(rows: List<FileRow>, order: SortOrder): List<OnDeviceGroup> {
+fun groupOnDevice(rows: List<FileRow>, sort: Sort): List<OnDeviceGroup> {
     val groups = rows.groupBy { it.entry.ref.parent }.map { (path, inGroup) -> OnDeviceGroup(path, inGroup) }
     val byPath = compareBy<OnDeviceGroup, String>(String.CASE_INSENSITIVE_ORDER) { it.path }
-    return groups.sortedWith(
-        when (order) {
-            SortOrder.NAME -> byPath
-            SortOrder.SIZE -> compareByDescending<OnDeviceGroup> { it.localBytes }.then(byPath)
-            SortOrder.DATE -> compareByDescending<OnDeviceGroup> { g -> g.rows.maxOf { it.entry.modifiedMillis } }.then(byPath)
-        },
-    )
+    return groups.sortedWith(sort.comparator(byPath, { it.localBytes }, { g -> g.rows.maxOf { it.entry.modifiedMillis } }))
 }
 
 /** A group's heading: "Series / Season 1" inside the shared folder, its [folderLabel] for the root. */

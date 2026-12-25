@@ -1,6 +1,8 @@
 package app.avoska.backup
 
 import app.avoska.AppSettings
+import app.avoska.Sort
+import app.avoska.SortOrder
 import app.avoska.engine.CachedStatus
 import app.avoska.engine.DataUsed
 import app.avoska.engine.DemoData
@@ -83,6 +85,19 @@ class BackupTest {
         assertTrue(prefs.restoreNotice)
         assertEquals("the phone's own data used stays", 1, prefs.dataUsed.size)
         assertEquals("the folder the phone has keeps its selection", mapOf("Series" to true), selection.snapshot("movies"))
+    }
+
+    @Test
+    fun theSortDirectionIsKeptAndAnOlderBackupHasTheUsualOne() {
+        phone(tmp.root)
+        val sort = Sort(SortOrder.DATE, reversed = true)
+        AppSettings(File(tmp.root, "settings.properties")).setSort(sort)
+        val document = checkNotNull(BackupSource(tmp.root).read())
+        val restored = AppSettings().apply { restore(checkNotNull(BackupDocument.decode(document.encode())).settings) }
+        assertEquals(sort, restored.preferences.value.sort)
+
+        val older = document.encode().toString(Charsets.UTF_8).replace(",\"sortReversed\":true", "")
+        assertEquals(Sort(SortOrder.DATE), checkNotNull(BackupDocument.decode(older.toByteArray())).settings.sort)
     }
 
     @Test
