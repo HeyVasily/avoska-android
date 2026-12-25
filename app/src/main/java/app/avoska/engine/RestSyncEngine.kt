@@ -1616,7 +1616,9 @@ internal class RestSyncEngine(
             current = { usable(currentList(id)).also { tree = it } }) { names -> process.globalFiles(id, names) }
         trace.reconciled(id, result.moves.size, result.pending.size)
         val current = catalogue.entries(id)
-        val listed = tree.mapTo(hashSetOf()) { it.path }
+        // Of the names in the list only those the phone knows matter here.
+        val listed = if (current.isEmpty() && result.tombstones.isEmpty()) emptySet()
+            else tree.mapNotNullTo(hashSetOf()) { entry -> entry.path.takeIf { it in current || it in result.tombstones } }
         val added = current.values.filter { it.name !in listed && it.name !in result.tombstones }
         val visibleTree = if (added.isEmpty() && result.tombstones.none { it in listed }) tree
             else tree.filterNot { it.path in result.tombstones } + added.map { RemoteEntry(it.name, false, it.size, it.modifiedMillis) }

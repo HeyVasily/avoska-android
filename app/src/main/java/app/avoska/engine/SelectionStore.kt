@@ -538,10 +538,22 @@ class SelectionStore(
             }
         }
 
-        /** [isKept] for the many paths of one folder, with one lookup for each directory. For one thread. */
+        /**
+         * [isKept] for the many paths of one folder: a list has the files of a directory next to
+         * each other, so only the first of them looks at the rules above. For one thread.
+         */
         fun keeper(rules: Map<String, Boolean>): (String) -> Boolean {
-            val directories = HashMap<String, Boolean>()
-            return { path -> rules[path] ?: directories.getOrPut(path.parentPath()) { isKept(rules, path.parentPath()) } }
+            if (rules.isEmpty()) return { false }
+            var directory = ""
+            var kept = isKept(rules, directory)
+            return { path ->
+                val length = path.lastIndexOf('/').coerceAtLeast(0)
+                if (length != directory.length || !path.startsWith(directory)) {
+                    directory = path.substring(0, length)
+                    kept = isKept(rules, directory)
+                }
+                rules[path] ?: kept
+            }
         }
     }
 }
