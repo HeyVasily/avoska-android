@@ -27,13 +27,19 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption.READ
 
-/** The copies published in the app's library, with a durable journal for local renames. */
+/**
+ * The copies published in the app's library, with a durable journal for local renames. The file is
+ * read at the first use of a row, whichever that is, so nothing is written before; it stats every
+ * copy, so that use must not be on the main thread.
+ */
 class Catalogue(
     private val file: File,
     libraryRoot: File,
     private val onReadError: (Exception) -> Unit = {},
     /** The file was written, by a flush that began at this System.nanoTime. */
     private val onWritten: (File, Long) -> Unit = { _, _ -> },
+    /** Runs before the file is read: what brings files back into the library, whose rows a missing file would drop. */
+    private val beforeRead: () -> Unit = {},
     /** Writes the file atomically; tests pass one that counts or fails. */
     private val write: (File, JsonObject) -> Unit = ::writeAtomicJson,
 ) {
@@ -42,7 +48,10 @@ class Catalogue(
 
     private val lock = Any()
     private val root = libraryRoot.absoluteFile
-    private val folders = load()
+    private val folders by lazy(lock) {
+        beforeRead()
+        load()
+    }
     private var dirty = false
 
     fun targetDirectory(folderId: String): File = File(root, folderDirName(folderId))

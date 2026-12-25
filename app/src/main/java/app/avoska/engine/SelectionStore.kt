@@ -70,6 +70,9 @@ data class Cancellation(
  * A file that cannot be read means the selection is [lost]. The first change sets it aside, as
  * `selection.json.unreadable`, and the new file stays marked as incomplete until the user has chosen
  * again ([confirm]), so neither a restart nor a backup takes it for the whole selection.
+ *
+ * The file is read at the first use, whichever that is, so nothing is written before; the main thread
+ * only collects [rulesOnceRead] and [lostOnceRead].
  */
 class SelectionStore(
     private val file: File,
@@ -104,19 +107,32 @@ class SelectionStore(
      * Whether the selection was read from an intact file. Without one, "not kept" says nothing
      * about the user's choice, so nothing may be deleted for that reason alone.
      */
-    var intact: Boolean = false
-        private set
+    val intact: Boolean get() = synchronized(lock) { current.let { whole } }
+    private var whole = false
 
     /** The file on disk is the one that could not be read. */
     private var unread = false
-    private var current = load()
-    private val mutableRules = MutableStateFlow(current.rules)
-    private val mutableLost = MutableStateFlow(current.lost)
+    private val mutableRules = MutableStateFlow<Map<String, Map<String, Boolean>>>(emptyMap())
+    private val mutableLost = MutableStateFlow(false)
+    private var read: Selection? = null
+
+    /** Under [lock]. */
+    private var current: Selection
+        get() = read ?: load().also { current = it }
+        set(next) {
+            read = next
+            mutableRules.value = next.rules
+            mutableLost.value = next.lost
+        }
 
     /** The selection could not be read, now or earlier, and the user has not confirmed a new one. */
-    val lost: StateFlow<Boolean> = mutableLost.asStateFlow()
+    val lost: StateFlow<Boolean> get() = synchronized(lock) { current.let { lostOnceRead } }
 
-    val rules: StateFlow<Map<String, Map<String, Boolean>>> = mutableRules.asStateFlow()
+    val rules: StateFlow<Map<String, Map<String, Boolean>>> get() = synchronized(lock) { current.let { rulesOnceRead } }
+
+    /** [lost] and [rules] that do not read the file: false and empty until something else did. */
+    val lostOnceRead: StateFlow<Boolean> = mutableLost.asStateFlow()
+    val rulesOnceRead: StateFlow<Map<String, Map<String, Boolean>>> = mutableRules.asStateFlow()
 
     fun snapshot(folderId: String): Map<String, Boolean> = synchronized(lock) { current.rules[folderId].orEmpty() }
 
@@ -378,7 +394,7 @@ class SelectionStore(
     /** The user has chosen again after the selection was [lost]: from now on it is the whole one. False if not saved. */
     fun confirm(): Boolean = synchronized(lock) {
         if (!current.lost) return@synchronized true
-        runCatching { update(current.copy(lost = false, chosen = emptyMap()), strict = true) }.onSuccess { intact = true }.isSuccess
+        runCatching { update(current.copy(lost = false, chosen = emptyMap()), strict = true) }.onSuccess { whole = true }.isSuccess
     }
 
     /**
@@ -458,7 +474,7 @@ class SelectionStore(
             rules - removingFolders, removing.filterValues { it.isNotEmpty() } - removingFolders, removingFolders, removedFolders,
             cancelled.filterValues { it.isNotEmpty() } - removingFolders, selects.filterValues { it.isNotEmpty() } - removingFolders,
             lost, chosen - removingFolders,
-        ).also { intact = !lost }
+        ).also { whole = !lost }
     }.getOrElse {
         unread = true
         Selection(lost = true)
@@ -501,8 +517,6 @@ class SelectionStore(
         if (strict) result.getOrThrow()
         needsSave = result.isFailure
         current = next
-        mutableRules.value = next.rules
-        mutableLost.value = next.lost
     }
 
     companion object {

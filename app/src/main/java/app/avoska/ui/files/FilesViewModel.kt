@@ -902,7 +902,8 @@ class FilesViewModel(
         val list = if (listing?.acceptFailed == true && ui.tab == FilesTab.ALL && status.listSource != ListSource.OFFLINE) {
             FilesList.Unavailable
         } else filesList(
-            ui.tab, status.listSource, folder != null, listing?.listing, rows?.let { sortRows(it, sort) },
+            // Until the copies on the phone are read, no source tells what there is.
+            ui.tab, status.listSource.takeIf { status.libraryRead } ?: ListSource.STARTING, folder != null, listing?.listing, rows?.let { sortRows(it, sort) },
             status.folderConnections[folderId]?.elapsedNow(), !status.hasSelectionOrCopies,
             source?.let { it.name ?: it.id.substringBefore('-') },
             withoutSharingDevice = folder?.deviceCount == 0,

@@ -159,7 +159,7 @@ internal fun SettingsScreen(
             }
             SettingsRow(
                 title = stringResource(R.string.storage),
-                value = stringResource(R.string.storage_value, formatSize(state.usedBytes), formatSize(state.freeBytes)),
+                value = state.usedBytes?.let { stringResource(R.string.storage_value, formatSize(it), formatSize(state.freeBytes)) },
                 chevron = true,
                 onClick = onStorage,
             )

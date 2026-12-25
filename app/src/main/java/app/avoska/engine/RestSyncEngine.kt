@@ -182,10 +182,11 @@ internal class RestSyncEngine(
      * the bridge until it ends. Tests that run a Syncthing of their own wait for it.
      */
     internal val noSession: StateFlow<Boolean> get() = sessionIdle
+
+    /** The selection and the catalogue are read, off the main thread, and [folders] shows the copies. */
     private val cataloguePublished = MutableStateFlow(false)
     private val live = MutableStateFlow(Live(
         deviceId = cached?.thisDeviceId.orEmpty(),
-        removing = selection.folderRemovals(),
         indexedFolders = cached?.indexedFolders.orEmpty(),
         syncedAt = cached?.folders.orEmpty().mapNotNull { f -> f.syncedAtMillis?.let { f.id to it } }.toMap(),
         lastSync = cached?.lastSyncMillis,
@@ -310,11 +311,12 @@ internal class RestSyncEngine(
     private val availability = combine(offline, decisions, removalFailed, network, appliedNetwork) { o, d, r, wanted, applied ->
         Availability(o, d, r, wanted != applied)
     }.combine(changes.changes) { a, queue -> a.copy(queued = queue.filter { it.state == PhoneChange.State.QUEUED }) }
+        .combine(cataloguePublished) { a, published -> a.copy(libraryRead = published) }
     override val status: StateFlow<EngineStatus> =
-        combine(live, folders, selection.rules, transfers.state, availability, ::buildStatus)
+        combine(live, folders, selection.rulesOnceRead, transfers.state, availability, ::buildStatus)
             .flowOn(Dispatchers.Default)
             .stateIn(scope, SharingStarted.Eagerly, buildStatus(
-                live.value, folders.value, selection.rules.value, transfers.state.value,
+                live.value, folders.value, emptyMap(), transfers.state.value,
                 Availability(offline.value, decisions.value, removalFailed.value, false),
             ))
 
@@ -324,11 +326,13 @@ internal class RestSyncEngine(
         val removalFailed: Boolean,
         val networkPending: Boolean,
         val queued: List<PhoneChange> = emptyList(),
+        val libraryRead: Boolean = false,
     )
 
     init {
         scope.launch(Dispatchers.IO) {
             catalogueLock.withLock {
+                live.update { it.copy(removing = it.removing + selection.folderRemovals()) }
                 for (id in selection.folderRemovals()) {
                     removalDone(id, "", removals.removeFolderData(id))
                 }
@@ -2137,7 +2141,7 @@ internal class RestSyncEngine(
     private fun deletedEverywhere(entry: PhoneChange): Boolean =
         entry.kind == PhoneChange.Kind.RENAME && process.globalFiles(entry.folderId, entry.moves.map { it.first }).any { it.state == IndexState.DELETED }
 
-    override val selectionLost: StateFlow<Boolean> get() = selection.lost
+    override val selectionLost: StateFlow<Boolean> get() = selection.lostOnceRead
 
     override suspend fun confirmSelection(): Boolean = withContext(Dispatchers.IO) { selection.confirm() }
 
@@ -2435,13 +2439,16 @@ internal class RestSyncEngine(
     private fun buildStatus(
         l: Live,
         allData: Map<String, FolderData>,
-        rules: Map<String, Map<String, Boolean>>,
+        allRules: Map<String, Map<String, Boolean>>,
         state: TransferState,
         availability: Availability,
     ): EngineStatus {
         val (offline, decision, removalFailed, networkPending) = availability
         val waits = decision.waits
-        val data = allData - l.removing
+        val read = availability.libraryRead
+        // Both were filled before the library counted as read, but their own updates can come after.
+        val data = (if (read && allData.isEmpty()) folders.value else allData) - l.removing
+        val rules = if (read && allRules.isEmpty()) selection.rules.value else allRules
         val devices = buildDevices(l)
         val connected = devices.count { it.connected }
         val views = data.map { (id, d) -> folderView(id, d, rules[id].orEmpty(), state) }
@@ -2456,7 +2463,8 @@ internal class RestSyncEngine(
                 else -> ListSource.STARTING
             },
             folderConnections = l.folderConnections,
-            hasSelectionOrCopies = rules.values.any { true in it.values } || data.values.any { it.local.isNotEmpty() },
+            libraryRead = read,
+            hasSelectionOrCopies = !read || rules.values.any { true in it.values } || data.values.any { it.local.isNotEmpty() },
             connection = when {
                 offline -> Connection.Disabled
                 l.failure != null -> Connection.Failed(l.failure)
@@ -2467,14 +2475,14 @@ internal class RestSyncEngine(
             },
             devices = devices,
             folders = buildFolders(l).map { folder ->
-                val hasCopies = data[folder.id]?.local?.isNotEmpty() ?: catalogue.entries(folder.id).isNotEmpty()
-                folder.copy(inUse = inUse(folder.id, rules[folder.id].orEmpty(), hasCopies))
+                folder.copy(inUse = !read || inUse(folder.id, rules[folder.id].orEmpty(),
+                    data[folder.id]?.local?.isNotEmpty() ?: catalogue.entries(folder.id).isNotEmpty()))
             },
             pendingDevices = if (l.running && !offline) l.pendingDevices.filterNot { pending -> devices.any { it.id == pending.id } } else emptyList(),
             pendingOffers = if (l.running) l.offers.filterNot { it.folderId in l.removing } else emptyList(),
             offersRead = l.running && l.offersRead,
             offerRefresh = l.offerRefresh,
-            removedFolders = selection.removedFolders(),
+            removedFolders = if (read) selection.removedFolders() else emptySet(),
             removingFolders = l.removing,
             sync = state.status,
             failure = state.failure,

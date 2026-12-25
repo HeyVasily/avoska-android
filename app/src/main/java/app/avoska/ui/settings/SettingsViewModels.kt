@@ -44,7 +44,7 @@ private fun build(status: EngineStatus, prefs: Preferences) = SettingsUiState(
     offlineMode = prefs.offlineMode,
     playWithScreenOff = prefs.playWithScreenOff,
     backgroundSync = prefs.backgroundSync,
-    usedBytes = status.onDeviceBytes,
+    usedBytes = status.onDeviceBytes.takeIf { status.libraryRead },
     freeBytes = status.freeBytes,
     canEditDevices = status.listSource == ListSource.LIVE,
     backupToGoogle = prefs.backupToGoogle,
@@ -58,7 +58,8 @@ data class SettingsUiState(
     val networkMode: NetworkMode?,
     val offlineMode: Boolean,
     val backgroundSync: Boolean = true,
-    val usedBytes: Long,
+    /** Null until the copies on the phone are counted. */
+    val usedBytes: Long?,
     val freeBytes: Long,
     val canEditDevices: Boolean = false,
     val playWithScreenOff: Boolean = true,

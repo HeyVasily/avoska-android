@@ -150,6 +150,37 @@ class CatalogueTest {
         assertFalse(old.exists())
     }
 
+    /** Files as release 0.8.0 wrote them, read late: the first use can be a write, which must keep the rest. */
+    @Test
+    fun theFilesOfAnEarlierReleaseAreReadBeforeTheFirstWrite() {
+        val earlier = catalogue()
+        publish(earlier, "kept/a")
+        fun row(name: String) = """{"name":"$name","size":3,"modTime":"2026-01-01T00:00:00Z","version":"v1","blocksHash":"hash"}"""
+        file.writeText("""{"version":1,"folders":{"media":[${row("back")},${row("gone")},${row("kept/a")}]}}""")
+        File(tmp.root, "selection.json").writeText("""{"version":3,"folders":{"media":{"kept":true}},"removing":{"media":["old"]}}""")
+
+        val reads = mutableListOf<String>()
+        // A file that an interrupted change left elsewhere comes back before its row is looked for.
+        val catalogue = Catalogue(file, library, beforeRead = {
+            reads += "before"
+            File(earlier.targetDirectory("media"), "back").writeText("one")
+        })
+        val selection = selection()
+        assertTrue(selection.rulesOnceRead.value.isEmpty())
+        assertTrue(reads.isEmpty())
+        catalogue.flush()
+        assertTrue("gone" in file.readText())
+
+        publish(catalogue, "new")
+        catalogue.flush()
+        selection.set("media", "new", true)
+        assertEquals(listOf("before"), reads)
+        assertEquals(setOf("back", "kept/a", "new"), catalogue().entries("media").keys)
+        assertEquals(mapOf("kept" to true, "new" to true), selection().snapshot("media"))
+        assertEquals(mapOf("media" to setOf("old")), selection().removals())
+        assertEquals(selection().rules.value, selection.rulesOnceRead.value)
+    }
+
     /** A list is judged by its names and directories; whatever touches a file judges the file again. */
     @Test
     fun namesOfAListFollowNoSymlinkedDirectoryAndRowsNoSymlinkedFile() {

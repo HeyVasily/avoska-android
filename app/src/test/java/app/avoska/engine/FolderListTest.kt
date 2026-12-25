@@ -3,10 +3,13 @@ package app.avoska.engine
 import app.avoska.engine.EngineRunTest.Companion.A
 import app.avoska.engine.EngineRunTest.Companion.B
 import app.avoska.engine.EngineRunTest.Companion.FOLDER
+import app.avoska.ui.files.SyncBar
+import app.avoska.ui.files.syncBar
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -21,6 +24,8 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** When the engine reads a folder's list, and that a list it could not read changes and removes nothing. */
 class FolderListTest {
@@ -35,14 +40,18 @@ class FolderListTest {
     /** Times the folder was brought up to date, with or without a read. */
     private val passes = MutableStateFlow(0)
 
+    private val selectionFile by lazy {
+        File(tmp.root, "selection.json").also { file -> SelectionStore(file).apply { listOf(A, B).forEach { set(FOLDER, it, true) } } }
+    }
+
     @After
     fun tearDown() = scope.cancel()
 
-    private fun engine() = RestSyncEngine(
+    private fun engine(beforeRead: () -> Unit = {}) = RestSyncEngine(
         scope, syncthing, File(tmp.root, "home"), File(tmp.root, "folders"),
-        SelectionStore(File(tmp.root, "selection.json")).apply { listOf(A, B).forEach { set(FOLDER, it, true) } },
+        SelectionStore(selectionFile),
         StatusCache(File(tmp.root, "status.json")),
-        Catalogue(File(tmp.root, "catalogue.json"), File(tmp.root, "library")), MutableStateFlow(Decision.ANYWHERE),
+        Catalogue(File(tmp.root, "catalogue.json"), File(tmp.root, "library"), beforeRead = beforeRead), MutableStateFlow(Decision.ANYWHERE),
         transferHost = EngineRunTest.Host(),
         deviceName = "Test phone",
         restApi = { RestApi(it, syncthing.rest) },
@@ -225,5 +234,33 @@ class FolderListTest {
         assertEquals(lists + 1, syncthing.lists.get())
         assertEquals(setOf(B), copies())
         engine.shows(B, "new.txt", "newer.txt")
+    }
+
+    /** While the copies are read, which another thread does, the status does not say that there are none. */
+    @Test
+    fun theStatusSaysWhenTheLibraryIsNotReadYet() = test {
+        val first = engine()
+        sync(first, 2)
+        val held = CountDownLatch(1)
+        val caller = Thread.currentThread()
+        val engine = engine(beforeRead = {
+            check(Thread.currentThread() !== caller) { "the creator of the engine reads the catalogue" }
+            held.await(30, TimeUnit.SECONDS)
+        })
+        engine.setAppVisible(true)
+        repeat(2) {
+            val status = engine.status.value
+            assertFalse(status.libraryRead)
+            assertTrue(status.hasSelectionOrCopies)
+            assertTrue(status.folders.single().inUse)
+            assertEquals(0, status.onDeviceBytes)
+            assertFalse(syncBar(status).let { it is SyncBar.Idle && it.showSelectionHint })
+            delay(300)
+        }
+        assertEquals(1, syncthing.starts.size)
+        held.countDown()
+        val status = engine.status.first { it.libraryRead }
+        assertEquals(8, status.onDeviceBytes)
+        assertTrue(status.hasSelectionOrCopies)
     }
 }
