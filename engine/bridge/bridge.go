@@ -29,10 +29,22 @@ import (
 	"github.com/syncthing/syncthing/lib/protocol"
 	"github.com/syncthing/syncthing/lib/svcutil"
 	"github.com/syncthing/syncthing/lib/syncthing"
+	"golang.org/x/sys/unix"
 )
 
 // deleteRetention is what cmd/syncthing passes by default (15 months).
 const deleteRetention = 10920 * time.Hour
+
+// maintenanceInterval is how often Syncthing removes what changed and deleted
+// files leave in its database, which otherwise only grows. It blocks the index
+// for up to half a minute with 200,000 files, so not every 8 hours as
+// cmd/syncthing does; overdue, it starts a minute into a session.
+const maintenanceInterval = 7 * 24 * time.Hour
+
+// maintenanceSpace is the free space a session needs at its start for the
+// maintenance, which writes up to 152 MiB beside a database of 200,000 files.
+// With less it would take the rest of a full phone from the downloads.
+const maintenanceSpace = 512 << 20
 
 // closeTimeout replaces protocol.CloseTimeout (10 s): a stop right after a
 // new connection otherwise waits that long (engine-host-findings.md, e).
@@ -277,7 +289,12 @@ func start(home string, network networkOptions, deviceName string) (*running, er
 		return nil, fmt.Errorf("database: %w", err)
 	}
 	r.gate = &gatedConfig{Wrapper: cfg}
-	app, err := syncthing.New(r.gate, sdb, evLogger, cert, syncthing.Options{NoUpgrade: true})
+	options := syncthing.Options{NoUpgrade: true}
+	var disk unix.Statfs_t
+	if err := unix.Statfs(homeDir, &disk); err == nil && int64(disk.Bavail)*int64(disk.Bsize) >= maintenanceSpace {
+		options.DBMaintenanceInterval = maintenanceInterval
+	}
+	app, err := syncthing.New(r.gate, sdb, evLogger, cert, options)
 	if err != nil {
 		sdb.Close()
 		r.shutdown()

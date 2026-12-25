@@ -148,24 +148,3 @@ jobs:
           include-hidden-files: true
           retention-days: 30
           if-no-files-found: ignore
-
-  database:
-    name: Syncthing's database and its maintenance
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: engine/go.mod
-          cache-dependency-path: engine/go.sum
-      - name: Measure
-        env:
-          ENGINE_DATABASE_FILES: '50000'
-        run: bash dev/test-engine.sh -test.run '^TestDatabaseMaintenance$'
-      - name: Summarise the run
-        if: always()
-        run: if [ -f .build/engine/test.log ]; then { grep RESULT .build/engine/test.log || true; } >>"$GITHUB_STEP_SUMMARY"; fi
