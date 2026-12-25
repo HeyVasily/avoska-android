@@ -390,7 +390,9 @@ func TestLocalOnlySessionNeverUsesTheRelay(t *testing.T) {
 	result(t, "normal session over the relay: %d bytes proxied for %d", control.BytesProxied-joined.BytesProxied, len(first))
 
 	p.phone.stop()
-	waitFor(t, waitTimeout, "relay session closed", func() bool { return relay.counters(t).NumProxies == 0 })
+	waitFor(t, waitTimeout, "relay session closed", func() bool {
+		return relay.counters(t).NumProxies == 0 && !p.peer.connectionsTo(p.phone).Connected
+	})
 	startBridgePhone(t, p, relay.uri, true)
 	before := relay.counters(t)
 	id := startDownload(t, root, "second.bin")
@@ -436,7 +438,9 @@ func TestLocalOnlyHandoffWaitsForTheLocalLink(t *testing.T) {
 	proxy.stop()
 	// Blocks received before the close may still be written; the proxy's count bounds them.
 	delivered := proxy.delivered.Load()
-	waitFor(t, waitTimeout, "the direct link closes", func() bool { return !p.phone.connectionsTo(p.peer).Connected })
+	waitFor(t, waitTimeout, "the direct link closes on both sides", func() bool {
+		return !p.phone.connectionsTo(p.peer).Connected && !p.peer.connectionsTo(p.phone).Connected
+	})
 	holdDisconnected(t, p, id, delivered, relay, before)
 	frozen := readProgress(t, id).BytesDone
 	proxy.restart(t)

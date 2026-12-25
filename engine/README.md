@@ -18,7 +18,9 @@ storage instead of 1 %, so that a deletion works on a full phone. With a change
 journal in the home, `Start` first recovers the folder (see Changes from the
 phone); a journal it cannot read fails the start. `Start` also deletes what an `InstallIdentity`
 cut short left beside the pair. `Stop` waits for downloads, a change and
-Syncthing to stop.
+Syncthing to stop. From its beginning Syncthing makes no new connection: one made
+while it stops could stay open, and the computer would refuse the next session
+for 150 seconds.
 `Running`, `Failure`, `APIAddress`, `APIKey` and `DeviceID` expose the
 instance status. Exported calls use strings for data, bools for lifecycle status,
 and errors. Calls that return data encode it as JSON or a single string.
@@ -99,6 +101,12 @@ error. With a journal, `Start` moves the files
 back, sets the folder receive-only with `*`, removes the copies and deletes the
 journal before any folder runs, and fails if a file cannot go back; the app then runs the change again, which completes an earlier
 attempt's result or makes the change anew.
+
+Syncthing keeps a file's block size when the file grows or shrinks past a
+block size limit, as long as it stays half or twice the size for the new
+length; a name keeps it after a deletion too. Syncthing's scan of the copies
+follows this by itself. To recognise its own result at a new name, the bridge
+hashes the source with the block size of that name's index entry.
 
 One scheduler assigns blocks to current providers and prefers the peer with
 the fewest bytes outstanding. While a peer connected over a local network

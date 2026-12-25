@@ -569,6 +569,19 @@ class Scenario:
         if status != 0:
             raise Failure("could not mark the crash buffer")
 
+    def log_so_far(self):
+        """
+        The device log up to now. Its record in the file can lag behind what the app already
+        reports, so a marker written last says when all before it has arrived.
+        """
+        marker = f"log-record-{secrets.token_hex(8)}"
+        self.device.require("shell", "log", "-t", "AvoskaTest", marker)
+        deadline = monotonic() + 30
+        while marker not in (log := self.log_texts()[0]):
+            if monotonic() > deadline:
+                raise Failure("the record of the device log is more than 30 s behind")
+        return log
+
     # The device log since the start of the run and the app's own log files.
     def log_texts(self):
         self.log_access()
@@ -856,8 +869,7 @@ class Scenario:
                         and d["transfer"]["phase"] == "RUNNING" and d["transfer"]["kind"] == "UPDATE")
         self.wait(120, "the run has a connection again", self.peer_connected)
         connected = self.cursor()
-        # WorkManager logs a stop before the run counts it.
-        blocked = stops_without_job(self.log_texts()[0][logged:])
+        blocked = stops_without_job(self.log_so_far()[logged:])
         self.expect(f"no run ends before that, and only the {blocked} without the system's job are stopped",
                     lambda d: counter_since(d, stopped, "worker", "ends") == 0
                     and counter_since(d, stopped, "worker", "stops") <= blocked)

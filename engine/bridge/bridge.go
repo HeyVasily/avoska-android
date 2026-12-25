@@ -56,6 +56,7 @@ var (
 
 type running struct {
 	app            *syncthing.App
+	gate           *gatedConfig
 	cfg            config.Wrapper
 	homeDir        string
 	job            *downloadJob
@@ -268,7 +269,8 @@ func start(home string, network networkOptions, deviceName string) (*running, er
 		r.shutdown()
 		return nil, fmt.Errorf("database: %w", err)
 	}
-	app, err := syncthing.New(cfg, sdb, evLogger, cert, syncthing.Options{NoUpgrade: true})
+	r.gate = &gatedConfig{Wrapper: cfg}
+	app, err := syncthing.New(r.gate, sdb, evLogger, cert, syncthing.Options{NoUpgrade: true})
 	if err != nil {
 		sdb.Close()
 		r.shutdown()
@@ -397,8 +399,28 @@ func (r *running) shutdown() {
 	r.wg.Wait()
 }
 
-// stopApp stops Syncthing and waits until it has stopped.
+// gatedConfig is Syncthing's configuration with a gate for new connections.
+//
+// Syncthing stops its parts in no fixed order. When its model closes the
+// connections first, the part that dials connects to the computers again at
+// once, and nobody closes those connections: the socket stays open in this
+// process, and each computer refuses the next session as already connected
+// until its receive timeout, 150 seconds later.
+type gatedConfig struct {
+	config.Wrapper
+	closed atomic.Bool
+}
+
+// IgnoredDevice is asked only before a connection's Hello, which a computer
+// needs to count the connection.
+func (c *gatedConfig) IgnoredDevice(id protocol.DeviceID) bool {
+	return c.closed.Load() || c.Wrapper.IgnoredDevice(id)
+}
+
+// stopApp stops Syncthing, which makes no new connection from here on, and
+// waits until it has stopped.
 func (r *running) stopApp(status svcutil.ExitStatus) {
+	r.gate.closed.Store(true)
 	r.app.Stop(status)
 }
 

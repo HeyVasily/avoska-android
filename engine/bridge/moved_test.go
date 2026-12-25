@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/syncthing/syncthing/lib/protocol"
 	"golang.org/x/sys/unix"
 )
 
@@ -46,9 +47,9 @@ func movedFixture(t *testing.T, files map[string]string) (string, func(name stri
 	}
 }
 
-func contentHash(t *testing.T, content string) string {
+func contentHash(t *testing.T, content string, blockSize int) string {
 	t.Helper()
-	hash, err := blocksHashOf(context.Background(), strings.NewReader(content), int64(len(content)))
+	hash, err := blocksHashOf(context.Background(), strings.NewReader(content), blockSize, int64(len(content)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +67,7 @@ func TestRestoreMovedGoesOnAfterAFailure(t *testing.T) {
 	moved := movedFiles{Dir: "folders/x"}
 	for name, content := range map[string]string{"a/1": "one", "b/2": "two", "3": "three", "gone": "gone"} {
 		moved.Moved = append(moved.Moved, movedFile{
-			Path: name, Source: "library/x/" + name, Size: int64(len(content)), BlocksHash: contentHash(t, content),
+			Path: name, Source: "library/x/" + name, Size: int64(len(content)), BlocksHash: contentHash(t, content, protocol.MinBlockSize),
 		})
 	}
 	if err := restoreMoved(private, moved); err == nil {
@@ -91,7 +92,7 @@ func TestRestoreMovedGoesOnAfterAFailure(t *testing.T) {
 func TestRestoreMovedChecksTheContent(t *testing.T) {
 	const trash = "folders/x/" + trashName + "/f"
 	recorded := time.Unix(1_700_000_000, 123_000_000)
-	hash := contentHash(t, "mine")
+	hash := contentHash(t, "mine", protocol.MinBlockSize)
 	for name, tc := range map[string]struct {
 		files map[string]string
 		times map[string]time.Time
@@ -139,6 +140,25 @@ func TestRestoreMovedChecksTheContent(t *testing.T) {
 				t.Fatalf("the file has another time: %v", err)
 			}
 		})
+	}
+}
+
+// The app's record of a file that shrank past a block size limit has the hash
+// of larger blocks.
+func TestRestoreMovedWithAKeptBlockSize(t *testing.T) {
+	content := strings.Repeat("mine", protocol.MinBlockSize/2)
+	for file, want := range map[string]bool{content: true, strings.Repeat("them", protocol.MinBlockSize/2): false} {
+		private, read := movedFixture(t, map[string]string{"folders/x/f": file})
+		moved := movedFiles{Dir: "folders/x", Moved: []movedFile{{
+			Path: "f", Source: "library/x/f", Size: int64(len(content)), Time: 1,
+			BlocksHash: contentHash(t, content, 2*protocol.MinBlockSize),
+		}}}
+		if err := restoreMoved(private, moved); err != nil {
+			t.Fatal(err)
+		}
+		if got := read("library/x/f") != ""; got != want {
+			t.Fatalf("the file went back: %v, want %v", got, want)
+		}
 	}
 }
 
