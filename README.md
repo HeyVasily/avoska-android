@@ -19,9 +19,24 @@ The GitHub badge opens the latest release with its APK. On Google Play, Avoska i
 
 For Android 14 and newer. Feedback goes to [Issues](https://github.com/HeyVasily/avoska-android/issues).
 
-| Choose what to keep | It syncs by itself | On the networks you allow |
-|:---:|:---:|:---:|
-| <img src="docs/design/screenshots/files-light.png" width="250" alt="File list with a switch on every file and folder"> | <img src="docs/design/screenshots/files-syncing-dark.png" width="250" alt="Sync in progress with Pause and Stop, dark theme"> | <img src="docs/design/screenshots/changes-network-light.png" width="250" alt="Sync changes on: Wi-Fi + mobile selected"> |
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/store/readme/01-store-files-dark.webp">
+    <img src="docs/store/readme/01-store-files-light.webp" width="200" alt="Tickets, books, apps and films, all at hand: the file list with a switch on every folder">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/store/readme/06-store-files-syncing-dark.webp">
+    <img src="docs/store/readme/06-store-files-syncing-light.webp" width="200" alt="New files arrive by themselves: a sync in progress with Pause and Stop">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/store/readme/02-store-files-on-device-dark.webp">
+    <img src="docs/store/readme/02-store-files-on-device-light.webp" width="200" alt="Everything you keep works offline: the files on the phone">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/store/readme/05-changes-network-dark.webp">
+    <img src="docs/store/readme/05-changes-network-light.webp" width="200" alt="Sync on the networks you choose: Wi-Fi + mobile selected">
+  </picture>
+</p>
 
 ## What it does
 

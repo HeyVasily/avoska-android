@@ -1,4 +1,4 @@
-# Google Play listing and landing page pictures
+# Google Play listing, landing page and README pictures
 
 Images for the Avoska store listing in Google Play and for the landing page in `site/`. Everything here is generated from
 the app's own sources, so it can be retaken after a UI change.
@@ -10,6 +10,7 @@ the app's own sources, so it can be retaken after a UI change.
 | `screenshots/<scene>-light.png` | Phone screenshots, light theme, plain | 2 to 8 per set, 24-bit PNG without alpha, 1080 × 1920 (9:16), each side 320 to 3840 px |
 | `screenshots/<scene>-dark.png` | The same scenes in the dark theme, plain | As above |
 | `screenshots/framed/NN-<scene>-<theme>.png` | The same scenes with a caption above each, in listing order `NN` | As above |
+| `readme/NN-<scene>-<theme>.webp` | Four of the framed screenshots for the repository's README | Not for Play: 540 × 960, about 30 KB each |
 | `../../site/img/<scene>-<theme>.png` | The landing page's screenshots: `store-setup`, `store-files`, `store-files-syncing`, `store-files-on-device`, `store-status` | Not for Play: 720 × 1280 with an 8-bit palette; the page draws the frame |
 | `../../site/img/og.png` | The picture of a link to the landing page: the feature graphic's layout | Not for Play: 1200 × 630 |
 
@@ -56,7 +57,7 @@ Chromium's headless shell (Playwright's `chromium_headless_shell`, or `CHROME=/p
 ```sh
 python3 -m venv .build/store-venv
 .build/store-venv/bin/pip install pillow
-.build/store-venv/bin/python docs/store/render.py   # icon, framed, feature, og, check
+.build/store-venv/bin/python docs/store/render.py   # icon, framed, readme, feature, og, check
 ```
 
 - `icon` converts `app/src/main/res/drawable/ic_launcher_foreground.xml` from VectorDrawable to
@@ -66,7 +67,8 @@ python3 -m venv .build/store-venv
 - `framed`, `feature` and `og` lay out HTML in the app's colours (`ui/theme/Theme.kt` and the icon
   background) with Roboto, downloaded once into `.build/store/` and checked by its SHA-256, and
   render it with Chromium.
-- `check` lists every image with its format, size and mode and fails on one that breaks the
+- `readme` scales four framed screenshots down for the repository's README.
+- `check` lists every Play image with its format, size and mode and fails on one that breaks the
   rules in the table above.
 
 Run single steps by name, for example `render.py framed check`.

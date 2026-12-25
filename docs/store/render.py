@@ -1,10 +1,11 @@
 """Render the Google Play graphics in docs/store/ from the app's own sources.
 
-    python3 docs/store/render.py [icon] [framed] [feature] [og] [check]   (default: all)
+    python3 docs/store/render.py [icon] [framed] [readme] [feature] [og] [check]   (default: all)
 
 - icon: icon-512.png, the adaptive launcher icon (ic_launcher_background colour under
   ic_launcher_foreground.xml) converted from the VectorDrawable to SVG and rasterised;
 - framed: screenshots/framed/*.png, each plain screenshot under a caption from SHOTS;
+- readme: readme/*.webp, small copies of the framed screenshots that the README shows;
 - feature: feature-graphic.png, 1024 x 500, from the icon, the name, the tagline and a screenshot;
 - og: site/img/og.png, 1200 x 630, the same picture for links to the landing page;
 - check: lists every image with its format and size and checks it against Play's rules.
@@ -59,6 +60,8 @@ SHOTS = [
     ("store-files-search", "Find any file in every folder"),
     ("add-device", "Pair a computer with its QR code"),
 ]
+# The framed screenshots in the README.
+README_SHOTS = ("01-store-files", "02-store-files-on-device", "05-changes-network", "06-store-files-syncing")
 
 NS = "{http://schemas.android.com/apk/res/android}"
 
@@ -254,6 +257,14 @@ h1 {{ position: absolute; left: 90px; right: 90px; top: 0; height: 330px; margin
             screenshot(html, 1080, 1920, os.path.join(out_dir, f"{n:02d}-{scene}-{theme}.png"))
 
 
+def render_readme():
+    out_dir = os.path.join(STORE, "readme")
+    os.makedirs(out_dir, exist_ok=True)
+    for name in (f"{shot}-{theme}" for shot in README_SHOTS for theme in ("light", "dark")):
+        with Image.open(os.path.join(SHOTS_DIR, "framed", name + ".png")) as img:
+            img.resize((540, 960), Image.Resampling.LANCZOS).save(os.path.join(out_dir, name + ".webp"), quality=85, method=6)
+
+
 # ---- Feature graphic ------------------------------------------------------------------------
 def render_feature(width=1024, height=500, out=os.path.join(STORE, "feature-graphic.png")):
     icon = os.path.join(STORE, "icon-512.png")
@@ -330,7 +341,7 @@ def check():
 
 
 if __name__ == "__main__":
-    steps = {"icon": render_icon, "framed": render_framed, "feature": render_feature, "og": render_og, "check": check}
+    steps = {"icon": render_icon, "framed": render_framed, "readme": render_readme, "feature": render_feature, "og": render_og, "check": check}
     wanted = sys.argv[1:] or list(steps)
     for name in wanted:
         if name not in steps:
