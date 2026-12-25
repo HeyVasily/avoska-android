@@ -383,6 +383,12 @@ class Catalogue(
         flush()
     }
 
+    /**
+     * How long a running download waits between two writes of the file: they are whole, so the wait
+     * grows with the file and the bytes written per second stay the same.
+     */
+    internal fun flushMillis(): Long = (1_000 * file.length() / FLUSH_BYTES_PER_SECOND).coerceAtMost(MAX_FLUSH_MILLIS)
+
     fun flush() = synchronized(lock) {
         if (!dirty) return@synchronized
         val start = System.nanoTime()
@@ -405,6 +411,11 @@ class Catalogue(
         write(file, json)
         dirty = false
         onWritten(file, start)
+    }
+
+    private companion object {
+        const val FLUSH_BYTES_PER_SECOND = 8 * 1024L
+        const val MAX_FLUSH_MILLIS = 5 * 60_000L
     }
 
     private fun finishMoves(folderId: String, copies: MutableMap<String, Record>, selection: SelectionStore) {

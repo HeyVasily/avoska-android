@@ -236,6 +236,25 @@ class FolderListTest {
         engine.shows(B, "new.txt", "newer.txt")
     }
 
+    /** A kill lost the rows of finished files: the next run finds them and their records come back; the bridge fetches nothing for them. */
+    @Test
+    fun filesWithoutARowAreRecordedAgainAndNotRemoved() = test {
+        val first = engine()
+        sync(first, 2)
+        val catalogue = File(tmp.root, "catalogue.json")
+        assertTrue(catalogue.delete())
+        val engine = engine()
+        val asked = CopyOnWriteArrayList<Set<String>>()
+        syncthing.onDownload = { asked += copies() }
+        engine.open()
+        assertTrue(engine.shows(A, B).onDevice.isEmpty())
+        sync(engine, 2)
+        // Both files were still there when the bridge was asked for them.
+        assertEquals(listOf(setOf(A, B)), asked)
+        assertEquals(setOf(A, B), engine.shows(A, B).onDevice.map { it.ref.path }.toSet())
+        assertEquals(setOf(A, B), Catalogue(catalogue, File(tmp.root, "library")).entries(FOLDER).keys)
+    }
+
     /** While the copies are read, which another thread does, the status does not say that there are none. */
     @Test
     fun theStatusSaysWhenTheLibraryIsNotReadYet() = test {

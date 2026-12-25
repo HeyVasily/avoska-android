@@ -561,6 +561,8 @@ class EngineRunTest {
         @Volatile var files: List<String>? = null
         /** Runs in each read of the index, with the revision the engine knows. */
         @Volatile var onRead: (String?) -> Unit = {}
+        /** Runs when a download is asked for. */
+        @Volatile var onDownload: () -> Unit = {}
         /** Reads that returned a list, not those that found it unchanged. */
         val lists = AtomicInteger()
         /** Files a computer has deleted. */
@@ -717,6 +719,7 @@ class EngineRunTest {
 
         override fun startDownload(folderId: String, names: List<String>, target: File): String {
             batch = names
+            onDownload()
             downloads += starts.size
             failDownload?.let {
                 it.await(30, TimeUnit.SECONDS)
