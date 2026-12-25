@@ -148,8 +148,26 @@ internal class RestSyncEngine(
         /** Direct addresses each computer last connected on ([knownAddresses]), dialed first at the next start. */
         val knownAddresses: Map<String, List<String>> = emptyMap(),
         val approval: ApprovalWatch = ApprovalWatch(),
+        /** Syncthing dropped events, so one about a lost connection may never come: its next answer counts instead. */
+        val eventsMissed: Boolean = false,
         val remoteFolders: RemoteFolders = RemoteFolders(),
     ) {
+        /**
+         * With Syncthing's answer that only [answer] are connected, asked for in the state [asked]:
+         * after lost events a computer that is gone counts as disconnected. Events since then are
+         * newer than the answer; each brings another one, which decides.
+         */
+        fun afterMissedEvents(asked: Live, answer: Set<String>): Live {
+            if (!asked.eventsMissed || encryption != asked.encryption || indexActivity != asked.indexActivity) return this
+            val gone = (encryption.connected + indexActivity.keys - answer).map { SyncthingEvent("DeviceDisconnected", it) }
+            return copy(
+                eventsMissed = false,
+                indexActivity = indexActivityAfterEvents(indexActivity, gone, 0),
+                encryption = encryption.reduce(gone),
+                remoteFolders = remoteFolders.reduce(gone),
+            )
+        }
+
         /**
          * Connected computers that sent their cluster configuration. Syncthing also reports, for about
          * a second at each dial, a connection to a computer that has not accepted the phone. Events
@@ -1264,7 +1282,7 @@ internal class RestSyncEngine(
         val t0 = System.nanoTime()
         ready.value = false
         sessionNetwork.value = networkJson
-        live.update { it.copy(failure = null, listed = null, encryption = EncryptionWatch(), approval = ApprovalWatch(), removedThisSession = emptyMap()) }
+        live.update { it.copy(failure = null, listed = null, encryption = EncryptionWatch(), approval = ApprovalWatch(), eventsMissed = false, removedThisSession = emptyMap()) }
         sessionStarts.incrementAndGet()
         localFound.value = null
         val session = try {
@@ -1425,6 +1443,7 @@ internal class RestSyncEngine(
                     live.update { it.copy(locallyDiscovered = it.locallyDiscovered + batch.discoveredDevices) }
                 }
                 stale += batch.changedFolders
+                if (batch.missed) live.update { it.copy(eventsMissed = true) }
                 // An event that never came could be about anything.
                 if (batch.missed || batch.configChanged) requests.send(null) else if (batch.count > 0) requests.send(emptySet())
             } catch (e: CancellationException) {
@@ -1475,6 +1494,7 @@ internal class RestSyncEngine(
                 if (live.value.listed == null) reconnect = recoverFolderRemovals(rest)
                 if (restorePending(rest)) reconnect = true
                 val config = readConfig(rest)
+                val asked = live.value
                 val connectionsJson = rest.get("rest", "system", "connections")
                 val connections = parseConnections(connectionsJson)
                 val connected = connections.keys
@@ -1492,7 +1512,8 @@ internal class RestSyncEngine(
                 val folderPeers = config.folders.associate { it.id to it.deviceIds }
                 // Remembered addresses of absent computers lose those whose dial failed since, also when the process is killed later.
                 val failed = if (lastSeen != null && live.value.knownAddresses.keys.any { it !in connected }) failedDials(rest) else null
-                live.update { current ->
+                live.update { latest ->
+                    val current = latest.afterMissedEvents(asked, connected)
                     current.copy(
                         config = config,
                         connected = connected,
@@ -1920,7 +1941,7 @@ internal class RestSyncEngine(
         }
 
         override suspend fun saveCompleted() = withContext(Dispatchers.IO) { catalogueLock.withLock { catalogue.saveAdded() } }
-        override suspend fun flush() = withContext(Dispatchers.IO) { catalogueLock.withLock { catalogue.flush() } }
+        override suspend fun flush() = withContext(Dispatchers.IO) { catalogueLock.withLock { catalogue.save() } }
 
         override suspend fun finish(request: TransferRequest): Boolean = withContext(Dispatchers.IO) {
             // A folder is synced when a connected peer of it confirmed its list, the list was read for
@@ -1969,6 +1990,14 @@ internal class RestSyncEngine(
                 val sources = current.moves.map { (from) -> catalogue.localPath(FileRef(current.folderId, from)) }
                     .ifEmpty { listOf(changes.outboxFile(current.id)) }
                 check(sources.all { it?.isFile == true }) { "The file of the change is missing" }
+                // A deletion moves the files. After a kill they come back, and only their rows say what they are.
+                if (current.kind == PhoneChange.Kind.DELETE) {
+                    try {
+                        catalogue.saveRows(current.folderId, current.moves.map { it.first })
+                    } catch (e: IOException) {
+                        throw RowNotSaved(e)
+                    }
+                }
                 // From here computers may get the change, so a cancel checks the index first.
                 // Its result carries the phone's current ID, which a restore can replace before the next attempt.
                 val phoneIds = (current.phoneIds + live.value.deviceId).distinct()
@@ -1976,8 +2005,6 @@ internal class RestSyncEngine(
                     check(changes.update(current.id) { it.copy(attempted = true, phoneIds = phoneIds) }) { "Could not record the attempt" }
                     current = current.copy(attempted = true, phoneIds = phoneIds)
                 }
-                // A deletion moves the file. After a kill it comes back, and only its row says what it is.
-                catalogue.flush()
                 process.startChange(current.folderId, current, sources.map { checkNotNull(it) }).also { runningChange = current.id }
             }
         }

@@ -1,5 +1,6 @@
 package app.avoska.engine
 
+import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -345,5 +346,121 @@ class CatalogueTest {
         assertEquals(emptyMap<String, FileIdentity>(), catalogue().entries("media"))
         assertFalse(c.exists())
         assertFalse(checkNotNull(c.parentFile).exists())
+    }
+
+    /** While set, no write of the catalogue succeeds: the storage is full. */
+    private var full = false
+    private val noSpace = { target: File, json: JsonObject -> if (full) throw IOException("write failed: ENOSPC (No space left on device)") else writeAtomicJson(target, json) }
+    private fun onFullStorage() = Catalogue(file, library, write = noSpace)
+
+    private fun fill() {
+        full = true
+        assertTrue(added.isDirectory || added.mkdir())
+    }
+
+    private fun free() {
+        full = false
+        if (added.isDirectory) assertTrue(added.delete())
+    }
+
+    /** The app frees storage without any to write its catalogue; the write follows, and until then a start drops the rows. */
+    @Test
+    fun onFullStorageCopiesAreStillRemovedAndTheirRowsFollow() {
+        val catalogue = onFullStorage()
+        val a = publish(catalogue, "a")
+        val b = publish(catalogue, "b")
+        publish(catalogue, "kept")
+        catalogue.flush()
+        fill()
+        val new = publish(catalogue, "new")
+        assertTrue(runCatching { catalogue.saveAdded() }.isFailure)
+        assertTrue(runCatching { catalogue.flush() }.isFailure)
+
+        assertTrue(catalogue.remove("media", "a", selection()) { false })
+        catalogue.forget("media", "b")
+        assertTrue(catalogue.remove("media", "new", selection()) { false })
+        assertFalse(a.exists() || b.exists() || new.exists())
+        assertEquals(setOf("kept"), catalogue.entries("media").keys)
+        assertEquals(setOf("kept"), catalogue().entries("media").keys)
+
+        publish(catalogue, "other")
+        free()
+        catalogue.flush()
+        assertEquals(setOf("kept", "other"), catalogue().entries("media").keys)
+        assertFalse("\"a\"" in file.readText())
+
+        fill()
+        publish(catalogue, "last")
+        assertTrue(runCatching { catalogue.flush() }.isFailure)
+        catalogue.dropFolder("media")
+        assertFalse(catalogue.targetDirectory("media").exists())
+        assertTrue(catalogue().entries("media").isEmpty())
+    }
+
+    /** A start on a full phone, with rows that a killed run added: nothing of them is lost, and copies can go. */
+    @Test
+    fun onFullStorageAStartKeepsTheRowsOfAKilledRun() {
+        val killed = catalogue()
+        val a = publish(killed, "a")
+        publish(killed, "b")
+        killed.saveAdded()
+        full = true
+        repeat(2) { start ->
+            val catalogue = onFullStorage()
+            catalogue.recoverMoves(selection())
+            assertTrue(catalogue.remove("media", "a", selection()) { false })
+            assertFalse("start $start", a.exists())
+            assertEquals(setOf("b"), catalogue.entries("media").keys)
+        }
+        full = false
+        onFullStorage().recoverMoves(selection())
+        assertFalse(added.exists())
+        assertEquals(setOf("b"), catalogue().entries("media").keys)
+    }
+
+    /** A rename needs its journal on the storage first: without it the copy stays, also through a cleanup, until there is space. */
+    @Test
+    fun onFullStorageARenamedFileKeepsItsCopyUntilItCanMove() {
+        val catalogue = onFullStorage()
+        val old = publish(catalogue, "old")
+        val gone = publish(catalogue, "gone")
+        catalogue.put("media", identity("gone").copy(blocksHash = "other"))
+        catalogue.flush()
+        val selection = selection().apply { set("media", "", true) }
+        val new = identity("new")
+        val index = mapOf("new" to IndexedFile("new", IndexState.FILE, new),
+            "old" to IndexedFile("old", IndexState.DELETED), "gone" to IndexedFile("gone", IndexState.DELETED))
+        fun read(cleanup: Boolean) = reconcileFolder("media", listOf(RemoteEntry("new", false, 3, 0)), emptySet(), catalogue, selection, cleanup) { names ->
+            names.map { index[it] ?: IndexedFile(it, IndexState.ABSENT) }
+        }
+        fill()
+        for (cleanup in listOf(false, true)) {
+            val result = read(cleanup)
+            assertEquals(listOf("new"), result.pending.map { it.path })
+            assertFalse("new" in result.local)
+            assertTrue(old.isFile)
+        }
+        assertFalse(gone.exists())
+        assertEquals(setOf("old"), catalogue.entries("media").keys)
+        assertEquals(setOf("old"), catalogue().entries("media").keys)
+
+        free()
+        assertTrue(read(cleanup = false).pending.isEmpty())
+        assertFalse(old.exists())
+        assertEquals(setOf("new"), catalogue().entries("media").keys)
+    }
+
+    /** A rename made on the phone that could not be journalled leaves nothing behind that would stop a removal. */
+    @Test
+    fun onFullStorageAFailedRenameChangesNothing() {
+        val catalogue = onFullStorage()
+        val a = publish(catalogue, "a")
+        catalogue.flush()
+        fill()
+        assertTrue(runCatching { catalogue.moveLocal("media", "a", identity("b"), selection()) }.isFailure)
+        assertTrue(a.isFile)
+        assertEquals(setOf("a"), catalogue.entries("media").keys)
+        assertTrue(catalogue.remove("media", "a", selection()) { false })
+        assertFalse(a.exists())
     }
 }

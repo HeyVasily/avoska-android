@@ -158,6 +158,9 @@ internal fun reconcileFolder(
     val result = Reconciler.plan(
         listed, held, indexed + matches, selection.snapshot(folderId), active, selection.cancellations(folderId), guarded.orEmpty(),
     ).copy(selects = selection.pendingSelects(folderId))
-    catalogue.apply(folderId, result, selection, cleanup && guarded != null)
-    return result
+    val waiting = catalogue.apply(folderId, result, selection, cleanup && guarded != null).map { it.to.name }.toSet()
+    if (waiting.isEmpty()) return result
+    // Not on the phone under their new names yet; those kept by their own rule are still to come.
+    val carried = result.moves.filter { it.carry }.map { it.to.name }.toSet()
+    return result.copy(local = result.local - waiting, pending = result.pending + listed.filter { it.path in waiting && it.path !in carried })
 }

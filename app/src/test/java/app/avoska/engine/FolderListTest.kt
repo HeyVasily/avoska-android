@@ -399,4 +399,81 @@ class FolderListTest {
         held.countDown()
         engine.status.first { it.listSource == ListSource.LIVE }
     }
+
+    /** With no room for the catalogue the app still reads the folder, sends deletions and removes copies, which make room. */
+    @Test
+    fun onFullStorageTheFolderIsReadAndFilesCanStillGo() = test {
+        var full = false
+        val engine = engine(write = { file, json ->
+            if (full) throw IOException("write failed: ENOSPC (No space left on device)") else writeAtomicJson(file, json)
+        })
+        engine.open()
+        sync(engine, 2)
+        val new = "new.txt"
+        syncthing.files = listOf(A, B, new)
+        nextPass { syncthing.events += "RemoteIndexUpdated" to 0 }
+        full = true
+        val added = File(tmp.root, "catalogue-added.jsonl")
+        assertTrue(added.mkdir())
+        assertTrue(engine.setKeep(FileRef(FOLDER, new), true))
+        assertEquals(TransferResult.Failed(SyncFailure.OTHER), engine.transfers.run(TransferRequest(SyncKind.SYNC)))
+        assertEquals(setOf(A, B, new), copies())
+
+        // The list is read and shown.
+        syncthing.files = listOf(A, B, new, "newer.txt")
+        nextPass { syncthing.events += "RemoteIndexUpdated" to 0 }
+        engine.fileList(FOLDER, "").first { list -> list.entries.size == 4 && list.onDevice.size == 3 }
+
+        // The new file has no row that a kill would leave: it stays in the library. The other one goes.
+        assertEquals(null, engine.deleteEverywhere(FOLDER, new))
+        assertEquals(null, engine.deleteEverywhere(FOLDER, A))
+        syncthing.onChange = { ChangeProgress("applied") }
+        engine.transfers.run(TransferRequest(SyncKind.SYNC))
+        assertEquals(listOf(A), syncthing.changes.map { it.from })
+        assertEquals(setOf(B, new), copies())
+        val kept = engine.phoneChanges.value.single()
+        assertEquals(new to ChangeProblem.Reason.NO_SPACE, kept.from to kept.problem?.reason)
+        assertFalse(kept.attempted)
+
+        // Remove from device.
+        assertTrue(engine.removeLocal(FOLDER, listOf(B)))
+        while (copies() != setOf(new)) delay(20)
+
+        // A start in this state knows the files, and the deletion goes once there is room.
+        full = false
+        assertTrue(added.delete())
+        engine.transfers.run(TransferRequest(SyncKind.SYNC))
+        assertEquals(listOf(A, new), syncthing.changes.map { it.from })
+        assertTrue(engine.phoneChanges.value.isEmpty())
+        assertEquals(emptySet<String>(), Catalogue(File(tmp.root, "catalogue.json"), File(tmp.root, "library")).entries(FOLDER).keys)
+    }
+
+    @Test
+    fun onFullStorageAFolderCanBeRemoved() = test {
+        val file = File(tmp.root, "catalogue.json")
+        var full = false
+        val catalogue = Catalogue(file, File(tmp.root, "library"), write = { f, json -> if (full) throw IOException("No space left on device") else writeAtomicJson(f, json) })
+        fun publish(name: String) {
+            place(tmp.root, "library", name).apply { checkNotNull(parentFile).mkdirs() }.writeText("copy")
+            catalogue.put(FOLDER, FileIdentity(name, 4, "2026-01-01T00:00:00Z", "v1", "hash"))
+        }
+        publish(A)
+        catalogue.flush()
+        full = true
+        publish(B)
+        assertTrue(runCatching { catalogue.flush() }.isFailure)
+        assertTrue(Removals(SelectionStore(selectionFile), catalogue, syncthing).removeFolderData(FOLDER))
+        assertEquals(emptySet<String>(), copies())
+    }
+
+    /** The event about a lost connection is among those that Syncthing dropped: its next answer corrects the status. */
+    @Test
+    fun aComputerWhoseDisconnectionWasLostIsNotConnected() = test {
+        val engine = engine()
+        engine.open()
+        engine.status.first { s -> s.devices.any { it.connected } }
+        syncthing.answersConnected = false
+        syncthing.events += "FolderSummary" to 3
+        engine.status.first { s -> s.devices.none { it.connected } }
+    }
 }
