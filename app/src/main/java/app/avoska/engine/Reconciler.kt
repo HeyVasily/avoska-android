@@ -95,13 +95,14 @@ object Reconciler {
             .groupBy { it.blocksHash to it.size }.mapValues { (_, files) -> files.toMutableSet() }
         val moves = mutableListOf<LocalMove>()
         val pending = mutableListOf<RemoteEntry>()
+        val isKept = SelectionStore.keeper(rules)
         for (entry in tree.filterNot { it.isDirectory }.sortedBy { it.path }) {
             val path = entry.path
             if (path in tombstones || local[path] == LocalCopy.CURRENT || path in guarded) continue
             val remote = indexed[path]
             if (remote != null && remote.state != IndexState.FILE) continue
 
-            val kept = SelectionStore.isKept(rules, path)
+            val kept = isKept(path)
             val identity = remote?.identity
             if (identity != null && path !in active) {
                 val matching = sources[identity.blocksHash to identity.size]

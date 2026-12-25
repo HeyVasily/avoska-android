@@ -537,6 +537,12 @@ class SelectionStore(
                 p = p.parentPath()
             }
         }
+
+        /** [isKept] for the many paths of one folder, with one lookup for each directory. For one thread. */
+        fun keeper(rules: Map<String, Boolean>): (String) -> Boolean {
+            val directories = HashMap<String, Boolean>()
+            return { path -> rules[path] ?: directories.getOrPut(path.parentPath()) { isKept(rules, path.parentPath()) } }
+        }
     }
 }
 

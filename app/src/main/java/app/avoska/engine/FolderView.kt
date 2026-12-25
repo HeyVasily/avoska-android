@@ -9,7 +9,7 @@ import app.avoska.open.MimeTypes
 internal class FolderView(
     private val folderId: String,
     tree: List<RemoteEntry>,
-    private val rules: Map<String, Boolean>,
+    rules: Map<String, Boolean>,
     private val local: Map<String, LocalCopy>,
     private val held: Map<String, FileIdentity> = emptyMap(),
     private val queued: Set<String> = emptySet(),
@@ -17,6 +17,7 @@ internal class FolderView(
 ) {
     private val files = tree.filter { !it.isDirectory }
     private val directories = tree.filter { it.isDirectory }
+    private val isKept = SelectionStore.keeper(rules)
 
     fun entriesAt(dir: String): List<Entry> {
         val prefix = if (dir.isEmpty()) "" else "$dir/"
@@ -54,7 +55,6 @@ internal class FolderView(
     val onDeviceBytes: Long get() = if (held.isEmpty()) files.sumOf(::localBytes)
         else held.values.filter { local[it.name] == LocalCopy.CURRENT || local[it.name] == LocalCopy.OUTDATED }.sumOf { it.size }
 
-    private fun isKept(path: String) = SelectionStore.isKept(rules, path)
 
     private fun localOf(f: RemoteEntry) = local[f.path] ?: LocalCopy.NONE
 
