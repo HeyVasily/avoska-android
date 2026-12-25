@@ -82,6 +82,12 @@ receive-only with `*`, removes the copies and deletes the journal before any
 folder runs; the app then runs the change again, which completes an earlier
 attempt's result or makes the change anew.
 
+Syncthing keeps a file's block size when the file grows or shrinks past a
+block size limit, as long as it stays half or twice the size for the new
+length; a name keeps it after a deletion too. Syncthing's scan of the copies
+follows this by itself. To recognise its own result at a new name, the bridge
+hashes the source with the block size of that name's index entry.
+
 One scheduler assigns blocks to current providers and prefers the peer with
 the fewest bytes outstanding. While a peer connected over a local network
 has the file, the others serve only the blocks it cannot: it lacks the file,
