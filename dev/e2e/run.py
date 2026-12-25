@@ -56,6 +56,27 @@ def counter_since(snapshot, before, group, counter):
     return snapshot[group][counter] - baseline
 
 
+def stops_without_job(log):
+    """
+    How many stops WorkManager logs of runs that it had started without the system's job, in a
+    process whose network Android then blocked. Nothing else may stop a run early.
+    """
+    jobs, blocked, count = {}, False, 0
+    for line in log.splitlines():
+        if state := re.search(r"NetworkRequestConstraintController onBlockedStatusChanged callback (true|false)", line):
+            blocked = state[1] == "true"
+        elif event := re.search(r"WM-SystemJobService: (onStartJob|onStopJob) for .*workSpecId=([0-9a-f-]+)", line):
+            jobs[event[2]] = event[1]
+        elif event := re.search(
+                r"WM-GreedyScheduler: Constraints (not met: Cancelling|met: Scheduling) work ID .*workSpecId=([0-9a-f-]+)", line):
+            if event[1].startswith("not"):
+                count += blocked and event[2] not in jobs
+                jobs.pop(event[2], None)
+            elif jobs.get(event[2]) == "onStopJob":
+                del jobs[event[2]]
+    return count
+
+
 def background_sync_restarted(snapshot, before):
     return (counter_since(snapshot, before, "job", "starts") > 0
             and snapshot["transfer"]["phase"] == "RUNNING" and not snapshot["session"]["visible"])
@@ -826,6 +847,7 @@ class Scenario:
         self.wait_disconnected()
         self.hold_transfer()
         stopped = self.cursor()
+        logged = len(self.log_texts()[0])
         self.battery(charging=True)
         # WorkManager may start the run in the process that is still alive, before the system's job.
         # Android soon takes the network from such a process, which stops the run until the job starts it.
@@ -834,6 +856,11 @@ class Scenario:
                         and d["transfer"]["phase"] == "RUNNING" and d["transfer"]["kind"] == "UPDATE")
         self.wait(120, "the run has a connection again", self.peer_connected)
         connected = self.cursor()
+        # WorkManager logs a stop before the run counts it.
+        blocked = stops_without_job(self.log_texts()[0][logged:])
+        self.expect(f"no run ends before that, and only the {blocked} without the system's job are stopped",
+                    lambda d: counter_since(d, stopped, "worker", "ends") == 0
+                    and counter_since(d, stopped, "worker", "stops") <= blocked)
         device.shell("svc", "wifi", "disable")
         self.wait(15, "Wi-Fi is off", negate(self.wifi_on))
         # WorkManager stops the run for its network, unless the run paused for it first.
