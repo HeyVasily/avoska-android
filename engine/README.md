@@ -225,7 +225,8 @@ Heavier runs:
 | Variable | Default | Meaning |
 |---|---|---|
 | `ENGINE_CYCLES` | 20 | start/stop cycles in `TestStartStopCycles` |
-| `ENGINE_DATABASE_FILES` | unset | a number of files runs `TestDatabaseMaintenance`, which prints the database's size through changes and maintenance |
+| `ENGINE_DATABASE_FILES` | unset | a number of files runs `TestDatabaseMaintenance`, which prints the database's size through changes with and without maintenance |
+| `ENGINE_DATABASE_DIR` | unset | an existing directory where `TestDatabaseMaintenance` keeps the database and from which `TestMaintenanceInterrupted` takes it to measure the maintenance and to stop and kill Syncthing during it |
 | `ENGINE_INDEX_SCALE` | unset | `1` runs the cold, warm and delta refreshes for a synthetic 20 GB index |
 | `ENGINE_INDEX_SCALE_BIG` and `ENGINE_INDEX_SCALE_SMALL` | 200 and 9800 | sparse 100 MiB files and 1 KiB files for the index scale test |
 | `ENGINE_LOG` | unset | `1` sends Syncthing's debug log to stderr |

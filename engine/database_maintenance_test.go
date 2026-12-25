@@ -206,7 +206,6 @@ func TestMaintenanceInterrupted(t *testing.T) {
 	fresh()
 	result(t, "maintenance during reads and writes: %v", maintain(t, peerID, database, true))
 
-	fresh()
 	check := func(what string) {
 		if _, err := bridge.CheckDatabase(phone.home); err != nil {
 			t.Fatalf("%s: %v", what, err)
@@ -219,6 +218,7 @@ func TestMaintenanceInterrupted(t *testing.T) {
 	}
 	for _, percent := range []int{10, 30, 50, 70, 90} {
 		at := whole.took * time.Duration(percent) / 100
+		fresh() // a maintenance that finished finds nothing more to do
 		session()
 		done := phone.emb.app.StartMaintenance()
 		time.Sleep(at)
@@ -233,9 +233,11 @@ func TestMaintenanceInterrupted(t *testing.T) {
 	}
 	for _, percent := range []int{10, 30, 50, 70, 90} {
 		at := whole.took * time.Duration(percent) / 100
-		check(fmt.Sprintf("kill at %v: write-ahead log left %.1f MiB", at, mib(uint64(killMaintenance(t, phone, at)))))
+		fresh()
+		log := killMaintenance(t, phone, at)
+		check(fmt.Sprintf("kill at %v: write-ahead log left %.1f MiB", at, mib(uint64(log))))
+		result(t, "%.1f MiB free, then maintenance: %v", freeMiB(t, database), maintain(t, peerID, database, false))
 	}
-	result(t, "maintenance after the interruptions: %v", maintain(t, peerID, database, false))
 }
 
 // killMaintenance starts Syncthing in a process of its own, kills it `after`
