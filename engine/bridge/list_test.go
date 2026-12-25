@@ -123,7 +123,7 @@ func TestListPages(t *testing.T) {
 	want := map[string]listEntry{}
 	l := &IndexList{owner: instance}
 	for i := range 20_000 {
-		e := listEntry{name: fmt.Sprintf("Фото %02d/IMG_%06d.jpg", i/400, i), size: int64(i) << 20, modMillis: int64(i) - 100, directory: i%400 == 0}
+		e := listEntry{name: fmt.Sprintf("Café %02d/IMG_%06d.jpg", i/400, i), size: int64(i) << 20, modMillis: int64(i) - 100, directory: i%400 == 0}
 		l.entries, want[e.name] = append(l.entries, e), e
 	}
 	got, pages, err := decodeList(l)
