@@ -14,7 +14,7 @@ Proposed targets, measured with the [Large folders workflow](../../ci.md#large-f
 
 | Measurement | Now | Target |
 |---|---|---|
-| 200,000 files | crashes on 11 of 12 starts | no crash, peak heap at most 120 of 192 MiB |
+| 200,000 files | crashed on 12 of 13 opens with the index | no crash, peak heap at most 120 of 192 MiB |
 | One folder read, 100,000 files | 36 s | at most 3 s |
 | Start until the list is shown, 100,000 files | 40 s | at most 6 s |
 | Folder reads for a selection; for a download of 10,000 files | 3; 22 | 0; at most 2 |
@@ -37,7 +37,7 @@ Proposed targets, measured with the [Large folders workflow](../../ci.md#large-f
 
 - The measurement is `dev/large-folders.sh` and the Large folders workflow, started by hand.
 - The app survives 175,000 files with a full heap and runs out of memory at 200,000, with 2048 and with 4096 MiB of device memory.
-- About 85% of a folder read at 100,000 files or fewer is `Catalogue.localPath`, which asks the file system about every part of every name.
+- About four fifths of a folder read (77 to 85% at 10,000 to 100,000 files) is `Catalogue.localPath`, which asks the file system about every part of every name.
 
 ## Next
 
