@@ -222,7 +222,10 @@ class Catalogue(
     }
 
     /** [flush] at the end of a run. It fails only when a file has no row on the storage. */
-    fun save() = synchronized(lock) { if (unsaved.isEmpty()) flushIfPossible() else flush() }
+    fun save() = synchronized(lock) {
+        unsaved.removeAll { (folderId, name) -> folders[folderId]?.containsKey(name) != true }
+        if (unsaved.isEmpty()) flushIfPossible() else flush()
+    }
 
     /**
      * Before [names] of [folderId] leave the library for a while: each has a row on the storage, so a
@@ -256,19 +259,19 @@ class Catalogue(
             from?.isFile == true && to != null && (!to.exists() || to.isFile) &&
                 copies[move.from]?.identity?.sameContent(move.to) == true
         }
+        var waiting = emptyList<LocalMove>()
         if (moves.isNotEmpty()) {
             try {
                 journal(folderId, copies, moves.map { Record(it.to, from = it.from, carry = it.carry) })
                 finishWhatCan(folderId, copies, selection)
                 flushIfPossible()
+                waiting = moves.filter { copies[it.to.name]?.from != null }
             } catch (e: IOException) {
                 onWriteError(e)
+                waiting = moves
             }
         }
-        // A move refused by the selection as it is now is done with: its copy has its old row only.
-        val unwritten = moves.filter { it.to.name !in copies && it.from in copies && addedState == Added.BROKEN }
-        val waiting = moves.filter { copies[it.to.name]?.from != null } + unwritten
-        val waitingSources = copies.values.mapNotNullTo(hashSetOf()) { it.from } + unwritten.map { it.from }
+        val waitingSources = copies.values.mapNotNullTo(hashSetOf()) { it.from } + waiting.map { it.from }
 
         if (cleanup) {
             for (name in result.tombstones) {

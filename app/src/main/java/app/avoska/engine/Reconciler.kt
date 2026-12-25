@@ -162,5 +162,8 @@ internal fun reconcileFolder(
     if (waiting.isEmpty()) return result
     // Not on the phone under their new names yet; those kept by their own rule are still to come.
     val carried = result.moves.filter { it.carry }.map { it.to.name }.toSet()
-    return result.copy(local = result.local - waiting, pending = result.pending + listed.filter { it.path in waiting && it.path !in carried })
+    return result.copy(
+        local = result.local - waiting + waiting.filter { it in held }.associateWith { LocalCopy.OUTDATED },
+        pending = result.pending + listed.filter { it.path in waiting && it.path !in carried },
+    )
 }

@@ -379,6 +379,8 @@ class CatalogueTest {
         assertTrue(catalogue.remove("media", "a", selection()) { false })
         catalogue.forget("media", "b")
         assertTrue(catalogue.remove("media", "new", selection()) { false })
+        // No file on the phone lacks a row on the storage, so the end of a run is no failure.
+        catalogue.save()
         assertFalse(a.exists() || b.exists() || new.exists())
         assertEquals(setOf("kept"), catalogue.entries("media").keys)
         assertEquals(setOf("kept"), catalogue().entries("media").keys)
@@ -462,5 +464,31 @@ class CatalogueTest {
         assertEquals(setOf("a"), catalogue.entries("media").keys)
         assertTrue(catalogue.remove("media", "a", selection()) { false })
         assertFalse(a.exists())
+    }
+
+    /** The same when the phone has an older version under the new name: it stays too, and counts as outdated. */
+    @Test
+    fun onFullStorageARenameOverAnOutdatedCopyWaitsWithBothCopies() {
+        val catalogue = onFullStorage()
+        val old = publish(catalogue, "old")
+        val outdated = publish(catalogue, "new").apply { writeText("two") }
+        catalogue.put("media", identity("new").copy(blocksHash = "other"))
+        catalogue.flush()
+        val selection = selection().apply { set("media", "", true) }
+        val index = mapOf("new" to IndexedFile("new", IndexState.FILE, identity("new")), "old" to IndexedFile("old", IndexState.DELETED))
+        fun read() = reconcileFolder("media", listOf(RemoteEntry("new", false, 3, 0)), emptySet(), catalogue, selection, cleanup = true) { names ->
+            names.map { index[it] ?: IndexedFile(it, IndexState.ABSENT) }
+        }
+        fill()
+        val result = read()
+        assertTrue(old.isFile)
+        assertEquals("two", outdated.readText())
+        assertEquals(mapOf("new" to LocalCopy.OUTDATED), result.local)
+        assertEquals(listOf("new"), result.pending.map { it.path })
+        free()
+        read()
+        assertFalse(old.exists())
+        assertEquals("one", outdated.readText())
+        assertEquals(mapOf("new" to identity("new")), catalogue().entries("media"))
     }
 }
